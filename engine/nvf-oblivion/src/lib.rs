@@ -53,6 +53,8 @@ mod playtest10_tests;
 #[cfg(test)]
 mod playtest11_tests;
 #[cfg(test)]
+mod playtest12_tests;
+#[cfg(test)]
 mod w13_wiring_tests;
 pub mod world;
 

@@ -936,6 +936,21 @@ pub fn resolve_horse_attach_bone(available_bones: &[&str]) -> &'static str {
     }
 }
 
+/// Seated rider eye height above horse ground origin when mounted (`B58`).
+pub const HORSE_RIDER_SEATED_EYE_HEIGHT: f32 = 148.0;
+
+/// Computes the player root (`Player::feet`) world position when mounted on a horse (`B58`).
+///
+/// In original 2006 Oblivion, the mounted player's root origin matches the horse's root origin
+/// (`XYZ offset == 0`), while the dual-skeleton `meshes\creatures\horse\*.kf` clips drive the
+/// rider's `Bip01` pelvis into the saddle and straddle the legs around the horse's flanks.
+/// Placing `Player::feet` at the `+92..97u` `Bip02 Spine1` saddle bone instead makes the rider
+/// stand upright on top of the saddle.
+#[inline]
+pub const fn horse_rider_mount_position(horse_origin: [f32; 3]) -> [f32; 3] {
+    horse_origin
+}
+
 /// Runtime player mount state tracking active horse animation, live entity binding,
 /// verified `Bip02 Spine1` attachment, armor NIFs, and Shadowmere unconscious storage.
 #[derive(Resource, Debug, Clone, PartialEq)]

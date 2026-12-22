@@ -328,6 +328,12 @@ pub const HELP: &str =
 #[derive(Resource, Clone, Copy, Deref)]
 pub struct PlayWorld(pub PlayData);
 
+/// Set by external modal overlays (e.g. Oblivion interactive submenus) that hold
+/// `PlayState::Menu` with a free visible cursor so `script::hold_player` and
+/// `player::sync_cursor` never recapture the pointer (`B43`).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalModalOverlay(pub bool);
+
 /// Whether the player is in the world, in a menu (no movement or looking in menus), in
 /// a conversation or behind a loading screen.
 #[derive(States, Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]

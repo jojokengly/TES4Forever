@@ -443,6 +443,7 @@ fn sync_dialogue_rumors_and_refresh(
 
 pub fn install(app: &mut App) {
     app.init_resource::<OblivionSubmenuOverlay>()
+        .init_resource::<nvf_play::ExternalModalOverlay>()
         .init_resource::<OblUiTestAid>()
         .init_resource::<DialogueTopicSyncState>()
         .add_message::<OpenOblivionSubmenu>()
@@ -467,6 +468,7 @@ pub fn install(app: &mut App) {
 
 /// Synchronizes `PlayState::Menu` cursor capture with interactive Oblivion modal submenus (`B43`)
 /// and prevents duplicate `GuardArrest` overlays while native ESM `PlayState::Dialogue` is open (`B44`).
+#[allow(clippy::too_many_arguments)]
 pub fn sync_submenu_play_state(
     mut overlay: ResMut<OblivionSubmenuOverlay>,
     play_state: Option<Res<State<nvf_play::PlayState>>>,
@@ -474,11 +476,12 @@ pub fn sync_submenu_play_state(
     dialogue: Option<Res<DialogueMenu>>,
     active_menu: Option<Res<nvf_play::menu::ActiveMenu>>,
     wait_menu: Option<Res<nvf_play::wait::WaitMenu>>,
+    mut external_modal: Option<ResMut<nvf_play::ExternalModalOverlay>>,
+    mut windows: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
 ) {
-    let (Some(cur), Some(mut next)) = (play_state, next_state) else {
-        return;
-    };
-    let in_dialogue = *cur.get() == nvf_play::PlayState::Dialogue
+    let in_dialogue = play_state
+        .as_deref()
+        .is_some_and(|cur| *cur.get() == nvf_play::PlayState::Dialogue)
         || dialogue.as_deref().is_some_and(|d| d.view.is_some());
     // B44: Never overlap the fallback GuardArrest overlay on top of active ESM Guard Dialogue.
     if in_dialogue && matches!(overlay.active, Some(ActiveOblivionSubmenu::GuardArrest(_))) {
@@ -488,6 +491,20 @@ pub fn sync_submenu_play_state(
         .active
         .as_ref()
         .is_some_and(ActiveOblivionSubmenu::wants_menu_cursor);
+    if let Some(ext) = external_modal.as_deref_mut() {
+        ext.0 = wants_cursor;
+    }
+    if wants_cursor {
+        if let Ok(mut cursor) = windows.single_mut() {
+            if !cursor.visible || cursor.grab_mode != bevy::window::CursorGrabMode::None {
+                cursor.visible = true;
+                cursor.grab_mode = bevy::window::CursorGrabMode::None;
+            }
+        }
+    }
+    let (Some(cur), Some(mut next)) = (play_state, next_state) else {
+        return;
+    };
     if wants_cursor {
         if *cur.get() == nvf_play::PlayState::Playing {
             next.set(nvf_play::PlayState::Menu);
@@ -1585,15 +1602,22 @@ fn open_submenus(
         }
         OpenOblivionSubmenu::Training { actor, name } => {
             let offers_training = g.is_some_and(|g| (g.services(actor) & fnv_game::services::TRAINING) != 0);
+            let spec = g.and_then(|g| g.trainer_spec(actor));
             let npc_level = g.map_or(1, |g| actor_level_for_service(g, actor));
-            let trainer_max = match npc_level {
-                0..=4 => 40,
-                5..=12 => 70,
-                _ => 100,
-            };
-            // [design] Derive training skill from actor class/record when available,
-            // falling back to deterministic actor index until AIDT.teaches is decoded in GameData.
-            let skill = OblivionSkill::ALL[(actor.0 as usize) % OblivionSkill::ALL.len()];
+            let trainer_max = spec
+                .and_then(|(_, max_lvl)| max_lvl)
+                .map(|lvl| lvl.clamp(1, 100))
+                .unwrap_or_else(|| match npc_level {
+                    0..=4 => 40,
+                    5..=12 => 70,
+                    _ => 100,
+                });
+            // Decode real Oblivion `NPC_.AIDT.train_skill` (`0..=20` TES4 skill index,
+            // e.g. Ida Vlinorman `14` = Acrobatics, `train_level = 40`) (`B54`).
+            let skill = spec
+                .and_then(|(sk_idx, _)| sk_idx)
+                .and_then(|idx| OblivionSkill::ALL.get(usize::from(idx)).copied())
+                .unwrap_or_else(|| OblivionSkill::ALL[(actor.0 as usize) % OblivionSkill::ALL.len()]);
             ActiveOblivionSubmenu::Training(TrainingLive {
                 actor,
                 trainer_name: name,

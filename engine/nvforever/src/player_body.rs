@@ -134,6 +134,8 @@ const TAG_EQUIP: u32 = 60;
 const TAG_ATTACK: u32 = 70; // + 0 level, + 1 up, + 2 down
 const TAG_RELOAD: u32 = 75;
 const TAG_FURNITURE: u32 = 80;
+/// Oblivion mounted-horse seated rider animation (`meshes\creatures\horse\*.kf` `Bip01` tracks, `B58`).
+const TAG_HORSE_MOUNT: u32 = 85;
 /// How far a clip over another is lifted in priority, so it takes the bones it keys.
 const OVER_LIFT: i32 = 1000;
 /// The Pip-Boy coming up (`pipboy_arm.rs`).
@@ -2931,7 +2933,7 @@ fn bow_key(clip: &Clip, name: &str, fallback_frame: f32) -> f32 {
 /// equipped shields onto the shield helper or left forearm twist with [`PlayerShield`] (hiding visually
 /// on 2H/Bow/Staff/Unarmed per `GAP-01` while keeping constant-effect enchants), and syncs
 /// `WeaponHip`/`WeaponBack`/`Weapon` bone reparenting on draw/sheathe toggles.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn consume_oblivion_combat_anim_and_attachments(
     mut commands: Commands,
     mut body: ResMut<PlayerBody>,
@@ -2944,15 +2946,44 @@ fn consume_oblivion_combat_anim_and_attachments(
     mut shield_holds: Query<(Entity, &mut crate::weapons::ShieldHold), With<crate::oblivion_combat_render::PlayerShield>>,
     mut transforms: Query<&mut Transform>,
     player: Option<Res<Player>>,
-    mut last_sheathe: Local<Option<(Entity, bool, fnv_combat::oblivion::OblivionWeaponKind)>>,
-    mut bow_pose: Local<Option<Arc<Clip>>>,
-    mut bow_pose_third: Local<Option<Arc<Clip>>>,
-    mut shield_block_loop_active: Local<bool>,
+    horse: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
+    (mut last_sheathe, mut bow_pose, mut bow_pose_third, mut shield_block_loop_active, mut horse_rider_clip): (
+        Local<Option<(Entity, bool, fnv_combat::oblivion::OblivionWeaponKind)>>,
+        Local<Option<Arc<Clip>>>,
+        Local<Option<Arc<Clip>>>,
+        Local<bool>,
+        Local<Option<(&'static str, Arc<Clip>)>>,
+    ),
 ) {
     let third_layer = body.third_person_layer();
     let Some(b) = body.body.as_mut() else {
         return;
     };
+
+    // B58: When mounted on an Oblivion horse, drive the 3P player skeleton (`Bip01`) with the
+    // dual-skeleton horse animation (`meshes\creatures\horse\idle.kf` / `forward.kf` / etc.)
+    // so the rider sits cleanly in the saddle with straddled legs instead of standing upright.
+    if let Some(h) = horse.as_deref().filter(|h| h.mounted) {
+        let want_kf = h.active_kf;
+        let clip_opt = match horse_rider_clip.as_ref() {
+            Some((cached_path, clip)) if *cached_path == want_kf => Some(clip.clone()),
+            _ => {
+                let loaded = parts.as_deref_mut().and_then(|cache| {
+                    let mut ctx = ActorCtx { cache, models: &mut models };
+                    ctx.clip(want_kf)
+                });
+                if let Some(ref c) = loaded {
+                    *horse_rider_clip = Some((want_kf, c.clone()));
+                }
+                loaded
+            }
+        };
+        if let Some(clip) = clip_opt {
+            let _ = b.third.animator.want(&clip, TAG_HORSE_MOUNT, 1.0, Mode::Loop, 0.12);
+        }
+    } else if horse_rider_clip.take().is_some() {
+        b.third.animator.cut(TAG_HORSE_MOUNT);
+    }
 
     let shield_active = combat_state
         .as_deref()

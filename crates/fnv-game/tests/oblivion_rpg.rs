@@ -218,7 +218,7 @@ fn use_based_xp_scaling_and_sleep_level_up_carryover() {
         Err(LevelUpError::DuplicateAttribute(OblivionAttribute::Strength))
     );
 
-    // Valid Sleep-to-Level-Up: Strength caps at 100 (+2 instead of +5), Endurance 50->53, Luck 40->41.
+    // Valid Sleep-to-Level-Up: Strength caps at 100 (+2 instead of +5), Endurance 50->53, Luck 50->51.
     // Health gain uses NEW base Endurance (53 * 0.1 = 5.3).
     let res = ch
         .apply_level_up([
@@ -231,7 +231,7 @@ fn use_based_xp_scaling_and_sleep_level_up_carryover() {
     assert_eq!(res.remaining_major_skill_ups, 8);
     assert_eq!(ch.attribute(OblivionAttribute::Strength), BASE_ATTRIBUTE_MAX);
     assert_eq!(ch.attribute(OblivionAttribute::Endurance), 53);
-    assert_eq!(ch.attribute(OblivionAttribute::Luck), 41);
+    assert_eq!(ch.attribute(OblivionAttribute::Luck), 51);
     assert_eq!(
         res.applied_bonuses,
         [

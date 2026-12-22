@@ -371,6 +371,7 @@ impl Plugin for OblivionWorldPlugin {
                     tick_live_contacts,
                     consume_dlc_events,
                     handle_oblivion_world_activations,
+                    handle_oblivion_jail_sleep_release,
                     sync_flora_visibility.run_if(crate::pilot_frame::first_substep),
                     consume_thieves_den_skeleton_deaths,
                     sync_oblivion_horse_mount,
@@ -557,14 +558,19 @@ fn tick_oblivion_world(
     let (body_submerged, eye_submerged, in_lava) =
         sample_live_water_contact(player.as_deref(), &mut water_sources);
 
-    // Sync Torch02 equipped state (both equip and unequip) from SimState (`18-torch-dusk`, P2-23).
-    // Preserves burn time per torch instance so re-equipping an exhausted torch never refills it.
+    // Sync equipped portable `LIGH` (`CanCarry` torch, e.g. Torch02 `0x0002CF9F`) left-hand
+    // state from SimState (`18-torch-dusk`, P2-23, `B57`). Preserves burn time per torch
+    // instance so re-equipping an exhausted torch never refills it.
     if let Some(s) = sim.as_deref() {
         if let Some(p) = s.world.peek(FormId::PLAYER_REF) {
             if let Some(inv) = p.inventory.as_ref() {
-                let torch_count = inv.count(FormId(TORCH02_FORM_ID));
-                let equipped_torch =
-                    torch_count > 0 && inv.is_equipped(FormId(TORCH02_FORM_ID));
+                let equipped_torch = inv.equipped().into_iter().any(|id| {
+                    inv.count(id) > 0
+                        && (id == FormId(TORCH02_FORM_ID)
+                            || s.world
+                                .resolve_item(id)
+                                .is_some_and(|it| it.kind == fnv_sim::forms::ItemKind::Light))
+                });
                 if equipped_torch != torch.equipped_left_hand {
                     torch.equipped_left_hand = equipped_torch;
                     if equipped_torch {
@@ -871,7 +877,7 @@ fn sync_oblivion_torch_visuals(
         f32::from(torch.active_spec.color_rgb[2]) / 255.0,
     ]);
     let lumens = if lit {
-        crate::lights::lumens(torch.active_spec.intensity * 1.15, crate::sky::light_unit())
+        crate::lights::lumens(torch.active_spec.intensity * 1.85, crate::sky::light_unit())
     } else {
         0.0
     };
@@ -1777,13 +1783,37 @@ fn handle_oblivion_world_activations(
                 }
             }
             OblivionActivateKind::Bed => {
-                // Delegate sleep & post-sleep Level-Up strictly to `wait.rs` + `levelup.rs`
-                // (never stage a separate 1-hour sleep session outside the Sleep/Wait flow).
-                open_wait.write(OpenWait {
-                    sleep: Some(true),
-                    unchecked: false,
-                    hours: None,
-                });
+                // B44: Activating a jail cell bed while imprisoned serves the sentence and
+                // releases the player directly to the hold's prison exterior marker!
+                let released_from_jail = if let (Some(rt), Some(s)) = (
+                    script.as_deref_mut().and_then(|sc| sc.rt.as_mut()),
+                    sim.as_deref_mut(),
+                ) {
+                    if rt.game.oblivion_scripts.player_in_jail {
+                        nvf_play::script::with_world(rt, s, |rt| {
+                            fnv_game::oblivion_systems::release_player_from_jail(&mut rt.game)
+                        })
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                if released_from_jail {
+                    let msg = "You have served your sentence and been released from prison.".to_string();
+                    interactables.last_activated_summary = Some(msg.clone());
+                    if let Some(h) = hud.as_deref_mut() {
+                        h.show(msg);
+                    }
+                } else {
+                    // Delegate sleep & post-sleep Level-Up strictly to `wait.rs` + `levelup.rs`
+                    // (never stage a separate 1-hour sleep session outside the Sleep/Wait flow).
+                    open_wait.write(OpenWait {
+                        sleep: Some(true),
+                        unchecked: false,
+                        hours: None,
+                    });
+                }
             }
             OblivionActivateKind::Horse => {
                 if horse.mounted && horse.mount_form_id == Some(ev.reference) {
@@ -2566,26 +2596,61 @@ fn sync_oblivion_horse_mount(
             }
         }
 
-        // Compute rider saddle coordinates from live Bip02 Spine1 bone GlobalTransform.
-        if let Some(bone_e) = horse.attach_bone_entity {
-            if let Ok(gt) = bones_gt.get(bone_e) {
-                saddle_game_pos = Some(space::to_game(gt.translation()));
-            }
-        }
-        if saddle_game_pos.is_none() {
-            let mut fallback = game_pos;
-            fallback[2] += 92.0;
-            saddle_game_pos = Some(fallback);
-        }
+        // B58: Keep rider root origin synchronized to the horse's ground origin (`XYZ offset 0`,
+        // matching 2006 Oblivion) while dual-skeleton `horse/*.kf` clips seat `Bip01 Pelvis`
+        // onto `Bip02 Spine1` saddle height instead of standing upright on top of the saddle.
+        saddle_game_pos = Some(nvf_oblivion::world::horse_rider_mount_position(game_pos));
         break;
     }
 
-    if let (Some(saddle), Some(p)) = (saddle_game_pos, player.as_deref_mut()) {
-        p.feet = saddle;
+    if let (Some(rider_pos), Some(p)) = (saddle_game_pos, player.as_deref_mut()) {
+        p.feet = rider_pos;
+        if let Some(ph) = phys.as_deref_mut() {
+            if let Some(c) = ph.player.as_mut() {
+                c.feet = rider_pos;
+            }
+        }
         if let Some(s) = sim.as_deref_mut() {
             if let Ok(pw) = s.world.get(FormId::PLAYER_REF) {
-                pw.pos = saddle;
+                pw.pos = rider_pos;
             }
+        }
+    }
+}
+
+/// B44 safety net: if a player finishes sleeping in any bed (`RestEnded { sleep: true }`)
+/// while still marked `player_in_jail`, cleanly release them to the prison exterior marker.
+fn handle_oblivion_jail_sleep_release(
+    mut ended: MessageReader<nvf_play::wait::RestEnded>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut sim: Option<ResMut<SimState>>,
+    mut hud: Option<ResMut<nvf_play::activate::HudMessage>>,
+) {
+    if !nvf_assets::data::oblivion_game() {
+        ended.clear();
+        return;
+    }
+    let slept = ended.read().any(|r| r.sleep && r.hours > 0);
+    if !slept {
+        return;
+    }
+    let released = if let (Some(rt), Some(s)) = (
+        script.as_deref_mut().and_then(|sc| sc.rt.as_mut()),
+        sim.as_deref_mut(),
+    ) {
+        if rt.game.oblivion_scripts.player_in_jail {
+            nvf_play::script::with_world(rt, s, |rt| {
+                fnv_game::oblivion_systems::release_player_from_jail(&mut rt.game)
+            })
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if released {
+        if let Some(h) = hud.as_deref_mut() {
+            h.show("You have served your sentence and been released from prison.".to_string());
         }
     }
 }

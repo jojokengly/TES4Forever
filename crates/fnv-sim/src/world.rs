@@ -1678,12 +1678,18 @@ impl<'a> World<'a> {
     }
 
     /// Whether putting on `item` takes `other` off ([`World::equip_at`]): a weapon replaces
-    /// the equipped weapon, armour replaces equipped armour sharing an effective biped slot.
+    /// the equipped weapon, armour replaces equipped armour sharing an effective biped slot,
+    /// and a carriable light (`LIGH` torch) replaces another light or a left-hand shield
+    /// (`B57`, biped slot 13 = `0x2000` in TES4 Oblivion).
     fn equip_clashes_item(&self, item: FormId, other: FormId) -> bool {
+        const TES4_SHIELD_SLOT: u32 = 1 << 13;
         let (Some(it), Some(o)) = (self.resolve_item(item), self.resolve_item(other)) else { return false };
         match (it.kind, o.kind) {
             (ItemKind::Weapon, ItemKind::Weapon) => true,
             (ItemKind::Armor, ItemKind::Armor) => self.effective_slots(item).unwrap_or(0) & self.effective_slots(other).unwrap_or(0) != 0,
+            (ItemKind::Light, ItemKind::Light) => true,
+            (ItemKind::Light, ItemKind::Armor) => self.effective_slots(other).unwrap_or(0) & TES4_SHIELD_SLOT != 0,
+            (ItemKind::Armor, ItemKind::Light) => self.effective_slots(item).unwrap_or(0) & TES4_SHIELD_SLOT != 0,
             _ => false,
         }
     }
@@ -2210,7 +2216,7 @@ impl<'a> World<'a> {
             // Any unit `at` names is taken (`Inventory::take_at`).
             return if inv.can_equip_at(item, at, true) { Ok(true) } else { Err(SimError::NotCarried { actor, item }) };
         }
-        if !matches!(it.kind, ItemKind::Weapon | ItemKind::Armor) {
+        if !matches!(it.kind, ItemKind::Weapon | ItemKind::Armor | ItemKind::Light) {
             return Err(SimError::NotEquippable(item));
         }
         // Armour with a zero biped slots mask (e.g. SetEquipmentSlotsMask 0) cannot be

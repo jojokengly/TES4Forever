@@ -353,8 +353,34 @@ pub const fn is_custom_magic_id(id: u32) -> bool {
     (id & 0xFF00_0000) == 0xFD00_0000
 }
 
+/// Active per-second Damage-over-Time effect ticking on a live NPC/creature target (`B55`).
+/// Poison DoTs carry `caster: None` and `is_poison: true` so poison kills remain
+/// difficulty-exempt (`1.0x`) and never incur murder bounty per `GAP-03` & `GAP-04`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ActiveTargetDot {
+    pub target: FormId,
+    pub caster: Option<FormId>,
+    pub weapon: Option<FormId>,
+    pub hit_pos: [f32; 3],
+    pub hp_per_sec: f32,
+    pub remaining_secs: f32,
+    pub is_poison: bool,
+}
+
+/// One frame's drained DoT damage tick emitted by [`OblivionMagicActorEffects::drain_dot_ticks`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TargetDotTick {
+    pub target: FormId,
+    pub caster: Option<FormId>,
+    pub weapon: Option<FormId>,
+    pub hit_pos: [f32; 3],
+    pub damage: f32,
+    pub is_poison: bool,
+}
+
 /// Live per-actor magic effect state tracked for NPCs & creatures (`M3`: Soul Trap,
-/// Paralyze, Illusion mind-control, Reanimate, Disintegrate, drained resources/stats).
+/// Paralyze, Illusion mind-control, Reanimate, Disintegrate, drained resources/stats,
+/// and multi-second poison/spell DoTs `B55`).
 #[derive(Resource, Debug, Default, Clone)]
 pub struct OblivionMagicActorEffects {
     /// Active Soul Trap timers on actors (`FormId -> remaining secs`).
@@ -363,6 +389,8 @@ pub struct OblivionMagicActorEffects {
     pub paralyzed: HashMap<FormId, f32>,
     /// Active Illusion / Turn Undead AI effect events (`FormId -> (MagicAiEvent, remaining secs)`).
     pub ai_effects: HashMap<FormId, (MagicAiEvent, f32)>,
+    /// Active multi-second poison / spell Damage-over-Time ticks on NPC/creature targets (`B55`).
+    pub active_dots: Vec<ActiveTargetDot>,
     /// Remaining duration for target resource/attribute/skill delta maps (`FormId -> remaining secs`).
     pub target_resource_timers: HashMap<FormId, f32>,
     /// Cumulative drained/damaged Magicka offsets per NPC/creature target.
@@ -387,6 +415,43 @@ impl OblivionMagicActorEffects {
         let dur = duration_secs.max(1.0);
         let entry = self.target_resource_timers.entry(target).or_insert(0.0);
         *entry = entry.max(dur);
+    }
+
+    /// Schedules a multi-second Damage-over-Time effect on `dot.target` (`B55`).
+    pub fn queue_dot(&mut self, dot: ActiveTargetDot) {
+        if dot.hp_per_sec.is_finite()
+            && dot.hp_per_sec > 0.0
+            && dot.remaining_secs.is_finite()
+            && dot.remaining_secs > 1e-4
+        {
+            self.active_dots.push(dot);
+        }
+    }
+
+    /// Advances all active NPC/creature DoT timers by `dt_secs` and returns each
+    /// damage slice to deliver this frame, removing finished DoTs cleanly (`B55`).
+    pub fn drain_dot_ticks(&mut self, dt_secs: f32) -> Vec<TargetDotTick> {
+        if dt_secs <= 0.0 || !dt_secs.is_finite() || self.active_dots.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.active_dots.len());
+        self.active_dots.retain_mut(|dot| {
+            let step = dt_secs.min(dot.remaining_secs.max(0.0));
+            dot.remaining_secs -= step;
+            let dmg = dot.hp_per_sec * step;
+            if dmg > 0.0 && dmg.is_finite() {
+                out.push(TargetDotTick {
+                    target: dot.target,
+                    caster: dot.caster,
+                    weapon: dot.weapon,
+                    hit_pos: dot.hit_pos,
+                    damage: dmg,
+                    is_poison: dot.is_poison,
+                });
+            }
+            dot.remaining_secs > 1e-4
+        });
+        out
     }
 
     pub fn tick(&mut self, dt_secs: f32) {
@@ -625,6 +690,9 @@ pub struct OblivionMagicRuntime {
     pub timescale: f32,
     /// Single-owner monotonic clock timestamp for `tick_oblivion_vitals_guarded`.
     pub last_vitals_tick_secs: Option<f64>,
+    /// Set by `Cure Disease` (`CUDI`) so [`sync_player_passive_diseases`] strips all
+    /// `SpellType::Disease` spells from `Game::extra` & `OblivionCharacterState::known_spells` (`B56`).
+    pub pending_disease_cure: bool,
 }
 
 impl OblivionMagicRuntime {
@@ -1075,12 +1143,14 @@ fn apply_self_effect_outcome(
         }
     }
 
+    let track_revert = (outcome.is_temporary_modifier && timed)
+        || source_kind == ActiveEffectSourceKind::Disease;
     for &(attr, delta) in &outcome.attribute_deltas {
         let cur = f32::from(character.attribute(attr));
         let next = (cur + delta).round().clamp(0.0, 255.0) as u8;
         let applied = f32::from(next) - cur;
         character.set_attribute(attr, next);
-        if outcome.is_temporary_modifier && timed && applied != 0.0 {
+        if track_revert && applied != 0.0 {
             revert.attribute_deltas.push((attr, applied));
         }
     }
@@ -1090,7 +1160,7 @@ fn apply_self_effect_outcome(
             let next = (cur + delta).round().clamp(0.0, 100.0) as u8;
             let applied = f32::from(next) - cur;
             *slot = next;
-            if outcome.is_temporary_modifier && timed && applied != 0.0 {
+            if track_revert && applied != 0.0 {
                 revert.skill_deltas.push((skill, applied));
             }
         }
@@ -1214,6 +1284,7 @@ fn apply_self_effect_outcome(
         }
     }
     if outcome.cure_disease {
+        runtime.pending_disease_cure = true;
         let removed: Vec<_> = runtime
             .state
             .active_effects
@@ -1257,6 +1328,9 @@ fn apply_self_effect_outcome(
     }
 
     // M6 fix: Register timed ActiveMagicEffect so EVERY OnSelf/reflected duration effect expires!
+    // B56: Passive `SpellType::Disease` spells (which have `duration == 0` in Oblivion.esm, e.g.
+    // Ataxia's Drain Strength 5 + Drain Agility 5) are also registered as permanent Disease effects
+    // without clobbering sibling effects sharing `effect_sig` (`DRAT`) so Cure Disease reverts all.
     if timed {
         // Same-spell recast replaces prior effect from the same source first (reverts prior delta).
         let replaced: Vec<_> = runtime
@@ -1288,9 +1362,163 @@ fn apply_self_effect_outcome(
             source_kind,
             revert,
         );
+    } else if source_kind == ActiveEffectSourceKind::Disease {
+        let next_id = runtime.state.active_effects.iter().map(|e| e.id).max().unwrap_or(0).saturating_add(1);
+        runtime.state.active_effects.push(fnv_game::oblivion_magic::ActiveMagicEffect {
+            id: next_id,
+            source: source_spell,
+            effect_sig: outcome.sig,
+            school,
+            magnitude: outcome.effective_magnitude,
+            remaining_secs: f32::INFINITY,
+            permanent: true,
+            is_hostile: true,
+            resist_value: -1,
+            actual_cast_cost,
+            source_kind: ActiveEffectSourceKind::Disease,
+            revert,
+        });
     }
 
     runtime.sync_actor_from_character(character);
+}
+
+/// Synchronizes passive Oblivion `SPEL` type `Disease` spells (e.g. `Ataxia` `0x0009840B`:
+/// `Drain Strength 5`, `Drain Agility 5`) between `Game::extra[PLAYER_REF].spells` /
+/// `OblivionCharacterState::known_spells`, `OblivionMagicRuntime::state.active_effects`,
+/// `OblivionCharacterState` attributes/skills, and unified `Game` carry capacity (`B56`).
+///
+/// - Newly added diseases (`AddSpell` or combat contraction) apply all of their `EFIT`
+///   penalties once and record reversible `ActiveEffectSourceKind::Disease` entries.
+/// - `Cure Disease` (`runtime.pending_disease_cure`) strips all `SpellType::Disease` spells
+///   from `Game` & `known_spells`, clears `game.oblivion_world.diseases`, and restores stats.
+/// - External `RemoveSpell` cleanly reverts any removed disease's penalties.
+pub fn sync_player_passive_diseases(
+    runtime: &mut OblivionMagicRuntime,
+    game: &mut fnv_game::game::Game<'_>,
+) {
+    if !game.is_oblivion() {
+        return;
+    }
+    let Some(data) = runtime.data.clone() else {
+        return;
+    };
+
+    let mut stats_changed = false;
+
+    // 1. Honor any pending `Cure Disease` (`CUDI`) by removing all Disease SPEL records
+    //    from `Game::extra`, `known_spells`, and `oblivion_world.diseases`.
+    if runtime.pending_disease_cure {
+        runtime.pending_disease_cure = false;
+        let is_disease = |fid: &FormId| {
+            data.spells
+                .get(fid)
+                .is_some_and(|sp| sp.spell_type == SpellType::Disease)
+        };
+        if let Some(extra) = game.extra.get_mut(&FormId::PLAYER_REF) {
+            extra.spells.retain(|id| !is_disease(id));
+        }
+        if let Some(ch) = game.player.oblivion.as_mut() {
+            ch.known_spells.retain(|id| !is_disease(id));
+        }
+        let _ = fnv_game::oblivion_living_world::cure_all_diseases(&mut game.oblivion_world.vampirism);
+        stats_changed = true;
+    }
+
+    // 2. Collect currently present Disease SPEL FormIDs on the player.
+    let mut current_diseases: Vec<FormId> = Vec::new();
+    if let Some(extra) = game.extra.get(&FormId::PLAYER_REF) {
+        for &sid in &extra.spells {
+            if data
+                .spells
+                .get(&sid)
+                .is_some_and(|sp| sp.spell_type == SpellType::Disease)
+                && !current_diseases.contains(&sid)
+            {
+                current_diseases.push(sid);
+            }
+        }
+    }
+    if let Some(ch) = game.player.oblivion.as_ref() {
+        for &sid in &ch.known_spells {
+            if data
+                .spells
+                .get(&sid)
+                .is_some_and(|sp| sp.spell_type == SpellType::Disease)
+                && !current_diseases.contains(&sid)
+            {
+                current_diseases.push(sid);
+            }
+        }
+    }
+
+    // 3. Revert any active Disease effect whose source spell was removed externally (`RemoveSpell`).
+    let removed: Vec<_> = runtime
+        .state
+        .active_effects
+        .iter()
+        .filter(|e| {
+            e.source_kind == ActiveEffectSourceKind::Disease && !current_diseases.contains(&e.source)
+        })
+        .cloned()
+        .collect();
+    if !removed.is_empty() {
+        runtime.state.active_effects.retain(|e| {
+            !(e.source_kind == ActiveEffectSourceKind::Disease
+                && !current_diseases.contains(&e.source))
+        });
+        if let Some(ch) = game.player.oblivion.as_mut() {
+            for eff in &removed {
+                runtime.state.revert_expired_effect(eff, Some(ch));
+            }
+            runtime.sync_actor_from_character(ch);
+        }
+        stats_changed = true;
+    }
+
+    // 4. Apply any newly contracted Disease SPEL not yet tracked in `runtime.state.active_effects`.
+    for disease_id in current_diseases {
+        let already_applied = runtime.state.active_effects.iter().any(|e| {
+            e.source_kind == ActiveEffectSourceKind::Disease && e.source == disease_id
+        });
+        if already_applied {
+            continue;
+        }
+        let Some(spell) = data.spells.get(&disease_id) else {
+            continue;
+        };
+        let ch = game
+            .player
+            .oblivion
+            .get_or_insert_with(OblivionCharacterState::default);
+        runtime.sync_actor_from_character(ch);
+        let mut snap = runtime.actor.clone();
+        // Already-contracted diseases are not halved by Resist Magic [documented: UESP Oblivion:Disease].
+        snap.resists.magic = 0.0;
+        snap.weaknesses.magic = 0.0;
+        for eff in &spell.effects {
+            let exec = execute_effect(eff, &data, &snap, &snap, 1.0);
+            let school = data
+                .effect_by_sig(eff.effect_sig)
+                .map_or(MagicSchool::Destruction, |m| m.school);
+            apply_self_effect_outcome(
+                runtime,
+                ch,
+                disease_id,
+                school,
+                0.0,
+                ActiveEffectSourceKind::Disease,
+                &exec,
+                false,
+            );
+        }
+        stats_changed = true;
+    }
+
+    if stats_changed {
+        fnv_game::oblivion_systems::sync_oblivion_world_carry_capacity(game);
+        game.player.oblivion_magic = Some(runtime.state.clone());
+    }
 }
 
 /// Result of routing a hostile magic hit through the single authoritative
@@ -2688,7 +2916,7 @@ fn init_oblivion_magic_data(
     mut runtime: ResMut<OblivionMagicRuntime>,
     play_world: Option<Res<PlayWorld>>,
     control: Option<Res<PlayerControl>>,
-    script: Option<Res<ScriptState>>,
+    mut script: Option<ResMut<ScriptState>>,
     gmsts: Option<Res<crate::oblivion_gmsts::OblivionGmsts>>,
 ) {
     if let Some(ctrl) = control {
@@ -2713,6 +2941,9 @@ fn init_oblivion_magic_data(
         if let Some(pw) = play_world {
             runtime.ensure_loaded(pw.lo);
         }
+    }
+    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        sync_player_passive_diseases(&mut runtime, &mut rt.game);
     }
 }
 
@@ -3005,6 +3236,7 @@ pub fn apply_oblivion_potion_effects_to_game(
         runtime.sync_actor_from_character(ch);
     }
     heal_game_player_vitals(game, hp_delta, sp_delta);
+    sync_player_passive_diseases(runtime, game);
     game.player.oblivion_magic = Some(runtime.state.clone());
     (hp_delta, mp_delta, sp_delta)
 }
@@ -3297,13 +3529,21 @@ fn process_oblivion_magic_item_requests(
 }
 
 /// Live timer tick (`M2` + `M6`): converts real `dt` to in-game seconds for
-/// 24h Greater Power cooldowns, reverts expired temporary buffs/debuffs, and ticks NPC timers.
-/// Note: Vitals regen is owned exclusively by the single pause-aware vitals tick (Blade14).
+/// 24h Greater Power cooldowns, reverts expired temporary buffs/debuffs, and ticks NPC timers
+/// and multi-second poison/spell DoTs (`B55`).
+///
+/// Note: Vitals regen is owned exclusively by the single pause-aware vitals tick.
+#[allow(clippy::too_many_arguments)]
 fn tick_magic_timers(
     time: Res<Time>,
     mut runtime: ResMut<OblivionMagicRuntime>,
     mut actor_effects: ResMut<OblivionMagicActorEffects>,
     mut script: Option<ResMut<ScriptState>>,
+    mut sim: Option<ResMut<SimState>>,
+    mut stats: Option<ResMut<CombatStats>>,
+    mut feedback: Option<ResMut<HitFeedback>>,
+    mut hud: Option<ResMut<HudMessage>>,
+    mut actor_hits: MessageWriter<ActorHit>,
     mut summon_despawns: MessageWriter<OblivionSummonDespawnRequest>,
     mut bound_expires: MessageWriter<OblivionBoundExpireRequest>,
 ) {
@@ -3318,6 +3558,7 @@ fn tick_magic_timers(
     };
     let game_dt = dt * scale;
     let events = if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        sync_player_passive_diseases(&mut runtime, &mut rt.game);
         // Sync live `Game` HP before over-time potion ticks so HoT potions also heal
         // `av_damage` / `extra.damage` (`B24`/`B25`).
         let has_active_potions = !runtime.state.active_potions.is_empty();
@@ -3357,6 +3598,45 @@ fn tick_magic_timers(
         advance_magic_timers_no_regen(&mut runtime, None, dt, game_dt)
     };
     actor_effects.tick(dt);
+    let dot_ticks = actor_effects.drain_dot_ticks(dt);
+    if !dot_ticks.is_empty() {
+        if let (Some(sim_st), Some(st), Some(fb)) =
+            (sim.as_deref_mut(), stats.as_deref_mut(), feedback.as_deref_mut())
+        {
+            for tick in dot_ticks {
+                if tick.target == FormId::PLAYER_REF || tick.damage <= 0.0 {
+                    continue;
+                }
+                let dead = script
+                    .as_deref()
+                    .and_then(|s| s.rt.as_ref())
+                    .is_some_and(|rt| rt.game.is_dead(tick.target));
+                if dead {
+                    continue;
+                }
+                let info = fnv_game::combat::HitInfo {
+                    attacker: if tick.is_poison { None } else { tick.caster },
+                    weapon: tick.weapon,
+                    hit_pos: Some(tick.hit_pos),
+                    ..fnv_game::combat::HitInfo::default()
+                };
+                let _ = apply_hit(
+                    script.as_deref_mut(),
+                    sim_st,
+                    tick.target,
+                    tick.damage,
+                    info,
+                    st,
+                    fb,
+                    hud.as_deref_mut(),
+                    &mut actor_hits,
+                    &[],
+                    false,
+                    None,
+                );
+            }
+        }
+    }
     for ev in events.summon_despawns {
         summon_despawns.write(ev);
     }

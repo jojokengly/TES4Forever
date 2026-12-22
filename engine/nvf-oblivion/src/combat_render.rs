@@ -30,29 +30,30 @@ pub const MAX_SHIELD_SPARK_BRIGHTNESS: f32 = 0.25;
 /// Oblivion skeletons, relative to `Bip01 L Hand`).
 pub const OBLIVION_BOW_GRIP_OFFSET: Vec3 = Vec3::new(6.505, 1.369, -2.411);
 
-/// First-person Oblivion shield rest local transform (`B45`): shifts the left-hand shield
-/// away from the near camera plane (`-Y` = away from forearm/face), lower (`-X`), and
-/// outward-left (`-Z`), with gentle outward tilt and compact 1P arms-layer scale so it sits
-/// cleanly in the lower-left edge like original 2006 Oblivion without clipping the viewport.
+/// First-person Oblivion shield rest local transform (`B45`): positions the shield cleanly
+/// along the distal forearm (`+X`) so it covers the wrist/forearm on the left side of the
+/// viewport without exposing a bare fist in front of it, while shifting away from the near
+/// camera plane (`-Y`) and slightly down (`-Z`) so it never clips the camera.
 pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
-    let tilt = Quat::from_euler(EulerRot::XYZ, 0.18, -0.22, -0.14);
+    let tilt = Quat::from_euler(EulerRot::XYZ, 0.08, -0.12, -0.06);
     Transform {
-        translation: base.translation + Vec3::new(-4.5, -5.5, -3.5),
+        translation: base.translation + Vec3::new(1.5, -2.4, -1.2),
         rotation: base.rotation * tilt,
-        scale: base.scale * 0.78,
+        scale: base.scale * 0.86,
     }
 }
 
 /// First-person Oblivion shield rest vs. raised-block local transform (`B45`): raises the
-/// 1P shield into a clear lower-left guard posture when blocking while keeping center sight
-/// lines unobstructed and never crossing the camera near plane.
+/// 1P shield forward over the left hand/forearm (`+X`, `+Z`) into a clear left-side guard
+/// posture matching 2006 Oblivion while staying clear of the near plane (`-Y`) and center
+/// crosshair sight line.
 pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transform {
     if !blocking {
         return rest;
     }
-    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.10, 0.14, 0.08);
+    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.06, 0.16, 0.04);
     Transform {
-        translation: rest.translation + Vec3::new(2.0, -0.8, 2.2),
+        translation: rest.translation + Vec3::new(3.0, -0.8, 1.4),
         rotation: rest.rotation * guard_rot,
         scale: rest.scale,
     }

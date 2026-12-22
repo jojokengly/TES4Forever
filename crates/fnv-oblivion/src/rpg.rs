@@ -1044,7 +1044,9 @@ pub struct OblivionCharacterState {
 
 impl Default for OblivionCharacterState {
     fn default() -> Self {
-        let attributes = [40; 8];
+        // Canonical Oblivion baseline: every playable race starts at 50 Luck (`B55`)
+        // [documented: UESP Oblivion:Races].
+        let attributes = [40, 40, 40, 40, 40, 40, 40, 50];
         let major_skills = [
             OblivionSkill::Blade,
             OblivionSkill::Block,

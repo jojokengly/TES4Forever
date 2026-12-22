@@ -171,14 +171,24 @@ pub fn preview_craft_alchemy(
             (m, m)
         };
 
+        let round_half_up_min_1 = |v: f32| -> f32 {
+            if !v.is_finite() || v <= 0.5 {
+                1.0
+            } else {
+                (v + 0.5).floor().max(1.0)
+            }
+        };
         let (magnitude, duration) = match (no_mag, no_dur) {
             (true, true) => (0.0, 0.0),
-            (true, false) => (0.0, ((m_eff / b) * dur_mult).clamp(1.0, 600.0)),
-            (false, true) => (((m_eff / b).powf(1.0 / 1.28) * mag_mult).max(1.0), 0.0),
+            (true, false) => (0.0, round_half_up_min_1((m_eff / b) * dur_mult).min(600.0)),
+            (false, true) => (round_half_up_min_1((m_eff / b).powf(1.0 / 1.28) * mag_mult), 0.0),
             (false, false) => {
                 let base_mag = (m_eff / (b * 4.0)).powf(1.0 / 2.28);
                 let base_dur = 4.0 * base_mag;
-                ((base_mag * mag_mult).max(1.0), (base_dur * dur_mult).max(1.0))
+                (
+                    round_half_up_min_1(base_mag * mag_mult),
+                    round_half_up_min_1(base_dur * dur_mult),
+                )
             }
         };
         crafted_effects.push(CraftedAlchemyEffect { effect_sig: sig, magnitude, duration, is_harmful });

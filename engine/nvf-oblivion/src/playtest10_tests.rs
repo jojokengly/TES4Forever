@@ -523,16 +523,18 @@ fn t247_b44_arrest_printf_no_overlap_prison_teleport_and_jail_days() {
 fn t247_b45_first_person_shield_rest_and_block_transforms() {
     let base = Transform::IDENTITY;
     let rest = oblivion_1p_shield_rest_transform(base);
-    // Shifted away from near camera (-Y), lower (-X), outward-left (-Z), and compactly scaled.
-    assert!(rest.translation.y < -3.0, "1P shield must sit away from near plane: {:?}", rest.translation);
-    assert!(rest.translation.x < -2.0, "1P shield must sit low in viewport: {:?}", rest.translation);
-    assert!(rest.translation.z < -2.0, "1P shield must sit outward-left: {:?}", rest.translation);
-    assert!(rest.scale.x < 0.9 && rest.scale.x > 0.5, "1P shield must scale compactly: {:?}", rest.scale);
+    // Shifted away from near camera (-Y), distally over wrist/forearm (+X), lower (-Z),
+    // and compactly scaled so the shield stays visible on the left without exposing a bare fist.
+    assert!(rest.translation.y < -1.5, "1P shield must sit away from near plane: {:?}", rest.translation);
+    assert!(rest.translation.x > 0.0, "1P shield must cover left wrist/forearm (+X): {:?}", rest.translation);
+    assert!(rest.translation.z < 0.0, "1P shield must sit lower at rest: {:?}", rest.translation);
+    assert!(rest.scale.x < 0.95 && rest.scale.x > 0.7, "1P shield must scale compactly: {:?}", rest.scale);
 
-    // Blocking raises visibly from rest, and unblocking returns identically to rest (no drift).
+    // Blocking raises visibly from rest over the left hand, and unblocking returns identically to rest.
     let unblocked = oblivion_1p_shield_transform(rest, false);
     assert_eq!(unblocked, rest);
     let raised = oblivion_1p_shield_transform(rest, true);
+    assert!(raised.translation.x > rest.translation.x);
     assert!(raised.translation.z > rest.translation.z);
     assert!(raised.rotation.angle_between(rest.rotation) > 0.05);
 }

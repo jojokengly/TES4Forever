@@ -2116,7 +2116,15 @@ fn step_oblivion_player_combat(
                     m.state.active_poison = None;
                 }
                 // Apply poison & enchantment bonus HP damage (poison is 1.0x difficulty-exempt
-                // and has no murder bounty per GAP-03 & GAP-04!).
+                // and has no murder bounty per GAP-03 & GAP-04!). Multi-second poison/enchantment
+                // DoTs deal 1s on strike and queue the remaining `(duration - 1.0)` secs onto
+                // `OblivionMagicActorEffects::active_dots` so full 5s DoTs tick to completion (`B55`).
+                let poison_diff_mult = difficulty_damage_mult_with_gmst(
+                    slider,
+                    DamageSourceKind::Poison,
+                    false,
+                    state.difficulty_damage_mult,
+                );
                 let bonus_poison_dmg: f32 = strike_m
                     .poison_outcome
                     .as_ref()
@@ -2126,14 +2134,43 @@ fn step_oblivion_player_combat(
                     .iter()
                     .map(|o| (-o.target_health_delta).max(0.0))
                     .sum();
-                let extra_dmg = bonus_poison_dmg
-                    * difficulty_damage_mult_with_gmst(
-                        slider,
-                        DamageSourceKind::Poison,
-                        false,
-                        state.difficulty_damage_mult,
-                    )
-                    + bonus_ench_dmg * diff_mult;
+                let extra_dmg = bonus_poison_dmg * poison_diff_mult + bonus_ench_dmg * diff_mult;
+                if !target_died {
+                    if let Some(ae) = actor_effects.as_deref_mut() {
+                        if let Some(p) = strike_m.poison_outcome.as_ref() {
+                            for o in &p.outcomes {
+                                let per_sec = (-o.target_health_delta).max(0.0) * poison_diff_mult;
+                                let rem = (o.duration_secs - 1.0).max(0.0);
+                                if per_sec > 0.0 && rem > 1e-4 {
+                                    ae.queue_dot(crate::oblivion_magic::ActiveTargetDot {
+                                        target: target_fid,
+                                        caster: None,
+                                        weapon: hit_res.consumed_poison.or(weapon_id),
+                                        hit_pos,
+                                        hp_per_sec: per_sec,
+                                        remaining_secs: rem,
+                                        is_poison: true,
+                                    });
+                                }
+                            }
+                        }
+                        for o in &strike_m.enchantment_outcomes {
+                            let per_sec = (-o.target_health_delta).max(0.0) * diff_mult;
+                            let rem = (o.duration_secs - 1.0).max(0.0);
+                            if per_sec > 0.0 && rem > 1e-4 {
+                                ae.queue_dot(crate::oblivion_magic::ActiveTargetDot {
+                                    target: target_fid,
+                                    caster: Some(FormId::PLAYER_REF),
+                                    weapon: weapon_id,
+                                    hit_pos,
+                                    hp_per_sec: per_sec,
+                                    remaining_secs: rem,
+                                    is_poison: false,
+                                });
+                            }
+                        }
+                    }
+                }
                 if extra_dmg > 0.0 && !target_died {
                     if let (Some(sim_st), Some(st), Some(fb)) =
                         (sim.as_deref_mut(), stats.as_deref_mut(), feedback.as_deref_mut())
@@ -2395,8 +2432,27 @@ fn step_oblivion_arrows(
                                         &adj,
                                         1.0,
                                     );
-                                    poison_hp += (-res.target_health_delta).max(0.0);
+                                    let per_sec = (-res.target_health_delta).max(0.0);
+                                    poison_hp += per_sec;
                                     if let Some(ae) = actor_effects.as_deref_mut() {
+                                        let rem = (res.duration_secs - 1.0).max(0.0);
+                                        if per_sec > 0.0 && rem > 1e-4 {
+                                            let p_mult = difficulty_damage_mult_with_gmst(
+                                                slider,
+                                                DamageSourceKind::Poison,
+                                                false,
+                                                state.difficulty_damage_mult,
+                                            );
+                                            ae.queue_dot(crate::oblivion_magic::ActiveTargetDot {
+                                                target: target_fid,
+                                                caster: None,
+                                                weapon: Some(poison_id),
+                                                hit_pos: hit.point,
+                                                hp_per_sec: per_sec * p_mult,
+                                                remaining_secs: rem,
+                                                is_poison: true,
+                                            });
+                                        }
                                         if res.flags.paralyzed == Some(true) {
                                             let e = ae.paralyzed.entry(target_fid).or_insert(0.0);
                                             *e = e.max(res.duration_secs.max(1.0));

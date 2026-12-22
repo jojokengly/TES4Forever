@@ -229,7 +229,9 @@ fn layer_tile(instance_index: u32) -> f32 {
 }
 
 // The texture repeat in world units, whether or not the mesh carries the coordinate.
-@if(TERRAIN_ANTI_TILING) fn layer_repeat(instance_index: u32) -> f32 {
+// Declared unconditionally because both TERRAIN_ANTI_TILING and !TERRAIN_ANTI_TILING
+// steep-slope breakup paths read `tile.y` (`B53`/`B27`).
+fn layer_repeat(instance_index: u32) -> f32 {
     @if(BINDLESS) return terrain_layers[terrain_indices[material_slot(instance_index)].layers].tile.y;
     @if(!BINDLESS) return terrain_layer_values.tile.y;
 }

@@ -391,6 +391,22 @@ pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome 
     }
 }
 
+/// Releases an imprisoned Oblivion player after serving their sentence on the jail bed (`B44`):
+/// clears `player_in_jail`, clears any jail-cell override and residual bounty, restores
+/// player vitals (sleep recovery), and teleports the player to the hold's prison exterior
+/// marker (e.g. Imperial Prison District). Returns `true` when the player was in jail.
+pub fn release_player_from_jail(game: &mut Game<'_>) -> bool {
+    if !game.is_oblivion() || !game.oblivion_scripts.player_in_jail {
+        return false;
+    }
+    game.oblivion_scripts.player_in_jail = false;
+    game.oblivion_scripts.jail_cell_override = None;
+    game.oblivion_scripts.crime_gold = 0;
+    sync_oblivion_rest_recovery(game);
+    let _ = teleport_player_to_prison_exterior(game);
+    true
+}
+
 /// Resolves an Oblivion guard arrest dialog choice against canonical `game.oblivion_scripts`,
 /// `game.oblivion_world`, and `game.player.oblivion`.
 pub fn resolve_arrest(
