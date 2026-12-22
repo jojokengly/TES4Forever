@@ -17,10 +17,18 @@ pub const MAX_STUCK_ARROWS: usize = 32;
 pub const STUCK_ARROW_LIFETIME_SECS: f32 = 45.0;
 
 /// Base duration (seconds) of a shield-block spark light flash.
-pub const SPARK_FLASH_DURATION_SECS: f32 = 0.18;
+pub const SPARK_FLASH_DURATION_SECS: f32 = 0.10;
 
 /// Extended duration (seconds) for heavy shield bash spark flashes.
-pub const SPARK_BASH_DURATION_SECS: f32 = 0.24;
+pub const SPARK_BASH_DURATION_SECS: f32 = 0.13;
+
+/// Hard upper bound on shield-block spark light brightness so blocking never causes
+/// a blinding white screen flash (`B22`; 2006 golden: 0 white flashes across 32 samples).
+pub const MAX_SHIELD_SPARK_BRIGHTNESS: f32 = 0.25;
+
+/// Left-hand bow grip translation (`Torch` bone local offset in `_1stperson` & `_male`
+/// Oblivion skeletons, relative to `Bip01 L Hand`).
+pub const OBLIVION_BOW_GRIP_OFFSET: Vec3 = Vec3::new(6.505, 1.369, -2.411);
 
 /// Maximum queued `.kf` animation requests retained when no rig consumer drains them.
 pub const MAX_PENDING_ANIMS: usize = 64;
@@ -138,14 +146,68 @@ pub fn arrow_flight_rotation(vel: Vec3) -> Quat {
     Quat::from_rotation_arc(Vec3::Y, dir)
 }
 
-/// Returns the local orientation fix applied to drawn 3P Oblivion bow NIFs mounted
-/// on the `Weapon` hand bone (`M-05`).
+/// Returns the local orientation fix applied to drawn 3P Oblivion bow NIFs when
+/// mounted without live aim-frame tracking (`M-05`).
 ///
 /// Oblivion bow meshes (`Weapons\*\Bow.NIF`) span limbs along local `±Y` with forward
 /// curve along `X` and thickness along `Z`; rotating `+90°` about `X` stands the limbs
 /// upright (`±Z`) while keeping the aim/curve axis (`X`) unchanged.
 pub fn oblivion_3p_bow_rotation() -> Quat {
     Quat::from_rotation_x(std::f32::consts::FRAC_PI_2)
+}
+
+/// Returns the left-hand bow grip offset relative to `Bip01 L Hand` (`Torch` node local
+/// translation when present on `skel`, otherwise [`OBLIVION_BOW_GRIP_OFFSET`]).
+pub fn oblivion_bow_grip_translation(skel: &nvf_assets::actor::PreparedSkeleton) -> Vec3 {
+    skel.by_name
+        .get("Torch")
+        .and_then(|&i| skel.locals.get(i))
+        .map_or(OBLIVION_BOW_GRIP_OFFSET, |t| t.translation)
+}
+
+/// Computes the local rotation for a drawn Oblivion bow mounted on `Bip01 L Hand`
+/// so its riser (`+X`) faces `aim_forward`, limbs (`±Y`) stand upright along world `+Z`,
+/// and thickness (`+Z`) aligns right — identical for BOTH 1P and 3P (`B14`, `B15`).
+pub fn oblivion_bow_drawn_rotation(hand_world_rot: Quat, aim_forward: Vec3) -> Quat {
+    let forward = aim_forward.normalize_or(Vec3::Y);
+    let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
+    let up = right.cross(forward).normalize_or(Vec3::Z);
+    (hand_world_rot.inverse() * Quat::from_mat3(&Mat3::from_cols(forward, up, right))).normalize()
+}
+
+/// Returns the canonical Oblivion skeleton attachment bone name for `kind` in either
+/// 1P or 3P and drawn vs. sheathed state (`B14`, `B15`, `B19`, `B20`).
+pub const fn oblivion_weapon_mount_bone(
+    kind: fnv_combat::oblivion::OblivionWeaponKind,
+    drawn: bool,
+    is_first_person: bool,
+) -> &'static str {
+    let plan = fnv_combat::oblivion::sheathe_plan(kind);
+    if drawn || is_first_person {
+        plan.drawn_bone.bone_name()
+    } else {
+        plan.primary_holster.bone_name()
+    }
+}
+
+/// Returns `true` when a posed Oblivion melee blade's `+Y` tip axis points forward/upward
+/// away from the wrist rather than inverted downward (`B19`, `B20`).
+pub fn oblivion_melee_weapon_is_upright(blade_tip_world: Vec3) -> bool {
+    let dir = blade_tip_world.normalize_or(Vec3::ZERO);
+    dir.length_squared() > 0.5 && dir.z > 0.25
+}
+
+/// Returns the armor-invariant 1P weapon holder transform for an Oblivion weapon (`B21`).
+/// Equipping or swapping armor MUST NOT alter this local mount transform.
+pub fn oblivion_1p_weapon_mount_transform(
+    kind: fnv_combat::oblivion::OblivionWeaponKind,
+    skel: &nvf_assets::actor::PreparedSkeleton,
+) -> Transform {
+    if kind == fnv_combat::oblivion::OblivionWeaponKind::Bow {
+        Transform::from_translation(oblivion_bow_grip_translation(skel))
+    } else {
+        Transform::IDENTITY
+    }
 }
 
 /// Advances one arrow state by `dt` seconds under Oblivion gravity and returns its
@@ -156,13 +218,15 @@ pub fn step_arrow_state(pos: [f32; 3], vel: [f32; 3], dt: f32) -> ([f32; 3], [f3
     (next_pos, next_vel, rot)
 }
 
-/// Returns `(brightness, range, life_secs)` for a metallic shield spark flash.
+/// Returns `(brightness, range, life_secs)` for a subtle localized metallic shield spark
+/// flash, clamped strictly below [`MAX_SHIELD_SPARK_BRIGHTNESS`] so 1P shield blocks
+/// never produce a blinding white screen flash (`B22`).
 pub const fn spark_spec(heavy: bool, bash: bool) -> (f32, f32, f32) {
     match (heavy, bash) {
-        (true, true) => (3.2, 240.0, SPARK_BASH_DURATION_SECS),
-        (false, true) => (2.6, 220.0, SPARK_BASH_DURATION_SECS),
-        (true, false) => (2.4, 200.0, SPARK_FLASH_DURATION_SECS),
-        (false, false) => (1.6, 160.0, SPARK_FLASH_DURATION_SECS),
+        (true, true) => (0.22, 64.0, SPARK_BASH_DURATION_SECS),
+        (false, true) => (0.18, 56.0, SPARK_BASH_DURATION_SECS),
+        (true, false) => (0.16, 48.0, SPARK_FLASH_DURATION_SECS),
+        (false, false) => (0.12, 40.0, SPARK_FLASH_DURATION_SECS),
     }
 }
 

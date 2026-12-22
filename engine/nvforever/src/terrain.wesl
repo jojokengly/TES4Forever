@@ -819,7 +819,7 @@ fn fragment(
     var in = vertex;
     // Anti-tiling's footprint first, while every fragment of the quad runs (screen
     // derivatives; nothing has been discarded or branched on yet).
-    @if(TERRAIN_ANTI_TILING) let fp = terrain_footprint(in.world_position, layer_repeat(in.instance_index), standard_material(in.instance_index).uv_transform);
+    @if(TERRAIN_ANTI_TILING) let fp = terrain_footprint(in.world_position, in.world_normal, layer_repeat(in.instance_index), standard_material(in.instance_index).uv_transform);
     // Parallax's footprint, likewise before any branch: log2 of texture-coordinate units per
     // pixel at the plain coordinate (the one worked out below), with the view's mip bias.
     // Its gradients, scaled by the mip bias as anti-tiling's (a gradient read takes no bias of

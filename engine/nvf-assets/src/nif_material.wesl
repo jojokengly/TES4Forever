@@ -973,7 +973,7 @@ fn nif_fragment(
     // here for the same reason.
     @if(NVF_RTGI_VOLUME && !PREPASS_PIPELINE) nvf_rtgi_face(in.world_position.xyz);
     // Landscape anti-tiling's footprint, while every fragment of the quad still runs.
-    @if(TERRAIN_ANTI_TILING) let terrain_fp = terrain_footprint(in.world_position, nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);
+    @if(TERRAIN_ANTI_TILING) let terrain_fp = terrain_footprint(in.world_position, in.world_normal, nif_surface(in.instance_index).terrain.x, standard_material(in.instance_index).uv_transform);
     // Pre-integrated skin curvature (NVF_SKIN_SSS). A skin mesh carries its own, per vertex,
     // in mm^-1 (UV_1 x, nvf-assets skin_curvature.rs); one without falls back to a
     // screen-space estimate, taken in uniform control flow before any discard

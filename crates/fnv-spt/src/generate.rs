@@ -130,11 +130,20 @@ pub fn generate_with(tree: &Tree, from_axis: &[bool]) -> Geometry {
     grow_tree(tree, from_axis, false)
 }
 
-/// TES4 frond-bearing plants. Keep FNV and models without a frond atlas on
-/// the original path, including their seed stream and exact geometry.
+/// TES4 Oblivion SpeedTree generator (`B28` calibrated).
+///
+/// Keeps FNV (`generate` / `generate_with`) 100% untouched on the original path, while
+/// applying Oblivion-specific crown calibration:
+/// - Volumetric 3D terminal twig spray jitter (even when `.spt` lacks frond atlas UVs,
+///   eliminating 1D straight-line radial paddle strips on Deodar Cedar / Cottonwood / Dogwood),
+/// - Area-preserving bounded leaf card size compensation (`~1 / sqrt(leaf_scale)` in `[1.0, 1.85]`)
+///   when dense canopies thin under `MAX_LEAVES`,
+/// - Aspect-ratio bounding (`<= 2.4`) to prevent degenerate paddle ribbons, and
+/// - Smooth spherical [`canopy_normals`] across the Oblivion crown.
 pub fn generate_tes4(tree: &Tree) -> Geometry {
-    let sprays = !tree.fronds.uvs.is_empty() && tree.fronds.num_blades > 0;
-    grow_tree(tree, &angle_from_axis(tree), sprays)
+    let mut g = grow_tree(tree, &angle_from_axis(tree), true);
+    canopy_normals(&mut g.leaves);
+    g
 }
 
 fn grow_tree(tree: &Tree, from_axis: &[bool], sprays: bool) -> Geometry {
@@ -159,7 +168,12 @@ fn grow_tree(tree: &Tree, from_axis: &[bool], sprays: bool) -> Geometry {
     } else {
         1.0
     };
-    let mut budget = Budget { branches: MAX_BRANCHES, leaf_scale, sprays };
+    let leaf_area_boost = if sprays && leaf_scale < 0.999 {
+        (1.0 / leaf_scale.sqrt()).clamp(1.0, 1.85)
+    } else {
+        1.0
+    };
+    let mut budget = Budget { branches: MAX_BRANCHES, leaf_scale, leaf_area_boost, sprays };
     let at = Branch { li: 0, base: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], length, radius };
     grow(tree, from_axis, at, &mut rng, &mut g, &mut budget);
     light_leaves(&mut g.leaves);
@@ -192,6 +206,9 @@ struct Budget {
     /// Per-twig leaf density scale in `(0, 1]` when a dense tree would otherwise exceed
     /// `MAX_LEAVES` and starve its upper branches.
     leaf_scale: f32,
+    /// Area-preserving leaf card scale compensation (`~1 / sqrt(leaf_scale)` in `[1.0, 1.85]`)
+    /// applied on TES4 SpeedTrees when `leaf_scale < 1.0` (`B28`).
+    leaf_area_boost: f32,
 }
 
 /// Golden angle: successive children turn this far around their parent.
@@ -269,29 +286,48 @@ fn grow(tree: &Tree, from_axis: &[bool], b: Branch, rng: &mut Rng, g: &mut Geome
             }
             let map = ((rng.f() * tree.leaf_maps.len() as f32) as usize).min(tree.leaf_maps.len() - 1);
             let m = &tree.leaf_maps[map];
-            let s = 0.85 + 0.3 * rng.f();
+            let s = (0.85 + 0.3 * rng.f()) * budget.leaf_area_boost;
             // [design] Preserve the leaf atlas and pivot. The last level
             // has no tube, but still carries attachment angles and lengths.
-            // Distribute its cards around the axis instead of collapsing
-            // every attachment onto the same central line.
-            let at = if budget.sprays {
-                let turn = azimuth + k as f32 * GOLDEN;
+            // Distribute Oblivion cards in a compact 3D cluster around each
+            // terminal twig (with bounded aspect ratio) so foliage never collapses
+            // onto 1D straight-line radial paddles (`B28`).
+            let (at, card_size) = if budget.sprays {
+                let turn = azimuth + k as f32 * GOLDEN + 0.45 * (2.0 * rng.f() - 1.0);
                 let radial = rotate(perpendicular(along), along, turn);
-                let width = tree.fronds.width.abs().clamp(0.25, 1.0);
-                let spread = cl.length().at(t).abs().max(m.size[0].abs() * width * 0.35);
-                let pitch = cl.angle().at(t).to_radians();
-                // [hypothesis] An axial bough's terminal angle is also
-                // axial. TreeYewForest uses 90 degrees throughout: reading
-                // it from the plane collapses every spray onto the stem.
+                let has_fronds = !tree.fronds.uvs.is_empty() && tree.fronds.num_blades > 0;
+                let width = if has_fronds { tree.fronds.width.abs().clamp(0.25, 0.85) } else { 0.45 };
+                let card_span = m.size[0].abs().max(m.size[1].abs()).max(0.02);
+                let authored_spread = cl.length().at(t).abs().min(card_span * 1.15);
+                let spread = authored_spread.max(card_span * width * 0.35);
+                let pitch = cl.angle().at(t).to_radians() + 0.28 * (2.0 * rng.f() - 1.0);
                 let (out, up) = if from_axis.get(li) == Some(&true) {
                     pitch.sin_cos()
                 } else {
                     (pitch.cos(), pitch.sin())
                 };
                 let arm = add(scale(radial, out), scale(along, up));
-                add(at, scale(arm, spread.min(length * 0.3) * s))
-            } else { at };
-            g.leaves.push(Leaf { position: at, map, size: [m.size[0] * s, m.size[1] * s], pivot: m.pivot, normal: [0.0, 0.0, 1.0] });
+                let radius_cap = (length * 0.28).max(card_span * 0.55);
+                let jitter_r = spread.min(radius_cap) * (0.45 + 0.55 * rng.f()) * s.min(1.35);
+                let pos = add(at, scale(arm, jitter_r));
+                // Clamp extreme paddle-strip aspect ratios (`<= 2.4`) while preserving area.
+                let mut w = (m.size[0].abs() * s).max(1e-4);
+                let mut h = (m.size[1].abs() * s).max(1e-4);
+                const MAX_ASPECT: f32 = 2.4;
+                if w > h * MAX_ASPECT {
+                    let area = w * h;
+                    w = (area * MAX_ASPECT).sqrt();
+                    h = area / w;
+                } else if h > w * MAX_ASPECT {
+                    let area = w * h;
+                    h = (area * MAX_ASPECT).sqrt();
+                    w = area / h;
+                }
+                (pos, [w, h])
+            } else {
+                (at, [m.size[0] * s, m.size[1] * s])
+            };
+            g.leaves.push(Leaf { position: at, map, size: card_size, pivot: m.pivot, normal: [0.0, 0.0, 1.0] });
             continue;
         }
         let clen = cl.length().sample(t, rng.f()).max(1e-4);

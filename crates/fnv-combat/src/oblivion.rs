@@ -31,8 +31,8 @@ pub const MAX_ARMOR_RATING: f32 = 85.0;
 /// Minimum fatigue damage multiplier at 0% Fatigue.
 pub const FATIGUE_DAMAGE_MIN: f32 = 0.5;
 
-/// Default full bow draw duration (seconds).
-pub const BOW_FULL_DRAW_SECS: f32 = 1.0;
+/// Default full bow draw duration (seconds) matching 2006 Oblivion draw pacing (`B18`).
+pub const BOW_FULL_DRAW_SECS: f32 = 1.5;
 
 /// Minimum tension multiplier for an instant/tapped arrow release.
 pub const BOW_MIN_TENSION: f32 = 0.15;
@@ -684,13 +684,18 @@ pub struct BlockOutcome {
     pub attacker_knocked_down: bool,
 }
 
-/// Block damage reduction fraction (`0.0..=0.75`).
+/// Block damage reduction fraction (`0.0..=0.75`, UESP / 2006 Oblivion canonical curve).
+///
+/// - Shield: `min(BlockSkill, 75)%` (e.g. Block 5 -> 5%, matching 2006 golden `1.92 -> 1.82 HP`;
+///   Block 75..=100 -> 75% cap).
+/// - Weapon: `min(BlockSkill * 0.5, 50)%`.
+/// - Hand-to-Hand: `min(BlockSkill * 0.25, 25)%`.
 pub fn block_mitigation_frac(block_skill: u8, block_kind: BlockKind) -> f32 {
     let s = f32::from(block_skill.min(100)) / 100.0;
     let frac = match block_kind {
-        BlockKind::Shield => 0.45 + 0.30 * s,      // 45% .. 75%
-        BlockKind::Weapon => 0.25 + 0.25 * s,      // 25% .. 50%
-        BlockKind::HandToHand => 0.15 + 0.25 * s,  // 15% .. 40%
+        BlockKind::Shield => s.min(0.75),
+        BlockKind::Weapon => (0.50 * s).min(0.50),
+        BlockKind::HandToHand => (0.25 * s).min(0.25),
     };
     frac.clamp(0.0, 0.75)
 }
@@ -712,15 +717,21 @@ pub fn resolve_block(input: &BlockInput) -> BlockOutcome {
     // Journeyman (50+): blocking causes no shield/weapon durability loss.
     let degrades_equipment = input.block_kind != BlockKind::HandToHand && tier < SkillTier::Journeyman;
 
-    // Attacker recoil chance: shields and higher Block vs lower attacker skill recoil reliably.
-    let skill_delta = (f32::from(input.block_skill) - f32::from(input.attacker_skill)) / 100.0;
-    let base_recoil = match input.block_kind {
-        BlockKind::Shield => 0.65,
-        BlockKind::Weapon => 0.40,
-        BlockKind::HandToHand => 0.25,
+    // Attacker recoil: in 2006 Oblivion, blocking a normal melee blow with a shield
+    // reliably recoils the attacker (`4/4` in golden_2006 WPNBlockShieldHeavy); power
+    // attacks and weapon/H2H blocks scale with Block vs attacker skill.
+    let attacker_recoils = if !input.incoming_power && input.block_kind == BlockKind::Shield {
+        true
+    } else {
+        let skill_delta = (f32::from(input.block_skill) - f32::from(input.attacker_skill)) / 100.0;
+        let base_recoil = match input.block_kind {
+            BlockKind::Shield => 0.75,
+            BlockKind::Weapon => 0.55,
+            BlockKind::HandToHand => 0.35,
+        };
+        let recoil_chance = (base_recoil + 0.25 * skill_delta - if input.incoming_power { 0.25 } else { 0.0 }).clamp(0.05, 0.95);
+        input.recoil_roll < recoil_chance
     };
-    let recoil_chance = (base_recoil + 0.25 * skill_delta - if input.incoming_power { 0.25 } else { 0.0 }).clamp(0.05, 0.95);
-    let attacker_recoils = input.recoil_roll < recoil_chance;
 
     // Defender staggers only when a Novice takes a power attack without a shield.
     let defender_staggers = input.incoming_power && tier == SkillTier::Novice && input.block_kind != BlockKind::Shield;
@@ -1335,6 +1346,8 @@ pub enum SheatheNode {
     LeftForearmShield,
     /// Drawn right-hand weapon node (`Weapon` under `Bip01 R Hand`).
     WeaponHand,
+    /// Drawn left-hand bow grip node (`Bip01 L Hand`, consistent across 1P and 3P).
+    LeftHand,
 }
 
 impl SheatheNode {
@@ -1346,6 +1359,7 @@ impl SheatheNode {
             Self::Quiver => "Quiver",
             Self::LeftForearmShield => "Bip01 L Forearm",
             Self::WeaponHand => "Weapon",
+            Self::LeftHand => "Bip01 L Hand",
         }
     }
 
@@ -1358,6 +1372,7 @@ impl SheatheNode {
             Self::Quiver => "Bip01 Spine2",
             Self::LeftForearmShield => "Bip01 L Forearm",
             Self::WeaponHand => "Bip01 R Hand",
+            Self::LeftHand => "Bip01 L Hand",
         }
     }
 }
@@ -1398,7 +1413,7 @@ pub const fn sheathe_plan(kind: OblivionWeaponKind) -> WeaponMountPlan {
         OblivionWeaponKind::Bow => WeaponMountPlan {
             primary_holster: SheatheNode::WeaponBack,
             secondary_holster: Some(SheatheNode::Quiver),
-            drawn_bone: SheatheNode::WeaponHand,
+            drawn_bone: SheatheNode::LeftHand,
             shield_bone: SheatheNode::LeftForearmShield,
             auto_unequip_shield: true,
         },
@@ -2431,7 +2446,7 @@ mod tests {
             cheapest_spell_cost: 0.0,
             enemy_attacking: false,
             enemy_recoiling: false,
-            bow_drawn_secs: 1.0,
+            bow_drawn_secs: BOW_FULL_DRAW_SECS,
             roll: 0.5,
         });
         assert!(matches!(archer_release, AiCombatDecision::ReleaseArrow { tension } if (tension - 1.0).abs() < 1e-5));

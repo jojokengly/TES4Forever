@@ -290,17 +290,27 @@ pub fn read_snapshot(
                 if count <= 0 || id == GOLD_001 {
                     continue;
                 }
-                let Some(item) = sim_state.forms.item(id) else {
-                    continue;
+                let custom_pot = if sim_state.forms.item(id).is_none() {
+                    cache.magic.potions.get(&id)
+                } else {
+                    None
                 };
-                if item.non_playable && item.kind == ItemKind::Armor {
+                let item = sim_state.forms.item(id);
+                if item.is_none() && custom_pot.is_none() {
                     continue;
                 }
-                let name = sim_state
-                    .name(id)
-                    .map(std::borrow::Cow::into_owned)
-                    .filter(|n| !n.trim().is_empty())
-                    .unwrap_or_else(|| format!("Item {:08X}", id.0));
+                if item.as_ref().is_some_and(|it| it.non_playable && it.kind == ItemKind::Armor) {
+                    continue;
+                }
+                let name = if let Some(pot) = custom_pot {
+                    pot.name.clone()
+                } else {
+                    sim_state
+                        .name(id)
+                        .map(std::borrow::Cow::into_owned)
+                        .filter(|n| !n.trim().is_empty())
+                        .unwrap_or_else(|| format!("Item {:08X}", id.0))
+                };
                 let is_eq = equipped.contains(&id);
                 let condition = inv.condition_in_use(id);
 
@@ -330,7 +340,9 @@ pub fn read_snapshot(
                                 .effect_by_sig(e.effect_sig)
                                 .map(|m| m.name.clone())
                                 .unwrap_or_else(|| e.sig_str());
-                            if e.magnitude > 0 {
+                            if e.magnitude > 0 && e.duration > 0 {
+                                format!("{name} {} pt for {}s", e.magnitude, e.duration)
+                            } else if e.magnitude > 0 {
                                 format!("{name} {} pt", e.magnitude)
                             } else {
                                 name
@@ -346,20 +358,33 @@ pub fn read_snapshot(
                     .get(&id)
                     .map(|e| format!("{} charge", e.charge_amount));
 
+                let (kind, weight, value, icon_path) = if let Some(it) = item {
+                    (Some(it.kind), it.weight.unwrap_or(0.0), it.value.unwrap_or(0), it.icon.clone())
+                } else if let Some(pot) = custom_pot {
+                    (
+                        Some(ItemKind::Aid),
+                        pot.weight,
+                        pot.value,
+                        (!pot.icon_path.is_empty()).then(|| pot.icon_path.clone()),
+                    )
+                } else {
+                    continue;
+                };
+
                 snap.rows.push(InvItemRow {
                     id,
                     name,
                     count,
-                    kind: Some(item.kind),
+                    kind,
                     equipped: is_eq,
-                    weight: item.weight.unwrap_or(0.0),
-                    value: item.value.unwrap_or(0),
+                    weight,
+                    value,
                     damage,
                     armor_rating,
                     condition,
                     charges,
                     effects,
-                    icon_path: item.icon.clone(),
+                    icon_path,
                     icon_handle: None,
                 });
             }

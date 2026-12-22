@@ -57,10 +57,17 @@ pub struct CraftedAlchemyEffect {
     pub is_harmful: bool,
 }
 
+fn default_crafted_weight() -> f32 {
+    0.5
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CraftedAlchemyItem {
     pub kind: CraftedKind,
     pub effects: Vec<CraftedAlchemyEffect>,
+    /// Average weight of the brewed ingredients (`D08`; 2006 golden: Apple 0.2 + Bread 0.5 -> 0.35).
+    #[serde(default = "default_crafted_weight")]
+    pub weight: f32,
     pub value: i32,
     /// Brewing with stolen ingredients produces a clean non-stolen potion/poison (`GAP-16`).
     #[serde(default)]
@@ -130,18 +137,23 @@ pub fn preview_craft_alchemy(
         .all(|&sig| magic_data.effect_by_sig(sig).is_some_and(OblivionMagicEffectDef::is_harmful));
     let kind = if all_harmful { CraftedKind::Poison } else { CraftedKind::Potion };
 
-    // GAP-16: Effective_Alchemy = clamp(BaseAlchemy + 0.4 * (BaseLuck - 50), 0, 100);
+    // GAP-16 & D08: Exact UESP / 2006 Oblivion 4-apparatus formula (`02-magic-alchemy-enchanting.md §5.2`):
+    //   Effective_Alchemy = clamp(BaseAlchemy + 0.4 * (BaseLuck - 50), 0, 100)
+    //   M_eff = Effective_Alchemy + 25 * Mortar_Quality
+    //   B = BaseCost / 10.0
+    //   Base_Mag = (M_eff / (B * 4.0))^(1 / 2.28), Base_Dur = 4 * Base_Mag
+    //   Weight = average(ingredient.weight), Value = floor(M_eff * 0.45)
     // Calcinator + Retort synergy uses 1.4x Calcinator bonus on positive effects.
     let luck = state.attribute(OblivionAttribute::Luck);
     let eff_alchemy = (f32::from(skill) + 0.4 * (f32::from(luck) - 50.0)).clamp(0.0, 100.0);
-    let base_power = (eff_alchemy + 25.0 * mortar_q).max(1.0);
+    let m_eff = (eff_alchemy + 25.0 * mortar_q).max(1.0);
     let mut crafted_effects = Vec::with_capacity(matched_sigs.len());
-    let mut total_value = 0.0f32;
 
     for sig in matched_sigs {
         let mgef = magic_data.effect_by_sig(sig);
         let is_harmful = mgef.is_some_and(OblivionMagicEffectDef::is_harmful);
-        let base_cost = mgef.map_or(1.0, |m| m.base_cost).max(0.1);
+        let base_cost = mgef.map_or(2.0, |m| m.base_cost).max(0.1);
+        let b = (base_cost / 10.0).max(0.01);
         let no_mag = mgef.is_some_and(|m| m.has_flag(MGEF_FLAG_NO_MAGNITUDE));
         let no_dur = mgef.is_some_and(|m| m.has_flag(MGEF_FLAG_NO_DURATION));
 
@@ -159,16 +171,34 @@ pub fn preview_craft_alchemy(
             (m, m)
         };
 
-        let magnitude = if no_mag { 0.0 } else { (base_power * mag_mult / 10.0).max(1.0) };
-        let duration = if no_dur { 0.0 } else { (base_power * dur_mult / 3.0).max(1.0) };
-        total_value += base_cost * magnitude.max(1.0) * duration.max(1.0) * 0.05;
+        let (magnitude, duration) = match (no_mag, no_dur) {
+            (true, true) => (0.0, 0.0),
+            (true, false) => (0.0, ((m_eff / b) * dur_mult).clamp(1.0, 600.0)),
+            (false, true) => (((m_eff / b).powf(1.0 / 1.28) * mag_mult).max(1.0), 0.0),
+            (false, false) => {
+                let base_mag = (m_eff / (b * 4.0)).powf(1.0 / 2.28);
+                let base_dur = 4.0 * base_mag;
+                ((base_mag * mag_mult).max(1.0), (base_dur * dur_mult).max(1.0))
+            }
+        };
         crafted_effects.push(CraftedAlchemyEffect { effect_sig: sig, magnitude, duration, is_harmful });
     }
+
+    let raw_avg_weight = ingredients
+        .iter()
+        .map(|i| if i.weight.is_finite() && i.weight >= 0.0 { i.weight } else { 0.0 })
+        .sum::<f32>()
+        / (ingredients.len().max(1) as f32);
+    let weight = if raw_avg_weight > 0.0 { raw_avg_weight } else { default_crafted_weight() };
+    let value = (m_eff * 0.45 * (1.0 + 0.25 * calc_q + 0.25 * retort_q))
+        .floor()
+        .max(1.0) as i32;
 
     Ok(CraftedAlchemyItem {
         kind,
         effects: crafted_effects,
-        value: total_value.round().max(1.0) as i32,
+        weight,
+        value,
         stolen: false,
         xp_awarded: XP_ALCHEMY_BREW,
         skill_levels_gained: 0,

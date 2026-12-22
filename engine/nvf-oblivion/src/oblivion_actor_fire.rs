@@ -586,6 +586,7 @@ pub(crate) fn resolve_npc_arrow_impact(
         recoverable: outcome.recoverable,
         ammo_id: arrow.ammo_id,
         nif_path: arrow.nif_path.clone(),
+        placed_ref: None,
     });
     sfx.write(OblivionCombatSfxRequest {
         path: bow_impact_sfx(if hit_actor.is_some() { 1 } else { 0 }),

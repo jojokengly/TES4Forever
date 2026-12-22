@@ -717,6 +717,10 @@ pub struct World<'a> {
     /// Items made at run time (TempCloneForm of an item), each with the item it copies:
     /// a container takes them by their own ID ([`World::add_clone_item`]). Not saved.
     clone_items: BTreeMap<FormId, FormId>,
+    /// Runtime-crafted custom items (e.g. Oblivion brewed Alchemy potions/poisons `0xFD40_0001+`)
+    /// storing `(weight, value)` so `add_item`, `remove_item`, `transfer`, and `encumbrance`
+    /// treat them as valid inventory items (`D08`).
+    custom_items: BTreeMap<FormId, (f32, i32)>,
     /// Session-only item overrides (`SetEquipmentSlotsMask`, `SetEquipmentBipedMask`,
     /// `SetArmorClass`, `SetIsPowerArmor`, `SetIsPlayable`, `SetArmorDT`,
     /// `SetArmorArmorRating`, `SetWeight`, `SetObjectHealth`). Not saved.
@@ -857,6 +861,7 @@ impl<'a> World<'a> {
             inventory_sources: BTreeMap::new(),
             created_inventory_sources: BTreeMap::new(),
             clone_items: BTreeMap::new(),
+            custom_items: BTreeMap::new(),
             item_overrides: BTreeMap::new(),
             setting_changes: BTreeMap::new(),
             settings_generation: 0,
@@ -1579,6 +1584,17 @@ impl<'a> World<'a> {
         ok
     }
 
+    /// Registers a runtime-crafted custom item (e.g. brewed Oblivion Alchemy potion/poison)
+    /// so `add_item`, `remove_item`, `transfer`, and `encumbrance` accept `item` (`D08`).
+    pub fn register_custom_item(&mut self, item: FormId, weight: f32, value: i32) {
+        self.custom_items.insert(item, (weight.max(0.0), value.max(0)));
+    }
+
+    /// Removes a previously registered runtime-crafted custom item (e.g. atomic rollback).
+    pub fn unregister_custom_item(&mut self, item: FormId) {
+        self.custom_items.remove(&item);
+    }
+
     /// Resolve `item` to its authored [`crate::forms::Item`] record, following
     /// `TempCloneForm` item aliases registered with [`World::add_clone_item`].
     pub fn resolve_item(&self, item: FormId) -> Option<crate::forms::ItemRef<'_>> {
@@ -1650,7 +1666,10 @@ impl<'a> World<'a> {
 
     /// Effective base weight (`DATA/weight`) for `item`.
     pub fn effective_weight(&self, item: FormId) -> Option<f32> {
-        self.item_override(item).and_then(|o| o.weight).or_else(|| self.resolve_item(item)?.weight)
+        self.item_override(item)
+            .and_then(|o| o.weight)
+            .or_else(|| self.resolve_item(item)?.weight)
+            .or_else(|| self.custom_items.get(&item).map(|&(w, _)| w))
     }
 
     /// Effective full health (`DATA/health`) for `item`.
@@ -1670,7 +1689,7 @@ impl<'a> World<'a> {
     }
 
     fn check_item(&self, item: FormId) -> Result<(), SimError> {
-        if self.clone_items.contains_key(&item) {
+        if self.clone_items.contains_key(&item) || self.custom_items.contains_key(&item) {
             return Ok(());
         }
         match self.forms.item(item) {

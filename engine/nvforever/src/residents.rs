@@ -1930,6 +1930,16 @@ fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
 }
 
+/// In Oblivion (`Oblivion.esm`), exterior wilderness/road/water leveled creatures
+/// (`LL1WildernessPlains`, `LL0WaterShallow100`, etc.) are placed as `REFR` records
+/// whose base form is an `LVLC` (`B29`). Admit those as creature residents.
+fn is_oblivion_lvlc_ref(refs: &RefTable, lo: &fnv_esm::LoadOrder<'_>, id: FormId) -> bool {
+    nvf_assets::data::oblivion_game()
+        && refs.get(id).is_some_and(|r| {
+            &r.sig == b"REFR" && lo.winner(r.base.0).is_some_and(|(_, rec)| &rec.header.sig == b"LVLC")
+        })
+}
+
 fn is_persistent_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| {
         matches!(&r.sig, b"ACHR" | b"ACRE")
@@ -2397,9 +2407,21 @@ impl Core {
     }
 
     fn add(&mut self, refs: &RefTable, id: FormId, name: Option<&str>) {
+        self.add_with_creature(refs, id, name, false);
+    }
+
+    fn add_with_creature(&mut self, refs: &RefTable, id: FormId, name: Option<&str>, force_creature: bool) {
         let Some(placed) = refs.get(id) else { return };
         let label = name.map(str::to_string).or_else(|| placed.edid.clone()).unwrap_or_else(|| id.to_string());
-        self.add_resident(id, placed.base.0, &placed.sig == b"ACRE", placed.scale.unwrap_or(1.0), placed.pos, label, name.is_some());
+        self.add_resident(
+            id,
+            placed.base.0,
+            force_creature || &placed.sig == b"ACRE",
+            placed.scale.unwrap_or(1.0),
+            placed.pos,
+            label,
+            name.is_some(),
+        );
     }
 
     /// The actors scripts created since the last frame (PlaceAtMe of an NPC_, CREA or
@@ -2528,8 +2550,9 @@ impl Core {
             let mine: Vec<u32> = persistent.get(&g).cloned().unwrap_or_default();
             let cell = ws.grid.get(&g).and_then(|c| world.index.cells.get(c));
             for r in cell.into_iter().flat_map(|c| c.refs.iter().copied()).chain(mine) {
-                if is_actor(refs, FormId(r)) {
-                    self.add(refs, FormId(r), None);
+                let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(r));
+                if is_actor(refs, FormId(r)) || lvlc {
+                    self.add_with_creature(refs, FormId(r), None, lvlc);
                 }
             }
         }
@@ -2580,8 +2603,9 @@ impl Core {
             let mut behind_doors = Vec::new();
             let mut behind_worlds = Vec::new();
             for r in cell.into_iter().flat_map(|c| c.refs.iter()).chain(persistent.into_iter().flatten()) {
-                if is_actor(refs, FormId(*r)) {
-                    self.add(refs, FormId(*r), None);
+                let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
+                if is_actor(refs, FormId(*r)) || lvlc {
+                    self.add_with_creature(refs, FormId(*r), None, lvlc);
                 } else if let Some(tp) = refs.get(FormId(*r)).and_then(|d| d.teleport.as_ref()) {
                     if let Some(c) = refs.teleport_cell(tp) {
                         match refs.world_of(c) {
@@ -2615,8 +2639,9 @@ impl Core {
             for id in behind_doors {
                 let Some(c) = world.index.cells.get(&id.0) else { continue };
                 let had = self.list.len();
-                for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r))) {
-                    self.add(refs, FormId(*r), None);
+                for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r)) || is_oblivion_lvlc_ref(refs, world.lo, FormId(**r))) {
+                    let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
+                    self.add_with_creature(refs, FormId(*r), None, lvlc);
                 }
                 if self.list.len() > had {
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();

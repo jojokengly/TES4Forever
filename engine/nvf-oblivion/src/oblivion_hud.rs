@@ -633,6 +633,19 @@ struct GatherExtra<'w> {
     player: Option<Res<'w, nvf_play::player::Player>>,
     activate: Option<Res<'w, nvf_play::activate::Target>>,
     photo_mode: Option<Res<'w, nvf_play::photo_mode::PhotoMode>>,
+    menus_hidden: Option<Res<'w, nvf_play::free_cam::MenusHidden>>,
+    hud_hidden: Option<Res<'w, nvf_play::hud::HudHidden>>,
+}
+
+/// Pure HUD visibility gate honoring `HudView::shown`, Photo Mode, `tm` (`MenusHidden`),
+/// and `HudHidden` (`B26` / `tm` HUD hide).
+pub const fn oblivion_hud_visible(
+    view_shown: bool,
+    photo_mode: bool,
+    menus_hidden: bool,
+    hud_hidden: bool,
+) -> bool {
+    view_shown && !photo_mode && !menus_hidden && !hud_hidden
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -873,7 +886,12 @@ fn gather(
     };
 
     let next = OblivionHudState {
-        shown: view.shown && !extra.photo_mode.as_deref().is_some_and(|p| p.on),
+        shown: oblivion_hud_visible(
+            view.shown,
+            extra.photo_mode.as_deref().is_some_and(|p| p.on),
+            extra.menus_hidden.as_deref().is_some_and(|m| m.0),
+            extra.hud_hidden.as_deref().is_some_and(|h| h.on),
+        ),
         layout,
         health,
         magicka,

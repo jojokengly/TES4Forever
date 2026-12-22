@@ -13,7 +13,7 @@ use fnv_game::oblivion_systems::OblivionPackageType;
 use fnv_sim::FormId;
 use fnv_world::pathgrid::PathGrid;
 use nvf_play::activate::HudMessage;
-use nvf_play::combat::{ActorHit, ActorStrike};
+use nvf_play::combat::{ActorHit, ActorStrike, ForcedHitReaction};
 use nvf_play::phys::PhysState;
 use nvf_play::player::{Controls as PlayerControls, Player};
 use nvf_play::script::ScriptState;
@@ -203,6 +203,7 @@ fn tick_oblivion_ai(
     mut hud: Option<ResMut<HudMessage>>,
     io: (
         MessageReader<ActorHit>,
+        MessageReader<ForcedHitReaction>,
         MessageWriter<PlayAttack>,
         MessageWriter<ActorStrike>,
         Option<MessageWriter<nvf_oblivion::oblivion_menu::live_submenus::OpenOblivionSubmenu>>,
@@ -214,7 +215,7 @@ fn tick_oblivion_ai(
 ) {
     let (play_state, paused) = play_gate;
     let (world_data, sky, player, player_controls, location, magic_rt) = world_ctx;
-    let (mut actor_hits, mut play_attacks, mut actor_strikes, mut open_submenu) = io;
+    let (mut actor_hits, mut forced_reactions, mut play_attacks, mut actor_strikes, mut open_submenu) = io;
     if !nvf_assets::data::oblivion_game() {
         return;
     }
@@ -290,6 +291,9 @@ fn tick_oblivion_ai(
         resolve_player_cell_id(location.as_deref(), player.as_deref(), world_data.as_deref());
 
     // Provoke NPCs/creatures struck by the player and alert nearby same-faction allies.
+    for ev in forced_reactions.read() {
+        let _ = state.apply_npc_recoil(FormId(ev.form_id), ev.by);
+    }
     for hit in actor_hits.read() {
         if hit.by == Some(FormId::PLAYER_REF) {
             let victim_id = FormId(hit.form_id);
@@ -859,7 +863,7 @@ fn tick_oblivion_ai(
         let Some(npc) = state.npcs.get_mut(&fid) else {
             continue;
         };
-        if npc.is_dead {
+        if npc.is_dead || npc.recoil_timer > 0.0 {
             locomotion.velocity = [0.0; 2];
             locomotion.turn = 0.0;
             continue;

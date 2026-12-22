@@ -540,10 +540,14 @@ impl Animator {
             let bound = self.bind(&self.layers[i].clip);
             self.layers[i].bound = bound;
         }
+        self.rest.clear();
         for (name, &i) in &self.skel.by_name {
-            if let (Some(&j), Some(l)) = (old.skel.by_name.get(name), self.locals.get_mut(i)) {
-                if let Some(&t) = old.locals.get(j) {
+            if let Some(&j) = old.skel.by_name.get(name) {
+                if let (Some(l), Some(&t)) = (self.locals.get_mut(i), old.locals.get(j)) {
                     *l = t;
+                }
+                if let Some(old_r) = old.rest_pose(j) {
+                    self.rest.push((i, old_r));
                 }
             }
         }

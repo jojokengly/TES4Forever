@@ -531,7 +531,40 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         // The part's texture goes on its skin shapes when it has any: the race bodies
         // also hold the underwear, which keeps its own texture (actors.md §3.1).
         let takes_texture = part.texture_targets();
-        if let Some(t) = &p.texture {
+        // B34 Layer #2: In Oblivion, choose the sex + FaceGen-age face diffuse & normal map
+        // (`head<race><f|m><10..60>.dds` + `_n.dds`) when present in VFS, falling back cleanly
+        // to the race's base head diffuse when a race has no age variants (Khajiit/Dremora).
+        let tes4_face_tex = if world.actors.tes4 && p.role == "head:head" {
+            let base_face = p
+                .texture
+                .as_deref()
+                .or_else(|| part.shapes.iter().find(|s| !s.cap && s.is_skin()).and_then(|s| s.base_texture()));
+            base_face.map(|base| {
+                let combined_fg = shape.as_ref().map(|sh| fnv_actor::records::FaceGen {
+                    fggs: sh.fggs.clone(),
+                    fgga: sh.fgga.clone(),
+                    fgts: fgts.map_or_else(Vec::new, |s| s.to_vec()),
+                });
+                let age = {
+                    let mut cache = world.facegen.lock().expect("facegen cache");
+                    let ctl_age = cache.oblivion_age_control(&ctx.models.data);
+                    fnv_actor::oblivion_facegen::estimate_oblivion_face_age(
+                        combined_fg.as_ref().or(a.facegen.as_ref()),
+                        ctl_age,
+                    )
+                };
+                fnv_actor::oblivion_facegen::resolve_oblivion_face_texture(
+                    base,
+                    a.female,
+                    age,
+                    |v| ctx.models.data.vfs.exists(v),
+                )
+                .0
+            })
+        } else {
+            None
+        };
+        if let Some(t) = tes4_face_tex.as_deref().or(p.texture.as_deref()) {
             for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
                 materials[i] = ctx.material_with_texture(&p.model, &part, i, t);
             }
@@ -558,7 +591,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                         .flatten()
                         .any(|k| fnv_vfs::texture_path(k) == t)
                 });
-                if race_skin || p.role == "hair" || (p.role == "head:head" && takes_texture[i]) {
+                if race_skin || p.role == "hair" || ((p.role == "head:head" || (world.actors.tes4 && p.role == "head:ears")) && takes_texture[i]) {
                     materials[i] = cache.role_legacy(&mut ctx.models.materials, &materials[i]);
                 }
             }
@@ -577,11 +610,11 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             let _span = info_span!("actor::facegen_morph").entered();
             let mut cache = world.facegen.lock().expect("facegen cache");
             meshes = cache.morph(ctx, &part, &p.model, shape);
-            // The face: the head's texture (the race's, on its skin shapes) takes the
-            // offset of the `.egt` beside the head model.
-            if p.role == "head:head" {
+            // The face (and Oblivion ears, `B34` Layer #3): the head/ear texture takes
+            // the FaceGen `.egt` offset sitting beside its NIF (`head*.egt`, `ears*.egt`).
+            if p.role == "head:head" || (world.actors.tes4 && p.role == "head:ears") {
                 let _face_span = info_span!("actor::face_tint").entered();
-            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
+                if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
                     for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
                         if let Some(m) = cache.tinted(&mut ctx.models.materials, &materials[i], &offset) {
                             materials[i] = m;

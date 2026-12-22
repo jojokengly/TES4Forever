@@ -236,14 +236,14 @@ fn b4_alchemy_persists_exact_distinct_recipes_across_cold_reload() {
     rt.data = Some(magic_data);
     let forms: &'static FormStore = Box::leak(Box::new(FormStore::default()));
     let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
-    let sim = SimState {
+    let mut sim = SimState {
         forms,
         refs,
         world: fnv_sim::World::new(forms, refs, SimConfig::default()),
     };
 
-    let def1 = rt.register_custom_potion(&sim, &recipe1).unwrap();
-    let def2 = rt.register_custom_potion(&sim, &recipe2).unwrap();
+    let def1 = rt.register_custom_potion(&mut sim, &recipe1).unwrap();
+    let def2 = rt.register_custom_potion(&mut sim, &recipe2).unwrap();
     let expected1: Vec<([u8; 4], u32, u32)> = recipe1
         .effects
         .iter()

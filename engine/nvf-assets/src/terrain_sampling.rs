@@ -36,6 +36,31 @@ pub fn repeat_valid(repeat: f32) -> bool {
     repeat.is_finite() && repeat > 0.0
 }
 
+/// CPU mirror of WGSL `terrain_slope_uv(world, world_normal, repeat)` (`B27` steep-slope
+/// terrain anti-tiling).
+///
+/// - On flat/moderate terrain (`abs(world_normal.y) >= 0.72`), returns exact planar
+///   `[world[0] / repeat, -world[2] / repeat]`.
+/// - On steep slopes (`abs(world_normal.y) < 0.72`, i.e. game `normal.z < 0.72`), projects
+///   vertical height `world[1]` continuously along horizontal normal `[n.x, -n.z]` so
+///   vertical cliffs retain isotropic `1:1` texel density with zero horizontal stripe banding.
+pub fn terrain_slope_uv(world: [f32; 3], world_normal: [f32; 3], repeat: f32) -> [f32; 2] {
+    let len = (world_normal[0] * world_normal[0]
+        + world_normal[1] * world_normal[1]
+        + world_normal[2] * world_normal[2])
+        .sqrt();
+    let n = if len > 1e-5 {
+        [world_normal[0] / len, world_normal[1] / len, world_normal[2] / len]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+    let t = ((0.72 - n[1].abs()) / (0.72 - 0.30)).clamp(0.0, 1.0);
+    let steep = t * t * (3.0 - 2.0 * t);
+    let u = world[0] + n[0] * (world[1] * steep);
+    let v = -world[2] + (-n[2]) * (world[1] * steep);
+    [u / repeat, v / repeat]
+}
+
 /// The main-pass fragment definitions of an anti-tiled landscape pipeline:
 /// `TERRAIN_ANTI_TILING` and
 /// `TERRAIN_SEPARATE` for the terrain's own NifMaterial draws (`separate`), which the

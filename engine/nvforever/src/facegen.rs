@@ -90,6 +90,19 @@ pub struct FaceGenCache {
     /// Copies of head materials drawn from both sides in the shadow maps
     /// ([`Self::shadow_closed`]), likewise.
     shadow_copies: HashMap<AssetId<NifMaterial>, AssetId<NifMaterial>>,
+    /// Cached FaceGen `si.ctl` age control for Oblivion sex+age face map selection (`B34`).
+    ctl_age: Option<Option<fnv_actor::facegen::OffsetControl>>,
+}
+
+impl FaceGenCache {
+    /// Lazily reads `facegen\si.ctl` once to obtain the FaceGen age control vector (`B34`).
+    pub fn oblivion_age_control(&mut self, data: &GameData) -> Option<&fnv_actor::facegen::OffsetControl> {
+        let slot = self.ctl_age.get_or_insert_with(|| {
+            let bytes = data.read(fnv_actor::creator::CTL_PATH)?;
+            fnv_actor::facegen::Ctl::parse(&bytes).ok()?.age
+        });
+        slot.as_ref()
+    }
 }
 
 /// `meshes\a\b.nif` → `meshes\a\b.<ext>`.

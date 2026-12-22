@@ -27,15 +27,16 @@ import bevy_pbr::{
 @if(BINDLESS) import bevy_render::bindless::{bindless_textures_2d, bindless_samplers_filtering};
 @if(BINDLESS) import bevy_pbr::render::pbr_bindings::{material_indices, material_array};
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
-import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv};
+import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv, terrain_slope_uv};
 
-// The fragment's footprint: its texture coordinate from where it is (u = game x / repeat,
-// v = game y / repeat, as the meshes carry it) through the material's coordinate transform,
-// and that coordinate's change across a view pixel, scaled by the view's mip bias (set by
-// the upscalers; a gradient read takes no bias of its own). Call it where every fragment of
-// the quad still runs (before any discard or branch): screen derivatives.
-fn terrain_footprint(world: vec4<f32>, repeat: f32, uv_transform: mat3x3<f32>) -> TerrainFootprint {
-    let uv = (uv_transform * vec3(terrain_world_uv(world.xyz, repeat), 1.0)).xy;
+// The fragment's footprint: its texture coordinate from where it is (slope-compensated on
+// steep cliffs via `terrain_slope_uv`, exact planar `(x, -z) / repeat` on flat terrain)
+// through the material's coordinate transform, and that coordinate's change across a view
+// pixel, scaled by the view's mip bias (set by the upscalers; a gradient read takes no bias
+// of its own). Call it where every fragment of the quad still runs (before any discard or
+// branch): screen derivatives.
+fn terrain_footprint(world: vec4<f32>, world_normal: vec3<f32>, repeat: f32, uv_transform: mat3x3<f32>) -> TerrainFootprint {
+    let uv = (uv_transform * vec3(terrain_slope_uv(world.xyz, world_normal, repeat), 1.0)).xy;
     let mip_scale = exp2(view.mip_bias);
     return TerrainFootprint(uv, dpdx(uv) * mip_scale, dpdy(uv) * mip_scale);
 }

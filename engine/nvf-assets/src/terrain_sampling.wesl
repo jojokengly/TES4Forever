@@ -224,3 +224,17 @@ fn terrain_world_normal(tbn: mat3x3<f32>, n: vec3<f32>, flip: bool) -> vec3<f32>
 fn terrain_world_uv(world: vec3<f32>, repeat: f32) -> vec2<f32> {
     return vec2<f32>(world.x, -world.z) / repeat;
 }
+
+// Steep-slope compensated world UV (`B27`): preserves exact planar `(world.x, -world.z) / repeat`
+// on flat/moderate terrain (`abs(world_normal.y) >= 0.72`, zero change to flat FNV/Oblivion),
+// and smoothly projects vertical elevation `world.y` along the horizontal slope normal
+// `vec2(n.x, -n.z)` on steep cliffs (`abs(n.y) < 0.72`), eliminating horizontal stripe banding
+// with isotropic 1:1 vertical texel density and zero axis-flip seams.
+fn terrain_slope_uv(world: vec3<f32>, world_normal: vec3<f32>, repeat: f32) -> vec2<f32> {
+    let planar = vec2<f32>(world.x, -world.z);
+    let len = length(world_normal);
+    let n = select(vec3<f32>(0.0, 1.0, 0.0), world_normal / len, len > 1e-5);
+    let steep = smoothstep(0.72, 0.30, abs(n.y));
+    let slope_shift = vec2<f32>(n.x, -n.z) * (world.y * steep);
+    return (planar + slope_shift) / repeat;
+}

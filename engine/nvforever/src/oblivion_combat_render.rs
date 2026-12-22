@@ -433,6 +433,19 @@ fn handle_arrow_impacts(
             })
             .map(|(i, _)| i);
 
+        if req.placed_ref.is_some() {
+            // World-lodged recoverable arrow is now an interactive placed `AMMO` ref
+            // (`[E] Take Arrow`); despawn the transient flight visual to avoid duplicates.
+            if let Some(idx) = matched_idx {
+                let arrow = active.in_flight.remove(idx);
+                commands.entity(arrow.entity).try_despawn();
+            }
+            info!(
+                "oblivion combat render: arrow lodged as interactive ref {:?} nif={} pos=({:.1}, {:.1}, {:.1})",
+                req.placed_ref, req.nif_path, req.position[0], req.position[1], req.position[2]
+            );
+            continue;
+        }
         let entity = if let Some(idx) = matched_idx {
             let arrow = active.in_flight.remove(idx);
             if let Ok(mut tr) = transforms.get_mut(arrow.entity) {
@@ -522,6 +535,7 @@ fn spawn_shield_sparks(
                 color,
                 intensity: full_intensity,
                 range,
+                radius: 6.0,
                 shadow_maps_enabled: false,
                 ..default()
             },

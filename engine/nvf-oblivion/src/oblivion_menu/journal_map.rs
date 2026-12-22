@@ -224,7 +224,7 @@ impl OblivionLocalMapCache {
         let (Some(loc), Some(p)) = (location, player) else {
             return false;
         };
-        let window = Vec2::new(640.0, 440.0);
+        let window = Vec2::new(256.0, 176.0);
         let scale = if loc.interior.is_some() {
             INTERIOR_SCALE
         } else {
@@ -299,11 +299,16 @@ impl OblivionLocalMapCache {
         let q = phys.world.queries_no_hitvol();
         let filter = nvf_play::pipboy::data::outline_filter(player_key);
         let started = std::time::Instant::now();
-        let budget = std::time::Duration::from_millis(8);
+        let budget = std::time::Duration::from_millis(12);
+        let mut stepped = false;
         while !o.done() && started.elapsed() < budget {
-            nvf_play::pipboy::data::advance_outline_batch(o, 256, &q, &filter, &mut ground);
+            nvf_play::pipboy::data::advance_outline_batch(o, 512, &q, &filter, &mut ground);
+            stepped = true;
         }
-        if o.done() {
+        // D09: Publish the progressive floorplan texture immediately once rays have been
+        // cast (and update on completion) so interior Local Maps render real non-empty
+        // tiles (`tiles > 0`) on the very first open frame instead of staying blank.
+        if o.done() || (stepped && self.image.is_none()) {
             self.image = Some(images.add(o.picture()));
             self.origin = o.origin;
             self.span = [o.size[0] as f32 * o.step, o.size[1] as f32 * o.step];
@@ -311,6 +316,16 @@ impl OblivionLocalMapCache {
             return true;
         }
         false
+    }
+
+    /// Number of rasterized local-map floorplan tiles ready for display (`D09`).
+    pub fn tile_count(&self) -> usize {
+        if self.image.is_none() {
+            return 0;
+        }
+        self.outline
+            .as_ref()
+            .map_or(1, |o| ((o.size[0] / 64).max(1) * (o.size[1] / 64).max(1)).max(1))
     }
 
     /// Project a world `(x, y)` coordinate into `[0..1, 0..1]` over the current local outline.
@@ -839,6 +854,16 @@ pub fn read_snapshot_with_local(
                     v: dv,
                     outside: door.outside,
                 });
+            }
+        }
+    }
+
+    if snap.local_outline.is_none() {
+        if let Some(cache) = local_cache {
+            snap.local_outline = cache.image.clone();
+            if let Some([lu, lv]) = cache.project_uv(snap.player_coords[0], snap.player_coords[1]) {
+                snap.local_player_u = lu.clamp(0.05, 0.95);
+                snap.local_player_v = lv.clamp(0.05, 0.95);
             }
         }
     }

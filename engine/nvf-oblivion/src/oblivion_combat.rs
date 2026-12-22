@@ -245,6 +245,40 @@ pub struct OblivionArrowImpact {
     pub recoverable: bool,
     pub ammo_id: FormId,
     pub nif_path: String,
+    /// Placed interactive world `AMMO` reference when a non-enchanted arrow lodges in
+    /// world geometry (`[E] Take Arrow`, `B17`).
+    pub placed_ref: Option<FormId>,
+}
+
+/// Places a recoverable world-lodged arrow into `world` at `hit_pos` oriented along
+/// `vel` so the player can pick it back up via `[E] Take Arrow` (`B17`, `25 -> 24 -> 25`).
+pub fn place_lodged_world_arrow(
+    world: &mut fnv_sim::world::World,
+    shooter: FormId,
+    ammo_id: FormId,
+    hit_pos: [f32; 3],
+    vel: [f32; 3],
+) -> Option<FormId> {
+    let cell = world
+        .peek(shooter)
+        .and_then(|a| a.cell)
+        .or_else(|| world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
+    let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
+    let (at, rot) = if speed > 1e-4 {
+        let dir = [vel[0] / speed, vel[1] / speed, vel[2] / speed];
+        // Pull back 6 units along incoming flight so the shaft protrudes cleanly for `[E]` pickup.
+        let at = [
+            hit_pos[0] - dir[0] * 6.0,
+            hit_pos[1] - dir[1] * 6.0,
+            hit_pos[2] - dir[2] * 6.0,
+        ];
+        let yaw = dir[0].atan2(dir[1]);
+        let pitch = dir[2].clamp(-1.0, 1.0).asin();
+        (at, [pitch, 0.0, yaw])
+    } else {
+        (hit_pos, [0.0; 3])
+    };
+    world.place(ammo_id, cell, at, rot, 1).ok()
 }
 
 /// Request to play a manifest-verified Oblivion combat SFX (`sound\fx\...`).
@@ -1632,6 +1666,17 @@ fn step_oblivion_player_combat(
             if let Some(secs) = state.bow_draw_secs.as_mut() {
                 *secs += dt;
             }
+            // Novice Marksman (<25) drains fatigue while holding a bow drawn (`B18`).
+            if fnv_combat::oblivion::marksman_drains_fatigue_on_draw(state.skills.marksman) {
+                state.fatigue = (state.fatigue - 6.0 * dt).max(0.0);
+                if let Some(ch) = script
+                    .as_deref_mut()
+                    .and_then(|s| s.rt.as_mut())
+                    .and_then(|rt| rt.game.player.oblivion.as_mut())
+                {
+                    ch.fatigue = state.fatigue;
+                }
+            }
         } else if let Some(draw_secs) = state.bow_draw_secs.take() {
             if let Some(m) = magic.as_deref_mut() {
                 m.state.break_invisibility_on_action(false);
@@ -2121,12 +2166,13 @@ fn step_oblivion_arrows(
         Option<ResMut<HudMessage>>,
         Option<ResMut<crate::oblivion_actor_fire::OblivionActorFireStats>>,
     ),
-    (mut actor_hits, mut forced, mut impacts, mut sfx, mut sparks): (
+    (mut actor_hits, mut forced, mut impacts, mut sfx, mut sparks, mut ref_changed): (
         MessageWriter<ActorHit>,
         MessageWriter<nvf_play::combat::ForcedHitReaction>,
         MessageWriter<OblivionArrowImpact>,
         MessageWriter<OblivionCombatSfxRequest>,
         MessageWriter<OblivionShieldSparkRequest>,
+        MessageWriter<nvf_play::RefChanged>,
     ),
 ) {
     let dt = time.delta_secs();
@@ -2364,15 +2410,32 @@ fn step_oblivion_arrows(
                 }
             }
 
+            let placed_ref = if hit_actor.is_none() && !arrow.arrow_enchanted {
+                sim.as_deref_mut().and_then(|sim_st| {
+                    let placed = place_lodged_world_arrow(
+                        &mut sim_st.world,
+                        arrow.shooter,
+                        arrow.ammo_id,
+                        hit.point,
+                        arrow.vel,
+                    )?;
+                    ref_changed.write(nvf_play::RefChanged::new(placed.0));
+                    Some(placed)
+                })
+            } else {
+                None
+            };
+
             impacts.write(OblivionArrowImpact {
                 target: hit_actor,
                 position: hit.point,
                 damage: final_damage,
                 knocked_down: outcome.knocked_down,
                 paralyzed: outcome.paralyzed,
-                recoverable: outcome.recoverable,
+                recoverable: outcome.recoverable || placed_ref.is_some(),
                 ammo_id: arrow.ammo_id,
                 nif_path: arrow.nif_path,
+                placed_ref,
             });
             sfx.write(OblivionCombatSfxRequest {
                 path: bow_impact_sfx(if hit_actor.is_some() { 1 } else { 0 }),
@@ -2403,6 +2466,7 @@ fn step_oblivion_arrows(
                 recoverable: outcome.recoverable,
                 ammo_id: arrow.ammo_id,
                 nif_path: arrow.nif_path,
+                placed_ref: None,
             });
             sfx.write(OblivionCombatSfxRequest {
                 path: bow_impact_sfx(0),

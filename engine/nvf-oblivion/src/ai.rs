@@ -94,6 +94,10 @@ pub const HOSTILE_PROVOKED_RANGE: f32 = 2400.0;
 pub const HOSTILE_MELEE_STRIKE_RANGE: f32 = 128.0;
 /// Cooldown (seconds) between hostile enemy melee swings.
 pub const HOSTILE_ATTACK_COOLDOWN_SECS: f32 = 1.25;
+/// Stagger/recoil duration (seconds) when an enemy melee strike is blocked (`B23`).
+pub const BLOCK_RECOIL_STAGGER_SECS: f32 = 0.85;
+/// Knockdown stagger duration (seconds) on Master Block knockdown perk (`B23`).
+pub const BLOCK_KNOCKDOWN_STAGGER_SECS: f32 = 2.0;
 /// Interval (seconds) between combat pursuit path replans.
 pub const HOSTILE_REPATH_INTERVAL_SECS: f32 = 0.45;
 
@@ -154,6 +158,8 @@ pub struct OblivionNpcAiState {
     pub combat_target_player: bool,
     /// Remaining seconds before this enemy may launch its next melee swing.
     pub combat_attack_cooldown: f32,
+    /// Remaining stagger/recoil seconds after an attack was blocked (`B23`).
+    pub recoil_timer: f32,
     /// Remaining seconds before this pursuing enemy replans its path toward the player.
     pub combat_repath_cooldown: f32,
     /// Base melee damage dealt when this enemy strikes the player.
@@ -216,6 +222,7 @@ impl Default for OblivionNpcAiState {
             is_creature: false,
             combat_target_player: false,
             combat_attack_cooldown: 0.0,
+            recoil_timer: 0.0,
             combat_repath_cooldown: 0.0,
             attack_damage: 8.0,
             reported_goal_met_pkg: None,
@@ -490,6 +497,27 @@ impl OblivionAiSystemState {
                 true
             }
         }
+    }
+
+    /// Applies a block recoil, stagger, or knockdown interruption onto `actor`, halting
+    /// movement and delaying its next melee attack (`B23`).
+    pub fn apply_npc_recoil(&mut self, actor: FormId, reaction: &str) -> bool {
+        let Some(npc) = self.npcs.get_mut(&actor) else {
+            return false;
+        };
+        if npc.is_dead {
+            return false;
+        }
+        let duration = match reaction {
+            "knockdown" => BLOCK_KNOCKDOWN_STAGGER_SECS,
+            "recoil" | "stagger" => BLOCK_RECOIL_STAGGER_SECS,
+            _ => return false,
+        };
+        npc.recoil_timer = npc.recoil_timer.max(duration);
+        npc.combat_attack_cooldown = npc.combat_attack_cooldown.max(duration);
+        npc.path_waypoints.clear();
+        npc.waypoint_idx = 0;
+        true
     }
 }
 
@@ -1085,9 +1113,17 @@ fn step_scripted_ai_with_planner(
             if npc.combat_attack_cooldown > 0.0 {
                 npc.combat_attack_cooldown = (npc.combat_attack_cooldown - dt).max(0.0);
             }
+            if npc.recoil_timer > 0.0 {
+                npc.recoil_timer = (npc.recoil_timer - dt).max(0.0);
+            }
             if npc.combat_repath_cooldown > 0.0 {
                 npc.combat_repath_cooldown = (npc.combat_repath_cooldown - dt).max(0.0);
             }
+        }
+        if npc.recoil_timer > 0.0 {
+            npc.path_waypoints.clear();
+            npc.waypoint_idx = 0;
+            continue;
         }
 
         // Evaluate combat disposition FIRST so hostile detection and dynamic pursuit

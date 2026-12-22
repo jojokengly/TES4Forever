@@ -42,6 +42,133 @@ pub const OBLIVION_MAX_VISEME_WEIGHT: f32 = 1.0;
 /// Tolerance for treating a FaceGen coefficient as neutral zero `[design]`.
 const FACEGEN_NEUTRAL_EPSILON: f64 = 1e-6;
 
+/// Canonical Oblivion sex+age face texture age brackets present in
+/// `Oblivion - Textures - Compressed.bsa` (`head<race><f|m><10..60>.dds` + `_n.dds`).
+pub const OBLIVION_FACE_AGE_BRACKETS: [u8; 6] = [10, 20, 30, 40, 50, 60];
+
+/// Quantizes a FaceGen age estimate (in years) to one of Oblivion's 6 face-map
+/// brackets (`10`, `20`, `30`, `40`, `50`, `60`), defaulting non-finite values to `30`.
+pub fn oblivion_age_bracket(age_years: f32) -> u8 {
+    if !age_years.is_finite() {
+        return 30;
+    }
+    if age_years < 15.0 {
+        10
+    } else if age_years < 25.0 {
+        20
+    } else if age_years < 35.0 {
+        30
+    } else if age_years < 45.0 {
+        40
+    } else if age_years < 55.0 {
+        50
+    } else {
+        60
+    }
+}
+
+/// Estimates an Oblivion actor's age in years from combined FaceGen coefficients (`fg`)
+/// and the FaceGen `si.ctl` age control (`ctl_age`), falling back cleanly to `30.0`
+/// for neutral/absent data.
+pub fn estimate_oblivion_face_age(
+    fg: Option<&FaceGen>,
+    ctl_age: Option<&crate::facegen::OffsetControl>,
+) -> f32 {
+    let Some(fg) = fg else {
+        return 30.0;
+    };
+    if let Some(ctl) = ctl_age {
+        let project = |dir: &[f32], coeffs: &[f64], offset: f32| -> Option<f64> {
+            let n = dir.len().min(coeffs.len());
+            if n == 0 {
+                return None;
+            }
+            let mut norm2 = 0.0f64;
+            let mut dot = 0.0f64;
+            for i in 0..n {
+                let d = f64::from(dir[i]);
+                let c = sanitize_f64(coeffs[i]);
+                if d.is_finite() {
+                    norm2 += d * d;
+                    dot += d * c;
+                }
+            }
+            (norm2 > 1e-12).then(|| f64::from(offset) + dot / norm2)
+        };
+        let s = project(&ctl.shape, &fg.fggs, ctl.shape_offset);
+        let t = project(&ctl.texture, &fg.fgts, ctl.texture_offset);
+        let est = match (s, t) {
+            (Some(a), Some(b)) => 0.5 * (a + b),
+            (Some(a), None) | (None, Some(a)) => a,
+            (None, None) => 30.0,
+        };
+        if est.is_finite() {
+            return (est as f32).clamp(10.0, 65.0);
+        }
+    }
+    30.0
+}
+
+/// Resolves Oblivion's sex + age face diffuse & normal maps (`B34` Layer #2).
+///
+/// Given a race base face texture (e.g. `textures\characters\imperial\headhuman.dds`
+/// or `characters\darkelf\headdarkelf.dds`), derives `<stem><f|m><10..60>.dds` and
+/// checks `exists` (receiving normalized `textures\...` VFS paths). If the sex+age
+/// diffuse exists, returns `(diffuse, normal_if_exists)`; otherwise falls back to
+/// `(base_diffuse, base_normal_if_exists)` (handling races without age variants such
+/// as Khajiit and Dremora cleanly).
+pub fn resolve_oblivion_face_texture(
+    base_diffuse: &str,
+    female: bool,
+    age_years: f32,
+    exists: impl Fn(&str) -> bool,
+) -> (String, Option<String>) {
+    let bracket = oblivion_age_bracket(age_years);
+    let sex_ch = if female { 'f' } else { 'm' };
+    let norm = base_diffuse.trim().replace('/', "\\");
+    let stem = norm
+        .strip_suffix(".dds")
+        .or_else(|| norm.strip_suffix(".DDS"))
+        .unwrap_or(&norm);
+    // Strip any already-suffixed `<f|m><10|20|30|40|50|60>` so repeated calls stay idempotent.
+    let base_stem = if stem.len() >= 3 {
+        let tail = &stem[stem.len() - 3..];
+        let b = tail.as_bytes();
+        let is_sex = matches!(b[0].to_ascii_lowercase(), b'f' | b'm');
+        let is_age = matches!(&b[1..], b"10" | b"20" | b"30" | b"40" | b"50" | b"60");
+        if is_sex && is_age {
+            &stem[..stem.len() - 3]
+        } else {
+            stem
+        }
+    } else {
+        stem
+    };
+    let normal_beside = |path: &str| -> Option<String> {
+        let lower = path.to_ascii_lowercase();
+        let dot = lower.rfind('.')?;
+        Some(format!("{}_n{}", &path[..dot], &path[dot..]))
+    };
+    let candidate = format!("{base_stem}{sex_ch}{bracket}.dds");
+    let candidate_vfs = crate::resolve::texture_path(&candidate);
+    if exists(&candidate_vfs) {
+        let normal = normal_beside(&candidate)
+            .filter(|n| exists(&crate::resolve::texture_path(n)));
+        return (candidate, normal);
+    }
+    let fallback_normal = normal_beside(&norm)
+        .filter(|n| exists(&crate::resolve::texture_path(n)));
+    (norm, fallback_normal)
+}
+
+/// Derives the FaceGen `.egt` path sitting beside an Oblivion ear mesh NIF (`B34` Layer #3),
+/// e.g. `meshes\characters\darkelf\earsdarkelf.nif` -> `meshes\characters\darkelf\earsdarkelf.egt`.
+pub fn oblivion_ear_egt_path(ear_model_path: &str) -> Option<String> {
+    let norm = ear_model_path.trim().replace('/', "\\").to_ascii_lowercase();
+    let stem = norm.strip_suffix(".nif")?;
+    Some(format!("{stem}.egt"))
+}
+
 /// How an actor's `HCLR` RGB value is mapped to a hair tint multiplier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HairTintMode {

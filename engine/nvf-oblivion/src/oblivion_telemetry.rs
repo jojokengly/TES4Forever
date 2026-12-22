@@ -571,7 +571,11 @@ fn observe_actors_and_ecology(
                         .data
                         .actors
                         .get(&st.base)
-                        .is_some_and(|a| &a.sig == b"CREA");
+                        .is_some_and(|a| &a.sig == b"CREA")
+                        || sim
+                            .forms
+                            .sig(st.base)
+                            .is_some_and(|sig| &sig == b"CREA" || &sig == b"LVLC");
                     if !is_crea {
                         continue;
                     }

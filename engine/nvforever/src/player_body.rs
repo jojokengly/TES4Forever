@@ -2946,6 +2946,7 @@ fn consume_oblivion_combat_anim_and_attachments(
     player: Option<Res<Player>>,
     mut last_sheathe: Local<Option<(Entity, bool, fnv_combat::oblivion::OblivionWeaponKind)>>,
     mut bow_pose: Local<Option<Arc<Clip>>>,
+    mut bow_pose_third: Local<Option<Arc<Clip>>>,
     mut shield_block_loop_active: Local<bool>,
 ) {
     let third_layer = body.third_person_layer();
@@ -3069,11 +3070,57 @@ fn consume_oblivion_combat_anim_and_attachments(
             ) {
                 let palm = (affine(root) * first.animator.model_space(hand)).to_scale_rotation_translation().1;
                 let forward = Vec3::from_array(player.look_dir()).normalize_or(Vec3::Y);
-                let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
-                let up = right.cross(forward);
                 if let Ok(mut tr) = transforms.get_mut(holder) {
-                    tr.rotation = palm.inverse() * Quat::from_mat3(&Mat3::from_cols(forward, up, right));
+                    tr.translation = nvf_oblivion::combat_render::oblivion_bow_grip_translation(&first.animator.skel);
+                    tr.rotation = nvf_oblivion::combat_render::oblivion_bow_drawn_rotation(palm, forward);
                 }
+            }
+        }
+    }
+
+    // 1b. Drive 3P bow draw pose (`_male\bowattack.kf`) & orient drawn 3P bow identically
+    //     on `Bip01 L Hand` upright along aim forward (`B14`, `B15`, `B18`).
+    if let (Some(seconds), Some(cache)) = (obl.bow_draw_secs, parts.as_deref_mut()) {
+        let mut ctx = ActorCtx { cache, models: &mut models };
+        let path = if control.as_deref().is_some_and(|c| c.sneak) {
+            r"meshes\characters\_male\sneakbowattack.kf"
+        } else {
+            r"meshes\characters\_male\bowattack.kf"
+        };
+        if let Some(clip) = ctx.clip(path) {
+            let a = &mut b.third.animator;
+            if !bow_pose_third.as_ref().is_some_and(|old| Arc::ptr_eq(old, &clip)) {
+                a.restart(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
+            }
+            let index = a.want(&clip, TAG_ATTACK, 1.0, Mode::Once, ATTACK_FADE);
+            *bow_pose_third = Some(clip);
+            let layer = &mut a.layers[index];
+            layer.rate = 0.0;
+            let attach = bow_key(&layer.clip, "Attach", 8.0);
+            let hold = bow_key(&layer.clip, "Hold", 41.0);
+            layer.time = attach + (hold - attach) * crate::oblivion_combat_render::draw_fraction(seconds);
+        }
+    } else if let Some(clip) = bow_pose_third.take() {
+        for l in &mut b.third.animator.layers {
+            if l.tag == TAG_ATTACK && Arc::ptr_eq(&l.clip, &clip) {
+                l.rate = 1.0;
+                l.time = bow_key(&clip, "Release", 43.0);
+            }
+        }
+    }
+    let portrait_idle_bow =
+        nvf_assets::data::oblivion_game() && control.as_deref().is_some_and(|c| c.portrait.is_some());
+    let third_bow_drawn = control.as_deref().is_some_and(|c| c.weapon_out) || portrait_idle_bow;
+    if obl.active_weapon_kind() == fnv_combat::oblivion::OblivionWeaponKind::Bow && third_bow_drawn {
+        if let (Some(holder), Some(root), Some(player), Some(&hand)) = (
+            b.third.weapon_model, b.third.posed_root, player.as_deref(),
+            b.third.animator.skel.by_name.get("Bip01 L Hand"),
+        ) {
+            let palm = (affine(root) * b.third.animator.model_space(hand)).to_scale_rotation_translation().1;
+            let forward = Vec3::from_array(player.look_dir()).normalize_or(Vec3::Y);
+            if let Ok(mut tr) = transforms.get_mut(holder) {
+                tr.translation = nvf_oblivion::combat_render::oblivion_bow_grip_translation(&b.third.animator.skel);
+                tr.rotation = nvf_oblivion::combat_render::oblivion_bow_drawn_rotation(palm, forward);
             }
         }
     }
@@ -3215,11 +3262,13 @@ fn consume_oblivion_combat_anim_and_attachments(
             );
             if active_weapon_kind == fnv_combat::oblivion::OblivionWeaponKind::Bow {
                 if let Ok(mut tr) = transforms.get_mut(holder) {
-                    tr.rotation = if state_key.1 {
-                        nvf_oblivion::combat_render::oblivion_3p_bow_rotation()
+                    if state_key.1 {
+                        tr.translation = nvf_oblivion::combat_render::oblivion_bow_grip_translation(&b.third.animator.skel);
+                        tr.rotation = nvf_oblivion::combat_render::oblivion_3p_bow_rotation();
                     } else {
-                        Quat::IDENTITY
-                    };
+                        tr.translation = Vec3::ZERO;
+                        tr.rotation = Quat::IDENTITY;
+                    }
                 }
             }
             *last_sheathe = Some(state_key);
@@ -3734,18 +3783,20 @@ fn ensure_body(
                     && crate::weapons::oblivion_weapon_kind_for_prefix(m.prefix)
                         == Some(fnv_combat::oblivion::OblivionWeaponKind::Bow);
                 let mut mount = node;
-                if bow && rig.view == View::First {
-                    // Torch's grip translation in the 1P skeleton, relative to
-                    // the left palm. Weapon itself belongs to the right hand.
+                if bow && (rig.view == View::First || m.hands.in_hand) {
+                    // Both 1P and drawn 3P Oblivion bows mount on `Bip01 L Hand` with the
+                    // skeleton's `Torch` left-palm grip offset (`B14`, `B15`, `B21`).
                     if let Some(&hand) = rig.animator.skel.by_name.get("Bip01 L Hand") {
                         mount = hand;
-                        let skel = &rig.animator.skel;
-                        rig.weapon_root.translation = skel.by_name.get("Torch")
-                            .and_then(|&i| skel.locals.get(i))
-                            .map_or(Vec3::new(6.505, 1.369, -2.411), |t| t.translation);
+                        rig.weapon_root.translation =
+                            nvf_oblivion::combat_render::oblivion_bow_grip_translation(&rig.animator.skel);
                     }
-                } else if bow {
-                    rig.weapon_root.rotation *= nvf_oblivion::combat_render::oblivion_3p_bow_rotation();
+                    if rig.view == View::Third {
+                        rig.weapon_root.rotation = nvf_oblivion::combat_render::oblivion_3p_bow_rotation();
+                    }
+                } else if nvf_assets::data::oblivion_game() && rig.view == View::First {
+                    // B21: 1P melee/staff holder transform is strictly armor-invariant.
+                    rig.weapon_root = Transform::IDENTITY;
                 }
                 let holder = commands.spawn((Name::new(format!("Player weapon {path}")), rig.weapon_root, Visibility::Inherited)).id();
                 if bow && rig.view == View::First {
@@ -3827,7 +3878,7 @@ fn ensure_body(
                     info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
                 }
                 let mut shapes = 0usize;
-                let hide_oblivion_scb = nvf_assets::data::oblivion_game() && rig.view == View::First;
+                let hide_oblivion_scb = nvf_assets::data::oblivion_game() && (rig.view == View::First || m.hands.in_hand);
                 for s in &pm.shapes {
                     if hide_oblivion_scb {
                         let is_scb = |n: &str| {
@@ -4930,8 +4981,19 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
 
     // The frame's clips.
     let mut want: Vec<(Arc<ClipInfo>, u32, f32, Mode)> = Vec::with_capacity(8);
-    if let Some(c) = rig.clip(ctx, ClipKey::Idle(f.stance, f.limping, f.toddler)) {
-        want.push((c, TAG_IDLE, 1.0, Mode::Loop));
+    let first_inertia = f.inertia && rig.view == View::First;
+    let holding = if first_inertia { f.hands.phase == WeaponPhase::Drawing || (f.hands.in_hand && f.hands.phase != WeaponPhase::Holstering) } else { f.hands.in_hand && f.hands.phase != WeaponPhase::Drawing };
+    // In Oblivion, weapon stance clips (`onehandidle.kf`, `twohandidle.kf`, `bowidle.kf`, etc.)
+    // are full-body idles at priority 20 — the SAME priority as unarmed `idle.kf`. Pushing both
+    // blends the hanging-down unarmed arm 50/50 with the weapon pose, twisting melee blades
+    // backwards/upside-down into the wrist (`B19`, `B20`, `B21`). Omit unarmed `TAG_IDLE` when
+    // Oblivion holds a drawn weapon!
+    let skip_oblivion_unarmed_idle =
+        nvf_assets::data::oblivion_game() && (holding || (portrait_idle && rig.view == View::Third));
+    if !skip_oblivion_unarmed_idle {
+        if let Some(c) = rig.clip(ctx, ClipKey::Idle(f.stance, f.limping, f.toddler)) {
+            want.push((c, TAG_IDLE, 1.0, Mode::Loop));
+        }
     }
     let mut expected_speed = 0.0;
     let main_dir = f.dirs.map(|w| if w[0].1 >= w[1].1 { w[0].0 } else { w[1].0 });
@@ -4942,7 +5004,6 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // 0.15 s in the air lifted the eye 9 units on a hop off a slope [design: the owner's
     // fifth playtest, 2026-11-14: "jumping from crouch … looks like the character stands and
     // then jumps"; tenth: "sometimes still"; the trace `movement-inertia-trace-crouch-jump`].
-    let first_inertia = f.inertia && rig.view == View::First;
     let keep_crouch = f.crouch_jump && rig.view == View::First && f.stance == Stance::Sneak;
     if f.airborne >= AIRBORNE_LOOP && !keep_crouch {
         if let Some(c) = rig.clip(ctx, ClipKey::Jump(f.stance, f.drawn, main_dir, false)) {
@@ -4985,7 +5046,8 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // Asked for only after it, it was still fading in as the draw clip faded out, and the
     // arms-down idle showed through: the gun went down and came up again (seventh playtest).
     // Putting the weapon away the arms go to the arms-down pose under the clip instead (below).
-    let holding = if first_inertia { f.hands.phase == WeaponPhase::Drawing || (f.hands.in_hand && f.hands.phase != WeaponPhase::Holstering) } else { f.hands.in_hand && f.hands.phase != WeaponPhase::Drawing };
+    let oblivion_moving_drawn =
+        nvf_assets::data::oblivion_game() && f.dirs.is_some() && !f.aiming && want.iter().any(|(_, t, _, _)| (TAG_MOVE..TAG_MOVE + 4).contains(t));
     if portrait_idle && rig.view == View::Third {
         for tag in TAG_ATTACK..TAG_ATTACK + 3 {
             rig.animator.cut(tag);
@@ -4994,7 +5056,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         if let Some(c) = rig.clip(ctx, ClipKey::Aim(Stance::Stand, f.prefix, Aim::Level, false)) {
             want.push((c, TAG_AIM, 1.0, Mode::Loop));
         }
-    } else if holding {
+    } else if holding && !oblivion_moving_drawn {
         if f.aiming && blocks(f.prefix) {
             if let Some(c) = rig.clip(ctx, ClipKey::Block(f.stance, f.prefix)) {
                 want.push((c, TAG_AIM, 1.0, Mode::Loop));

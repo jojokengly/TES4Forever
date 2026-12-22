@@ -166,18 +166,18 @@ pub fn oblivion_leaf_card_size(
         || lower.contains("cedar")
         || lower.contains("deodar");
     if is_conifer {
-        let max_local = 38.0 / tree_scale;
-        let scaled = [raw_size[0] * 0.78, raw_size[1] * 0.78];
-        let peak = scaled[0].max(scaled[1]);
-        if peak > max_local && peak > 1e-6 {
-            let k = max_local / peak;
-            return [scaled[0] * k, scaled[1] * k];
-        }
-        return scaled;
+        // B28: Scale conifer card cap proportionally with `tree_size` instead of a fixed
+        // 38u cap that crushed 3480u Swamp Cypress / Redwood crowns to bare twigs, while
+        // still preventing oversized paddle cards.
+        let max_world = (tree_size * 0.085).clamp(48.0, 220.0);
+        let scaled = [raw_size[0] * 0.95, raw_size[1] * 0.95];
+        return fnv_spt::fit_card(scaled, max_world / tree_scale);
     }
-    // [design] Broadleaf species have large multi-spray maps, too. Preserve
-    // aspect ratio and cap their footprint independently of TREE height.
-    fnv_spt::fit_card(raw_size, 64.0 / tree_scale)
+    // B28: Broadleaf species preserve aspect ratio with a `tree_size`-proportional crown
+    // card cap so tall Ginkgo/Oak/Cottonwood canopies keep full lush coverage without
+    // spawning 400u billboard slabs.
+    let max_world = (tree_size * 0.095).clamp(64.0, 240.0);
+    fnv_spt::fit_card(raw_size, max_world / tree_scale)
 }
 
 /// Resolve an Oblivion terrain normal map when the exact `<stem>_n.dds` is absent:
@@ -335,10 +335,11 @@ fn installed_tamriel_leaf_cards() {
         let geometry = fnv_spt::generate(&tree);
         let scale = size / geometry.width().max(geometry.top()).max(1e-6);
         let mut max = 0.0f32;
+        let cap = (size * 0.095).clamp(64.0, 240.0) + 0.01;
         for leaf in &geometry.leaves {
             let card = oblivion_leaf_card_size(name, size, leaf.size, scale);
             max = max.max(leaf.size[0].max(leaf.size[1])*scale);
-            assert!(card[0].max(card[1])*scale <= 64.01, "{name}");
+            assert!(card[0].max(card[1])*scale <= cap, "{name}");
         }
         assert!(max > 175.0, "{name} should reproduce oversized cards");
         assert!(tree.fronds.uvs.is_empty());

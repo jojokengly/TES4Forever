@@ -640,7 +640,9 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
         put!("bound", wheel.selected_entry().is_some());
     }
     if matches!(id, "journal" | "local" | "world") {
-        let snap = crate::oblivion_menu::journal_map::read_snapshot(
+        let local_cache =
+            world.get_resource::<crate::oblivion_menu::journal_map::OblivionLocalMapCache>();
+        let snap = crate::oblivion_menu::journal_map::read_snapshot_with_local(
             world.get_resource(),
             world.get_resource(),
             world.get_resource(),
@@ -650,6 +652,7 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
             world
                 .get_resource::<OblivionMenuState>()
                 .and_then(|m| m.active_quest),
+            local_cache,
         );
         put!("active", snap.quests.iter().any(|q| q.is_active));
         if let Some(q) = snap.quests.iter().find(|q| q.is_active) {
@@ -662,7 +665,10 @@ pub(super) fn observe(world: &mut World, id: &str, out: &mut Map<String, Value>)
                 && (0.0..=1.0).contains(&snap.local_player_u)
                 && (0.0..=1.0).contains(&snap.local_player_v);
             put!("player_marker", valid);
-            put!("tiles", usize::from(snap.local_outline.is_some()));
+            let tiles = local_cache
+                .map(crate::oblivion_menu::journal_map::OblivionLocalMapCache::tile_count)
+                .unwrap_or_else(|| usize::from(snap.local_outline.is_some()));
+            put!("tiles", tiles);
         } else if id == "world" {
             let valid = snap.player_u.is_finite()
                 && snap.player_v.is_finite()

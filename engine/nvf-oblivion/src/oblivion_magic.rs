@@ -668,7 +668,7 @@ impl OblivionMagicRuntime {
     /// and `self.data`.
     pub fn register_custom_potion(
         &mut self,
-        sim: &SimState,
+        sim: &mut SimState,
         crafted: &fnv_game::oblivion_magic::CraftedAlchemyItem,
     ) -> Result<PotionDef, &'static str> {
         if crafted.effects.is_empty() {
@@ -721,11 +721,16 @@ impl OblivionMagicRuntime {
             name,
             model_path: String::new(),
             icon_path,
-            weight: 0.5,
+            weight: if crafted.weight.is_finite() && crafted.weight > 0.0 {
+                crafted.weight
+            } else {
+                0.5
+            },
             value: crafted.value.max(1),
             flags: 0,
             effects,
         };
+        sim.world.register_custom_item(form_id, def.weight, def.value);
         self.custom_potions.insert(form_id, def.clone());
         if let Some(d) = self.data.as_mut() {
             d.potions.insert(form_id, def.clone());

@@ -2514,8 +2514,52 @@ pub fn coc(sim: &SimState, name: &str) -> Result<(Travel, String), String> {
         return Err("coc <cell>".into());
     }
     let refs = sim.refs;
-    let cell = refs.cell_edids.get(&name.to_ascii_lowercase()).copied().or_else(|| parse_form_id(name).filter(|c| refs.by_cell.contains_key(c))).ok_or_else(|| format!("No cell named {name}"))?;
-    let spot = crate::player::safe::cell_spot(refs, cell.0).ok_or_else(|| format!("{name} has no marker or door to arrive at"))?;
+    let lower = name.to_ascii_lowercase();
+    let spot_for = |cell: FormId| -> Option<crate::player::safe::Spot> {
+        crate::player::safe::cell_spot(refs, cell.0).or_else(|| {
+            // Safe fallback for Oblivion cells lacking COCMarkerHeading / XMarker / doors
+            // (e.g. `Chorrol`): arrive above the first non-deleted placement in the cell (`B26`).
+            let ids = refs.by_cell.get(&cell)?;
+            let (pid, placed) = ids
+                .iter()
+                .filter_map(|id| Some((*id, refs.get(*id)?)))
+                .find(|(_, p)| p.pos.iter().all(|v| v.is_finite()) && p.pos[2] > -1.0e5)?;
+            Some(crate::player::safe::Spot {
+                feet: [placed.pos[0], placed.pos[1], placed.pos[2] + 16.0],
+                heading: placed.rot[2],
+                source: crate::player::safe::Source::Marker(pid.0),
+            })
+        })
+    };
+    let cell = refs
+        .cell_edids
+        .get(&lower)
+        .copied()
+        .filter(|&c| spot_for(c).is_some())
+        .or_else(|| parse_form_id(name).filter(|c| refs.by_cell.contains_key(c)))
+        .or_else(|| {
+            // B26: Oblivion alias & prefix resolution (e.g. `ICMarketDistrict` ->
+            // `ICMarketDistrict01`, `WeynonPriory` -> `WeynonPrioryExterior`/`House`,
+            // shortest matching cell EDID with a valid arrival spot).
+            for suffix in ["01", "exterior", "exterior01", "house"] {
+                if let Some(&c) = refs.cell_edids.get(&format!("{lower}{suffix}")) {
+                    if spot_for(c).is_some() {
+                        return Some(c);
+                    }
+                }
+            }
+            let mut matches: Vec<(&String, FormId)> = refs
+                .cell_edids
+                .iter()
+                .filter(|(k, _)| k.starts_with(&lower))
+                .map(|(k, &v)| (k, v))
+                .collect();
+            matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+            matches.into_iter().find(|(_, c)| spot_for(*c).is_some()).map(|(_, c)| c)
+        })
+        .or_else(|| refs.cell_edids.get(&lower).copied())
+        .ok_or_else(|| format!("No cell named {name}"))?;
+    let spot = spot_for(cell).ok_or_else(|| format!("{name} has no marker or door to arrive at"))?;
     let world = refs.cell_world.get(&cell).map(|w| w.0);
     let t = Travel { world, interior: if world.is_some() { None } else { Some(cell.0) }, feet: spot.feet, heading_deg: spot.heading.to_degrees(), pitch_deg: None };
     Ok((t, name.to_string()))
@@ -2547,16 +2591,31 @@ fn center_on(d: &PlayData, world: u32, x: &str, y: &str) -> Result<(Travel, Stri
     // Only a cell the worldspace itself has: physics stands on a worldspace's own land,
     // not its parent's (`PhysState::set_world`).
     let cell = ws.grid.get(&g).and_then(|c| d.index.cells.get(c)).ok_or_else(|| format!("No exterior cell at {name}"))?;
-    let land = cell.land.and_then(|_| {
-        let ids = fnv_world::land_surface::land_ids(g, |n| ws.grid.get(&n).and_then(|c| d.index.cells.get(c)).and_then(|c| c.land));
-        fnv_world::land_surface::load_surface(d.lo, d.schema, &ids, crate::smooth_terrain::spec())?.height_at(CELL_CENTRE, CELL_CENTRE)
+    let sample_land = |at: (i32, i32)| -> Option<f32> {
+        let c = ws.grid.get(&at).and_then(|c| d.index.cells.get(c))?;
+        c.land?;
+        let ids = fnv_world::land_surface::land_ids(at, |n| ws.grid.get(&n).and_then(|c| d.index.cells.get(c)).and_then(|c| c.land));
+        fnv_world::land_surface::load_surface(d.lo, d.schema, &ids, crate::smooth_terrain::spec())?
+            .height_at(CELL_CENTRE, CELL_CENTRE)
+            .filter(|h| h.is_finite() && *h > -1.0e5)
+    };
+    let land = sample_land(g).or_else(|| {
+        // B26: When a cell lacks its own LAND record, probe immediate neighbor cells so
+        // `cow` clamps onto nearby terrain height instead of dropping into void/glitch Z.
+        [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)]
+            .into_iter()
+            .find_map(|(dx, dy)| sample_land((g.0 + dx, g.1 + dy)))
     });
-    // A cell without landscape: the worldspace's default land height.
-    let land = land.or(ws.default_land_height).unwrap_or(0.0);
+    // A cell without landscape: the worldspace's default land height (ignoring sentinel void).
+    let land = land
+        .or_else(|| ws.default_land_height.filter(|h| h.is_finite() && *h > -1.0e5))
+        .unwrap_or(0.0);
     // Water over the land there: on its surface, not on the bed [hypothesis: where the
-    // original puts the player is undocumented].
+    // original puts the player is undocumented]. Add safe landing clearance above terrain
+    // on Oblivion so `cow` never clips beneath steep landscape triangles (`B26`).
     let water = cell.has_water().then(|| cell.water_height.or(ws.default_water_height)).flatten().filter(|w| w.abs() < 1.0e6);
-    let z = water.map_or(land, |w| land.max(w));
+    let clearance = if nvf_assets::data::oblivion_game() { 32.0 } else { 0.0 };
+    let z = water.map_or(land, |w| land.max(w)) + clearance;
     Ok((Travel { world: Some(world), interior: None, feet: grid_centre(g, z), heading_deg: 0.0, pitch_deg: None }, name))
 }
 

@@ -2411,6 +2411,7 @@ fn on_submenu_action_click(
                             let _ = s.world.add_item(FormId::PLAYER_REF, prev, 1);
                         }
                         rt_magic.unregister_custom_potion(out_id);
+                        s.world.unregister_custom_item(out_id);
                         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                         al.status = Some("Ingredient removal failed; aborting.".to_string());
                         overlay.revision = overlay.revision.wrapping_add(1);
