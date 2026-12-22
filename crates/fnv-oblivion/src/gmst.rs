@@ -215,6 +215,7 @@ pub const CANONICAL_OBLIVION_GMSTS: &[(&str, StaticGmstValue)] = &[
     ("fDamageToArmorPercentage", StaticGmstValue::Float(9.0)),
     ("fRepairArmorerBase", StaticGmstValue::Float(0.0)),
     ("fRepairArmorerMult", StaticGmstValue::Float(1.0)),
+    ("fRepairStrengthMult", StaticGmstValue::Float(0.1)),
     ("fRepairSkillBreakBase", StaticGmstValue::Float(30.0)),
     ("fRepairSkillBreakMult", StaticGmstValue::Float(-0.2)),
     ("fPerkLightArmorMasterRatingMult", StaticGmstValue::Float(1.5)),

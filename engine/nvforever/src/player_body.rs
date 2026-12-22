@@ -2798,8 +2798,8 @@ fn toggle_iron_sights(input: nvf_play::bindings::ControlInput, mut body: ResMut<
     }
 }
 
-/// Returns `true` for Oblivion `_1stperson` mesh shapes that should stay visible so
-/// forearms, sleeves, hands, and gauntlets remain drawn around `Camera01`.
+/// Returns `true` for Oblivion `_1stperson` mesh shapes that belong strictly to arms,
+/// forearms, sleeves, hands, gauntlets, gloves, cuffs, or wrists (excluding torso-only shapes).
 /// [observed: `Oblivion - Meshes.bsa` `_1stperson\skeleton.nif` / `obl-w7-asset-manifest.md`]
 pub fn oblivion_keeps_first_person_shape(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
@@ -4424,11 +4424,36 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                     info!("player First rig part {} {}: no Arms shape, the arm partitions of {cut:?} are drawn", p.form, p.model);
                 }
                 let oblivion = nvf_assets::data::oblivion_game();
+                let mut obl_torso_stripped: Vec<String> = Vec::new();
+                if oblivion {
+                    for (si, s) in u.part.shapes.iter().enumerate() {
+                        let Some(name) = s.name.as_deref() else { continue };
+                        if !is_first_person_shape(name)
+                            && !cut.contains(&name.to_string())
+                            && s.partitions.is_empty()
+                            && name.to_ascii_lowercase().contains("upperbody")
+                        {
+                            let bones = s.skin.as_ref().map_or(&[][..], |(_, names)| names.as_slice());
+                            let cpu = part_mesh(u, si, &ctx.models.meshes);
+                            if let Some(arm_mesh) = nvf_oblivion::combat_render::oblivion_arm_only_mesh(
+                                cpu,
+                                bones,
+                                first_person::is_arm_bone,
+                            ) {
+                                u.meshes[si] = Some(ctx.models.meshes.add(arm_mesh));
+                                cut.push(name.to_string());
+                            } else {
+                                obl_torso_stripped.push(name.to_string());
+                            }
+                        }
+                    }
+                }
                 let hide = u.part.shapes.iter().filter_map(|s| {
                     s.name.clone().filter(|n| {
-                        !is_first_person_shape(n)
-                            && !cut.contains(n)
-                            && !(oblivion && oblivion_keeps_first_person_shape(n))
+                        obl_torso_stripped.contains(n)
+                            || (!is_first_person_shape(n)
+                                && !cut.contains(n)
+                                && !(oblivion && oblivion_keeps_first_person_shape(n)))
                     })
                 });
                 u.hidden_shapes.extend(hide);
@@ -6192,6 +6217,14 @@ fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&m
         }
         for p in &third.weapon_parts {
             commands.entity(p.entity).insert(Seen::layer(seen.weapon_part(p)));
+        }
+        if nvf_assets::data::oblivion_game() {
+            // B16: In Oblivion, explicitly hide the 3P rig root when 1P body is OFF so no
+            // torso, legs, or attached third-person shapes ever render when looking down.
+            let third_vis = if seen.body { Visibility::Inherited } else { Visibility::Hidden };
+            if let Ok(mut v) = visibility.get_mut(third.root) {
+                v.set_if_neq(third_vis);
+            }
         }
         third.seen = Some(seen);
         debug!("player body: the camera sees {seen:?} of the body");

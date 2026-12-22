@@ -10,7 +10,7 @@
 
 use super::assets::{paths, OblivionBsaAssets};
 use super::barter_model::{
-    build_barter_rows, resolve_selected_barter_row, BarterRowKey,
+    build_barter_rows_with_context, resolve_selected_barter_row, BarterPricingContext, BarterRowKey,
 };
 use super::repair_recharge::{
     collect_rechargeable_items, collect_repairable_items, execute_hammer_repair_batch,
@@ -188,6 +188,7 @@ pub struct BarterLive {
     /// Non-depleting per-transaction merchant gold cap [documented: UESP Oblivion:Commerce].
     pub merchant_gold_cap: u32,
     pub merchant_mercantile: u8,
+    pub merchant_luck: u8,
     pub buy_tab: bool,
     /// Haggle slider position in `0..=40` (`0` = base prices, `40` = max haggle).
     pub haggle_slider: u8,
@@ -945,25 +946,77 @@ fn actor_level_for_service(g: &fnv_game::game::Game<'_>, actor: FormId) -> u32 {
     }
 }
 
+/// Decodes real TES4 `NPC_` barter gold (`ACBS`), Mercantile skill (`DATA.skills[17]`),
+/// and Luck (`DATA.attrs[7]`) directly from the loaded ESM/ESP records when available.
+fn decode_tes4_merchant_stats(
+    lo: &fnv_esm::LoadOrder,
+    base_id: FormId,
+) -> Option<(Option<u32>, Option<u8>, Option<u8>)> {
+    let defs = lo.index.get(&base_id.0)?;
+    let last = defs.last()?;
+    let rec = lo.records[last.plugin as usize][last.ordinal as usize];
+    if &rec.header.sig != b"NPC_" {
+        return None;
+    }
+    let subs = rec.subrecords().ok()?;
+    let mut barter_gold = None;
+    let mut mercantile = None;
+    let mut luck = None;
+    for s in &subs {
+        match &s.sig {
+            b"ACBS" if s.data.len() >= 10 => {
+                let gold = u16::from_le_bytes([s.data[8], s.data[9]]);
+                if gold > 0 {
+                    barter_gold = Some(u32::from(gold));
+                }
+            }
+            b"DATA" if s.data.len() >= 33 => {
+                // TES4 NPC_.DATA: 4 bytes (armorer..), then 21 skill bytes (index 17 = Mercantile),
+                // then 8 attribute bytes (index 7 = Luck).
+                mercantile = Some(s.data[4 + 17]);
+                luck = Some(s.data[25 + 7]);
+            }
+            _ => {}
+        }
+    }
+    Some((barter_gold, mercantile, luck))
+}
+
 fn merchant_caps_for_actor(
     g: &fnv_game::game::Game<'_>,
+    lo: Option<&fnv_esm::LoadOrder>,
     actor: FormId,
     player_mercantile: u8,
     extra_barter_gold: u32,
-) -> (u32, u8) {
+) -> (u32, u8, u8) {
     let lvl = actor_level_for_service(g, actor);
     let svc = g.services(actor);
-    // [design] GameData does not currently decode TES4 NPC_.AIDT.barter_gold directly;
-    // scale per-transaction cap by actor level + active service flags + invested gold.
-    let base_cap = if svc == 0 {
-        50u32
-    } else {
-        (50u32 + lvl.saturating_mul(25)).clamp(100, 1200)
-    };
+    let base_id = actor_base_form(g, actor);
+    let decoded = lo.and_then(|lo| decode_tes4_merchant_stats(lo, base_id));
+    let base_cap = decoded
+        .and_then(|(gold, _, _)| gold)
+        .unwrap_or_else(|| {
+            if svc == 0 {
+                50u32
+            } else {
+                (50u32 + lvl.saturating_mul(25)).clamp(100, 1200)
+            }
+        });
     let invested = g.oblivion_scripts.investment_gold.max(0) as u32;
     let master_bonus = if player_mercantile >= 100 { extra_barter_gold } else { 0 };
-    let merchant_merc = (15u32 + lvl.saturating_mul(3)).min(95) as u8;
-    (base_cap.saturating_add(invested).saturating_add(master_bonus), merchant_merc)
+    let merchant_merc = decoded
+        .and_then(|(_, m, _)| m)
+        .filter(|&m| m > 0)
+        .unwrap_or_else(|| (15u32 + lvl.saturating_mul(3)).min(95) as u8);
+    let merchant_luck = decoded
+        .and_then(|(_, _, l)| l)
+        .filter(|&l| l > 0)
+        .unwrap_or(50);
+    (
+        base_cap.saturating_add(invested).saturating_add(master_bonus),
+        merchant_merc,
+        merchant_luck,
+    )
 }
 
 fn actor_spell_list_for_sale(
@@ -1244,6 +1297,7 @@ fn open_submenus(
     mut overlay: ResMut<OblivionSubmenuOverlay>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
+    play_world: Option<Res<nvf_play::PlayWorld>>,
     magic_rt: Option<Res<crate::oblivion_magic::OblivionMagicRuntime>>,
     cache: Res<OblivionMenuCache>,
     gmsts: Option<Res<OblivionGmsts>>,
@@ -1299,14 +1353,25 @@ fn open_submenus(
         }
         OpenOblivionSubmenu::Barter { actor, name } => {
             let disp = g.map_or(50, |g| live_oblivion_disposition(g, actor));
-            let (merchant_gold_cap, merchant_mercantile) = g.map_or(
-                (if mercantile >= 100 { 100 + extra_barter_gold } else { 100 }, 25),
-                |g| merchant_caps_for_actor(g, actor, mercantile, extra_barter_gold),
+            let lo = play_world.as_deref().map(|pw| pw.0.lo);
+            let (merchant_gold_cap, merchant_mercantile, merchant_luck) = g.map_or(
+                (if mercantile >= 100 { 100 + extra_barter_gold } else { 100 }, 50, 50),
+                |g| merchant_caps_for_actor(g, lo, actor, mercantile, extra_barter_gold),
             );
+            let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+            let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+            let ctx = BarterPricingContext {
+                player_mercantile: mercantile,
+                merchant_mercantile,
+                merchant_luck,
+                disposition: disp,
+                haggle_slider: 0,
+                merchant_gold_cap,
+            };
             let initial_key = sim
                 .as_deref()
                 .and_then(|s| {
-                    build_barter_rows(s, true, actor, mercantile, 0, merchant_gold_cap)
+                    build_barter_rows_with_context(s, true, actor, ctx, gmst_ref)
                         .into_iter()
                         .next()
                         .map(|r| r.key)
@@ -1316,6 +1381,7 @@ fn open_submenus(
                 merchant_name: name,
                 merchant_gold_cap,
                 merchant_mercantile,
+                merchant_luck,
                 buy_tab: true,
                 haggle_slider: 0,
                 selected: 0,
@@ -1937,13 +2003,26 @@ fn on_submenu_action_click(
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuTab));
                 b.buy_tab = buy;
                 b.selected = 0;
+                if let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+                    b.disposition = live_oblivion_disposition(g, b.actor);
+                }
                 let p_merc = script
                     .as_deref()
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
+                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let ctx = BarterPricingContext {
+                    player_mercantile: p_merc,
+                    merchant_mercantile: b.merchant_mercantile,
+                    merchant_luck: b.merchant_luck,
+                    disposition: b.disposition,
+                    haggle_slider: b.haggle_slider,
+                    merchant_gold_cap: b.merchant_gold_cap,
+                };
                 b.selected_key = sim.as_deref().and_then(|s| {
-                    build_barter_rows(s, b.buy_tab, b.actor, p_merc, b.haggle_slider, b.merchant_gold_cap)
+                    build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref)
                         .into_iter()
                         .next()
                         .map(|r| r.key)
@@ -1961,13 +2040,26 @@ fn on_submenu_action_click(
             if let Some(ActiveOblivionSubmenu::Barter(b)) = overlay.active.as_mut() {
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuFocus));
                 b.selected = idx;
+                if let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+                    b.disposition = live_oblivion_disposition(g, b.actor);
+                }
                 let p_merc = script
                     .as_deref()
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
+                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let ctx = BarterPricingContext {
+                    player_mercantile: p_merc,
+                    merchant_mercantile: b.merchant_mercantile,
+                    merchant_luck: b.merchant_luck,
+                    disposition: b.disposition,
+                    haggle_slider: b.haggle_slider,
+                    merchant_gold_cap: b.merchant_gold_cap,
+                };
                 b.selected_key = sim.as_deref().and_then(|s| {
-                    build_barter_rows(s, b.buy_tab, b.actor, p_merc, b.haggle_slider, b.merchant_gold_cap)
+                    build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref)
                         .get(idx)
                         .map(|r| r.key.clone())
                 });
@@ -1975,6 +2067,9 @@ fn on_submenu_action_click(
         }
         SubmenuAction::BarterTransact => {
             if let Some(ActiveOblivionSubmenu::Barter(b)) = overlay.active.as_mut() {
+                if let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+                    b.disposition = live_oblivion_disposition(g, b.actor);
+                }
                 let (p_merc, p_luck) = script
                     .as_deref()
                     .and_then(|s| s.rt.as_ref())
@@ -1985,7 +2080,7 @@ fn on_submenu_action_click(
                             o.attribute(OblivionAttribute::Luck),
                         )
                     });
-                let accepted = uesp_haggle_accepted_with_gmst(p_merc, p_luck, b.merchant_mercantile, 50, b.disposition, b.haggle_slider, barter_g);
+                let accepted = uesp_haggle_accepted_with_gmst(p_merc, p_luck, b.merchant_mercantile, b.merchant_luck, b.disposition, b.haggle_slider, barter_g);
                 if !accepted {
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                     // UESP: rejected barter offer lowers merchant disposition by -1.
@@ -2003,13 +2098,22 @@ fn on_submenu_action_click(
                     let source = if b.buy_tab { b.actor } else { FormId::PLAYER_REF };
                     let dest = if b.buy_tab { FormId::PLAYER_REF } else { b.actor };
                     // Rebuild stable sorted rows and validate selected identity before debit (`P1-B2`).
-                    let rows = build_barter_rows(
+                    let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+                    let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                    let ctx = BarterPricingContext {
+                        player_mercantile: p_merc,
+                        merchant_mercantile: b.merchant_mercantile,
+                        merchant_luck: b.merchant_luck,
+                        disposition: b.disposition,
+                        haggle_slider: b.haggle_slider,
+                        merchant_gold_cap: b.merchant_gold_cap,
+                    };
+                    let rows = build_barter_rows_with_context(
                         s,
                         b.buy_tab,
                         b.actor,
-                        p_merc,
-                        b.haggle_slider,
-                        b.merchant_gold_cap,
+                        ctx,
+                        gmst_ref,
                     );
                     let Some((resolved_idx, row)) =
                         resolve_selected_barter_row(&rows, b.selected_key.as_ref(), b.selected)
@@ -3336,23 +3440,28 @@ fn draw_submenu_overlay(
             }
             ActiveOblivionSubmenu::Barter(b) => {
                 // Stable sorted row model — NEVER substitutes player stock when merchant is empty (`P1-B2`).
+                let disp = script
+                    .as_deref()
+                    .and_then(|s| s.rt.as_ref())
+                    .map_or(b.disposition, |rt| live_oblivion_disposition(&rt.game, b.actor));
                 let p_merc = script
                     .as_deref()
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
+                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let ctx = BarterPricingContext {
+                    player_mercantile: p_merc,
+                    merchant_mercantile: b.merchant_mercantile,
+                    merchant_luck: b.merchant_luck,
+                    disposition: disp,
+                    haggle_slider: b.haggle_slider,
+                    merchant_gold_cap: b.merchant_gold_cap,
+                };
                 let rows = sim
                     .as_deref()
-                    .map(|s| {
-                        build_barter_rows(
-                            s,
-                            b.buy_tab,
-                            b.actor,
-                            p_merc,
-                            b.haggle_slider,
-                            b.merchant_gold_cap,
-                        )
-                    })
+                    .map(|s| build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref))
                     .unwrap_or_default();
                 let selected = resolve_selected_barter_row(&rows, b.selected_key.as_ref(), b.selected)
                     .map(|(i, _)| i)

@@ -331,14 +331,15 @@ pub fn answer(
     let feet = player.map(|c| c.feet);
     let outdoors = (!indoors).then_some(location.world);
     let cell = location.interior.or_else(|| sim.refs.world_cell_at(FormId(location.world), feet?).map(|c| c.0));
-    let place = match script.as_ref().and_then(|s| s.rt.as_ref()) {
-        // As the scripts left the flags (SetCellFlag, SetWorldspaceFlag).
-        Some(rt) => rt.game.place_forbids_travel(cell.map(FormId), outdoors.map(FormId)),
-        None => fnv_game::fast_travel::place_forbids(
-            cell.and_then(|c| world.index.cells.get(&c)).map_or(0, |c| c.data_flags.into()),
-            outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
-        ),
-    };
+    let place = (nvf_assets::data::oblivion_game() && indoors)
+        || match script.as_ref().and_then(|s| s.rt.as_ref()) {
+            // As the scripts left the flags (SetCellFlag, SetWorldspaceFlag).
+            Some(rt) => rt.game.place_forbids_travel(cell.map(FormId), outdoors.map(FormId)),
+            None => fnv_game::fast_travel::place_forbids(
+                cell.and_then(|c| world.index.cells.get(&c)).map_or(0, |c| c.data_flags.into()),
+                outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
+            ),
+        };
     let distance = setting_f32(&sim, ["fHostileActorExteriorDistance", "fHostileActorInteriorDistance"][usize::from(indoors)]).unwrap_or(HOSTILE_DISTANCE[usize::from(indoors)]);
     let script_block = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.fast_travel.travel_disabled);
     let mut hostile = None;
@@ -556,12 +557,23 @@ pub fn go(
         let interior = if world.is_some() { None } else { dest.cell.map(|c| c.0) };
         (world, interior, dest.pos, dest.rot, dest.id.0, dest.cell.map(|c| c.0))
     };
-    let distance = distance_to(st, &phys, &location, world, dest_pos);
+    let distance = if nvf_assets::data::oblivion_game() && location.interior.is_none() {
+        phys.player.as_ref().map_or(0.0, |c| {
+            ((dest_pos[0] - c.feet[0]).powi(2)
+                + (dest_pos[1] - c.feet[1]).powi(2)
+                + (dest_pos[2] - c.feet[2]).powi(2))
+            .sqrt()
+        })
+    } else {
+        distance_to(st, &phys, &location, world, dest_pos)
+    };
     let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
     // In a co-op game no time passes either: the clock is every player's (host or guest).
     let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
-    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
+    // Oblivion (T241): 17,640u at TimeScale 30 advances GameHour by +1.00h (147 u/s effective).
+    let travel_walk = if nvf_assets::data::oblivion_game() { 147.0 } else { crate::player::MoveSpeeds::OBSERVED.walk };
+    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, travel_walk, scale);
     let travel = Travel { world, interior, feet: dest_pos, heading_deg: crate::activate::outcome::heading_deg(dest_rot), pitch_deg: None };
     info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",

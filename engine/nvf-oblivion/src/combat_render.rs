@@ -114,6 +114,60 @@ pub fn take_pending_anim(anims: &mut PendingOblivionCombatAnims) -> Option<Obliv
 
 
 
+/// Filters a skinned Oblivion `UpperBody` mesh (`s.partitions.is_empty()`) down to ONLY
+/// triangles weighted to arm/hand bones (`is_arm_bone`) so first-person sleeves/arms stay
+/// drawn while torso/chest/pelvis geometry is stripped when `Show first-person body` is OFF (`B16`).
+pub fn oblivion_arm_only_mesh(
+    cpu: &Mesh,
+    bones: &[String],
+    is_arm_bone: impl Fn(&str) -> bool,
+) -> Option<Mesh> {
+    let (
+        Some(bevy::mesh::VertexAttributeValues::Uint16x4(joints)),
+        Some(bevy::mesh::VertexAttributeValues::Float32x4(weights)),
+    ) = (
+        cpu.attribute(Mesh::ATTRIBUTE_JOINT_INDEX),
+        cpu.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT),
+    )
+    else {
+        return None;
+    };
+    let is_arm_vert = |v: u32| -> bool {
+        let Some(j) = joints.get(v as usize) else {
+            return false;
+        };
+        let Some(w) = weights.get(v as usize) else {
+            return false;
+        };
+        let Some(k) = (0..4).max_by(|&a, &b| w[a].total_cmp(&w[b])) else {
+            return false;
+        };
+        bones
+            .get(usize::from(j[k]))
+            .is_some_and(|b| is_arm_bone(b))
+    };
+    let raw_indices: Vec<u32> = match cpu.indices() {
+        Some(bevy::mesh::Indices::U32(v)) => v.clone(),
+        Some(bevy::mesh::Indices::U16(v)) => v.iter().map(|&i| u32::from(i)).collect(),
+        None => return None,
+    };
+    let mut kept = Vec::with_capacity(raw_indices.len());
+    for tri in raw_indices.as_chunks::<3>().0 {
+        let arm_count = usize::from(is_arm_vert(tri[0]))
+            + usize::from(is_arm_vert(tri[1]))
+            + usize::from(is_arm_vert(tri[2]));
+        if arm_count >= 2 {
+            kept.extend_from_slice(tri);
+        }
+    }
+    if kept.is_empty() || kept.len() == raw_indices.len() {
+        return (!kept.is_empty()).then(|| cpu.clone());
+    }
+    let mut filtered = cpu.clone();
+    filtered.insert_indices(bevy::mesh::Indices::U32(kept));
+    Some(filtered)
+}
+
 /// Returns the vertex count of `mesh` only when its vertex buffers are still readable
 /// in `MAIN_WORLD` (preventing Bevy's `ExtractedToRenderWorld` panic on GPU-only meshes).
 pub fn mesh_vertex_count_if_readable(mesh: &Mesh) -> Option<usize> {

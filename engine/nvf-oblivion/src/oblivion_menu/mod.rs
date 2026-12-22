@@ -265,6 +265,8 @@ pub fn install(app: &mut App) {
         .init_resource::<journal_map::OblivionLocalMapCache>()
         .add_observer(journal_map::on_journal_sub_tab_click)
         .add_observer(journal_map::on_fast_travel_pin_click)
+        .add_observer(journal_map::on_fast_travel_popup_click)
+        .add_observer(journal_map::on_map_zoom_click)
         .add_observer(journal_map::on_local_door_pin_click)
         .add_observer(journal_map::on_undiscovered_pin_click)
         .add_systems(
@@ -273,7 +275,13 @@ pub fn install(app: &mut App) {
                 open_hotkeys
                     .run_if(is_oblivion)
                     .run_if(in_state(PlayState::Playing)),
-                (journal_keys, journal_map::handle_map_pan_zoom, field_wheel, draw_journal)
+                (
+                    journal_map::handle_fast_travel_popup_keys,
+                    journal_keys,
+                    journal_map::handle_map_pan_zoom,
+                    field_wheel,
+                    draw_journal,
+                )
                     .chain()
                     .run_if(is_oblivion),
             )
@@ -437,8 +445,11 @@ fn dispatch_inventory_item_action(
 /// Keyboard input handler while the Oblivion parchment journal is open.
 #[allow(clippy::too_many_arguments)]
 fn journal_keys(
-    keys: Res<ButtonInput<KeyCode>>,
-    active: Res<ActiveMenu>,
+    (keys, active, data_state): (
+        Res<ButtonInput<KeyCode>>,
+        Res<ActiveMenu>,
+        Option<Res<nvf_play::pipboy::data::DataState>>,
+    ),
     mut state: ResMut<OblivionMenuState>,
     mut cache: ResMut<OblivionMenuCache>,
     mut ui_settings: ResMut<OblivionUiSettings>,
@@ -483,6 +494,10 @@ fn journal_keys(
         } else {
             wheel.open = false;
         }
+        return;
+    }
+    // Pause journal tab/list/close hotkeys while a modal Fast Travel popup is active (`B36`).
+    if data_state.as_deref().is_some_and(|d| d.popup.is_some()) {
         return;
     }
     if let Some(pending) = state.pending_tab.take() {
@@ -686,6 +701,7 @@ type DrawKey = (
     StatsSubTab,
     usize,
     u64,
+    u64,
 );
 
 /// Primary draw system for the Oblivion journal overlay (Classic left-book + optional Remastered).
@@ -771,6 +787,17 @@ fn draw_journal(
         .as_deref()
         .and_then(|s| s.world.peek(FormId::PLAYER_REF).and_then(|r| r.inventory.as_ref()))
         .map_or(0, |inv| inv.iter().map(|(_, count)| count.max(0) as usize).sum());
+    let popup_sig = data_state
+        .as_deref()
+        .and_then(|d| d.popup.as_ref())
+        .map_or(0u64, |p| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            p.text.hash(&mut h);
+            p.selected.hash(&mut h);
+            p.buttons.len().hash(&mut h);
+            h.finish().max(1)
+        });
     let draw_key: DrawKey = (
         state.tab,
         state.revision,
@@ -781,6 +808,7 @@ fn draw_journal(
         state.stats_subtab,
         state.stats_skill_scroll,
         local_map.revision,
+        popup_sig,
     );
     if *last_key == Some(draw_key) && !roots.is_empty() {
         return;
@@ -831,6 +859,9 @@ fn draw_journal(
                 if wheel.open && matches!(state_ref.tab, OblivionTab::Inventory | OblivionTab::Magic) {
                     let icons = std::array::from_fn(|i| bsa.get(wheel.slots[i].as_ref()?.icon_path(), data.as_deref(), &mut images, formats.as_deref()));
                     hotkey_wheel::draw_hotkey_wheel(root_cmds, &bsa, &wheel, &icons, percent(45), percent(25));
+                }
+                if let Some(popup) = data_state.as_deref().and_then(|d| d.popup.as_ref()) {
+                    journal_map::spawn_fast_travel_popup_bsa(root_cmds, popup, kit_ref, &bsa);
                 }
             });
         return;
@@ -1117,6 +1148,9 @@ fn draw_journal(
                     }
                 }
             }
+            if let Some(popup) = data_state.as_deref().and_then(|d| d.popup.as_ref()) {
+                journal_map::spawn_fast_travel_popup_bsa(root, popup, &kit, &bsa);
+            }
         });
 }
 
@@ -1359,6 +1393,10 @@ pub(crate) fn on_map_mode_click(
 ) {
     if let Ok(b) = btns.get(click.entity) {
         state.map_mode = b.0;
+        journal_map::set_journal_sub_tab(match b.0 {
+            MapMode::Local => journal_map::JournalSubTab::LocalMap,
+            MapMode::World => journal_map::JournalSubTab::WorldMap,
+        });
         state.bump();
     }
 }

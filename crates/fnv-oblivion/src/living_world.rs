@@ -1210,6 +1210,58 @@ pub fn compute_oblivion_movement_speed(inputs: &OblivionMovementInputs) -> f32 {
     (base_speed * encum_mult * weapon_mult * sneak_mult * move_type_mult * race_height).max(0.0)
 }
 
+/// Computes canonical Oblivion `(walk, run)` speeds in game units/second using live
+/// `OblivionGmstTable` movement GMSTs (`fMoveCharWalkMin = 90`, `fMoveCharWalkMax = 130`,
+/// `fMoveNoWeaponMult = 1.1`, `fMoveEncumEffect = 0.4`, `fMoveEncumEffectNoWea = 0.3`,
+/// `fMoveWeightMax = 150`, `fMoveRunMult = 3.0`, `fMoveRunAthleticsMult = 1.0`)
+/// [documented: UESP CS Movement Game Settings].
+pub fn compute_oblivion_walk_run_speeds(
+    inputs: &OblivionMovementInputs,
+    gmst: &crate::gmst::OblivionGmstTable,
+) -> (f32, f32) {
+    let speed = if inputs.speed.is_finite() { inputs.speed.max(0.0) } else { 40.0 };
+    let athletics = if inputs.athletics.is_finite() {
+        inputs.athletics.clamp(0.0, 255.0)
+    } else {
+        5.0
+    };
+    let walk_min = gmst.float_or("fMoveCharWalkMin", 90.0);
+    let walk_max = gmst.float_or("fMoveCharWalkMax", 130.0);
+    let weight_min = gmst.float_or("fMoveWeightMin", 0.0);
+    let weight_max = gmst.float_or("fMoveWeightMax", 150.0).max(1.0);
+    let encum_effect = if inputs.weapon_drawn {
+        gmst.float_or("fMoveEncumEffect", 0.4)
+    } else {
+        gmst.float_or("fMoveEncumEffectNoWea", 0.3)
+    };
+    let weapon_mult = if inputs.weapon_drawn {
+        1.0
+    } else {
+        gmst.float_or("fMoveNoWeaponMult", 1.1)
+    };
+    let run_mult = gmst.float_or("fMoveRunMult", 3.0);
+    let run_ath_mult = gmst.float_or("fMoveRunAthleticsMult", 1.0);
+    let worn = effective_worn_weight(
+        inputs.worn_light_weight,
+        inputs.worn_heavy_weight,
+        inputs.worn_other_weight,
+        inputs.light_armor_skill,
+        inputs.heavy_armor_skill,
+    )
+    .clamp(0.0, weight_max);
+    let base_walk = walk_min + (walk_max - walk_min) * (speed / 100.0);
+    let encum_span = (weight_max - weight_min).max(1.0);
+    let encum_mult = (1.0 - encum_effect * ((weight_min + worn) / encum_span)).max(0.1);
+    let race_height = if inputs.race_height.is_finite() {
+        inputs.race_height.clamp(0.5, 2.0)
+    } else {
+        1.0
+    };
+    let walk = (base_walk * encum_mult * weapon_mult * race_height).max(1.0);
+    let run = (walk * (run_mult + run_ath_mult * (athletics / 100.0))).max(walk);
+    (walk, run)
+}
+
 /// Authentic Oblivion level-up reflection quotes for levels `2..=20` and `21+`
 /// [documented: UESP Oblivion:Leveling].
 pub const fn level_up_lore_quote(new_level: u32) -> &'static str {

@@ -14,7 +14,8 @@ use crate::oblivion_combat::{decode_tes4_armor, decode_tes4_weapon};
 use crate::oblivion_magic::OblivionMagicRuntime;
 use nvf_play::sim::SimState;
 use fnv_game::oblivion_chargen::{
-    perform_repair_hammer, perform_service_repair, RepairOutcome, MISC_REPAIR_HAMMER,
+    perform_repair_hammer_with_max_health, perform_service_repair, RepairOutcome,
+    MISC_REPAIR_HAMMER,
 };
 use fnv_game::oblivion_magic::{OblivionMagicData, SoulLevel};
 use fnv_sim::forms::{BaseData, ItemKind};
@@ -29,6 +30,8 @@ pub struct RepairableItem {
     pub extra: Extra,
     /// Authoritative condition fraction (`0.0..=1.25`).
     pub condition: f32,
+    /// Real TES4 `WEAP`/`ARMO` max durability health points (e.g., `140.0` for Iron Longsword).
+    pub max_health: f32,
     pub enchanted: bool,
     pub base_value: i32,
 }
@@ -110,11 +113,20 @@ pub fn collect_repairable_items(
             .or_else(|| base.edid.clone())
             .unwrap_or_else(|| format!("{:08X}", id.0));
         let enchanted = is_item_enchanted(id, magic_rt, lo);
+        let max_health = lo
+            .and_then(|lo| {
+                decode_tes4_weapon(lo, id)
+                    .map(|(_, _, _, _, hp, _, _)| hp as f32)
+                    .or_else(|| decode_tes4_armor(lo, id).map(|(_, _, _, hp, _)| hp as f32))
+            })
+            .filter(|&hp| hp.is_finite() && hp > 0.0)
+            .unwrap_or(100.0);
         out.push(RepairableItem {
             form_id: id,
             name,
             extra,
             condition: cond,
+            max_health,
             enchanted,
             base_value: it.value.unwrap_or(10).max(1),
         });
@@ -197,7 +209,13 @@ pub fn execute_hammer_repair_batch(
         let rng_roll = ((seed >> 40) as f32) / ((1u64 << 24) as f32);
 
         let mut cond_pct = (item.condition * 100.0).clamp(0.0, 125.0);
-        match perform_repair_hammer(game, &mut cond_pct, item.enchanted, rng_roll) {
+        match perform_repair_hammer_with_max_health(
+            game,
+            &mut cond_pct,
+            item.max_health,
+            item.enchanted,
+            rng_roll,
+        ) {
             RepairOutcome::Repaired {
                 new_condition,
                 hammer_broke,

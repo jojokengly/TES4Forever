@@ -2885,6 +2885,130 @@ fn sync_oblivion_magic_equipment(
     recompute_oblivion_apparel_enchants(&mut runtime);
 }
 
+/// Applies positive restored Health / Fatigue back into `Game`'s authoritative actor-value
+/// damage pools (`av_damage`, legacy `extra.damage`, and negative `av_permanent` modifiers
+/// such as `ModAV Health -N`) so HUD health, `GetAV Health`, and live combat reflect potion
+/// healing identically to original 2006 Oblivion (`B24`/`B25`).
+pub fn heal_game_player_vitals(
+    game: &mut fnv_game::game::Game<'_>,
+    hp_delta: f32,
+    sp_delta: f32,
+) {
+    if hp_delta > 0.0 && hp_delta.is_finite() {
+        let mut rem = f64::from(hp_delta);
+        let extra = game.extra.entry(FormId::PLAYER_REF).or_default();
+        if let Some(dmg) = extra.damage.as_mut() {
+            *dmg = (*dmg - rem).max(0.0);
+        }
+        if let Some(av_dmg) = extra.av_damage.get_mut(&fnv_game::combat::HEALTH) {
+            let take = (*av_dmg).min(rem);
+            *av_dmg = (*av_dmg - take).max(0.0);
+            rem -= take;
+            if *av_dmg <= 1e-6 {
+                extra.av_damage.remove(&fnv_game::combat::HEALTH);
+            }
+        }
+        if rem > 1e-6 {
+            if let Some(perm) = extra.av_permanent.get_mut(&fnv_game::combat::HEALTH) {
+                if *perm < 0.0 {
+                    let take = (-*perm).min(rem);
+                    *perm += take;
+                    if perm.abs() <= 1e-6 {
+                        extra.av_permanent.remove(&fnv_game::combat::HEALTH);
+                    }
+                }
+            }
+        }
+    }
+    if sp_delta > 0.0 && sp_delta.is_finite() {
+        let rem = f64::from(sp_delta);
+        let extra = game.extra.entry(FormId::PLAYER_REF).or_default();
+        if let Some(av_dmg) = extra.av_damage.get_mut(&fnv_game::actor_values::FATIGUE) {
+            let take = (*av_dmg).min(rem);
+            *av_dmg = (*av_dmg - take).max(0.0);
+            if *av_dmg <= 1e-6 {
+                extra.av_damage.remove(&fnv_game::actor_values::FATIGUE);
+            }
+        }
+    }
+}
+
+/// Synchronizes `OblivionCharacterState`'s live Health/Fatigue with `Game`'s authoritative
+/// actor-value pools (including combat `DamageAV` and console `ModAV`), applies all `EFIT`
+/// effects of `pot`, and writes any restored Health/Fatigue back to `Game` (`B24`/`B25`).
+pub fn apply_oblivion_potion_effects_to_game(
+    runtime: &mut OblivionMagicRuntime,
+    game: &mut fnv_game::game::Game<'_>,
+    data: &OblivionMagicData,
+    pot: &PotionDef,
+) -> (f32, f32, f32) {
+    let live_hp = fnv_game::functions::actor_health(game, FormId::PLAYER_REF)
+        .ok()
+        .filter(|v| v.is_finite())
+        .map(|v| v as f32);
+    let live_hp_dmg = game
+        .extra
+        .get(&FormId::PLAYER_REF)
+        .and_then(|e| e.av_damage.get(&fnv_game::combat::HEALTH).copied())
+        .unwrap_or(0.0) as f32;
+    let live_legacy_dmg = game
+        .extra
+        .get(&FormId::PLAYER_REF)
+        .and_then(|e| e.damage)
+        .unwrap_or(0.0) as f32;
+    let live_sp_dmg = game
+        .extra
+        .get(&FormId::PLAYER_REF)
+        .and_then(|e| e.av_damage.get(&fnv_game::actor_values::FATIGUE).copied())
+        .unwrap_or(0.0) as f32;
+
+    let (mut hp_delta, mut mp_delta, mut sp_delta) = (0.0f32, 0.0f32, 0.0f32);
+    if let Some(ch) = game.player.oblivion.as_mut() {
+        let max_hp = ch.max_health.max(1.0);
+        // Reconcile stale `ch.health` with authoritative live `Game` HP before healing.
+        let mut effective_hp = ch.health.clamp(0.0, max_hp);
+        if let Some(hp) = live_hp {
+            effective_hp = effective_hp.min(hp.clamp(0.0, max_hp));
+        }
+        let max_dmg = live_hp_dmg.max(live_legacy_dmg).max(0.0);
+        if max_dmg > 0.0 {
+            effective_hp = effective_hp.min((max_hp - max_dmg).clamp(0.0, max_hp));
+        }
+        ch.health = effective_hp;
+        if live_sp_dmg > 0.0 {
+            let max_sp = ch.max_fatigue().max(1.0);
+            ch.fatigue = ch.fatigue.min((max_sp - live_sp_dmg).clamp(0.0, max_sp));
+        }
+
+        let (hp0, mp0, sp0) = (ch.health, ch.magicka, ch.fatigue);
+        runtime.sync_actor_from_character(ch);
+        let snap = runtime.actor.clone();
+        for eff in &pot.effects {
+            let exec = execute_effect(eff, data, &snap, &snap, 1.0);
+            let school = data
+                .effect_by_sig(eff.effect_sig)
+                .map_or(MagicSchool::Restoration, |m| m.school);
+            apply_self_effect_outcome(
+                runtime,
+                ch,
+                pot.form_id,
+                school,
+                0.0,
+                ActiveEffectSourceKind::Potion,
+                &exec,
+                true,
+            );
+        }
+        hp_delta = ch.health - hp0;
+        mp_delta = ch.magicka - mp0;
+        sp_delta = ch.fatigue - sp0;
+        runtime.sync_actor_from_character(ch);
+    }
+    heal_game_player_vitals(game, hp_delta, sp_delta);
+    game.player.oblivion_magic = Some(runtime.state.clone());
+    (hp_delta, mp_delta, sp_delta)
+}
+
 /// Processes live Potion drinking (max-4 cap), Poison coating, Soul Gem weapon recharging,
 /// and Staff cast-on-use requests (`C6` + `M5`).
 #[allow(clippy::too_many_arguments)]
@@ -2964,44 +3088,19 @@ fn process_oblivion_magic_item_requests(
         }
         match drink_oblivion_potion(&mut runtime, pot) {
             Ok((out, sfx)) => {
-                let mut hp_delta = 0.0f32;
-                let mut mp_delta = 0.0f32;
-                let mut sp_delta = 0.0f32;
-                // Apply immediate potion effects to live OblivionCharacterState & sync back.
-                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    if let Some(ch) = rt.game.player.oblivion.as_mut() {
-                        let (hp0, mp0, sp0) = (ch.health, ch.magicka, ch.fatigue);
-                        let snap = runtime.actor.clone();
-                        for eff in &pot.effects {
-                            let exec = execute_effect(eff, &data, &snap, &snap, 1.0);
-                            let school = data
-                                .effect_by_sig(eff.effect_sig)
-                                .map_or(MagicSchool::Restoration, |m| m.school);
-                            apply_self_effect_outcome(
-                                &mut runtime,
-                                ch,
-                                pot.form_id,
-                                school,
-                                0.0,
-                                ActiveEffectSourceKind::Potion,
-                                &exec,
-                                true,
-                            );
-                        }
-                        hp_delta = ch.health - hp0;
-                        mp_delta = ch.magicka - mp0;
-                        sp_delta = ch.fatigue - sp0;
-                        runtime.sync_actor_from_character(ch);
-                        if hp_delta > 0.0 {
-                            if let Some(extra) = rt.game.extra.get_mut(&FormId::PLAYER_REF) {
-                                if let Some(dmg) = extra.damage.as_mut() {
-                                    *dmg = (*dmg - f64::from(hp_delta)).max(0.0);
-                                }
-                            }
-                        }
-                    }
-                    rt.game.player.oblivion_magic = Some(runtime.state.clone());
-                }
+                // Apply immediate potion effects to live OblivionCharacterState & sync back
+                // to authoritative `Game` actor values (`B24`/`B25`).
+                let (hp_delta, mp_delta, sp_delta) =
+                    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                        apply_oblivion_potion_effects_to_game(
+                            &mut runtime,
+                            &mut rt.game,
+                            &data,
+                            pot,
+                        )
+                    } else {
+                        (0.0, 0.0, 0.0)
+                    };
                 sfx_out.write(sfx);
                 crate::oblivion_telemetry::emit(
                     "potion_consume",
@@ -3218,11 +3317,45 @@ fn tick_magic_timers(
         30.0
     };
     let game_dt = dt * scale;
-    let character = script
-        .as_deref_mut()
-        .and_then(|s| s.rt.as_mut())
-        .and_then(|rt| rt.game.player.oblivion.as_mut());
-    let events = advance_magic_timers_no_regen(&mut runtime, character, dt, game_dt);
+    let events = if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+        // Sync live `Game` HP before over-time potion ticks so HoT potions also heal
+        // `av_damage` / `extra.damage` (`B24`/`B25`).
+        let has_active_potions = !runtime.state.active_potions.is_empty();
+        if has_active_potions {
+            let live_hp = fnv_game::functions::actor_health(&mut rt.game, FormId::PLAYER_REF)
+                .ok()
+                .filter(|v| v.is_finite())
+                .map(|v| v as f32);
+            if let (Some(ch), Some(hp)) = (rt.game.player.oblivion.as_mut(), live_hp) {
+                let max_hp = ch.max_health.max(1.0);
+                ch.health = ch.health.min(hp.clamp(0.0, max_hp));
+            }
+        }
+        let (hp0, sp0) = rt
+            .game
+            .player
+            .oblivion
+            .as_ref()
+            .map_or((0.0, 0.0), |c| (c.health, c.fatigue));
+        let ev = advance_magic_timers_no_regen(
+            &mut runtime,
+            rt.game.player.oblivion.as_mut(),
+            dt,
+            game_dt,
+        );
+        if has_active_potions {
+            if let Some(ch) = rt.game.player.oblivion.as_ref() {
+                let hp_gain = (ch.health - hp0).max(0.0);
+                let sp_gain = (ch.fatigue - sp0).max(0.0);
+                if hp_gain > 0.0 || sp_gain > 0.0 {
+                    heal_game_player_vitals(&mut rt.game, hp_gain, sp_gain);
+                }
+            }
+        }
+        ev
+    } else {
+        advance_magic_timers_no_regen(&mut runtime, None, dt, game_dt)
+    };
     actor_effects.tick(dt);
     for ev in events.summon_despawns {
         summon_despawns.write(ev);

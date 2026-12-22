@@ -47,6 +47,69 @@ pub struct BarterRow {
     pub available: bool,
 }
 
+/// Complete Oblivion barter pricing inputs for a merchant session (`B39`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BarterPricingContext {
+    pub player_mercantile: u8,
+    pub merchant_mercantile: u8,
+    pub merchant_luck: u8,
+    pub disposition: u8,
+    pub haggle_slider: u8,
+    pub merchant_gold_cap: u32,
+}
+
+impl Default for BarterPricingContext {
+    fn default() -> Self {
+        Self {
+            player_mercantile: 25,
+            merchant_mercantile: 50,
+            merchant_luck: 50,
+            disposition: 50,
+            haggle_slider: 0,
+            merchant_gold_cap: 800,
+        }
+    }
+}
+
+/// Canonical Oblivion unit gold quote driven by Merchant Mercantile, Disposition
+/// (`fBarterDispBase`), Player Mercantile (`100` Master = `100/100`), Haggle Slider,
+/// Novice wear penalty (`< 25`), and GMST barter anchors (`B39`).
+pub fn barter_unit_quote_with_context(
+    base_val: i32,
+    buy_tab: bool,
+    item_condition_ratio: f32,
+    ctx: BarterPricingContext,
+    gmst: &fnv_game::oblivion_gmst::OblivionGmstTable,
+) -> i32 {
+    let base = base_val.max(1);
+    if ctx.player_mercantile >= 100 {
+        return if !buy_tab && ctx.merchant_gold_cap > 0 {
+            base.min(ctx.merchant_gold_cap as i32)
+        } else {
+            base
+        };
+    }
+    let (buy_mult, sell_mult) = fnv_game::oblivion_economy_social::oblivion_barter_price_multipliers(
+        ctx.player_mercantile,
+        ctx.merchant_mercantile,
+        f32::from(ctx.merchant_luck),
+        ctx.disposition,
+        f32::from(ctx.haggle_slider),
+        item_condition_ratio,
+        gmst,
+    );
+    if buy_tab {
+        (base as f32 * buy_mult).ceil().max(1.0) as i32
+    } else {
+        let raw = (base as f32 * sell_mult).round().max(1.0) as i32;
+        if ctx.merchant_gold_cap > 0 {
+            raw.min(ctx.merchant_gold_cap as i32)
+        } else {
+            raw
+        }
+    }
+}
+
 /// Canonical unit gold quote used identically in both Barter draw and Barter commit.
 pub fn barter_unit_quote(
     base_val: i32,
@@ -55,22 +118,21 @@ pub fn barter_unit_quote(
     haggle_slider: u8,
     merchant_gold_cap: u32,
 ) -> i32 {
-    let base = base_val.max(1);
-    if player_mercantile >= 100 {
-        return base;
-    }
-    if buy_tab {
-        let mult = (1.15 - f32::from(haggle_slider) * 0.01).clamp(0.55, 2.0);
-        (base as f32 * mult).round().max(1.0) as i32
-    } else {
-        let mult = (0.50 + f32::from(haggle_slider) * 0.01).clamp(0.15, 1.0);
-        let raw = (base as f32 * mult).round().max(1.0) as i32;
-        if merchant_gold_cap > 0 {
-            raw.min(merchant_gold_cap as i32)
-        } else {
-            raw
-        }
-    }
+    let gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+    barter_unit_quote_with_context(
+        base_val,
+        buy_tab,
+        1.0,
+        BarterPricingContext {
+            player_mercantile,
+            merchant_mercantile: 50,
+            merchant_luck: 50,
+            disposition: 50,
+            haggle_slider,
+            merchant_gold_cap,
+        },
+        &gmst,
+    )
 }
 
 fn section_for_item_kind(kind: ItemKind) -> ContainerSection {
@@ -91,17 +153,17 @@ fn section_sort_rank(sec: ContainerSection) -> u8 {
     }
 }
 
-/// Builds the authoritative, deterministically sorted barter row list for either the
-/// merchant's stock (`buy_tab == true`) or the player's stock (`buy_tab == false`).
+/// Builds the authoritative, deterministically sorted barter row list using full Oblivion
+/// pricing context (`disposition`, `merchant_mercantile`, `merchant_luck`, `player_mercantile`,
+/// `haggle_slider`, `merchant_gold_cap`, live GMST table).
 ///
 /// Crucially: NEVER substitutes player inventory when the merchant's stock is empty!
-pub fn build_barter_rows(
+pub fn build_barter_rows_with_context(
     sim: &SimState,
     buy_tab: bool,
     merchant: FormId,
-    player_mercantile: u8,
-    haggle_slider: u8,
-    merchant_gold_cap: u32,
+    ctx: BarterPricingContext,
+    gmst: &fnv_game::oblivion_gmst::OblivionGmstTable,
 ) -> Vec<BarterRow> {
     let owner = if buy_tab { merchant } else { FormId::PLAYER_REF };
     let Some(inv) = sim.world.peek(owner).and_then(|r| r.inventory.as_ref()) else {
@@ -124,13 +186,8 @@ pub fn build_barter_rows(
             .or_else(|| base.edid.clone())
             .unwrap_or_else(|| format!("{id}"));
         let base_val = it.value.unwrap_or(1).max(1);
-        let quote = barter_unit_quote(
-            base_val,
-            buy_tab,
-            player_mercantile,
-            haggle_slider,
-            merchant_gold_cap,
-        );
+        let cond_ratio = extra.condition.unwrap_or(1.0).clamp(0.0, 1.0);
+        let quote = barter_unit_quote_with_context(base_val, buy_tab, cond_ratio, ctx, gmst);
         let section = section_for_item_kind(it.kind);
         let cond_pct = extra.condition.map(|c| (c * 100.0).round().max(0.0) as u32);
         let key = BarterRowKey::from_extra(buy_tab, owner, id, extra);
@@ -149,7 +206,7 @@ pub fn build_barter_rows(
             },
             quote,
             count,
-            available: count > 0 && (!buy_tab || merchant_gold_cap > 0 || quote > 0),
+            available: count > 0 && (!buy_tab || ctx.merchant_gold_cap > 0 || quote > 0),
         });
     }
     rows.sort_by(|a, b| {
@@ -161,6 +218,35 @@ pub fn build_barter_rows(
             .then_with(|| a.key.equipped.cmp(&b.key.equipped))
     });
     rows
+}
+
+/// Builds the authoritative, deterministically sorted barter row list for either the
+/// merchant's stock (`buy_tab == true`) or the player's stock (`buy_tab == false`).
+///
+/// Crucially: NEVER substitutes player inventory when the merchant's stock is empty!
+pub fn build_barter_rows(
+    sim: &SimState,
+    buy_tab: bool,
+    merchant: FormId,
+    player_mercantile: u8,
+    haggle_slider: u8,
+    merchant_gold_cap: u32,
+) -> Vec<BarterRow> {
+    let gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+    build_barter_rows_with_context(
+        sim,
+        buy_tab,
+        merchant,
+        BarterPricingContext {
+            player_mercantile,
+            merchant_mercantile: 50,
+            merchant_luck: 50,
+            disposition: 50,
+            haggle_slider,
+            merchant_gold_cap,
+        },
+        &gmst,
+    )
 }
 
 /// Resolves the active selection against freshly rebuilt rows.

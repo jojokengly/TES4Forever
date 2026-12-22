@@ -133,7 +133,7 @@ impl Plugin for OblivionGmstsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<OblivionGmsts>().add_systems(
             Update,
-            init_oblivion_gmsts
+            (init_oblivion_gmsts, sync_oblivion_move_speeds)
                 .in_set(PlaySet::Input)
                 .run_if(nvf_assets::data::oblivion_game),
         );
@@ -146,5 +146,126 @@ fn init_oblivion_gmsts(mut gmsts: ResMut<OblivionGmsts>, play_world: Option<Res<
     }
     if let Some(pw) = play_world {
         gmsts.ensure_loaded_from_load_order(pw.0.lo);
+    }
+}
+
+/// Computes canonical Oblivion player `(walk, run)` speeds from live Oblivion character
+/// state, equipped gear weight, weapon-drawn state, and GMSTs (`B41`), updating
+/// `nvf_play::player::MoveSpeeds` strictly in Oblivion mode without affecting FNV.
+pub fn compute_live_oblivion_move_speeds(
+    obl: Option<&fnv_game::oblivion_rpg::OblivionCharacterState>,
+    sim: Option<&nvf_play::sim::SimState>,
+    play_world: Option<&PlayWorld>,
+    weapon_drawn: bool,
+    gmsts: Option<&OblivionGmsts>,
+) -> nvf_play::player::MoveSpeeds {
+    use fnv_game::oblivion_living_world::{
+        compute_oblivion_walk_run_speeds, OblivionMovementInputs,
+    };
+    use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill};
+    use fnv_sim::forms::{BaseData, ItemKind};
+    use fnv_sim::FormId;
+
+    let speed = obl.map_or(40.0, |o| f32::from(o.attribute(OblivionAttribute::Speed)));
+    let athletics = obl.map_or(5.0, |o| f32::from(o.skill(OblivionSkill::Athletics)));
+    let strength = obl.map_or(40.0, |o| f32::from(o.attribute(OblivionAttribute::Strength)));
+    let light_armor_skill = obl.map_or(5, |o| o.skill(OblivionSkill::LightArmor));
+    let heavy_armor_skill = obl.map_or(5, |o| o.skill(OblivionSkill::HeavyArmor));
+
+    let mut worn_light_weight = 0.0f32;
+    let mut worn_heavy_weight = 0.0f32;
+    let mut worn_other_weight = 0.0f32;
+    let lo = play_world.map(|pw| pw.0.lo);
+    if let Some(sim_st) = sim {
+        if let Some(inv) = sim_st
+            .world
+            .peek(FormId::PLAYER_REF)
+            .and_then(|r| r.inventory.as_ref())
+        {
+            for (id, extra, count) in inv.groups() {
+                if count <= 0 || !extra.equipped {
+                    continue;
+                }
+                let Some(base) = sim_st.forms.get(id) else {
+                    continue;
+                };
+                let BaseData::Item(it) = &base.data else {
+                    continue;
+                };
+                let wt = it.weight.unwrap_or(0.0).max(0.0);
+                if wt <= 0.0 {
+                    continue;
+                }
+                match it.kind {
+                    ItemKind::Armor => {
+                        if let Some((_, heavy, _, _, _)) =
+                            lo.and_then(|lo| crate::oblivion_combat::decode_tes4_armor(lo, id))
+                        {
+                            if heavy {
+                                worn_heavy_weight += wt;
+                            } else {
+                                worn_light_weight += wt;
+                            }
+                        } else {
+                            worn_other_weight += wt;
+                        }
+                    }
+                    ItemKind::Weapon => {
+                        worn_other_weight += wt;
+                    }
+                    // Equipped arrows do not contribute to Oblivion WornWeight [documented: UESP CS Movement Game Settings].
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let inputs = OblivionMovementInputs {
+        speed,
+        athletics,
+        strength,
+        carry_weight: 0.0,
+        worn_light_weight,
+        worn_heavy_weight,
+        worn_other_weight,
+        light_armor_skill,
+        heavy_armor_skill,
+        weapon_drawn,
+        sneaking: false,
+        running: false,
+        swimming: false,
+        race_height: 1.0,
+    };
+    let default_table = OblivionGmstTable::canonical_defaults();
+    let table = gmsts.and_then(|g| g.table()).unwrap_or(&default_table);
+    let (walk, run) = compute_oblivion_walk_run_speeds(&inputs, table);
+    nvf_play::player::MoveSpeeds { walk, run }
+}
+
+fn sync_oblivion_move_speeds(
+    script: Option<Res<nvf_play::script::ScriptState>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    play_world: Option<Res<PlayWorld>>,
+    control: Option<Res<nvf_play::control::PlayerControl>>,
+    gmsts: Option<Res<OblivionGmsts>>,
+    mut speeds: Option<ResMut<nvf_play::player::MoveSpeeds>>,
+) {
+    let Some(ref mut speeds) = speeds else {
+        return;
+    };
+    let obl = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| rt.game.player.oblivion.as_ref());
+    let weapon_drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    let next = compute_live_oblivion_move_speeds(
+        obl,
+        sim.as_deref(),
+        play_world.as_deref(),
+        weapon_drawn,
+        gmsts.as_deref(),
+    );
+    if (speeds.walk - next.walk).abs() > 0.05 || (speeds.run - next.run).abs() > 0.05 {
+        **speeds = next;
     }
 }

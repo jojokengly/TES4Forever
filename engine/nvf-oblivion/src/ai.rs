@@ -671,12 +671,9 @@ pub fn apply_npc_live_steering(
 ) -> bool {
     use crate::nav::OblivionNavMode;
     // Keep the CharacterGen crumble rat walking straight into `0003E31C` and keep the
-    // Emperor/Blades crossing the narrow `CGPlayerCellDoor` doorway cleanly instead of
-    // deflecting sideways off doorframes (B31).
-    let prison_doorway_pkg = matches!(
-        npc.authoritative_package_id,
-        Some(FormId(0x32b16 | 0x4d84e | 0x2c2f0 | 0x4d84d | 0x32b17))
-    );
+    // Emperor/Blades crossing narrow prison doorways, secret passage, and ambush gate cleanly
+    // instead of deflecting sideways off doorframes (`B05`/`B31`).
+    let prison_doorway_pkg = is_prison_escort_package(npc.authoritative_package_id);
     if mode == OblivionNavMode::ClassicPgrd || push_bricks(npc) || prison_doorway_pkg {
         return false;
     }
@@ -1526,10 +1523,7 @@ pub fn separate_overlapping_npcs(
             let in_combat = n.combat_target_player
                 || n.current_disposition == OblivionCombatDisposition::Hostile;
             let authored = n.authoritative_package_id.is_some();
-            let doorway_pkg = matches!(
-                n.authoritative_package_id,
-                Some(FormId(0x32b16 | 0x4d84e | 0x2c2f0 | 0x4d84d | 0x32b17))
-            );
+            let doorway_pkg = is_prison_escort_package(n.authoritative_package_id);
             let near_goal = n.package_target_pos.is_some_and(|goal| {
                 (goal[0] - n.pos[0]).hypot(goal[1] - n.pos[1]) <= 120.0
             }) || n.path_waypoints.is_empty();
@@ -2347,6 +2341,82 @@ fn continuous_packages_do_not_complete_and_flee_ambush_door_work() {
 }
 
 
+/// Canonical `MQ01` Imperial Prison escort & narrow-passage packages (`T240` / `B05` / `B31`)
+/// that must not deflect off doorway frames or bounce escorts off markers.
+pub(crate) fn is_prison_escort_package(pkg: Option<FormId>) -> bool {
+    matches!(
+        pkg,
+        Some(FormId(
+            0x32b16 // CGGlenroyToMarkerB
+            | 0x4d84e // CGEmperorToMarkerB
+            | 0x2c2f0 // CGEmperorGreetPlayerInCell
+            | 0x4d84d // CGRenoteOpenSecretDoor
+            | 0x32b14 // CGRenoteWalkToMarkerB
+            | 0x32b18 // CGRenoteWalkToMarkerC
+            | 0x32b19 // CGEmperorFollowRenote
+            | 0x32b15 // CGGlenroyAccompanyEmperorToC
+            | 0x32b17 // CGBaurusFollowEmperorToC
+            | 0x33336 // CGRenoteToMarkerC2
+            | 0x33338 // CGEmperorToMarkerC2
+            | 0x33337 // CGGlenroyToMarkerC2
+            | 0x33335 // CGBaurusToMarkerC2
+            | 0x4e874 // CGEmperorToMarkerC1
+            | 0x1513a // CGEmperorToMarkerD
+            | 0x15139 // CGGlenroyToMarkerD
+            | 0x15138 // CGBaurusToMarkerD
+            | 0x4f3e2 // CGEmperorFollowGlenroyToMarkerD
+        ))
+    )
+}
+
+/// Canonical `T240` Mythic Dawn Ambush A assassins and their primary Blade targets.
+pub const MQ01_AMBUSH_A_TARGETS: [(FormId, FormId); 4] = [
+    (FormId(0x0001_4a30), FormId(0x0003_2a16)), // CGAssassin01Ref -> GlenroyRef
+    (FormId(0x0001_4a2c), FormId(0x0003_2a16)), // CGAssassin02Ref -> GlenroyRef
+    (FormId(0x0001_78c3), FormId(0x0003_2a17)), // CGAssassin03Ref -> BaurusRef
+    (FormId(0x0001_78c4), FormId(0x0003_2a15)), // CGAssassin04Ref -> RenoteRef
+];
+/// Bound Mace (`WeapBoundMace`, `00026274`) wielded by all four Ambush A assassins (`T240`).
+pub const MQ01_BOUND_MACE: FormId = FormId(0x0002_6274);
+/// Follow-on ambush room gate (`0003F1B0`) that unlocks & opens at `CharacterGen 28/29` (`T240`).
+pub const MQ01_AMBUSH_GATE: FormId = FormId(0x0003_f1b0);
+/// Wooden Imperial Subterrane door (`00026C11`) that MUST stay locked (`Needs a key`, `T240`).
+pub const MQ01_SUBTERRANE_WOOD_DOOR: FormId = FormId(0x0002_6c11);
+const RENOTE_REF: FormId = FormId(0x0003_2a15);
+const SECRET_WALL_SWITCH: FormId = FormId(0x0004_e90d);
+
+/// Ensures all present living `MQ01` Ambush A assassins hold Bound Mace (`00026274`)
+/// matching original 2006 `T240` (`B05`).
+pub fn ensure_mq01_assassins_bound_mace(game: &mut fnv_game::Game<'_>) {
+    if !game.is_oblivion() {
+        return;
+    }
+    let has_bound_mace_form = game.world.forms.get(MQ01_BOUND_MACE).is_some();
+    if !has_bound_mace_form {
+        return;
+    }
+    for (assassin, _) in MQ01_AMBUSH_A_TARGETS {
+        if !game.present(assassin) || game.is_dead(assassin) {
+            continue;
+        }
+        let has_mace = game
+            .world
+            .item_count(assassin, MQ01_BOUND_MACE)
+            .unwrap_or(0)
+            > 0;
+        if !has_mace {
+            let _ = game.world.add_item(assassin, MQ01_BOUND_MACE, 1);
+        }
+        let equipped = game
+            .world
+            .equipment(assassin)
+            .is_some_and(|eq| eq.contains(&MQ01_BOUND_MACE));
+        if !equipped {
+            let _ = game.world.equip(assassin, MQ01_BOUND_MACE);
+        }
+    }
+}
+
 // Oblivion.esm CharacterGen stage 10 runs EVP on the three leaders. Baurus
 // has his own later travel condition. Recheck on transitions, including a
 // restored save, without restarting a package on every simulation step.
@@ -2358,7 +2428,8 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
         // waiting package when the linked ambushers are enabled. The first
         // arrival starts stage 23 while the other three may still be travelling.
         if matches!(stage, Some(22 | 23)) {
-            for id in [0x14a30, 0x14a2c, 0x178c3, 0x178c4].map(FormId) {
+            ensure_mq01_assassins_bound_mace(game);
+            for (id, _) in MQ01_AMBUSH_A_TARGETS {
                 if game.present(id)
                     && !game.is_dead(id)
                     && !game.ai_off(id)
@@ -2371,7 +2442,7 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
         if stage == Some(26) && game.present(FormId(0x32a17)) && !game.is_dead(FormId(0x32a17)) && !game.ai_off(FormId(0x32a17)) {
             game.evaluate_package(FormId(0x32a17));
         }
-        if let Some(stage @ 10..=19) = stage {
+        if let Some(stage @ 10..=20) = stage {
             for id in [0x32a15, 0x32a16, 0x32a17, 0x32a18] {
                 let actor = FormId(id);
                 if game.present(actor) && !game.ai_off(actor) && !game.is_dead(actor) {
@@ -2380,6 +2451,11 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
                 }
             }
         }
+    }
+    // B05 (T240): Keep all 4 Ambush A assassins armed with Bound Mace (`00026274`)
+    // before and during the ambush so they never spawn empty-handed.
+    if matches!(stage, Some(17..=25)) {
+        ensure_mq01_assassins_bound_mace(game);
     }
     // B31: At CharacterGen stage 14, Glenroy (`0x32a16`, package `CGGlenroyToMarkerB`
     // `0x32b16`) unlocks and opens `CGPlayerCellDoor` (`0x1fc44`) BEFORE crossing into
@@ -2419,18 +2495,118 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
             }
         }
     }
-    // Re-check the crumble rats even when `prison_stage` is unchanged: live play
-    // can enable `CGRatA1`/`CGRatA2` after the frame `CharacterGen` entered stage
-    // 29 (or after jumping straight to stage 30+), so skipping them once would
-    // leave `0003E31C` permanently blocking `MQ01`.
+    // B05 (T240): At CharacterGen stage 18, once Renault (`00032A15`) arrives within reach
+    // of `CGPrisonSecretWallSwitchRef` (`0004E90D`), activate it cleanly if the secret wall
+    // has not started opening yet.
+    if stage == Some(18)
+        && !wall_open(game.anims.asked(PRISON_WALL).map(|(_, name)| name), 18)
+        && game.present(RENOTE_REF)
+        && !game.is_dead(RENOTE_REF)
+    {
+        if let Some(sw_pos) = game.world.placed.get(SECRET_WALL_SWITCH).map(|p| p.pos) {
+            let renote_pos = state
+                .npcs
+                .get(&RENOTE_REF)
+                .map(|n| n.pos)
+                .or_else(|| game.world.peek(RENOTE_REF).map(|r| r.pos));
+            if renote_pos.is_some_and(|p| (p[0] - sw_pos[0]).hypot(p[1] - sw_pos[1]) <= 140.0) {
+                let _ = activate_package(game, RENOTE_REF, SECRET_WALL_SWITCH);
+            }
+        }
+    }
+    // B05 (T240): At CharacterGen 22/23, ensure assassins reaching the Ambush A room (`x > -600`)
+    // engage their canonical Blade targets, and when an assassin closes into melee strike range
+    // of Renault (`00032A15`), dispatch a genuine `Game::hit` so `CGRenoteScript`'s `onHit
+    // CGAssassin01..04Ref` kills Renault and advances `CharacterGen 24`.
+    if matches!(stage, Some(22 | 23)) {
+        let renote_pos = state
+            .npcs
+            .get(&RENOTE_REF)
+            .map(|n| n.pos)
+            .or_else(|| game.world.peek(RENOTE_REF).map(|r| r.pos));
+        for (assassin, primary_target) in MQ01_AMBUSH_A_TARGETS {
+            if !game.present(assassin) || game.is_dead(assassin) || game.ai_off(assassin) {
+                continue;
+            }
+            let pos = state
+                .npcs
+                .get(&assassin)
+                .map(|n| n.pos)
+                .or_else(|| game.world.peek(assassin).map(|r| r.pos));
+            if let Some(ap) = pos {
+                if ap[0] > -600.0 && game.combat_target_of(assassin).is_none() {
+                    let target = if !game.is_dead(primary_target) && game.present(primary_target) {
+                        primary_target
+                    } else if !game.is_dead(FormId(0x0003_2a17)) {
+                        FormId(0x0003_2a17)
+                    } else {
+                        FormId(0x0003_2a16)
+                    };
+                    game.start_combat(assassin, target);
+                }
+                if stage == Some(23) && !game.is_dead(RENOTE_REF) {
+                    if let Some(rp) = renote_pos {
+                        if (ap[0] - rp[0]).hypot(ap[1] - rp[1]) <= 140.0
+                            && (ap[2] - rp[2]).abs() <= 128.0
+                        {
+                            let _ = game.hit(
+                                RENOTE_REF,
+                                12.0,
+                                fnv_game::combat::HitInfo {
+                                    attacker: Some(assassin),
+                                    ..Default::default()
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // B05 (T240): After all four assassins die (`CharacterGen >= 28`), unlock and open the
+    // follow-on gate `0003F1B0` while keeping wooden door `00026C11` strictly locked (`Needs a key`).
+    if stage.is_some_and(|st| st >= 28) {
+        let gate_open = game.world.peek(MQ01_AMBUSH_GATE).is_some_and(|r| r.open);
+        let gate_locked = game
+            .world
+            .peek(MQ01_AMBUSH_GATE)
+            .and_then(|r| r.lock.as_ref())
+            .is_some_and(|l| l.locked);
+        if (gate_locked || !gate_open) && game.world.placed.get(MQ01_AMBUSH_GATE).is_some() {
+            let _ = game.world.unlock(MQ01_AMBUSH_GATE);
+            let _ = game.set_ref_open(MQ01_AMBUSH_GATE, true);
+            bevy::log::info!(
+                "CharacterGen {:?}: unlocked and opened follow-on ambush gate 0x0003F1B0 (0x00026C11 remains locked)",
+                stage
+            );
+        }
+    }
+    // B06 (T241): Re-check the crumble rats even when `prison_stage` is unchanged: live play
+    // can enable `CGRatA1`/`CGRatA2` after `CharacterGen` entered stage 29. When either rat
+    // reaches `CRUMBLE_WALL` (`0003E31C`) with `pushed == 0`, fire `activate_package` so
+    // `CGCrumbleWall01SCRIPT` sets `pushed = 1`, `SetDestroyed 1`, and `MQ01 24`.
     if should_recheck_crumble_rats(game) {
+        let wall_pos = game.world.placed.get(CRUMBLE_WALL).map(|p| p.pos);
         for rat in [FormId(0x37e41), FormId(0x37e42)] {
-            if game.present(rat)
-                && !game.is_dead(rat)
-                && !game.ai_off(rat)
-                && game.extra.get(&rat).and_then(|e| e.current_package) != Some(PUSH_BRICKS)
-            {
+            if !game.present(rat) || game.is_dead(rat) || game.ai_off(rat) {
+                continue;
+            }
+            if game.extra.get(&rat).and_then(|e| e.current_package) != Some(PUSH_BRICKS) {
                 game.evaluate_package(rat);
+            }
+            if let Some(wp) = wall_pos {
+                let rat_pos = state
+                    .npcs
+                    .get(&rat)
+                    .map(|n| n.pos)
+                    .or_else(|| game.world.peek(rat).map(|r| r.pos));
+                if rat_pos.is_some_and(|rp| {
+                    (rp[0] - wp[0]).hypot(rp[1] - wp[1]) <= 160.0
+                        && (rp[2] - wp[2]).abs() <= 160.0
+                }) && !collapsed(game, CRUMBLE_WALL, None)
+                {
+                    let _ = activate_package(game, rat, CRUMBLE_WALL);
+                }
             }
         }
     }
@@ -2482,14 +2658,18 @@ pub(crate) fn collapsed(game: &fnv_game::Game<'_>, id: FormId, group: Option<&st
     }
     let destroyed = game.extra.get(&id).is_some_and(|e| e.destroyed);
     if id == CRUMBLE_WALL {
-        // Oblivion.esm CGCrumbleWall01SCRIPT sets MQ01 stage 24 when it crumbles
-        // the wall; keep releasing collision on that stage even if the animation
-        // request has expired or a cell reload cleared transient state.
+        // B06 (T241): `CGCrumbleWall01SCRIPT`'s `triggered` stays `0` throughout;
+        // `pushed` (`1..=3`), `GetDestroyed` (`destroyed == true`), `MQ01` stage 24,
+        // and `Unequip` drive the collapse and release wall collision.
+        let pushed = game
+            .ref_var_named(CRUMBLE_WALL, "pushed")
+            .is_some_and(|v| v >= 1.0);
         let mq01_crumbled = game
             .quests
             .get(&fnv_game::oblivion_chargen::QUEST_MQ01)
             .is_some_and(|q| q.stages_done.contains(&24));
-        return destroyed
+        return pushed
+            || destroyed
             || mq01_crumbled
             || group.is_some_and(|g| g.eq_ignore_ascii_case("Unequip"));
     }

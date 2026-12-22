@@ -486,6 +486,138 @@ impl WorldMapCrop {
     }
 }
 
+/// Shared pan/zoom viewport transform for the Oblivion Local Map (Classic & Remastered, `B35`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LocalMapCrop {
+    pub zoom_span: f32,
+    pub crop_u0: f32,
+    pub crop_v0: f32,
+}
+
+impl LocalMapCrop {
+    pub fn with_view(player_u: f32, player_v: f32, zoom: f32, pan: [f32; 2]) -> Self {
+        let z = if zoom.is_finite() && zoom > 0.0 {
+            zoom.clamp(0.6, 4.0)
+        } else {
+            1.0
+        };
+        let zoom_span = (1.0 / z).clamp(0.25, 1.0);
+        let max_off = (1.0 - zoom_span).max(0.0);
+        let crop_u0 = (player_u + pan[0] - zoom_span * 0.5).clamp(0.0, max_off);
+        let crop_v0 = (player_v + pan[1] - zoom_span * 0.5).clamp(0.0, max_off);
+        Self {
+            zoom_span,
+            crop_u0,
+            crop_v0,
+        }
+    }
+
+    pub fn remap(&self, u: f32, v: f32) -> (f32, f32) {
+        (
+            (u - self.crop_u0) / self.zoom_span,
+            (v - self.crop_v0) / self.zoom_span,
+        )
+    }
+
+    pub fn bg_rect_pct(&self) -> (f32, f32, f32, f32) {
+        let w = 100.0 / self.zoom_span;
+        let left = -self.crop_u0 * w;
+        let top = -self.crop_v0 * w;
+        (left, top, w, w)
+    }
+}
+
+/// Calibrated Oblivion fast-travel speed (`units/sec` in real-time equivalent at `TimeScale 30`)
+/// matching live 2006 `T241` capture (`17,640u -> +1.00h` at `TimeScale 30`).
+pub const OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30: f64 = 17_640.0;
+
+/// Computes canonical Oblivion `GameHour` advancement for fast travel over 3D Euclidean
+/// distance `distance_3d` at `time_scale` (`B36`, calibrated to `T241`: `17,640u -> +1.00h`
+/// at `TimeScale 30`, scaling proportionally with distance and `time_scale`).
+pub fn oblivion_fast_travel_hours(distance_3d: f32, time_scale: f64) -> f64 {
+    if !distance_3d.is_finite()
+        || distance_3d <= 0.0
+        || !time_scale.is_finite()
+        || time_scale <= 0.0
+    {
+        return 0.0;
+    }
+    (f64::from(distance_3d) / OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30) * (time_scale / 30.0)
+}
+
+/// Apply a clamped zoom factor to either the Local Map (`0.6..=4.0`) or World Map (`0.26..=4.0`).
+pub fn apply_map_zoom_step(state: &mut OblivionMenuState, is_local: bool, factor: f32) -> bool {
+    if !factor.is_finite() || factor <= 0.0 {
+        return false;
+    }
+    if is_local {
+        let next = (state.local_map_zoom * factor).clamp(0.6, 4.0);
+        if (next - state.local_map_zoom).abs() > 1e-4 {
+            state.local_map_zoom = next;
+            return true;
+        }
+    } else {
+        let next = (state.world_map_zoom * factor).clamp(0.26, 4.0);
+        if (next - state.world_map_zoom).abs() > 1e-4 {
+            state.world_map_zoom = next;
+            return true;
+        }
+    }
+    false
+}
+
+/// Apply a pixel drag delta to the Local Map or World Map pan offsets, clamped cleanly to
+/// valid viewport bounds (`B35`).
+pub fn apply_map_pan_delta(
+    state: &mut OblivionMenuState,
+    is_local: bool,
+    delta_x: f32,
+    delta_y: f32,
+) -> bool {
+    if !delta_x.is_finite() || !delta_y.is_finite() {
+        return false;
+    }
+    let (prev, next) = if is_local {
+        let span = (1.0 / state.local_map_zoom.clamp(0.6, 4.0)).clamp(0.25, 1.0);
+        let max_pan = ((1.0 - span) * 0.5 + 0.25).clamp(0.15, 0.5);
+        let step = span / 560.0;
+        let prev = state.local_map_pan;
+        let nx = (prev[0] - delta_x * step).clamp(-max_pan, max_pan);
+        let ny = (prev[1] - delta_y * step).clamp(-max_pan, max_pan);
+        state.local_map_pan = [nx, ny];
+        (prev, [nx, ny])
+    } else {
+        let span = (0.26 / state.world_map_zoom.clamp(0.26, 4.0)).clamp(0.08, 1.0);
+        let max_pan = ((1.0 - span) * 0.5 + 0.35).clamp(0.2, 0.6);
+        let step = span / 640.0;
+        let prev = state.world_map_pan;
+        let nx = (prev[0] - delta_x * step).clamp(-max_pan, max_pan);
+        let ny = (prev[1] - delta_y * step).clamp(-max_pan, max_pan);
+        state.world_map_pan = [nx, ny];
+        (prev, [nx, ny])
+    };
+    (next[0] - prev[0]).abs() > 1e-5 || (next[1] - prev[1]).abs() > 1e-5
+}
+
+/// Reset zoom and pan for the active map view.
+pub fn reset_map_view(state: &mut OblivionMenuState, is_local: bool) -> bool {
+    if is_local {
+        let changed = (state.local_map_zoom - 1.0).abs() > 1e-4
+            || state.local_map_pan[0].abs() > 1e-4
+            || state.local_map_pan[1].abs() > 1e-4;
+        state.local_map_zoom = 1.0;
+        state.local_map_pan = [0.0, 0.0];
+        changed
+    } else {
+        let changed = (state.world_map_zoom - 1.0).abs() > 1e-4
+            || state.world_map_pan[0].abs() > 1e-4
+            || state.world_map_pan[1].abs() > 1e-4;
+        state.world_map_zoom = 1.0;
+        state.world_map_pan = [0.0, 0.0];
+        changed
+    }
+}
+
 /// Check whether a marker name matches the active quest title/log for a quest target flag.
 fn marker_matches_quest(marker_name: &str, active_quest: Option<&QuestRow>) -> bool {
     let Some(q) = active_quest else { return false };
@@ -942,6 +1074,205 @@ pub struct UndiscoveredPinButton {
 #[derive(Component)]
 pub struct MapInteractiveCanvas;
 
+/// Clickable `+` / `-` / `Reset` zoom control button on both Classic & Remastered maps (`B35`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct MapZoomButton {
+    /// `+1` zoom in, `-1` zoom out, `0` reset view.
+    pub delta: i8,
+    pub is_local: bool,
+}
+
+/// Clickable `Yes` / `No` / `OK` button on the Oblivion Fast Travel confirmation popup (`B36`).
+#[derive(Component, Clone, Copy, Debug)]
+pub struct FastTravelPopupButton(pub usize);
+
+/// Observer handler for map `+` / `-` / `Reset` zoom buttons (`B35`).
+pub fn on_map_zoom_click(
+    click: On<PointerClick>,
+    btns: Query<&MapZoomButton>,
+    mut state: ResMut<OblivionMenuState>,
+) {
+    let Ok(btn) = btns.get(click.entity) else {
+        return;
+    };
+    let changed = match btn.delta.cmp(&0) {
+        std::cmp::Ordering::Greater => apply_map_zoom_step(&mut state, btn.is_local, 1.25),
+        std::cmp::Ordering::Less => apply_map_zoom_step(&mut state, btn.is_local, 0.80),
+        std::cmp::Ordering::Equal => reset_map_view(&mut state, btn.is_local),
+    };
+    if changed {
+        state.bump();
+    }
+}
+
+/// Applies the player's choice on an active Fast Travel popup (`Yes` / `No` / `OK`).
+/// Returns `Some(marker_form_id)` when `Yes` confirmed fast travel.
+pub fn resolve_fast_travel_popup_choice(
+    popup: &nvf_play::pipboy::data::travel::Popup,
+    choice_idx: usize,
+) -> Option<u32> {
+    popup.take(choice_idx)
+}
+
+/// Observer handler for clicking `Yes` / `No` / `OK` on the Oblivion Fast Travel popup (`B36`).
+pub fn on_fast_travel_popup_click(
+    click: On<PointerClick>,
+    btns: Query<&FastTravelPopupButton>,
+    mut state: ResMut<OblivionMenuState>,
+    data_state: Option<ResMut<nvf_play::pipboy::data::DataState>>,
+    mut ft_confirm: MessageWriter<nvf_play::pipboy::data::travel::FastTravelConfirmed>,
+    mut menu_out: MessageWriter<nvf_play::menu::MenuInput>,
+) {
+    let Ok(btn) = btns.get(click.entity) else {
+        return;
+    };
+    let Some(mut ds) = data_state else {
+        return;
+    };
+    let Some(popup) = ds.popup.take() else {
+        return;
+    };
+    if let Some(marker) = resolve_fast_travel_popup_choice(&popup, btn.0) {
+        info!("oblivion map: fast travel confirmed for marker {:08X}", marker);
+        ft_confirm.write(nvf_play::pipboy::data::travel::FastTravelConfirmed(marker));
+        state.inspected_pin = None;
+        menu_out.write(nvf_play::menu::MenuInput(
+            nvf_play::menu::model::Command::Close,
+        ));
+    }
+    state.bump();
+}
+
+/// Keyboard confirmation (`Enter`/`Y` -> Yes/OK, `Escape`/`N` -> Cancel) for the Fast Travel
+/// confirmation popup over both Classic & Remastered World Maps (`B36`).
+pub fn handle_fast_travel_popup_keys(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut state: ResMut<OblivionMenuState>,
+    mut data_state: Option<ResMut<nvf_play::pipboy::data::DataState>>,
+    mut ft_confirm: MessageWriter<nvf_play::pipboy::data::travel::FastTravelConfirmed>,
+    mut menu_out: MessageWriter<nvf_play::menu::MenuInput>,
+) {
+    let Some(ref mut ds) = data_state else {
+        return;
+    };
+    let Some(popup) = ds.popup.as_ref() else {
+        return;
+    };
+    let confirm = keys.just_pressed(KeyCode::Enter)
+        || keys.just_pressed(KeyCode::NumpadEnter)
+        || keys.just_pressed(KeyCode::KeyY);
+    let cancel = keys.just_pressed(KeyCode::Escape) || keys.just_pressed(KeyCode::KeyN);
+    if !confirm && !cancel {
+        return;
+    }
+    for k in [
+        KeyCode::Enter,
+        KeyCode::NumpadEnter,
+        KeyCode::KeyY,
+        KeyCode::Escape,
+        KeyCode::KeyN,
+    ] {
+        keys.clear_just_pressed(k);
+    }
+    let choice = if confirm { 0 } else { popup.buttons.len().saturating_sub(1) };
+    let taken = ds.popup.take();
+    if let Some(p) = taken {
+        if let Some(marker) = resolve_fast_travel_popup_choice(&p, choice) {
+            info!("oblivion map: fast travel confirmed via keyboard for {:08X}", marker);
+            ft_confirm.write(nvf_play::pipboy::data::travel::FastTravelConfirmed(marker));
+            state.inspected_pin = None;
+            menu_out.write(nvf_play::menu::MenuInput(
+                nvf_play::menu::model::Command::Close,
+            ));
+        }
+    }
+    state.bump();
+}
+
+/// Renders the authentic Oblivion parchment confirmation dialog (`"Travel to <MarkerName>?"`
+/// with `Yes` / `No`, or refusal text with `OK`) over Classic & Remastered World Maps (`B36`).
+pub fn spawn_fast_travel_popup_bsa(
+    root: &mut ChildSpawnerCommands,
+    popup: &nvf_play::pipboy::data::travel::Popup,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+) {
+    root.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        BackgroundColor(Color::srgba(0.04, 0.03, 0.02, 0.45)),
+        ZIndex(40),
+        Pickable::default(),
+    ))
+    .with_children(|backdrop| {
+        backdrop
+            .spawn((
+                Node {
+                    width: Val::Px(460.0),
+                    min_height: Val::Px(152.0),
+                    position_type: PositionType::Relative,
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    padding: UiRect::axes(Val::Px(26.0), Val::Px(20.0)),
+                    row_gap: Val::Px(16.0),
+                    border: UiRect::all(Val::Px(2.0)),
+                    ..default()
+                },
+                BorderColor::all(BORDER_WOOD),
+                BackgroundColor(PAGE_FILL_INNER),
+                Pickable::default(),
+            ))
+            .with_children(|card| {
+                spawn_bsa_bg_or_load(card, bsa, paths::MSG_BG, Color::WHITE);
+                spawn_title(card, kit, &popup.text, 20.0, INK_DARK);
+                card.spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    column_gap: Val::Px(28.0),
+                    ..default()
+                })
+                .with_children(|row| {
+                    for (idx, label) in popup.buttons.iter().enumerate() {
+                        row.spawn((
+                            Node {
+                                width: Val::Px(104.0),
+                                height: Val::Px(34.0),
+                                position_type: PositionType::Relative,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                ..default()
+                            },
+                            FastTravelPopupButton(idx),
+                            Pickable::default(),
+                        ))
+                        .with_children(|btn| {
+                            super::assets::spawn_bsa_button_inner(
+                                btn,
+                                bsa,
+                                label,
+                                idx == popup.selected,
+                                false,
+                                INK_DARK,
+                            );
+                        })
+                        .observe(on_fast_travel_popup_click);
+                    }
+                });
+            });
+    });
+}
+
 /// Observer handler for clicking a discovered map marker pin to initiate fast travel.
 pub fn on_fast_travel_pin_click(
     click: On<PointerClick>,
@@ -952,6 +1283,9 @@ pub fn on_fast_travel_pin_click(
     let Ok(pin) = pins.get(click.entity) else {
         return;
     };
+    if state.map_dragging {
+        return;
+    }
     info!(
         "oblivion map: fast travel pin clicked: '{}' ({:.3}, {:.3})",
         pin.name, pin.u, pin.v
@@ -990,24 +1324,26 @@ pub fn on_undiscovered_pin_click(
     state.bump();
 }
 
-/// Handle mouse drag-to-pan and scroll-wheel zoom on Oblivion's World and Local Maps.
+/// Handle mouse drag-to-pan, scroll-wheel zoom, and keyboard pan/zoom on Oblivion's World
+/// and Local Maps in BOTH Classic and Remastered UI (`B35`).
+#[allow(clippy::too_many_arguments)]
 pub fn handle_map_pan_zoom(
     mut state: ResMut<OblivionMenuState>,
     canvases: Query<(), With<MapInteractiveCanvas>>,
+    data_state: Option<Res<nvf_play::pipboy::data::DataState>>,
+    keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
 ) {
-    if canvases.is_empty()
-        || state.tab != super::OblivionTab::JournalMap
-        || !current_journal_sub_tab().is_map()
-    {
+    let popup_open = data_state.as_deref().is_some_and(|d| d.popup.is_some());
+    if canvases.is_empty() || state.tab != super::OblivionTab::JournalMap || popup_open {
         state.map_dragging = false;
         motion.clear();
         wheel.clear();
         return;
     }
-    let is_local = current_journal_sub_tab() == JournalSubTab::LocalMap;
+    let is_local = state.map_mode == MapMode::Local;
     let mut changed = false;
 
     // Scroll wheel zoom.
@@ -1020,19 +1356,25 @@ pub fn handle_map_pan_zoom(
     }
     if wheel_y.abs() > 0.01 {
         let factor = 1.15f32.powf(wheel_y.clamp(-5.0, 5.0));
-        if is_local {
-            let next = (state.local_map_zoom * factor).clamp(0.6, 4.0);
-            if (next - state.local_map_zoom).abs() > 1e-4 {
-                state.local_map_zoom = next;
-                changed = true;
-            }
-        } else {
-            let next = (state.world_map_zoom * factor).clamp(0.26, 4.0);
-            if (next - state.world_map_zoom).abs() > 1e-4 {
-                state.world_map_zoom = next;
-                changed = true;
-            }
-        }
+        changed |= apply_map_zoom_step(&mut state, is_local, factor);
+    }
+
+    // Keyboard zoom (`+`/`-`/`0`) and pan (`Arrow` keys).
+    if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
+        changed |= apply_map_zoom_step(&mut state, is_local, 1.25);
+    }
+    if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
+        changed |= apply_map_zoom_step(&mut state, is_local, 0.80);
+    }
+    if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Home) {
+        changed |= reset_map_view(&mut state, is_local);
+    }
+    let kb_x = (if keys.pressed(KeyCode::ArrowLeft) { 28.0 } else { 0.0 })
+        - (if keys.pressed(KeyCode::ArrowRight) { 28.0 } else { 0.0 });
+    let kb_y = (if keys.pressed(KeyCode::ArrowUp) { 28.0 } else { 0.0 })
+        - (if keys.pressed(KeyCode::ArrowDown) { 28.0 } else { 0.0 });
+    if kb_x != 0.0 || kb_y != 0.0 {
+        changed |= apply_map_pan_delta(&mut state, is_local, kb_x, kb_y);
     }
 
     // Left-button drag to pan.
@@ -1043,18 +1385,7 @@ pub fn handle_map_pan_zoom(
         }
         if delta.length_squared() > 0.25 {
             state.map_dragging = true;
-            if is_local {
-                let span = (1.0 / state.local_map_zoom.clamp(0.6, 4.0)).clamp(0.25, 1.0);
-                let step = span / 560.0;
-                state.local_map_pan[0] = (state.local_map_pan[0] - delta.x * step).clamp(-0.5, 0.5);
-                state.local_map_pan[1] = (state.local_map_pan[1] - delta.y * step).clamp(-0.5, 0.5);
-            } else {
-                let span = (0.26 / state.world_map_zoom.clamp(0.26, 4.0)).clamp(0.08, 1.0);
-                let step = span / 640.0;
-                state.world_map_pan[0] = (state.world_map_pan[0] - delta.x * step).clamp(-0.6, 0.6);
-                state.world_map_pan[1] = (state.world_map_pan[1] - delta.y * step).clamp(-0.6, 0.6);
-            }
-            changed = true;
+            changed |= apply_map_pan_delta(&mut state, is_local, delta.x, delta.y);
         }
     } else {
         state.map_dragging = false;
@@ -1682,7 +2013,7 @@ fn draw_bsa_map_viewport(
                         });
                 }
 
-                // Unobtrusive bottom-right map hint / zoom readout.
+                // Unobtrusive bottom-right map hint + interactive +/-/Reset zoom controls (`B35`).
                 let zoom_pct = if is_local {
                     (state.local_map_zoom * 100.0).round() as i32
                 } else {
@@ -1694,24 +2025,45 @@ fn draw_bsa_map_viewport(
                     } else {
                         "Local Area"
                     };
-                    format!("{realm}  |  {zoom_pct}%  (Drag: Pan, Wheel: Zoom)")
+                    format!("{realm}  |  {zoom_pct}%")
                 } else {
-                    format!("{zoom_pct}%  (Drag: Pan, Wheel: Zoom, Click: Travel)")
+                    format!("{zoom_pct}%  |  Click Marker: Travel")
                 };
                 canvas
                     .spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            right: Val::Px(12.0),
-                            bottom: Val::Px(10.0),
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(3.0)),
+                            right: Val::Px(14.0),
+                            bottom: Val::Px(12.0),
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(4.0),
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(3.0)),
+                            border: UiRect::all(Val::Px(1.0)),
                             ..default()
                         },
-                        BackgroundColor(PAGE_HIGHLIGHT.with_alpha(0.78)),
-                        Pickable::IGNORE,
+                        BorderColor::all(BORDER_BRONZE),
+                        BackgroundColor(PAGE_HIGHLIGHT.with_alpha(0.86)),
                     ))
-                    .with_children(|tag| {
-                        tag.spawn(body_text(right_label, 11.0, INK_DARK));
+                    .with_children(|bar| {
+                        for (lbl, delta) in [("-", -1i8), ("1:1", 0i8), ("+", 1i8)] {
+                            bar.spawn((
+                                Node {
+                                    padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                                    border: UiRect::all(Val::Px(1.0)),
+                                    ..default()
+                                },
+                                BorderColor::all(BORDER_WOOD),
+                                BackgroundColor(PAGE_FILL_INNER),
+                                MapZoomButton { delta, is_local },
+                                Pickable::default(),
+                            ))
+                            .with_children(|b| {
+                                b.spawn(body_text(lbl, 11.0, INK_DARK));
+                            })
+                            .observe(on_map_zoom_click);
+                        }
+                        bar.spawn(body_text(right_label, 11.0, INK_DARK));
                     });
             });
 

@@ -249,6 +249,70 @@ pub fn barter_price_multipliers(
     (buy_pct / 100.0, (sell_pct / 100.0).clamp(0.01, 1.0))
 }
 
+/// Canonical Oblivion (TES4) barter buy & sell multipliers driven by Merchant Mercantile,
+/// Merchant Luck, Merchant Disposition (`fBarterDispBase`), Player Mercantile (`100` Master
+/// -> `1.0 / 1.0`), Haggle Slider (`0..=fBarterHaggleMax`), Novice wear penalty (`< 25`),
+/// and GMST anchors (`fBarterBuyBase`, `fBarterBuyMult`, `fBarterSellBase`, `fBarterSellMult`)
+/// [documented: UESP Oblivion:Commerce; UESP CS fBarter*].
+///
+/// Matches original 2006 Oblivion Jensine (`Mercantile 67`, `Luck 55`, default slider):
+/// - Disposition 50: ~`171%` buy / ~`43%` sell (`20g` Sword `35/9`, `46g` Potion `79/20`).
+/// - Disposition 90: ~`166%` buy / ~`43%` sell (`20g` Sword `34/9`, `46g` Potion `77/20`).
+#[allow(clippy::too_many_arguments)]
+pub fn oblivion_barter_price_multipliers(
+    player_base_mercantile: u8,
+    merchant_mercantile: u8,
+    merchant_luck: f32,
+    disposition: u8,
+    haggle_slider: f32,
+    item_condition_ratio: f32,
+    gmst: &OblivionGmstTable,
+) -> (f32, f32) {
+    if player_base_mercantile >= 100 {
+        return (1.0, 1.0);
+    }
+    let b = gmst.barter_gmsts();
+    let merch_skill = if merchant_mercantile == 0 {
+        50.0
+    } else {
+        f32::from(merchant_mercantile)
+    };
+    let merchant_mod = effective_mercantile(merch_skill, merchant_luck, gmst);
+    let disp = f32::from(disposition.min(100));
+    let slider = haggle_slider.clamp(0.0, b.haggle_max);
+
+    let buy_anchor = (b.buy_base / 300.0).max(0.5);
+    let sell_offset = (b.sell_base / -20.0).max(0.5);
+
+    let buy_merc_markup = merchant_mod * (b.buy_mult * 0.0958) * buy_anchor;
+    let buy_disp_shift = (100.0 - disp) * (b.disp_base * 0.075);
+    let buy_pct = (100.0 + buy_merc_markup + buy_disp_shift - slider).max(100.0);
+
+    let sell_merc_markdown = merchant_mod * (b.sell_mult * 0.16) * sell_offset;
+    let sell_disp_shift = (100.0 - disp) * (b.disp_base * 0.025);
+    let mut sell_pct = (100.0 - sell_merc_markdown - sell_disp_shift + slider).clamp(1.0, 100.0);
+
+    if player_base_mercantile < 25 {
+        sell_pct *= item_condition_ratio.clamp(0.0, 1.0);
+    }
+
+    (buy_pct / 100.0, (sell_pct / 100.0).clamp(0.01, 1.0))
+}
+
+/// Canonical Oblivion (TES4) Armorer repair hammer flat health points restored per use:
+/// `fRepairArmorerBase + Armorer * fRepairArmorerMult + Strength * fRepairStrengthMult`
+/// [documented: UESP CS fRepairArmorerBase / fRepairArmorerMult / fRepairStrengthMult].
+pub fn oblivion_repair_hammer_health_gain(
+    armorer_skill: u8,
+    strength: u8,
+    gmst: &OblivionGmstTable,
+) -> f32 {
+    let base = gmst.float_or("fRepairArmorerBase", 0.0);
+    let arm_mult = gmst.float_or("fRepairArmorerMult", 1.0);
+    let str_mult = gmst.float_or("fRepairStrengthMult", 0.1);
+    (base + f32::from(armorer_skill) * arm_mult + f32::from(strength) * str_mult).max(1.0)
+}
+
 /// Stateful Oblivion merchant session tracking the **non-depleting per-transaction gold cap**,
 /// Expert shop investment (`+500g`), Master Mercantile global bonus (`+500g`), faction slider
 /// memory, and disposition updates [documented: UESP Oblivion:Commerce].

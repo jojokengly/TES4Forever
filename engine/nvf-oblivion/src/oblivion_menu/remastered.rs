@@ -764,7 +764,7 @@ pub fn draw_remastered_journal(
                                             page,
                                             kit,
                                             snap,
-                                            state.map_mode,
+                                            state,
                                             footer.date_label.as_deref(),
                                             bsa,
                                             data,
@@ -2576,13 +2576,14 @@ fn draw_map_panel(
     page: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
     snap: &JournalMapSnapshot,
-    map_mode: MapMode,
+    state: &OblivionMenuState,
     date_override: Option<&str>,
     bsa: &mut OblivionBsaAssets,
     data: Option<&GameData>,
     images: &mut Assets<Image>,
     formats: Option<&CompressedImageFormatSupport>,
 ) {
+    let map_mode = state.map_mode;
     let local_icon = bsa.get(paths::MAP_TAB_LOCAL, data, images, formats);
     let world_icon = bsa.get(paths::MAP_TAB_WORLD, data, images, formats);
 
@@ -2654,6 +2655,20 @@ fn draw_map_panel(
     let b_left = bsa.get(paths::MAP_BORDER_LEFT, data, images, formats);
     let b_right = bsa.get(paths::MAP_BORDER_RIGHT, data, images, formats);
 
+    let world_crop = journal_map::WorldMapCrop::with_view(
+        snap.player_u,
+        snap.player_v,
+        is_cyrodiil,
+        state.world_map_zoom,
+        state.world_map_pan,
+    );
+    let local_crop = journal_map::LocalMapCrop::with_view(
+        snap.local_player_u,
+        snap.local_player_v,
+        state.local_map_zoom,
+        state.local_map_pan,
+    );
+
     page.spawn((
         Node {
             flex_grow: 1.0,
@@ -2666,18 +2681,21 @@ fn draw_map_panel(
         },
         BorderColor::all(REM_FRAME_BRASS),
         BackgroundColor(REM_PARCHMENT_BASE),
+        journal_map::MapInteractiveCanvas,
+        Pickable::default(),
     ))
     .with_children(|canvas| {
         if let Some(bg) = map_tex {
-            if is_cyrodiil {
+            if !is_local {
+                let (bg_left, bg_top, full_w_pct, full_h_pct) = world_crop.bg_rect_pct();
                 canvas
                     .spawn((
                         Node {
                             position_type: PositionType::Absolute,
-                            left: Val::Px(0.0),
-                            top: Val::Px(0.0),
-                            width: Val::Percent(100.0),
-                            height: Val::Percent(100.0 / journal_map::CYRODIIL_CONTENT_V),
+                            left: Val::Percent(bg_left),
+                            top: Val::Percent(bg_top),
+                            width: Val::Percent(full_w_pct),
+                            height: Val::Percent(full_h_pct),
                             ..default()
                         },
                         Pickable::IGNORE,
@@ -2750,13 +2768,14 @@ fn draw_map_panel(
 
         if is_local {
             if let Some(ref outline_img) = snap.local_outline {
+                let (bg_left, bg_top, full_w_pct, full_h_pct) = local_crop.bg_rect_pct();
                 canvas.spawn((
                     Node {
                         position_type: PositionType::Absolute,
-                        left: Val::Px(0.0),
-                        top: Val::Px(0.0),
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
+                        left: Val::Percent(bg_left),
+                        top: Val::Percent(bg_top),
+                        width: Val::Percent(full_w_pct),
+                        height: Val::Percent(full_h_pct),
                         ..default()
                     },
                     ImageNode {
@@ -2768,6 +2787,10 @@ fn draw_map_panel(
                 ));
             }
             for door in snap.local_doors.iter().take(24) {
+                let (du, dv) = local_crop.remap(door.u, door.v);
+                if !(-0.02..=1.02).contains(&du) || !(-0.02..=1.02).contains(&dv) {
+                    continue;
+                }
                 let door_path = if door.outside {
                     paths::MAP_WORLD_DOOR
                 } else {
@@ -2778,8 +2801,8 @@ fn draw_map_panel(
                         .spawn((
                             Node {
                                 position_type: PositionType::Absolute,
-                                left: Val::Percent((door.u * 100.0).clamp(3.0, 94.0)),
-                                top: Val::Percent((door.v * 100.0).clamp(4.0, 92.0)),
+                                left: Val::Percent((du * 100.0).clamp(3.0, 94.0)),
+                                top: Val::Percent((dv * 100.0).clamp(4.0, 92.0)),
                                 margin: UiRect::new(
                                     Val::Px(-9.0),
                                     Val::Auto,
@@ -2791,7 +2814,11 @@ fn draw_map_panel(
                                 column_gap: Val::Px(3.0),
                                 ..default()
                             },
-                            Pickable::IGNORE,
+                            journal_map::LocalDoorPinButton {
+                                name: door.name.clone(),
+                                outside: door.outside,
+                            },
+                            Pickable::default(),
                         ))
                         .with_children(|m| {
                             spawn_bsa_image(m, h, Val::Px(18.0), Val::Px(18.0), Color::WHITE);
@@ -2801,22 +2828,28 @@ fn draw_map_panel(
                                     ..default()
                                 },
                                 BackgroundColor(Color::srgba(0.95, 0.91, 0.83, 0.84)),
+                                Pickable::IGNORE,
                             ))
                             .with_children(|lbl| {
                                 lbl.spawn(body_text(&door.name, 10.5, REM_INK_DARK));
                             });
-                        });
+                        })
+                        .observe(journal_map::on_local_door_pin_click);
                 }
             }
         } else {
             // Real discovered & undiscovered map marker icons from TES4 `REFR.TNAM` + clickable Fast Travel.
             for (idx, pin) in snap.markers.iter().enumerate() {
+                let (ru, rv) = world_crop.remap(pin.u, pin.v);
+                if !(0.0..=1.0).contains(&ru) || !(0.0..=1.0).contains(&rv) {
+                    continue;
+                }
                 let icon_path =
                     map_marker_icon_path_for_tnam(pin.kind, &pin.name, pin.discovered);
                 let form = snap.marker_forms.get(idx).copied().flatten();
                 if let Some(h) = bsa.get(icon_path, data, images, formats) {
-                    let left_pct = (pin.u * 100.0).clamp(2.0, 96.0);
-                    let top_pct = (pin.v * 100.0).clamp(3.0, 94.0);
+                    let left_pct = (ru * 100.0).clamp(2.0, 96.0);
+                    let top_pct = (rv * 100.0).clamp(3.0, 94.0);
                     if pin.discovered {
                         canvas
                             .spawn((
@@ -2845,44 +2878,46 @@ fn draw_map_panel(
                             ))
                             .observe(journal_map::on_fast_travel_pin_click);
                     } else {
-                        canvas.spawn((
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: Val::Percent(left_pct),
-                                top: Val::Percent(top_pct),
-                                width: Val::Px(18.0),
-                                height: Val::Px(18.0),
-                                margin: UiRect::new(
-                                    Val::Px(-9.0),
-                                    Val::Auto,
-                                    Val::Px(-9.0),
-                                    Val::Auto,
-                                ),
-                                ..default()
-                            },
-                            ImageNode {
-                                color: Color::srgba(1.0, 1.0, 1.0, 0.85),
-                                ..ImageNode::new(h)
-                            },
-                            Pickable::IGNORE,
-                        ));
+                        canvas
+                            .spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: Val::Percent(left_pct),
+                                    top: Val::Percent(top_pct),
+                                    width: Val::Px(18.0),
+                                    height: Val::Px(18.0),
+                                    margin: UiRect::new(
+                                        Val::Px(-9.0),
+                                        Val::Auto,
+                                        Val::Px(-9.0),
+                                        Val::Auto,
+                                    ),
+                                    ..default()
+                                },
+                                ImageNode {
+                                    color: Color::srgba(1.0, 1.0, 1.0, 0.85),
+                                    ..ImageNode::new(h)
+                                },
+                                journal_map::UndiscoveredPinButton {
+                                    name: pin.name.clone(),
+                                },
+                                Pickable::default(),
+                            ))
+                            .observe(journal_map::on_undiscovered_pin_click);
                     }
                 }
             }
         }
 
-        // Player arrow at real projected player coordinates.
+        // Player arrow at real projected player coordinates (remapped through pan/zoom crop).
         if let Some(h) = player_arrow {
-            let pu = if is_local {
-                (snap.local_player_u * 100.0).clamp(4.0, 96.0)
+            let (pu_raw, pv_raw) = if is_local {
+                local_crop.remap(snap.local_player_u, snap.local_player_v)
             } else {
-                (snap.player_u * 100.0).clamp(4.0, 96.0)
+                world_crop.remap(snap.player_u, snap.player_v)
             };
-            let pv = if is_local {
-                (snap.local_player_v * 100.0).clamp(4.0, 96.0)
-            } else {
-                (snap.player_v * 100.0).clamp(4.0, 96.0)
-            };
+            let pu = (pu_raw * 100.0).clamp(2.0, 98.0);
+            let pv = (pv_raw * 100.0).clamp(2.0, 98.0);
             canvas.spawn((
                 Node {
                     position_type: PositionType::Absolute,
@@ -2898,34 +2933,69 @@ fn draw_map_panel(
             ));
         }
 
-        // Compact bottom banner inside map canvas.
+        // Compact bottom banner + interactive +/-/Reset zoom controls (`B35`).
+        let zoom_pct = if is_local {
+            (state.local_map_zoom * 100.0).round() as i32
+        } else {
+            (state.world_map_zoom * 100.0).round() as i32
+        };
         canvas
             .spawn((
                 Node {
                     position_type: PositionType::Absolute,
-                    left: Val::Percent(18.0),
-                    width: Val::Percent(64.0),
-                    bottom: Val::Px(16.0),
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
+                    left: Val::Percent(10.0),
+                    width: Val::Percent(80.0),
+                    bottom: Val::Px(14.0),
+                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
                     border: UiRect::all(Val::Px(1.0)),
-                    justify_content: JustifyContent::Center,
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::SpaceBetween,
+                    column_gap: Val::Px(8.0),
                     ..default()
                 },
                 BorderColor::all(REM_RULE_STRONG),
-                BackgroundColor(Color::srgba(0.95, 0.91, 0.83, 0.90)),
+                BackgroundColor(Color::srgba(0.95, 0.91, 0.83, 0.92)),
             ))
             .with_children(|b| {
-                let summary = if is_local {
-                    format!("{}  |  {} doors", map_mode.label(), snap.local_doors.len())
+                let summary = if let Some(ref inspected) = state.inspected_pin {
+                    inspected.clone()
+                } else if is_local {
+                    format!("{}  |  {} doors  |  {zoom_pct}%", map_mode.label(), snap.local_doors.len())
                 } else {
                     let realm = if snap.is_shivering_isles {
                         "Shivering Isles"
                     } else {
                         "Cyrodiil"
                     };
-                    format!("{realm}  |  {} markers", snap.markers.len())
+                    format!("{realm}  |  {} markers  |  {zoom_pct}%", snap.markers.len())
                 };
-                b.spawn(body_text(summary, 12.0, REM_INK_DARK));
+                b.spawn(body_text(summary, 11.5, REM_INK_DARK));
+                b.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(4.0),
+                    ..default()
+                })
+                .with_children(|zrow| {
+                    for (lbl, delta) in [("-", -1i8), ("1:1", 0i8), ("+", 1i8)] {
+                        zrow.spawn((
+                            Node {
+                                padding: UiRect::axes(Val::Px(6.0), Val::Px(1.0)),
+                                border: UiRect::all(Val::Px(1.0)),
+                                ..default()
+                            },
+                            BorderColor::all(REM_RULE_STRONG),
+                            BackgroundColor(REM_PARCHMENT_BASE),
+                            journal_map::MapZoomButton { delta, is_local },
+                            Pickable::default(),
+                        ))
+                        .with_children(|btn| {
+                            btn.spawn(body_text(lbl, 11.0, REM_INK_DARK));
+                        })
+                        .observe(journal_map::on_map_zoom_click);
+                    }
+                });
             });
     });
 }

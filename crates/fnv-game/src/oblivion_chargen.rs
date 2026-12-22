@@ -846,9 +846,14 @@ pub enum RepairOutcome {
 /// `current_condition` uses Oblivion's percentage scale `0.0..=100.0` (up to
 /// `125.0` at Expert Armorer `75+`). Enchanted items require Journeyman (`50+`).
 /// At Master Armorer (`100`), hammers never break.
-pub fn perform_repair_hammer(
+/// Repairs an item via a Repair Hammer using Oblivion's canonical flat health-point
+/// formula (`fRepairArmorerBase + Armorer * fRepairArmorerMult + Strength * fRepairStrengthMult`),
+/// converting restored health points into condition percentage (`0..=125`) using the item's
+/// real `item_max_health` [documented: UESP CS fRepairArmorerBase / fRepairStrengthMult].
+pub fn perform_repair_hammer_with_max_health(
     game: &mut Game<'_>,
     current_condition: &mut f32,
+    item_max_health: f32,
     is_enchanted: bool,
     rng_roll: f32,
 ) -> RepairOutcome {
@@ -872,15 +877,31 @@ pub fn perform_repair_hammer(
         };
     }
 
-    let armorer = game.player.oblivion.as_ref().map_or(0, |s| s.skill(OblivionSkill::Armorer));
-    let restore_amount = (20.0 + f32::from(armorer) * 0.8).clamp(20.0, MAX_DURABILITY_STANDARD);
-    let new_condition = (before + restore_amount).min(max_condition);
+    let (armorer, strength) = game.player.oblivion.as_ref().map_or((0, 40), |s| {
+        (
+            s.skill(OblivionSkill::Armorer),
+            s.attribute(OblivionAttribute::Strength),
+        )
+    });
+    let gmst = crate::oblivion_gmst::OblivionGmstTable::canonical_defaults();
+    let hp_gain = crate::oblivion_economy_social::oblivion_repair_hammer_health_gain(
+        armorer, strength, &gmst,
+    );
+    let max_hp = if item_max_health.is_finite() && item_max_health > 0.0 {
+        item_max_health
+    } else {
+        MAX_DURABILITY_STANDARD
+    };
+    let restore_pct = (hp_gain / max_hp) * MAX_DURABILITY_STANDARD;
+    let new_condition = (before + restore_pct).min(max_condition);
     *current_condition = new_condition;
 
     let break_chance = if armorer >= BASE_SKILL_MAX {
         0.0
     } else {
-        (0.55 - f32::from(armorer) * 0.005).clamp(0.05, 0.55)
+        let base_break = (0.55 - f32::from(armorer) * 0.005).clamp(0.05, 0.55);
+        // Apprentice Armorer (25+) doubles repair hammer longevity [documented: UESP Oblivion:Armorer].
+        if armorer >= 25 { base_break * 0.5 } else { base_break }
     };
     let hammer_broke = break_chance > 0.0 && rng_roll < break_chance;
     if hammer_broke {
@@ -895,6 +916,24 @@ pub fn perform_repair_hammer(
         gold_paid: 0,
         armorer_levels_gained,
     }
+}
+
+/// Repairs an item via a Repair Hammer assuming `100.0` base item health.
+/// Call [`perform_repair_hammer_with_max_health`] when the weapon/armor's real `WEAP`/`ARMO`
+/// health is known.
+pub fn perform_repair_hammer(
+    game: &mut Game<'_>,
+    current_condition: &mut f32,
+    is_enchanted: bool,
+    rng_roll: f32,
+) -> RepairOutcome {
+    perform_repair_hammer_with_max_health(
+        game,
+        current_condition,
+        MAX_DURABILITY_STANDARD,
+        is_enchanted,
+        rng_roll,
+    )
 }
 
 /// Repairs an item via a blacksmith NPC service up to `100.0` durability for gold.

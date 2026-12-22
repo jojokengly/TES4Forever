@@ -83,7 +83,11 @@ const HUD_BSA_PATHS: &[&str] = &[
 const GOLD_BRIGHT: Color = Color::srgba(0.95, 0.84, 0.52, 0.98);
 /// Crime / steal prompt tint from Oblivion `hud_reticle.xml` (`red=208, green=0, blue=0`).
 const CRIME_RED: Color = Color::srgba(208.0 / 255.0, 0.0, 0.0, 0.98);
-const BRONZE_DARK: Color = Color::srgba(0.16, 0.11, 0.06, 0.96);
+/// Warm dark parchment ink matching original 2006 Oblivion scroll popups (`B37`).
+pub(crate) const PARCHMENT_INK_HEADING: Color = Color::srgba(0.36, 0.14, 0.06, 0.98);
+pub(crate) const PARCHMENT_INK_BODY: Color = Color::srgba(0.24, 0.14, 0.06, 0.96);
+const COMPASS_INK_DARK: Color = Color::srgba(0.14, 0.09, 0.04, 0.96);
+const COMPASS_GLOW_WARM: Color = Color::srgba(0.96, 0.92, 0.76, 0.72);
 const PARCHMENT_TEXT: Color = Color::srgba(0.96, 0.91, 0.78, 0.98);
 const CHARGE_BLUE: Color = Color::srgba(0.32, 0.68, 0.98, 0.98);
 const ENEMY_HOSTILE: Color = Color::srgba(0.86, 0.18, 0.16, 0.95);
@@ -117,15 +121,30 @@ const CARD_SIZE: f32 = 48.0;
 const CARD_ICON_SIZE: f32 = 40.0;
 const CARD_GAP: f32 = 6.0;
 
-const COMPASS_WIDTH: f32 = 224.0;
-const COMPASS_HEIGHT: f32 = 68.0;
-const COMPASS_VIEW_WIDTH: f32 = 198.0;
-const COMPASS_VIEW_HEIGHT: f32 = 50.0;
-/// Virtual width of one full 360-degree wrap of `HUD_COMPASS_FACE` (2048x64).
-/// With `COMPASS_VIEW_WIDTH` (~148u) showing ~90°, one full 360° cycle is ~592u.
-const COMPASS_STRIP_360: f32 = COMPASS_VIEW_WIDTH * 4.0;
-const COMPASS_HALF_FOV_DEG: f32 = 45.0;
+/// Authentic Oblivion HUD compass dimensions matching `hud_compass_frame.dds` (`220×84` visible
+/// bezel, aspect `2.619:1`) and `hud_compass_face.dds` (`2048×64`, 360° = `768px`, ticks `y=50..64`)
+/// with zero vertical gaps inside the brass frame aperture (`B38`).
+pub(crate) const COMPASS_WIDTH: f32 = 216.0;
+pub(crate) const COMPASS_HEIGHT: f32 = 82.0;
+pub(crate) const COMPASS_VIEW_WIDTH: f32 = 192.0;
+pub(crate) const COMPASS_VIEW_HEIGHT: f32 = 58.0;
+/// Exact 1:1 native pixel aspect ratio for `hud_compass_face.dds` (`768px` per 360°).
+pub(crate) const COMPASS_STRIP_360: f32 = 768.0;
+pub(crate) const COMPASS_TICK_HEIGHT: f32 = 14.0;
+pub(crate) const COMPASS_HALF_FOV_DEG: f32 = 45.0;
 const MAX_COMPASS_MARKERS: usize = 24;
+
+/// Canonical 8-point Oblivion compass cardinal & intercardinal labels with exact degrees (`B38`).
+pub(crate) const COMPASS_CARDINALS: [(&str, f32); 8] = [
+    ("N", 0.0),
+    ("NE", 45.0),
+    ("E", 90.0),
+    ("SE", 135.0),
+    ("S", 180.0),
+    ("SW", 225.0),
+    ("W", 270.0),
+    ("NW", 315.0),
+];
 
 const RETICLE_SIZE: f32 = 30.0;
 const EYE_SIZE: f32 = 34.0;
@@ -448,6 +467,27 @@ pub(crate) fn stealth_eye_look(sneak: Sneak) -> Color {
         Sneak::Caution => Color::srgba(0.98, 0.56, 0.16, 0.95),
         Sneak::Danger => Color::srgba(0.94, 0.22, 0.18, 1.00),
     }
+}
+
+/// Splits a raw notification string (such as `"Quest Updated: Tutorial\nYour Fatigue is low..."`)
+/// into an optional heading line and clean body text without collapsing newlines (`B37`).
+pub(crate) fn split_oblivion_notice(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (None, String::new());
+    }
+    if let Some((first, rest)) = trimmed.split_once('\n') {
+        let head = first.trim();
+        let body = rest.trim_start_matches('\n').trim();
+        if !head.is_empty() && !body.is_empty() {
+            return (Some(head.to_string()), body.to_string());
+        }
+        if !body.is_empty() {
+            return (None, body.to_string());
+        }
+        return (None, head.to_string());
+    }
+    (None, trimmed.to_string())
 }
 
 /// Formats an active `QuestNotice` into a heading + body line for the top-left Oblivion banner.
@@ -858,11 +898,12 @@ fn gather(
             })
     } else if let Some((c, Some(n))) = corner.as_deref().map(|c| (c, c.showing())) {
         let alpha = c.strength().clamp(0.0, 1.0);
-        let body = n.text.trim();
-        if !body.is_empty() && alpha > 0.01 {
+        let raw = n.text.trim();
+        if !raw.is_empty() && alpha > 0.01 {
+            let (heading, body) = split_oblivion_notice(raw);
             Some(NoticeSnapshot {
-                heading: None,
-                body: body.replace('\n', " "),
+                heading,
+                body,
                 alpha,
             })
         } else {
@@ -978,6 +1019,23 @@ fn spawn_obl_text(
     color: Color,
     center_in: Option<f32>,
 ) {
+    spawn_obl_text_styled(p, face, text, x, base, target_height, color, center_in, Some(Color::srgba(0.0, 0.0, 0.0, (color.alpha() * 0.92).clamp(0.0, 0.96))));
+}
+
+/// Renders Oblivion bitmap text with optional subtle halo/outline color (`None` for crisp
+/// un-outlined parchment ink matching original 2006 scroll notifications, `B37`).
+#[allow(clippy::too_many_arguments)]
+fn spawn_obl_text_styled(
+    p: &mut ChildSpawnerCommands,
+    face: &Face,
+    text: &str,
+    x: f32,
+    base: f32,
+    target_height: f32,
+    color: Color,
+    center_in: Option<f32>,
+    outline: Option<Color>,
+) {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return;
@@ -991,13 +1049,14 @@ fn spawn_obl_text(
         None => x,
     };
     if face.image.is_some() {
-        let outline_col = Color::srgba(0.0, 0.0, 0.0, (color.alpha() * 0.92).clamp(0.0, 0.96));
-        for (ox, oy) in [(-1.4, 0.0), (1.4, 0.0), (0.0, -1.4), (0.0, 1.4)] {
-            set_scaled_bitmap_line(p, face, &line, left + ox, base + oy, scale, outline_col, ());
+        if let Some(outline_col) = outline {
+            for (ox, oy) in [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2)] {
+                set_scaled_bitmap_line(p, face, &line, left + ox, base + oy, scale, outline_col, ());
+            }
         }
         set_scaled_bitmap_line(p, face, &line, left, base, scale, color, ());
     } else {
-        p.spawn((
+        let mut e = p.spawn((
             Node {
                 position_type: PositionType::Absolute,
                 left: u(left),
@@ -1010,12 +1069,14 @@ fn spawn_obl_text(
                 ..default()
             },
             TextColor(color),
-            TextShadow {
-                offset: Vec2::splat(2.0),
-                color: Color::srgba(0.0, 0.0, 0.0, 0.98),
-            },
             Pickable::IGNORE,
         ));
+        if let Some(outline_col) = outline {
+            e.insert(TextShadow {
+                offset: Vec2::splat(1.5),
+                color: outline_col,
+            });
+        }
     }
 }
 
@@ -1127,21 +1188,8 @@ fn spawn_compass_widget(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, l
     };
 
     p.spawn((container_node, Pickable::IGNORE)).with_children(|box_node| {
-        if let Some(back) = bsa.peek(paths::HUD_BACK) {
-            box_node.spawn((
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: u(204.0),
-                    height: u(54.0),
-                    ..default()
-                },
-                ImageNode {
-                    rect: Some(Rect::new(0.0, 0.0, 620.0, 71.0)),
-                    ..ImageNode::new(back)
-                },
-                Pickable::IGNORE,
-            ));
-        }
+        // Translucent parchment glass backing filling 100% of the inner brass aperture
+        // (zero top/bottom gap inside `HUD_COMPASS_FRAME`, matching 2006 `B38_compass.png`).
         box_node
             .spawn((
                 Node {
@@ -1151,55 +1199,81 @@ fn spawn_compass_widget(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, l
                     overflow: Overflow::clip(),
                     ..default()
                 },
+                BackgroundColor(Color::srgba(0.76, 0.73, 0.64, 0.42)),
                 Pickable::IGNORE,
             ))
             .with_children(|viewport| {
-                if let Some(face_tex) = bsa.peek(paths::HUD_COMPASS_FACE) {
-                    viewport
-                        .spawn((
-                            CompassFaceStrip,
-                            Node {
-                                position_type: PositionType::Absolute,
-                                left: u(0.0),
-                                top: u(10.0),
-                                width: u(COMPASS_STRIP_360 * 2.0),
-                                height: u(32.0),
-                                flex_direction: FlexDirection::Row,
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
-                        .with_children(|strip| {
-                            for _ in 0..2 {
+                if let Some(back) = bsa.peek(paths::HUD_BACK) {
+                    viewport.spawn((
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            width: Val::Percent(100.0),
+                            height: Val::Percent(100.0),
+                            ..default()
+                        },
+                        ImageNode {
+                            color: Color::srgba(0.92, 0.88, 0.78, 0.48),
+                            image_mode: NodeImageMode::Stretch,
+                            rect: Some(Rect::new(0.0, 0.0, 620.0, 71.0)),
+                            ..ImageNode::new(back)
+                        },
+                        Pickable::IGNORE,
+                    ));
+                }
+
+                // Scrolling compass strip anchored flush to the bottom brass bezel (`bottom: 0`)
+                // with exact 1:1 tick UV aspect (`768px` per 360°, ticks `y=50..64`) + crisp
+                // Oblivion serif cardinal letters (`N / NE / E / SE / S / SW / W / NW`) populated
+                // via `OblFonts` in `draw_compass` (`B38`).
+                viewport
+                    .spawn((
+                        CompassFaceStrip,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: u(0.0),
+                            bottom: u(0.0),
+                            width: u(COMPASS_STRIP_360 * 2.0),
+                            height: u(COMPASS_VIEW_HEIGHT),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|strip| {
+                        if let Some(face_tex) = bsa.peek(paths::HUD_COMPASS_FACE) {
+                            for cycle in 0..2 {
                                 strip.spawn((
                                     Node {
+                                        position_type: PositionType::Absolute,
+                                        left: u(cycle as f32 * COMPASS_STRIP_360),
+                                        bottom: u(0.0),
                                         width: u(COMPASS_STRIP_360),
-                                        height: u(32.0),
-                                        flex_shrink: 0.0,
+                                        height: u(COMPASS_TICK_HEIGHT),
                                         ..default()
                                     },
                                     ImageNode {
-                                        // One complete turn, from north to north.
-                                        rect: Some(Rect::new(768.0, 29.0, 1536.0, 63.0)),
+                                        // Lower tick rail of `hud_compass_face.dds` (768px = 360°).
+                                        color: Color::srgba(0.96, 0.93, 0.84, 0.92),
+                                        rect: Some(Rect::new(768.0, 50.0, 1536.0, 64.0)),
                                         image_mode: NodeImageMode::Stretch,
                                         ..ImageNode::new(face_tex.clone())
                                     },
                                     Pickable::IGNORE,
                                 ));
                             }
-                        });
-                }
+                        }
+                    });
 
-                // Dynamic non-quest marker pips offset along the lower tick rail so they
-                // never occlude cardinal letters.
+                // Dynamic non-quest marker pips sitting cleanly inside the aperture along the tick rail.
                 for slot in 0..MAX_COMPASS_MARKERS {
                     viewport.spawn((
                         CompassMarkerSlot(slot),
                         Node {
                             position_type: PositionType::Absolute,
-                            bottom: u(1.0),
-                            width: u(5.5),
-                            height: u(5.5),
+                            bottom: u(4.0),
+                            width: u(6.5),
+                            height: u(6.5),
                             ..default()
                         },
                         UiTransform {
@@ -1212,16 +1286,16 @@ fn spawn_compass_widget(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, l
                     ));
                 }
 
-                // Dynamic quest marker slots using real `HUD_COMPASS_GOAL` (32x64).
+                // Dynamic quest marker slots using real `HUD_COMPASS_GOAL` (32x64) inside the aperture.
                 if let Some(goal_tex) = bsa.peek(paths::HUD_COMPASS_GOAL) {
                     for slot in 0..4 {
                         viewport.spawn((
                             CompassGoalSlot(slot),
                             Node {
                                 position_type: PositionType::Absolute,
-                                bottom: u(1.0),
-                                width: u(11.0),
-                                height: u(22.0),
+                                bottom: u(3.0),
+                                width: u(12.0),
+                                height: u(24.0),
                                 ..default()
                             },
                             ImageNode {
@@ -1844,10 +1918,10 @@ fn spawn_oblivion_hud(commands: &mut Commands, bsa: &OblivionBsaAssets, layout: 
                     top: u(NOTIFY_TOP),
                     max_width: u(NOTIFY_MAX_WIDTH),
                     padding: UiRect {
-                        left: u(16.0),
-                        right: u(16.0),
-                        top: u(NOTIFY_FRAME_H),
-                        bottom: u(NOTIFY_FRAME_H),
+                        left: u(22.0),
+                        right: u(22.0),
+                        top: u(NOTIFY_FRAME_H + 4.0),
+                        bottom: u(NOTIFY_FRAME_H + 4.0),
                     },
                     overflow: Overflow::clip(),
                     ..default()
@@ -2174,7 +2248,7 @@ fn draw_bars_and_cards(
                 v.set_if_neq(Visibility::Inherited);
                 let text = state.active_effects.to_string();
                 commands.entity(e).despawn_related::<Children>().with_children(|p| {
-                    spawn_obl_text(p, &loaded.small, &text, 0.0, 8.0, 8.5, BRONZE_DARK, None);
+                    spawn_obl_text(p, &loaded.small, &text, 0.0, 8.0, 8.5, COMPASS_INK_DARK, None);
                 });
             } else {
                 v.set_if_neq(Visibility::Hidden);
@@ -2185,24 +2259,63 @@ fn draw_bars_and_cards(
     }
 }
 
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn draw_compass(
+    mut commands: Commands,
     state: Res<OblivionHudState>,
     compass: Option<Res<CompassView>>,
-    mut strip: Query<&mut Node, (With<CompassFaceStrip>, Without<CompassMarkerSlot>, Without<CompassGoalSlot>)>,
+    data: Option<Res<GameData>>,
+    mut images: ResMut<Assets<Image>>,
+    formats: Option<Res<CompressedImageFormatSupport>>,
+    mut fonts: Local<Kept<OblFonts>>,
+    mut cardinals_spawned: Local<bool>,
+    respawned: Query<(), Added<OblivionHudRoot>>,
+    mut strip: Query<(Entity, &mut Node), (With<CompassFaceStrip>, Without<CompassMarkerSlot>, Without<CompassGoalSlot>)>,
     mut markers: Query<(&CompassMarkerSlot, &mut Node, &mut Visibility, &mut BackgroundColor, &mut UiTransform), (Without<CompassFaceStrip>, Without<CompassGoalSlot>)>,
     mut goals: Query<(&CompassGoalSlot, &mut Node, &mut Visibility), (Without<CompassFaceStrip>, Without<CompassMarkerSlot>)>,
 ) {
     if !nvf_assets::data::oblivion_game() || !state.shown {
         return;
     }
+    if !respawned.is_empty() {
+        *cardinals_spawned = false;
+    }
     let _hud = nvf_play::interface::hud_units();
 
     let offset = compass_face_offset(state.heading_deg, COMPASS_STRIP_360, COMPASS_VIEW_WIDTH);
     let left_u = u(offset);
-    for mut node in &mut strip {
+    for (strip_entity, mut node) in &mut strip {
         if node.left != left_u {
             node.left = left_u;
+        }
+        // Populate crisp Oblivion serif cardinal letters (`N / NE / E / SE / S / SW / W / NW`)
+        // aligned directly over each 45-degree major tick across both 360° cycles (`B38`).
+        if !*cardinals_spawned {
+            let bc = bc_supported(formats.as_deref());
+            let loaded = fonts.get_or_make(|| OblFonts::load(data.as_deref(), &mut images, bc));
+            commands.entity(strip_entity).with_children(|p| {
+                const LETTER_H: f32 = 17.5;
+                // Baseline sits cleanly just above the 14u tick rail inside the 58u aperture.
+                const LETTER_BASE_Y: f32 = COMPASS_VIEW_HEIGHT - COMPASS_TICK_HEIGHT - 3.0;
+                for cycle in 0..2 {
+                    for &(label, deg) in &COMPASS_CARDINALS {
+                        let center_x = cycle as f32 * COMPASS_STRIP_360
+                            + (deg / 360.0) * COMPASS_STRIP_360;
+                        spawn_obl_text_styled(
+                            p,
+                            &loaded.title,
+                            label,
+                            center_x - 20.0,
+                            LETTER_BASE_Y,
+                            LETTER_H,
+                            COMPASS_INK_DARK,
+                            Some(40.0),
+                            Some(COMPASS_GLOW_WARM),
+                        );
+                    }
+                }
+            });
+            *cardinals_spawned = true;
         }
     }
 
@@ -2210,6 +2323,11 @@ fn draw_compass(
     let mut other_marks: Vec<(Mark, f32)> = Vec::new();
     if let Some(view) = compass.as_deref() {
         for &(mark, strip_off) in view.0.iter().rev() {
+            // Authentic Oblivion compass displays Quest, Player, Map Locations, and Hostiles
+            // (never stray neutral Door/Actor vertical ticks protruding under the strip, `B38`).
+            if matches!(mark, Mark::Door | Mark::Actor | Mark::Companion) {
+                continue;
+            }
             if let Some(frac) = compass_marker_fraction(mark, strip_off, COMPASS_HALF_FOV_DEG) {
                 if mark == Mark::Quest && quest_fracs.len() < 4 {
                     quest_fracs.push(frac);
@@ -2222,7 +2340,7 @@ fn draw_compass(
 
     for (slot, mut node, mut vis) in &mut goals {
         if let Some(&frac) = quest_fracs.get(slot.0) {
-            let left = u(frac * COMPASS_VIEW_WIDTH - 5.5);
+            let left = u(frac * COMPASS_VIEW_WIDTH - 6.0);
             if node.left != left {
                 node.left = left;
             }
@@ -2577,33 +2695,62 @@ fn draw_notifications(
     if *last_notice != Some(key.clone()) {
         let bc = bc_supported(formats.as_deref());
         let loaded = fonts.get_or_make(|| OblFonts::load(data.as_deref(), &mut images, bc));
-        let head_w = notice.heading.as_deref().map_or(0.0, |h| {
-            let scale = (10.5 / loaded.small.font.size.max(1.0)).clamp(0.35, 2.0);
-            loaded.small.font.width(h) * scale
-        });
-        let body_scale = (16.0 / loaded.title.font.size.max(1.0)).clamp(0.35, 2.0);
-        let body_w = loaded.title.font.width(&notice.body) * body_scale;
-        let box_w = (head_w.max(body_w) + 6.0).clamp(160.0, NOTIFY_MAX_WIDTH - 34.0);
-        let limit = box_w - 6.0;
-        let head_scale = (10.5 / loaded.small.font.size.max(1.0)).clamp(0.35, 2.0);
-        let headings = notice.heading.as_deref().map(|h| {
-            notice_lines(h, |s| loaded.small.font.width(s) * head_scale, limit)
-        }).unwrap_or_default();
+        let head_size = 13.5f32;
+        let body_size = 15.5f32;
+        let head_scale = (head_size / loaded.small.font.size.max(1.0)).clamp(0.35, 2.0);
+        let body_scale = (body_size / loaded.title.font.size.max(1.0)).clamp(0.35, 2.0);
+        let head_w = notice
+            .heading
+            .as_deref()
+            .map_or(0.0, |h| loaded.small.font.width(h) * head_scale);
+        let body_w = notice
+            .body
+            .lines()
+            .map(|l| loaded.title.font.width(l) * body_scale)
+            .fold(0.0f32, f32::max);
+        let box_w = (head_w.max(body_w) + 12.0).clamp(180.0, NOTIFY_MAX_WIDTH - 44.0);
+        let limit = box_w - 8.0;
+        let headings = notice
+            .heading
+            .as_deref()
+            .map(|h| notice_lines(h, |s| loaded.small.font.width(s) * head_scale, limit))
+            .unwrap_or_default();
         let lines = notice_lines(&notice.body, |s| loaded.title.font.width(s) * body_scale, limit);
+        // Clean blank-line separation between `"Quest Updated: <Title>"` heading and body (`B37`).
+        let heading_gap = if !headings.is_empty() && !lines.is_empty() { 8.0 } else { 0.0 };
         n.width = u(box_w);
-        n.height = u(4.0 + 14.0 * headings.len() as f32 + 20.0 * lines.len() as f32);
+        n.height = u(8.0 + 17.0 * headings.len() as f32 + heading_gap + 19.5 * lines.len() as f32);
         n.overflow = Overflow::clip();
         commands.entity(e).despawn_related::<Children>().with_children(|p| {
-            let mut y = 2.0;
+            let mut y = 4.0;
             for head in headings {
-                spawn_obl_text(p, &loaded.small, &head, 3.0, y + 10.0, 10.5,
-                    Color::srgba(0.50, 0.16, 0.08, alpha), None);
-                y += 14.0;
+                spawn_obl_text_styled(
+                    p,
+                    &loaded.small,
+                    &head,
+                    4.0,
+                    y + 13.0,
+                    head_size,
+                    PARCHMENT_INK_HEADING.with_alpha(alpha),
+                    None,
+                    None,
+                );
+                y += 17.0;
             }
+            y += heading_gap;
             for line in lines {
-                spawn_obl_text(p, &loaded.title, &line, 3.0, y + 14.5, 16.0,
-                    BRONZE_DARK.with_alpha(alpha), None);
-                y += 20.0;
+                spawn_obl_text_styled(
+                    p,
+                    &loaded.title,
+                    &line,
+                    4.0,
+                    y + 14.5,
+                    body_size,
+                    PARCHMENT_INK_BODY.with_alpha(alpha),
+                    None,
+                    None,
+                );
+                y += 19.5;
             }
         });
         *last_notice = Some(key);
