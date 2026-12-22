@@ -4842,6 +4842,11 @@ impl<'a> Game<'a> {
             self.emit(EventKind::QuestStopped { quest: q });
             self.quest_event(q, false);
         }
+        if self.is_oblivion() {
+            // An Oblivion quest that stops can no longer run its unlock dialogue/script;
+            // release only holds owned by `q` so sibling quests/objects stay intact [design].
+            self.player.release_quest_holds(&mut self.story_locked, q);
+        }
         true
     }
 
@@ -4978,6 +4983,9 @@ impl<'a> Game<'a> {
                 s.completed = true;
                 if first {
                     self.emit(EventKind::QuestFailed { quest: q });
+                }
+                if self.is_oblivion() {
+                    self.player.release_quest_holds(&mut self.story_locked, q);
                 }
             }
         }
@@ -10217,7 +10225,7 @@ impl<'a> Game<'a> {
         if act.unlocked_with.is_some() && actor == FormId::PLAYER_REF && self.tweaks.key_xp_share > 0.0 {
             // [design, #2538] The applicable lock: a load door's partner's when it has none.
             if let Some(lock) = self.world.lock_of(target) {
-                let x = crate::lockpick::xp(self, crate::lockpick::Level::of(lock.level)) * f64::from(self.tweaks.key_xp_share);
+                let x = crate::lockpick::xp(self, crate::lockpick::Level::of_for_game(lock.level, self.is_oblivion())) * f64::from(self.tweaks.key_xp_share);
                 crate::experience::award(self, crate::experience::Source::PickLock, x.round());
             }
         }

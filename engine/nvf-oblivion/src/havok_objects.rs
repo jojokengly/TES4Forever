@@ -72,9 +72,11 @@ pub fn should_auto_release_oblivion_rig_for_path(
 }
 
 /// Prepares an ambient Oblivion hanging fixture ragdoll (`prisoncellchains01.nif`,
-/// `ropebucket01.nif`, `roothavok01.nif`) for stable pendulum simulation: anchors
-/// (`mass <= 0` or non-dynamic) stay strictly fixed, and dynamic links get realistic
-/// minimum linear & angular damping so bumps settle cleanly back to rest.
+/// `ropebucket01.nif`, `ropeskull01.nif`, `roothavok01..04.nif`) for stable pendulum
+/// simulation: anchors (`mass <= 0` or non-dynamic) stay strictly fixed, dynamic links
+/// get realistic minimum linear & angular damping so bumps settle cleanly back to rest,
+/// and any authored bind-pose pivot mismatch (`> 2.0u`, e.g. `roothavok02.nif`'s `29.8u`
+/// offset) is re-anchored to the parent/fixed pivot so spawn never imparts a wrench impulse.
 pub fn prepare_oblivion_hanging_ragdoll(rag: &Ragdoll) -> Ragdoll {
     let mut out = rag.clone();
     for b in &mut out.bodies {
@@ -87,6 +89,29 @@ pub fn prepare_oblivion_hanging_ragdoll(rag: &Ragdoll) -> Ragdoll {
             }
         } else {
             b.object.motion = Motion::Static;
+        }
+    }
+    let rests: Vec<_> = out.bodies.iter().map(|b| b.rest()).collect();
+    for j in &mut out.joints {
+        let (Some(&ra), Some(&rb)) = (rests.get(j.a), rests.get(j.b)) else {
+            continue;
+        };
+        let pa = ra.apply(j.pivot_a);
+        let pb = rb.apply(j.pivot_b);
+        let gap = (0..3).map(|k| (pa[k] - pb[k]).powi(2)).sum::<f32>().sqrt();
+        if gap.is_finite() && gap > 2.0 {
+            let a_fixed = out.bodies[j.a].object.motion != Motion::Dynamic;
+            let b_fixed = out.bodies[j.b].object.motion != Motion::Dynamic;
+            if a_fixed && !b_fixed {
+                j.pivot_b = rb.inverse().apply(pa);
+            } else if b_fixed && !a_fixed {
+                j.pivot_a = ra.inverse().apply(pb);
+            } else {
+                // Both dynamic: meet at the midpoint so neither link receives a spawn yank.
+                let mid = [(pa[0] + pb[0]) * 0.5, (pa[1] + pb[1]) * 0.5, (pa[2] + pb[2]) * 0.5];
+                j.pivot_a = ra.inverse().apply(mid);
+                j.pivot_b = rb.inverse().apply(mid);
+            }
         }
     }
     out

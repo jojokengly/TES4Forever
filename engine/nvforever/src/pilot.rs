@@ -2222,7 +2222,7 @@ fn walk_inner(
         params.owned_doors.extend(gone.iter().copied());
         params.open_doors.extend(gone);
         if let Some(grid) = grid {
-            h.game(|g| nvf_oblivion::pilot::exclude_disabled(grid, &nav.graph, &g.world, &w.poked, &mut params));
+            h.game(|g| nvf_oblivion::pilot::exclude_unusable_oblivion_doors(grid, &nav.graph, g, here, w.goal, &w.poked, &mut params));
         }
         // Standing off the navmesh (a given state's place, a ledge): onto the nearest
         // point of it within 500 units first, as the pilot's own clumsiness.
@@ -2331,7 +2331,10 @@ fn walk_inner(
                 w.snapped = path.end();
                 p.walked_from = Some(here);
                 let mut follower = Follower::new(path);
-                if switch {
+                if grid.is_some() {
+                    follower.goal_radius = nvf_oblivion::pilot::oblivion_goal_radius(w.radius, switch);
+                    follower.arrive_radius = 28.0;
+                } else if switch {
                     // [design] Close the last gap when the ordinary goal radius leaves it out of reach.
                     follower.goal_radius = 4.0;
                 }
@@ -2373,10 +2376,18 @@ fn walk_inner(
                         }
                         w.locked_way = true;
                         w.snapped = path.end();
-                        w.follower = Some(Follower::new(path));
+                        let mut follower = Follower::new(path);
+                        if grid.is_some() {
+                            follower.goal_radius = nvf_oblivion::pilot::oblivion_goal_radius(w.radius, switch);
+                            follower.arrive_radius = 28.0;
+                        }
+                        w.follower = Some(follower);
                         w.seen = (p.now, feet);
                     }
                     Err(forced_err) if grid.is_some() => {
+                        if try_alternate_door(p, w, h, feet) {
+                            return Walked::Going;
+                        }
                         let why = format!("no PGRD route from {here:?} to {:?}: {e:?} (open_locked: {forced_err:?})", w.goal);
                         p.finding("unreachable", why.clone());
                         return Walked::No(why);
@@ -2562,10 +2573,20 @@ fn walk_inner(
             return Walked::There;
         }
         Steer::OffPath => {
+            let swimming = h.phys.player.as_ref().is_some_and(|c| c.swimming);
+            if grid.is_some() && swimming && here.space == w.goal.space && hdist(feet, goal_pos) <= w.radius.max(128.0) {
+                // Underwater/elevated water target directly below or above the swimmer:
+                // pitch vertically toward `goal_pos[2]` and swim instead of burning replans.
+                let want_pitch = nvf_oblivion::pilot::swim_pitch_for_target(feet, goal_pos, true);
+                h.player.pitch = turn_towards(h.player.pitch, want_pitch, TURN_RATE * h.dt);
+                (h.intent.forward, h.intent.right, h.intent.walk) = (1.0, 0.0, false);
+                w.seen = (p.now, feet);
+                return Walked::Going;
+            }
             w.follower = None;
             w.replans += 1;
         }
-        Steer::Walk { dir, target, .. } => {
+        Steer::Walk { dir, target, to_target, .. } => {
             w.door_since = None;
             if p.now - w.reported > if grid.is_some() { 0.25 } else { WALK_REPORT_SECS } {
                 w.reported = p.now;
@@ -2576,10 +2597,21 @@ fn walk_inner(
             if grid.is_some() {
                 let _ = nvf_oblivion::pilot::steer_pilot_walk(feet, dir, target, h.phys, &[], &w.dodge, p.now, h.intent, &mut want);
             }
+            let swimming = h.phys.player.as_ref().is_some_and(|c| c.swimming);
+            let swim_target = if swimming && here.space == w.goal.space && hdist(feet, goal_pos) <= 512.0 { goal_pos } else { target };
+            let want_pitch = if grid.is_some() {
+                nvf_oblivion::pilot::swim_pitch_for_target(feet, swim_target, swimming)
+            } else {
+                0.0
+            };
+            let is_last_point = w.follower.as_ref().is_some_and(|f| {
+                f.leg + 1 == f.path.legs.len() && f.next + 1 >= f.path.legs[f.leg].points.len()
+            });
             h.player.heading = turn_towards(h.player.heading, want, TURN_RATE * h.dt);
-            h.player.pitch = turn_towards(h.player.pitch, 0.0, TURN_RATE * h.dt);
+            h.player.pitch = turn_towards(h.player.pitch, want_pitch, TURN_RATE * h.dt);
             if heading_delta(h.player.heading, want).abs() < 0.7 {
-                (h.intent.forward, h.intent.right, h.intent.walk) = (1.0, 0.0, h.control.sneak);
+                let slow = grid.is_some() && !swimming && nvf_oblivion::pilot::should_walk_slow_near_goal(to_target, is_last_point);
+                (h.intent.forward, h.intent.right, h.intent.walk) = (1.0, 0.0, h.control.sneak || slow);
             }
             // Round what it walked into: a step to the side, as a player takes.
             match w.dodge {
@@ -3132,7 +3164,10 @@ fn pick_lock(p: &mut Pilot, h: &mut Hands, door: u32, stand_in: bool) -> bool {
             // and said (a finding, not a stop: a skill gate is no soft lock).
             fnv_game::lockpick::Opening::Refused(r @ (fnv_game::lockpick::Refusal::Skill { .. } | fnv_game::lockpick::Refusal::NoPins)) if stand_in => {
                 let lock = if g.is_oblivion() { g.world.lock_of(FormId(door)) } else { g.world.peek(FormId(door)).and_then(|s| s.lock) };
-                let level = fnv_game::lockpick::Level::of(lock.map_or(100, |l| l.level));
+                let level = fnv_game::lockpick::Level::of_for_game(lock.map_or(100, |l| l.level), g.is_oblivion());
+                if level == fnv_game::lockpick::Level::RequiresKey {
+                    return None;
+                }
                 fnv_game::lockpick::opened(g, FormId(door), level, true);
                 Some((true, format!("{level:?} lock, Lockpick {skill:.0}, refused: {r:?}")))
             }
@@ -9016,12 +9051,19 @@ fn drive(
         if travel_aid.ready() && p.defend.is_none() && !h.locks.movement {
             let can_travel = match &p.phase {
                 Phase::Begin => true,
-                Phase::Walk(w) => !w.locked_way && w.errand.is_none(),
+                Phase::Walk(w) => w.errand.is_none(),
                 _ => false,
             };
             if can_travel {
-                if let Action::MovePlayer { to } = &p.actions[p.i] {
-                    if h.place_of(to).is_ok_and(|(_, dest)| travel_aid.request(((p.chains_done, p.i), p.now, h.phys.player.as_ref().is_some_and(|c| c.grounded)), h.here(), dest, h.script, h.sim, h.nav.and_then(|nav| Some((nav.pathgrids.as_ref()?, nav.graph.as_ref()))))) {
+                let dest = match (&p.phase, &p.actions[p.i]) {
+                    (Phase::Walk(w), _) => Some(w.goal),
+                    (_, Action::MovePlayer { to }) => h.place_of(to).ok().map(|(_, d)| d),
+                    (_, Action::Talk { actor, .. }) => h.place_of(actor).ok().map(|(_, d)| d),
+                    (_, Action::PlayerActivate { target, .. }) => h.place_of(target).ok().map(|(_, d)| d),
+                    _ => None,
+                };
+                if let Some(dest) = dest {
+                    if travel_aid.request(((p.chains_done, p.i), p.now, h.phys.player.as_ref().is_some_and(|c| c.grounded)), h.here(), dest, h.script, h.sim, h.nav.and_then(|nav| Some((nav.pathgrids.as_ref()?, nav.graph.as_ref())))) {
                         if let Phase::Walk(w) = &mut p.phase {
                             w.follower = None;
                         }

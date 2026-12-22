@@ -210,6 +210,11 @@ pub fn disable_player_controls(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
         tracing::info!("co-op: {} would disable this guest's controls {which:?}: not here (only the host's scenes hold a guest)", ctx.unit);
         return none();
     }
+    // An already-completed Oblivion quest whose earlier stage script is evaluated late
+    // must not permanently trap the player's controls [design].
+    if g.is_oblivion() && ctx.quest.is_some_and(|q| g.quest_state(q).completed) {
+        return none();
+    }
     let story = g.is_story_caller(ctx);
     // Who holds the controls, for the players' reports (#3044).
     if which.iter().any(|w| *w) {
@@ -301,7 +306,7 @@ pub fn set_hardcore(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String>
 
 /// `ShowMap marker [canTravel]`: the marker goes on the world map, and with canTravel
 /// becomes a fast-travel target [documented: GECK wiki ShowMap].
-pub fn show_map(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
+pub fn show_map(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let m = a.form(0)?;
     g.player.map_markers.insert(m);
     if g.marker_flag_override(m, crate::nvse_lu2::MARKER_VISIBLE) == Some(false) {
@@ -311,6 +316,14 @@ pub fn show_map(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
         g.player.travel_markers.insert(m);
         if g.marker_flag_override(m, crate::nvse_lu2::MARKER_TRAVEL) == Some(false) {
             g.clear_marker_flag_override(m, crate::nvse_lu2::MARKER_TRAVEL);
+        }
+    }
+    if g.is_oblivion() {
+        // Revealing a world-map travel destination from an Oblivion quest stage means the
+        // player is expected to travel; release any earlier cutscene lock owned by that
+        // same quest (e.g. SE10 stage 3 -> stages 5/10/15) [design].
+        if let Some(q) = ctx.quest {
+            g.player.release_quest_holds(&mut g.story_locked, q);
         }
     }
     none()

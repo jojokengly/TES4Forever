@@ -73,6 +73,25 @@ impl Level {
         }
     }
 
+    /// Game-aware lock difficulty tier: in TES4 Oblivion (`is_oblivion == true`),
+    /// lock level 100 is Impossible / Needs a Key (`iLockLevelMaxVeryEasy = 7`,
+    /// `Easy = 20`, `Average = 40`, `Hard = 80`, `VeryHard = 99`, `100 = Needs a key`
+    /// [documented: CS Wiki Lock / iLockLevelMax* & Oblivion.esm `sLockLevelNameImpossible`]).
+    /// FNV retains [`Level::of`] unchanged (`100 = VeryHard`, `255 = RequiresKey`).
+    pub fn of_for_game(level: u8, is_oblivion: bool) -> Level {
+        if !is_oblivion {
+            return Self::of(level);
+        }
+        match level {
+            0..=7 => Level::VeryEasy,
+            8..=20 => Level::Easy,
+            21..=40 => Level::Average,
+            41..=80 => Level::Hard,
+            81..=99 => Level::VeryHard,
+            _ => Level::RequiresKey,
+        }
+    }
+
     /// 0 Very Easy … 4 Very Hard, 5 Requires Key (the terminal numbering, GECK wiki
     /// GetLockLevel; also the XP classes' `iXPLevelPickLock…` defaults 0 to 4,
     /// GECK wiki Experience Settings).
@@ -510,7 +529,7 @@ pub fn pins(g: &mut Game) -> i32 {
 pub fn opening(g: &mut Game, reference: FormId, skill: f32) -> Opening {
     let Some(lock) = g.world.lock_of(reference).filter(|l| l.locked) else { return Opening::NotLocked };
     let reference = g.world.lock_source(reference);
-    let level = Level::of(lock.level);
+    let level = Level::of_for_game(lock.level, g.is_oblivion());
     let n = pins(g);
     // Infiltrator's Ignore Broken Lock: one more try at a broken lock [documented: GECK
     // wiki Entry Point, "if the value is modified to be non-zero, another chance will be

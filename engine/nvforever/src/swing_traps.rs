@@ -149,6 +149,34 @@ fn sphere(b: &fnv_collide::ragdoll::RagdollBody) -> ([f32; 3], f32) {
     (c, r)
 }
 
+/// Computes an entity's exact world-space affine directly from the live `Transform` +
+/// `ChildOf` hierarchy so newly spawned rigs never read unpropagated `GlobalTransform::IDENTITY`
+/// (`(0, 0, 0)`) on their spawn frame before `PostUpdate::TransformSystems::Propagate`.
+fn world_affine_from_transforms(
+    mut e: Entity,
+    parents: &Query<&ChildOf>,
+    transforms: &Query<&Transform>,
+) -> Option<Affine3A> {
+    let mut chain = [Affine3A::IDENTITY; 64];
+    let mut n = 0usize;
+    loop {
+        if n >= chain.len() {
+            return None;
+        }
+        chain[n] = transforms.get(e).ok()?.compute_affine();
+        n += 1;
+        match parents.get(e).ok() {
+            Some(p) => e = p.parent(),
+            None => break,
+        }
+    }
+    let mut acc = Affine3A::IDENTITY;
+    for a in chain[..n].iter().rev() {
+        acc *= *a;
+    }
+    Some(acc)
+}
+
 /// Let go the traps the game has live (and auto-release ambient Oblivion hanging props).
 #[allow(clippy::too_many_arguments)]
 fn let_go(
@@ -158,7 +186,8 @@ fn let_go(
     data: Option<Res<GameData>>,
     phys: Option<ResMut<PhysState>>,
     rigs: Query<(Entity, &TrapRig)>,
-    globals: Query<&GlobalTransform>,
+    parents: Query<&ChildOf>,
+    transforms: Query<&Transform>,
 ) {
     let (Some(script), Some(data), Some(mut phys)) = (script, data, phys) else { return };
     let Some(rt) = script.rt.as_ref() else { return };
@@ -230,8 +259,8 @@ fn let_go(
         } else {
             raw_rag
         };
-        let Ok(root_g) = globals.get(root) else { continue };
-        let scale = root_g.affine().matrix3.x_axis.length();
+        let Some(root_affine) = world_affine_from_transforms(root, &parents, &transforms) else { continue };
+        let scale = root_affine.matrix3.x_axis.length();
         // Resolve each body by exact NIF node block index first so sibling chains/roots
         // sharing a duplicate `NiNode` name (e.g. `prisoncellchains01.nif`, `roothavok01.nif`)
         // never collide onto the same entity.
@@ -241,7 +270,15 @@ fn let_go(
                 .copied()
                 .or_else(|| b.object.node.as_ref().and_then(|n| rig.nodes.get(n)).copied())
         };
-        let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| game_iso(&g.affine()))).collect();
+        let poses: Option<Vec<Iso>> = rag
+            .bodies
+            .iter()
+            .map(|b| {
+                node(b)
+                    .and_then(|e| world_affine_from_transforms(e, &parents, &transforms))
+                    .map(|a| game_iso(&a))
+            })
+            .collect();
         let Some(poses) = poses else {
             warn!("swing traps: {:08X} {}: a body's node is not drawn; not let go", t.0, rig.path);
             traps.cache.insert(fnv_vfs::normalize(&rig.path), None);
@@ -343,10 +380,12 @@ fn swing(
         if s.logs > 0 && s.log_in <= 0.0 {
             if let Some(Some(b)) = bodies.get(s.weight) {
                 let v = (b.linvel[0].powi(2) + b.linvel[1].powi(2) + b.linvel[2].powi(2)).sqrt();
-                // How far each joint's two pivots have come apart (its stretch).
-                let iso = |i: usize| bodies.get(i).copied().flatten().map(|b| Iso { translation: b.translation, rotation: b.rotation });
-                let gaps: Vec<(f32, usize)> = s.data.joints.iter().enumerate().filter_map(|(k, j)| Some((j.pivot_gap(&iso(j.a)?, &iso(j.b)?), k))).collect();
-                let (worst, wj) = gaps.iter().copied().fold((0.0f32, 0), |a, b| if b.0 > a.0 { b } else { a });
+                // How far each joint's two pivots have come apart (accounting for body_transform & scale).
+                let node_isos: Vec<Option<Iso>> = bodies
+                    .iter()
+                    .map(|o| o.map(|b| Iso { translation: b.translation, rotation: b.rotation }))
+                    .collect();
+                let (wj, worst) = fnv_phys::ragdoll::widest_joint_gap(&s.data, s.scale, &[], &node_isos).unwrap_or((0, 0.0));
                 let name = |i: usize| s.data.bodies.get(i).and_then(|b| b.object.node.clone()).unwrap_or_default();
                 let wj = s.data.joints.get(wj).map(|j| format!("{} - {}", name(j.a), name(j.b))).unwrap_or_default();
                 info!("swing traps: {id:08X} swings: body {} at ({:.0}, {:.0}, {:.0}), {v:.0} units/s; joints apart by at most {worst:.1} units ({wj})", s.weight, b.translation[0], b.translation[1], b.translation[2]);
@@ -517,7 +556,8 @@ fn global_now(
     let parent = parents.get(e).ok().map(|p| p.parent());
     let g = match parent {
         Some(p) if e != root && depth < 64 => global_now(p, root, wanted, placed, parents, globals, transforms, depth + 1)? * transforms.get(e).ok()?.compute_affine(),
-        _ => globals.get(e).ok()?.affine(),
+        Some(p) if depth < 64 => global_now(p, root, wanted, placed, parents, globals, transforms, depth + 1)? * transforms.get(e).ok()?.compute_affine(),
+        _ => transforms.get(e).ok().map(|t| t.compute_affine()).or_else(|| globals.get(e).ok().map(|g| g.affine()))?,
     };
     placed.insert(e, g);
     Some(g)

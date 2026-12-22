@@ -261,7 +261,15 @@ impl TravelAid<'_> {
         if !rt.game.is_oblivion() || map.has_popup() {
             return false;
         }
-        let Some(&FormId(world)) = rt.game.data.edids.get("tamriel") else {
+        let world = [
+            rt.game.data.edids.get("tamriel").copied(),
+            rt.game.data.edids.get("seworld").copied(),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|w| here.space == Space::World(w.0))
+        .map(|w| w.0);
+        let Some(world) = world else {
             return false;
         };
         let discoveries = map.discovered().len();
@@ -281,9 +289,12 @@ impl TravelAid<'_> {
         };
         let original_goal = dest;
         let (dest, cur_route_len) = if dest.space == here.space {
-            let cur_len = nav.and_then(|(grid, graph)| {
-                route(grid, here, dest, &route_params, graph).ok().map(|p| p.length)
-            });
+            let euclid = distance(here.pos, dest.pos);
+            let cur_len = nav
+                .and_then(|(grid, graph)| {
+                    route(grid, here, dest, &route_params, graph).ok().map(|p| p.length.max(euclid))
+                })
+                .or(Some(euclid));
             (dest, cur_len)
         } else {
             let Some((grid, graph)) = nav else {
@@ -296,17 +307,24 @@ impl TravelAid<'_> {
             let Some(pos) = path.legs.first().and_then(|l| l.door?.door_at) else {
                 return false;
             };
-            let outdoor_len = path.legs.first().filter(|l| l.points.len() >= 2).map(|l| {
-                l.points
-                    .windows(2)
-                    .map(|w| {
-                        separation(
-                            Place { space: l.space, pos: w[0] },
-                            Place { space: l.space, pos: w[1] },
-                        )
-                    })
-                    .sum::<f32>()
-            });
+            let outdoor_euclid = distance(here.pos, pos);
+            let outdoor_len = path
+                .legs
+                .first()
+                .filter(|l| l.points.len() >= 2)
+                .map(|l| {
+                    l.points
+                        .windows(2)
+                        .map(|w| {
+                            separation(
+                                Place { space: l.space, pos: w[0] },
+                                Place { space: l.space, pos: w[1] },
+                            )
+                        })
+                        .sum::<f32>()
+                        .max(outdoor_euclid)
+                })
+                .or(Some(outdoor_euclid));
             (
                 Place {
                     space: here.space,
@@ -435,6 +453,129 @@ pub fn link_niben_bay(grid: &mut fnv_nav::pathgrid::PathGrids, nav: &fnv_nav::Na
     linked
 }
 
+/// Returns `true` when an Oblivion load door cannot currently be opened by the player
+/// because either (a) it is already locked at `RequiresKey` (`level >= 100`) without the
+/// key, or (b) its `OnActivate` script checks a `KEYM` item the player does not carry and
+/// executes `Lock` (e.g. `DarkSancWellScript` `0004BCFD` on `0001E550` without `DarkSancWellKey`).
+pub fn script_locked_without_key(g: &Game<'_>, door: u32) -> bool {
+    if !g.is_oblivion() {
+        return false;
+    }
+    let id = FormId(door);
+    if g.world.locked_against(FormId::PLAYER_REF, id)
+        && g.world.lock_of(id).is_some_and(|l| {
+            fnv_game::lockpick::Level::of_for_game(l.level, true)
+                == fnv_game::lockpick::Level::RequiresKey
+        })
+    {
+        return true;
+    }
+    let Some(script) = g.ref_script(id) else {
+        return false;
+    };
+    let Some(unit) = g.data.script(script) else {
+        return false;
+    };
+    if !unit.has_block(fnv_game::game::event::ON_ACTIVATE) {
+        return false;
+    }
+    let has_key = |k: FormId| {
+        g.world
+            .peek(FormId::PLAYER_REF)
+            .and_then(|s| s.inventory.as_ref())
+            .is_some_and(|inv| inv.iter().any(|(item, count)| item == k && count > 0))
+    };
+    let missing_key = unit.unit.refs.iter().any(|slot| match *slot {
+        fnv_script::unit::RefSlot::Form(k) => {
+            g.world.forms.sig(FormId(k)) == Some(*b"KEYM") && !has_key(FormId(k))
+        }
+        _ => false,
+    });
+    if !missing_key {
+        return false;
+    }
+    unit.unit.source.as_deref().is_some_and(|src| {
+        let low = src.to_ascii_lowercase();
+        low.contains("getitemcount") && (low.contains("lock 100") || low.contains("\tlock ") || low.contains("\nlock "))
+    })
+}
+
+/// Excludes disabled portals and, whenever an alternate route exists to `goal`, also
+/// excludes key-gated scripted doors the player currently lacks the key for (such as
+/// `DarkSancWellRef` `0001E550` when the player lacks `DarkSancWellKey`).
+pub fn exclude_unusable_oblivion_doors(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    g: &Game<'_>,
+    from: Place,
+    goal: Place,
+    pending: &[(u32, u32)],
+    params: &mut fnv_nav::PathParams,
+) {
+    exclude_disabled(grid, nav, &g.world, pending, params);
+    if !g.is_oblivion() || from.space == goal.space {
+        return;
+    }
+    let all = fnv_nav::PathParams {
+        open_locked: true,
+        through_disabled: true,
+        ..Default::default()
+    };
+    let key_blocked: Vec<u32> = grid
+        .portals(&all, nav)
+        .filter_map(|(_, _, id)| {
+            (!params.refused_doors.contains(&id)
+                && !pending.iter().any(|&(_, d)| d == id)
+                && script_locked_without_key(g, id))
+            .then_some(id)
+        })
+        .collect();
+    if key_blocked.is_empty() {
+        return;
+    }
+    // Only pre-exclude key-gated doors if an alternate portal chain to `goal` exists
+    // (allowing `open_locked: true` for pickable alternate doors like Abandoned House).
+    let mut probe = params.clone();
+    probe.open_locked = true;
+    probe.refused_doors.extend(key_blocked.iter().copied());
+    if crate::navmesh::find_portal_chain(grid, nav, from, goal, &probe).is_some() {
+        params.refused_doors.extend(key_blocked);
+    }
+}
+
+/// Computes desired swim pitch (radians, positive up / negative down) so the Oblivion
+/// pilot dives smoothly toward underwater targets (e.g. `ToothintheSeaRef 0003C166`
+/// `927u` below Niben Bay's surface) instead of hovering horizontally at `pitch = 0`.
+pub fn swim_pitch_for_target(feet: [f32; 3], target: [f32; 3], swimming: bool) -> f32 {
+    if !swimming {
+        return 0.0;
+    }
+    let dz = target[2] - feet[2];
+    if dz.abs() <= 24.0 {
+        return 0.0;
+    }
+    let hdist = distance(feet, target).max(1.0);
+    dz.atan2(hdist).clamp(-1.35, 1.35)
+}
+
+/// Goal radius for Oblivion `Follower` so high `--speed` runs never orbit a 1-unit point
+/// for 90s (`MG-ending` step 5 near-goal stall) while still staying inside interact reach.
+#[inline]
+pub fn oblivion_goal_radius(step_radius: f32, is_switch: bool) -> f32 {
+    if is_switch {
+        16.0
+    } else {
+        step_radius.clamp(24.0, 96.0)
+    }
+}
+
+/// Slows the pilot to walking pace near the final waypoint so high-speed (`--speed 16`)
+/// steps do not overshoot and orbit around the goal.
+#[inline]
+pub fn should_walk_slow_near_goal(to_target: f32, is_last_point: bool) -> bool {
+    is_last_point && to_target < 96.0
+}
+
 /// Include untouched, initially disabled portals as well as script changes.
 /// SE08OrderFringeDoorREF overlaps SE01Door1REF at exactly the same position.
 pub fn exclude_disabled(
@@ -482,8 +623,8 @@ fn approach(
     params: &fnv_nav::PathParams, nav: &fnv_nav::NavGraph,
 ) -> Result<fnv_nav::Path, fnv_nav::PathError> {
     let (mut start, mut end) = (from, goal);
-    // [design] Retry only missing exterior endpoints. Preserve the selected doors,
-    // exclusions and graph failures. The follower walks the extra segments normally.
+    // [design] Retry missing exterior endpoints via nearest connected node (preserving
+    // ClassicPgrd's faithful `NoTriangle` contract on far off-grid interior spots).
     let mut path = loop {
         match grid.local_approach(start, end, params, nav) {
             Err(e @ fnv_nav::PathError::NoTriangle { which, .. }) => {
@@ -492,7 +633,13 @@ fn approach(
                     "goal" if end == goal => &mut end,
                     _ => return Err(e),
                 };
-                *point = exterior_snap(*point, grid.enabled_points()).ok_or(e)?;
+                if !matches!(point.space, Space::World(_)) {
+                    return Err(e);
+                }
+                *point = grid
+                    .nearest_point_any(*point)
+                    .or_else(|| exterior_snap(*point, grid.enabled_points()))
+                    .ok_or(e)?;
             }
             result => break result?,
         }
@@ -706,10 +853,16 @@ fn hybrid_off_grid_bridge(
                 }
             }
         }
-        // 3. Extended interior PGRD snap bridge (up to 1536u) when start/goal lies off-grid.
+        // 3. Extended interior PGRD snap bridge (nearest connected node) when start/goal lies off-grid.
         if matches!(orig_err, fnv_nav::PathError::NoTriangle { .. }) {
-            let s_snap = grid.nearest_point_in_space(from, 1536.0).unwrap_or(from);
-            let g_snap = grid.nearest_point_in_space(goal, 1536.0).unwrap_or(goal);
+            let s_snap = grid
+                .nearest_point_in_space(from, 1536.0)
+                .or_else(|| grid.nearest_point_any(from))
+                .unwrap_or(from);
+            let g_snap = grid
+                .nearest_point_in_space(goal, 1536.0)
+                .or_else(|| grid.nearest_point_any(goal))
+                .unwrap_or(goal);
             if s_snap != from || g_snap != goal {
                 if let Ok(mut path) = route(grid, s_snap, g_snap, params, nav) {
                     if s_snap != from {
@@ -983,13 +1136,44 @@ pub fn door_answer(g: &Game, state: &fnv_game::game::MessageBox, labels: &[Strin
 }
 
 fn advancing_button(labels: &[String], hidden: &[usize], attempts: usize) -> Option<i32> {
-    let choices: Vec<_> = labels.iter().enumerate().filter_map(|(i, label)| {
-        let text = label.trim().trim_end_matches(['.', '!', '?']).to_ascii_lowercase();
-        (!hidden.contains(&i) && !matches!(text.as_str(),
-            "" | "cancel" | "exit" | "leave" | "no" | "never mind" | "do nothing" | "back"))
-            .then_some(i)
-    }).collect();
-    choices.get(attempts.checked_rem(choices.len())?).and_then(|&i| i32::try_from(i).ok())
+    let is_passive = |text: &str| {
+        matches!(
+            text,
+            "" | "cancel" | "exit" | "leave" | "no" | "never mind" | "do nothing" | "back"
+        ) || text.contains("walk away")
+            || text.contains("say nothing")
+            || text.contains("step back")
+            || text.contains("turn away")
+            || text.starts_with("edit ")
+    };
+    let is_transit = |text: &str| {
+        text.starts_with("exit ")
+            || text.contains("proceed")
+            || text.contains("continue")
+            || text.contains("sanguine")
+    };
+    let mut priority = Vec::new();
+    let mut normal = Vec::new();
+    for (i, label) in labels.iter().enumerate() {
+        let text = label
+            .trim()
+            .trim_matches(['<', '>'])
+            .trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_ascii_lowercase();
+        if hidden.contains(&i) || is_passive(&text) {
+            continue;
+        }
+        if is_transit(&text) {
+            priority.push(i);
+        } else {
+            normal.push(i);
+        }
+    }
+    priority.extend(normal);
+    priority
+        .get(attempts.checked_rem(priority.len())?)
+        .and_then(|&i| i32::try_from(i).ok())
 }
 
 #[test]

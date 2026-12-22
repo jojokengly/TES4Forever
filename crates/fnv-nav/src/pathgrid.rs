@@ -28,6 +28,9 @@ fn bucket(p: Place) -> (Space, i32, i32) {
 pub struct PathGrids {
     nodes: Vec<Place>,
     edges: Vec<Vec<usize>>,
+    /// Per node: whether it participates in at least one PGRD edge (incoming or outgoing)
+    /// or load door, so start/goal snapping prefers connected nodes over isolated scraps.
+    connected: Vec<bool>,
     buckets: HashMap<(Space, i32, i32), Vec<usize>>,
     doors: HashMap<usize, Vec<DoorEdge>>,
     transitions: HashMap<Space, Vec<(Place, Space, DoorEdge)>>,
@@ -37,6 +40,29 @@ pub struct PathGrids {
 impl PathGrids {
     pub fn enabled_points(&self) -> impl Iterator<Item = Place> + '_ {
         self.buckets.values().flatten().map(|&i| self.nodes[i])
+    }
+    /// Nearest enabled point in `p.space` anywhere in the loaded grid, preferring
+    /// connected PGRD nodes and using a vertical-tolerant metric for underwater or
+    /// elevated targets (`MS22`, `Alteration`, interior balconies).
+    pub fn nearest_point_any(&self, p: Place) -> Option<Place> {
+        if !p.pos.iter().all(|v| v.abs() < crate::graph::MAX_COORD) {
+            return None;
+        }
+        let metric = |q: [f32; 3]| (q[0] - p.pos[0]).hypot(q[1] - p.pos[1]).hypot((q[2] - p.pos[2]) * 0.25);
+        let best_of = |connected_only: bool| {
+            self.buckets
+                .values()
+                .flatten()
+                .copied()
+                .filter(|&i| self.nodes[i].space == p.space && (!connected_only || self.connected[i]))
+                .min_by(|&a, &b| {
+                    metric(self.nodes[a].pos)
+                        .total_cmp(&metric(self.nodes[b].pos))
+                        .then_with(|| a.cmp(&b))
+                })
+                .map(|i| self.nodes[i])
+        };
+        best_of(true).or_else(|| best_of(false))
     }
     fn assemble(grids: BTreeMap<u32, PathGrid>, space: impl Fn(u32) -> Option<Space>) -> Self {
         let mut g = Self::default();
@@ -48,6 +74,7 @@ impl PathGrids {
                 let p = Place { space, pos: pt.pos };
                 g.nodes.push(p);
                 g.edges.push(Vec::new());
+                g.connected.push(false);
                 if !pt.enabled || !pt.pos.iter().all(|v| v.abs() < crate::graph::MAX_COORD) {
                     continue;
                 }
@@ -77,9 +104,22 @@ impl PathGrids {
                 g.seams += 1;
             }
         }
+        for i in 0..g.edges.len() {
+            if !g.edges[i].is_empty() {
+                g.connected[i] = true;
+                for &j in &g.edges[i] {
+                    if j < g.connected.len() {
+                        g.connected[j] = true;
+                    }
+                }
+            }
+        }
         g
     }
     fn nearest(&self, p: Place, r: f32, accept: impl Fn(usize) -> bool) -> Option<usize> {
+        self.nearest_weighted(p, r, 1.0, accept)
+    }
+    fn nearest_weighted(&self, p: Place, r: f32, z_weight: f32, accept: impl Fn(usize) -> bool) -> Option<usize> {
         if !p.pos.iter().all(|v| v.abs() < crate::graph::MAX_COORD) {
             return None;
         }
@@ -90,7 +130,10 @@ impl PathGrids {
         for a in x - span..=x + span {
             for b in y - span..=y + span {
                 for &i in self.buckets.get(&(s, a, b)).into_iter().flatten() {
-                    let next = distance(self.nodes[i].pos, p.pos);
+                    let q = self.nodes[i].pos;
+                    let next = (q[0] - p.pos[0])
+                        .hypot(q[1] - p.pos[1])
+                        .hypot((q[2] - p.pos[2]) * z_weight);
                     if next <= d && accept(i) {
                         best = Some(i);
                         d = next
@@ -117,6 +160,7 @@ impl PathGrids {
             if !self.edges[from].contains(&to) {
                 self.edges[from].push(to);
             }
+            self.connected[from] = true;
         }
         true
     }
@@ -139,6 +183,8 @@ impl PathGrids {
             return;
         };
         door.to = b as u32;
+        self.connected[a] = true;
+        self.connected[b] = true;
         self.doors.entry(a).or_default().push(door);
     }
     pub fn load(lo: &LoadOrder, schema: &Schema, ix: &WorldIndex, nav: &mut NavGraph) -> Self {
@@ -333,7 +379,10 @@ impl PathGrids {
         local: bool,
     ) -> Result<Path, PathError> {
         let snap = |q: Place, which| {
-            self.nearest(q, 512., |_| true)
+            self.nearest(q, 512., |i| self.connected[i])
+                .or_else(|| self.nearest(q, 1024., |i| self.connected[i]))
+                .or_else(|| self.nearest_weighted(q, 1024., 0.25, |i| self.connected[i]))
+                .or_else(|| self.nearest(q, 512., |_| true))
                 .or_else(|| self.nearest(q, 1024., |_| true))
                 .ok_or(PathError::NoTriangle { which, at: q.pos })
         };
@@ -616,5 +665,41 @@ mod tests {
         assert_eq!(f.path.legs[1].points[0], b.pos);
         p.refused_doors.push(10);
         assert!(plan(&p).is_err());
+    }
+
+    #[test]
+    fn snap_prefers_connected_nodes_and_handles_underwater_and_far_spaces() {
+        // Node 0 at (0,0,0) is isolated; nodes 1..=2 at (150,0,0) <-> (400,0,0) are connected.
+        let pg = PathGrid {
+            cell: 7,
+            form_id: 107,
+            points: vec![
+                PathGridPoint { pos: [0., 0., 0.], connection_count: 0, auto_generated: false, enabled: true },
+                PathGridPoint { pos: [150., 0., 0.], connection_count: 1, auto_generated: false, enabled: true },
+                PathGridPoint { pos: [400., 0., 0.], connection_count: 1, auto_generated: false, enabled: true },
+            ],
+            adjacency: vec![vec![], vec![2], vec![1]],
+            inter_cell: vec![],
+            ref_links: vec![],
+        };
+        let space = Space::World(60);
+        let g = PathGrids::assemble(BTreeMap::from([(7, pg)]), |_| Some(space));
+        let nav = NavGraph::default();
+        let params = PathParams::default();
+
+        // Start right next to isolated node 0: must snap to connected node 1 instead of
+        // returning Unreachable { expanded: 0 } from the isolated scrap!
+        let from = Place { space, pos: [10., 0., 0.] };
+        // Underwater goal 1045u below connected node 2: vertical-weighted snap reaches it!
+        let underwater = Place { space, pos: [400., 0., -1045.] };
+        let path = g.local_approach(from, underwater, &params, &nav).expect("connected & underwater snap must route");
+        assert!(path.legs[0].points.contains(&[150., 0., 0.]));
+        assert!(path.legs[0].points.contains(&[400., 0., 0.]));
+        assert_eq!(path.legs[0].points.last(), Some(&underwater.pos));
+
+        // Far off-grid coordinate (e.g. post-fast-travel landing) resolves via nearest_point_any
+        // to the nearest connected node rather than the isolated node.
+        let far = Place { space, pos: [5000., 0., 0.] };
+        assert_eq!(g.nearest_point_any(far).map(|p| p.pos), Some([400., 0., 0.]));
     }
 }
