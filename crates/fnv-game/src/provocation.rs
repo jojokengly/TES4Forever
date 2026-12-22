@@ -442,9 +442,15 @@ impl Game<'_> {
                 1
             }
         };
+        // In Oblivion, hitting an active hostile aggressor (e.g. Mythic Dawn assassins
+        // fighting the Blades in MQ01) turns them on the player without attributing an
+        // assault crime or crime-enemy flag (`B52`).
+        let obl_aggressor = self.is_oblivion_combat_aggressor(actor);
         self.provocations.grudges.insert((actor, by), Grudge { why: Why::Assault, since: now });
         self.provocations.notes.push(Note::Assaulted { actor, by, relation, hits });
-        self.player_assaulted(actor);
+        if !obl_aggressor {
+            self.player_assaulted(actor);
+        }
         self.detection_bark(actor, Some(by), "Assault");
         true
     }

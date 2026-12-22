@@ -263,12 +263,10 @@ pub fn install(app: &mut App) {
         .init_resource::<HotkeyWheelState>()
         .init_resource::<PortraitOwner>()
         .init_resource::<journal_map::OblivionLocalMapCache>()
-        .add_observer(journal_map::on_journal_sub_tab_click)
-        .add_observer(journal_map::on_fast_travel_pin_click)
-        .add_observer(journal_map::on_fast_travel_popup_click)
-        .add_observer(journal_map::on_map_zoom_click)
-        .add_observer(journal_map::on_local_door_pin_click)
-        .add_observer(journal_map::on_undiscovered_pin_click)
+        // Ensure `DataState` always exists in live Oblivion `--play` runs so
+        // `pipboy::data::travel::answer` can pop up fast-travel confirmations and
+        // interior refusals (without duplicate global observers firing twice per pin click, `B36`).
+        .init_resource::<nvf_play::pipboy::data::DataState>()
         .add_systems(
             Update,
             (
@@ -732,10 +730,10 @@ fn draw_journal(
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     combat: Option<Res<nvf_play::combat::Combat>>,
-    (location, player, data_state, mut phys): (
+    (location, player, mut data_state, mut phys): (
         Option<Res<nvf_play::Location>>,
         Option<Res<nvf_play::player::Player>>,
-        Option<Res<nvf_play::pipboy::data::DataState>>,
+        Option<ResMut<nvf_play::pipboy::data::DataState>>,
         Option<ResMut<nvf_play::phys::PhysState>>,
     ),
     (mut last_key, mut book_preloaded): (Local<Option<DrawKey>>, Local<bool>),
@@ -757,6 +755,10 @@ fn draw_journal(
                 commands.entity(e).despawn();
             }
             *last_key = None;
+        }
+        state.inspected_pin = None;
+        if let Some(ds) = data_state.as_deref_mut() {
+            ds.popup = None;
         }
         return;
     }
@@ -1393,6 +1395,7 @@ pub(crate) fn on_map_mode_click(
 ) {
     if let Ok(b) = btns.get(click.entity) {
         state.map_mode = b.0;
+        state.inspected_pin = None;
         journal_map::set_journal_sub_tab(match b.0 {
             MapMode::Local => journal_map::JournalSubTab::LocalMap,
             MapMode::World => journal_map::JournalSubTab::WorldMap,

@@ -2826,6 +2826,9 @@ fn walk_inner(
             if w.door_since.is_none() {
                 w.door_since = Some(p.now);
                 w.door_from = feet;
+                if nvf_assets::data::oblivion_game() {
+                    let _ = h.game(|g| nvf_oblivion::pilot::prepare_scripted_door(g, FormId(d.door)));
+                }
                 let r = h.activate(FormId(d.door));
                 if matches!(&r, Some(Ok(ByHand::Default(a))) if a.outcome == fnv_sim::world::Outcome::Disabled)
                     && !w.poked.iter().any(|(_, x)| *x == d.door)
@@ -2863,7 +2866,12 @@ fn walk_inner(
             } else if h.locks.movement || h.locks.fighting {
                 // Controls held by a script: as for a door that opens in place.
                 w.door_since = Some(p.now);
-            } else if w.door_since.is_some_and(|t| p.now - t > LOCKED_SECS) {
+            } else if w.door_since.is_some_and(|t| {
+                let wait = h
+                    .game(|g| nvf_oblivion::pilot::scripted_door_wait_secs(g, d.door, LOCKED_SECS))
+                    .unwrap_or(LOCKED_SECS);
+                p.now - t > wait
+            }) {
                 if grid.is_some() && w.failures.rejected(d.door, &mut w.tried) {
                     info!("pilot: three failed traversals of {:08X}, seeking another route", d.door);
                     (w.follower, w.door_since) = (None, None);

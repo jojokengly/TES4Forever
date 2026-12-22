@@ -761,9 +761,11 @@ fn t238_b39_barter_prices_respond_to_disposition_and_mercantile() {
 fn t238_b40_armorer_repair_amount_matches_2006() {
     let gmst = OblivionGmstTable::canonical_defaults();
 
-    // Canonical GMST formula: fRepairArmorerBase (0.0) + Armorer * 1.0 + Strength * 0.1.
-    assert!((oblivion_repair_hammer_health_gain(5, 50, &gmst) - 10.0).abs() < 1e-4);
-    assert!((oblivion_repair_hammer_health_gain(50, 50, &gmst) - 55.0).abs() < 1e-4);
+    // Canonical Oblivion engine repair formula (`B40`):
+    // fRepairArmorerBase (1.0) + Armorer * 1.0 + Strength * 0.1.
+    // With default Imperial Strength 40: Armorer 5 -> +10 HP (45->55), Armorer 50 -> +55 HP (45->100).
+    assert!((oblivion_repair_hammer_health_gain(5, 40, &gmst) - 10.0).abs() < 1e-4);
+    assert!((oblivion_repair_hammer_health_gain(50, 40, &gmst) - 55.0).abs() < 1e-4);
 
     // Iron Longsword (00000C0C, max_health = 140), starting at 45/140 (32.1429%):
     // Skill 5 -> +10 HP (55/140), Skill 50 -> +55 HP (100/140).
@@ -795,7 +797,7 @@ fn t238_b40_armorer_repair_amount_matches_2006() {
     let start_pct = (45.0 / max_hp) * 100.0;
 
     let mut ch5 = OblivionCharacterState::default();
-    ch5.set_attribute(OblivionAttribute::Strength, 50);
+    ch5.set_attribute(OblivionAttribute::Strength, 40);
     ch5.skills[OblivionSkill::Armorer.index()] = 5;
     game.player.oblivion = Some(ch5);
     let mut cond5 = start_pct;
@@ -805,7 +807,7 @@ fn t238_b40_armorer_repair_amount_matches_2006() {
     assert!((hp_after_5 - 55.0).abs() < 0.05, "Skill 5 must repair 45 -> 55 HP, got {hp_after_5}");
 
     let mut ch50 = OblivionCharacterState::default();
-    ch50.set_attribute(OblivionAttribute::Strength, 50);
+    ch50.set_attribute(OblivionAttribute::Strength, 40);
     ch50.skills[OblivionSkill::Armorer.index()] = 50;
     game.player.oblivion = Some(ch50);
     let mut cond50 = start_pct;

@@ -566,6 +566,51 @@ pub fn apply_map_zoom_step(state: &mut OblivionMenuState, is_local: bool, factor
     false
 }
 
+/// Apply a pixel drag delta to the Local Map or World Map pan offsets using exact
+/// viewport dimensions for `1:1` cursor tracking, clamped cleanly to valid map bounds (`B35`).
+pub fn apply_map_pan_delta_in_viewport(
+    state: &mut OblivionMenuState,
+    is_local: bool,
+    delta_x: f32,
+    delta_y: f32,
+    viewport_w: f32,
+    viewport_h: f32,
+) -> bool {
+    if !delta_x.is_finite() || !delta_y.is_finite() {
+        return false;
+    }
+    let vw = if viewport_w.is_finite() && viewport_w >= 120.0 {
+        viewport_w
+    } else if is_local {
+        640.0
+    } else {
+        960.0
+    };
+    let vh = if viewport_h.is_finite() && viewport_h >= 120.0 {
+        viewport_h
+    } else {
+        480.0
+    };
+    let (prev, next) = if is_local {
+        let span = (1.0 / state.local_map_zoom.clamp(0.6, 4.0)).clamp(0.25, 1.0);
+        let max_pan = ((1.0 - span) * 0.5 + 0.25).clamp(0.15, 0.5);
+        let prev = state.local_map_pan;
+        let nx = (prev[0] - delta_x * (span / vw)).clamp(-max_pan, max_pan);
+        let ny = (prev[1] - delta_y * (span / vh)).clamp(-max_pan, max_pan);
+        state.local_map_pan = [nx, ny];
+        (prev, [nx, ny])
+    } else {
+        let span = (0.26 / state.world_map_zoom.clamp(0.26, 4.0)).clamp(0.08, 1.0);
+        let max_pan = ((1.0 - span) * 0.5 + 0.35).clamp(0.2, 0.6);
+        let prev = state.world_map_pan;
+        let nx = (prev[0] - delta_x * (span / vw)).clamp(-max_pan, max_pan);
+        let ny = (prev[1] - delta_y * (span / vh)).clamp(-max_pan, max_pan);
+        state.world_map_pan = [nx, ny];
+        (prev, [nx, ny])
+    };
+    (next[0] - prev[0]).abs() > 1e-5 || (next[1] - prev[1]).abs() > 1e-5
+}
+
 /// Apply a pixel drag delta to the Local Map or World Map pan offsets, clamped cleanly to
 /// valid viewport bounds (`B35`).
 pub fn apply_map_pan_delta(
@@ -574,29 +619,8 @@ pub fn apply_map_pan_delta(
     delta_x: f32,
     delta_y: f32,
 ) -> bool {
-    if !delta_x.is_finite() || !delta_y.is_finite() {
-        return false;
-    }
-    let (prev, next) = if is_local {
-        let span = (1.0 / state.local_map_zoom.clamp(0.6, 4.0)).clamp(0.25, 1.0);
-        let max_pan = ((1.0 - span) * 0.5 + 0.25).clamp(0.15, 0.5);
-        let step = span / 560.0;
-        let prev = state.local_map_pan;
-        let nx = (prev[0] - delta_x * step).clamp(-max_pan, max_pan);
-        let ny = (prev[1] - delta_y * step).clamp(-max_pan, max_pan);
-        state.local_map_pan = [nx, ny];
-        (prev, [nx, ny])
-    } else {
-        let span = (0.26 / state.world_map_zoom.clamp(0.26, 4.0)).clamp(0.08, 1.0);
-        let max_pan = ((1.0 - span) * 0.5 + 0.35).clamp(0.2, 0.6);
-        let step = span / 640.0;
-        let prev = state.world_map_pan;
-        let nx = (prev[0] - delta_x * step).clamp(-max_pan, max_pan);
-        let ny = (prev[1] - delta_y * step).clamp(-max_pan, max_pan);
-        state.world_map_pan = [nx, ny];
-        (prev, [nx, ny])
-    };
-    (next[0] - prev[0]).abs() > 1e-5 || (next[1] - prev[1]).abs() > 1e-5
+    let (vw, vh) = if is_local { (640.0, 480.0) } else { (960.0, 480.0) };
+    apply_map_pan_delta_in_viewport(state, is_local, delta_x, delta_y, vw, vh)
 }
 
 /// Reset zoom and pan for the active map view.
@@ -895,7 +919,7 @@ pub fn read_snapshot_with_local(
                 .filter(|m| m.world == loc.world)
                 .map(|m| {
                     let is_disc = discovered.is_some_and(|set| set.contains(&m.form))
-                        || (m.flags & 1 != 0);
+                        || (m.flags & 3 == 3);
                     let prio = marker_priority(&m.name, is_disc);
                     let dx = m.pos[0] - px;
                     let dy = m.pos[1] - py;
@@ -1038,6 +1062,7 @@ pub fn on_journal_sub_tab_click(
         return;
     };
     set_journal_sub_tab(btn.0);
+    state.inspected_pin = None;
     match btn.0 {
         JournalSubTab::LocalMap => state.map_mode = MapMode::Local,
         JournalSubTab::WorldMap => state.map_mode = MapMode::World,
@@ -1329,22 +1354,35 @@ pub fn on_undiscovered_pin_click(
 #[allow(clippy::too_many_arguments)]
 pub fn handle_map_pan_zoom(
     mut state: ResMut<OblivionMenuState>,
-    canvases: Query<(), With<MapInteractiveCanvas>>,
+    canvases: Query<&ComputedNode, With<MapInteractiveCanvas>>,
+    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     data_state: Option<Res<nvf_play::pipboy::data::DataState>>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse_buttons: Res<ButtonInput<MouseButton>>,
     mut motion: MessageReader<bevy::input::mouse::MouseMotion>,
     mut wheel: MessageReader<bevy::input::mouse::MouseWheel>,
+    mut drag_origin: Local<Option<Vec2>>,
+    mut last_cursor: Local<Option<Vec2>>,
 ) {
     let popup_open = data_state.as_deref().is_some_and(|d| d.popup.is_some());
     if canvases.is_empty() || state.tab != super::OblivionTab::JournalMap || popup_open {
         state.map_dragging = false;
+        *drag_origin = None;
+        *last_cursor = None;
         motion.clear();
         wheel.clear();
         return;
     }
     let is_local = state.map_mode == MapMode::Local;
     let mut changed = false;
+    let (viewport_w, viewport_h) = canvases
+        .iter()
+        .next()
+        .map(|cn| {
+            let sz = cn.size() * cn.inverse_scale_factor();
+            (sz.x, sz.y)
+        })
+        .unwrap_or(if is_local { (640.0, 480.0) } else { (960.0, 480.0) });
 
     // Scroll wheel zoom.
     let mut wheel_y = 0.0f32;
@@ -1374,21 +1412,42 @@ pub fn handle_map_pan_zoom(
     let kb_y = (if keys.pressed(KeyCode::ArrowUp) { 28.0 } else { 0.0 })
         - (if keys.pressed(KeyCode::ArrowDown) { 28.0 } else { 0.0 });
     if kb_x != 0.0 || kb_y != 0.0 {
-        changed |= apply_map_pan_delta(&mut state, is_local, kb_x, kb_y);
+        changed |= apply_map_pan_delta_in_viewport(&mut state, is_local, kb_x, kb_y, viewport_w, viewport_h);
     }
 
-    // Left-button drag to pan.
-    if mouse_buttons.pressed(MouseButton::Left) {
-        let mut delta = Vec2::ZERO;
-        for ev in motion.read() {
-            delta += ev.delta;
-        }
-        if delta.length_squared() > 0.25 {
-            state.map_dragging = true;
-            changed |= apply_map_pan_delta(&mut state, is_local, delta.x, delta.y);
+    // Left-button drag to pan: track logical UI cursor deltas (`1:1` cursor-locked
+    // displacement against the live canvas dimensions) with a 3 px click deadzone so
+    // clicks on map markers never misfire as drags and raw Win32 deltas never overshoot (`B35`).
+    if mouse_buttons.just_pressed(MouseButton::Left) {
+        let pos = windows.iter().next().and_then(Window::cursor_position);
+        *drag_origin = pos;
+        *last_cursor = pos;
+        state.map_dragging = false;
+        motion.clear();
+    } else if mouse_buttons.pressed(MouseButton::Left) {
+        motion.clear();
+        if let Some(cur) = windows.iter().next().and_then(Window::cursor_position) {
+            if let Some(prev) = *last_cursor {
+                let delta = cur - prev;
+                let total = drag_origin.map_or(delta.length(), |o| (cur - o).length());
+                if (state.map_dragging || total >= 3.0) && delta.length_squared() > 0.01 {
+                    state.map_dragging = true;
+                    changed |= apply_map_pan_delta_in_viewport(
+                        &mut state,
+                        is_local,
+                        delta.x,
+                        delta.y,
+                        viewport_w,
+                        viewport_h,
+                    );
+                }
+            }
+            *last_cursor = Some(cur);
         }
     } else {
         state.map_dragging = false;
+        *drag_origin = None;
+        *last_cursor = None;
         motion.clear();
     }
 

@@ -1274,6 +1274,7 @@ mod message_hook {
 pub(super) fn draw_oblivion(
     mut commands: Commands,
     panel: Res<MessagePanel>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
@@ -1282,10 +1283,11 @@ pub(super) fn draw_oblivion(
     mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
     mut shown: Local<Option<(PanelView, usize)>>,
 ) {
-    use crate::oblivion_menu::assets::paths;
+    use crate::oblivion_menu::assets::{format_tamrielic_date, paths, quest_fallback_icon_path};
     use crate::oblivion_menu::style::{body_text, BACKDROP_SCRIM, INK_DARK};
     use crate::oblivion_menu::submenus::{
-        spawn_bsa_bg_or_load, spawn_message_box_bsa, MessageBoxView,
+        spawn_bsa_bg_or_load, spawn_message_box_bsa, spawn_quest_updated_popup_bsa,
+        MessageBoxView,
     };
 
     let key = panel.view.as_ref().map(|v| (v.clone(), panel.selected));
@@ -1314,6 +1316,9 @@ pub(super) fn draw_oblivion(
     } else {
         view.buttons.clone()
     };
+
+    // Centered modal Quest Updated / Tutorial parchment dialog matching original 2006 (`B37` / `T240`).
+    let quest_updated_view = parse_quest_updated_modal(&view.text, sim.as_deref(), &mut bsa, data.as_deref(), &mut images, formats.as_deref(), &format_tamrielic_date, &quest_fallback_icon_path);
     let msg_view = MessageBoxView {
         title: view.title.clone().unwrap_or_default(),
         body: view.text.clone(),
@@ -1341,6 +1346,10 @@ pub(super) fn draw_oblivion(
             Name::new("Oblivion real-BSA message box"),
         ))
         .with_children(|root| {
+            if let Some(qview) = quest_updated_view.as_ref() {
+                spawn_quest_updated_popup_bsa(root, kit_ref, bsa_ref, qview);
+                return;
+            }
             spawn_message_box_bsa(root, kit_ref, bsa_ref, &msg_view);
             root.spawn(Node {
                 flex_direction: FlexDirection::Row,
@@ -1376,6 +1385,46 @@ pub(super) fn draw_oblivion(
                 }
             });
         });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn parse_quest_updated_modal(
+    raw: &str,
+    sim: Option<&nvf_play::sim::SimState>,
+    bsa: &mut crate::oblivion_menu::assets::OblivionBsaAssets,
+    data: Option<&GameData>,
+    images: &mut Assets<Image>,
+    formats: Option<&CompressedImageFormatSupport>,
+    fmt_date: &dyn Fn(i32, u32, u32, f32) -> String,
+    icon_for: &dyn Fn(&str) -> &'static str,
+) -> Option<crate::oblivion_menu::submenus::QuestUpdatedPopupView> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("Quest Updated:")?;
+    let (quest_title, body) = if let Some((head, tail)) = rest.split_once('\n') {
+        (head.trim().to_string(), tail.trim().to_string())
+    } else {
+        ("Tutorial".to_string(), rest.trim().to_string())
+    };
+    if body.is_empty() {
+        return None;
+    }
+    let icon = icon_for(&quest_title);
+    let _ = bsa.get(icon, data, images, formats);
+    let date_label = sim
+        .and_then(|s| s.world.calendar().ok())
+        .map(|cal| {
+            let year = cal.year as i32;
+            let month1 = (cal.month as i32).max(0) as u32 + 1;
+            let day1 = (cal.day as i32).max(1) as u32;
+            fmt_date(year, month1, day1, cal.hour)
+        })
+        .unwrap_or_else(|| "Last Seed, 27th, 3E 433".to_string());
+    Some(crate::oblivion_menu::submenus::QuestUpdatedPopupView {
+        quest_title,
+        date_label,
+        body,
+        icon_path: Some(icon.to_string()),
+    })
 }
 }
 

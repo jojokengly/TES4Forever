@@ -439,6 +439,48 @@ pub const GUARD_ARREST_TRIGGER_DISTANCE: f32 = 155.0;
 /// Delay (seconds) after an interior crime before a guard arrives at the entrance door.
 pub const INTERIOR_CRIME_ALARM_DELAY_SECS: f32 = 2.2;
 
+/// Resolves the live world position of an Oblivion NPC's active combat target (whether the
+/// player OR another NPC, such as `CGAssassin03Ref` fighting `BaurusRef` in `MQ01`), so
+/// fighting NPCs turn to face and retaliate against non-player adversaries (`B52`).
+pub fn resolve_npc_combat_target_pos(
+    npc_id: FormId,
+    npc_combat_target_player: bool,
+    player_pos: [f32; 3],
+    game: Option<&fnv_game::Game>,
+    live_actor_poses: &[(FormId, u32, [f32; 3])],
+    npc_cell_id: u32,
+) -> Option<[f32; 3]> {
+    if let Some(g) = game {
+        let target = g
+            .awareness
+            .get(npc_id)
+            .filter(|a| a.state.in_combat())
+            .and_then(|a| a.combat_target())
+            .map(|(t, _)| t)
+            .or_else(|| g.combat_target_of(npc_id));
+        if let Some(tid) = target {
+            if tid == FormId::PLAYER_REF {
+                return Some(player_pos);
+            }
+            if !g.is_dead(tid) {
+                if let Some(&(_, _, pos)) = live_actor_poses
+                    .iter()
+                    .find(|&&(oid, cid, _)| oid == tid && cid == npc_cell_id)
+                {
+                    return Some(pos);
+                }
+                if let Some(p) = g.world.peek(tid).map(|r| r.pos) {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    if npc_combat_target_player {
+        return Some(player_pos);
+    }
+    None
+}
+
 /// Smoothly interpolates an NPC's yaw heading toward `target` (bounded turn rate so narrow
 /// stair/corner PGRD segments never snap or oscillate).
 pub fn step_heading(current: f32, has_current: bool, target: f32, dt: f32) -> f32 {
@@ -2511,11 +2553,11 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
             }
         }
     }
-    // B05 (T240): At CharacterGen 22/23, ensure assassins reaching the Ambush A room (`x > -600`)
-    // engage their canonical Blade targets, and when an assassin closes into melee strike range
-    // of Renault (`00032A15`), dispatch a genuine `Game::hit` so `CGRenoteScript`'s `onHit
-    // CGAssassin01..04Ref` kills Renault and advances `CharacterGen 24`.
-    if matches!(stage, Some(22 | 23)) {
+    // B05/B52 (T240/T250): At CharacterGen 22/23/24, ensure assassins reaching Ambush A engage
+    // their canonical Blade targets, ensure Renault's fatal `onHit` fires at stage 23, AND
+    // ensure living Blades (`Glenroy`, `Baurus`, `Renault`) actively retaliate against any
+    // surviving Ambush A assassin so `CharacterGen 24` never stalls with one-sided swings.
+    if matches!(stage, Some(22..=24)) {
         let renote_pos = state
             .npcs
             .get(&RENOTE_REF)
@@ -2556,6 +2598,52 @@ pub fn sync_prison_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionA
                             );
                         }
                     }
+                }
+            }
+        }
+        // Reciprocal Blade retaliation (`B52`): any conscious Blade with no live target engages
+        // the nearest living assassin in Ambush A (`x > -600`), clearing stale dead targets.
+        let living_assassins: Vec<(FormId, [f32; 3])> = MQ01_AMBUSH_A_TARGETS
+            .iter()
+            .filter_map(|&(a, _)| {
+                if !game.present(a) || game.is_dead(a) || game.ai_off(a) {
+                    return None;
+                }
+                let ap = state
+                    .npcs
+                    .get(&a)
+                    .map(|n| n.pos)
+                    .or_else(|| game.world.peek(a).map(|r| r.pos))?;
+                (ap[0] > -600.0).then_some((a, ap))
+            })
+            .collect();
+        if !living_assassins.is_empty() {
+            for blade in [FormId(0x0003_2a17), FormId(0x0003_2a16), RENOTE_REF] {
+                if !game.present(blade)
+                    || game.is_dead(blade)
+                    || game.ai_off(blade)
+                    || game.knockout(blade).is_some()
+                {
+                    continue;
+                }
+                let has_live_target = game
+                    .combat_target_of(blade)
+                    .is_some_and(|t| !game.is_dead(t));
+                if has_live_target {
+                    continue;
+                }
+                let bpos = state
+                    .npcs
+                    .get(&blade)
+                    .map(|n| n.pos)
+                    .or_else(|| game.world.peek(blade).map(|r| r.pos))
+                    .unwrap_or([0.0; 3]);
+                if let Some(&(nearest, _)) = living_assassins.iter().min_by(|(_, a), (_, b)| {
+                    let da = (a[0] - bpos[0]).hypot(a[1] - bpos[1]);
+                    let db = (b[0] - bpos[0]).hypot(b[1] - bpos[1]);
+                    da.total_cmp(&db)
+                }) {
+                    game.start_combat(blade, nearest);
                 }
             }
         }

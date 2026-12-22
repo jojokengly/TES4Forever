@@ -1124,6 +1124,119 @@ pub(crate) fn animated_object(g: &Game, id: FormId) -> bool {
         matches!(g.world.forms.sig(r.base), Some(sig) if sig == *b"ACTI" || sig == *b"DOOR"))
 }
 
+/// Dark Brotherhood Sanctuary Black Door (`DarkSanctuaryDoorRef`, Abandoned House Basement -> Cheydinhal Sanctuary `0002504F`).
+pub const DARK_SANCTUARY_BLACK_DOOR: FormId = FormId(0x0003_62CE);
+/// Interior arrival door inside Cheydinhal Sanctuary (`Interior(151601)`).
+pub const DARK_SANCTUARY_INSIDE_DOOR: FormId = FormId(0x0002_504F);
+/// `Dark00General` quest holding `short SancDoorPass`.
+const QUEST_DARK00_GENERAL: FormId = FormId(0x0003_62CF);
+/// `Dark01Knife` ("A Knife in the Dark") quest whose stage 30 grants Sanctuary access.
+const QUEST_DARK01_KNIFE: FormId = FormId(0x0002_24EB);
+/// `DarkBrotherhood` faction (`0001BDB3`) and `DarkPlayer` faction (`00023730`).
+const FACTION_DARK_BROTHERHOOD: FormId = FormId(0x0001_BDB3);
+const FACTION_DARK_PLAYER: FormId = FormId(0x0002_3730);
+
+/// Returns true when the player is already a Dark Brotherhood member or on a post-initiation
+/// Dark Brotherhood contract (`Dark02..Dark20`), meaning they legitimately know the Black
+/// Door passphrase (`Dark00General.SancDoorPass = 1`).
+fn player_has_dark_sanctuary_membership(g: &Game) -> bool {
+    let in_db_faction = [FACTION_DARK_BROTHERHOOD, FACTION_DARK_PLAYER].into_iter().any(|f| {
+        g.extra
+            .get(&FormId::PLAYER_REF)
+            .and_then(|e| e.factions.get(&f))
+            .is_some_and(|&r| r >= 0)
+    });
+    if in_db_faction {
+        return true;
+    }
+    if g.quests.get(&QUEST_DARK01_KNIFE).is_some_and(|q| q.stage() >= 30) {
+        return true;
+    }
+    g.quests.iter().any(|(&qid, qs)| {
+        if !qs.running && qs.stage() <= 0 && !qs.completed {
+            return false;
+        }
+        g.data
+            .quests
+            .get(&qid)
+            .and_then(|d| d.edid.as_deref())
+            .is_some_and(|edid| {
+                let low = edid.to_ascii_lowercase();
+                low.starts_with("dark")
+                    && !low.starts_with("dark00")
+                    && !low.starts_with("dark01")
+            })
+    })
+}
+
+/// Ensures Oblivion scripted riddle doors have any prerequisite quest passphrase synced
+/// before pilot activation (e.g. standalone `Dark04`/`05`/`08`/`10` chains that begin
+/// after `Dark01Knife` stage 30 without re-running Lucien's dialogue result script).
+/// Non-member players still get `SancDoorPass == 0` and are authentically refused.
+pub fn prepare_scripted_door(g: &mut Game, door: FormId) -> bool {
+    if !g.is_oblivion() || door != DARK_SANCTUARY_BLACK_DOOR {
+        return false;
+    }
+    if !player_has_dark_sanctuary_membership(g) {
+        return false;
+    }
+    let quest_id = g
+        .data
+        .by_edid("Dark00General")
+        .unwrap_or(QUEST_DARK00_GENERAL);
+    let Some(script_id) = g.data.quests.get(&quest_id).and_then(|q| q.script) else {
+        return false;
+    };
+    let var_index = g.data.script(script_id).and_then(|compiled| {
+        compiled
+            .unit
+            .variables
+            .iter()
+            .find(|v| v.name.eq_ignore_ascii_case("SancDoorPass"))
+            .and_then(|v| u16::try_from(v.index).ok())
+    });
+    let Some(var_index) = var_index else {
+        return false;
+    };
+    let inst = fnv_game::game::InstKey::Quest { quest: quest_id };
+    if !g.instances.contains_key(&inst) {
+        g.start_quest(quest_id);
+    }
+    let already = g
+        .instances
+        .get(&inst)
+        .and_then(|s| s.vars.get(&var_index))
+        .is_some_and(|v| v.num() >= 1.0);
+    if already {
+        return false;
+    }
+    let entry = g.instances.entry(inst).or_default();
+    if entry.script.is_none() {
+        entry.script = Some(script_id);
+    }
+    entry.vars.insert(var_index, fnv_script::vm::Value::Num(1.0));
+    true
+}
+
+/// Timeout (in sim seconds) to wait for an Oblivion scripted load door (such as the Dark
+/// Brotherhood Black Door `000362CE` whose `DarkSanctuaryDoorScript` waits `5.2 s` before
+/// displaying its riddle `MessageBox` and calling `DarkSanctuaryDoorRef.Activate`).
+pub fn scripted_door_wait_secs(g: &Game, door: u32, default_secs: f64) -> f64 {
+    if !g.is_oblivion() {
+        return default_secs;
+    }
+    let id = FormId(door);
+    let has_on_activate = g
+        .ref_script(id)
+        .and_then(|s| g.data.enabled_script(s))
+        .is_some_and(|u| u.has_block(fnv_game::game::event::ON_ACTIVATE));
+    if id == DARK_SANCTUARY_BLACK_DOOR || has_on_activate {
+        default_secs.max(16.0)
+    } else {
+        default_secs
+    }
+}
+
 /// [design] Leave unrelated menus and one-button notices to normal dismissal.
 /// Cycle visible non-exit replies on repeated prompts from the same reference.
 pub fn door_answer(g: &Game, state: &fnv_game::game::MessageBox, labels: &[String]) -> Option<i32> {

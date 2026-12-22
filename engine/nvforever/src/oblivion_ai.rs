@@ -883,6 +883,15 @@ fn tick_oblivion_ai(
                 .collect();
             let _ = apply_npc_live_steering(nav_mode, npc, prev_pos, p, &nearby);
         }
+        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+        let combat_target_pos = nvf_oblivion::ai::resolve_npc_combat_target_pos(
+            fid,
+            npc.combat_target_player,
+            player_pos,
+            game_ref,
+            &live_actor_poses,
+            npc.cell_id,
+        );
         let dx = npc.pos[0] - prev_pos[0];
         let dy = npc.pos[1] - prev_pos[1];
         let horiz = (dx * dx + dy * dy).sqrt();
@@ -899,8 +908,8 @@ fn tick_oblivion_ai(
                     }
                 }
             }
-            let want_heading = if npc.combat_target_player && horiz < 12.0 {
-                (player_pos[0] - npc.pos[0]).atan2(player_pos[1] - npc.pos[1])
+            let want_heading = if let Some(tpos) = combat_target_pos.filter(|_| horiz < 12.0) {
+                (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1])
             } else {
                 dx.atan2(dy)
             };
@@ -921,13 +930,19 @@ fn tick_oblivion_ai(
                     }
                 }
             }
-        } else if npc.combat_target_player && npc.unconscious_timer <= 0.0 {
-            // Keep hostile attackers facing the player smoothly while swinging in melee range.
+        } else if let Some(tpos) = combat_target_pos.filter(|_| npc.unconscious_timer <= 0.0) {
+            // Keep fighting NPCs facing their active combat target (player OR another NPC,
+            // e.g. Baurus fighting Mythic Dawn assassins in MQ01, `B52`) so melee swings land.
             if let Ok(cell) = globals.get(parent.parent()) {
-                let want_heading = (player_pos[0] - npc.pos[0]).atan2(player_pos[1] - npc.pos[1]);
+                let want_heading = (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1]);
                 npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, dt);
                 npc.has_heading = true;
                 nvf_oblivion::world::set_cell_actor_pose(&mut transform, cell, npc.pos, npc.heading);
+                if let Some(sim_mut) = sim.as_deref_mut() {
+                    if let Ok(npc_world) = sim_mut.world.get(fid) {
+                        npc_world.rot[2] = npc.heading;
+                    }
+                }
             }
             locomotion.velocity = [0.0, 0.0];
             locomotion.turn = 0.0;

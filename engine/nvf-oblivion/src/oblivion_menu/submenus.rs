@@ -5972,7 +5972,8 @@ pub fn spawn_quest_updated_popup_bsa(
                     });
                 });
                 root.spawn(body_text(&view.body, 18.0, Color::srgb(0.20, 0.11, 0.045)));
-                // Centered unboxed Continue action (`ref_23.jpg` / `D125`).
+                // Centered unboxed Continue action (`ref_23.jpg` / `D125`), wired as interactive
+                // `BoxButton(0)` so both mouse clicks and Enter/Space dismiss live modal popups (`B37`).
                 root.spawn(Node {
                     width: Val::Percent(100.0),
                     justify_content: JustifyContent::Center,
@@ -5980,7 +5981,20 @@ pub fn spawn_quest_updated_popup_bsa(
                     ..default()
                 })
                 .with_children(|bar| {
-                    spawn_title(bar, kit, "Continue", 22.0, Color::srgb(0.24, 0.13, 0.05));
+                    bar.spawn((
+                        nvf_play::ui_pointer::Button,
+                        nvf_play::script_hud::BoxButton(0),
+                        Node {
+                            padding: UiRect::axes(Val::Px(18.0), Val::Px(4.0)),
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::Center,
+                            ..default()
+                        },
+                        Pickable::default(),
+                    ))
+                    .with_children(|btn| {
+                        spawn_title(btn, kit, "Continue", 22.0, Color::srgb(0.24, 0.13, 0.05));
+                    });
                 });
             });
     });

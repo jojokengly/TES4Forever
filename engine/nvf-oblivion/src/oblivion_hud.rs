@@ -399,6 +399,30 @@ pub(crate) fn signed_angle_delta(heading_deg: f32, bearing_deg: f32) -> f32 {
     (bearing_deg - heading_deg + 540.0).rem_euclid(360.0) - 180.0
 }
 
+/// Safe inner margin (in interface units) kept clear of the left/right brass bezel of
+/// `hud_compass_frame.dds` so cardinal/intercardinal letters never clip mid-glyph (`B38`).
+pub(crate) const COMPASS_LABEL_EDGE_MARGIN: f32 = 16.0;
+/// Soft fade distance (in interface units) just inside [`COMPASS_LABEL_EDGE_MARGIN`].
+pub(crate) const COMPASS_LABEL_FADE_BAND: f32 = 10.0;
+
+/// Computes the opacity (`0.0..=1.0`) for a compass cardinal/intercardinal label centered
+/// at `x_in_view` with half-width `half_w` inside a `view_width` aperture (`B38`).
+/// Returns `0.0` whenever any part of the label would touch or clip against the brass bezel.
+pub(crate) fn compass_cardinal_edge_alpha(x_in_view: f32, half_w: f32, view_width: f32) -> f32 {
+    if !x_in_view.is_finite() || !half_w.is_finite() || !view_width.is_finite() || view_width <= 0.0 {
+        return 0.0;
+    }
+    let hw = half_w.max(0.0);
+    let left_clear = (x_in_view - hw) - COMPASS_LABEL_EDGE_MARGIN;
+    let right_clear = (view_width - COMPASS_LABEL_EDGE_MARGIN) - (x_in_view + hw);
+    let edge_clear = left_clear.min(right_clear);
+    if edge_clear <= 0.0 {
+        0.0
+    } else {
+        (edge_clear / COMPASS_LABEL_FADE_BAND).clamp(0.0, 1.0)
+    }
+}
+
 /// Projects a world bearing onto the compass ribbon as a normalized fraction `[0.0, 1.0]`.
 #[cfg(test)]
 pub(crate) fn compass_fraction(heading_deg: f32, bearing_deg: f32, half_fov_deg: f32) -> Option<f32> {
@@ -563,6 +587,12 @@ struct SpellCardLabel;
 
 #[derive(Component)]
 struct CompassFaceStrip;
+
+#[derive(Component, Clone, Copy)]
+struct CompassCardinalLabel {
+    center_x: f32,
+    half_w: f32,
+}
 
 #[derive(Component)]
 struct CompassMarkerSlot(usize);
@@ -2271,8 +2301,11 @@ fn draw_compass(
     mut cardinals_spawned: Local<bool>,
     respawned: Query<(), Added<OblivionHudRoot>>,
     mut strip: Query<(Entity, &mut Node), (With<CompassFaceStrip>, Without<CompassMarkerSlot>, Without<CompassGoalSlot>)>,
-    mut markers: Query<(&CompassMarkerSlot, &mut Node, &mut Visibility, &mut BackgroundColor, &mut UiTransform), (Without<CompassFaceStrip>, Without<CompassGoalSlot>)>,
-    mut goals: Query<(&CompassGoalSlot, &mut Node, &mut Visibility), (Without<CompassFaceStrip>, Without<CompassMarkerSlot>)>,
+    mut cardinal_labels: Query<(Entity, &CompassCardinalLabel, &mut Visibility)>,
+    children_q: Query<&Children>,
+    mut glyph_tint: Query<(Option<&mut ImageNode>, Option<&mut TextColor>)>,
+    mut markers: Query<(&CompassMarkerSlot, &mut Node, &mut Visibility, &mut BackgroundColor, &mut UiTransform), (Without<CompassFaceStrip>, Without<CompassGoalSlot>, Without<CompassCardinalLabel>)>,
+    mut goals: Query<(&CompassGoalSlot, &mut Node, &mut Visibility), (Without<CompassFaceStrip>, Without<CompassMarkerSlot>, Without<CompassCardinalLabel>)>,
 ) {
     if !nvf_assets::data::oblivion_game() || !state.shown {
         return;
@@ -2297,25 +2330,68 @@ fn draw_compass(
                 const LETTER_H: f32 = 17.5;
                 // Baseline sits cleanly just above the 14u tick rail inside the 58u aperture.
                 const LETTER_BASE_Y: f32 = COMPASS_VIEW_HEIGHT - COMPASS_TICK_HEIGHT - 3.0;
+                let scale = (LETTER_H / loaded.title.font.size.max(1.0)).clamp(0.35, 2.0);
                 for cycle in 0..2 {
                     for &(label, deg) in &COMPASS_CARDINALS {
                         let center_x = cycle as f32 * COMPASS_STRIP_360
                             + (deg / 360.0) * COMPASS_STRIP_360;
-                        spawn_obl_text_styled(
-                            p,
-                            &loaded.title,
-                            label,
-                            center_x - 20.0,
-                            LETTER_BASE_Y,
-                            LETTER_H,
-                            COMPASS_INK_DARK,
-                            Some(40.0),
-                            Some(COMPASS_GLOW_WARM),
-                        );
+                        let measured_w = (loaded.title.font.width(label) * scale).max(if label.len() > 1 { 18.0 } else { 11.0 });
+                        let half_w = measured_w * 0.5 + 1.5;
+                        let initial_alpha = compass_cardinal_edge_alpha(center_x + offset, half_w, COMPASS_VIEW_WIDTH);
+                        p.spawn((
+                            CompassCardinalLabel { center_x, half_w },
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: u(center_x - 20.0),
+                                top: Val::Px(0.0),
+                                width: u(40.0),
+                                height: u(COMPASS_VIEW_HEIGHT),
+                                ..default()
+                            },
+                            if initial_alpha > 0.01 { Visibility::Inherited } else { Visibility::Hidden },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|lbl| {
+                            spawn_obl_text_styled(
+                                lbl,
+                                &loaded.title,
+                                label,
+                                0.0,
+                                LETTER_BASE_Y,
+                                LETTER_H,
+                                COMPASS_INK_DARK.with_alpha(initial_alpha.max(0.01)),
+                                Some(40.0),
+                                Some(COMPASS_GLOW_WARM.with_alpha(initial_alpha.max(0.01))),
+                            );
+                        });
                     }
                 }
             });
             *cardinals_spawned = true;
+        }
+    }
+
+    // Cull/fade cardinal & intercardinal labels cleanly before they touch the brass frame edges (`B38`).
+    for (lbl_entity, lbl, mut vis) in &mut cardinal_labels {
+        let alpha = compass_cardinal_edge_alpha(lbl.center_x + offset, lbl.half_w, COMPASS_VIEW_WIDTH);
+        if alpha <= 0.01 {
+            vis.set_if_neq(Visibility::Hidden);
+        } else {
+            vis.set_if_neq(Visibility::Inherited);
+            for desc in children_q.iter_descendants(lbl_entity) {
+                if let Ok((image, text)) = glyph_tint.get_mut(desc) {
+                    if let Some(mut img) = image {
+                        if (img.color.alpha() - alpha).abs() > 0.02 {
+                            img.color = img.color.with_alpha(alpha);
+                        }
+                    }
+                    if let Some(mut tc) = text {
+                        if (tc.0.alpha() - alpha).abs() > 0.02 {
+                            tc.0 = tc.0.with_alpha(alpha);
+                        }
+                    }
+                }
+            }
         }
     }
 

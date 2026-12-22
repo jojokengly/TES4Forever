@@ -1000,6 +1000,37 @@ impl Game<'_> {
         self.player_kills_karma(victim, true);
     }
 
+    /// In Oblivion, an actor forced into combat via `StartCombat` (e.g. Mythic Dawn
+    /// assassins attacking the Blades in `MQ01`) or actively fighting a non-hostile third
+    /// party without a player grudge/crime is a hostile combat aggressor: defending allies
+    /// against them must not attribute assault or murder crimes to the player (`B52`).
+    pub(crate) fn is_oblivion_combat_aggressor(&mut self, actor: FormId) -> bool {
+        if !self.is_oblivion() || actor == FormId::PLAYER_REF {
+            return false;
+        }
+        if self.player.crime_enemies.contains(&actor) {
+            return false;
+        }
+        if self.awareness.forced.iter().any(|&(a, _)| a == actor) {
+            return true;
+        }
+        let target = self
+            .awareness
+            .get(actor)
+            .filter(|a| a.state.in_combat())
+            .and_then(|a| a.combat_target())
+            .map(|(t, _)| t)
+            .or_else(|| self.combat_target_of(actor));
+        let Some(target) = target else {
+            return false;
+        };
+        if target == FormId::PLAYER_REF {
+            return !self.provocations.holds(actor, FormId::PLAYER_REF);
+        }
+        // Fighting another actor who is not hostile to the player (e.g. Blades escort in MQ01).
+        !self.would_attack(target, FormId::PLAYER_REF)
+    }
+
     /// [`Game::player_kills`], giving back the karma change the kill earns. With
     /// `apply_karma` false (a co-op guest's kill) the host's player keeps its karma: the
     /// change is the guest's, for its own character (`crate::coop_kills`); murder, infamy
@@ -1017,7 +1048,10 @@ impl Game<'_> {
         // One fighting the player without a grudge chose that fight (item 22) [design].
         let grudge = self.provocations.holds(victim, FormId::PLAYER_REF);
         let fights_player = self.awareness.get(victim).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
-        let aggressor = self.awareness.forced.contains(&(victim, FormId::PLAYER_REF)) || (!grudge && (fights_player || self.would_attack(victim, FormId::PLAYER_REF)));
+        let obl_aggressor = self.is_oblivion_combat_aggressor(victim);
+        let aggressor = obl_aggressor
+            || self.awareness.forced.contains(&(victim, FormId::PLAYER_REF))
+            || (!grudge && (fights_player || self.would_attack(victim, FormId::PLAYER_REF)));
         let murder = npc && !alignment.evil() && (!aggressor || self.player.crime_enemies.contains(&victim));
         // Its Evil faction's members in the area turn on the player (`crate::provocation`),
         // after the self-defence above is judged: the alert's own faction flag must not

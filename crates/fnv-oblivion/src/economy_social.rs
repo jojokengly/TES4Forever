@@ -307,7 +307,9 @@ pub fn oblivion_repair_hammer_health_gain(
     strength: u8,
     gmst: &OblivionGmstTable,
 ) -> f32 {
-    let base = gmst.float_or("fRepairArmorerBase", 0.0);
+    // Canonical Oblivion engine repair base is `1.0` (`+10` HP at Armorer 5 / Str 40,
+    // `+55` HP at Armorer 50 / Str 40, matching original 2006 live measurements `B40`).
+    let base = gmst.float_or("fRepairArmorerBase", 1.0);
     let arm_mult = gmst.float_or("fRepairArmorerMult", 1.0);
     let str_mult = gmst.float_or("fRepairStrengthMult", 0.1);
     (base + f32::from(armorer_skill) * arm_mult + f32::from(strength) * str_mult).max(1.0)

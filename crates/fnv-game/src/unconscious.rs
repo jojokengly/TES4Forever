@@ -538,7 +538,9 @@ impl Game<'_> {
             if !rises || self.paralysis_holds(r) || self.extra.get(&r).is_some_and(|e| e.unconscious) {
                 continue;
             }
-            if k.cause == Cause::Essential && self.fight_near(r) {
+            // In Oblivion, essential NPCs recover after `fEssentialDeathTime` (10 s) even
+            // while combat continues nearby (`B52`); FNV holds them down until the fight ends.
+            if k.cause == Cause::Essential && !self.is_oblivion() && self.fight_near(r) {
                 if !k.held {
                     if let Some(k) = self.extra.get_mut(&r).and_then(|e| e.knocked_out.as_mut()) {
                         k.held = true;
