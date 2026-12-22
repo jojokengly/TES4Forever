@@ -216,6 +216,10 @@ pub struct OblivionScriptState {
     /// active Oblivion diseases on the player; consumed by `sync_player_passive_diseases` (`B59`).
     #[serde(default, skip_serializing_if = "is_false")]
     pub pending_disease_cure: bool,
+    /// Pending prison sentence length (in game days, `>= 1`) recorded when sent to jail
+    /// and advanced on `GameDaysPassed` when serving the sentence on the jail bedroll (`B44`).
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub pending_jail_days: u32,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -258,6 +262,7 @@ impl OblivionScriptState {
             && self.actor_copies.is_empty()
             && self.force_run_actors.is_empty()
             && !self.pending_disease_cure
+            && self.pending_jail_days == 0
             && self.door_default_open.is_empty()
             && self.active_magic_shaders.is_empty()
             && !self.is_vampire

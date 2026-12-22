@@ -2596,7 +2596,7 @@ fn pilot_auto_confirm_leaves_real_player_chargen_open() {
     app.add_systems(
         Update,
         |menus: Option<Res<ChargenMenus>>, mut seen: ResMut<Seen>| {
-            seen.0 = Some(crate::world_unheld(menus));
+            seen.0 = Some(crate::world_unheld(menus, None));
         },
     );
     app.update();

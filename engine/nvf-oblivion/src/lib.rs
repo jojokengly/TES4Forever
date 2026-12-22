@@ -177,9 +177,16 @@ fn fast_exterior_cadence_ignores_substeps_and_resets_on_travel() {
     assert!(visual_due(true, true, &mut phase));
 }
 
-/// Native character cards are modal even though PlayState remains Playing.
-/// Leave input, UI and streaming running so Done and load cleanup still work.
-pub fn world_unheld(menus: Option<Res<nvf_play::chargen::ChargenMenus>>) -> bool {
-    !matches!(menus.as_deref().and_then(|m| m.open.as_ref()),
-        Some(nvf_play::chargen::OpenMenu::Oblivion(_)))
+/// Native character cards and Oblivion modal submenus (Enchanting, Spellmaking, Guard
+/// Arrest, `B44`) are modal and must pause Oblivion combat and AI steps even on the frame
+/// they open (`ExternalModalOverlay`). Leave input, UI and streaming running so Done and
+/// load cleanup still work.
+pub fn world_unheld(
+    menus: Option<Res<nvf_play::chargen::ChargenMenus>>,
+    external_modal: Option<Res<nvf_play::ExternalModalOverlay>>,
+) -> bool {
+    !matches!(
+        menus.as_deref().and_then(|m| m.open.as_ref()),
+        Some(nvf_play::chargen::OpenMenu::Oblivion(_))
+    ) && !external_modal.is_some_and(|m| m.0)
 }

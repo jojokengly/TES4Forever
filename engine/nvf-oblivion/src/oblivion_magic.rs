@@ -1370,7 +1370,10 @@ fn apply_self_effect_outcome(
             effect_sig: outcome.sig,
             school,
             magnitude: outcome.effective_magnitude,
-            remaining_secs: f32::INFINITY,
+            // Permanent disease effects never expire (`tick_timers` skips `permanent: true`);
+            // keep `remaining_secs` finite (`0.0`, matching `ActiveEffectSourceKind::Enchantment`)
+            // so JSON save/reload snapshots never serialize `Infinity` as `null` (`B60`).
+            remaining_secs: 0.0,
             permanent: true,
             is_hostile: true,
             resist_value: -1,
@@ -2513,22 +2516,25 @@ pub fn snapshot_oblivion_magic_state_with_actors(
     runtime: &OblivionMagicRuntime,
     actor_effects: Option<&OblivionMagicActorEffects>,
 ) -> OblivionMagicRuntimeSnapshot {
+    let finite = |v: f32| if v.is_finite() { v } else { 0.0 };
     let mut item_charges: Vec<(u32, f32)> = runtime
         .item_charges
         .iter()
-        .map(|(&fid, &c)| (fid.0, c))
+        .map(|(&fid, &c)| (fid.0, finite(c)))
         .collect();
     if let Some(w) = runtime.equipped_weapon_enchant.as_ref() {
+        let cur = finite(w.current_charge);
         if let Some(slot) = item_charges.iter_mut().find(|(id, _)| *id == w.form_id.0) {
-            slot.1 = w.current_charge;
+            slot.1 = cur;
         } else {
-            item_charges.push((w.form_id.0, w.current_charge));
+            item_charges.push((w.form_id.0, cur));
         }
     }
+    item_charges.sort_by_key(|&(id, _)| id);
     let item_instance_charges: Vec<(u32, u32, f32)> = runtime
         .item_instance_charges
         .iter()
-        .map(|(&(fid, inst), &c)| (fid.0, inst, c))
+        .map(|(&(fid, inst), &c)| (fid.0, inst, finite(c)))
         .collect();
     let custom_item_enchants: Vec<(u32, CustomEnchantAttachment)> = runtime
         .custom_item_enchants
@@ -2539,31 +2545,56 @@ pub fn snapshot_oblivion_magic_state_with_actors(
     let custom_potions: Vec<PotionDef> = runtime.custom_potions.values().cloned().collect();
     let custom_enchantments: Vec<EnchantmentDef> =
         runtime.custom_enchantments.values().cloned().collect();
-    let (soul_trapped_actors, paralyzed_actors, ai_effect_actors, target_resource_timers) =
+    let (mut soul_trapped_actors, mut paralyzed_actors, mut ai_effect_actors, mut target_resource_timers) =
         match actor_effects {
             Some(ae) => (
-                ae.soul_trapped.iter().map(|(&id, &t)| (id.0, t)).collect(),
-                ae.paralyzed.iter().map(|(&id, &t)| (id.0, t)).collect(),
-                ae.ai_effects.iter().map(|(&id, &(ev, t))| (id.0, ev, t)).collect(),
-                ae.target_resource_timers.iter().map(|(&id, &t)| (id.0, t)).collect(),
+                ae.soul_trapped.iter().map(|(&id, &t)| (id.0, finite(t))).collect(),
+                ae.paralyzed.iter().map(|(&id, &t)| (id.0, finite(t))).collect(),
+                ae.ai_effects.iter().map(|(&id, &(ev, t))| (id.0, ev, finite(t))).collect(),
+                ae.target_resource_timers.iter().map(|(&id, &t)| (id.0, finite(t))).collect(),
             ),
             None => (Vec::new(), Vec::new(), Vec::new(), Vec::new()),
         };
+    soul_trapped_actors.sort_by_key(|&(id, _)| id);
+    paralyzed_actors.sort_by_key(|&(id, _)| id);
+    ai_effect_actors.sort_by_key(|&(id, _, _)| id);
+    target_resource_timers.sort_by_key(|&(id, _)| id);
+    let mut state = runtime.state.clone();
+    for eff in &mut state.active_effects {
+        if !eff.remaining_secs.is_finite() {
+            eff.remaining_secs = 0.0;
+        }
+    }
+    if let Some(s) = state.active_summon.as_mut() {
+        if !s.remaining_secs.is_finite() {
+            s.remaining_secs = 0.0;
+        }
+    }
+    for b in state.bound_items.values_mut() {
+        if !b.remaining_secs.is_finite() {
+            b.remaining_secs = 0.0;
+        }
+    }
+    for p in &mut state.active_potions {
+        if !p.remaining_secs.is_finite() {
+            p.remaining_secs = 0.0;
+        }
+    }
     OblivionMagicRuntimeSnapshot {
         active_spell: None,
         summon: runtime.active_summon.clone(),
         pending_reanimates: actor_effects.map(|a| a.pending_reanimates.clone()).unwrap_or_default(),
         bound_nifs: runtime.equipped_bound_nifs.clone(),
-        state: runtime.state.clone(),
+        state,
         equipped_weapon_form: runtime.equipped_weapon_enchant.as_ref().map(|w| w.form_id.0),
         equipped_weapon_charge: runtime
             .equipped_weapon_enchant
             .as_ref()
-            .map_or(0.0, |w| w.current_charge),
+            .map_or(0.0, |w| finite(w.current_charge)),
         equipped_weapon_max_charge: runtime
             .equipped_weapon_enchant
             .as_ref()
-            .map_or(0.0, |w| w.max_charge),
+            .map_or(0.0, |w| finite(w.max_charge)),
         item_charges,
         item_instance_charges,
         custom_item_enchants,
@@ -2698,12 +2729,59 @@ fn save_oblivion_magic_hook(world: &World) -> Option<serde_json::Value> {
     serde_json::to_value(snap).ok()
 }
 
+fn sanitize_magic_snapshot_json(value: &mut serde_json::Value) {
+    // Backward compatibility for saves written when permanent Disease active effects
+    // stored `remaining_secs: f32::INFINITY` (serialized to JSON `null`, `B60`).
+    if let Some(state) = value.get_mut("state").and_then(|v| v.as_object_mut()) {
+        if let Some(effects) = state.get_mut("active_effects").and_then(|v| v.as_array_mut()) {
+            for eff in effects {
+                if let Some(rem) = eff.get_mut("remaining_secs") {
+                    if rem.is_null() {
+                        *rem = serde_json::json!(0.0);
+                    }
+                }
+            }
+        }
+        if let Some(potions) = state.get_mut("active_potions").and_then(|v| v.as_array_mut()) {
+            for pot in potions {
+                if let Some(rem) = pot.get_mut("remaining_secs") {
+                    if rem.is_null() {
+                        *rem = serde_json::json!(0.0);
+                    }
+                }
+            }
+        }
+        if let Some(summon) = state.get_mut("active_summon").and_then(|v| v.as_object_mut()) {
+            if let Some(rem) = summon.get_mut("remaining_secs") {
+                if rem.is_null() {
+                    *rem = serde_json::json!(0.0);
+                }
+            }
+        }
+        if let Some(bounds) = state.get_mut("bound_items").and_then(|v| v.as_object_mut()) {
+            for item in bounds.values_mut() {
+                if let Some(rem) = item.get_mut("remaining_secs") {
+                    if rem.is_null() {
+                        *rem = serde_json::json!(0.0);
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn load_oblivion_magic_hook(world: &mut World, value: &serde_json::Value) {
     if !nvf_assets::data::oblivion_game() {
         return;
     }
-    let Ok(snap) = serde_json::from_value::<OblivionMagicRuntimeSnapshot>(value.clone()) else {
-        return;
+    let mut sanitized = value.clone();
+    sanitize_magic_snapshot_json(&mut sanitized);
+    let snap = match serde_json::from_value::<OblivionMagicRuntimeSnapshot>(sanitized) {
+        Ok(s) => s,
+        Err(err) => {
+            warn!("oblivion_magic: failed to deserialize oblivion_magic_v1 snapshot: {err}");
+            return;
+        }
     };
     if let Some(mut runtime) = world.get_resource_mut::<OblivionMagicRuntime>() {
         hydrate_oblivion_magic_state(&mut runtime, &snap);

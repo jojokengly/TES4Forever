@@ -882,3 +882,240 @@ fn t264_wave12_fast_travel_hours_preserves_short_hop_and_caps_long_routes_at_5h(
     assert!((oblivion_fast_travel_hours(175_444.0, 30.0) - 5.0).abs() < 1e-6);
     assert!((oblivion_fast_travel_hours(175_444.0, 1.0) - (5.0 / 30.0)).abs() < 1e-6);
 }
+
+// ---------------------------------------------------------------------------
+// B60 [P0]. Cold-Reload `Magic` State Digest Round-Trip With Active Disease
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t266_b60_cold_reload_magic_digest_round_trips_identically_with_disease_and_actors() {
+    nvf_assets::data::set_oblivion_game(true);
+    let data = empty_oblivion_game_data();
+    let forms = FormStore::default();
+    let refs = RefTable::default();
+    let sim_world = SimWorld::new(&forms, &refs, Default::default());
+    let mut game = fnv_game::Game::new(&data, sim_world, Default::default());
+    let mut ch = OblivionCharacterState::default();
+    ch.set_attribute(OblivionAttribute::Strength, 40);
+    ch.set_attribute(OblivionAttribute::Agility, 40);
+    game.player.oblivion = Some(ch);
+
+    let ataxia_id = FormId(0x0009_840B);
+    let mut magic_data = OblivionMagicData::default();
+    let drat_id = FormId(0x0002_0002);
+    magic_data.magic_effects_by_sig.insert(*b"DRAT", drat_id);
+    magic_data
+        .magic_effects
+        .insert(drat_id, sample_effect_def(0x0002_0002, *b"DRAT", "Drain Attribute", 1.0));
+    magic_data.spells.insert(
+        ataxia_id,
+        SpellDef {
+            form_id: ataxia_id,
+            edid: "DisAtaxia".into(),
+            name: "Ataxia".into(),
+            spell_type: SpellType::Disease,
+            cost: 0,
+            mastery: MasteryTier::Novice,
+            flags: 0,
+            effects: vec![EffectItemDef {
+                effect_sig: *b"DRAT",
+                magnitude: 5,
+                area: 0,
+                duration: 0,
+                delivery: CastDelivery::OnSelf,
+                actor_value: 0,
+            }],
+        },
+    );
+
+    let mut rt = OblivionMagicRuntime {
+        data: Some(magic_data),
+        ..Default::default()
+    };
+    rt.item_charges.insert(FormId(0x0001_0002), 350.0);
+    rt.item_charges.insert(FormId(0x0001_0001), 120.0);
+    rt.state.add_or_refresh_effect_detailed(
+        FormId(0x000A_97A7),
+        *b"SHLD",
+        MagicSchool::Alteration,
+        4.45,
+        2.925,
+        false,
+        false,
+        -1,
+        14.0,
+        fnv_game::oblivion_magic::ActiveEffectSourceKind::Spell,
+        fnv_game::oblivion_magic::ActiveEffectRevert::default(),
+    );
+    game.extra.entry(FormId::PLAYER_REF).or_default().spells.push(ataxia_id);
+    sync_player_passive_diseases(&mut rt, &mut game);
+
+    let disease_eff = rt
+        .state
+        .active_effects
+        .iter()
+        .find(|e| e.source == ataxia_id)
+        .expect("Ataxia active effect must be recorded");
+    assert!(disease_eff.permanent, "Disease active effect must be permanent");
+    assert!(
+        disease_eff.remaining_secs.is_finite(),
+        "Disease active effect remaining_secs must be finite for lossless JSON persistence (got {})",
+        disease_eff.remaining_secs
+    );
+
+    let mut ae = crate::oblivion_magic::OblivionMagicActorEffects::default();
+    ae.soul_trapped.insert(FormId(0x0003_0002), 18.0);
+    ae.soul_trapped.insert(FormId(0x0003_0001), 9.5);
+    ae.paralyzed.insert(FormId(0x0004_0005), 4.0);
+
+    let mut save_world = World::new();
+    save_world.insert_resource(rt);
+    save_world.insert_resource(ae);
+    save_world.insert_resource(crate::oblivion_menu::OblivionMenuState::default());
+
+    let saved_digest = crate::oblivion_functional_probe::compute_six_state_digests(&save_world)
+        .remove("magic")
+        .expect("saved magic digest");
+    let saved_json = (crate::oblivion_magic::SAVE_HOOK.save)(&save_world)
+        .expect("oblivion_magic_v1 save hook must emit JSON");
+    let roundtrip_text = serde_json::to_string(&saved_json).expect("serialize JSON text");
+    let reloaded_json: serde_json::Value =
+        serde_json::from_str(&roundtrip_text).expect("parse JSON text");
+
+    // Cold reload into a brand-new World must reproduce the EXACT same magic SHA-256 digest!
+    let mut cold_world = World::new();
+    cold_world.insert_resource(OblivionMagicRuntime::default());
+    cold_world.insert_resource(crate::oblivion_magic::OblivionMagicActorEffects::default());
+    cold_world.insert_resource(crate::oblivion_menu::OblivionMenuState::default());
+    (crate::oblivion_magic::SAVE_HOOK.load)(&mut cold_world, &reloaded_json);
+
+    let reloaded_digest = crate::oblivion_functional_probe::compute_six_state_digests(&cold_world)
+        .remove("magic")
+        .expect("reloaded magic digest");
+    assert_eq!(
+        saved_digest, reloaded_digest,
+        "cold-reloaded magic digest must match saved magic digest bit-for-bit"
+    );
+
+    // Backward-compat: a legacy save containing `remaining_secs: null` (from prior `f32::INFINITY`)
+    // must still hydrate all magic state cleanly instead of silently dropping the hook!
+    let mut legacy_json = reloaded_json.clone();
+    if let Some(arr) = legacy_json
+        .get_mut("state")
+        .and_then(|s| s.get_mut("active_effects"))
+        .and_then(|e| e.as_array_mut())
+    {
+        for eff in arr {
+            if eff.get("permanent").and_then(|v| v.as_bool()) == Some(true) {
+                eff["remaining_secs"] = serde_json::Value::Null;
+            }
+        }
+    }
+    let mut legacy_world = World::new();
+    legacy_world.insert_resource(OblivionMagicRuntime::default());
+    legacy_world.insert_resource(crate::oblivion_magic::OblivionMagicActorEffects::default());
+    legacy_world.insert_resource(crate::oblivion_menu::OblivionMenuState::default());
+    (crate::oblivion_magic::SAVE_HOOK.load)(&mut legacy_world, &legacy_json);
+    let legacy_digest = crate::oblivion_functional_probe::compute_six_state_digests(&legacy_world)
+        .remove("magic")
+        .expect("legacy reloaded magic digest");
+    assert_eq!(
+        saved_digest, legacy_digest,
+        "legacy null remaining_secs save must hydrate cleanly to the identical canonical magic digest"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// B44 Polish: Guard Arrest Modal Pauses Combat & Jail Bedroll Advances GameDaysPassed
+// ---------------------------------------------------------------------------
+
+#[test]
+fn t266_b44_guard_arrest_modal_holds_world_unheld_and_pauses_combat() {
+    use crate::oblivion_menu::live_submenus::{
+        sync_submenu_play_state, ActiveOblivionSubmenu, GuardArrestLive, OblivionSubmenuOverlay,
+    };
+
+    #[derive(Resource, Default)]
+    struct CombatRan(u32);
+    fn dummy_combat_step(mut c: ResMut<CombatRan>) {
+        c.0 += 1;
+    }
+
+    let mut app = App::new();
+    app.init_resource::<OblivionSubmenuOverlay>()
+        .init_resource::<nvf_play::ExternalModalOverlay>()
+        .init_resource::<CombatRan>()
+        .add_systems(
+            Update,
+            (
+                sync_submenu_play_state,
+                dummy_combat_step.run_if(crate::world_unheld),
+            )
+                .chain(),
+        );
+
+    // Normal gameplay: world is unheld, combat ticks.
+    app.update();
+    assert_eq!(app.world().resource::<CombatRan>().0, 1);
+
+    // Open Guard Arrest modal: ExternalModalOverlay becomes true on the SAME frame and
+    // `world_unheld` immediately pauses combat/guard swings!
+    app.world_mut().resource_mut::<OblivionSubmenuOverlay>().active =
+        Some(ActiveOblivionSubmenu::GuardArrest(GuardArrestLive {
+            guard: FormId(0x0001_C352),
+            guard_name: "Imperial Watch".into(),
+            bounty: 50,
+            resolved: false,
+            status: None,
+        }));
+    app.update();
+    assert!(app.world().resource::<nvf_play::ExternalModalOverlay>().0);
+    assert_eq!(
+        app.world().resource::<CombatRan>().0,
+        1,
+        "guard arrest modal must pause combat on the exact frame it opens"
+    );
+
+    // Closing the modal resumes combat.
+    app.world_mut().resource_mut::<OblivionSubmenuOverlay>().close();
+    app.update();
+    assert!(!app.world().resource::<nvf_play::ExternalModalOverlay>().0);
+    assert_eq!(app.world().resource::<CombatRan>().0, 2);
+}
+
+#[test]
+fn t266_b44_jail_bedroll_release_advances_game_days_passed_by_served_sentence() {
+    use fnv_game::oblivion_systems::{
+        release_player_from_jail, send_player_to_jail, ArrestOutcome, CELL_IC_BASTION,
+    };
+
+    let data = empty_oblivion_game_data();
+    let mut forms = FormStore::default();
+    let days_id = FormId(0x0000_0039);
+    forms.edids.insert("gamedayspassed".into(), days_id);
+    forms.globals.insert(days_id, 2.06);
+    let refs = RefTable::default();
+    let world = SimWorld::new(&forms, &refs, Default::default());
+    let mut game = fnv_game::Game::new(&data, world, Default::default());
+    game.player.oblivion = Some(OblivionCharacterState::default());
+
+    // 150g bounty at default iCrimeDaysInPrisonMod (100g/day) = 2 days sentence.
+    game.oblivion_scripts.crime_gold = 150;
+    game.oblivion_scripts.jail_cell_override = Some(CELL_IC_BASTION);
+    let outcome = send_player_to_jail(&mut game, 7);
+    assert!(matches!(outcome, ArrestOutcome::WentToJail { days_served: 2, .. }));
+    assert_eq!(game.oblivion_scripts.pending_jail_days, 2);
+    assert!(
+        (game.world.global(days_id).unwrap() - 2.06).abs() < 1e-4,
+        "GameDaysPassed must wait until sentence is served on the jail bedroll"
+    );
+
+    assert!(release_player_from_jail(&mut game));
+    assert_eq!(game.oblivion_scripts.pending_jail_days, 0);
+    assert!(!game.oblivion_scripts.player_in_jail);
+    let after_days = game.world.global(days_id).unwrap();
+    assert!(
+        (after_days - 4.06).abs() < 1e-3,
+        "releasing from jail bedroll must advance GameDaysPassed by served sentence (+2.0 days -> 4.06, got {after_days:.3})"
+    );
+}

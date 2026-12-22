@@ -1866,7 +1866,7 @@ fn settle_for_use(ranged: Option<&mut RangedAttack>) {
 }
 
 /// One frame of every fight (module notes).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn fight(
     time: Res<Time>,
     mut fighters: ResMut<Fighters>,
@@ -1882,14 +1882,24 @@ pub(crate) fn fight(
     (muzzles, nodes, staged): (Query<(&Muzzle, &GlobalTransform)>, Query<&GlobalTransform>, crate::world::StagedHold),
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     (mut times, shooters, door): (ResMut<AttackTimes>, Option<Res<crate::use_weapon::Shooters>>, Option<Res<nvf_play::seamless::Staged>>),
-    (cstats, control, mut grenade_probe): (Option<Res<CombatStats>>, Option<Res<PlayerControl>>, ResMut<nvf_play::combat::held_grenade_probe::Probe>),
+    (cstats, control, mut grenade_probe, external_modal): (
+        Option<Res<CombatStats>>,
+        Option<Res<PlayerControl>>,
+        ResMut<nvf_play::combat::held_grenade_probe::Probe>,
+        Option<Res<nvf_play::ExternalModalOverlay>>,
+    ),
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    // A menu or a conversation holds the game; so does a loading screen (`Game::loading`) or
-    // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire through
-    // it (#5771).
-    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
+    // A menu, conversation, or Oblivion modal overlay (e.g. Guard Arrest / Enchanting /
+    // Spellmaking, `B44`) holds the game; so does a loading screen (`Game::loading`) or
+    // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire or
+    // swings behind it (#5771).
+    if rt.game.time_held()
+        || rt.game.loading
+        || door.is_some_and(|d| d.holds_world())
+        || external_modal.is_some_and(|m| m.0)
+    {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).

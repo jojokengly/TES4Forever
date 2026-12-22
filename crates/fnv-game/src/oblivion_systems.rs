@@ -341,6 +341,7 @@ pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome 
     let stolen_confiscated = confiscate_stolen_to_evidence(game);
     game.oblivion_scripts.crime_gold = 0;
     game.oblivion_scripts.player_in_jail = true;
+    game.oblivion_scripts.pending_jail_days = days_served;
     game.oblivion_scripts.jailed_count = game.oblivion_scripts.jailed_count.saturating_add(1);
     game.set_actor_yielding(FormId::PLAYER_REF, false);
 
@@ -352,13 +353,6 @@ pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome 
             pos,
             Some([0.0, 0.0, rot_z]),
         );
-    }
-
-    // Advance GameDaysPassed if calendar globals exist in the load order.
-    if let Some((days_id, _)) = game.world.forms.global_by_edid("GameDaysPassed") {
-        if let Ok(days) = game.world.global(days_id) {
-            let _ = game.world.set_global(days_id, days + f32::from(days_served as u16));
-        }
     }
 
     let mut skills_lost = Vec::new();
@@ -392,12 +386,27 @@ pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome 
 }
 
 /// Releases an imprisoned Oblivion player after serving their sentence on the jail bed (`B44`):
-/// clears `player_in_jail`, clears any jail-cell override and residual bounty, restores
+/// clears `player_in_jail`, clears any jail-cell override and residual bounty, advances
+/// `GameDaysPassed` / calendar by the served sentence days (`>= 1.0` day), restores
 /// player vitals (sleep recovery), and teleports the player to the hold's prison exterior
 /// marker (e.g. Imperial Prison District). Returns `true` when the player was in jail.
 pub fn release_player_from_jail(game: &mut Game<'_>) -> bool {
     if !game.is_oblivion() || !game.oblivion_scripts.player_in_jail {
         return false;
+    }
+    let days_served = std::mem::take(&mut game.oblivion_scripts.pending_jail_days).max(1);
+    if game
+        .world
+        .advance_hours(f64::from(days_served) * 24.0)
+        .is_err()
+    {
+        if let Some((days_id, _)) = game.world.forms.global_by_edid("GameDaysPassed") {
+            if let Ok(days) = game.world.global(days_id) {
+                let _ = game
+                    .world
+                    .set_global(days_id, days + f32::from(days_served as u16));
+            }
+        }
     }
     game.oblivion_scripts.player_in_jail = false;
     game.oblivion_scripts.jail_cell_override = None;
