@@ -8,12 +8,12 @@ then pick it beside **Run**.
 
 1. In MO2, open the executables list (the drop-down beside **Run**) and choose
    **<Edit…>**.
-2. Press **+**, then **Add from file…**, and choose `nvforever.exe`.
+2. Press **+**, then **Add from file…**, and choose `tes4forever.exe`.
 3. Leave **Start in** as its folder and the arguments empty, then **OK**.
 
 Started from MO2, NVForever runs on the game folder MO2 manages (Settings, Paths,
 Managed Game), even when that is a copy of the game, as modlists such as Viva New Vegas
-use; the folder in `NVForever.ini` is for starts outside MO2 and is not changed.
+use; the folder in `TES4Forever.ini` is for starts outside MO2 and is not changed.
 NVForever can be installed anywhere outside the game folder.
 
 ## What it uses from MO2
@@ -36,7 +36,7 @@ NVForever can be installed anywhere outside the game folder.
 ## What it does not use
 
 - MO2's profile INIs for NVForever's own settings: controls, LOD and the graphics values stay
-  NVForever's (with `NVForever.ini` over them). The profile's INI text *is* read for the
+  NVForever's (with `TES4Forever.ini` over them). The profile's INI text *is* read for the
   extender's INI functions under `--mo2` (`GetNumericINISetting`, `GetStringIniSetting`), and
   its `[Archive] SArchiveList` names the archives.
 - NVSE, its plugins (`.dll`) and other programs hooking the original game do not run in

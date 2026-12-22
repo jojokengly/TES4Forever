@@ -3,7 +3,7 @@
 //! in for.
 //!
 //! **Which device works the controls** is the player's choice, `Input Device` in
-//! `[Controls]` of `NVForever.ini` and the first row of the settings page's Controls tab
+//! `[Controls]` of `TES4Forever.ini` and the first row of the settings page's Controls tab
 //! (`crate::bindings::InputDevice`). Automatic Input Switching selects that saved
 //! choice on use and consumes the switching input (`device`) [design, #2200].
 //! The single-device controls remain [design; owner 2026-10-16: keyboard and mouse, or a
@@ -231,7 +231,7 @@ pub fn pad_shown(p: PadInput) -> &'static str {
 }
 
 /// Which names a controller's buttons go by: the settings page's Button style (Controller
-/// group), kept in `[Settings]` of NVForever.ini as `button-style` [design, #1452]. Auto
+/// group), kept in `[Settings]` of TES4Forever.ini as `button-style` [design, #1452]. Auto
 /// follows the controller in use ([`PadInUse`]); Xbox and PlayStation hold whatever the
 /// controller (one whose name is not recognised).
 #[derive(Resource, Debug, Clone, Copy, PartialEq, Eq, Default)]

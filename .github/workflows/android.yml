@@ -124,7 +124,7 @@ jobs:
             grep -E ' T Java_org_nvforever_android_MobileLauncher_request$'
       - uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.profile == 'release' && 'NVForever-Android-arm64-release' || 'NVForever-Android-arm64-test' }}
+          name: ${{ inputs.profile == 'release' && 'TES4Forever-Android-arm64-release' || 'TES4Forever-Android-arm64-test' }}
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             android-apk-verification.json

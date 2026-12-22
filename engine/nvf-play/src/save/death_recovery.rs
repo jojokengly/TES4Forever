@@ -53,7 +53,7 @@ impl RecoveryPolicy {
             return Err("expected NVF_PLAY_TEST_DEATH_RECOVERY=1");
         }
         let cwd = cwd.and_then(|p| p.canonicalize().ok()).ok_or("owned working directory is unavailable")?;
-        let home = value("NVFOREVER_HOME").filter(|v| !v.is_empty()).ok_or("explicit owned NVFOREVER_HOME is required")?;
+        let home = value("TES4FOREVER_HOME").filter(|v| !v.is_empty()).ok_or("explicit owned TES4FOREVER_HOME is required")?;
         let home = Path::new(home);
         let home = if home.is_absolute() { home.to_path_buf() } else { cwd.join(home) };
         let home = home.canonicalize().map_err(|_| "owned home is unavailable")?;

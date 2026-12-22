@@ -8,10 +8,10 @@
 //!   never writes the original plugin list
 //!   (`%LOCALAPPDATA%\FalloutNV\plugins.txt`).
 //! - Everything NVForever writes (settings, saves, logs, its own mods) lives under its own
-//!   **home** directory, chosen by `NVFOREVER_HOME`, the launcher's Home folder setting
-//!   ([`home_location`]) or a platform default (Windows: `Documents\My Games\NVForever`);
+//!   **home** directory, chosen by `TES4FOREVER_HOME`, the launcher's Home folder setting
+//!   ([`home_location`]) or a platform default (Windows: `Documents\My Games\TES4Forever`);
 //!   caches go to the local data folder.
-//! - The game's location is kept in the home's `NVForever.ini`; before a run,
+//! - The game's location is kept in the home's `TES4Forever.ini`; before a run,
 //!   [`GameInstall::missing_files`] names any base game file NVForever needs that is absent.
 //! - Which plugins load, and in what order, is NVForever's own `plugins.txt` in the home
 //!   ([`plugins`]), never the original game's list; a start from Mod Organizer 2 takes the
@@ -42,12 +42,12 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 /// The settings file in the home: the game's location (owner request 2026-10-16: an INI in
-/// `My Games\NVForever`).
-pub const CONFIG_FILE: &str = "NVForever.ini";
+/// `My Games\TES4Forever`).
+pub const CONFIG_FILE: &str = "TES4Forever.ini";
 /// The settings file of earlier builds (home `%LOCALAPPDATA%\NVForever`), read when there
 /// is no INI yet.
 pub const LEGACY_CONFIG_FILE: &str = "nvforever.json";
-pub const HOME_ENV: &str = "NVFOREVER_HOME";
+pub const HOME_ENV: &str = "TES4FOREVER_HOME";
 /// Set by the launcher on the game it starts: that run's stderr is the launcher's pipe,
 /// which the launcher reads only until that run's own process ends
 /// (`crates/nvf-launcher/src/watch.rs`, `DRAIN_GRACE`). A load handoff's new run must not
@@ -247,15 +247,15 @@ pub enum InstallError {
     /// The message embeds the io::Error, so it is not declared as #[source].
     #[error("{}: {}", .0.display(), .1)]
     Io(PathBuf, std::io::Error),
-    #[error("{} is not a supported game install (expected Data\\FalloutNV.esm or Data\\Oblivion.esm inside it)", .0.display())]
+    #[error("{} is not a supported game install (expected Data\\Oblivion.esm or Data\\FalloutNV.esm inside it)", .0.display())]
     NotAGameInstall(PathBuf),
-    #[error("NVForever and the original game overlap:{}", .0.iter().map(|x| format!("\n  - {x}")).collect::<String>())]
+    #[error("TES4Forever and the original game overlap:{}", .0.iter().map(|x| format!("\n  - {x}")).collect::<String>())]
     Overlap(Vec<Violation>),
     #[error("refusing to write {}: {reason}", path.display())]
     WriteDenied { path: PathBuf, reason: String },
     #[error("config error: {0}")]
     Config(String),
-    #[error("{} is missing game files NVForever needs:{}", .0.display(), .1.iter().map(|x| format!("\n  - Data\\{x}")).collect::<String>())]
+    #[error("{} is missing game files TES4Forever needs:{}", .0.display(), .1.iter().map(|x| format!("\n  - Data\\{x}")).collect::<String>())]
     MissingFiles(PathBuf, Vec<String>),
 }
 
@@ -382,20 +382,26 @@ fn this_build_is_nightly() -> bool {
     nvf_build::channel() == nvf_build::Channel::Nightly
 }
 
+/// The name of TES4Forever's own folders (the default home, the local data folder): never
+/// NVForever's, so the two programs installed side by side keep their settings, saves and
+/// choices apart (TES4Forever #3).
+pub const PRODUCT_DIR: &str = "TES4Forever";
+
 /// The per-user local data directory (`directories` crate): Windows
-/// `%LOCALAPPDATA%\NVForever` (the Local AppData known folder), macOS
-/// `~/Library/Application Support/NVForever`, other Unix `$XDG_DATA_HOME/nvforever` or
-/// `~/.local/share/nvforever`. The home of earlier builds on Windows.
+/// `%LOCALAPPDATA%\TES4Forever` (the Local AppData known folder), macOS
+/// `~/Library/Application Support/TES4Forever`, other Unix `$XDG_DATA_HOME/tes4forever` or
+/// `~/.local/share/tes4forever` ([`PRODUCT_DIR`]).
 pub(crate) fn local_data_dir() -> Option<PathBuf> {
-    let name = if cfg!(any(windows, target_os = "macos")) { "NVForever" } else { "nvforever" };
+    let lower = PRODUCT_DIR.to_ascii_lowercase();
+    let name = if cfg!(any(windows, target_os = "macos")) { PRODUCT_DIR } else { lower.as_str() };
     directories::BaseDirs::new().map(|d| d.data_local_dir().join(name))
 }
 
 impl EngineHome {
-    /// The home's folder, in order ([`home_location::resolve`]): `NVFOREVER_HOME` if set;
+    /// The home's folder, in order ([`home_location::resolve`]): `TES4FOREVER_HOME` if set;
     /// else the folder the launcher's Home folder setting chose, when it exists
     /// ([`home_location::LOCATION_FILE`], #6080); else on Windows
-    /// `Documents\My Games\NVForever` (the Documents known folder, so a redirected Documents
+    /// `Documents\My Games\TES4Forever` (the Documents known folder, so a redirected Documents
     /// is followed; beside the original game's `My Games\FalloutNV`, never inside it),
     /// elsewhere the local data directory.
     pub fn default_root() -> Option<PathBuf> {
@@ -404,7 +410,7 @@ impl EngineHome {
 
     /// The home this user runs with: [`EngineHome::default_root`], with the cache in the
     /// local data folder on Windows when the home is the default one (a chosen home or
-    /// `NVFOREVER_HOME` keeps it in `<home>\cache`).
+    /// `TES4FOREVER_HOME` keeps it in `<home>\cache`).
     pub fn user() -> Option<EngineHome> {
         let choice = home_location::current()?;
         let cache_root = match local_data_dir() {
@@ -426,7 +432,7 @@ impl EngineHome {
         local_data_dir().map(|d| EngineHome::new(d).for_channel(false))
     }
 
-    /// A home with everything under `root` (tests, `--home`, `NVFOREVER_HOME`).
+    /// A home with everything under `root` (tests, `--home`, `TES4FOREVER_HOME`).
     pub fn new(root: impl Into<PathBuf>) -> EngineHome {
         let root = root.into();
         EngineHome { cache_root: root.join("cache"), root, nightly: this_build_is_nightly() }
@@ -443,8 +449,8 @@ impl EngineHome {
         self.nightly
     }
 
-    /// `NVForever.ini` in the home. When there is no file of exactly that name but one
-    /// whose name differs only in case (`nvforever.ini`, made by hand on a case-sensitive
+    /// `TES4Forever.ini` in the home. When there is no file of exactly that name but one
+    /// whose name differs only in case (`tes4forever.ini`, made by hand on a case-sensitive
     /// file system), that file is the one read and written, as the game's own files are
     /// found ([`child_ci`], #995). Every reader and writer of the INI goes through here.
     pub fn config_file(&self) -> PathBuf {
@@ -598,14 +604,14 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path
     let mut v = Vec::new();
     if is_within(&home.root, &game.root) {
         v.push(Violation(format!(
-            "NVForever home {} is inside the game install {}",
+            "TES4Forever home {} is inside the game install {}",
             home.root.display(),
             game.root.display()
         )));
     }
     if is_within(&game.root, &home.root) {
         v.push(Violation(format!(
-            "the game install {} is inside the NVForever home {}",
+            "the game install {} is inside the TES4Forever home {}",
             game.root.display(),
             home.root.display()
         )));
@@ -613,7 +619,7 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path
     if let Some(e) = exe {
         if is_within(e, &game.root) {
             v.push(Violation(format!(
-                "the NVForever executable {} is inside the game install; install it in its own folder",
+                "the TES4Forever executable {} is inside the game install; install it in its own folder",
                 e.display()
             )));
         }
@@ -626,7 +632,7 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exe: Option<&Path
 pub(crate) fn original_overlaps(home: &Path) -> Vec<Violation> {
     original_dirs()
         .filter(|u| is_within(home, u) || is_within(u, home))
-        .map(|u| Violation(format!("NVForever home {} overlaps the original game's user folder {}", home.display(), u.display())))
+        .map(|u| Violation(format!("TES4Forever home {} overlaps the original game's user folder {}", home.display(), u.display())))
         .collect()
 }
 
@@ -691,7 +697,7 @@ pub fn guard_write(path: &Path, game: Option<&GameInstall>) -> Result<(), Instal
     Ok(())
 }
 
-/// The home's settings, `NVForever.ini`:
+/// The home's settings, `TES4Forever.ini`:
 ///
 /// ```ini
 /// [Game]
@@ -724,7 +730,7 @@ struct LegacyConfig {
     game_dir: Option<PathBuf>,
 }
 
-const INI_HEADER: &str = "; NVForever settings. Path is your Fallout: New Vegas folder (the one holding Data);\n; change it here, or delete this file to be asked again at the next start.\n; [design, #2215] Pip-Boy pages use their menu files by default.\n; To use hand-built Pip-Boy pages, add a [UI] section with an empty TileMenus= line.\n";
+const INI_HEADER: &str = "; TES4Forever settings. Path is your Oblivion folder (the one holding Data);\n; change it here, or delete this file to be asked again at the next start.\n; [design, #2215] Pip-Boy pages use their menu files by default.\n; To use hand-built Pip-Boy pages, add a [UI] section with an empty TileMenus= line.\n";
 
 impl Config {
     /// The INI, else the `nvforever.json` of an earlier build in the same folder, else
@@ -1076,9 +1082,9 @@ mod tests {
         let root = tmp("loadorder");
         let g = fake_game(&root.join("game"));
         assert_eq!(check_separation(&EngineHome::new(lo.clone()), &g, None).len(), 1);
-        assert_eq!(check_separation(&EngineHome::new(lo.join("NVForever")), &g, None).len(), 1);
+        assert_eq!(check_separation(&EngineHome::new(lo.join("TES4Forever")), &g, None).len(), 1);
         // NVForever's own folder beside it is fine.
-        let own = lo.parent().unwrap().join("NVForever-guard-test");
+        let own = lo.parent().unwrap().join("TES4Forever-guard-test");
         assert!(guard_write(&own.join("plugins.txt"), None).is_ok());
     }
 
@@ -1159,13 +1165,13 @@ mod tests {
     fn separation_rules() {
         let t = tmp("sep");
         let g = fake_game(&t.join("FNV"));
-        let ok = EngineHome::new(t.join("NVForever"));
-        assert!(check_separation(&ok, &g, Some(&t.join("NVForever-bin/nvforever.exe"))).is_empty());
-        let inside = EngineHome::new(t.join("FNV").join("NVForever"));
+        let ok = EngineHome::new(t.join("TES4Forever"));
+        assert!(check_separation(&ok, &g, Some(&t.join("TES4Forever-bin/tes4forever.exe"))).is_empty());
+        let inside = EngineHome::new(t.join("FNV").join("TES4Forever"));
         assert_eq!(check_separation(&inside, &g, None).len(), 1);
         let around = EngineHome::new(t.clone());
         assert_eq!(check_separation(&around, &g, None).len(), 1);
-        assert_eq!(check_separation(&ok, &g, Some(&t.join("FNV/nvforever.exe"))).len(), 1);
+        assert_eq!(check_separation(&ok, &g, Some(&t.join("FNV/tes4forever.exe"))).len(), 1);
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -1189,7 +1195,7 @@ mod tests {
         c.save(&home, None).unwrap();
         assert_eq!(Config::load(&home).unwrap(), c);
         let text = std::fs::read_to_string(home.config_file()).unwrap();
-        assert!(text.starts_with("; NVForever settings") && text.contains("\n[Game]\nPath="), "{text}");
+        assert!(text.starts_with("; TES4Forever settings") && text.contains("\n[Game]\nPath="), "{text}");
         // #3909: a new INI is marked as not started with yet; a save keeps the mark's value.
         assert!(first_start_pending(&text), "{text}");
         let again = Config { game_dir: Some(t.join("Other")), ..Config::default() }.to_ini(&after_first_start(&text));
@@ -1198,15 +1204,15 @@ mod tests {
         std::fs::remove_dir_all(&t).ok();
     }
 
-    /// A hand-made `nvforever.ini` on a case-sensitive file system is the INI read and
-    /// written: a save does not put a second `NVForever.ini` beside it. With both names
+    /// A hand-made `tes4forever.ini` on a case-sensitive file system is the INI read and
+    /// written: a save does not put a second `TES4Forever.ini` beside it. With both names
     /// present the exact one wins, as `child_ci` finds it (#995).
     #[test]
     fn an_existing_ini_is_used_whatever_its_case() {
         let t = tmp("cfg-case");
         let home = EngineHome::new(t.join("home"));
         home.create().unwrap();
-        let lower = home.root.join("nvforever.ini");
+        let lower = home.root.join("tes4forever.ini");
         std::fs::write(&lower, "[Game]\nPath=F:\\FNV\n").unwrap();
         let exact = home.root.join(CONFIG_FILE);
         if exact.exists() {

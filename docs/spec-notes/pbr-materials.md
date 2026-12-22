@@ -771,7 +771,7 @@ it acts only with Authored materials on, and changes no picture without a pack.
   the third row's are not yet confirmed against a readback]
   `authored-reflections-sky` and `authored-reflections-off` (the test aid
   `NVF_PLAY_TEST_PBR_MOUNT_PACK=1` writes the field's generated sets into a fresh folder of
-  the run under an explicit, non-empty `NVFOREVER_HOME` (`pbr-mount-pack\run-*`, every file
+  the run under an explicit, non-empty `TES4FOREVER_HOME` (`pbr-mount-pack\run-*`, every file
   created new, the folder removed again on a failure) and mounts it over every other loose
   layer for that run only, so the mount has authored sets; no mods folder is written
   [documented: `pbr_field/reflect.rs` `seed_mount_pack`, `fnv_vfs::Vfs::add_loose_root`]): with the setting on, the world camera's cube is
@@ -1591,7 +1591,7 @@ and is off by default and in both presets [design].
   (`engine/nvf-assets/src/pbr_field/ground.rs`, the list from nvforever terrain.rs
   `ground_pack_diffuses`) writes a height-only set for every landscape texture the load
   order names (each LTEX's texture set's diffuse, and the default ground texture) into a
-  fresh folder of the run under an explicit `NVFOREVER_HOME`, mounted over every other loose
+  fresh folder of the run under an explicit `TES4FOREVER_HOME`, mounted over every other loose
   layer for that run only, as the reflections' mount pack is: a `_p` (unsigned BC4, 256
   square, a full mip chain; low almost everywhere, crossed by a grid of raised ridges, from a
   formula: no game pixel is read) and a scalar file at depth 0.08, nothing else.
@@ -1656,7 +1656,7 @@ What is true of archives today (`Vfs::archive_order_in`, `Vfs::archive_files_lay
 - A pack in a `.bsa` is mounted only when the archive belongs to an **active plugin** by
   name (`<plugin>.bsa`, `<plugin> - <anything>.bsa`, or its numbered pieces), lying in
   `Data`, in NVForever's mods folder or in a Mod Organizer 2 mod; when the archive list
-  names it (`[Archive] SArchiveList` in NVForever.ini, for an archive in `Data`; or a Mod
+  names it (`[Archive] SArchiveList` in TES4Forever.ini, for an archive in `Data`; or a Mod
   Organizer 2 profile's ticked archives, in any of its layers); or when it is `Update.bsa`,
   which is mounted after the base list (from `Data`, or under Mod Organizer 2 from the
   highest layer that has it) unless the base list names it, which keeps it at that place,

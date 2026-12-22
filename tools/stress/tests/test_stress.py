@@ -23,7 +23,7 @@ REPORT = textwrap.dedent("""\
     message: index out of bounds: the len is 3 but the index is 7
     at: crates/fnv-nif/src/scene.rs:812:17
     where: WastelandNV cell -2,26 CrimsonCaravan, position 1, 2, 3
-    command line: nvforever.exe
+    command line: tes4forever.exe
     run log: C:/h/logs/run.log
 
     backtrace:
@@ -813,7 +813,7 @@ class LaunchTest(unittest.TestCase):
             exe = self.fake(d, f"""
                 import os, pathlib, sys
                 print("stress cell: 1/1 start interior 00010C0E", flush=True)
-                logs = pathlib.Path(os.environ["NVFOREVER_HOME"]) / "logs"
+                logs = pathlib.Path(os.environ["TES4FOREVER_HOME"]) / "logs"
                 logs.mkdir(parents=True, exist_ok=True)
                 (logs / "crash-20261018-100000-1.txt").write_text({REPORT!r})
                 assert os.environ["NVF_PLAY_TEST_STRESS"] == "1"

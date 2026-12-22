@@ -518,8 +518,8 @@ pub(crate) mod sys {
         use std::fs;
         let root = std::env::temp_dir().join(format!("nvf-ffx-redirection-{}", std::process::id()));
         fs::create_dir(&root).unwrap();
-        let executable = root.join("nvforever.exe");
-        let marker = root.join("nvforever.exe.local");
+        let executable = root.join("tes4forever.exe");
+        let marker = root.join("tes4forever.exe.local");
         // Without the preflight refusal this would fail on the missing DLLs.
         fs::create_dir(root.join(nvf_dlss_files::ffx::FOLDER_NAME)).unwrap();
         fs::write(&executable, []).unwrap();

@@ -112,7 +112,7 @@ impl Host for GameHost<'_, '_, '_, '_> {
     fn show(&mut self, _text: &str) {}
 
     fn screenshot(&mut self, _stem: &str) -> Result<Shot, String> {
-        Err("no screenshot is taken in NVForever".into())
+        Err("no screenshot is taken in TES4Forever".into())
     }
 
     fn listen(&mut self, events: &[EventSpec]) -> Result<(), String> {

@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const CASING: &str = "Textures/Interface/NVForever/Dialogue/classic.png";
+const CASING: &str = "Textures/Interface/TES4Forever/Dialogue/classic.png";
 
 #[derive(Parser)]
 struct Args {
@@ -341,7 +341,7 @@ pub fn run() {
     app.add_plugins(
         DefaultPlugins.set(WindowPlugin {
             primary_window: Some(Window {
-                title: "NVForever dialogue model capture".into(),
+                title: "TES4Forever dialogue model capture".into(),
                 resizable: false,
                 resolution: WindowResolution::new(args.width * args.density, 360 * args.density)
                     .with_scale_factor_override(args.density as f32),

@@ -4,7 +4,7 @@ source = "issue #2209: Alt+Enter switches between a window and full screen, flip
 note = "The pause menu is open from 10 s to 16 s, so an Enter that got through would act on its selected row. Left Alt is held from 11 s for 1 s with Enter at 11.3 s (full screen), then again from 13 s with Enter at 13.3 s (back to a window). The pause menu then resumes by its test aid only. Before #2209 Alt+Enter did nothing but Enter's own work"
 areas = ["main-menu", "settings"]
 paths = ["engine/nvf-play/src/full_screen_key.rs", "engine/nvforever/src/window_mode.rs"]
-env = { NVFOREVER_HOME = "alt-enter-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_KEYS = "11:alt:1,11.3:enter,13:alt:1,13.3:enter" }
+env = { TES4FOREVER_HOME = "alt-enter-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_KEYS = "11:alt:1,11.3:enter,13:alt:1,13.3:enter" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 18
 expect = [

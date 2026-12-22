@@ -146,7 +146,7 @@ impl Suite {
     /// the folder scene of that id alone (folder.rs).
     pub fn select(selection: &str, folder: Option<&Path>) -> Result<Selection, String> {
         if selection == CUSTOM {
-            let folder = folder.ok_or("benchmark scene files need an engine home (set NVFOREVER_HOME)")?;
+            let folder = folder.ok_or("benchmark scene files need an engine home (set TES4FOREVER_HOME)")?;
             let scan = super::folder::scan(folder);
             for warning in &scan.warnings {
                 eprintln!("{warning}");

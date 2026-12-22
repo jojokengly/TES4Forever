@@ -88,6 +88,8 @@ pub struct Inputs {
     pub official: bool,
     /// `NVF_REPORTS_PRODUCTION=1`.
     pub production: bool,
+    /// The project's server (`upload::PROJECT_SERVER`, TES4Forever's own: TES4Forever #3).
+    pub project: Option<&'static str>,
 }
 
 /// What the benchmark's destination passes as the hand report's official-build step: met
@@ -115,7 +117,7 @@ pub fn decide(i: &Inputs) -> Result<Sender, String> {
     if i.test_on && endpoint_env.is_none() {
         return Err("NVF_REPORTS=1 sends only to NVF_REPORTS_ENDPOINT, never to the project's server".into());
     }
-    let endpoint = super::hand_destination(endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), ANY_BUILD_MAY_SEND, i.production)?;
+    let endpoint = super::hand_destination_to(i.project, endpoint_env, i.forced_off, i.ini_endpoint.as_deref(), ANY_BUILD_MAY_SEND, i.production)?;
     // The build's own reports' sender runs (`super::choose`): an official build, or one with
     // a server of its own or `NVF_REPORTS_PRODUCTION=1`. Without it a kept result would
     // never be sent or pruned by this build.
@@ -139,7 +141,7 @@ pub struct Env {
     pub endpoint_env: Option<String>,
 }
 
-/// [`decide`] for this run. `developer_data`: `--data` / `NVFOREVER_DATA` was given.
+/// [`decide`] for this run. `developer_data`: `--data` / `TES4FOREVER_DATA` was given.
 pub fn sender(developer_data: bool) -> Result<Sender, String> {
     if cfg!(target_os = "android") {
         return Err("this platform sends no reports".into());
@@ -177,6 +179,7 @@ pub fn sender_in(home: &EngineHome, env: &Env, forced_off: Option<&'static str>)
         forced_off,
         official: super::OFFICIAL_BUILD,
         production: super::production_allowed(),
+        project: super::upload::PROJECT_SERVER,
     })
 }
 
@@ -531,8 +534,22 @@ mod tests {
             install_id: Some("id-1".into()),
             delete_token: Some("tok-1".into()),
             official: true,
+            project: Some(PROJECT),
             ..Inputs::default()
         }
+    }
+
+    /// A project server for the tests of a project that has one (the tests try both).
+    const PROJECT: &str = "https://project.example";
+
+    #[test]
+    fn with_no_project_server_only_a_named_server_is_sent_to() {
+        let none = Inputs { project: None, ..on() };
+        assert!(decide(&none).unwrap_err().contains("it has no reports server"));
+        assert!(decide(&Inputs { production: true, ..none.clone() }).unwrap_err().contains("it has no reports server"));
+        assert_eq!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), ..none.clone() }).unwrap().endpoint, "https://self.example");
+        assert_eq!(decide(&Inputs { endpoint_env: Some("http://127.0.0.1:9".into()), ..none }).unwrap().endpoint, "http://127.0.0.1:9");
+        assert_eq!(super::super::hand_destination_to(None, None, None, None, true, true).map_err(|e| e.contains("no reports server")), Err(true));
     }
 
     fn temp(name: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -549,7 +566,7 @@ mod tests {
 
     #[test]
     fn reports_must_be_on_and_carry_an_install_id() {
-        assert_eq!(decide(&on()).map(|s| s.endpoint), Ok(upload::DEFAULT_ENDPOINT.to_string()), "an official build with reports on");
+        assert_eq!(decide(&on()).map(|s| s.endpoint), Ok(PROJECT.to_string()), "an official build with reports on");
         for i in [
             Inputs { send: None, ..on() },
             Inputs { send: Some(false), ..on() },
@@ -568,7 +585,7 @@ mod tests {
         // A build that is not official sends a benchmark result to the project's server
         // (#5219 answer 3), with reports on, outside a developer or test run.
         let local = Inputs { official: false, ..on() };
-        assert_eq!(decide(&local).unwrap().endpoint, upload::DEFAULT_ENDPOINT, "a local build, reports on");
+        assert_eq!(decide(&local).unwrap().endpoint, PROJECT, "a local build, reports on");
         assert!(decide(&Inputs { send: Some(false), ..local.clone() }).unwrap_err().starts_with(REPORTS_OFF), "reports off");
         assert!(decide(&Inputs { env_off: true, ..local.clone() }).unwrap_err().contains("NVF_REPORTS=0"));
         for why in ["a developer or smoke run (--data)", "a test aid drives this run", "player 2 of split screen (player 1's game reports)"] {
@@ -578,11 +595,11 @@ mod tests {
         // The hand report's rule for the same build is unchanged: refused without a server of
         // its own or NVF_REPORTS_PRODUCTION.
         assert_eq!(
-            super::super::hand_destination(None, None, None, false, false),
+            super::super::hand_destination_to(Some(PROJECT), None, None, None, false, false),
             Err("This build does not send reports: only official releases send to the project's server".to_string())
         );
-        assert_eq!(super::super::hand_destination(None, None, None, false, true), Ok(upload::DEFAULT_ENDPOINT.to_string()));
-        assert_eq!(decide(&Inputs { production: true, ..local.clone() }).unwrap().endpoint, upload::DEFAULT_ENDPOINT);
+        assert_eq!(super::super::hand_destination_to(Some(PROJECT), None, None, None, false, true), Ok(PROJECT.to_string()));
+        assert_eq!(decide(&Inputs { production: true, ..local.clone() }).unwrap().endpoint, PROJECT);
         let env = Inputs { endpoint_env: Some("http://127.0.0.1:9/".into()), ..local.clone() };
         assert_eq!(decide(&env).unwrap().endpoint, "http://127.0.0.1:9", "a test server");
         assert_eq!(decide(&Inputs { ini_endpoint: Some("https://self.example".into()), ..local.clone() }).unwrap().endpoint, "https://self.example");

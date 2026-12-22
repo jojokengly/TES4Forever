@@ -31,7 +31,7 @@ impl OwnedInputs {
         std::fs::create_dir(data.join("NVSE/Plugins/scripts")).unwrap();
         std::fs::write(data.join("NVSE/Plugins/scripts/gr_owned_profile.txt"), "SetModLocalData \"profile.restart.rate\" (StewVal \"bCritChanceIgnoresFireRate:Tweaks\")\n").unwrap();
         std::fs::write(data.join("NVSE/Plugins/scripts/ln_owned_profile.txt"), "SetModLocalData \"profile.load.rate\" (StewVal \"bCritChanceIgnoresFireRate:Tweaks\")\n").unwrap();
-        let nvf = root.join("NVForever.ini");
+        let nvf = root.join("TES4Forever.ini");
         fnv_game::mod_files::set_roots(fnv_game::mod_files::Roots {
             read: vec![data.clone()],
             write: None,

@@ -7,7 +7,7 @@ paths = [
   "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/pipeline_gate.rs", "engine/nvforever/src/settings.rs",
   "engine/nvf-assets/src/terrain_sampling.wesl", "engine/nvf-assets/src/terrain_pbr.wesl", "engine/nvf-play/src/settings_layout.rs", "crates/nvf-settings-layout/src/lib.rs",
 ]
-env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", NVFOREVER_HOME = "terrain-parallax-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "10.5:terrain-parallax-contrast=0,11:terrain-parallax-depth=0.5,12:terrain-parallax-depth=1,12.5:terrain-parallax-contrast=1,13:terrain-parallax-depth=0.5,13.5:terrain-parallax-contrast=0" }
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha-height", TES4FOREVER_HOME = "terrain-parallax-anti-tiling-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:16", NVF_PLAY_TEST_SETTINGS = "10.5:terrain-parallax-contrast=0,11:terrain-parallax-depth=0.5,12:terrain-parallax-depth=1,12.5:terrain-parallax-contrast=1,13:terrain-parallax-depth=0.5,13.5:terrain-parallax-contrast=0" }
 args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,terrain-anti-tiling,no-eye-adaptation"]
 run_seconds = 22
 timeout = 180

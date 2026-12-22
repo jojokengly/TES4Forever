@@ -3637,7 +3637,7 @@ mod tests {
         let at_piece = t.pieces.iter().position(|p| p.tile == parent).unwrap();
         let first_marker = t.pieces.iter().position(|p| t.written.world.markers.iter().any(|r| r.tile == p.tile));
         assert!(first_marker.is_none_or(|m| m > at_piece), "under the markers");
-        assert_eq!(ui.tile(parent).children.iter().filter(|&&c| ui.tile(c).name.starts_with("NVF")).count(), 0, "no tile of NVForever's in the file's tree");
+        assert_eq!(ui.tile(parent).children.iter().filter(|&&c| ui.tile(c).name.starts_with("NVF")).count(), 0, "no tile of TES4Forever's in the file's tree");
         // The markers by record under the picture, at their texture coordinates, placed on it.
         let rows = t.written.world.markers.clone();
         assert_eq!(rows.iter().map(|r| r.key).collect::<Vec<_>>(), vec![10, 20]);

@@ -3,7 +3,7 @@ name = "pbr-authored-field-height"
 source = "[design, #2981 stage 4] docs/spec-notes/pbr-materials.md: a generated height-only set's _p drawn as parallax on a tilted panel beside its control; engineering comparator policy (first, generous thresholds), not original-game pixels"
 areas = ["renderer", "textures", "nif"]
 paths = ["crates/fnv-pbr/", "engine/nvf-assets/src/authored.rs", "engine/nvf-assets/src/authored/", "engine/nvf-assets/src/pbr_field.rs", "engine/nvf-assets/src/pbr_field/", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/nif_spawn/", "engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/nif_material.wesl", "engine/nvf-assets/src/nif_surface_bindings.wesl", "engine/vendor/bevy_pbr/src/render/parallax_mapping.wesl", "engine/vendor/bevy_pbr/src/render/pbr_fragment.wesl"]
-env = { NVF_PLAY_TEST_PBR_FIELD = "1", NVFOREVER_HOME = "pbr-field-home", NVF_PLAY_TEST_GOD = "1" }
+env = { NVF_PLAY_TEST_PBR_FIELD = "1", TES4FOREVER_HOME = "pbr-field-home", NVF_PLAY_TEST_GOD = "1" }
 # The setting pinned on, as pbr-authored-field (the same field, judged here for its height panels).
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--size", "1280x720", "--graphics-only", "authored-materials"]
 run_seconds = 20

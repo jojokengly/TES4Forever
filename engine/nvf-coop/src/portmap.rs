@@ -23,7 +23,7 @@ pub const ENV: &str = "NVF_COOP_PORTMAP";
 /// and one that outlives a crashed game should not stay open long.
 const UPNP_LEASE: u32 = 7200;
 const UPNP_SEARCH: Duration = Duration::from_secs(3);
-const UPNP_NAME: &str = "NVForever co-op";
+const UPNP_NAME: &str = "TES4Forever co-op";
 
 /// What [`PortMap`] has to say.
 #[derive(Clone, Debug, PartialEq, Eq)]

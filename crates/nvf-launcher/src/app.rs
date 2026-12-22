@@ -55,7 +55,7 @@ enum NewsState {
     Failed(String),
 }
 
-/// The Game folder page's NVForever.ini keys (#3483): the keys this launcher reads that are not
+/// The Game folder page's TES4Forever.ini keys (#3483): the keys this launcher reads that are not
 /// rows of the game's menu, the new game's start among them (#4313). `[Game] Path` has its own
 /// box and Save on that page.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -204,8 +204,8 @@ fn new_folders_listed_message(count: usize) -> Option<String> {
 }
 
 /// On a start with no game folder set (#2938): at the launcher's start, and on Play.
-const NEEDS_FOLDER: &str = "Set your Fallout: New Vegas folder here, then Save: the game needs it to start.";
-const NEEDS_FOLDER_FIRST: &str = "Set your Fallout: New Vegas folder first (here, then Save): the game cannot start without it.";
+const NEEDS_FOLDER: &str = "Set your Oblivion folder here, then Save: the game needs it to start.";
+const NEEDS_FOLDER_FIRST: &str = "Set your Oblivion folder first (here, then Save): the game cannot start without it.";
 
 #[derive(Clone)]
 struct NewestSave {
@@ -227,7 +227,7 @@ pub struct App {
     tabs: Vec<String>,
     tab_labels: Vec<String>,
     tab: usize,
-    /// The Game folder page's NVForever.ini keys as edited ([`IniForm`]).
+    /// The Game folder page's TES4Forever.ini keys as edited ([`IniForm`]).
     ini: IniForm,
     /// `[Launcher] Scanlines`: the terminal themes' scanlines (docs/design/launcher-themes.md).
     scanlines: theme::Scanlines,
@@ -248,7 +248,7 @@ pub struct App {
     /// A home move running off the UI thread: its target and its answer.
     home_job: Option<(PathBuf, Receiver<Result<fnv_install::home_location::CopyReport, String>>)>,
     /// The start card's Custom… window, open while `Some`: the quest and film as typed there,
-    /// put into the NVForever.ini card's start by its OK (#4288, #4313).
+    /// put into the TES4Forever.ini card's start by its OK (#4288, #4313).
     start_custom: Option<crate::start::Fields>,
     // Mods.
     mods: Option<plugins::PluginList>,
@@ -738,7 +738,7 @@ enum PathFor {
     ToolEditPath(usize),
     /// The tool editor's Start in box, guarded as `ToolEditPath`.
     ToolEditWorkdir(usize),
-    /// The NVForever.ini card's Game program box.
+    /// The TES4Forever.ini card's Game program box.
     IniExe,
     /// The Game page's game folder box.
     GameFolder,
@@ -951,9 +951,9 @@ enum PluginAct {
     /// Open the folder the Origin column names, and mark its mod in the mod list.
     Show(usize),
     Copy(String),
-    /// Enable or disable the plugins in the multi-select. FalloutNV.esm stays.
+    /// Enable or disable the plugins in the multi-select. The game's master file stays.
     Selected(bool),
-    /// Enable or disable every plugin except FalloutNV.esm.
+    /// Enable or disable every plugin except the game's master file.
     All(bool),
 }
 
@@ -1265,7 +1265,7 @@ impl App {
             match a.to_str().unwrap_or_default() {
                 home_folder::MOVED_ARG => {
                     if let Some(h) = &app.home {
-                        app.message = Some((format!("NVForever's home folder is now {}.", h.root.display()), false));
+                        app.message = Some((format!("TES4Forever's home folder is now {}.", h.root.display()), false));
                     }
                 }
                 "--updated" | "--rolled-back" => {
@@ -1281,7 +1281,7 @@ impl App {
                     app.message = Some((
                         match Channel::this() {
                             Channel::Nightly => format!("This is {}, the experimental build. Its saves are kept apart from Stable's; the Game folder page switches back.", shown_version(version())),
-                            Channel::Stable => format!("This is NVForever {} (Stable).", shown_version(version())),
+                            Channel::Stable => format!("This is TES4Forever {} (Stable).", shown_version(version())),
                         },
                         false,
                     ));
@@ -1371,12 +1371,12 @@ impl App {
     }
 
     fn base_master(&self) -> &'static str {
-        self.game().map_or("FalloutNV.esm", |g| g.master_esm())
+        self.game().map_or("Oblivion.esm", |g| g.master_esm())
     }
 
     /// Whether the game would find its folder when started now ([`launch::folder_known`]).
     fn folder_known(&self) -> bool {
-        launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("NVFOREVER_DATA").as_deref())
+        launch::folder_known(self.game().is_some(), fnv_install::mo2::usvfs_loaded(), std::env::var_os("TES4FOREVER_DATA").as_deref())
     }
 
     fn write_ini(&self, edit: impl FnOnce(String) -> String) -> Result<(), String> {
@@ -1988,8 +1988,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let title = match &self.profile_pick {
-            Some(name) if self.page == Page::Mods => format!("NVForever Launcher — {name}"),
-            _ => "NVForever Launcher".into(),
+            Some(name) if self.page == Page::Mods => format!("TES4Forever Launcher — {name}"),
+            _ => "TES4Forever Launcher".into(),
         };
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
@@ -2191,7 +2191,7 @@ impl App {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
                 ui.vertical(|ui| {
                     ui.add_space(2.0);
-                    ui.label(RichText::new("NVForever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
+                    ui.label(RichText::new("TES4Forever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
                     ui.horizontal(|ui| {
                         ui.label(RichText::new("Launcher").small().color(theme::p().weak));
                         self.theme_picker(ui);
@@ -2200,7 +2200,7 @@ impl App {
                 self.countdown(ui);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if let Some(h) = &self.home {
-                        if ui.small_button("Open folder").on_hover_text("Open NVForever's folder (settings, saves, logs)").clicked() {
+                        if ui.small_button("Open folder").on_hover_text("Open TES4Forever's folder (settings, saves, logs)").clicked() {
                             launch::open_folder(&h.root);
                         }
                     }
@@ -2329,9 +2329,9 @@ impl App {
         let Some(n) = &self.next else { return };
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         let (lead, time) = match n.at {
-            Some(at) if at > now => (format!("NVForever {} releases in", n.version), Some(news::countdown_text(at - now))),
+            Some(at) if at > now => (format!("TES4Forever {} releases in", n.version), Some(news::countdown_text(at - now))),
             Some(_) => return,
-            None => (format!("NVForever {} is coming soon", n.version), None),
+            None => (format!("TES4Forever {} is coming soon", n.version), None),
         };
         // The middle of the whole bar, not of what the row has left after the logo.
         let rect = ui.clip_rect();
@@ -2376,13 +2376,13 @@ impl App {
             ui.add_space(6.0);
             ui.separator();
             ui.add_space(6.0);
-            if nav_button(ui, "WEBSITE", false).on_hover_text(news::SITE).clicked() {
+            if news::HAS_SITE && nav_button(ui, "WEBSITE", false).on_hover_text(news::SITE).clicked() {
                 launch::open_url(news::SITE);
             }
             if nav_button(ui, "GITHUB", false).on_hover_text(REPO).clicked() {
                 launch::open_url(REPO);
             }
-            if nav_button(ui, "INTRODUCTION", self.intro.is_some()).on_hover_text("What NVForever adds and where to find it").clicked() {
+            if nav_button(ui, "INTRODUCTION", self.intro.is_some()).on_hover_text("What TES4Forever adds and where to find it").clicked() {
                 self.open_intro();
             }
             });
@@ -2477,7 +2477,7 @@ impl App {
     }
 }
 
-const REPO: &str = "https://github.com/LootJunkieAzza/NVForever";
+const REPO: &str = "https://github.com/LootJunkieAzza/TES4Forever";
 
 /// A drop that did not come with a real path (the name only). The bytes are written
 /// aside and installed from there, so a name alone never becomes an empty mod folder.
@@ -2495,10 +2495,10 @@ fn write_dropped_bytes(name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
 const COOP_START: Start = Start::MainMenu;
 
 /// The Co-op page's text: the game's own menu names (nvf-play `lobby.rs`, `main_menu.rs`, `pause.rs`).
-const COOP_ABOUT: &str = "Play the Mojave with friends: one player hosts a lobby and the others join it with its code. Co-op is off until you turn it on in the game's Settings, under Gameplay, with the Co-op row. The host then loads a game, opens the pause menu's Co-op and picks Create Lobby; friends (they turn Co-op on too) pick Join Lobby on their main menu and type the code.";
+const COOP_ABOUT: &str = "Play with friends: one player hosts a lobby and the others join it with its code. Co-op is off until you turn it on in the game's Settings, under Gameplay, with the Co-op row. The host then loads a game, opens the pause menu's Co-op and picks Create Lobby; friends (they turn Co-op on too) pick Join Lobby on their main menu and type the code.";
 
 /// The Benchmark page's words (#5085): our own, in English as the rest of the launcher.
-const BENCH_ABOUT: &str = "Measures how smoothly NVForever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
+const BENCH_ABOUT: &str = "Measures how smoothly TES4Forever runs on this PC: a camera flies the same route through each scene while every frame's time is recorded. Close other programs first.";
 /// The fixed look: the benchmark's own window (engine `--size`'s default, checked by a test).
 const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 window: compare results between PCs and builds.";
 /// The fixed look's Quality choice (engine `--benchmark-quality`): the game folder's quality
@@ -2506,7 +2506,7 @@ const BENCH_FIXED: &str = "The same on every PC, in the benchmark's 1280×800 wi
 /// Quality); and the line instead of the choice when the folder has none of the files.
 const BENCH_QUALITY: &str = "Quality applies one of the game folder's quality presets (low.ini to VeryHigh.ini) over the look: the rows the Quality preset row sets in Settings › Graphics. Results compare only at the same quality.";
 const BENCH_NO_QUALITY: &str = "The game folder has no quality presets (low.ini to VeryHigh.ini), so the fixed look runs at its own settings.";
-const BENCH_MINE: &str = "Your Graphics and Display settings from NVForever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
+const BENCH_MINE: &str = "Your Graphics and Display settings from TES4Forever.ini, in a window of your window size, or, with Full screen on, filling the main display at its own resolution. Compares only with runs of the same settings.";
 /// The stock scenes clear the mod folders and load the base game (engine `Job::builtin`).
 const BENCH_BASE_ONLY: &str = "The New Vegas scenes load the base game only: your mods are not used.";
 const BENCH_TTW_MODS: &str = "The Tale of Two Wastelands scenes use your load order and mods.";
@@ -2517,7 +2517,7 @@ const BENCH_STARTED: &str = "The benchmark is starting…";
 /// Sending a result (#5090, engine `reports::bench_upload`): the checkbox, its note, and the
 /// line instead of them while reports are off (the launcher's Settings page has the game's
 /// Bug Reports rows under Gameplay; nvf-settings-layout).
-const BENCH_UPLOAD: &str = "Send the result to NVForever's results";
+const BENCH_UPLOAD: &str = "Send the result to TES4Forever's results";
 const BENCH_UPLOAD_NOTE: &str = "For each run of the press, sent with your reports' install ID. A result from a build that is not an official release is stored as a modified build and kept out of the shared figures. The game decides at the end whether it can send, and what it says is shown with the result.";
 const BENCH_UPLOAD_OFF: &str = "Sending a result needs reports turned on (Settings › Gameplay › Bug Reports).";
 const BENCH_NO_CLOSE: &str = "A benchmark is running: close its window to stop it, then close the launcher.";
@@ -3233,7 +3233,7 @@ impl App {
                     self.fetch_news(ui.ctx());
                 }
                 let mut fetch = on;
-                if ui.checkbox(&mut fetch, RichText::new("Fetch news").small()).on_hover_text("Ask nv-forever.com (and GitHub) for the news when the launcher opens").changed() {
+                if ui.checkbox(&mut fetch, RichText::new("Fetch news").small()).on_hover_text("Ask GitHub for TES4Forever's release notes when the launcher opens").changed() {
                     self.set_launcher_key("News", if fetch { "1" } else { "0" });
                     if fetch {
                         self.fetch_news(ui.ctx());
@@ -3244,7 +3244,7 @@ impl App {
                 let note = match &self.news_state {
                     NewsState::Off => "news fetching is off".to_string(),
                     NewsState::Loading => "fetching…".to_string(),
-                    NewsState::Shown(Source::Site) => format!("{} posts from nv-forever.com", self.news.len()),
+                    NewsState::Shown(Source::Site) => format!("{} posts from {}", self.news.len(), news::SITE_HOST),
                     NewsState::Shown(Source::Releases) => format!("{} releases from GitHub", self.news.len()),
                     NewsState::Shown(Source::Cache) => "saved posts".to_string(),
                     NewsState::Failed(_) => "offline: showing saved posts".to_string(),
@@ -3261,7 +3261,7 @@ impl App {
                 card(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.label(RichText::new("No news yet").size(20.0).color(theme::p().accent_text));
-                    ui.label("Posts from nv-forever.com and the release notes show here once the launcher has fetched them.");
+                    ui.label("TES4Forever's release notes show here once the launcher has fetched them.");
                 });
             }
             for i in 0..self.news.len() {
@@ -3329,7 +3329,7 @@ impl App {
             });
         });
         ui.label(
-            RichText::new("The game's own settings page, kept in NVForever.ini. A row the game has not written yet shows its default once you change it in the game.")
+            RichText::new("The game's own settings page, kept in TES4Forever.ini. A row the game has not written yet shows its default once you change it in the game.")
                 .small()
                 .color(theme::p().weak),
         );
@@ -3416,14 +3416,14 @@ impl App {
     }
 
 
-    /// The NVForever.ini card's `[Launcher] Exe` box.
+    /// The TES4Forever.ini card's `[Launcher] Exe` box.
     fn exe_row(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new("Game program").small()).on_hover_text("[Launcher] Exe. Empty uses the program beside the launcher.");
             ui.add(egui::TextEdit::singleline(&mut self.ini.exe).hint_text("beside the launcher").desired_width((ui.available_width() - 160.0).max(120.0)));
             if ui.button("Choose…").clicked() {
                 if cfg!(windows) {
-                    if let Some(f) = pick_file("nvforever") {
+                    if let Some(f) = pick_file("tes4forever") {
                         self.ini.exe = f.display().to_string();
                     }
                 } else {
@@ -3436,29 +3436,29 @@ impl App {
         }
     }
 
-    /// The Game folder page's NVForever.ini card: the new game's start (#4313), the `[Launcher]`
+    /// The Game folder page's TES4Forever.ini card: the new game's start (#4313), the `[Launcher]`
     /// keys this launcher reads, the game-written input device, the file's place, and the
     /// card's Save.
     fn ini_card(&mut self, ui: &mut egui::Ui) {
         if self.home.is_none() {
-            ui.label("No home folder was found, so NVForever.ini cannot be written.");
+            ui.label("No home folder was found, so TES4Forever.ini cannot be written.");
             return;
         }
         let ttw = self.ttw_active();
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             self.start_row(ui, ttw);
-            ui.checkbox(&mut self.ini.news, "Fetch news").on_hover_text("[Launcher] News. Ask nv-forever.com (and GitHub) for the news when the launcher opens.");
+            ui.checkbox(&mut self.ini.news, "Fetch news").on_hover_text("[Launcher] News. Ask GitHub for TES4Forever's release notes when the launcher opens.");
             ui.checkbox(&mut self.ini.close, "Close the launcher when the game starts").on_hover_text("[Launcher] CloseOnPlay.");
             self.exe_row(ui);
             let device = ini_get(&self.ini_text, "Controls", "Input Device").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into());
             ui.label(RichText::new(format!("Input device: {device}")).small().color(theme::p().weak)).on_hover_text("[Controls] Input Device. The game writes this. It is not changed here.");
             if let Some(path) = self.ini_path() {
-                ui.label(RichText::new(path.display().to_string()).small().color(theme::p().weak)).on_hover_text("The file these values are saved in. Its folder is NVFOREVER_HOME when that is set, else Documents\\My Games\\NVForever on Windows, ~/Library/Application Support/NVForever on macOS, and ~/.local/share/nvforever (or $XDG_DATA_HOME/nvforever) on Linux.");
+                ui.label(RichText::new(path.display().to_string()).small().color(theme::p().weak)).on_hover_text("The file these values are saved in. Its folder is TES4FOREVER_HOME when that is set, else Documents\\My Games\\TES4Forever on Windows, ~/Library/Application Support/TES4Forever on macOS, and ~/.local/share/tes4forever (or $XDG_DATA_HOME/tes4forever) on Linux.");
             }
             let dirty = self.ini_form_dirty();
             ui.horizontal(|ui| {
-                if ui.add_enabled(dirty, gold_button("Save", dirty)).on_hover_text("Writes the values you changed into NVForever.ini.").clicked() {
+                if ui.add_enabled(dirty, gold_button("Save", dirty)).on_hover_text("Writes the values you changed into TES4Forever.ini.").clicked() {
                     let ctx = ui.ctx().clone();
                     self.save_ini_form(&ctx);
                 }
@@ -3468,18 +3468,13 @@ impl App {
     }
 
     /// The card's first row, the new game's start (src/start.rs, #2945, moved here from the
-    /// Mods page by #4313): the TTW on/off switch (on is TTW's start, off the base game's,
-    /// quest `00102037` and `FNVIntro.bik`), a "custom" tag for another mod's start, and
-    /// Custom…; #3229's warning under it while it applies. The card's Save writes it.
+    /// Mods page by #4313): a "custom" tag for another mod's start, and Custom…; #3229's
+    /// warning under it while it applies. The card's Save writes it. TES4Forever shows no
+    /// TTW on/off switch (#10): Tale of Two Wastelands is a New Vegas mod.
     fn start_row(&mut self, ui: &mut egui::Ui, ttw: Option<bool>) {
         use crate::start;
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new("New game start").strong()).on_hover_text("For mods that start somewhere else (their install guide gives the values). TTW off is the New Vegas opening and its film. Saved to NVForever.ini's [General].");
-            let mut ttw_on = self.ini.start.is_ttw();
-            let label = if ttw_on { "TTW on" } else { "TTW off" };
-            if ui.checkbox(&mut ttw_on, label).on_hover_text("On: quest 001FFFF8 and no intro film. Off: the base game, quest 00102037 and FNVIntro.bik. Save to keep it.").changed() {
-                self.ini.start = if ttw_on { start::Fields::ttw() } else { start::Fields::original() };
-            }
+            ui.label(RichText::new("New game start").strong()).on_hover_text("For mods that start somewhere else (their install guide gives the values). Saved to TES4Forever.ini's [General].");
             if self.ini.start.is_custom() {
                 ui.label(RichText::new("custom").small().color(theme::p().accent_text)).on_hover_text("Another mod's start quest or intro film, set with Custom…");
             }
@@ -3536,7 +3531,7 @@ impl App {
         // page, which the reload after a write would otherwise drop unseen.
         let pending = self.edits.clone();
         let folder = self.game_edit.clone();
-        self.after_write(r, Some("NVForever.ini saved."));
+        self.after_write(r, Some("TES4Forever.ini saved."));
         if ok {
             self.edits = pending;
             self.game_edit = folder;
@@ -3581,7 +3576,7 @@ impl App {
                         return;
                     }
                     let Some(v) = value else {
-                        ui.label(RichText::new("game default").small().color(theme::p().weak)).on_hover_text("Not in NVForever.ini yet: change it once on the game's settings page");
+                        ui.label(RichText::new("game default").small().color(theme::p().weak)).on_hover_text("Not in TES4Forever.ini yet: change it once on the game's settings page");
                         return;
                     };
                     // Not a value: the game shows what was sent and offers "Delete them now"; the
@@ -3734,7 +3729,7 @@ impl App {
             ui.set_width(460.0);
             ui.label(RichText::new("Delete your reports?").size(20.0).strong().color(theme::p().accent_text));
             ui.add_space(8.0);
-            ui.label("NVForever's report server is asked to delete every report this PC sent; it removes them within 7 days. Reports not sent yet are deleted here. Later reports get a new ID, not linked to these.");
+            ui.label("TES4Forever's report server is asked to delete every report this PC sent; it removes them within 7 days. Reports not sent yet are deleted here. Later reports get a new ID, not linked to these.");
             ui.add_space(4.0);
             ui.label(RichText::new("This cannot be undone.").color(theme::p().bad));
             if running {
@@ -3787,7 +3782,7 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.label(RichText::new("NVIDIA DLSS").strong().size(17.0));
-            ui.label(RichText::new("An optional upscaler beside FSR 3.1 (and DLSS frame generation on RTX 40 or newer). NVForever ships no NVIDIA file: the four upscaling and four frame generation files come from NVIDIA's own Streamline release, under NVIDIA's licence.").small().color(theme::p().weak));
+            ui.label(RichText::new("An optional upscaler beside FSR 3.1 (and DLSS frame generation on RTX 40 or newer). TES4Forever ships no NVIDIA file: the four upscaling and four frame generation files come from NVIDIA's own Streamline release, under NVIDIA's licence.").small().color(theme::p().weak));
             ui.add_space(6.0);
             let os_words = if s.windows { "Windows".to_string() } else { "Windows. The DLSS files are the Windows build, so this stays off here.".to_string() };
             need(ui, s.windows, os_words);
@@ -3903,7 +3898,7 @@ impl App {
                 let hint = if !self.default_network {
                     "Disabled by --no-default-network."
                 } else if self.exe.is_none() {
-                    "Choose the NVForever executable in the Game tab first."
+                    "Choose the TES4Forever executable in the Game tab first."
                 } else {
                     "Review AMD's licence and confirm the download."
                 };
@@ -3925,7 +3920,7 @@ impl App {
             ui.set_width(640.0);
             ui.label(RichText::new("AMD FSR SDK 2.4.0").size(20.0).strong().color(theme::p().accent_text));
             ui.add_space(6.0);
-            ui.label("Download two Vulkan upscaling DLLs (about 35 MiB) from AMD's official GitHub repository. NVForever checks their SHA-256 hashes and AMD signatures before installing them in the ffx folder beside the selected NVForever executable.");
+            ui.label("Download two Vulkan upscaling DLLs (about 35 MiB) from AMD's official GitHub repository. TES4Forever checks their SHA-256 hashes and AMD signatures before installing them in the ffx folder beside the selected TES4Forever executable.");
             ui.add_space(6.0);
             Frame::new().fill(theme::p().bg).corner_radius(theme::p().radius(4)).inner_margin(Margin::same(10)).show(ui, |ui| {
                 egui::ScrollArea::vertical().max_height(320.0).auto_shrink([false, false]).show(ui, |ui| {
@@ -3936,7 +3931,7 @@ impl App {
             ui.horizontal(|ui| {
                 if ui.add(gold_button("Accept and download", true)).clicked_by(egui::PointerButton::Primary) {
                     self.ffx_licence = false;
-                    let result = self.exe.as_ref().ok_or_else(|| "Choose the NVForever executable first.".to_string()).and_then(|exe| {
+                    let result = self.exe.as_ref().ok_or_else(|| "Choose the TES4Forever executable first.".to_string()).and_then(|exe| {
                         let exe = std::path::absolute(exe).map_err(|e| e.to_string())?;
                         let dir = exe.parent().ok_or("The executable has no program folder.")?;
                         guard_write(&dir.join(ffx::FOLDER_NAME), self.game().as_ref()).map_err(|e| e.to_string())?;
@@ -3974,7 +3969,7 @@ impl App {
             Err(TryRecvError::Empty) => return,
             Err(TryRecvError::Disconnected) => ("The AMD FSR SDK download stopped.".into(), true),
             Ok(Err(why)) => (format!("The AMD FSR SDK download failed. {why}"), true),
-            Ok(Ok(())) => ("AMD FSR SDK verified and installed. Restart NVForever if it is already running.".into(), false),
+            Ok(Ok(())) => ("AMD FSR SDK verified and installed. Restart TES4Forever if it is already running.".into(), false),
         });
         self.ffx_rx = None;
     }
@@ -4631,7 +4626,7 @@ impl App {
                 egui::ScrollArea::vertical().id_salt("profile-tab").auto_shrink([false, false]).show(ui, |ui| self.profile_row(ui));
             }
             TAB_FAQ => coming_tab(ui, "Short answers about the mod list, load order and installs."),
-            TAB_RESOURCES => coming_tab(ui, "Links to guides and tools for New Vegas mods."),
+            TAB_RESOURCES => coming_tab(ui, "Links to guides and tools for Oblivion mods."),
             _ => self.plugin_column(ui),
         }
     }
@@ -5076,7 +5071,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_min_width(380.0);
                 ui.label(format!("{} may change files in the game's Data folder.", tool.name));
-                ui.label(RichText::new("That is up to the program you picked: NVForever itself writes nothing there, and it cannot undo what the program changes. Keep a copy of Data if you want to go back.").small().color(theme::p().weak));
+                ui.label(RichText::new("That is up to the program you picked: TES4Forever itself writes nothing there, and it cannot undo what the program changes. Keep a copy of Data if you want to go back.").small().color(theme::p().weak));
                 ui.label(RichText::new("Asked once for each program. A tool moved to another path asks again.").small().color(theme::p().weak));
                 ui.horizontal(|ui| {
                     if ui.button("Run it").clicked() {
@@ -7633,11 +7628,11 @@ impl App {
             *act = Some(PluginAct::Selected(false));
             ui.close();
         }
-        if ui.add_enabled(!base, egui::Button::new("Enable all")).on_hover_text("Turns on every plugin except FalloutNV.esm.").clicked() {
+        if ui.add_enabled(!base, egui::Button::new("Enable all")).on_hover_text("Turns on every plugin except the game's master file.").clicked() {
             *act = Some(PluginAct::All(true));
             ui.close();
         }
-        if ui.add_enabled(!base, egui::Button::new("Disable all")).on_hover_text("Turns off every plugin except FalloutNV.esm.").clicked() {
+        if ui.add_enabled(!base, egui::Button::new("Disable all")).on_hover_text("Turns off every plugin except the game's master file.").clicked() {
             *act = Some(PluginAct::All(false));
             ui.close();
         }
@@ -9294,7 +9289,7 @@ impl App {
 
 
     /// The start's Custom… window (#4288): a mod's own start quest and intro film, for a start
-    /// that is neither TTW's nor the base game's. OK puts them on the NVForever.ini card, whose
+    /// that is neither TTW's nor the base game's. OK puts them on the TES4Forever.ini card, whose
     /// Save writes them (#4313); Cancel, Escape or a click outside leaves the card as it was.
     fn start_custom_window(&mut self, ctx: &egui::Context) {
         let Some(draft) = self.start_custom.as_mut() else { return };
@@ -9306,7 +9301,7 @@ impl App {
             ui.add_space(8.0);
             egui::Grid::new("start_custom_fields").num_columns(2).spacing([8.0, 6.0]).show(ui, |ui| {
                 ui.label("Start quest");
-                ui.add(egui::TextEdit::singleline(&mut draft.quest).hint_text("FormID or editor ID; 00102037 is New Vegas").desired_width(300.0));
+                ui.add(egui::TextEdit::singleline(&mut draft.quest).hint_text("FormID or editor ID").desired_width(300.0));
                 ui.end_row();
                 ui.label("Intro film");
                 ui.add_enabled(!draft.no_film, egui::TextEdit::singleline(&mut draft.film).hint_text(r"a .bik file in Data\Video").desired_width(300.0));
@@ -9466,7 +9461,7 @@ impl App {
 
     fn game_page(&mut self, ui: &mut egui::Ui) {
         ui.heading(theme::heading_text("Game folder"));
-        ui.label(RichText::new("Your Fallout: New Vegas folder, the one holding Data. NVForever only reads it.").small().color(theme::p().weak));
+        ui.label(RichText::new("Your Oblivion folder, the one holding Data. TES4Forever only reads it.").small().color(theme::p().weak));
         ui.add_space(8.0);
         card(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -9476,16 +9471,16 @@ impl App {
                 ui.add(egui::TextEdit::singleline(&mut self.game_edit).desired_width(ui.available_width() - reserve));
                 if ui.button("Browse…").clicked() {
                     if cfg!(windows) {
-                        if let Some(d) = pick_folder("Your Fallout: New Vegas folder") {
+                        if let Some(d) = pick_folder("Your Oblivion folder") {
                             self.game_edit = d.display().to_string();
                         }
                     } else {
-                        self.ask_path(PathBox::new("Your Fallout: New Vegas folder", PathKind::Folder, PathFor::GameFolder).with_text(&self.game_edit));
+                        self.ask_path(PathBox::new("Your Oblivion folder", PathKind::Folder, PathFor::GameFolder).with_text(&self.game_edit));
                     }
                 }
                 if !cfg!(windows) && ui.button("Find game folder").clicked() {
                     match Self::game_folders().as_slice() {
-                        [] => self.message = Some(("No Fallout: New Vegas folder in Steam, GOG, or Epic.".into(), true)),
+                        [] => self.message = Some(("No Oblivion folder in Steam, GOG, or Epic.".into(), true)),
                         [one] => {
                             self.game_edit = one.0.display().to_string();
                             self.message = Some((format!("Filled in {} from {}.", one.0.display(), one.1), false));
@@ -9510,7 +9505,7 @@ impl App {
                 Ok(g) => {
                     let missing = g.missing_files();
                     if missing.is_empty() {
-                        ui.label(RichText::new("Every game file NVForever needs is there.").color(theme::p().good));
+                        ui.label(RichText::new("Every game file TES4Forever needs is there.").color(theme::p().good));
                     } else {
                         ui.label(RichText::new(format!("Missing from Data: {}", missing.join(", "))).color(theme::p().bad));
                     }
@@ -9533,7 +9528,7 @@ impl App {
             };
             if ui.button("Choose the game program…").clicked() {
                 if cfg!(windows) {
-                    if let Some(f) = pick_file("nvforever") {
+                    if let Some(f) = pick_file("tes4forever") {
                         self.set_launcher_key("Exe", &f.display().to_string());
                     }
                 } else {
@@ -9543,14 +9538,14 @@ impl App {
             }
         });
         ui.add_space(12.0);
-        ui.label(RichText::new("NVFOREVER.INI").small().strong().color(theme::p().gold_text));
+        ui.label(RichText::new("TES4FOREVER.INI").small().strong().color(theme::p().gold_text));
         self.ini_card(ui);
         ui.add_space(12.0);
         ui.label(RichText::new("VERSION").small().strong().color(theme::p().gold_text));
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(format!("NVForever {}", shown_version(version())));
+                ui.label(format!("TES4Forever {}", shown_version(version())));
                 if Channel::this() == Channel::Nightly {
                     nightly_badge(ui, 12.0);
                 }
@@ -9597,7 +9592,7 @@ impl App {
             });
         }
         // The profile row is on the Mods page's Profile tab (#4659); the new game's start is in
-        // the NVForever.ini card above (#4313).
+        // the TES4Forever.ini card above (#4313).
     }
 
     /// The Home folder row (#6080): where NVForever's settings, load order, saves, logs, mods
@@ -9613,7 +9608,7 @@ impl App {
         let mut act: Option<HomeAct> = None;
         card(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(RichText::new("Where NVForever keeps its settings, load order, saves, logs, mods and screenshots.").small().color(theme::p().weak));
+            ui.label(RichText::new("Where TES4Forever keeps its settings, load order, saves, logs, mods and screenshots.").small().color(theme::p().weak));
             ui.label(home_folder::source_line(&choice));
             if let Some(m) = home_folder::missing_line(&choice) {
                 ui.label(RichText::new(m).color(theme::p().bad));
@@ -9653,12 +9648,12 @@ impl App {
         match act {
             Some(HomeAct::Change) => {
                 if cfg!(windows) {
-                    if let Some(d) = pick_folder("NVForever's home folder") {
+                    if let Some(d) = pick_folder("TES4Forever's home folder") {
                         self.home_pending = Some(home_folder::Pending { to: d, copy: true });
                     }
                 } else {
                     let shown = choice.root.display().to_string();
-                    self.ask_path(PathBox::new("NVForever's home folder", PathKind::Folder, PathFor::HomeFolder).with_text(&shown));
+                    self.ask_path(PathBox::new("TES4Forever's home folder", PathKind::Folder, PathFor::HomeFolder).with_text(&shown));
                 }
             }
             Some(HomeAct::Reset) if choice.source == fnv_install::home_location::HomeSource::Chosen => {
@@ -9734,7 +9729,7 @@ impl App {
             }),
             Err(e) => Err(e.to_string()),
         };
-        // The NVForever.ini card's changes not saved yet stay, as its Save keeps this box's.
+        // The TES4Forever.ini card's changes not saved yet stay, as its Save keeps this box's.
         let pending = self.ini.clone();
         let ok = r.is_ok();
         self.after_write(r, Some("Game folder saved."));
@@ -10225,7 +10220,7 @@ impl App {
         // shrinks to its text and wraps the notes into a narrow column.
         let width = (ctx.content_rect().width() - 160.0).clamp(320.0, 760.0);
         let notes_h = (ctx.viewport_rect().height() * 0.4).clamp(80.0, 320.0);
-        egui::Window::new(format!("NVForever {}", shown_version(&l.version)))
+        egui::Window::new(format!("TES4Forever {}", shown_version(&l.version)))
             .collapsible(false)
             .resizable(false)
             .constrain(true)
@@ -10241,7 +10236,7 @@ impl App {
             .show(ctx, |ui| {
                 ui.set_width(width);
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("NVForever {}", shown_version(&l.version))).size(22.0).strong().color(theme::p().accent_text));
+                    ui.label(RichText::new(format!("TES4Forever {}", shown_version(&l.version))).size(22.0).strong().color(theme::p().accent_text));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         if ui.add(egui::Button::new(RichText::new("×").size(24.0).color(theme::p().weak)).frame(false)).on_hover_text("Close").clicked() {
                             open = false;
@@ -10556,7 +10551,7 @@ mod tests {
     fn play_coop_starts_the_plain_game_at_its_main_menu() {
         assert_eq!(COOP_START.args(), Start::MainMenu.args());
         assert!(COOP_START.args().iter().all(|a| !a.contains("coop") && a != "--host" && a != "--join"));
-        assert!(launch::GAME_EXE == "nvforever.exe" || launch::GAME_EXE == "nvforever");
+        assert!(launch::GAME_EXE == "tes4forever.exe" || launch::GAME_EXE == "tes4forever");
     }
 
     /// #8237 review: Play lists hand-copied folders off, so it says so instead of starting
@@ -10637,14 +10632,14 @@ mod tests {
         }
     }
 
-    /// #3483: the Game folder page's NVForever.ini card writes only the keys it changed, keeps
+    /// #3483: the Game folder page's TES4Forever.ini card writes only the keys it changed, keeps
     /// every other line (`[Game] Path` among them), and checks only a changed program, so a
     /// saved one that went missing does not stop the other keys being saved.
     #[test]
     fn the_ini_card_writes_only_what_changed() {
-        let text = "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\nvforever.exe\n\n[Settings]\nhud-colour=Amber\n";
+        let text = "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\tes4forever.exe\n\n[Settings]\nhud-colour=Amber\n";
         let was = IniForm::read(text);
-        assert_eq!(was, IniForm { start: crate::start::Fields::original(), exe: "D:\\gone\\nvforever.exe".into(), news: true, close: false });
+        assert_eq!(was, IniForm { start: crate::start::Fields::original(), exe: "D:\\gone\\tes4forever.exe".into(), news: true, close: false });
         let no = |_: &str| false;
         let yes = |_: &str| true;
         // Nothing changed: nothing checked, the text as it was.
@@ -10655,13 +10650,13 @@ mod tests {
         assert!(close.check(&was, no).is_ok());
         assert_eq!(
             close.apply(&was, text),
-            "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\nvforever.exe\nCloseOnPlay=1\n\n[Settings]\nhud-colour=Amber\n"
+            "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\tes4forever.exe\nCloseOnPlay=1\n\n[Settings]\nhud-colour=Amber\n"
         );
         // A changed program must be a file; an empty one clears the key.
-        let exe = IniForm { exe: " C:\\NVF\\nvforever.exe ".into(), ..was.clone() };
+        let exe = IniForm { exe: " C:\\NVF\\tes4forever.exe ".into(), ..was.clone() };
         assert!(exe.check(&was, no).is_err());
         assert!(exe.check(&was, yes).is_ok());
-        assert!(exe.apply(&was, text).contains("\nExe=C:\\NVF\\nvforever.exe\n"));
+        assert!(exe.apply(&was, text).contains("\nExe=C:\\NVF\\tes4forever.exe\n"));
         let cleared = IniForm { exe: String::new(), ..was.clone() };
         assert!(cleared.check(&was, no).is_ok());
         assert!(cleared.apply(&was, text).contains("\nExe=\n"));

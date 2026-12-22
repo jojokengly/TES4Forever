@@ -36,8 +36,8 @@ for any NVForever-owned option. By maintainer decision (2026-11-24, #3535), mod-
 modular override files under `Data\NVSE\Plugins\Tweaks\INIs\*.ini`
 ([stewie-modular-inis.md](stewie-modular-inis.md)) may override NVForever-owned tweak
 settings at startup (including `bCritChanceIgnoresFireRate` and `[Critical Hits]
-fCriticalDamageMult`) before `NVForever.ini` is applied (`apply_stored`). Explicit
-player preferences saved in `NVForever.ini` always win, including explicit off and
+fCriticalDamageMult`) before `TES4Forever.ini` is applied (`apply_stored`). Explicit
+player preferences saved in `TES4Forever.ini` always win, including explicit off and
 default-valued choices; when no modular `Tweaks\INIs\*.ini` files are installed,
 as in [Tweaks](../design/tweaks.md), NVForever settings keep their ordinary defaults
 (respecting fire rate and using a ×1 damage scale) unless changed through NVForever.
@@ -45,7 +45,7 @@ as in [Tweaks](../design/tweaks.md), NVForever settings keep their ordinary defa
 ## Startup, restoration and lifetime
 
 Runtime initialization applies any mod-shipped `Tweaks\INIs\*.ini` overrides before
-`NVForever.ini` (`apply_stored`) and binds the resulting application settings before
+`TES4Forever.ini` (`apply_stored`) and binds the resulting application settings before
 new-game initialization and Restart files. After restoring a saved game, the current
 application settings are rebound before Restart and Load observers, rather than persisted
 in the save. Ordinary frame synchronization continues through the existing Tweaks

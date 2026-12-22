@@ -5,7 +5,7 @@ note = "needs NVF_SMOKE_DEV_AIDS (an nvforever built with --features dev-aids re
 requires = ["NVF_SMOKE_DEV_AIDS"]
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/rt_shadows*", "engine/nvforever/src/rt_shadows/**", "engine/vendor/bevy_pbr/src/render/mesh_view_bindings.rs", "engine/vendor/bevy_pbr/src/render/mesh.rs", "engine/vendor/bevy_render/src/render_resource/nvf_manifest.rs", "engine/nvforever/src/pipeline_disk_cache.rs"]
-env = { NVFOREVER_HOME = "rt-shadows-warm-home", NVF_PIPELINE_MANIFEST = "1", NVF_PLAY_DEBUG_RT_SHADOWS = "spike", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { TES4FOREVER_HOME = "rt-shadows-warm-home", NVF_PIPELINE_MANIFEST = "1", NVF_PLAY_DEBUG_RT_SHADOWS = "spike", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--no-voice", "--no-messages"]
 run_seconds = 22
 expect = [

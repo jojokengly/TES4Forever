@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(ai.max_training, 75);
 
         assert_eq!(
-            evaluate_hostility(&ai, &[fact.clone()], &[FormId(0x0003_486F)], 50, 0, false, false, 1.0),
+            evaluate_hostility(&ai, std::slice::from_ref(&fact), &[FormId(0x0003_486F)], 50, 0, false, false, 1.0),
             HostilityVerdict::Hostile
         );
         assert_eq!(
@@ -689,10 +689,7 @@ mod tests {
 
         // GAP-19: zero passive HP regen, constant 10/s standing Fatigue regen, Athletics running perks,
         // non-retroactive floor(Endurance/10) level-up HP gain.
-        let mut vitals = OblivionCharacterState::default();
-        vitals.health = 50.0;
-        vitals.fatigue = 10.0;
-        vitals.magicka = 10.0;
+        let mut vitals = OblivionCharacterState { health: 50.0, fatigue: 10.0, magicka: 10.0, ..Default::default() };
         tick_oblivion_vitals(&mut vitals, 10.0, false, false);
         assert_eq!(vitals.health, 50.0, "Original 2006 Oblivion has ZERO passive HP regen");
         assert!((vitals.fatigue - 110.0).abs() < 1e-3, "Standing Fatigue regen is constant 10/s");
@@ -963,8 +960,7 @@ mod tests {
         assert_eq!(nirn.harvest(500.0, 73.0), None);
         assert_eq!(NirnrootTracker::hum_sfx_for_distance(&nirn, 10.0), None);
 
-        let mut st = OblivionCharacterState::default();
-        st.magicka = 5.0;
+        let mut st = OblivionCharacterState { magicka: 5.0, ..Default::default() };
         assert!(use_welkynd_stone(&mut st) > 0.0);
         assert_eq!(st.magicka, st.max_magicka());
 

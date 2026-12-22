@@ -3,7 +3,7 @@ name = "fort-vulpes-load"
 source = "issue #2560: the second half: --load the save fort-vulpes-write made in Caesar's tent; the Legion stays calm with Vulpes and he lives"
 areas = ["save", "ai", "combat"]
 paths = ["crates/fnv-game/src/functions/actor.rs", "crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/provocation.rs"]
-env = { NVFOREVER_HOME = "fort-vulpes-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:FortCaesarRef.getfactionrelation FortVulpesIncultaRef;13:close" }
+env = { TES4FOREVER_HOME = "fort-vulpes-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "12:FortCaesarRef.getfactionrelation FortVulpesIncultaRef;13:close" }
 args = ["--play", "--load", "smoke-fort", "--no-voice"]
 run_seconds = 18
 expect = [

@@ -8,7 +8,7 @@ paths = [
   "engine/nvf-play/src/xp_meter.rs", "engine/nvf-play/src/radiation.rs", "engine/nvf-play/src/compass.rs",
   "engine/nvf-play/src/tiles/draw.rs", "crates/fnv-game/src/ui_hud.rs", "crates/fnv-game/src/ui_hud/**",
 ]
-env = { NVFOREVER_HOME = "ui-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:ui_scale_70.png" }
+env = { TES4FOREVER_HOME = "ui-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "14:ui_scale_70.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12"]
 run_seconds = 16
 expect = [

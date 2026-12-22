@@ -208,7 +208,7 @@ All three favour A. Rule used by `crates/fnv-vfs` (lowest precedence first):
 1. the `SArchiveList` archives in list order [the order among them never matters for
    the shipped data: the six share no path, observed]. The game's own INI is never
    read (install-layout.md): the list is the shipped one (`fnv_vfs::DEFAULT_ARCHIVE_LIST`)
-   unless NVForever's own `NVForever.ini` sets `[Archive] SArchiveList` (the original's
+   unless NVForever's own `TES4Forever.ini` sets `[Archive] SArchiveList` (the original's
    section and key), which replaces it for the run, logged as `vfs: SArchiveList from
    <file>` (#1142; a name not in Data is left out with a warning, and
    `NVF_ARCHIVE_ORDER` still overrides the whole order). `fnvtool vfs order

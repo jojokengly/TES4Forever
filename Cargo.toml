@@ -11,7 +11,7 @@ members = ["crates/fnv-util", "crates/fnv-install", "crates/fnv-save", "crates/f
 version = "0.10.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/LootJunkieAzza/NVForever"
+repository = "https://github.com/LootJunkieAzza/TES4Forever"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive", "rc"] }

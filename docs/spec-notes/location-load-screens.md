@@ -31,7 +31,7 @@ from JIP LN's plugin) or unobserved edge cases (`[hypothesis]`):
   `engine/nvf-play/src/loading.rs` (`LocationLoadScreens` resource, synced live into
   `Loading::prefer_location` by `sync_location_load_screens`), placed under the existing
   `Display › Interface` category in `crates/nvf-settings-layout/src/lib.rs` (after
-  `crosshair-style`, before the scale sliders), persisted in `NVForever.ini` `[Settings]`,
+  `crosshair-style`, before the scale sliders), persisted in `TES4Forever.ini` `[Settings]`,
   and **off by default** (`false`).
 - **[design] Deterministic selection among multiple matching screens and script-forced
   generic screens:** `fnv_world::loadscreen::choose_with` selects from matching

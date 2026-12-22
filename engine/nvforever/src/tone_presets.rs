@@ -1729,7 +1729,7 @@ impl TonePreset {
         let name = toml::Value::String(self.name.clone());
         let d = Self::default_preset();
         let mut out = format!(
-            "# NVForever visual preset (docs/design/tonemapping-presets.md)\nformat = {FORMAT}\nname = {name}\n"
+            "# TES4Forever visual preset (docs/design/tonemapping-presets.md)\nformat = {FORMAT}\nname = {name}\n"
         );
         if let Some(author) = &self.author {
             let v = toml::Value::String(author.clone());
@@ -2263,7 +2263,7 @@ impl Plugin for TonePresetsPlugin {
 /// `=2` writes `"Smoke Stage 2"` with `[lighting]`/`[adaptation]`/`[atmosphere]`, `=3` writes
 /// `"Smoke Stage 3"` with a `[lut]` and its `smoke-warm.cube`, `=4` writes `"Smoke Stage 4"`
 /// with `[post] imagespace_tint` and `[split_tone]`, `=5` writes `"Smoke Stage 4 Periods"`
-/// with per-period overrides and `point_lights`, only under an explicit `NVFOREVER_HOME`, as
+/// with per-period overrides and `point_lights`, only under an explicit `TES4FOREVER_HOME`, as
 /// the ground pack's aid: never into a player's home).
 pub const TEST_PRESET_NAME: &str = "Smoke Dusk";
 
@@ -2276,8 +2276,8 @@ fn seed_test_preset(dir: &Path) {
     if !matches!(mode, Some("1" | "2" | "3" | "4" | "5")) {
         return;
     }
-    if !explicit_home(std::env::var_os("NVFOREVER_HOME")) {
-        warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty NVFOREVER_HOME; nothing written");
+    if !explicit_home(std::env::var_os("TES4FOREVER_HOME")) {
+        warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty TES4FOREVER_HOME; nothing written");
         return;
     }
     if mode == Some("3") {
@@ -2404,7 +2404,7 @@ LUT_3D_SIZE 2
     }
 }
 
-/// Whether `NVFOREVER_HOME`'s value names a home of the run's own: set and not empty.
+/// Whether `TES4FOREVER_HOME`'s value names a home of the run's own: set and not empty.
 /// `fnv_install` takes an empty value for unset, the player's default home [design, #5135;
 /// as nvf_assets `ground_pack_home`].
 fn explicit_home(value: Option<std::ffi::OsString>) -> bool {
@@ -2557,7 +2557,7 @@ fn camera_look_at(state: &TonePresets, in_studio: bool, linear: bool, interior: 
 mod tests {
     use super::*;
 
-    /// #5135: the test preset is written only under a non-empty `NVFOREVER_HOME`; an empty one
+    /// #5135: the test preset is written only under a non-empty `TES4FOREVER_HOME`; an empty one
     /// is the player's home.
     #[test]
     fn the_test_preset_wants_a_non_empty_home() {
@@ -2610,7 +2610,7 @@ mod tests {
     fn extended_grading_bloom_and_post_round_trip_and_clamp() {
         // A file as 0.9.0 wrote it: three flat keys, nothing else.
         let released = TonePreset::from_toml(
-            "# NVForever tonemapping preset (docs/design/tonemapping-presets.md)\nformat = 1\nname = \"Legacy Dusk\"\nexposure = 0.5\ncontrast = 1.1\nhighlights = 0.3\n",
+            "# TES4Forever tonemapping preset (docs/design/tonemapping-presets.md)\nformat = 1\nname = \"Legacy Dusk\"\nexposure = 0.5\ncontrast = 1.1\nhighlights = 0.3\n",
             "legacy",
         )
         .unwrap();

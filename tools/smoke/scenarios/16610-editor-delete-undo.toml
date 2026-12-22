@@ -5,7 +5,7 @@ areas = ["editor"]
 paths = ["engine/nvf-play/src/editor.rs", "crates/fnv-esm/src/edit.rs"]
 # 0x0010A206 (VCG02SunnyPatrolTrigger) has no enable parent: Disable and Enable act on it
 # itself, unlike the bottle 0x0010A202, which follows a disabled parent.
-env = { NVFOREVER_HOME = "editor-home-delete", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_EDITOR_REPLACE = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor select 0010A206;17.5:editor move 64 0 0;18:editor undo;18.5:0010A206.getpos x;19:editor delete;19.5:0010A206.getdisabled;20:editor undo;20.5:0010A206.getdisabled;21:editor delete;21.5:editor save EditGone;22:editor;22.5:close" }
+env = { TES4FOREVER_HOME = "editor-home-delete", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_EDITOR_REPLACE = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor select 0010A206;17.5:editor move 64 0 0;18:editor undo;18.5:0010A206.getpos x;19:editor delete;19.5:0010A206.getdisabled;20:editor undo;20.5:0010A206.getdisabled;21:editor delete;21.5:editor save EditGone;22:editor;22.5:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 25
 expect = [

@@ -4,7 +4,7 @@ source = "[documented: SetUITypewriter, SetTileScript, RemoveTileScript] authore
 note = "The authored controller samples stages on GetSessionTime: mid-fade after 3 s, enable at 3 s, suppress at 4 s, replace at 5 s, remove at 6 s, sample after in-flight work at 7 s, final after 8.5 s. No console opens."
 areas = ["ui", "scripts", "hud"]
 paths = ["crates/fnv-game/src/nvse_small.rs", "crates/fnv-game/tests/small_libs.rs", "engine/nvf-play/src/tiles/draw.rs", "engine/nvf-play/src/tiles/mod.rs", "tools/smoke/fixtures/ui-typewriter-home/"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/ui-typewriter-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "4.5:ui_typewriter_middle.png,12:ui_typewriter_final.png" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/ui-typewriter-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "4.5:ui_typewriter_middle.png,12:ui_typewriter_final.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 16
 expect = [

@@ -291,7 +291,7 @@ between pairs: the swapchain's queue spaces them. When each is shown was not mea
 needs PresentMon or present timing from the driver).
 
 **The presenter** (2026-11-08, h9x000/NVForever#1): the same PC at the owner's settings (a copy
-of their `NVForever.ini`: 3840x2160 borderless, variable refresh, FSR Quality, every slider and
+of their `TES4Forever.ini`: 3840x2160 borderless, variable refresh, FSR Quality, every slider and
 effect at the top), playing at the Goodsprings skyline at noon, 45 s runs, the last 30 s.
 The heavy case adds 4 ms of render-thread work a frame
 (`NVF_TEST_RENDER_STALL_MS=4`), standing in for the owner's heavier view:

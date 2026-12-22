@@ -155,7 +155,7 @@ would need a widened layout. Left open (§7); the first build keeps 4:3 with sid
 ## 4. Code shape
 
 - **The choice.** The Gameplay setting Use Pip-Boy (`pipboy::UsePipBoy`, key `UsePipBoy`
-  in `NVForever.ini` `[Settings]`, `settings::add_setting`, group `pause::GROUP_MENUS`). On
+  in `TES4Forever.ini` `[Settings]`, `settings::add_setting`, group `pause::GROUP_MENUS`). On
   by default: a new player sees the original's way first [design; owner may flip it, §7].
   `pipboy::apply_use` makes the player follow it (`pipboy::use_changes`):
   - Off, at all times: whatever is worn in the Pip-Boy's slot and the Pip-Boy Glove (ARMO

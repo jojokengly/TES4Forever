@@ -4,7 +4,7 @@ source = "issue #1460, docs/spec-notes/ext-script-runner.md §2: a run without a
 note = 'The mods layer of the fixture home: gr_nvfsmoke.txt sets the Luck of the player to 3 and registers optional\gl_nvfsmoke_late.txt, ln_nvfsmoke.txt adds 2'
 areas = ["scripts", "extender"]
 paths = ["crates/fnv-game/src/script_runner.rs", "engine/nvf-play/src/script.rs", "tools/smoke/fixtures/script-runner-home/"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "9:player.getav luck;10:save nvfsmoke-script-runner;11:close" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "9:player.getav luck;10:save nvfsmoke-script-runner;11:close" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice"]
 run_seconds = 14
 expect = [

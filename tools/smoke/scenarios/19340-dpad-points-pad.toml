@@ -4,7 +4,7 @@ source = "issue #1910: with a controller, D-pad left removes a point and right a
 note = "Controller chosen in the settings at 2 s. The SPECIAL page (AddSPECIALPoints 1) at 8 s: D-pad right spends the point on the selected attribute, left takes it back, right spends it again, Done at 13 s. The level-up menu at 16 s: D-pad right twice raises the selected skill, left lowers it once. Before the fix none of the D-pad presses changed a value"
 areas = ["chargen", "levelup", "menus", "controller"]
 paths = ["engine/nvf-play/src/pad.rs", "engine/nvf-play/src/levelup.rs", "engine/nvf-play/src/chargen.rs"]
-env = { NVFOREVER_HOME = "dpad-points-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "8:call:-:AddSPECIALPoints:1", NVF_PLAY_TEST_KEYS = "10:pad-D-Pad Right,11:pad-D-Pad Left,12:pad-D-Pad Right,18:pad-D-Pad Right,19:pad-D-Pad Right,20:pad-D-Pad Left", NVF_PLAY_TEST_CHARGEN = "13:done", NVF_PLAY_TEST_LEVELUP = "16:advance" }
+env = { TES4FOREVER_HOME = "dpad-points-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "8:call:-:AddSPECIALPoints:1", NVF_PLAY_TEST_KEYS = "10:pad-D-Pad Right,11:pad-D-Pad Left,12:pad-D-Pad Right,18:pad-D-Pad Right,19:pad-D-Pad Right,20:pad-D-Pad Left", NVF_PLAY_TEST_CHARGEN = "13:done", NVF_PLAY_TEST_LEVELUP = "16:advance" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 23
 expect = [

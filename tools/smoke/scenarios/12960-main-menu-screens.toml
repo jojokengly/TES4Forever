@@ -3,7 +3,7 @@ name = "main-menu-screens"
 source = "ESM full audit gap 25 (docs/spec-notes/loading-screens.md §5): the main menu shows the loading screens flagged Displays In Main Menu (33 in FalloutNV.esm), not the 196 with no location"
 areas = ["main-menu"]
 paths = ["engine/nvf-play/src/main_menu.rs", "crates/fnv-world/src/loadscreen.rs"]
-env = { NVFOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { TES4FOREVER_HOME = "menu-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--menu"]
 run_seconds = 8
 expect = [

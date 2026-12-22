@@ -44,7 +44,7 @@ fn play_and_continue_recheck_the_import_and_continue_selects_the_newest_save() {
     let root = fixture.copy();
     fixture.select(&root);
     assert_eq!(start(false)["data"], json!(["--play", "--menu", "--no-mod-layers", "--android-player-start"]));
-    assert_eq!(start(true)["error"], "No NVForever save is available to continue.");
+    assert_eq!(start(true)["error"], "No TES4Forever save is available to continue.");
     let saves = EngineHome::new(fixture.home()).saves();
     fs::create_dir_all(&saves).unwrap();
     for (name, time) in [("Earlier", 2), ("Latest", 8)] {
@@ -193,34 +193,34 @@ fn check_update_selects_signed_arm64_apk_verifies_url_and_extracts_checksum() {
         {
             "tag_name": "v0.9.0",
             "draft": true,
-            "html_url": "https://github.com/LootJunkieAzza/NVForever/releases/tag/v0.9.0",
+            "html_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/tag/v0.9.0",
             "body": "Draft release should be ignored",
             "assets": []
         },
         {
             "tag_name": "v0.8.2",
             "draft": false,
-            "html_url": "https://github.com/LootJunkieAzza/NVForever/releases/tag/v0.8.2",
+            "html_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/tag/v0.8.2",
             "body": "## Highlights\n- Better Android launcher",
             "assets": [
                 {
                     "name": "NVForever-v0.8.2-x86_64.apk",
-                    "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.2/NVForever-v0.8.2-x86_64.apk",
+                    "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.2/NVForever-v0.8.2-x86_64.apk",
                     "size": 100
                 },
                 {
                     "name": "NVForever-v0.8.2-android-arm64-unsigned.apk",
-                    "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.2/NVForever-v0.8.2-android-arm64-unsigned.apk",
+                    "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.2/NVForever-v0.8.2-android-arm64-unsigned.apk",
                     "size": 200
                 },
                 {
                     "name": "NVForever-v0.8.2-android-arm64.apk",
-                    "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.2/NVForever-v0.8.2-android-arm64.apk",
+                    "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.2/NVForever-v0.8.2-android-arm64.apk",
                     "size": 45_000_000
                 },
                 {
                     "name": "SHA256SUMS.txt",
-                    "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.2/SHA256SUMS.txt",
+                    "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.2/SHA256SUMS.txt",
                     "size": 120
                 }
             ]
@@ -232,7 +232,7 @@ fn check_update_selects_signed_arm64_apk_verifies_url_and_extracts_checksum() {
         &json!({"action": "check_update", "current": "0.8.1"}).to_string(),
         |url| match url {
             u if u == news::RELEASES => Ok(releases.clone()),
-            "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.2/SHA256SUMS.txt" => Ok(sums.clone()),
+            "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.2/SHA256SUMS.txt" => Ok(sums.clone()),
             other => Err(format!("unexpected url {other}")),
         },
     )).unwrap();
@@ -256,7 +256,7 @@ fn check_update_selects_signed_arm64_apk_verifies_url_and_extracts_checksum() {
     let off_repo = json!([{
         "tag_name": "v0.8.3",
         "draft": false,
-        "html_url": "https://github.com/LootJunkieAzza/NVForever/releases/tag/v0.8.3",
+        "html_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/tag/v0.8.3",
         "body": "Notes",
         "assets": [{
             "name": "NVForever-v0.8.3-android-arm64.apk",
@@ -300,11 +300,11 @@ fn check_update_selects_signed_arm64_apk_verifies_url_and_extracts_checksum() {
     let no_sums_release = json!([{
         "tag_name": "v0.8.5",
         "draft": false,
-        "html_url": "https://github.com/LootJunkieAzza/NVForever/releases/tag/v0.8.5",
+        "html_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/tag/v0.8.5",
         "body": "Release missing checksums",
         "assets": [{
             "name": "NVForever-v0.8.5-android-arm64.apk",
-            "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.5/NVForever-v0.8.5-android-arm64.apk",
+            "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.5/NVForever-v0.8.5-android-arm64.apk",
             "size": 45_000_000
         }]
     }]).to_string();
@@ -320,11 +320,11 @@ fn check_update_selects_signed_arm64_apk_verifies_url_and_extracts_checksum() {
     let unsigned_only = json!([{
         "tag_name": "v0.8.4",
         "draft": false,
-        "html_url": "https://github.com/LootJunkieAzza/NVForever/releases/tag/v0.8.4",
+        "html_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/tag/v0.8.4",
         "body": "Unsigned build only",
         "assets": [{
             "name": "NVForever-v0.8.4-android-arm64-unsigned.apk",
-            "browser_download_url": "https://github.com/LootJunkieAzza/NVForever/releases/download/v0.8.4/NVForever-v0.8.4-android-arm64-unsigned.apk",
+            "browser_download_url": "https://github.com/LootJunkieAzza/TES4Forever/releases/download/v0.8.4/NVForever-v0.8.4-android-arm64-unsigned.apk",
             "size": 45_000_000
         }]
     }]).to_string();
@@ -423,7 +423,7 @@ fn start_emits_mod_layers_in_mod_order_and_respects_active_profile() {
     let disabled_args = fixture.call(json!({"action": "start", "resume": false}))["data"].as_array().unwrap().clone();
     assert_eq!(disabled_args, vec![json!("--play"), json!("--menu"), json!("--no-mod-layers"), json!("--android-player-start")]);
 
-    // When mod-order.txt is absent, an active [Launcher] Profile in NVForever.ini is respected.
+    // When mod-order.txt is absent, an active [Launcher] Profile in TES4Forever.ini is respected.
     fs::remove_file(fixture.home().join("mod-order.txt")).unwrap();
     let profile_dir = fixture.home().join("profiles/Courier");
     fs::create_dir_all(&profile_dir).unwrap();

@@ -13,7 +13,7 @@ still has to be re-run there (84/84 Layer 1 scenarios expected).
 
 | Was | Now | Notes |
 |---|---|---|
-| `fnv-json` | `serde` + `serde_json` (`preserve_order`) | documents built with `json!`; `nvforever.json` was a derived struct (now `NVForever.ini`, hand-written, the old JSON still read); schema files keep duplicate-key rejection via a strict deserializer. Floats >= 1e16 are now written as floats (fnv-json printed them as integer tokens). |
+| `fnv-json` | `serde` + `serde_json` (`preserve_order`) | documents built with `json!`; `nvforever.json` was a derived struct (now `TES4Forever.ini`, hand-written, the old JSON still read); schema files keep duplicate-key rejection via a strict deserializer. Floats >= 1e16 are now written as floats (fnv-json printed them as integer tokens). |
 | `fnv-inflate` decoder | `flate2`, **zlib-rs** backend | our zlib header + Adler-32 trailer diagnostics kept (`adler2`). miniz_oxide was rejected: in streaming mode it accepts back-references before the output start. |
 | `fnv-util::sha256` | `sha2` (+ `hex`) | |
 | `fnv-util::cp1252` | `encoding_rs` (WINDOWS_1252) | `fnv-util` also uses the existing crate's `GB18030` codec for code page 936, including GBK double-byte and GB18030 four-byte text. |
@@ -22,7 +22,7 @@ still has to be re-run there (84/84 Layer 1 scenarios expected).
 | `std::fs::read` of masters | `memmap2` + `bytes::Bytes` | records are zero-copy slices; about half the peak memory |
 | sequential scans | `rayon` | per-record/per-file work in parallel, folded in file order so output is identical |
 | manual home-dir logic | `directories` | Windows known folders; a redirected Documents folder is followed |
-| — | `tracing` + `tracing-subscriber` | debug events for data accepted without being reported; `NVFOREVER_LOG=debug` |
+| — | `tracing` + `tracing-subscriber` | debug events for data accepted without being reported; `TES4FOREVER_LOG=debug` |
 | — | `proptest` | malformed-input properties for every parser; `cargo-fuzz` (nightly) not set up |
 | — | `cargo-deny` | `deny.toml`: licences, RustSec advisories, sources; runs in CI |
 | — | `fancy-regex` 0.14 (MIT) | JIP's Sv_RegexMatch/Search/Replace and ValidateRegex in fnv-script (jip-strings.md §1): ECMAScript-style patterns need back-references, which the `regex` crate lacks |

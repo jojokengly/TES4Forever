@@ -5,7 +5,7 @@ note = "needs NVF_DLSS_DIR (NVIDIA's files), as dlss-preload-fsr. The presenter,
 areas = ["graphics", "save"]
 paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/handoff.rs", "engine/nvforever/src/gpu_poll.rs", "engine/nvforever/src/frame_gen.rs", "engine/nvforever/src/fg_presenter.rs", "engine/vendor/bevy_render/src/pipelined_rendering.rs"]
 requires = ["NVF_DLSS_DIR"]
-env = { WGPU_BACKEND = "vulkan", NVF_DLSS_PRELOAD = "1", NVFOREVER_HOME = "fsr-fg-preload-handoff-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MOVE = "4:0:1,9:0.5:-1", NVF_PLAY_TEST_CONSOLE = "20:save fsr-fg-handoff;22:load fsr-fg-handoff", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
+env = { WGPU_BACKEND = "vulkan", NVF_DLSS_PRELOAD = "1", TES4FOREVER_HOME = "fsr-fg-preload-handoff-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MOVE = "4:0:1,9:0.5:-1", NVF_PLAY_TEST_CONSOLE = "20:save fsr-fg-handoff;22:load fsr-fg-handoff", NVF_PLAY_TEST_HANDOFF_EXIT = "1" }
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--fsr", "quality", "--frame-generation", "--no-voice", "--no-lodgen"]
 run_seconds = 90
 # The old run ends by handing over, not at run_seconds; the new one by its test aid.

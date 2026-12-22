@@ -753,7 +753,7 @@ pub(crate) fn turn_speaker(
                         _ => format!(
                             "the head turns up to {:.0}° to a side ({}) and {:.0}° up or down, on {}",
                             h.yaw_limit.to_degrees(),
-                            if h.limit_from_data { "the Tracking Max Angle of its body part data" } else { "NVForever's own limit: no body part data" },
+                            if h.limit_from_data { "the Tracking Max Angle of its body part data" } else { "TES4Forever's own limit: no body part data" },
                             HEAD_PITCH_LIMIT.to_degrees(),
                             h.bones
                         ),

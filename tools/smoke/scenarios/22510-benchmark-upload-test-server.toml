@@ -5,7 +5,7 @@ note = "NVF_REPORTS=1 turns reports on in this home without asking and sends onl
 areas = ["benchmark", "reports"]
 paths = ["engine/nvforever/src/benchmark/upload.rs", "engine/nvforever/src/reports/bench_upload.rs", "engine/nvforever/src/reports/upload.rs", "engine/nvforever/src/reports/mod.rs", "engine/nvforever/src/benchmark/mod.rs", "engine/nvforever/src/main.rs"]
 serve = { status = 200, body = '{"kill":false,"benchmark":true}' }
-env = { NVFOREVER_HOME = "benchmark-upload-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "{serve}" }
+env = { TES4FOREVER_HOME = "benchmark-upload-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "{serve}" }
 args = ["--benchmark", "saloon-interior", "--size", "960x540", "--benchmark-upload"]
 run_seconds = 24
 ends = "benchmark complete:"

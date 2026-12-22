@@ -789,7 +789,6 @@ mod tests {
             20,
             "player arrow count must never be touched by NPC fire"
         );
-        drop(sim);
         assert_eq!(app.world().resource::<CombatStats>().actor_shots, 2);
 
         // Second update with no new ActorFire must NOT re-emit the drained scripted shot.
@@ -811,8 +810,7 @@ mod tests {
         app.add_message::<OblivionCombatSfxRequest>();
         app.add_message::<OblivionShieldSparkRequest>();
 
-        let mut obl = OblivionCombatState::default();
-        obl.blocking = true;
+        let mut obl = OblivionCombatState { blocking: true, ..Default::default() };
         obl.skills.block = 75;
         obl.shield = Some(crate::oblivion_combat::EquippedOblivionShield {
             form_id: FormId(0x0002_0099),

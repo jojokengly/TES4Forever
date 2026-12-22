@@ -51,5 +51,5 @@ Write PASS/FAIL beside each line; a FAIL gets an issue with the run's log and
       keeps playing.
 - [ ] Turn split screen on again from the Co-op screen (Add Player 2): works a second time.
 - [ ] Quitting player 1's game closes player 2's (no window left behind, no stray
-      `nvforever.exe` in Task Manager).
+      `tes4forever.exe` in Task Manager).
 - [ ] No firewall prompt appeared at any point (the lobby is 127.0.0.1 only).

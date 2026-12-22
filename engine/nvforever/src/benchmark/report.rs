@@ -161,11 +161,11 @@ pub struct Conditions {
     #[serde(default)]
     pub ordinal: usize,
     /// With `--benchmark-settings stored`: every Graphics and Display row the run read from
-    /// `NVForever.ini`, as the INI keeps it (key, text). Absent: the presets and the command
+    /// `TES4Forever.ini`, as the INI keeps it (key, text). Absent: the presets and the command
     /// line alone (`flags`, as every report written before the field).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<BTreeMap<String, String>>,
-    /// With stored settings: `NVForever.ini` held none of the rows (no file, an empty one, one
+    /// With stored settings: `TES4Forever.ini` held none of the rows (no file, an empty one, one
     /// without them), so `settings` are the rows as a fresh install has them.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_stored_rows: bool,
@@ -327,7 +327,7 @@ impl Report {
             .suite_version()
             .map_or_else(String::new, |v| format!(" · stock suite {v}"));
         let mut out = format!(
-            "# NVForever benchmark\n\nEngine {} ({}) · actors {}{suite}\n\n",
+            "# TES4Forever benchmark\n\nEngine {} ({}) · actors {}{suite}\n\n",
             escape(&self.engine_version),
             escape(
                 self.engine_revision
@@ -512,14 +512,14 @@ impl Report {
                 (Some(rows), false) => {
                     let _ = writeln!(
                         out,
-                        "\nSettings: {} stored graphics and display rows of NVForever.ini (listed in benchmark.json)",
+                        "\nSettings: {} stored graphics and display rows of TES4Forever.ini (listed in benchmark.json)",
                         rows.len()
                     );
                 }
                 (Some(rows), true) => {
                     let _ = writeln!(
                         out,
-                        "\nSettings: a fresh install's: NVForever.ini holds none of the {} graphics and display rows (listed in benchmark.json)",
+                        "\nSettings: a fresh install's: TES4Forever.ini holds none of the {} graphics and display rows (listed in benchmark.json)",
                         rows.len()
                     );
                 }
@@ -898,7 +898,7 @@ mod tests {
             .unwrap()
             .contains("\"no_stored_rows\":true"));
         assert!(fresh.markdown().contains(
-            "Settings: a fresh install's: NVForever.ini holds none of the 2 graphics and display rows"
+            "Settings: a fresh install's: TES4Forever.ini holds none of the 2 graphics and display rows"
         ));
         assert!(stored.compare(&fresh).is_err());
         // A missing file and one without the rows give the same conditions: they compare.

@@ -63,7 +63,7 @@ use bevy::prelude::*;
 use fnv_actor::anim_sounds::oblivion;
 use nvf_assets::data::oblivion_game;
 use fnv_actor::anim_sounds::{
-    Gait, Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, normalize_sound_path, parse, parse_script_line, passed, worn_foley, ArmourStep, FoleySound, KeySound,
+    Gait, Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, normalize_sound_path, parse, parse_script_line, parse_tes4, passed, worn_foley, ArmourStep, FoleySound, KeySound,
 };
 use fnv_combat::rng::SplitMix;
 use fnv_phys::{layers, Filter, Key, Owner};
@@ -699,6 +699,11 @@ fn publish_sounds(s: &mut AnimSounds, sounds: &mut fnv_game::nvse_sound::SoundSt
 /// [design, #2352] Only regular layers supply events. When the creature's pose
 /// fallback is active, the real Idle owns its continuing sound timeline, unless
 /// an audible regular layer already owns that source.
+/// A clip's text key as a sound: Oblivion's reading in Oblivion ([`parse_tes4`]).
+fn key_sound(k: &str) -> Option<KeySound<'_>> {
+    if oblivion_game() { parse_tes4(k) } else { parse(k) }
+}
+
 fn actor_sound_sources<'a>(bp: &'a BlendPlayer, lo: Option<&'a crate::locomotion::Locomotion>) -> impl Iterator<Item = (&'a Arc<Clip>, f32)> {
     let audible = || bp.layers.iter().flatten().filter(|l| l.weight >= HEARD_WEIGHT);
     let idle = lo.filter(|_| bp.pose_only.as_ref().is_some_and(|l| l.weight > 0.0)).and_then(|l| l.idle_timeline())
@@ -760,7 +765,7 @@ fn actor_keys(
             for (clip, phase) in actor_sound_sources(bp, lo) {
                 let now = clip.start + phase.clamp(0.0, 1.0) * clip.length();
                 for k in keys_of(&s.last, &mut seen, (who, Arc::as_ptr(clip) as usize, 0), clip, now, false) {
-                    if let Some(KeySound::Foot(side)) = parse(k) {
+                    if let Some(KeySound::Foot(side)) = key_sound(k) {
                         if stepped.insert(side) {
                             if let (Some(r), Some(q)) = (rig, p2b_hooks.as_deref_mut()) {
                                 let gait = clip_gait(&clip.text_keys, &clip.name);
@@ -818,7 +823,7 @@ fn actor_keys(
                     creature_heard(s, &mut by_actors, who, kind, list, feet.to_array());
                     continue;
                 }
-                if let Some(k) = parse(k) {
+                if let Some(k) = key_sound(k) {
                     heard.push((clip, k));
                 }
             }

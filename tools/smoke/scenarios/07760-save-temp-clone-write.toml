@@ -1,11 +1,11 @@
 [[scenario]]
 name = "save-temp-clone-write"
 source = "issue #6808: once a mod placed a reference of a TempCloneForm clone, every save failed (saving reference ... of temporary cloned base ... is not supported yet). The save now leaves the reference out as a tombstone, as for temporary MISC clones (docs/spec-notes/temporary-scene-bases.md), and writes the rest. The first half; save-temp-clone-load loads the save, so run them together"
-note = "the console clones the scriptless STAT XMarkerHeading with TempCloneForm, places the clone at the player, then saves; NVFOREVER_HOME keeps the run off the real saves"
+note = "the console clones the scriptless STAT XMarkerHeading with TempCloneForm, places the clone at the player, then saves; TES4FOREVER_HOME keeps the run off the real saves"
 areas = ["save", "console"]
 paths = ["crates/fnv-game/src/retired_scene.rs", "crates/fnv-game/src/game.rs", "engine/nvf-play/src/save.rs"]
 # The console waits past the add-on packs' message boxes (each held 0.3 s), which run to about 13 s.
-env = { NVFOREVER_HOME = "save-temp-clone-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:ref tc6808 = TempCloneForm XMarkerHeading 1;20.5:player.placeatme tc6808 1;21:player.setav luck 8;22:save smoke-temp-clone;23:close" }
+env = { TES4FOREVER_HOME = "save-temp-clone-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:ref tc6808 = TempCloneForm XMarkerHeading 1;20.5:player.placeatme tc6808 1;21:player.setav luck 8;22:save smoke-temp-clone;23:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 26
 expect = [

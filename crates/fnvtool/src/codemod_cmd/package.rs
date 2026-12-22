@@ -272,7 +272,7 @@ pub(super) fn package(
     let game_files = game_files::compare(game, &sizes, |index| Ok(contents[index].clone()))?;
 
     let anchor = AnchoredDir::open(&parent)?;
-    let prefix = format!("NVForever/CodeMods/{}/", manifest.id);
+    let prefix = format!("TES4Forever/CodeMods/{}/", manifest.id);
     anchor.publish(&leaf, |file| {
         let mut zip = ZipWriter::new(file);
         let options = SimpleFileOptions::default()

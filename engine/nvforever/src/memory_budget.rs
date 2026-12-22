@@ -107,7 +107,7 @@
 //! Performance to off, #8276, then multisampling 8x to 4x, then 4x to off — 2x is not a sample count every device guarantees, #7298), at most one every
 //! [`SHED_WAIT_SECS`]; each is logged with the use before, the next check logs the use
 //! after, and the player is told in a corner message what was lowered. The change is made as the settings page's own rows make it, so the page shows
-//! the lower value; it is kept in `NVForever.ini` only if the player saves the settings
+//! the lower value; it is kept in `TES4Forever.ini` only if the player saves the settings
 //! page afterwards [design: on that card the lower value is the one that fits]. Nothing
 //! is raised again in the run.
 //!

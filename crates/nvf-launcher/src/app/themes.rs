@@ -110,7 +110,7 @@ impl App {
         self.themes.scanned = true;
     }
 
-    /// Uses the theme `NVForever.ini` names: a built-in, a custom theme, or Classic with a
+    /// Uses the theme `TES4Forever.ini` names: a built-in, a custom theme, or Classic with a
     /// lasting note when the named custom theme is not there (the INI is left as it is).
     pub(super) fn resolve_theme(&mut self) {
         if !self.themes.scanned {
@@ -122,7 +122,7 @@ impl App {
             custom::Lookup::Custom(c) => (c.id(), c.palette),
             custom::Lookup::Builtin(t) => (t.id.to_string(), t.palette),
             custom::Lookup::Missing(folder) => {
-                self.themes.note = Some(format!("The theme \"{folder}\" named in NVForever.ini was not found, so Classic is shown."));
+                self.themes.note = Some(format!("The theme \"{folder}\" named in TES4Forever.ini was not found, so Classic is shown."));
                 ("classic".to_string(), THEMES[0].palette)
             }
         };
@@ -427,7 +427,7 @@ impl App {
     /// A failed INI write gives the folder its old name back.
     fn save_draft(&mut self, anyway: bool) -> bool {
         let Some(dir) = self.themes_dir() else {
-            self.editor_said("There is no NVForever folder to save the theme in.", true);
+            self.editor_said("There is no TES4Forever folder to save the theme in.", true);
             return false;
         };
         let game = self.game();
@@ -519,7 +519,7 @@ impl App {
         let id = t.id();
         if let Err(e) = self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)) {
             undo(&dir);
-            self.editor_said(&format!("The theme was saved, but NVForever.ini could not be written: {e}"), true);
+            self.editor_said(&format!("The theme was saved, but TES4Forever.ini could not be written: {e}"), true);
             return false;
         }
         self.ini_text = ini_set(&self.ini_text, LAUNCHER, "Theme", &id);

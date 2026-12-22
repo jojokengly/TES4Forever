@@ -2,9 +2,9 @@
 //! summary and sending it. The server is LootJunkieAzza/NVForever-Data.
 //!
 //! - **The choice** ([`decide`], at the start, before the window): `[Reports]` in the home's
-//!   `NVForever.ini` (`fnv_install::reports`). A player's start that has no answer for the
+//!   `TES4Forever.ini` (`fnv_install::reports`). A player's start that has no answer for the
 //!   current [`CONSENT_VERSION`] shows the popup once; the answer is stored at once. Off,
-//!   whatever the INI says, in a developer or smoke run (`--data` / `NVFOREVER_DATA`), a
+//!   whatever the INI says, in a developer or smoke run (`--data` / `TES4FOREVER_DATA`), a
 //!   run a test aid drives, player 2's game of split screen, and with `NVF_REPORTS=0`. A run a load was handed over to
 //!   (handoff.rs: loading a save starts a new process) follows the stored answer and never
 //!   asks; it is where the player plays after a load, so it collects and sends like any. `NVF_REPORTS=1` turns it on without asking (tests; such a run sends
@@ -79,10 +79,10 @@ pub struct Active {
 }
 
 static ACTIVE: OnceLock<Option<Active>> = OnceLock::new();
-/// `--data` / `NVFOREVER_DATA` was given (a developer or smoke run; [`decide`]).
+/// `--data` / `TES4FOREVER_DATA` was given (a developer or smoke run; [`decide`]).
 static DEVELOPER_DATA: OnceLock<bool> = OnceLock::new();
 
-/// Whether this run supplied `--data` / `NVFOREVER_DATA` ([`decide`]).
+/// Whether this run supplied `--data` / `TES4FOREVER_DATA` ([`decide`]).
 pub(crate) fn developer_data() -> bool {
     DEVELOPER_DATA.get().copied().unwrap_or(false)
 }
@@ -124,7 +124,7 @@ pub(crate) fn folders_to_hide(data: &Path, exe_dir: Option<&Path>, mo2: &[(PathB
         add(game, "<game>");
     }
     if let Some(exe) = exe_dir {
-        add(exe, "<NVForever>");
+        add(exe, "<TES4Forever>");
     }
     for (folder, shown) in mo2 {
         add(&std::path::absolute(folder).unwrap_or_else(|_| folder.clone()), shown);
@@ -242,7 +242,7 @@ fn forced_off(developer_data: bool) -> Option<&'static str> {
 }
 
 /// Settle this run's choice (module notes); logs it with `eprintln!` (before the log
-/// plugin). `developer_data`: `--data` / `NVFOREVER_DATA` was given.
+/// plugin). `developer_data`: `--data` / `TES4FOREVER_DATA` was given.
 pub fn decide(developer_data: bool, handoff: bool) {
     let _ = DEVELOPER_DATA.set(developer_data);
     let _ = ACTIVE.set(choose(developer_data, handoff));
@@ -262,10 +262,18 @@ fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
         }
     }
     let mut r = Reports::load(&home);
-    // A local build only reports to a server it is pointed at (module notes).
-    if !test_on && !OFFICIAL_BUILD && endpoint_env.is_none() && r.endpoint.is_none() && !production_allowed() {
-        eprintln!("reports: off (a local build: only official releases send to the project's server; NVF_REPORTS_ENDPOINT for a test server)");
-        return None;
+    // With no server named, reports go to the project's server (upload.rs: TES4Forever's own,
+    // TES4Forever #3) when the build has one; a local build only reports to a server it is
+    // pointed at (module notes).
+    if !test_on && endpoint_env.is_none() && r.endpoint.is_none() {
+        if upload::PROJECT_SERVER.is_none() {
+            eprintln!("reports: off (this build has no reports server; [Reports] Endpoint or NVF_REPORTS_ENDPOINT names one)");
+            return None;
+        }
+        if !OFFICIAL_BUILD && !production_allowed() {
+            eprintln!("reports: off (a local build: only official releases send to the project's server; NVF_REPORTS_ENDPOINT for a test server)");
+            return None;
+        }
     }
     if test_on {
         if r.send != Some(true) || r.install_id.is_none() {
@@ -296,14 +304,17 @@ fn choose(developer_data: bool, handoff: bool) -> Option<Active> {
     };
     let test_run = test_on && forced_off(developer_data).is_some();
     let ini_endpoint = r.endpoint.is_some();
-    let endpoint = endpoint_env.clone().or(r.endpoint).unwrap_or_else(|| upload::DEFAULT_ENDPOINT.to_string());
+    // Only `NVF_REPORTS=1` with no server named reaches here without one, and `may_send`
+    // keeps that run from sending: the empty endpoint is never asked.
+    let endpoint = endpoint_env.clone().or(r.endpoint).or(upload::PROJECT_SERVER.map(str::to_string)).unwrap_or_default();
     let may_send = may_send(SendCase {
         test_on,
         test_run,
         endpoint_env: endpoint_env.is_some(),
         ini_endpoint,
-    });
-    eprintln!("reports: on, sending to {endpoint}{}", if may_send { "" } else { " (not in this test run: no NVF_REPORTS_ENDPOINT)" });
+    }) && !endpoint.is_empty();
+    let shown = if endpoint.is_empty() { "no server" } else { endpoint.as_str() };
+    eprintln!("reports: on, sending to {shown}{}", if may_send { "" } else { " (not in this test run: no NVF_REPORTS_ENDPOINT)" });
     Some(Active { install_id, delete_token, endpoint: endpoint.trim_end_matches('/').to_string(), may_send })
 }
 
@@ -336,8 +347,15 @@ fn may_send(c: SendCase) -> bool {
 /// bench_upload.rs), or why it cannot go (§8), from what the run was given:
 /// `NVF_REPORTS_ENDPOINT` first (a test server, even in a developer or smoke run); else
 /// nothing from a run [`forced_off`] holds back; else `[Reports] Endpoint`; else the
-/// project's server, only from an official build (or with `NVF_REPORTS_PRODUCTION=1`).
+/// project's server ([`upload::PROJECT_SERVER`] when there is one), only from an official
+/// build (or with `NVF_REPORTS_PRODUCTION=1`).
 pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
+    hand_destination_to(upload::PROJECT_SERVER, endpoint_env, forced_off, ini_endpoint, official, production)
+}
+
+/// [`hand_destination`] with the project's server given (tests try both a project with one
+/// and one without).
+pub(crate) fn hand_destination_to(project: Option<&str>, endpoint_env: Option<&str>, forced_off: Option<&str>, ini_endpoint: Option<&str>, official: bool, production: bool) -> Result<String, String> {
     let trimmed = |s: &str| s.trim().trim_end_matches('/').to_string();
     if let Some(e) = endpoint_env.filter(|v| !v.trim().is_empty()) {
         return Ok(trimmed(e));
@@ -348,8 +366,11 @@ pub(crate) fn hand_destination(endpoint_env: Option<&str>, forced_off: Option<&s
     if let Some(e) = ini_endpoint.filter(|v| !v.trim().is_empty()) {
         return Ok(trimmed(e));
     }
+    let Some(project) = project else {
+        return Err("This build does not send reports: it has no reports server ([Reports] Endpoint names one)".to_string());
+    };
     if official || production {
-        return Ok(upload::DEFAULT_ENDPOINT.to_string());
+        return Ok(project.to_string());
     }
     Err("This build does not send reports: only official releases send to the project's server".to_string())
 }
@@ -363,12 +384,12 @@ fn production_allowed() -> bool {
     std::env::var("NVF_REPORTS_PRODUCTION").is_ok_and(|v| v.trim() == "1")
 }
 
-const ASK_TITLE: &str = "Help fix NVForever?";
+const ASK_TITLE: &str = "Help fix TES4Forever?";
 /// The popup's words (player-reports.md §2.1; our own words).
-const ASK_TEXT: &str = "NVForever can send a report after each session: the build, your PC's hardware and settings, \
+const ASK_TEXT: &str = "TES4Forever can send a report after each session: the build, your PC's hardware and settings, \
     your mod list, how the game ran, the game's log and any problems it noticed. No personal details and no saves.\n\n\
     The reports are kept private and used only to find and fix bugs. You can change this at any time in \
-    Settings > Gameplay > Bug Reports.\n\nWhat is sent: https://github.com/LootJunkieAzza/NVForever/blob/main/docs/design/player-reports.md";
+    Settings > Gameplay > Bug Reports.\n\nWhat is sent: https://github.com/LootJunkieAzza/TES4Forever/blob/main/docs/design/player-reports.md";
 
 /// The popup; true: Send reports. Closing it or Esc is Not now.
 #[cfg(windows)]
@@ -406,7 +427,7 @@ pub fn folders() -> Option<(PathBuf, PathBuf)> {
 
 // ------------------------------------------------------------------ the collector
 
-/// Per-subsystem log levels from `[Log]` in NVForever.ini (player-reports.md §4.1), e.g.
+/// Per-subsystem log levels from `[Log]` in TES4Forever.ini (player-reports.md §4.1), e.g.
 /// `script=debug`, so a player asked to reproduce a bug can turn one part up. A name is one
 /// of [`LOG_SUBSYSTEMS`] or a module path (`nvf_play::doors=trace`); levels are trace,
 /// debug, info, warn, error, off. The result is the log plugin's filter: Bevy's default with
@@ -531,7 +552,7 @@ impl Plugin for ReportsPlugin {
             nvf_play::settings::Setting {
                 key: SETTING_KEY,
                 group: "Reports",
-                label: "Send reports to help fix NVForever",
+                label: "Send reports to help fix TES4Forever",
                 note: "After each session: build, hardware, settings, mod list, how it ran and the log; no personal details, no saves. From the next start",
                 switches: "",
                 get: |_| EngineHome::user().is_some_and(|h| Reports::load(&h).send == Some(true)),
@@ -1366,13 +1387,13 @@ mod tests {
         let (root, s) = if cfg!(windows) { (r"D:\", r"\") } else { ("/", "/") };
         let p = |parts: &[&str]| format!("{root}{}", parts.join(s));
         let data = p(&["Games", "Alex Smith", "Fallout New Vegas", "Data"]);
-        let f = super::folders_to_hide(std::path::Path::new(&data), Some(std::path::Path::new(&p(&["Tools", "NVForever"]))), &[]);
+        let f = super::folders_to_hide(std::path::Path::new(&data), Some(std::path::Path::new(&p(&["Tools", "TES4Forever"]))), &[]);
         let r = |t: &str| super::redact_with(t, &f);
         assert_eq!(r(&format!("loaded {data}{s}FalloutNV.esm")), format!("loaded <Data>{s}FalloutNV.esm"));
         // Any case, either separator.
         let game_lower = p(&["games", "alex smith", "fallout new vegas"]).replace('\\', "/");
         assert_eq!(r(&format!("ini at {game_lower}/Fallout.ini")), "ini at <game>/Fallout.ini");
-        assert_eq!(r(&format!("exe {}{s}nvforever.exe", p(&["Tools", "NVForever"]))), format!("exe <NVForever>{s}nvforever.exe"));
+        assert_eq!(r(&format!("exe {}{s}tes4forever.exe", p(&["Tools", "TES4Forever"]))), format!("exe <TES4Forever>{s}tes4forever.exe"));
         assert_eq!(r("nothing here"), "nothing here");
         // A root or a drive is never hidden whole.
         assert!(super::folders_to_hide(std::path::Path::new(&p(&["Data"])), None, &[]).iter().all(|(p, _)| p.len() > 3));

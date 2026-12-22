@@ -25,7 +25,7 @@ Template repository** to make your own copyable template.
    `component` and `scripts` paths. List expected
    plugins by their portable .esp or .esm filenames.
 3. Set **Settings → Secrets and variables → Actions → Variables** →
-   `NVFOREVER_TOOL_REF` to the full commit SHA of the public NVForever revision
+   `TES4FOREVER_TOOL_REF` to the full commit SHA of the public NVForever revision
    that supplies `fnvtool codemod check` for your API version. It must be a revision
    whose `check` takes `--game-files`.
 4. Push a new tag such as `v1.0.0`. Actions builds the components for
@@ -73,8 +73,8 @@ official game and add-on archives by content, whatever the file is called, and l
 match. Replace a match with your own file, or use a built-in shape; there is no override.
 `fnvtool codemod package` and a release made with `--fnvtool` refuse the same way.
 
-The game is found from `--data <folder>`, then `NVFOREVER_DATA`, then the game path in
-`NVForever.ini`; the output names the folder and the number of archives compared.
+The game is found from `--data <folder>`, then `TES4FOREVER_DATA`, then the game path in
+`TES4Forever.ini`; the output names the folder and the number of archives compared.
 
 Not caught:
 
@@ -94,7 +94,7 @@ On a web directory, make the HTTPS page show the repository and offer the
 launcher link as a button. Where a platform installer provides a protocol
 handler, configure it to invoke the launcher with `--add-source` and the full
 URL as one argument. A terminal can invoke
-`nvforever-launcher --add-source OWNER/REPO` or pass either link to the same flag.
+`tes4forever-launcher --add-source OWNER/REPO` or pass either link to the same flag.
 The launcher shows the exact GitHub source and asks the player to confirm.
 
 Releases installed through the browser are disabled until the player reviews

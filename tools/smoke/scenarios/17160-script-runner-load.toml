@@ -4,7 +4,7 @@ source = "issue #1460, docs/spec-notes/ext-script-runner.md §2-§3: a load runs
 note = "Loads the save script-runner-new wrote in the same home (the runner keeps them in order)"
 areas = ["scripts", "extender", "save"]
 paths = ["crates/fnv-game/src/script_runner.rs", "engine/nvf-play/src/script.rs", "tools/smoke/fixtures/script-runner-home/"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "9:player.getav luck;10:close" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "9:player.getav luck;10:close" }
 args = ["--play", "--load", "nvfsmoke-script-runner", "--no-voice"]
 run_seconds = 14
 expect = [

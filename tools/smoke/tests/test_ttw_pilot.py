@@ -125,7 +125,7 @@ class CatalogAndScopes(unittest.TestCase):
             self.assertEqual(len(picked), 2)
             with contextlib.redirect_stderr(io.StringIO()) as err, self.assertRaises(SystemExit) as ctx:
                 batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out"),
                     "--start=", "--chains-dir", str(d1), "--chains-dir", str(d2),
                     "--only", "dup-vanilla", "--reuse-process", "--dry-run",
@@ -247,7 +247,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
 
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 code = batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out1"),
                     "--ttw-only", "--known", str(missing_known), "--dry-run",
                 ])
@@ -256,7 +256,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
 
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 code = batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out2"),
                     "--ttw-only", "--plugins-file", str(missing_plugins), "--dry-run",
                 ])
@@ -287,7 +287,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
                 self.assertGreater(count, 0, f"expected non-empty scope {sc}")
                 for use_core in (True, False):
                     cmd = [
-                        "--exe", "nvforever.exe",
+                        "--exe", "tes4forever.exe",
                         "--data", tmp,
                         "--fnvtool", "fnvtool.exe",
                         "--home", tmp,
@@ -307,7 +307,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
             # Empty selection (--ttw-scope train on current main) must exit non-zero.
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 code = batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out" / "empty-train"),
                     "--ttw-only", "--ttw-scope", "train", "--ttw-core", "--dry-run",
                 ])
@@ -328,7 +328,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
             )
             with contextlib.redirect_stdout(io.StringIO()) as out_buf:
                 code = batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out" / "good-train"),
                     "--chains-dir", str(syn_dir), "--ttw-only", "--ttw-scope", "train", "--dry-run",
                 ])
@@ -346,7 +346,7 @@ class BatchOptionsAndSummary(unittest.TestCase):
             )
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 code = batch.main([
-                    "--exe", "nvforever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
+                    "--exe", "tes4forever.exe", "--data", tmp, "--fnvtool", "fnvtool.exe",
                     "--home", tmp, "--out", str(Path(tmp) / "out" / "bad-train"),
                     "--chains-dir", str(syn_dir), "--ttw-only", "--ttw-scope", "train", "--dry-run",
                 ])

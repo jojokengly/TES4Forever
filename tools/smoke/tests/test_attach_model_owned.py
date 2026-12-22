@@ -26,7 +26,7 @@ class AttachOwnedInputs(unittest.TestCase):
         child=self.root/'record.py';child.write_text("""import json,os,sys,hashlib
 from pathlib import Path
 a=sys.argv[1:];data=Path(a[a.index('--data')+1]);probe_path=os.environ['NVF_PLAY_TEST_ATTACH_MODEL_PROBE_PATH'];model=data/probe_path
-home=Path(os.environ['NVFOREVER_HOME']);view=Path(os.environ['NVF_PLAY_TEST_ATTACH_MODEL_ASSET_VIEW'])
+home=Path(os.environ['TES4FOREVER_HOME']);view=Path(os.environ['NVF_PLAY_TEST_ATTACH_MODEL_ASSET_VIEW'])
 print('attach input receipt '+json.dumps({'argv':a,'cwd':str(Path.cwd()),'data':str(data),'home':str(home),'view':str(view),'view_sha':hashlib.sha256(view.read_bytes()).hexdigest(),'model_sha':hashlib.sha256(model.read_bytes()).hexdigest(),'model_bytes':model.stat().st_size,'probe_path':probe_path,'home_marker':json.loads((home/'ATTACH-SMOKE-HOME.json').read_bytes()),'console':os.environ.get('NVF_PLAY_TEST_CONSOLE'),'probe':os.environ.get('NVF_PLAY_TEST_ATTACH_MODEL_PROBE'),'clock':os.environ.get('NVF_PLAY_AIDS_FROM_SCRIPTS'),'logging':os.environ.get('RUST_LOG'),'foreign_aid':os.environ.get('NVF_PLAY_TEST_FOREIGN_ATTACH')}))
 """,encoding='utf-8')
         self.exe=self.root/('record.cmd' if os.name=='nt' else 'record.sh')

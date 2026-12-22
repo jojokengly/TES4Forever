@@ -489,7 +489,7 @@ pub fn parse_args(args: &[String]) -> Result<(SocketAddr, Config, Limits), Strin
     Ok((listen, cfg, limits))
 }
 
-pub const USAGE: &str = "nvf-signal-server: co-op matchmaking anyone can run, in place of coop.nv-forever.com.
+pub const USAGE: &str = "nvf-signal-server: co-op matchmaking anyone can run, in place of coop.tes4-forever.com.
 
 Players set NVF_COOP_SIGNAL=http://this-machine:port (or [Coop] SignalUrl). It only introduces
 players: game traffic goes between the games. No TLS: for the internet, put a TLS proxy in front.

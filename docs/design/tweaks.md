@@ -3,7 +3,7 @@
 The settings page's **Tweaks** tab: optional changes to how the game plays or what it
 shows, each off (or at "no change") in unmodded vanilla unless the player sets it (or,
 by maintainer decision 2026-11-24 / #3535, a mod-shipped modular override under
-`Data\NVSE\Plugins\Tweaks\INIs\*.ini` sets it at startup beneath `NVForever.ini`; see
+`Data\NVSE\Plugins\Tweaks\INIs\*.ini` sets it at startup beneath `TES4Forever.ini`; see
 [stewie-modular-inis.md](../spec-notes/stewie-modular-inis.md)). The owner asked for
 the features of Stewie's Tweaks, a script-extender plugin for the original, as engine
 settings (2026-11-08, #1891).
@@ -44,13 +44,13 @@ settings (2026-11-08, #1891).
   `pipboy::data::travel`, the quest lines in `quest_messages::Hidden`, the XP meter).
   `sync` hands the game's part to the running game each frame, as the difficulty is
   handed over, and pushes the quest-line choices into `QuestMessages`.
-- Each tweak is a row of the Tweaks tab, kept in `NVForever.ini` `[Settings]` under a
+- Each tweak is a row of the Tweaks tab, kept in `TES4Forever.ini` `[Settings]` under a
   `tweak-…` key (`crate::settings`). A switch is `switch!`; a multiplier is a slider
   from x0 to x2 in tenths, x1 in the middle.
 - **Mod-shipped modular INI overrides (maintainer decision 2026-11-24, #3535):**
   `TweaksPlugin` applies recognized overrides from `Data\NVSE\Plugins\Tweaks\INIs\*.ini`
   to `TweakSettings` in `PostStartup` before `crate::settings::apply_stored` reads
-  `NVForever.ini`, so explicit player choices saved in `NVForever.ini` always win while
+  `TES4Forever.ini`, so explicit player choices saved in `TES4Forever.ini` always win while
   unmentioned tweaks take the modular INI values. The base `nvse_stewie_tweaks.ini`
   still does not set NVForever-owned options, and vanilla defaults are unchanged when
   no modular INI files are installed ([stewie-modular-inis.md](../spec-notes/stewie-modular-inis.md)).
@@ -637,7 +637,7 @@ unless the player binds them, so nothing changes until then.
 | Quantity Menu Respects Companion Carry Cap | `bQuantityMenuRespectsCompanionCarryCap` | `menu::apply_input` sets `MenuModel::companion_carry` (the teammate's CarryWeight) before a store; `asks_quantity` caps the prompt by `menu::model::carry_cap` against the container list's weight. The switch: `Tweaks::quantity_companion_cap` |
 | Skip Death Camera | `bSkipDeathcamHotkey` | nvforever `death_cam::watch` moves the camera's clock to `SKIPPED` (past the fade and the slow motion) on Left Alt or a late left click. The switches: `TweakSettings::skip_death_cam`, `skip_death_cam_attack` |
 | Armor Prevents Blood Decals | `bArmorPreventsBloodDecals` | the projectile hit path in `combat.rs` sets `ImpactFx::no_decal` when `blood_stopped` (the weapon's damage against `target_armor`'s DT); `show_impact` now keeps a decal already refused. The switch: `Tweaks::armor_blocks_blood` |
-| Console in the Pause Menu | `bReplaceHelpWithConsole` | `pause::entries` adds `Entry::Console` after Settings, labelled from `TweakSettings::console_label` (`[Help Button Replacer] sButtonLabel` [documented: Stewie Tweaks v10.05 Readme & generated `nvse_stewie_tweaks.ini`]; read at startup from `NVForever.ini` `[Settings] tweak-help-console-label` via `tweaks::read_help_console_label`, defaulting to `"Console"` when empty [design]); choosing it sets `Console::open_asked` and asks to resume; `console::toggle` opens it once the world is free. The switch: `TweakSettings::help_is_console` |
+| Console in the Pause Menu | `bReplaceHelpWithConsole` | `pause::entries` adds `Entry::Console` after Settings, labelled from `TweakSettings::console_label` (`[Help Button Replacer] sButtonLabel` [documented: Stewie Tweaks v10.05 Readme & generated `nvse_stewie_tweaks.ini`]; read at startup from `TES4Forever.ini` `[Settings] tweak-help-console-label` via `tweaks::read_help_console_label`, defaulting to `"Console"` when empty [design]); choosing it sets `Console::open_asked` and asks to resume; `console::toggle` opens it once the world is free. The switch: `TweakSettings::help_is_console` |
 | Robot Companions Heal With Scrap Metal | `bRobotCompanionsHealWithScrapMetal` | `fnv_game::companion_wheel`: `wheel_scrap` (robot, SpareParts carried) turns Heal's context and use to Scrap Metal; `scrap_heal` restores the health. The switches: `Tweaks::robots_heal_with_scrap`, `robot_heal_base`, `robot_heal_per_repair`, `robot_heal_expert` |
 | D-Pad Changes Weapon | `bWeaponCycleUpDownHotkeys` | `weapon_wheel::read` takes the D-pad's left and right from the controls Hotkey 4 and Ammo Swap and steps as the mouse wheel's tweak does. The switch: `TweakSettings::dpad_cycles_hotkeys` |
 | Location Discovered Sound | `bCustomLocationDiscoveredSound` | a `ChoiceList` row (`tweaks::pick_discovered_sound`) keeps `TweakSettings::discovered_sound`; `quest_messages` plays it for `QuestNotice::Discovered` by Editor ID |
@@ -675,7 +675,7 @@ unless the player binds them, so nothing changes until then.
 | Hold and Release Throws | `bHoldAndReleaseThrowables` | `combat::fire`: the cycle's `WindUp` is not let reach 0 while the trigger is held (`WeaponAnim::throw_held`); nvforever `player_body` keeps the wound-up clip at its `Hit` key (`wound_hit`). The switch: `Tweaks::hold_release_throws` |
 | Enemies Can Disarm You | `bNPCsCanDisarmPlayer` | `hit_actor` pushes the player's crippled arm to `HitFeedback::disarms` (not their own hits); `combat::disarm` drops `Combat::weapon` with `drop_equipped` and says so on the HUD. The switch: `Tweaks::npcs_disarm_player` |
 | NPCs Drop Live Grenades | `bNPCsDropLiveGrenades` | `combat::death_drops`: a held grenade (`is_grenade`) is fired as an `ActorFire` straight down from 60 units up, its holder noted in `Combat::dropped_live`, so `actor_attacks` slows the projectile to `LIVE_DROP_SPEED`. The switch: `Tweaks::npcs_drop_live_grenades` |
-| Keep Chosen Ammo | `bRememberWeaponAmmos` (`tweak-keep-chosen-ammo`) | `combat::Combat::chosen_ammo` remembers the player's last chosen ammo type per weapon base form across Ammo Swap, weapon-wheel ammo swaps, holstered swaps, Full Reload Swaps Ammo, and Reload Swaps Spent Ammo, used on `equip_sync` (and weapon-wheel preview) when still in the weapon's ammo list and carried, falling back to `ammo_for` while retaining the remembered choice when temporarily out of stock; persisted in `EngineSnapshot::chosen_ammo` beside `magazine_ammo` (#1574) and remapped on load-order changes. Wired to `[Tweaks] bRememberWeaponAmmos` in `tweaks::apply_modular_overrides_to_settings` for modular `Data\NVSE\Plugins\Tweaks\INIs\*.ini` overrides beneath `NVForever.ini` (and queryable via `StewieGetValue`/`StewVal` across both `nvse_stewie_tweaks.ini` and `Tweaks\INIs\*.ini`; base `nvse_stewie_tweaks.ini` remains fallback-only per #3535) [documented: lStewieAl's Tweaks 10.05 (`https://www.nexusmods.com/newvegas/mods/66347`) `nvse_stewie_tweaks.ini` `[Tweaks]`: `; remember ammo type and count for all player weapons` / `bRememberWeaponAmmos = 0` (no DLL or source consulted); Remember Selected Ammo mod description ("Not let the game forget your selected ammo type after switching, unequipping or dropping the gun"), #3305, #3877; design: remembers the chosen ammo type per weapon base form while magazine ammo counts are already tracked per weapon via `magazine_ammo`; player only, off by default, saved with the game] |
+| Keep Chosen Ammo | `bRememberWeaponAmmos` (`tweak-keep-chosen-ammo`) | `combat::Combat::chosen_ammo` remembers the player's last chosen ammo type per weapon base form across Ammo Swap, weapon-wheel ammo swaps, holstered swaps, Full Reload Swaps Ammo, and Reload Swaps Spent Ammo, used on `equip_sync` (and weapon-wheel preview) when still in the weapon's ammo list and carried, falling back to `ammo_for` while retaining the remembered choice when temporarily out of stock; persisted in `EngineSnapshot::chosen_ammo` beside `magazine_ammo` (#1574) and remapped on load-order changes. Wired to `[Tweaks] bRememberWeaponAmmos` in `tweaks::apply_modular_overrides_to_settings` for modular `Data\NVSE\Plugins\Tweaks\INIs\*.ini` overrides beneath `TES4Forever.ini` (and queryable via `StewieGetValue`/`StewVal` across both `nvse_stewie_tweaks.ini` and `Tweaks\INIs\*.ini`; base `nvse_stewie_tweaks.ini` remains fallback-only per #3535) [documented: lStewieAl's Tweaks 10.05 (`https://www.nexusmods.com/newvegas/mods/66347`) `nvse_stewie_tweaks.ini` `[Tweaks]`: `; remember ammo type and count for all player weapons` / `bRememberWeaponAmmos = 0` (no DLL or source consulted); Remember Selected Ammo mod description ("Not let the game forget your selected ammo type after switching, unequipping or dropping the gun"), #3305, #3877; design: remembers the chosen ammo type per weapon base form while magazine ammo counts are already tracked per weapon via `magazine_ammo`; player only, off by default, saved with the game] |
 | (already so) | `bNoKillcamKillSound`, `bDisableHitShader`, `bNoScreenshotPopup`, `bNoInteriorBlackLoadingScreen` | NVForever plays no kill-camera kill sound, draws no hit shader, shows no screenshot message and shows an interior's picture rather than black; nothing to switch |
 
 Every tweak has now been looked at against the code: each "to do" row says what it
@@ -694,7 +694,7 @@ file remains fallback-only for `StewieGetValue` / unbound queries). By maintaine
 decision (2026-11-24, #3535), mod-shipped modular override folders
 (`Data\NVSE\Plugins\Tweaks\INIs\*.ini` and `Data\NVSE\Plugins\Tweaks\GameSettings\*.ini`)
 may override NVForever tweak settings and load-order GMSTs at startup beneath
-`NVForever.ini` ([stewie-modular-inis.md](../spec-notes/stewie-modular-inis.md)).
+`TES4Forever.ini` ([stewie-modular-inis.md](../spec-notes/stewie-modular-inis.md)).
 
 ## Catalogue
 
@@ -1351,7 +1351,7 @@ may override NVForever tweak settings and load-order GMSTs at startup beneath
 | `bRadiationCausesRadioStatic` | done |  | 1 | Radiation Brings Radio Static (whole at 10 rads/s, at most 80%: ours) |
 | `bRadioKeepPositionWhenLoading` | done |  |  | already so: the radio's programmes are not part of a save and run on through a load, so a song playing is never rewound |
 | `bReloadSoundsAffectedByTimescale` | done |  |  | already so: every effect sound, a reload's too, follows the engine's slow motion and SetGlobalTimeMultiplier (`audio_out::SoundSpeed`) |
-| `bReplaceHelpWithConsole` | done |  |  | Console in the Pause Menu: a Console entry where the original has Help (NVForever leaves Help out); it resumes the game and the console opens once the world is played. `[Help Button Replacer] sButtonLabel` [documented: Stewie Tweaks v10.05 Readme & generated `nvse_stewie_tweaks.ini`] is wired via `NVForever.ini` `[Settings] tweak-help-console-label` (`tweaks::read_help_console_label` into `TweakSettings::help_console_label`, defaulting to `Console` when empty; no free-text input widget on the Tweaks tab [design]) |
+| `bReplaceHelpWithConsole` | done |  |  | Console in the Pause Menu: a Console entry where the original has Help (NVForever leaves Help out); it resumes the game and the console opens once the world is played. `[Help Button Replacer] sButtonLabel` [documented: Stewie Tweaks v10.05 Readme & generated `nvse_stewie_tweaks.ini`] is wired via `TES4Forever.ini` `[Settings] tweak-help-console-label` (`tweaks::read_help_console_label` into `TweakSettings::help_console_label`, defaulting to `Console` when empty; no free-text input widget on the Tweaks tab [design]) |
 | `bRestoreLockedDoorSound` | done |  |  | already so: a refused lock plays DRSLocked |
 | `bScaleAshpileSize` | done |  | 2 | Ash Piles Fit the Body (the actor's scale, half to twice; not its bounds) |
 | `bScaleRadioVolume` | done |  | 2 | Radio Songs Volume / Radio Talk Volume (two sliders) |

@@ -4,7 +4,7 @@ source = "[design, #5942] docs/design/coop-shared-progress.md section 5.1: with 
 note = "Runs after coop-guest-place-saved in the same home: a fresh game started with --load of the host's save (not a load handoff, which keeps no test aids and no matchmaking service), the same character joins and is sent to the place the save kept (800 units from the host, as that run recorded it), not beside the host."
 areas = ["coop", "save"]
 paths = ["engine/nvforever/src/coop/places.rs", "engine/nvforever/src/coop/rejoin.rs", "engine/nvforever/src/coop/progress.rs", "engine/nvforever/src/coop/test_service.rs", "engine/nvf-coop/src/progress.rs", "crates/fnv-game/src/coop_joint.rs"]
-env = { NVFOREVER_HOME = "coop-place-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27998", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "PlaceGuest", NVF_COOP_TEST_GUEST_CHARACTER = "00000000C0FFEE01", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Place lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit,19:admit,22:admit,25:admit,28:admit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { TES4FOREVER_HOME = "coop-place-home", NVF_PLAY_TEST_COOP = "on", NVF_COOP_HOST = "27998", NVF_COOP_SIGNAL = "local", NVF_COOP_TEST_GUEST = "PlaceGuest", NVF_COOP_TEST_GUEST_CHARACTER = "00000000C0FFEE01", NVF_COOP_PUBLIC = "1", NVF_COOP_TITLE = "Place lobby", NVF_COOP_PASSWORD = "smoke", NVF_PLAY_TEST_LOBBY = "10:admit,13:admit,16:admit,19:admit,22:admit,25:admit,28:admit", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--load", "coop-place", "--no-voice"]
 run_seconds = 70
 expect = [

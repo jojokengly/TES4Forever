@@ -274,7 +274,7 @@ fn repeated_registered_launches_initialize_without_replacing_evidence() {
 #[ignore = "fresh process entered only by repeated_registered_launches_initialize_without_replacing_evidence"]
 fn registered_launcher_child_initializes_actual_field() {
     assert_eq!(std::env::var("NVF_PLAY_TEST_BC5_FIELD").as_deref(), Ok("1"));
-    let home = PathBuf::from(std::env::var_os("NVFOREVER_HOME").unwrap());
+    let home = PathBuf::from(std::env::var_os("TES4FOREVER_HOME").unwrap());
     assert_eq!(home, PathBuf::from("bc5-field-home"));
     fs::create_dir_all(&home).unwrap();
     let mut world = World::new();

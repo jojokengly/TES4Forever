@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn each_launcher_hands_over_to_the_wanted_one() {
-        let stable = Path::new("/g/NVForever");
+        let stable = Path::new("/g/TES4Forever");
         let nightly = stable.join("nightly");
         let all = |_: &Path| true;
         let none = |_: &Path| false;

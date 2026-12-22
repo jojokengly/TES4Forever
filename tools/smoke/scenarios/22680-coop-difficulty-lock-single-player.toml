@@ -4,7 +4,7 @@ source = "[design] the difficulty lock counts only in a co-op session; single pl
 areas = ["coop", "settings"]
 paths = ["engine/nvf-play/src/lobby_settings.rs", "engine/nvf-play/src/difficulty.rs", "tools/smoke/fixtures/coop-difficulty-lock-home/"]
 note = "Goodsprings outside, single player (no lobby), with the saved lobby difficulty lock at Hard and an empty home (tools/smoke/fixtures/coop-difficulty-lock-home, not kept, so the game's own level is Normal): the game stays at Normal and nothing is locked"
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-difficulty-lock-home", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/coop-difficulty-lock-home", NVF_COOP_DIFFICULTY_LOCK = "Hard" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 20
 expect = [

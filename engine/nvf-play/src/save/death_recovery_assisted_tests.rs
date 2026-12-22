@@ -29,7 +29,7 @@ fn assisted_default_and_owned_opt_in_reach_actual_recovery_in_fresh_processes() 
         let mut command = std::process::Command::new(std::env::current_exe().unwrap());
         command.args(["--ignored", "--exact", "save::death_recovery::tests::assisted_policy_child", "--nocapture"])
             .current_dir(&root.0).env_clear().envs(child_environment())
-            .env("NVFOREVER_HOME", &home).env("NVF_DEATH_POLICY_MODE", mode)
+            .env("TES4FOREVER_HOME", &home).env("NVF_DEATH_POLICY_MODE", mode)
             .env("NVF_DEATH_POLICY_ROOT", &root.0)
             .stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
         match mode {
@@ -45,9 +45,9 @@ fn assisted_default_and_owned_opt_in_reach_actual_recovery_in_fresh_processes() 
         if mode == "foreign" {
             let foreign = root.0.join("other-home");
             std::fs::create_dir_all(foreign.join("saves")).unwrap();
-            command.env("NVFOREVER_HOME", foreign);
+            command.env("TES4FOREVER_HOME", foreign);
         }
-        if mode == "missing-home" { command.env_remove("NVFOREVER_HOME"); }
+        if mode == "missing-home" { command.env_remove("TES4FOREVER_HOME"); }
         let output = bounded_child(command.spawn().unwrap());
         assert!(output.status.success(), "{mode}: {output:?}");
         assert!(String::from_utf8_lossy(&output.stdout).contains("OWNED_DEATH_POLICY_COMPLETE"), "{mode}: {output:?}");
@@ -120,7 +120,7 @@ fn owned_opt_in_rejects_missing_or_escaping_directories_before_recovery() {
     std::fs::create_dir_all(&saves).unwrap();
     let environment = vec![(OsString::from("NVF_PLAY_AIDS_FROM_SCRIPTS"), OsString::from("1")),
         (OsString::from("NVF_PLAY_TEST_DEATH_RECOVERY"), OsString::from("1")),
-        (OsString::from("NVFOREVER_HOME"), home.into_os_string())];
+        (OsString::from("TES4FOREVER_HOME"), home.into_os_string())];
     assert_eq!(RecoveryPolicy::for_run(&environment, Some(&root.0), Some(&saves)), Ok(true));
     assert!(RecoveryPolicy::for_run(&environment, None, Some(&saves)).is_err());
     assert!(RecoveryPolicy::for_run(&environment, Some(&root.0), None).is_err());

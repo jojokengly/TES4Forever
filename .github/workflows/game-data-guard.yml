@@ -56,7 +56,7 @@ jobs:
             ':(icase)*.jpeg' ':(icase)*.gif' ':(icase)*.webp' ':(icase)*.tif' \
             ':(icase)*.tiff' ':(icase)*.hdr' ':(icase)*.exr' ':(icase)*.ico' \
             ':(exclude)engine/nvforever/assets/icon.png' \
-            ':(exclude)engine/nvforever/assets/nvforever.ico' \
+            ':(exclude)engine/nvforever/assets/tes4forever.ico' \
             ':(exclude)engine/nvf-play/assets/dialogue/classic.png' \
             ':(exclude)android/app/src/main/res/mipmap-mdpi/ic_launcher.png' \
             ':(exclude)android/app/src/main/res/mipmap-mdpi/ic_launcher_foreground.png' \
@@ -75,7 +75,7 @@ jobs:
             ':(exclude)android/app/src/main/res/mipmap-xxxhdpi/ic_launcher_monochrome.png' \
             ':(exclude)crates/nvf-launcher/assets/icon-64.png' \
             ':(exclude)crates/nvf-launcher/assets/logo-256.png' \
-            ':(exclude)crates/nvf-launcher/assets/nvf-launcher.ico' \
+            ':(exclude)crates/nvf-launcher/assets/tes4forever-launcher.ico' \
             ':(exclude)engine/vendor/*')
           if [ -n "$found" ]; then
             echo "::error::Images may be screenshots or textures from the game; only the allow-list in game-data-guard.yml is accepted:"

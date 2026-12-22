@@ -207,7 +207,7 @@ fn write_capture(frame: Option<ResMut<MotionFrame>>) {
     };
     let calls = capture.calls.len();
     let written = (|| -> Result<std::path::PathBuf, String> {
-        let folder = capture_folder().ok_or("no NVForever home")?;
+        let folder = capture_folder().ok_or("no TES4Forever home")?;
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

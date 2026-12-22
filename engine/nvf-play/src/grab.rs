@@ -261,7 +261,9 @@ fn find_candidate(phys: &mut PhysState, sim: &SimState, eye: [f32; 3], dir: [f32
     filter.exclude_layers.insert(layers::NON_COLLIDABLE);
     let hit = phys.ray(eye, dir, REACH, filter).ok_or("nothing within reach")?;
     let on = match hit.owner {
-        Owner::Ref { form_id, .. } if phys.world.has_ragdoll(form_id) => GripOn::Ragdoll(form_id),
+        // Oblivion holds a placed object's ragdoll by its body; New Vegas's jointed items
+        // keep the reference grip (`hold_jointed`, #7224; TES4Forever #14).
+        Owner::Ref { form_id, .. } if nvf_assets::data::oblivion_game() && phys.world.has_ragdoll(form_id) => GripOn::Ragdoll(form_id),
         Owner::Ref { form_id, .. } => GripOn::Ref(form_id),
         Owner::Actor { form_id, layer, .. } if layer == layers::DEAD_BIP && phys.world.has_ragdoll(form_id) => GripOn::Ragdoll(form_id),
         Owner::Actor { form_id, .. } => return Err(format!("the living actor {form_id:08X} at {:.0}", hit.distance)),

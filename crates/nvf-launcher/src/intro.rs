@@ -3,7 +3,7 @@
 //! INTRODUCTION entry of the left column.
 //!
 //! Whether it was seen is the launcher's own key, `[Launcher] IntroSeen` in the home's
-//! `NVForever.ini` (written through `launch::write_ini`, so never into the game folder or
+//! `TES4Forever.ini` (written through `launch::write_ini`, so never into the game folder or
 //! `Documents\My Games\FalloutNV`). Closing it (Done, Skip, a page's "go there" button,
 //! Escape) writes `IntroSeen=1`; "Show this again at the next start" writes `IntroSeen=0`.
 //!
@@ -73,10 +73,10 @@ pub fn pages() -> Vec<Page> {
     let code_mods = "Code mods are small programs that run inside the engine itself. They live in the home's codemods folder; the CODE MODS page lists them, and their options are on the Code Mods tab of Settings.";
     vec![
         Page {
-            title: "Welcome to NVForever",
+            title: "Welcome to TES4Forever",
             body: vec![
-                "NVForever plays Fallout: New Vegas from your own copy of the game on a new engine. It only reads the game folder: its settings, load order, saves, mods, logs and photos are kept in a home folder of its own.",
-                "These few pages show what NVForever adds and where to find it. Skip whenever you like; INTRODUCTION in the left column opens them again.",
+                "TES4Forever plays The Elder Scrolls IV: Oblivion from your own copy of the game on a new engine. It only reads the game folder: its settings, load order, saves, mods, logs and photos are kept in a home folder of its own.",
+                "These few pages show what TES4Forever adds and where to find it. Skip whenever you like; INTRODUCTION in the left column opens them again.",
             ],
             goto: vec![],
             folders: vec![],
@@ -84,7 +84,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             title: "Two looks: Vanilla and Enhanced",
             body: vec![
-                "Vanilla, the default, keeps the original game's picture. Enhanced adds NVForever's own effects on top, such as ambient occlusion, bloom, sharpening and sun shafts.",
+                "Vanilla, the default, keeps the original game's picture. Enhanced adds TES4Forever's own effects on top, such as ambient occlusion, bloom, sharpening and sun shafts.",
                 "Turn effects on one at a time on the Graphics tab of Settings, or start the game with --graphics enhanced to take the whole set. The Benchmark page runs either look, so you can compare them on your PC.",
             ],
             goto: vec![(Goto::Settings, "Open Settings"), (Goto::Benchmark, "Open Benchmark")],
@@ -94,7 +94,7 @@ pub fn pages() -> Vec<Page> {
             title: "Settings, in two places",
             body: vec![
                 "SETTINGS here shows the game's own Gameplay, Display, Graphics, Tweaks and Code Mods tabs, so you can change them before you play.",
-                "In the game, press Esc and choose Settings for every tab, Audio, Controls and NVF Features among them. Both write the same NVForever.ini.",
+                "In the game, press Esc and choose Settings for every tab, Audio, Controls and NVF Features among them. Both write the same TES4Forever.ini.",
                 "The launcher's own options (news, closing when the game starts, the program to start) are on the GAME FOLDER page.",
             ],
             goto: vec![(Goto::Settings, "Open Settings"), (Goto::GameFolder, "Open Game folder")],
@@ -103,7 +103,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             title: "Mods and code mods",
             body: vec![
-                "MODS installs mods into NVForever's own mods folder and sets their order; the game's Data folder is never changed. Plugins, conflicts, profiles and saves each have a tab there.",
+                "MODS installs mods into TES4Forever's own mods folder and sets their order; the game's Data folder is never changed. Plugins, conflicts, profiles and saves each have a tab there.",
                 code_mods,
             ],
             goto: vec![(Goto::Mods, "Open Mods")],
@@ -112,7 +112,7 @@ pub fn pages() -> Vec<Page> {
         Page {
             title: "Logs, screenshots and photos",
             body: vec![
-                "Everything NVForever writes stays in its home folder: run logs and crash reports in logs, F12 screenshots in screenshots, and Photo Mode's pictures (Photo Mode is on the pause menu) in Photos.",
+                "Everything TES4Forever writes stays in its home folder: run logs and crash reports in logs, F12 screenshots in screenshots, and Photo Mode's pictures (Photo Mode is on the pause menu) in Photos.",
                 "The GAME FOLDER page opens these folders too, and its Home folder card can move the home elsewhere.",
             ],
             goto: vec![(Goto::GameFolder, "Open Game folder")],

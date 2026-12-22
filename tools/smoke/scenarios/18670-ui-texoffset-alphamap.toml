@@ -4,7 +4,7 @@ source = "#1833 [documented: SetUITexOffset, SetUIAlphaMap] an offset shifts a t
 note = "Authored for the test (the fixture home's mods layer): five 256 x 64 pictures of the HUD's 64 x 16 compass alpha map texture (white for its first 20 texels, then black, hud.md §3) in one injected rect at x 80, y 280. A as it is; B offset 1.5 (wraps to 0.5); C offset -0.5 (0.5) and masked by the HUD's hit gradient, whose alpha falls from 255 to about 26 left to right; D masked by a texture that is not there (SetUIAlphaMap returns 0 and keeps nothing [documented: SetUIAlphaMap, 0 on a texture load failure]); E masked by an authored text file in the mods layer, no image (accepted, 1; the renderer cannot decode it). At 8 s the controller unloads B and injects a new B at its path."
 areas = ["ui", "scripts", "hud"]
 paths = ["crates/fnv-game/src/nvse_itr1.rs", "crates/fnv-game/tests/nvse_itr1.rs", "engine/nvf-play/src/tiles/texmod.rs", "engine/nvf-play/src/tiles/draw.rs", "engine/nvf-play/src/repeat.rs", "tools/smoke/fixtures/ui-texoffset-home/"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/ui-texoffset-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "6:ui_texoffset_set.png,12:ui_texoffset_replaced.png" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/ui-texoffset-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SHOTS = "6:ui_texoffset_set.png,12:ui_texoffset_replaced.png" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 14
 expect = [

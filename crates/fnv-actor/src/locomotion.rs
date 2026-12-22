@@ -429,16 +429,19 @@ pub fn foot_phase_of(start: f32, stop: f32, text_keys: &[(f32, String)]) -> Opti
     if len <= 0.0 {
         return None;
     }
-    text_keys
-        .iter()
-        .find(|(_, k)| {
-            k.trim()
-                .split_once(':')
-                .is_some_and(|(head, rest)| {
-                    (head.trim().eq_ignore_ascii_case("enum") || head.trim().eq_ignore_ascii_case("eum"))
-                        && (rest.trim().eq_ignore_ascii_case("left") || rest.trim().eq_ignore_ascii_case("backleft"))
-                })
+    // The first `Enum: Left`; only a clip with none reads Oblivion's `Eum:` spelling or a
+    // quadruped's `BackLeft`, so a clip with a left-foot key keeps its phase (TES4Forever #14).
+    let key = |tes4: bool| {
+        text_keys.iter().find(move |(_, k)| {
+            k.trim().split_once(':').is_some_and(|(head, rest)| {
+                let (head, rest) = (head.trim(), rest.trim());
+                (head.eq_ignore_ascii_case("enum") || (tes4 && head.eq_ignore_ascii_case("eum")))
+                    && (rest.eq_ignore_ascii_case("left") || (tes4 && rest.eq_ignore_ascii_case("backleft")))
+            })
         })
+    };
+    key(false)
+        .or_else(|| key(true))
         .map(|(t, _)| ((t - start) / len).clamp(0.0, 1.0))
         .filter(|p| p.is_finite())
 }

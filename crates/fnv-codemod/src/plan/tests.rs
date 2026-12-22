@@ -89,7 +89,7 @@ requires = [{id = "aaa", version = "2"}]"#,
         b"data wasm"
     );
     assert!(found.diagnostics[0].contains("codemod[aaa]: home copy"));
-    std::fs::write(home.join("NVForever.ini"), "[Other]\nKeep=blargh\n").unwrap();
+    std::fs::write(home.join("TES4Forever.ini"), "[Other]\nKeep=blargh\n").unwrap();
     let mut settings = Settings::read(&home).unwrap();
     settings.mods.extend(
         [
@@ -100,7 +100,7 @@ requires = [{id = "aaa", version = "2"}]"#,
     );
     settings.write(&home).unwrap();
     let settings = Settings::read(&home).unwrap();
-    assert!(std::fs::read_to_string(home.join("NVForever.ini"))
+    assert!(std::fs::read_to_string(home.join("TES4Forever.ini"))
         .unwrap()
         .contains("Keep=blargh"));
     let plan = resolve(&found, &settings, &opts, &[], &[]);

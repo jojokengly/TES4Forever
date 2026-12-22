@@ -8,7 +8,7 @@ At the end `summary.md` / `summary.json` rank the chains: soft locks and co-op t
 first (stages the guest never heard, quests ending different, the follower left behind
 or unable to follow).
 
-    python tools/smoke/pilot/coop_batch.py --exe <nvforever.exe> --data <Data> \
+    python tools/smoke/pilot/coop_batch.py --exe <tes4forever.exe> --data <Data> \
         --start-save F:/nvf-coop-pilot/pilot-after-intro.nvfsave --out F:/nvf-coop-pilot/sweep \
         [--jobs 2] [--minutes 20] [--only a b]
 

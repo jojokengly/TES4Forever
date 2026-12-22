@@ -21,9 +21,9 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// The variables that name the game's `Data` folder, the first set one wins:
-/// `FNVLAB_DATA_DIR` (the parity lab's), `NVFOREVER_DATA` (the game's and launcher's
+/// `FNVLAB_DATA_DIR` (the parity lab's), `TES4FOREVER_DATA` (the game's and launcher's
 /// development variable) and `NVF_DATA` (the smoke runner's).
-pub const DATA_VARS: [&str; 3] = ["FNVLAB_DATA_DIR", "NVFOREVER_DATA", "NVF_DATA"];
+pub const DATA_VARS: [&str; 3] = ["FNVLAB_DATA_DIR", "TES4FOREVER_DATA", "NVF_DATA"];
 
 /// `1`: a game-data test without its data fails instead of skipping.
 pub const REQUIRE_VAR: &str = "NVF_REQUIRE_GAME_DATA";
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn without_a_variable_the_reason_names_them_all() {
         let e = find(vars(&[]), &[BASE_MASTER]).unwrap_err();
-        assert_eq!(e, "no game data (FNVLAB_DATA_DIR, NVFOREVER_DATA, NVF_DATA is not set)");
+        assert_eq!(e, "no game data (FNVLAB_DATA_DIR, TES4FOREVER_DATA, NVF_DATA is not set)");
         assert_eq!(find(vars(&[("FNVLAB_DATA_DIR", "")]), &[BASE_MASTER]).unwrap_err(), e, "an empty variable is unset");
     }
 
@@ -122,7 +122,7 @@ mod tests {
         std::fs::write(d.join("Data").join(BASE_MASTER), b"").unwrap();
         let data = d.join("Data");
         let s = data.to_str().unwrap();
-        assert_eq!(find(vars(&[("NVF_DATA", "/nowhere"), ("NVFOREVER_DATA", s)]), &[BASE_MASTER]).unwrap(), data);
+        assert_eq!(find(vars(&[("NVF_DATA", "/nowhere"), ("TES4FOREVER_DATA", s)]), &[BASE_MASTER]).unwrap(), data);
         let e = find(vars(&[("NVF_DATA", s)]), &[BASE_MASTER, "DeadMoney.esm"]).unwrap_err();
         assert!(e.starts_with("DeadMoney.esm is not in ") && e.ends_with("(from NVF_DATA)"), "{e}");
         let _ = std::fs::remove_dir_all(&d);

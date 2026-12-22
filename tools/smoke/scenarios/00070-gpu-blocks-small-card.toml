@@ -4,7 +4,7 @@ source = "#2754 (a 2 GB card ran out of GPU memory at the default settings): wit
 areas = ["renderer"]
 paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/dlss/mod.rs"]
 # The test aid's 700 MB is under what Goodsprings holds on foot (about 1,100 MB with small blocks), so the notice comes.
-env = { NVFOREVER_HOME = "gpu-blocks-home", NVF_PLAY_TEST_VRAM_MB = "700", NVF_PLAY_TEST_GOD = "1" }
+env = { TES4FOREVER_HOME = "gpu-blocks-home", NVF_PLAY_TEST_VRAM_MB = "700", NVF_PLAY_TEST_GOD = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages"]
 run_seconds = 30
 expect = [

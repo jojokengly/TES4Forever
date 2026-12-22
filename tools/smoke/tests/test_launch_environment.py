@@ -34,13 +34,13 @@ requires = {json.dumps(list(requires))}
 from pathlib import Path
 Path("started").write_text("owned child", encoding="utf-8")
 values = {key: os.environ.get(key) for key in
-          ("NVF_PLAY_TEST_CONSOLE", "NVFOREVER_HOME", "NVF_SMOKE_SCALAR", "NVF_PLAY_TEST_MUTE")}
+          ("NVF_PLAY_TEST_CONSOLE", "TES4FOREVER_HOME", "NVF_SMOKE_SCALAR", "NVF_PLAY_TEST_MUTE")}
 console = values["NVF_PLAY_TEST_CONSOLE"] or ""
 filename = re.search(r"<filename>(.*?)</filename>", console)
 if filename:
     path = Path(filename[1])
     values["texture"] = path.read_text(encoding="utf-8") if path.is_file() else None
-home = values["NVFOREVER_HOME"]
+home = values["TES4FOREVER_HOME"]
 if home:
     udf = Path(home) / "mods/NVSE/user_defined_functions/NVFInlineOperands/probe.txt"
     values["udf"] = udf.read_text(encoding="utf-8") if udf.is_file() else None
@@ -82,16 +82,16 @@ print(json.dumps(values))
             udf = home / "mods/NVSE/user_defined_functions/NVFInlineOperands/probe.txt"
             udf.parent.mkdir(parents=True)
             udf.write_text("authored UDF sentinel", encoding="utf-8")
-            launch, env = self.launch(out, {"NVFOREVER_HOME": "{env:" + variable + "}"}, [variable])
+            launch, env = self.launch(out, {"TES4FOREVER_HOME": "{env:" + variable + "}"}, [variable])
             with mock.patch.dict(os.environ, {variable: str(home)}):
                 self.assertEqual(run_launch(launch, env, None)[:2], (0, ""))
-            self.assertEqual(self.delivered(out)["NVFOREVER_HOME"], str(home))
+            self.assertEqual(self.delivered(out)["TES4FOREVER_HOME"], str(home))
             self.assertEqual(self.delivered(out)["udf"], "authored UDF sentinel")
 
     def test_absent_or_empty_opt_ins_skip_normally_and_direct_launch_starts_nothing(self):
         import argparse
         for variable, key in (("NVF_GLOBAL_IMAGE_METRICS_TEXTURE", "NVF_PLAY_TEST_CONSOLE"),
-                              ("NVF_PLAY_TEST_INLINE_SOURCE_HOME", "NVFOREVER_HOME")):
+                              ("NVF_PLAY_TEST_INLINE_SOURCE_HOME", "TES4FOREVER_HOME")):
             for value in (None, ""):
                 with self.subTest(variable=variable, value=value), tempfile.TemporaryDirectory() as tmp:
                     out = Path(tmp)

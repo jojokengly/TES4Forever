@@ -126,7 +126,7 @@ pixels (the font's glyphs start a little after their pen position).
   launchers, thrown weapons) open it; melee, unarmed and a holstered weapon leave it
   closed. The filled crosshair (something to use) does not open.
 - [design: owner 2026-10-25] The spread is a switch of the settings page's Gameplay group,
-  "Dynamic crosshair" (`dynamic-crosshair` in `NVForever.ini`), on by default; off, the
+  "Dynamic crosshair" (`dynamic-crosshair` in `TES4Forever.ini`), on by default; off, the
   arrows stay together whatever is drawn.
 - [observed: hud.md §14.4, 2026-10-29] The original's arrows stay together standing,
   walking and after three quick shots with the 9mm pistol: off is the original's look.
@@ -158,7 +158,7 @@ pixels (the font's glyphs start a little after their pen position).
   pictures are no longer read, so the cross shows with or without them.
 - Log: `reticle: gun cross (four bars)` and `reticle: arrows` when it changes.
 - [design: owner 2026-10-30] A row of the settings page's Gameplay group under Dynamic
-  crosshair, "Crosshair style" (`crosshair-style` in `NVForever.ini`), chooses between
+  crosshair, "Crosshair style" (`crosshair-style` in `TES4Forever.ini`), chooses between
   this cross (`Cross`, the default) and the arrows of §6 parting with the spread
   (`Arrows`). Log: `reticle: crosshair style Cross|Arrows`.
 

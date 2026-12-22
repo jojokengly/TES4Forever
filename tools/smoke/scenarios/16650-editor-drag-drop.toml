@@ -6,7 +6,7 @@ paths = ["engine/nvf-play/src/editor.rs", "engine/nvf-play/src/phys.rs"]
 # A bottle (base 0x0010A1F6) placed where the screen's centre points, raised 64, set
 # down again (about 64 back), the set-down undone, then dragged from below the centre to
 # the right of it: across only, its height kept.
-env = { NVFOREVER_HOME = "editor-home-drag", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor place 0010A1F6;17.5:editor move 0 0 64;17.8:FF000000.getpos z;18:editor drop;18.5:editor undo;19:editor drag 0.5 0.6 0.6 0.6;20:editor;20.5:close" }
+env = { TES4FOREVER_HOME = "editor-home-drag", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor place 0010A1F6;17.5:editor move 0 0 64;17.8:FF000000.getpos z;18:editor drop;18.5:editor undo;19:editor drag 0.5 0.6 0.6 0.6;20:editor;20.5:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 23
 expect = [

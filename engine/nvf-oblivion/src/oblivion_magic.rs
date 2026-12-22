@@ -4242,9 +4242,7 @@ mod tests {
     }
 
     fn make_runtime() -> (OblivionMagicRuntime, OblivionCharacterState) {
-        let mut ch = OblivionCharacterState::default();
-        ch.magicka_bonus = 500.0;
-        ch.magicka = 500.0;
+        let ch = OblivionCharacterState { magicka_bonus: 500.0, magicka: 500.0, ..Default::default() };
         let mut rt = OblivionMagicRuntime {
             data: Some(make_test_magic_data()),
             ..Default::default()
@@ -4534,9 +4532,7 @@ mod tests {
     fn all_145_mgef_signatures_execute_through_runtime() {
         let base_data = make_test_magic_data();
         for (idx, &sig) in ALL_OBLIVION_MGEF_SIGS.iter().enumerate() {
-            let mut ch = OblivionCharacterState::default();
-            ch.magicka_bonus = 500.0;
-            ch.magicka = 500.0;
+            let mut ch = OblivionCharacterState { magicka_bonus: 500.0, magicka: 500.0, ..Default::default() };
             let mut rt = OblivionMagicRuntime {
                 data: Some(base_data.clone()),
                 ..Default::default()
@@ -4762,11 +4758,13 @@ mod tests {
 
     #[test]
     fn p0_5_magic_snapshot_hydrate_reset_and_alchemy_tier_gmst() {
-        let mut rt = OblivionMagicRuntime::default();
-        rt.race = Some(PlayableRace::HighElf);
-        rt.birthsign = Some(BirthsignKind::Atronach);
-        rt.max_active_potions = 6;
-        rt.recharge_gold_mult = 1.5;
+        let mut rt = OblivionMagicRuntime {
+            race: Some(PlayableRace::HighElf),
+            birthsign: Some(BirthsignKind::Atronach),
+            max_active_potions: 6,
+            recharge_gold_mult: 1.5,
+            ..Default::default()
+        };
         rt.state.power_cooldowns.insert(FormId(0x0001_2345), 120.0);
         rt.state.stunted_magicka = true;
         rt.state.water_breathing = true;

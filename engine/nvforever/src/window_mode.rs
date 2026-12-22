@@ -1,7 +1,7 @@
 //! The window's mode: an ordinary window (`--window windowed`, the default) or borderless
 //! full screen on the display chosen in the Display group's "Monitor" row (the first
 //! display until one is chosen; `--window borderless`). The settings page's Display group
-//! switches it while the game runs (`settings.rs`), kept in `NVForever.ini` like every
+//! switches it while the game runs (`settings.rs`), kept in `TES4Forever.ini` like every
 //! switch. Alt+Enter flips the same row from anywhere in the game (#2209,
 //! `nvf_play::full_screen_key`). Each mode the primary window settles on is logged with the size
 //! its surface really has, and the size it was asked for when the two differ (#4381); the

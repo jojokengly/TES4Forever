@@ -2,7 +2,7 @@ name: nightly
 
 # The nightly channel (docs/design/nightly-channel.md, #7279): once a day, when `main`
 # changed and its `ci` passed, builds every program as release.yml does and publishes them
-# as a release of the code-free repository NVForever-Nightly, never of this one (shipped
+# as a release of the code-free repository TES4Forever-Nightly, never of this one (shipped
 # launchers read this repository's releases as news and update offers, §2). Nothing here
 # writes to this repository: no commits, no tags, no files.
 #
@@ -12,7 +12,7 @@ name: nightly
 #
 # The gate and the notes: tools/release/nightly.py. Only the publish job holds the
 # publishing token (NIGHTLY_PUBLISH_TOKEN, a fine-grained token with contents: write on
-# NVForever-Nightly alone); the build jobs, which run every dependency's build script, see
+# TES4Forever-Nightly alone); the build jobs, which run every dependency's build script, see
 # no token that can write anywhere (#1999).
 on:
   schedule:
@@ -33,14 +33,14 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  NIGHTLY_REPO: LootJunkieAzza/NVForever-Nightly
+  NIGHTLY_REPO: LootJunkieAzza/TES4Forever-Nightly
 
 jobs:
   # Decides whether to build: main moved since the newest nightly, and `ci` passed on it
   # (or, for a docs-only head, on the newest commit below it that changes built paths).
   # Always main's head, whichever branch a hand run names.
   gate:
-    if: github.repository == 'LootJunkieAzza/NVForever'
+    if: github.repository == 'LootJunkieAzza/TES4Forever'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -88,7 +88,7 @@ jobs:
     uses: ./.github/workflows/build.yml
     with:
       ref: ${{ needs.gate.outputs.head }}
-      archive_name: NVForever-nightly-${{ needs.gate.outputs.build_id }}
+      archive_name: TES4Forever-nightly-${{ needs.gate.outputs.build_id }}
       channel: nightly
       build_id: ${{ needs.gate.outputs.build_id }}
       git_commit: ${{ needs.gate.outputs.head }}
@@ -96,7 +96,7 @@ jobs:
       WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
 
-  # Publishes into NVForever-Nightly with its own token; this repository's token stays
+  # Publishes into TES4Forever-Nightly with its own token; this repository's token stays
   # read-only. Not a pre-release there, so that repository's /releases/latest is always
   # the newest nightly (what the launcher will read, §7). Then keeps the newest 7 (§4).
   publish:

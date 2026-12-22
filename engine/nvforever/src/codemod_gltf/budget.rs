@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn custom_limits_survive_preset_changes_and_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("NVForever.ini");
+        let path = dir.path().join("TES4Forever.ini");
         std::fs::write(&path,"[Settings]\ncodemod-asset-budget=invalid\ncodemod-gltf-max-texture-dim=99999\ncodemod-gltf-max-file-mb=NaN\n").unwrap();
         let start = || {
             let mut app = App::new();

@@ -34,7 +34,7 @@ from JIP LN's plugin) or unobserved edge cases (`[hypothesis]`):
   `engine/nvf-play/src/player.rs` (`SneakBoundingBox` resource, synced live into
   `PhysState::sneak_bounding_box_fix` by `sync_sneak_bounding_box`), placed under the
   existing `Gameplay › Game` category in `crates/nvf-settings-layout/src/lib.rs`,
-  persisted in `NVForever.ini` `[Settings]`, and **off by default** (`false`).
+  persisted in `TES4Forever.ini` `[Settings]`, and **off by default** (`false`).
 - **[design] Crouched height ratio (`CROUCH_HEIGHT_SCALE = 0.62`):**
   `fnv_phys::character::CROUCH_HEIGHT_SCALE` scales standing capsule height (`HEIGHT = 128.9`
   to `~79.9` game units for the player, and `standing_height * 0.62` for crouching human

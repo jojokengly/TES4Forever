@@ -457,7 +457,7 @@ impl DynamicInputRegistry {
 
 /// System running in `PlaySet::Input` after `mouse_look`: snapshots dynamic mod actions and axes once per frame.
 #[allow(clippy::too_many_arguments)]
-fn snapshot_dynamic_input(
+pub(crate) fn snapshot_dynamic_input(
     mut registry: ResMut<DynamicInputRegistry>,
     state: Res<State<PlayState>>,
     control_input: ControlInput,

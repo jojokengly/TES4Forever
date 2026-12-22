@@ -3,7 +3,7 @@ name = "drink-contest-win"
 source = "[design] docs/design/drink.md (the win stage): at the Prospector Saloon's bottle the test aid starts a contest of the player, steered well, against the two nearest people; the player wins, steps onto the stage, tap-dances in the one lit win shot, and the view comes back at the contest's end"
 areas = ["minigames"]
 paths = ["engine/nvf-play/src/drink_world.rs", "engine/nvf-play/src/emotes.rs", "engine/nvforever/src/drink_stage.rs", "crates/fnv-game/src/drink_table.rs"]
-env = { NVFOREVER_HOME = "drink-contest-win-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "2:on", NVF_PLAY_TEST_DRINK_TABLE = "6:42:3:2", NVF_PLAY_TEST_DRINK_SHOTS = "drink-win-shots" }
+env = { TES4FOREVER_HOME = "drink-contest-win-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "2:on", NVF_PLAY_TEST_DRINK_TABLE = "6:42:3:2", NVF_PLAY_TEST_DRINK_SHOTS = "drink-win-shots" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 120
 manual = "in target/smoke/drink-win-shots: drink_win.png and drink_board.png the player on the stage south-east of the marks, seen from the front and above, lit, tap-dancing, nobody in anybody, the camera in no wall"

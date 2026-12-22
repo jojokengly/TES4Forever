@@ -53,7 +53,7 @@ class CodeModCape(unittest.TestCase):
                 "import os, sys\nfrom pathlib import Path\n"
                 "args = sys.argv[1:]\n"
                 "assert (Path(args[args.index('--codemod')+1])/'mod.wasm').is_file()\n"
-                "home = Path(os.environ['NVFOREVER_HOME'])\n"
+                "home = Path(os.environ['TES4FOREVER_HOME'])\n"
                 "assert (home/'mods/NVFCapeSmoke.esp').is_file()\n"
                 "assert (home/'mods/meshes/nvf_smoke/cape.nif').is_file()\n"
                 "assert 'NVFCapeSmoke.esp' in args\n"

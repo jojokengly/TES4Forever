@@ -2775,6 +2775,10 @@ fn draw_notifications(
 
 // ---- Focused unit tests --------------------------------------------------------------
 
+fn first_render_substep(step: Option<Res<bevy::pbr::FirstRenderSubstep>>) -> bool {
+    step.is_none_or(|s| s.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2889,9 +2893,4 @@ mod tests {
         assert_eq!(activate_icon_rect(5), Rect::new(320.0, 0.0, 384.0, 64.0));
         assert_eq!(activate_icon_rect(99), Rect::new(704.0, 0.0, 768.0, 64.0));
     }
-}
-
-
-fn first_render_substep(step: Option<Res<bevy::pbr::FirstRenderSubstep>>) -> bool {
-    step.is_none_or(|s| s.0)
 }

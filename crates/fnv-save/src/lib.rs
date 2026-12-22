@@ -50,9 +50,9 @@ pub const SYSTEM_NAME: &str = "systemsave";
 pub enum SaveError {
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
-    #[error("{0}: not an NVForever save")]
+    #[error("{0}: not an TES4Forever save")]
     NotASave(PathBuf),
-    #[error("{0}: container version {1}, this NVForever reads {CONTAINER_VERSION}")]
+    #[error("{0}: container version {1}, this TES4Forever reads {CONTAINER_VERSION}")]
     Version(PathBuf, u32),
     #[error("{0}: {1}")]
     Json(PathBuf, serde_json::Error),

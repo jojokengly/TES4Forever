@@ -3,7 +3,7 @@ name = "save-theft-load"
 source = "#1608: a load judges nothing: karma stays as saved, no theft or pick-up sound for what the save holds as picked up"
 areas = ["save", "crime", "karma"]
 paths = ["engine/nvf-play/src/crime.rs", "engine/nvf-play/src/world_sounds.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/lib.rs", "engine/nvf-play/src/save.rs"]
-env = { NVFOREVER_HOME = "save-theft-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "14:player.getav karma;15:close" }
+env = { TES4FOREVER_HOME = "save-theft-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "14:player.getav karma;15:close" }
 args = ["--play", "--load", "smoke-theft", "--no-voice"]
 run_seconds = 19
 order = [[{ re = 'load: restored .*smoke-theft\.nvfsave', label = "the save is restored" }, { re = 'console: GetActorValue on player >> -5\.00', label = "the karma as saved" }]]

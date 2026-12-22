@@ -4,7 +4,7 @@ source = "owner todo 6 item 3 (2026-10-17): 2 s after the player dies the screen
 note = "killed at 10 s as death-cam-first; the fade starts 2 s of real time after the death and is black 4 s later; the slow motion runs meanwhile, so these are not game seconds"
 areas = ["combat", "camera"]
 paths = ["engine/nvforever/src/death_cam.rs", "engine/nvforever/src/imagespace.rs"]
-env = { NVFOREVER_HOME = "death-fade-recovery-delay-home", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "9:setgs fPlayerDeathReloadTime 120;9.5:close;10:player.killactor;11:close" }
+env = { TES4FOREVER_HOME = "death-fade-recovery-delay-home", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_CONSOLE = "9:setgs fPlayerDeathReloadTime 120;9.5:close;10:player.killactor;11:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 22
 expect = [

@@ -138,7 +138,7 @@ Not built: the icon beside the text, the two sounds, the blur of the world behin
 
 ## 5a. Drawn from its file (T15a)
 
-With `[UI] TileMenus=MessageMenu` (NVForever.ini, or the test aid
+With `[UI] TileMenus=MessageMenu` (TES4Forever.ini, or the test aid
 `NVF_PLAY_TEST_TILE_MENUS`) a message box is drawn from the game's `MessageMenu` tiles,
 not by §4's code (`engine/nvf-play/src/tiles/menus.rs`; ui-tile-tree.md §6.2). Off, the
 default, §4 stands. The panels of the other script menus (§4's placeholder) stay §4's.

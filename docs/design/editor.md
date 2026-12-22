@@ -115,7 +115,7 @@ The record picker's smoke `editor-find-place`, left unrun here, passed in the th
   GetBaseObject). The smoke homes (`target/smoke/editor-home*`) persist between runs (hence
   `NVF_PLAY_TEST_EDITOR_REPLACE`).
 - To rerun: build the engine (command above), then `python tools/smoke run --exe
-  F:/nvf-target/editor-engine/release/nvforever.exe --data "F:/SteamLibrary/steamapps/common/Fallout
+  F:/nvf-target/editor-engine/release/tes4forever.exe --data "F:/SteamLibrary/steamapps/common/Fallout
   New Vegas/Data" --area editor`.
 
 **Open tasks, in the order I'd take them**
@@ -273,7 +273,7 @@ turns and deletes. Smoke `editor-delete-undo` passes on 0x0010A206.
   records. `editor open <Name.esp>` checks the plugin as a save would and makes it the
   target. `editor save` without a name writes into the target, and a save with a name
   makes that plugin the target. The panel shows the target.
-- The last target is kept as `Target=` under `[Editor]` in the home's `NVForever.ini`.
+- The last target is kept as `Target=` under `[Editor]` in the home's `TES4Forever.ini`.
   The first `editor` of the next run opens it again and says so, or says why it can't.
 - Smoke `editor-open-write` (lists the plugins, refuses FalloutNV.esm, opens a new
   plugin, saves with no name) and `editor-open-last` (the next run reopens it and saves
@@ -438,7 +438,7 @@ which needs no writer and could start any time).
 | No-clip flight | console `tcl` (`player::NoClip`) | The editor camera's movement model |
 | Saves, including load into another load order | `crates/fnv-save`, save-load design | Checkpoints and roll back (§13.5); saves still loading after the edit plugin changes |
 | Plugin list and home folders | `<home>\plugins.txt`, `<home>\mods\` (install-layout.md) | Where edit plugins live and how they join the order |
-| Settings and controls in `NVForever.ini` | `[Settings]`, `[Controls]` | The editor's key and switches (§18) |
+| Settings and controls in `TES4Forever.ini` | `[Settings]`, `[Controls]` | The editor's key and switches (§18) |
 
 ### 2.2 Missing (the work)
 
@@ -752,7 +752,7 @@ the decoder reads back the new value.
 - On first entering in a run, the target plugin is chosen: "New plugin…", "Open…" (a list
   of the load order's plugins and `<home>\mods\`), or the last one used. Built for now
   as console commands: `editor open` lists, `editor open <Name.esp>` picks, and the last
-  one used (`[Editor] Target=` in `NVForever.ini`) is opened on the first entry.
+  one used (`[Editor] Target=` in `TES4Forever.ini`) is opened on the first entry.
 - On leaving: the reset choices (§3.4), unsaved changes remain in the session (saved to
   the session file, §17.3; nothing is lost by leaving without saving), the camera returns
   to the player.
@@ -787,7 +787,7 @@ the decoder reads back the new value.
 +---------------------------------------------------------------+
 ```
 
-Panels dock, collapse and remember their sizes per user (in `NVForever.ini` or a
+Panels dock, collapse and remember their sizes per user (in `TES4Forever.ini` or a
 `<home>\editor.toml`; §18).
 
 ### 6.4 Toolkit
@@ -1463,7 +1463,7 @@ entry into editor mode offers to restore it.
 
 ## 18. Settings and controls
 
-In `NVForever.ini`:
+In `TES4Forever.ini`:
 
 ```
 [Settings]
@@ -1583,7 +1583,7 @@ tool at once.
 ### 21.2 The owner's decisions (2026-11-01)
 
 1. **Locked behind an INI setting**: editor mode is in every build, allowed only with
-   `editor=1` under `[Settings]` in the home's `NVForever.ini` (built: `editor.rs`
+   `editor=1` under `[Settings]` in the home's `TES4Forever.ini` (built: `editor.rs`
    `allowed`; not a row of the settings page; smoke `editor-locked`).
 2. **Compatibility is a hard line**: every ESP the editor writes works everywhere from
    the base game to NVForever. §4.8's checks (read-back, xEdit, GECK, the original game)

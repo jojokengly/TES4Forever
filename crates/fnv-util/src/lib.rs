@@ -44,7 +44,7 @@ pub mod cp1252 {
 ///
 /// The code page is one setting for the whole process ([`set_code_page`], read by
 /// [`code_page`]), chosen once at the start before any text is read: NVForever's own
-/// `NVForever.ini` (`[Text] CodePage=`) or `NVF_CODE_PAGE`. Windows-1252 is the default,
+/// `TES4Forever.ini` (`[Text] CodePage=`) or `NVF_CODE_PAGE`. Windows-1252 is the default,
 /// so an English install reads exactly as it did. The Windows-125x pages round-trip
 /// all 256 single bytes. The single-byte glyph and input slots of 936 cover ASCII.
 /// UTF-8 uses Windows-1252 slots for the legacy bitmap fonts.
@@ -210,7 +210,7 @@ pub mod text {
     pub const ENV: &str = "NVF_CODE_PAGE";
 
     /// The code page a run is to use: `NVF_CODE_PAGE` if set, else `ini` (the
-    /// `[Text] CodePage` of NVForever.ini) if set, else Windows-1252; Err names a value
+    /// `[Text] CodePage` of TES4Forever.ini) if set, else Windows-1252; Err names a value
     /// that is no code page of [`CodePage::ALL`].
     pub fn chosen(ini: Option<&str>) -> Result<CodePage, String> {
         configured(ini).map(Option::unwrap_or_default)
@@ -234,7 +234,7 @@ pub mod text {
             (None, None) => return Ok(None),
         };
         CodePage::from_name(name).map(Some).ok_or_else(|| {
-            format!("{from}={name} is not a code page NVForever reads (1252, 1251, 1250, 936/GB18030/GBK or 65001/UTF-8)")
+            format!("{from}={name} is not a code page TES4Forever reads (1252, 1251, 1250, 936/GB18030/GBK or 65001/UTF-8)")
         })
     }
 

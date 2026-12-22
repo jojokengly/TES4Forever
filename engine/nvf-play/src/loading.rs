@@ -1778,7 +1778,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvf-location-load-screens-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
 
         let make_app = |ini_path: &std::path::Path| {
             let mut app = App::new();
@@ -1800,17 +1800,17 @@ mod tests {
         let row = &app.world().resource::<crate::settings::Settings>().list()[idx];
         assert_eq!(crate::settings::note_over_budget(row.note), None, "note must fit within 200-char budget");
 
-        // Live sync propagates to Loading::prefer_location and persists to NVForever.ini.
+        // Live sync propagates to Loading::prefer_location and persists to TES4Forever.ini.
         assert_eq!(crate::settings::flip(app.world_mut(), idx), Some(true));
         app.world_mut().run_system_once(sync_location_load_screens).unwrap();
         assert!(app.world().resource::<LocationLoadScreens>().0);
         assert!(app.world().resource::<Loading>().prefer_location);
         let ini = std::fs::read_to_string(&path).unwrap();
-        assert!(ini.contains("location-load-screens=1"), "persisted to NVForever.ini: {ini}");
+        assert!(ini.contains("location-load-screens=1"), "persisted to TES4Forever.ini: {ini}");
 
-        // 2. Next start loads ON from NVForever.ini.
+        // 2. Next start loads ON from TES4Forever.ini.
         let mut reloaded = make_app(&path);
-        assert!(reloaded.world().resource::<LocationLoadScreens>().0, "restored from NVForever.ini");
+        assert!(reloaded.world().resource::<LocationLoadScreens>().0, "restored from TES4Forever.ini");
 
         // 3. Flipping back off writes 0 and restores off on next start.
         let idx2 = reloaded.world().resource::<crate::settings::Settings>().index("location-load-screens").unwrap();
@@ -1818,7 +1818,7 @@ mod tests {
         let ini_off = std::fs::read_to_string(&path).unwrap();
         assert!(ini_off.contains("location-load-screens=0"), "off persisted: {ini_off}");
         let reloaded_off = make_app(&path);
-        assert!(!reloaded_off.world().resource::<LocationLoadScreens>().0, "off restored from NVForever.ini");
+        assert!(!reloaded_off.world().resource::<LocationLoadScreens>().0, "off restored from TES4Forever.ini");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

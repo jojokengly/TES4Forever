@@ -1079,7 +1079,7 @@ fn prepare(ui: &mut Ui, written: &mut Written) -> Tiled {
         return status;
     }
     if !own_tiles(ui) {
-        return Tiled::No("NVForever's own tiles were not made".into());
+        return Tiled::No("TES4Forever's own tiles were not made".into());
     }
     let Some(menu) = ui.menu(DIALOG_MENU) else { return Tiled::No(format!("{DIALOG_MENU} missing")) };
     if written.probed != Some(menu) {

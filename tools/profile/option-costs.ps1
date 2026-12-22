@@ -5,10 +5,10 @@
 #
 #   powershell -File tools/profile/option-costs.ps1 -Data "<Data>" [-Cells cells.csv] [-Loops 2]
 param(
-    # A home whose NVForever.ini has no [Settings]: stored settings win over --size, --msaa,
+    # A home whose TES4Forever.ini has no [Settings]: stored settings win over --size, --msaa,
     # --no-sun-shadows and the rest (docs/design/frame-rate-audit.md §1).
-    [string]$NvfHome = $env:NVFOREVER_HOME,
-    [string]$Exe = "F:/nvf-target/tracy/release/nvforever.exe",
+    [string]$NvfHome = $env:TES4FOREVER_HOME,
+    [string]$Exe = "F:/nvf-target/tracy/release/tes4forever.exe",
     [string]$Data = $env:NVF_DATA,
     [string]$Cells = "$PSScriptRoot/cells.csv",
     [string]$Out = "F:/nvf-target/option-costs",
@@ -18,7 +18,7 @@ param(
     [string]$Size = "1920x1080"
 )
 $ErrorActionPreference = "Stop"
-if ($NvfHome) { $env:NVFOREVER_HOME = $NvfHome } else { Write-Warning "no -NvfHome: the stored settings of your NVForever.ini win over this script's arguments" }
+if ($NvfHome) { $env:TES4FOREVER_HOME = $NvfHome } else { Write-Warning "no -NvfHome: the stored settings of your TES4Forever.ini win over this script's arguments" }
 $keys = "ambient-occlusion", "fine-shadows", "bloom", "sharpen", "anisotropic", "light-shafts", "water-reflections"
 $all = $keys -join ","
 $sets = [ordered]@{ "all on" = $all }

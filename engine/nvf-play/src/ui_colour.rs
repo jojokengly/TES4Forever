@@ -2,7 +2,7 @@
 //! and the one of the Pip-Boy's screens (`crate::interface::hud_rgb`, `pipboy_rgb`). Each
 //! is a row of named colours on the settings page (Amber, the default, a few others and
 //! Custom) over a slider for each of red, green and blue (0 to 255), kept in `[Settings]`
-//! of `NVForever.ini` like every row (`crate::settings`): `hud-colour=Amber`,
+//! of `TES4Forever.ini` like every row (`crate::settings`): `hud-colour=Amber`,
 //! `hud-red=1.00`, … The page's Defaults puts both back to amber.
 //!
 //! **Custom** [design: #1953]: the list always offers it. Taking it keeps the colour as it

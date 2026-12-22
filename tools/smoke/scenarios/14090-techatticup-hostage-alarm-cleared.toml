@@ -20,4 +20,4 @@ expect = [
   { json = "steps.*.error", count = 0, label = "techatticup-hostage-alarm-cleared: no step fails" },
   { json = "given_errors.*", count = 0, label = "techatticup-hostage-alarm-cleared: no given fails" },
 ]
-manual = "#2926: run by hand with NVFOREVER_LOG=fnv_game::crime=info; each hostage's 'assault alarm: faction 0x001400F9 ...' line reads victim none, 0 member(s) present and alive, and the members dead"
+manual = "#2926: run by hand with TES4FOREVER_LOG=fnv_game::crime=info; each hostage's 'assault alarm: faction 0x001400F9 ...' line reads victim none, 0 member(s) present and alive, and the members dead"

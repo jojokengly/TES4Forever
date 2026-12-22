@@ -82,9 +82,14 @@ pub fn generate(tree: &Tree) -> Geometry {
 }
 
 /// Per level: whether its 6007 angle is measured from the parent's axis
-/// ([`springs_from_stub`] or conifer axis-angle curves) rather than from the
-/// plane across the parent.
+/// ([`springs_from_stub`]) rather than from the plane across the parent.
 pub fn angle_from_axis(tree: &Tree) -> Vec<bool> {
+    (0..tree.levels.len()).map(|i| springs_from_stub(tree, i)).collect()
+}
+
+/// [`angle_from_axis`] for Oblivion's trees: conifer axis-angle curves read from the axis
+/// too. New Vegas keeps [`angle_from_axis`] (TES4Forever #14).
+pub fn angle_from_axis_tes4(tree: &Tree) -> Vec<bool> {
     let lv1_conifer = tree.levels.len() >= 3 && {
         let a = tree.levels[1].angle();
         let len_ratio_max = {
@@ -127,7 +132,7 @@ pub fn angle_from_axis(tree: &Tree) -> Vec<bool> {
 /// entries read from the plane): for the measuring aids of `crate::probe`, which hold the
 /// readings fixed while they edit other parameters.
 pub fn generate_with(tree: &Tree, from_axis: &[bool]) -> Geometry {
-    grow_tree(tree, from_axis, false)
+    grow_tree(tree, from_axis, false, false)
 }
 
 /// TES4 Oblivion SpeedTree generator (`B28` calibrated).
@@ -141,12 +146,20 @@ pub fn generate_with(tree: &Tree, from_axis: &[bool]) -> Geometry {
 /// - Aspect-ratio bounding (`<= 2.4`) to prevent degenerate paddle ribbons, and
 /// - Smooth spherical [`canopy_normals`] across the Oblivion crown.
 pub fn generate_tes4(tree: &Tree) -> Geometry {
-    let mut g = grow_tree(tree, &angle_from_axis(tree), true);
+    let mut g = grow_tree(tree, &angle_from_axis_tes4(tree), true, true);
     canopy_normals(&mut g.leaves);
     g
 }
 
-fn grow_tree(tree: &Tree, from_axis: &[bool], sprays: bool) -> Geometry {
+/// [`generate_tes4`] with no frond sprays: the same boughs and leaf count, for comparing
+/// the sprays with their attachment points.
+pub fn generate_tes4_without_sprays(tree: &Tree) -> Geometry {
+    grow_tree(tree, &angle_from_axis_tes4(tree), true, false)
+}
+
+/// `tes4`: Oblivion's readings (conifer angles, the leaf-density cut); off, the tree is
+/// New Vegas's, seed stream and geometry unchanged.
+fn grow_tree(tree: &Tree, from_axis: &[bool], tes4: bool, sprays: bool) -> Geometry {
     let mut g = Geometry::default();
     let mut rng = Rng::new(tree.seed);
     let trunk = &tree.levels[0];
@@ -163,17 +176,17 @@ fn grow_tree(tree: &Tree, from_axis: &[bool], sprays: bool) -> Geometry {
         let children = (lv.frequency.max(0.0) * avg_len).max(1.0);
         est_leaves *= children;
     }
-    let leaf_scale = if est_leaves > MAX_LEAVES as f32 * 0.85 {
+    let leaf_scale = if tes4 && est_leaves > MAX_LEAVES as f32 * 0.85 {
         ((MAX_LEAVES as f32 * 0.85) / est_leaves).clamp(0.05, 1.0)
     } else {
         1.0
     };
-    let leaf_area_boost = if sprays && leaf_scale < 0.999 {
+    let leaf_area_boost = if tes4 && sprays && leaf_scale < 0.999 {
         (1.0 / leaf_scale.sqrt()).clamp(1.0, 1.85)
     } else {
         1.0
     };
-    let mut budget = Budget { branches: MAX_BRANCHES, leaf_scale, leaf_area_boost, sprays };
+    let mut budget = Budget { branches: MAX_BRANCHES, leaf_scale, leaf_area_boost, sprays, tes4 };
     let at = Branch { li: 0, base: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], length, radius };
     grow(tree, from_axis, at, &mut rng, &mut g, &mut budget);
     light_leaves(&mut g.leaves);
@@ -202,6 +215,8 @@ pub const MAX_BRANCHES: usize = 50_000;
 /// What is left of the whole tree's limits besides the geometry's own counts.
 struct Budget {
     sprays: bool,
+    /// Oblivion's readings ([`grow_tree`]).
+    tes4: bool,
     branches: usize,
     /// Per-twig leaf density scale in `(0, 1]` when a dense tree would otherwise exceed
     /// `MAX_LEAVES` and starve its upper branches.
@@ -341,7 +356,9 @@ fn grow(tree: &Tree, from_axis: &[bool], b: Branch, rng: &mut Rng, g: &mut Geome
             // Deodar-style ascending conifer curves (`80°` at base -> `115°` at top) store
             // the complement from downward vertical; mirror to `180° - deg` so lower boughs
             // flare wider (`~98°`) and upper tiers tighten toward the conical apex (`~65°`).
-            let deg = if child == 1 && cl.angle().min >= 60.0 && cl.angle().at(1.0) > cl.angle().at(0.0) + 5.0 {
+            let deg = if !budget.tes4 {
+                raw_deg
+            } else if child == 1 && cl.angle().min >= 60.0 && cl.angle().at(1.0) > cl.angle().at(0.0) + 5.0 {
                 (180.0 - raw_deg).clamp(25.0, 115.0)
             } else if child == 2 && cl.angle().max <= 15.0 {
                 // Conifer needle-bearing twigs fan forward along their bough at 20°..38°.

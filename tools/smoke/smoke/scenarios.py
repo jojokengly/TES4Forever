@@ -12,7 +12,7 @@ suite.toml's tables:
 
 Each file of scenarios/ holds one `[[scenario]]` (see `Scenario`), named
 `<number>-<name>.toml` after it (`load_folder`, scenarios/README.md): the numbers give the
-order everything runs and is reported in, which scenarios sharing an NVFOREVER_HOME rely
+order everything runs and is reported in, which scenarios sharing an TES4FOREVER_HOME rely
 on (the one that writes the save before the one that loads it).
 
 A scenario's `expect_file` (a path from tools/smoke/, the scenario folder's parent) adds a

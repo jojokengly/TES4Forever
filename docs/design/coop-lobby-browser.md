@@ -220,7 +220,7 @@ address. The browser estimates instead:
 - **Title:** a text field; empty: "<name>'s game".
 - **Password:** a text field, empty for none, for either visibility. Typed characters are
   hidden, with a Show button. It is not remembered: each new lobby starts with none [design:
-  a password left in NVForever.ini would sit in plain text].
+  a password left in TES4Forever.ini would sit in plain text].
 - **Mods:** the code line stays; a public lobby also says "Listed in the server browser".
 
 **Guest, Join Lobby:** two tabs, **Code** (today's screen, plus a password box when the code's
@@ -248,7 +248,7 @@ lobby is locked) and **Browse**.
   example. Join goes on to the save choice, as a code does today.
 - **Rows this game cannot join:** greyed with the reason (another version, another load order)
   when Show all versions is on.
-- **Favourites:** kept in `NVForever.ini` `[Coop] Favourites=` as the hosts' key fingerprints.
+- **Favourites:** kept in `TES4Forever.ini` `[Coop] Favourites=` as the hosts' key fingerprints.
   A favourite host's new lobby is found again whatever its code. Favourites sort first.
 - **Empty list:** "No public lobbies right now. Host one, or join a friend's by code."
 

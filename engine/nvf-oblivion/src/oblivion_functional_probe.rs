@@ -1579,9 +1579,10 @@ fn test_chargen_pause(g: &mut fnv_game::Game<'_>) {
 fn close_all_menus_clears_every_blocking_menu() {
     let mut world = World::new();
     world.insert_resource(nvf_play::menu::ActiveMenu::default());
-    world.insert_resource(crate::oblivion_menu::live_submenus::OblivionSubmenuOverlay::default());
-    let mut opts = crate::oblivion_options::OblivionOptionsState::default();
-    opts.open = true;
+    world.insert_resource(
+        crate::oblivion_menu::live_submenus::OblivionSubmenuOverlay::default(),
+    );
+    let opts = crate::oblivion_options::OblivionOptionsState { open: true, ..Default::default() };
     world.insert_resource(opts);
     world.insert_resource(nvf_play::pause::Page::Settings { selected: None });
     world.insert_resource(nvf_play::pause::PageRequest(Some(

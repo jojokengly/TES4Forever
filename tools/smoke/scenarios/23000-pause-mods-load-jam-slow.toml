@@ -4,7 +4,7 @@ source = "issue #7900: pause-mods-load-jam on a machine slower than the start me
 note = "needs MCM and Just Assorted Mods in Data, as pause-mods-page-jam, and the save pause-mods-save-jam writes, so run them together"
 areas = ["ui", "menus", "scripts", "save"]
 paths = ["engine/nvf-play/src/script.rs", "crates/fnv-game/src/game.rs", "crates/fnv-game/src/start_frames.rs"]
-env = { NVFOREVER_HOME = "mcm-load-home", NVF_PLAY_TEST_START_MENU_LIMIT_MS = "0", NVF_PLAY_TEST_PAUSE = "10:24", NVF_PLAY_TEST_PAUSE_MENU = "11:mods,16:shot,18:back" }
+env = { TES4FOREVER_HOME = "mcm-load-home", NVF_PLAY_TEST_START_MENU_LIMIT_MS = "0", NVF_PLAY_TEST_PAUSE = "10:24", NVF_PLAY_TEST_PAUSE_MENU = "11:mods,16:shot,18:back" }
 args = ["--play", "--load", "smoke-mcm", "--no-voice", "--no-messages", "--plugins", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm", "ClassicPack.esm", "MercenaryPack.esm", "TribalPack.esm", "CaravanPack.esm", "The Mod Configuration Menu.esp", "JustAssortedMods.esp"]
 data_files = ["JustAssortedMods.esp"]
 run_seconds = 26

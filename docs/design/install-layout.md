@@ -8,9 +8,9 @@ beyond reading the game data.
 | Place | Example (Windows) | Who writes | Contents |
 |---|---|---|---|
 | **Original game** | `F:\SteamLibrary\steamapps\common\Fallout New Vegas` | Steam only | `Data\*.esm`, `*.bsa`, loose files: **read-only input** for NVForever |
-| **NVForever program** | `C:\Games\NVForever\` (any folder outside the game) | installer / you | `nvforever.exe`, `fnvtool.exe`, `schemas\` |
-| **NVForever home** | `Documents\My Games\NVForever\` (or the launcher's Home folder, or `NVFOREVER_HOME`; [Moving the home](#moving-the-home-6080)) | NVForever | `NVForever.ini`, `plugins.txt` (its own load order), `saves\`, `logs\` (run logs, crash reports), `mods\`, `themes\` (the launcher's player-made themes), `picture-loading` (while the launcher decodes a theme picture; a leftover one skips that picture once) |
-| NVForever cache | `%LOCALAPPDATA%\NVForever\cache\` (`<home>\cache` with a chosen home or `NVFOREVER_HOME`) | NVForever | generated LOD; can be deleted |
+| **NVForever program** | `C:\Games\NVForever\` (any folder outside the game) | installer / you | `tes4forever.exe`, `fnvtool.exe`, `schemas\` |
+| **NVForever home** | `Documents\My Games\NVForever\` (or the launcher's Home folder, or `TES4FOREVER_HOME`; [Moving the home](#moving-the-home-6080)) | NVForever | `TES4Forever.ini`, `plugins.txt` (its own load order), `saves\`, `logs\` (run logs, crash reports), `mods\`, `themes\` (the launcher's player-made themes), `picture-loading` (while the launcher decodes a theme picture; a leftover one skips that picture once) |
+| NVForever cache | `%LOCALAPPDATA%\NVForever\cache\` (`<home>\cache` with a chosen home or `TES4FOREVER_HOME`) | NVForever | generated LOD; can be deleted |
 
 The home is beside the original game's own `My Games\FalloutNV` (owner request
 2026-10-16), never inside it. The cache stays in Local AppData [our choice]: it can grow to
@@ -40,10 +40,10 @@ where MO2's hook shows the program its profile's list (next section).
 
 The game's folder comes from, in order:
 
-1. `--data` / `NVFOREVER_DATA` (developers and the smoke tests): never stored, never a
+1. `--data` / `TES4FOREVER_DATA` (developers and the smoke tests): never stored, never a
    dialog, so a scripted run fails instead of waiting.
-2. `NVForever.ini` in the home (an existing file whose name differs only in case, such as
-   `nvforever.ini` on a case-sensitive system, is the one read and written;
+2. `TES4Forever.ini` in the home (an existing file whose name differs only in case, such as
+   `tes4forever.ini` on a case-sensitive system, is the one read and written;
    `EngineHome::config_file`):
    ```ini
    [Game]
@@ -58,8 +58,8 @@ The game's folder comes from, in order:
 A stored folder that no longer works (moved, files missing) brings back the picker with the
 reason. Saving the INI changes only `Path` and keeps other lines and comments.
 
-A player's start is `nvforever.exe` with no arguments (double-clicked, or through
-`tools/release/nvforever.cmd` / `.sh`): the folder comes from step 2 or 3, then the game
+A player's start is `tes4forever.exe` with no arguments (double-clicked, or through
+`tools/release/tes4forever.cmd` / `.sh`): the folder comes from step 2 or 3, then the game
 opens on its main menu, as `--play --menu` (the rule and its list of world and mode
 arguments: `engine/nvforever/src/main.rs`, `MODE_ARGS`). The schemas are read from
 `schemas/` beside the program when they are there, as in the release archive.
@@ -127,9 +127,9 @@ SIntroMovie=
 
 The launcher's Mods page writes these two lines for the player with one box (launcher.md,
 Mods). Both are read once at start and never written by the game; unattended runs read them only under their
-own `NVFOREVER_HOME`.
+own `TES4FOREVER_HOME`.
 
-These lines go in NVForever's own `NVForever.ini`, not the original's
+These lines go in NVForever's own `TES4Forever.ini`, not the original's
 `Fallout.ini` / `FalloutCustom.ini` (NVForever never reads or writes those — see above), and
 the start quest must be in NVForever's own load order. A quest named here but not loaded
 (e.g. TTW's `001FFFF8` when Tale of Two Wastelands is not turned on in `<home>\plugins.txt`)
@@ -198,7 +198,7 @@ the home elsewhere: the launcher's Game folder page has a **Home folder** row
 (launcher.md). The code is `crates/fnv-install/src/home_location.rs` and
 `crates/nvf-launcher/src/home_folder.rs`.
 
-**Where the choice is kept** [design]. `NVForever.ini` is in the home, so it cannot say
+**Where the choice is kept** [design]. `TES4Forever.ini` is in the home, so it cannot say
 where the home is. The choice is one line, the home's absolute path, in
 `home-location.txt` in the per-user local data folder: `%LOCALAPPDATA%\NVForever` on
 Windows, `~/Library/Application Support/NVForever` on macOS, `$XDG_DATA_HOME/nvforever` or
@@ -209,7 +209,7 @@ the default.
 
 **Lookup order** (`EngineHome::default_root`, `home_location::resolve`; a unit test keeps it):
 
-1. `NVFOREVER_HOME`, when set and not empty. Developers and the smoke tests are
+1. `TES4FOREVER_HOME`, when set and not empty. Developers and the smoke tests are
    unchanged, and the launcher shows the variable as the source and offers no change.
 2. The folder `home-location.txt` names, when it is an absolute path to a folder that
    exists.
@@ -219,7 +219,7 @@ A file naming a folder that is gone (an unplugged drive) or a line that is not a
 path is **not followed**: no new empty home is made there. The default is used; the game
 logs a warning at start (`engine/nvforever/src/setup.rs`) and the launcher's row says so
 and offers Change… or Reset to default. With a chosen home the cache is `<home>\cache`, as
-with `NVFOREVER_HOME`; the default home keeps it in the local data folder. The earlier
+with `TES4FOREVER_HOME`; the default home keeps it in the local data folder. The earlier
 builds' home (`%LOCALAPPDATA%\NVForever`) is adopted only into the default home.
 
 **Refused homes** (`home_location::check_new_home`): a path that is not absolute; a folder
@@ -227,7 +227,7 @@ inside the game install or holding it; a folder overlapping the original game's
 `My Games\FalloutNV` or `%LOCALAPPDATA%\FalloutNV` (the same rules as `check_separation`);
 a folder inside the current home or holding it (a copy into itself). The launcher also
 refuses a move while the game, a benchmark or a mod install runs, and under
-`NVFOREVER_HOME`. The reason is shown.
+`TES4FOREVER_HOME`. The reason is shown.
 
 **Copy, not move** [design]. The player chooses between copying the current home into the
 new folder and starting empty there. The copy takes every file and folder of the home
@@ -250,7 +250,7 @@ since most of its pages hold state read from the home.
 - `guard_write` is the gatekeeper for every file NVForever writes; it refuses paths inside
   the game install or the original user folder. `fnvtool bsa extract` already uses it.
 - `fnvtool setup --game <folder>` creates the home and records the game location in
-  `NVForever.ini`, refusing overlapping layouts and installs that lack required files;
+  `TES4Forever.ini`, refusing overlapping layouts and installs that lack required files;
   `fnvtool paths` prints the resolved layout, the separation check, missing files and the
   add-ons present.
 
@@ -268,4 +268,4 @@ there yet: pass `--data` or write the INI).
 ## Not yet handled
 
 - Symlinks/junctions are resolved by canonicalization only for paths that exist.
-- No in-game way to change the game folder; edit or delete `NVForever.ini`.
+- No in-game way to change the game folder; edit or delete `TES4Forever.ini`.

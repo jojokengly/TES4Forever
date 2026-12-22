@@ -3,7 +3,7 @@ name = "softlock-hh-daniel-side-load"
 source = "issue #7008 (\"including after loading a save made during that wait\"): the second half of softlock-hh-daniel-side-save's round trip: the timer goes on from the save and Joshua greets the player at the Pine Creek marker"
 areas = ["quests", "save"]
 paths = ["crates/fnv-game/src/ai.rs", "crates/fnv-game/src/functions/ai_state.rs", "crates/fnv-game/src/functions/actor.rs", "crates/fnv-ai/src/carry.rs", "engine/nvforever/src/residents.rs"]
-env = { NVFOREVER_HOME = "hh-daniel-side-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SOFTLOCK_SECS = "20" }
+env = { TES4FOREVER_HOME = "hh-daniel-side-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SOFTLOCK_SECS = "20" }
 args = ["--play", "--load", "hh-daniel-side", "--no-voice", "--no-messages"]
 run_seconds = 70
 order = [[

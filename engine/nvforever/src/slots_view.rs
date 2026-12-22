@@ -545,7 +545,7 @@ fn drums(
                         views.reel = Some(reel_model(&mut models));
                         match views.reel.as_ref().and_then(Option::as_ref) {
                             Some(r) => info!("slots view: the reel model has {} faces (radius {:.2}, width {:.2})", r.faces, r.radius, r.width),
-                            None => info!("slots view: no reel model ({REEL_MODEL}); the drums are NVForever's own"),
+                            None => info!("slots view: no reel model ({REEL_MODEL}); the drums are TES4Forever's own"),
                         }
                     }
                     let reel = views.reel.as_ref().and_then(Option::as_ref);
@@ -565,7 +565,7 @@ fn drums(
                         fit.width,
                         spin.reel.len(),
                         if fit.arm.is_some() { "found" } else { "none" },
-                        if reel.is_some_and(|r| r.faces == 2 * spin.reel.len()) { "as the reel model" } else { "NVForever's own" }
+                        if reel.is_some_and(|r| r.faces == 2 * spin.reel.len()) { "as the reel model" } else { "TES4Forever's own" }
                     );
                     BUILT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     let holder = if fit.how.starts_with("the cabinet") { fit.parent } else { holder };

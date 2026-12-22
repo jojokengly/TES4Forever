@@ -1,10 +1,10 @@
 //! Where the original game is, and whether it has the files NVForever needs
 //! (docs/design/install-layout.md, "First start").
 //!
-//! The game folder comes from, in order: `--data` / `NVFOREVER_DATA` (developers and the
+//! The game folder comes from, in order: `--data` / `TES4FOREVER_DATA` (developers and the
 //! smoke tests; never stored, and never a dialog, so a scripted run fails instead of
 //! waiting), the game Mod Organizer 2's instance manages when MO2 started NVForever
-//! (`fnv_install::mo2::game_dir`; never stored), the home's `NVForever.ini`, else the player chooses the folder in a dialog:
+//! (`fnv_install::mo2::game_dir`; never stored), the home's `TES4Forever.ini`, else the player chooses the folder in a dialog:
 //! the game's own folder, the one holding `Data` (e.g.
 //! `F:\SteamLibrary\steamapps\common\Fallout New Vegas`; its `Data` folder is accepted
 //! too). A chosen folder is stored in the INI for later starts. Whatever the source, the
@@ -12,7 +12,7 @@
 //! NVForever's home and executable (`fnv_install::check_separation`); otherwise the game
 //! does not start and says what is wrong.
 //!
-//! The home (`Documents\My Games\NVForever` on Windows) is made here, and on its first
+//! The home (`Documents\My Games\TES4Forever` on Windows) is made here, and on its first
 //! start the settings and saves of an earlier build's home (`%LOCALAPPDATA%\NVForever`)
 //! are copied into it (`fnv_install::EngineHome::adopt_legacy`).
 //!
@@ -44,7 +44,7 @@ fn validate(dir: &Path, home: &EngineHome) -> Result<GameInstall, String> {
     Ok(game)
 }
 
-/// The game install to run with (module notes). `cli` is `--data` / `NVFOREVER_DATA`.
+/// The game install to run with (module notes). `cli` is `--data` / `TES4FOREVER_DATA`.
 pub fn game_install(cli: Option<&Path>, benchmark: bool) -> Result<GameInstall, String> {
     // The launcher's Home folder setting names a folder that is gone (an unplugged drive):
     // no new empty home is made there; the default is used and the log says so (#6080).
@@ -54,7 +54,7 @@ pub fn game_install(cli: Option<&Path>, benchmark: bool) -> Result<GameInstall, 
             gone.display()
         );
     }
-    let home = EngineHome::user().ok_or("no folder for NVForever's settings and saves could be found (set NVFOREVER_HOME)")?;
+    let home = EngineHome::user().ok_or("no folder for TES4Forever's settings and saves could be found (set TES4FOREVER_HOME)")?;
     if benchmark {
         // A benchmark process makes only what it writes into: the home, its run log's and
         // cache's folders. No saves or mods folder, and nothing brought over from an earlier
@@ -107,7 +107,7 @@ pub fn game_install(cli: Option<&Path>, benchmark: bool) -> Result<GameInstall, 
 }
 
 /// The code page of the game's text for this run (`fnv_util::text::chosen`, #1439):
-/// `NVF_CODE_PAGE`, else `[Text] CodePage` of the home's NVForever.ini, else
+/// `NVF_CODE_PAGE`, else `[Text] CodePage` of the home's TES4Forever.ini, else
 /// Windows-1252. Set before any of the game's text is read. The flag says whether one of
 /// the two named it; when neither did, [`guess_code_page`] may change it once the
 /// plugins are open. Read the optional CJK font path from the same INI.
@@ -129,7 +129,7 @@ pub fn guess_code_page(plugins: &[fnv_esm::Plugin]) -> bool {
     let g = fnv_esm::text_guess::guess(plugins);
     let Some(c) = g.code_page else { return false };
     eprintln!(
-        "setup: game text read as {c}, found in the plugins' text ({}); set [Text] CodePage in NVForever.ini to choose another",
+        "setup: game text read as {c}, found in the plugins' text ({}); set [Text] CodePage in TES4Forever.ini to choose another",
         g.supporting_plugins().join(", ")
     );
     fnv_util::text::set_code_page(c);
@@ -161,17 +161,17 @@ pub fn use_code_page(page: fnv_util::text::CodePage) {
 /// language of the game's text (#1948,
 /// `fnv_util::words::follow_code_page`): chosen and said in the log when the run's code
 /// page names a language and its file was read. Runs after the code page is settled and
-/// before NVForever.ini's rows are applied, so a `language=` there wins.
+/// before TES4Forever.ini's rows are applied, so a `language=` there wins.
 pub fn follow_text_language(steam: Option<(fnv_util::text::CodePage, Option<&'static str>)>) {
     let page = fnv_util::text::code_page();
     if let Some((steam_page, Some(id))) = steam.filter(|s| s.0 == page) {
         if let Some(id) = fnv_util::words::follow_language(id) {
-            eprintln!("setup: NVForever's own words in {id}, the language Steam installed the game in ({steam_page}); set language in NVForever.ini or on the settings page to choose another");
+            eprintln!("setup: TES4Forever's own words in {id}, the language Steam installed the game in ({steam_page}); set language in TES4Forever.ini or on the settings page to choose another");
             return;
         }
     }
     if let Some(id) = fnv_util::words::follow_code_page(page) {
-        eprintln!("setup: NVForever's own words in {id}, the language of the game's text ({page}); set language in NVForever.ini or on the settings page to choose another");
+        eprintln!("setup: TES4Forever's own words in {id}, the language of the game's text ({page}); set language in TES4Forever.ini or on the settings page to choose another");
     }
 }
 
@@ -196,11 +196,11 @@ pub fn install_fonts(game: &GameInstall, cjk_font_path: Option<PathBuf>) {
 }
 
 #[cfg(windows)]
-const INTRO: &str = "Welcome to NVForever.\n\n\
-    NVForever runs on your own copy of Fallout: New Vegas and only reads its files; it never \
-    changes the game's folder.\n\n\
-    Choose the game's folder next: the one that holds FalloutNV.exe and the Data folder, \
-    for example\nF:\\SteamLibrary\\steamapps\\common\\Fallout New Vegas\n\n\
+const INTRO: &str = "Welcome to TES4Forever.\n\n\
+    TES4Forever runs on your own copy of Oblivion or Fallout: New Vegas and only reads its files; \
+    it never changes the game's folder.\n\n\
+    Choose the game's folder next: the one that holds Oblivion.exe or FalloutNV.exe and the Data folder, \
+    for example\nF:\\SteamLibrary\\steamapps\\common\\Oblivion\n\n\
     It is remembered for later starts.";
 
 /// Usual places of the game, to open the folder dialog at [our choice: Steam's default
@@ -223,10 +223,10 @@ fn likely_start() -> Option<std::path::PathBuf> {
 fn ask(home: &EngineHome, problem: Option<String>) -> Result<GameInstall, String> {
     use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
     let confirm = |level: MessageLevel, text: &str| {
-        let r = MessageDialog::new().set_title("NVForever").set_level(level).set_description(text).set_buttons(MessageButtons::OkCancel).show();
+        let r = MessageDialog::new().set_title("TES4Forever").set_level(level).set_description(text).set_buttons(MessageButtons::OkCancel).show();
         matches!(r, MessageDialogResult::Ok)
     };
-    let cancelled = || format!("no Fallout: New Vegas folder was chosen; NVForever needs one (it is stored in {})", home.config_file().display());
+    let cancelled = || format!("no Fallout: New Vegas folder was chosen; TES4Forever needs one (it is stored in {})", home.config_file().display());
     let (level, text) = match &problem {
         Some(p) => (MessageLevel::Warning, format!("{p}\n\nChoose the game's folder again.")),
         None => (MessageLevel::Info, INTRO.to_string()),
@@ -279,7 +279,7 @@ pub fn plugin_list(game: &GameInstall) -> Result<Vec<String>, String> {
         eprintln!("setup: plugins: {}", s.load.join(", "));
         return Ok(s.load);
     }
-    let home = EngineHome::user().ok_or("no folder for NVForever's settings and saves could be found (set NVFOREVER_HOME)")?;
+    let home = EngineHome::user().ok_or("no folder for TES4Forever's settings and saves could be found (set TES4FOREVER_HOME)")?;
     let file = home.plugins_file();
     let s = fnv_install::plugins::sync(&home, game).map_err(|e| e.to_string())?;
     if s.written {

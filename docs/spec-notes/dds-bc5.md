@@ -75,7 +75,7 @@ files under `textures/`; files at the root do not enter its asset namespace.
 
 [hypothesis: engineering policy] `NVF_PLAY_TEST_BC5_FIELD=1` installs the field
 in the existing normal material plugin. It requires an explicit QA
-`NVFOREVER_HOME`. Its `bc5-field-output` parent may already exist; each
+`TES4FOREVER_HOME`. Its `bc5-field-output` parent may already exist; each
 invocation atomically reserves a new run child beneath it (time/process identity
 plus a bounded collision suffix). An existing non-directory or symlink parent
 is refused. Prior runs and legacy files directly in the parent are preserved.

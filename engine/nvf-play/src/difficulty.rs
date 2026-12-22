@@ -1,5 +1,5 @@
 //! The game's difficulty in play (docs/spec-notes/difficulty.md): a row of the settings
-//! page's Gameplay group (kept in `NVForever.ini` as every row is) and the console's
+//! page's Gameplay group (kept in `TES4Forever.ini` as every row is) and the console's
 //! `SetGameDifficulty` / `GetGameDifficulty`. The rules are `fnv_game::difficulty`'s;
 //! this keeps the chosen level and hands it to the running game each frame (the game is
 //! made after the settings are read, and again for a loaded save).

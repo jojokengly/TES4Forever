@@ -154,8 +154,8 @@ class SharedBuild(unittest.TestCase):
 
     def test_the_archive_names_keep_their_forms(self):
         # The launcher finds a release's archive by name (docs/design/launcher.md).
-        self.assertIn("      archive_name: NVForever-${{ inputs.tag || github.ref_name }}\n", read("release.yml"))
-        self.assertIn("      archive_name: NVForever-nightly-${{ needs.gate.outputs.build_id }}\n", read("nightly.yml"))
+        self.assertIn("      archive_name: TES4Forever-${{ inputs.tag || github.ref_name }}\n", read("release.yml"))
+        self.assertIn("      archive_name: TES4Forever-nightly-${{ needs.gate.outputs.build_id }}\n", read("nightly.yml"))
         self.assertIn('name="${ARCHIVE_NAME}-${{ matrix.target }}"', self.BUILD)
 
 

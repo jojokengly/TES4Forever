@@ -2139,7 +2139,7 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
     let dir = std::env::temp_dir().join(format!("nvf-qtt-short-keys-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("NVForever.ini");
+    let path = dir.join("TES4Forever.ini");
 
     let make_app = |ini_path: &std::path::Path| {
         let mut app = App::new();
@@ -2167,11 +2167,11 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
     assert!(app.world().resource::<QuantitySelectShortKeys>().0);
     assert!(app.world().resource::<ActiveMenu>().0.as_ref().unwrap().qtt_select_short_keys);
     let ini = std::fs::read_to_string(&path).unwrap();
-    assert!(ini.contains("quantity-select-short-keys=1"), "persisted to NVForever.ini: {ini}");
+    assert!(ini.contains("quantity-select-short-keys=1"), "persisted to TES4Forever.ini: {ini}");
 
-    // 2. Next start loads the persisted ON value from NVForever.ini.
+    // 2. Next start loads the persisted ON value from TES4Forever.ini.
     let mut reloaded = make_app(&path);
-    assert!(reloaded.world().resource::<QuantitySelectShortKeys>().0, "restored from NVForever.ini");
+    assert!(reloaded.world().resource::<QuantitySelectShortKeys>().0, "restored from TES4Forever.ini");
 
     // 3. Flipping back off writes 0 and restores off on next start.
     let idx2 = reloaded.world().resource::<crate::settings::Settings>().index("quantity-select-short-keys").unwrap();
@@ -2179,7 +2179,7 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
     let ini_off = std::fs::read_to_string(&path).unwrap();
     assert!(ini_off.contains("quantity-select-short-keys=0"), "off persisted: {ini_off}");
     let reloaded_off = make_app(&path);
-    assert!(!reloaded_off.world().resource::<QuantitySelectShortKeys>().0, "off restored from NVForever.ini");
+    assert!(!reloaded_off.world().resource::<QuantitySelectShortKeys>().0, "off restored from TES4Forever.ini");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

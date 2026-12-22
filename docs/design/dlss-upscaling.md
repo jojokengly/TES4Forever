@@ -351,7 +351,7 @@ copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
   other status or size, and the download fails. A connect and a per-read timeout, and each
   answer's body a bound scaled by its size (a minute plus a second per 8 KiB), so a trickling
   server cannot hold the download for ever. Test aid: `NVF_DLSS_DOWNLOAD_URL`, taken only in
-  developer runs (`--data` / `NVFOREVER_DATA`) and only for `http` on this machine
+  developer runs (`--data` / `TES4FOREVER_DATA`) and only for `http` on this machine
   (`127.0.0.1`, `localhost`, `[::1]`), with every pin still checked. NVForever's own message for a refused
   redirect names only its scheme and host, never its signed path or query; HTTP trace logging
   of the HTTP library itself (`RUST_LOG=ureq=trace`, off by default) prints whole addresses
@@ -398,7 +398,7 @@ copying them by hand; the manual way stays ([dlss.md](../dlss.md)).
   creating its folder, logs a refusal and opens nothing.
 - **Developer test aids only.** `NVF_PLAY_TEST_DLSS_DOWNLOAD` (`accept`, `cancel`,
   `cancel-at:<seconds>` and `clear`) and `NVF_DLSS_DOWNLOAD_URL` use the same developer-run
-  flag as player reports (`reports::decide`: `--data` / `NVFOREVER_DATA` supplied). In a
+  flag as player reports (`reports::decide`: `--data` / `TES4FOREVER_DATA` supplied). In a
   normal player run the aids are ignored with one warning. The smoke runner always supplies
   `--data` (`tools/smoke/smoke/runner.py:614`), so its download scenarios keep their aids.
 - **After it.** The settings' DLSS entry reads "DLSS (restart)" (`upscaler::state_now` sees

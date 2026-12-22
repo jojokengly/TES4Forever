@@ -7,8 +7,8 @@
     NVF_PLAY_TEST_* test aids for the run only, prints the command line and runs the game
     in this window (its log goes to the console and to %LOCALAPPDATA%\NVForever\logs).
 
-    Data folder:  -Data, else $env:NVFOREVER_DATA, else the Steam install.
-    Executable:   -Exe, else $env:NVF_EXE, else <repo>\engine\target\release\nvforever.exe.
+    Data folder:  -Data, else $env:TES4FOREVER_DATA, else the Steam install.
+    Executable:   -Exe, else $env:NVF_EXE, else <repo>\engine\target\release\tes4forever.exe.
 
 .EXAMPLE
     . .\tools\play\NVForever.ps1
@@ -21,16 +21,16 @@ $script:SteamData = 'C:\Program Files (x86)\Steam\steamapps\common\Fallout New V
 function Resolve-NVFData {
     param([string]$Data)
     if ($Data) { return $Data }
-    if ($env:NVFOREVER_DATA) { return $env:NVFOREVER_DATA }
+    if ($env:TES4FOREVER_DATA) { return $env:TES4FOREVER_DATA }
     if (Test-Path $script:SteamData) { return $script:SteamData }
-    throw "Game Data folder not found: pass -Data or set NVFOREVER_DATA."
+    throw "Game Data folder not found: pass -Data or set TES4FOREVER_DATA."
 }
 
 function Resolve-NVFExe {
     param([string]$Exe)
     if ($Exe) { return $Exe }
     if ($env:NVF_EXE) { return $env:NVF_EXE }
-    return (Join-Path $script:RepoRoot 'engine\target\release\nvforever.exe')
+    return (Join-Path $script:RepoRoot 'engine\target\release\tes4forever.exe')
 }
 
 function Build-NVForever {

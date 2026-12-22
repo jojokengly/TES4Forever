@@ -43,8 +43,8 @@ engineering choices (`[design]`) or unobserved assumptions about the original pl
     files may override NVForever-owned tweak settings at startup. In `nvf-play`,
     `TweaksPlugin` applies recognized modular `Tweaks\INIs\*.ini` overrides to
     `TweakSettings` (both `TweakSettings::game` and engine-side fields) in `PostStartup`
-    before `crate::settings::apply_stored` reads `NVForever.ini`. Explicit player choices
-    saved in `NVForever.ini` therefore always win over mod-shipped modular INI defaults,
+    before `crate::settings::apply_stored` reads `TES4Forever.ini`. Explicit player choices
+    saved in `TES4Forever.ini` therefore always win over mod-shipped modular INI defaults,
     while unmentioned tweaks take the modular INI values.
   - In headless `fnv-game` (`Game::new`), modular `Tweaks\INIs\*.ini` overrides apply
     onto `Game::tweaks`.

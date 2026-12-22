@@ -161,7 +161,7 @@ fn no_two_nvforever_slots_share_a_number() {
             }
         }
     }
-    assert!(!owners.is_empty(), "no NVForever mesh view binding found above Bevy's {bevy_top}");
+    assert!(!owners.is_empty(), "no TES4Forever mesh view binding found above Bevy's {bevy_top}");
     for (binding, by) in &owners {
         let distinct: BTreeSet<&str> = by.iter().map(|o| o.split(" (").next().unwrap()).collect();
         if distinct.len() > 1 {
@@ -204,7 +204,7 @@ fn no_two_nvforever_slots_share_a_number() {
 
     assert!(
         failures.is_empty(),
-        "slots shared (give the newer feature the next free number in engine/vendor/README.md \"Slots NVForever takes\"):\n{}",
+        "slots shared (give the newer feature the next free number in engine/vendor/README.md \"Slots TES4Forever takes\"):\n{}",
         failures.join("\n")
     );
 }

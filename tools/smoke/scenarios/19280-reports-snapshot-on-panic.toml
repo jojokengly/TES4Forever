@@ -4,7 +4,7 @@ source = "#2055, docs/design/player-reports.md sections 4.2 and 4.3: with report
 areas = ["reports", "crash"]
 paths = ["engine/nvforever/src/reports/snapshot.rs", "engine/nvforever/src/reports/anomaly.rs"]
 # The snapshot is rebuilt every 5 s; the panic comes 12 s after the first frame.
-env = { NVFOREVER_HOME = "reports-snapshot-home", NVF_REPORTS = "1", NVF_PLAY_TEST_PANIC = "12" }
+env = { TES4FOREVER_HOME = "reports-snapshot-home", NVF_REPORTS = "1", NVF_PLAY_TEST_PANIC = "12" }
 args = ["--play", "--cell", "Goodsprings"]
 run_seconds = 25
 expect = [

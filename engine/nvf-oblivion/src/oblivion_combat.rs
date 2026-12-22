@@ -87,6 +87,10 @@ impl Plugin for OblivionCombatPlugin {
                 (sync_oblivion_combat_from_world, sync_oblivion_encumbrance_and_fatigue)
                     .chain()
                     .in_set(PlaySet::Input)
+                    // Zeroes the frame's MoveIntent when the player cannot move, so it runs
+                    // once the frame's input is read and after the code mods' input snapshot
+                    // (play_schedule test).
+                    .in_set(nvf_play::player::InputReadSet)
                     .run_if(in_state(PlayState::Playing))
                     .run_if(nvf_assets::data::oblivion_game)
                     .run_if(crate::world_unheld),
@@ -2523,6 +2527,80 @@ fn step_oblivion_arrows(
     active.arrows = keep;
 }
 
+// [documented: UESP Oblivion Weapons, Silver Longsword 0002521F]
+// [design] Use the same immunity predicate as the swing resolver, so the
+// pilot need not wait through a zero-damage attack cycle. Only supply gear
+// in god mode; otherwise the sword must already be carried.
+const SILVER_LONGSWORD: FormId = FormId(0x2521f);
+
+pub(crate) fn equip_silver(world: &mut fnv_sim::World<'_>, supply: bool) -> bool {
+    let player = FormId::PLAYER_REF;
+    let sword = SILVER_LONGSWORD;
+    if world.forms.sig(sword) != Some(*b"WEAP") {
+        return false;
+    }
+    if world
+        .equipment(player)
+        .is_some_and(|items| items.contains(&sword))
+    {
+        return true;
+    }
+    if world.item_count(player, sword).unwrap_or_default() == 0
+        && (!supply || world.add_item(player, sword, 1).is_err())
+    {
+        return false;
+    }
+    let equipped = world.equip(player, sword).is_ok();
+    if equipped {
+        bevy::log::info!("pilot: equipped silver longsword against normal weapon resistance");
+    }
+    equipped
+}
+
+pub fn pilot_attack_reach(
+    sim: &mut SimState,
+    script: &ScriptState,
+    target: FormId,
+    supply: bool,
+    no_damage: bool,
+) -> f32 {
+    // The ordinary pilot damage window also catches localized creature names.
+    if no_damage || is_target_ethereal(Some(sim), Some(script), target) {
+        equip_silver(&mut sim.world, supply);
+    }
+    pilot_melee_reach(&mut sim.world, supply)
+}
+
+// Pilot firearms are Fallout forms. TES4 god-mode runs use a real stock
+// longsword, closing to a distance inside the 3D swing test even at eye height.
+pub fn pilot_melee_reach(world: &mut fnv_sim::World<'_>, supply: bool) -> f32 {
+    if supply
+        && !world
+            .equipment(FormId::PLAYER_REF)
+            .is_some_and(|items| items.contains(&SILVER_LONGSWORD))
+    {
+        if let Some(sword) = world.forms.by_edid("WeapIronLongsword") {
+            let player = FormId::PLAYER_REF;
+            if !world.equipment(player).is_some_and(|e| e.contains(&sword)) {
+                if world.item_count(player, sword).unwrap_or_default() == 0 {
+                    let _ = world.add_item(player, sword, 1);
+                }
+                let _ = world.equip(player, sword);
+            }
+        }
+    }
+    // 3D eye-to-center distance at dz=48u is hypot(96, 48) = 107.3 <= 110.0 live reach.
+    96.0
+}
+
+pub fn pilot_actor_center(world: &fnv_sim::World<'_>, target: FormId) -> Option<[f32; 3]> {
+    if !nvf_assets::data::oblivion_game() {
+        return None;
+    }
+    let feet = world.peek(target).map(|r| r.pos).or_else(|| world.placed.get(target).map(|r| r.pos))?;
+    Some([feet[0], feet[1], feet[2] + 64.0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2885,77 +2963,4 @@ mod tests {
         assert!(!hit.resisted_ethereal, "enchanted Normal-material weapon must bypass ghost immunity");
         assert!(hit.health_damage > 0.0);
     }
-}
-
-
-// [documented: UESP Oblivion Weapons, Silver Longsword 0002521F]
-// [design] Use the same immunity predicate as the swing resolver, so the
-// pilot need not wait through a zero-damage attack cycle. Only supply gear
-// in god mode; otherwise the sword must already be carried.
-const SILVER_LONGSWORD: FormId = FormId(0x2521f);
-
-pub(crate) fn equip_silver(world: &mut fnv_sim::World<'_>, supply: bool) -> bool {
-    let player = FormId::PLAYER_REF;
-    let sword = SILVER_LONGSWORD;
-    if world.forms.sig(sword) != Some(*b"WEAP") {
-        return false;
-    }
-    if world
-        .equipment(player)
-        .is_some_and(|items| items.contains(&sword))
-    {
-        return true;
-    }
-    if world.item_count(player, sword).unwrap_or_default() == 0
-        && (!supply || world.add_item(player, sword, 1).is_err())
-    {
-        return false;
-    }
-    let equipped = world.equip(player, sword).is_ok();
-    if equipped {
-        bevy::log::info!("pilot: equipped silver longsword against normal weapon resistance");
-    }
-    equipped
-}
-
-pub fn pilot_attack_reach(
-    sim: &mut SimState,
-    script: &ScriptState,
-    target: FormId,
-    supply: bool,
-    no_damage: bool,
-) -> f32 {
-    // The ordinary pilot damage window also catches localized creature names.
-    if no_damage || is_target_ethereal(Some(sim), Some(script), target) {
-        equip_silver(&mut sim.world, supply);
-    }
-    pilot_melee_reach(&mut sim.world, supply)
-}
-
-// Pilot firearms are Fallout forms. TES4 god-mode runs use a real stock
-// longsword, closing to a distance inside the 3D swing test even at eye height.
-pub fn pilot_melee_reach(world: &mut fnv_sim::World<'_>, supply: bool) -> f32 {
-    if supply
-        && !world
-            .equipment(FormId::PLAYER_REF)
-            .is_some_and(|items| items.contains(&SILVER_LONGSWORD))
-    {
-        if let Some(sword) = world.forms.by_edid("WeapIronLongsword") {
-            let player = FormId::PLAYER_REF;
-            if !world.equipment(player).is_some_and(|e| e.contains(&sword)) {
-                if world.item_count(player,sword).unwrap_or_default() == 0 {
-                    let _ = world.add_item(player,sword,1);
-                }
-                let _ = world.equip(player,sword);
-            }
-        }
-    }
-    // 3D eye-to-center distance at dz=48u is hypot(96, 48) = 107.3 <= 110.0 live reach.
-    96.0
-}
-
-pub fn pilot_actor_center(world: &fnv_sim::World<'_>, target: FormId) -> Option<[f32;3]> {
-    if !nvf_assets::data::oblivion_game() { return None; }
-    let feet = world.peek(target).map(|r| r.pos).or_else(||world.placed.get(target).map(|r|r.pos))?;
-    Some([feet[0],feet[1],feet[2]+64.0])
 }

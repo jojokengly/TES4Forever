@@ -257,6 +257,26 @@ fn probe_readings() {
 
 /// The made-up bush on a 0.01 stub instead of its 0.3 trunk (#3126: EuonymusBush01's
 /// stems spring from a trunk a tenth of their length).
+/// TES4Forever #14: Oblivion's conifer reading (level-1 angles 0-120° from the axis) and
+/// leaf-density cut are its own; New Vegas's generator keeps the plane reading for the
+/// same tree, so its trees are unchanged.
+#[test]
+fn conifer_reading_is_oblivions_only() {
+    use crate::generate::{angle_from_axis, angle_from_axis_tes4, generate_tes4_without_sprays, generate_with};
+    let mut f = File::default();
+    f.str(1000, "__IdvSpt_02_").tag(1002).str(2000, "Pine.tga").f32(2001, 600.0).u8(2002, 0);
+    f.u32(2005, 77).u32(1014, 3).level([0.3, 0.3], 0.02, [-90.0, -90.0], 30.0);
+    f.level([0.3, 0.4], 0.01, [0.0, 120.0], 20.0).level([0.0, 0.0], 0.001, [90.0, 90.0], 0.0);
+    f.tag(1015).u32(1006, 1).tag(1007).u8(4000, 0).floats(4001, &[1.0; 3]).f32(4002, 0.1);
+    f.str(4003, "Leaf.dds").floats(4004, &[0.5, 0.3, 0.0]).floats(4005, &[0.2, 0.15, 0.0]);
+    f.floats(4006, &[10.0, 7.5, 0.0]).f32(4007, 1.0).tag(1008);
+    let t = Tree::parse(&f.0).unwrap();
+    assert_eq!(angle_from_axis(&t), [false, false, false]);
+    assert_eq!(angle_from_axis_tes4(&t), [false, true, false]);
+    assert_eq!(generate(&t), generate_with(&t, &[false, false, false]));
+    assert_ne!(generate(&t), generate_tes4_without_sprays(&t));
+}
+
 fn stub_bush() -> Tree {
     let mut t = flat_bush();
     let c = &mut t.levels[0].curves[4];

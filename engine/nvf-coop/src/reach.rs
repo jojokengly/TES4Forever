@@ -78,8 +78,8 @@ fn open_router(local: Ipv4Addr, port: u16) -> Result<Ipv4Addr, String> {
     let gw = igd_next::search_gateway(options()).map_err(|_| "no UPnP router found".to_string())?;
     let to = SocketAddr::V4(SocketAddrV4::new(local, port));
     // Lease 0: until removed (close) or the router restarts.
-    gw.add_port(igd_next::PortMappingProtocol::UDP, port, to, 0, "NVForever co-op")
-        .or_else(|_| gw.add_port(igd_next::PortMappingProtocol::UDP, port, to, 7200, "NVForever co-op"))
+    gw.add_port(igd_next::PortMappingProtocol::UDP, port, to, 0, "TES4Forever co-op")
+        .or_else(|_| gw.add_port(igd_next::PortMappingProtocol::UDP, port, to, 7200, "TES4Forever co-op"))
         .map_err(|e| format!("the router refused: {e}"))?;
     match gw.get_external_ip() {
         Ok(IpAddr::V4(ip)) => Ok(ip),

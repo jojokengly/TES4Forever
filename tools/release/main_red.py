@@ -1,7 +1,7 @@
 """Is main's `ci` red, since which merges, and the issue that says so (#7891).
 
-    python tools/release/main_red.py status [--repo OWNER/NVForever]
-    python tools/release/main_red.py alarm   --repo OWNER/NVForever
+    python tools/release/main_red.py status [--repo OWNER/TES4Forever]
+    python tools/release/main_red.py alarm   --repo OWNER/TES4Forever
 
 Main has no merge queue ([documented: GitHub Docs, "Managing a merge queue"] a queue needs
 a repository owned by an organization) and cannot require branches to be up to date (about

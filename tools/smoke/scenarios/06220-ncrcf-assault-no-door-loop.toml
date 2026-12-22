@@ -4,7 +4,7 @@ source = "#3224 player report: in I Fought the Law (VMS02) stage 50, the NCR ass
 note = "Outside NCRCF at 18:39 (game hour 18.65, as the report). At 12 s the script aid says Sergeant Lee's line INFO 0x000E5339 as PrimmSergeantLeeREF (0x000E529A) and runs its result scripts, the way the game starts the assault: VMS02 goes to stage 50, the prison locks down, the Powder Gangers turn on the player and the troopers come in [observed: fnvtool script decompile, INFO 0x000E5339]. On main f752f027c (2026-12-12), with the assault started at the console, the guard went through the door once in 60 s and did not come back; 14 actors fought; the slowest 5 s window after the start was 49 ms"
 areas = ["combat"]
 paths = ["crates/fnv-ai/src/alert.rs", "engine/nvforever/src/npc_combat.rs"]
-env = { NVFOREVER_HOME = "ncrcf-assault-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "12:info:0x000E5339:PrimmSergeantLeeREF" }
+env = { TES4FOREVER_HOME = "ncrcf-assault-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "12:info:0x000E5339:PrimmSergeantLeeREF" }
 args = ["--world", "WastelandNV", "--pos=-34146,-28300,6000", "--play", "--hour", "18.65", "--no-voice", "--no-messages"]
 run_seconds = 75
 expect = [

@@ -3,7 +3,7 @@ name = "pipboy-repair-full"
 source = "#1591 (engine/nvf-play/src/pipboy/repair.rs, docs/spec-notes/repair.md §5): the pipboy-repair set-up with the two 10mm Pistols given by plain AddItem (99.9 %, which the vendor counts as full): the hint is dim, R refuses and no pistol is scrapped (unit tests an_item_shown_as_full_is_not_repaired, an_item_shown_as_full_is_not_a_part)"
 areas = ["repair", "pipboy"]
 paths = ["engine/nvf-play/src/pipboy/repair.rs", "crates/fnv-game/src/repair.rs"]
-env = { NVF_PLAY_TEST_TILE_MENUS = "", NVFOREVER_HOME = "pipboy-repair-full-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "9:call:player:AddItem:Weap10mmPistol:1,9.5:call:player:AddItem:Weap10mmPistol:1", NVF_PLAY_TEST_PIPBOY = "12:open,13:page=items,13.5:tab=0,15:repair=open,16:repair=down,18:repair=use,20:close" }
+env = { NVF_PLAY_TEST_TILE_MENUS = "", TES4FOREVER_HOME = "pipboy-repair-full-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "9:call:player:AddItem:Weap10mmPistol:1,9.5:call:player:AddItem:Weap10mmPistol:1", NVF_PLAY_TEST_PIPBOY = "12:open,13:page=items,13.5:tab=0,15:repair=open,16:repair=down,18:repair=use,20:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 23
 expect = [

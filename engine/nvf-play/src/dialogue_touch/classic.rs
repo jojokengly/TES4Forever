@@ -3,7 +3,7 @@
 use bevy::{image::ImageSampler,prelude::*,render::render_resource::TextureFormat};
 use nvf_assets::GameData;
 
-pub(crate) const ASSET:&str="Textures/Interface/NVForever/Dialogue/classic.png";
+pub(crate) const ASSET:&str="Textures/Interface/TES4Forever/Dialogue/classic.png";
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
 pub(crate) enum Template {Wide, Legacy}

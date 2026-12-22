@@ -170,7 +170,7 @@ impl SaveConfig {
             }
             return Ok(p);
         }
-        let dir = self.dir.as_ref().ok_or("no NVForever home folder (set NVFOREVER_HOME)")?;
+        let dir = self.dir.as_ref().ok_or("no TES4Forever home folder (set TES4FOREVER_HOME)")?;
         fnv_save::path_of(dir, name).map_err(|e| e.to_string())
     }
 }
@@ -266,10 +266,10 @@ pub struct PendingEssLoad {
 /// Check every format the runtime needs before handing the save to the game.
 fn check_body(body: &SaveBody) -> Result<(), String> {
     if body.format != BODY_FORMAT {
-        return Err(format!("body format {:?}, this NVForever reads {BODY_FORMAT}", body.format));
+        return Err(format!("body format {:?}, this TES4Forever reads {BODY_FORMAT}", body.format));
     }
     if body.engine.format != ENGINE_FORMAT {
-        return Err(format!("engine format {:?}, this NVForever reads {ENGINE_FORMAT}", body.engine.format));
+        return Err(format!("engine format {:?}, this TES4Forever reads {ENGINE_FORMAT}", body.engine.format));
     }
     body.game.check()
 }
@@ -2728,12 +2728,12 @@ mod tests {
 
     /// The player's stored autosave switches reach `SaveConfig`: `SavePlugin` starts every
     /// switch on and `settings::apply_stored` (`PostStartup`) sets the ones in
-    /// `NVForever.ini`. Nothing may replace `SaveConfig` after registration (#3010 review).
+    /// `TES4Forever.ini`. Nothing may replace `SaveConfig` after registration (#3010 review).
     #[test]
     fn stored_autosave_switches_are_applied_to_the_save_config() {
         let dir = std::env::temp_dir().join(format!("nvf-autosave-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         std::fs::write(&ini, "[Settings]\nautosave-travel=0\nautosave-fast-travel=0\nautosave-wait=0\nautosave-sleep=0\nautosave-scripts=0\n").unwrap();
         let mut app = App::new();
         app.add_plugins(SavePlugin);

@@ -4,7 +4,7 @@ source = "#2055, docs/design/player-reports.md section 4.4: the engine's rescue 
 areas = ["reports"]
 paths = ["engine/nvforever/src/reports/anomaly.rs", "engine/nvforever/src/reports/warnings.rs"]
 # Dropped 20000 units below the ground in Goodsprings; nvf-play puts the player back on the land.
-env = { NVFOREVER_HOME = "reports-anomaly-home", NVF_REPORTS = "1", NVF_PLAY_TEST_CONSOLE = "8:player.setpos z -20000;8.5:close" }
+env = { TES4FOREVER_HOME = "reports-anomaly-home", NVF_REPORTS = "1", NVF_PLAY_TEST_CONSOLE = "8:player.setpos z -20000;8.5:close" }
 args = ["--play", "--cell", "Goodsprings"]
 run_seconds = 20
 expect = [

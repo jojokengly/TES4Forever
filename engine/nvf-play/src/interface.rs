@@ -143,7 +143,7 @@ pub fn pipboy_amber(brightness: f32) -> Color {
     tint(pipboy_rgb(), brightness)
 }
 
-/// The HUD scale the settings page shows and `NVForever.ini` keeps (`hud-scale-v2`),
+/// The HUD scale the settings page shows and `TES4Forever.ini` keeps (`hud-scale-v2`),
 /// as a factor (1 the original's size). Legacy `ui-scale` is migrated separately.
 /// It takes effect at the next start ([`ui_scale`]).
 /// Stored as the bits of an `f32`.
@@ -169,7 +169,7 @@ pub const UI_SCALE_CHOICES: usize = 21;
 /// owner 2026-11-15; #1631's slider went to 150% in 5% steps].
 pub const UI_SCALE_LIST: [f32; 6] = [0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
 
-/// The settings page's UI scale row, `ui-scale` in `NVForever.ini` (its choice's name,
+/// The settings page's UI scale row, `ui-scale` in `TES4Forever.ini` (its choice's name,
 /// "80%"; an older slider's part, [`ui_scale_part`], still loads as the choice nearest it),
 /// under `group` (the renderer lists it with the Display rows) [design: #1631, the menu
 /// overhaul].

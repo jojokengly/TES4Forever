@@ -1,9 +1,9 @@
 [[scenario]]
 name = "pipboy-custom-marker-load"
-source = "#1954 (docs/spec-notes/pipboy.md §5.3, Place Marker): the second half of the round trip: --load the save pipboy-custom-marker-save made; the custom marker comes back and the World Map shows it with its dotted line [design: kept in NVForever's saves; the original's is not captured]"
+source = "#1954 (docs/spec-notes/pipboy.md §5.3, Place Marker): the second half of the round trip: --load the save pipboy-custom-marker-save made; the custom marker comes back and the World Map shows it with its dotted line [design: kept in TES4Forever's saves; the original's is not captured]"
 areas = ["pipboy", "save"]
 paths = ["engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/pipboy/data/marker.rs", "engine/nvf-play/src/save.rs"]
-env = { NVF_PLAY_TEST_TILE_MENUS = "", NVFOREVER_HOME = "pipboy-marker-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPBOY = "12:open,13:page=data,13.5:tab=1,15:close" }
+env = { NVF_PLAY_TEST_TILE_MENUS = "", TES4FOREVER_HOME = "pipboy-marker-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPBOY = "12:open,13:page=data,13.5:tab=1,15:close" }
 args = ["--play", "--load", "smoke-marker", "--no-voice"]
 run_seconds = 17
 expect = [

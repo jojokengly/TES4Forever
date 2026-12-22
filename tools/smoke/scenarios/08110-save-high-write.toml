@@ -4,7 +4,7 @@ source = "#1103 (owner playtest 2026-10-31): a save made up high loads at its he
 note = "the start's own square goes in first and the track's square next door later: placed before it, the start found only the terrain (the bug), so this half checks the fix too"
 areas = ["save"]
 paths = ["engine/nvf-play/src/save.rs", "engine/nvf-play/src/player.rs", "engine/nvf-play/src/phys.rs"]
-env = { NVFOREVER_HOME = "save-high-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.getpos z;10.5:save smoke-high;11:close" }
+env = { TES4FOREVER_HOME = "save-high-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.getpos z;10.5:save smoke-high;11:close" }
 args = ["--play", "--world", "WastelandNV", "--pos=-50100,-55200,6800", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 14
 expect = [

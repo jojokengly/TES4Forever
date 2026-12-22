@@ -1726,8 +1726,7 @@ mod tests {
 
     #[test]
     fn torch_burn_is_tracked_per_instance_and_never_refills_exhausted() {
-        let mut torch = OblivionTorchState::default();
-        torch.equipped_left_hand = true;
+        let mut torch = OblivionTorchState { equipped_left_hand: true, ..Default::default() };
         equip_torch_instance(&mut torch, 1, false);
         assert_eq!(torch.remaining_burn_secs, DEFAULT_TORCH_BURN_SECS);
 

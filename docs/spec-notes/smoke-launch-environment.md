@@ -10,7 +10,7 @@ launch; an absent or empty variable skips that scenario.
 Review context (maintainer feedback):
 https://github.com/LootJunkieAzza/NVForever/pull/2562#issuecomment-6884654372 and
 https://github.com/LootJunkieAzza/NVForever/pull/2585#issuecomment-6886691502
-identify a texture filename and a seeded `NVFOREVER_HOME` authored with
+identify a texture filename and a seeded `TES4FOREVER_HOME` authored with
 `{env:NAME}` inside game environment values. Passing those values literally does
 not select the owner's texture or seeded home. These are implementation and
 review notes, not observations of the original game.

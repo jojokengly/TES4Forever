@@ -39,7 +39,7 @@ pub fn version() -> Option<String> {
 /// The log line for a run under Wine: what it is, and that a native Linux build exists.
 pub fn describe(version: &str) -> String {
     let v = if version.is_empty() { String::new() } else { format!(" {version}") };
-    format!("system: the Windows build is running under Wine{v} (Wine or Proton); the system and driver names reported are the translation layer's, and NVForever has a native Linux build")
+    format!("system: the Windows build is running under Wine{v} (Wine or Proton); the system and driver names reported are the translation layer's, and TES4Forever has a native Linux build")
 }
 
 #[cfg(test)]

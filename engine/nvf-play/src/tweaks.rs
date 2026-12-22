@@ -4,7 +4,7 @@
 //! original, each written here from what the plugin's readme says it does; neither its
 //! code nor its files are used, and the labels and notes are NVForever's own words. A
 //! row's note names the plugin's INI key it stands for, so a player who knows the plugin
-//! can find theirs. Rows are kept in `NVForever.ini` `[Settings]` as every row is
+//! can find theirs. Rows are kept in `TES4Forever.ini` `[Settings]` as every row is
 //! (`crate::settings`), under keys starting `tweak-`.
 //!
 //! The values live in [`TweakSettings`]: the game's rules' part (`fnv_game::tweaks`) is
@@ -227,7 +227,7 @@ pub struct TweakSettings {
     /// `bReplaceHelpWithConsole` (`[Help Button Replacer] sButtonLabel` [documented:
     /// Stewie Tweaks v10.05 Readme & generated `nvse_stewie_tweaks.ini`]): the pause menu
     /// has a Console entry where the original has Help, using `help_console_label` when
-    /// non-empty (else `"Console"`, read at startup from `NVForever.ini` `[Settings]
+    /// non-empty (else `"Console"`, read at startup from `TES4Forever.ini` `[Settings]
     /// tweak-help-console-label` [design]).
     pub help_is_console: bool,
     pub help_console_label: String,
@@ -726,14 +726,14 @@ impl TweakSettings {
     }
 }
 
-/// `NVForever.ini` `[Settings]` key supplying custom text for the pause menu's Console entry
+/// `TES4Forever.ini` `[Settings]` key supplying custom text for the pause menu's Console entry
 /// (`[Help Button Replacer] sButtonLabel` [documented: Stewie Tweaks v10.05 Readme & generated
 /// `nvse_stewie_tweaks.ini`]) [design: no free-text widget on the Tweaks tab; kept in
-/// `NVForever.ini` alongside `tweak-help-is-console`, never imported from
+/// `TES4Forever.ini` alongside `tweak-help-is-console`, never imported from
 /// `nvse_stewie_tweaks.ini`].
 pub const HELP_CONSOLE_LABEL_KEY: &str = "tweak-help-console-label";
 
-/// Read `[Settings] tweak-help-console-label` from `NVForever.ini` (`SettingsFile`) at startup
+/// Read `[Settings] tweak-help-console-label` from `TES4Forever.ini` (`SettingsFile`) at startup
 /// into [`TweakSettings::help_console_label`] [design]. Unattended runs in the player's own
 /// home (`SettingsFile(None)`) leave the label at its default.
 pub(crate) fn read_help_console_label(file: Option<Res<crate::settings::SettingsFile>>, mut tweaks: ResMut<TweakSettings>) {
@@ -2193,8 +2193,8 @@ impl Plugin for TweaksPlugin {
             ),
         );
         switch!(app, "vats-shift-ignores-friends", "Shift Ignores Friends in V.A.T.S.", "Holding Shift, V.A.T.S. marks no one who would not fight the player. (Stewie's Tweaks bShiftIgnoresFriendlyVATS)", game.vats_shift_ignores_friends);
-        switch!(app, "remember-console-history", "Remember Console History", "The console's entered lines are kept between runs, in ConsoleHistory.txt in NVForever's folder. (Stewie's Tweaks bRememberConsoleHistory)", remember_console_history);
-        switch!(app, "console-output-file", "Console Output File", "Console lines are added to ConsoleOutput.txt in NVForever's folder from the start. (Stewie's Tweaks bUseConsoleOutputFile)", console_output_file);
+        switch!(app, "remember-console-history", "Remember Console History", "The console's entered lines are kept between runs, in ConsoleHistory.txt in TES4Forever's folder. (Stewie's Tweaks bRememberConsoleHistory)", remember_console_history);
+        switch!(app, "console-output-file", "Console Output File", "Console lines are added to ConsoleOutput.txt in TES4Forever's folder from the start. (Stewie's Tweaks bUseConsoleOutputFile)", console_output_file);
         switch!(app, "console-text-shadow", "Console Text Shadow", "The console's lines are a darker green over a faint shadow, easier to read on a bright view. (Stewie's Tweaks bConsoleTextShadow)", console_text_shadow);
         switch!(app, "click-to-exit-loading", "Press to Leave Loading Screens", "A loading screen stays up once everything is in until a key or a button is pressed. (Stewie's Tweaks bClickToExitLoadScreens)", click_to_exit_loading);
         switch!(app, "select-unavailable-radios", "Keep Stations Out of Range", "Received stations stay on the Pip-Boy's list out of range; tuned to one, it plays once received again. (Stewie's Tweaks bSelectUnavailableRadios)", game.select_unavailable_radios);
@@ -2366,7 +2366,7 @@ impl Plugin for TweaksPlugin {
         switch!(app, "grabbed-weighs", "Held Items Weigh", "An item you are holding up with the grab counts toward what you carry, so it can leave you overencumbered. (Stewie's Tweaks bEncumbranceIncludesGrabbedItems)", grabbed_weighs);
         switch!(app, "usable-ammo-first", "Usable Ammo First", "In the Pip-Boy's ammo list, ammo that a weapon you carry can fire comes first. (Stewie's Tweaks bSortEquipableAmmo)", usable_ammo_first);
         switch!(app, "better-flycam", "Better Free Camera", "Free camera (tfc): Space rises, Ctrl sinks, Q flies on (S stops), Z and C turn; the wheel sets speed. (Stewie's Tweaks bBetterFlycam)", better_flycam);
-        switch!(app, "recent-markers-red", "New Places Red on the Map", "Places you found since starting NVForever are drawn red on the world map. (Stewie's Tweaks bColorRecentlyAddedMapMarkers)", game.recent_markers_red);
+        switch!(app, "recent-markers-red", "New Places Red on the Map", "Places you found since starting TES4Forever are drawn red on the world map. (Stewie's Tweaks bColorRecentlyAddedMapMarkers)", game.recent_markers_red);
         switch!(app, "compass-quest-height", "Quest Marker Height", "A quest marker on the compass more than a storey above or below you has a short bar over or under it. (Stewie's Tweaks bCompassQuestHeightIndicator)", compass_quest_height);
         switch!(app, "compass-marker-height", "Your Marker's Height", "Your own map marker on the compass, more than a storey above or below you, has a short bar over or under it. (Stewie's Tweaks bPlacedMarkerHeightIndicator)", compass_marker_height);
         switch!(app, "hud-marker-name", "Place Name on the HUD", "The name of the map marker the player faces is shown over the compass. (Stewie's Tweaks bHUDMarkerNameIndicator)", hud_marker_name);
@@ -3172,7 +3172,7 @@ pub fn healing_barred(rt: &mut crate::script::Runtime, sim: &mut crate::sim::Sim
 /// Apply recognized modular Stewie Tweaks overrides (`Data\NVSE\Plugins\Tweaks\INIs\*.ini`)
 /// onto `TweakSettings` (both `settings.game` and engine-side fields) [design:
 /// docs/spec-notes/stewie-modular-inis.md]. Runs in `PostStartup` before
-/// `crate::settings::apply_stored`, so explicit player choices in `NVForever.ini` win
+/// `crate::settings::apply_stored`, so explicit player choices in `TES4Forever.ini` win
 /// over mod-shipped modular INI defaults.
 pub fn apply_modular_overrides_to_settings(overrides: &fnv_game::stewie_inis::StewieIniMap, settings: &mut TweakSettings) -> usize {
     if overrides.is_empty() {
@@ -3374,7 +3374,7 @@ pub fn apply_modular_overrides_to_settings(overrides: &fnv_game::stewie_inis::St
 }
 
 /// Startup system: load `Data\NVSE\Plugins\Tweaks\INIs\*.ini` into `TweakSettings` before
-/// `crate::settings::apply_stored` applies explicit `NVForever.ini` choices.
+/// `crate::settings::apply_stored` applies explicit `TES4Forever.ini` choices.
 fn apply_modular_stewie_inis(mut tweaks: ResMut<TweakSettings>) {
     let (files, overrides) = fnv_game::stewie_inis::load_modular_inis_from_data();
     if files == 0 {
@@ -3704,7 +3704,7 @@ mod tests {
     fn help_console_label_reads_from_nvforever_ini_and_survives_settings_save() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("nvf-help-console-label-{}-{stamp}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]\ntweak-help-is-console=1\ntweak-help-console-label=\"Dev Console\"\n").unwrap();
 
@@ -3792,7 +3792,7 @@ mod tests {
         let (files, overrides) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
         assert_eq!(files, 2);
 
-        let nvf_ini = root.join("NVForever.ini");
+        let nvf_ini = root.join("TES4Forever.ini");
         std::fs::write(&nvf_ini, "[Settings]\ntweak-no-karma-messages=0\ntweak-crit-damage-scale=0.25\n").unwrap();
 
         let mut app = App::new();
@@ -3812,12 +3812,12 @@ mod tests {
             assert_eq!(settings.date_style, 2);
             assert_eq!(settings.game.crit_damage_scale, 2.0);
         }
-        // Explicit NVForever.ini preferences override modular INI defaults while
+        // Explicit TES4Forever.ini preferences override modular INI defaults while
         // unmentioned modular keys remain intact.
         crate::settings::apply_stored(app.world_mut());
         let final_settings = app.world().resource::<TweakSettings>();
-        assert!(!final_settings.no_karma_messages, "explicit NVForever.ini off wins");
-        assert_eq!(final_settings.game.crit_damage_scale, 0.5, "explicit NVForever.ini slider 0.25 -> x0.5 wins");
+        assert!(!final_settings.no_karma_messages, "explicit TES4Forever.ini off wins");
+        assert_eq!(final_settings.game.crit_damage_scale, 0.5, "explicit TES4Forever.ini slider 0.25 -> x0.5 wins");
         assert!(final_settings.game.crit_ignores_fire_rate, "unmentioned modular key stays enabled");
         assert!(final_settings.game.menu_search, "unmentioned modular key stays enabled");
         assert!(final_settings.game.no_lock_encounter_zone_levels, "unmentioned modular key stays enabled");
@@ -3825,7 +3825,7 @@ mod tests {
         assert!(final_settings.game.wasd_as_arrow_keys, "unmentioned modular key stays enabled");
         assert_eq!(final_settings.game.crafted_item_health_pct, 80.0, "unmentioned modular key stays applied");
         assert_eq!(final_settings.date_style, 2);
-        // Toggling the registered switch in NVForever.ini overrides the modular INI back to off.
+        // Toggling the registered switch in TES4Forever.ini overrides the modular INI back to off.
         let idx = app.world().resource::<crate::settings::Settings>().index("tweak-no-lock-encounter-zone-levels").unwrap();
         crate::settings::flip(app.world_mut(), idx);
         assert!(!app.world().resource::<TweakSettings>().game.no_lock_encounter_zone_levels, "UI switch toggles off");
@@ -3877,8 +3877,8 @@ mod tests {
         let (files_on, map_on) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
         assert_eq!(files_on, 1);
 
-        // Unmentioned in NVForever.ini: modular bRememberWeaponAmmos=1 stays enabled.
-        let nvf_unmentioned = root.join("NVForever-unmentioned.ini");
+        // Unmentioned in TES4Forever.ini: modular bRememberWeaponAmmos=1 stays enabled.
+        let nvf_unmentioned = root.join("TES4Forever-unmentioned.ini");
         std::fs::write(&nvf_unmentioned, "[Settings]\n").unwrap();
         let mut app_on = App::new();
         app_on.add_plugins(TweaksPlugin);
@@ -3891,8 +3891,8 @@ mod tests {
         crate::settings::apply_stored(app_on.world_mut());
         assert!(app_on.world().resource::<TweakSettings>().keep_chosen_ammo);
 
-        // Explicit NVForever.ini off wins over modular bRememberWeaponAmmos=1.
-        let nvf_off = root.join("NVForever-off.ini");
+        // Explicit TES4Forever.ini off wins over modular bRememberWeaponAmmos=1.
+        let nvf_off = root.join("TES4Forever-off.ini");
         std::fs::write(&nvf_off, "[Settings]\ntweak-keep-chosen-ammo=0\n").unwrap();
         let mut app_user_off = App::new();
         app_user_off.add_plugins(TweaksPlugin);
@@ -3903,10 +3903,10 @@ mod tests {
             assert!(settings.keep_chosen_ammo);
         }
         crate::settings::apply_stored(app_user_off.world_mut());
-        assert!(!app_user_off.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini off wins");
+        assert!(!app_user_off.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit TES4Forever.ini off wins");
 
         // Later modular file setting bRememberWeaponAmmos=0 turns it back off,
-        // overrides base INI for query_value, and still yields to explicit NVForever.ini=1.
+        // overrides base INI for query_value, and still yields to explicit TES4Forever.ini=1.
         std::fs::write(inis.join("20_disable.INI"), "[tweaks]\nbRememberWeaponAmmos = 0\n").unwrap();
         let (files_off, map_off) = fnv_game::stewie_inis::load_modular_inis_from_roots(std::slice::from_ref(&data));
         assert_eq!(files_off, 2);
@@ -3917,7 +3917,7 @@ mod tests {
         assert!(mod_files.write_bytes("NVSE/Plugins/Tweaks/INIs/20_disable.INI", b"[tweaks]\nbRememberWeaponAmmos = 0\n"));
         assert_eq!(fnv_game::stewie_inis::query_value(&mod_files, "bRememberWeaponAmmos", "Tweaks").as_deref(), Some("0"));
 
-        let nvf_on = root.join("NVForever-on.ini");
+        let nvf_on = root.join("TES4Forever-on.ini");
         std::fs::write(&nvf_on, "[Settings]\ntweak-keep-chosen-ammo=1\n").unwrap();
         let mut app_user_on = App::new();
         app_user_on.add_plugins(TweaksPlugin);
@@ -3928,7 +3928,7 @@ mod tests {
             assert!(!settings.keep_chosen_ammo);
         }
         crate::settings::apply_stored(app_user_on.world_mut());
-        assert!(app_user_on.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit NVForever.ini on wins");
+        assert!(app_user_on.world().resource::<TweakSettings>().keep_chosen_ammo, "explicit TES4Forever.ini on wins");
 
         let _ = std::fs::remove_dir_all(&root);
     }
@@ -3975,7 +3975,7 @@ mod tests {
     fn npc_weapon_mods_setting_defaults_off_persists_and_syncs_to_game_tweaks() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("nvf-npc-weapon-mods-{}-{stamp}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         std::fs::create_dir_all(&dir).unwrap();
 
         let make_app = |ini: &std::path::Path| {
@@ -4026,7 +4026,7 @@ mod tests {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("nvf-play-tweak-choice-lists-{}-{stamp}", std::process::id()));
         std::fs::create_dir_all(&root).unwrap();
-        let ini = root.join("NVForever.ini");
+        let ini = root.join("TES4Forever.ini");
 
         let start = |path: &std::path::Path| {
             let mut app = App::new();
@@ -4089,7 +4089,7 @@ mod tests {
         assert_eq!(t.companion_pip, 3);
         assert_eq!(t.marker_name_units, 2);
 
-        // Legacy slider parts from older NVForever.ini files still load to the exact choices.
+        // Legacy slider parts from older TES4Forever.ini files still load to the exact choices.
         std::fs::write(
             &ini,
             "[Settings]\n\

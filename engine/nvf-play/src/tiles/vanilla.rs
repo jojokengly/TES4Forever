@@ -1,7 +1,7 @@
 //! T12a: the vanilla HUD drawn from its tiles, behind a switch [design: ui-tile-tree.md
 //! §6.2 step 3; hud-xml.md step 5].
 //!
-//! - **The switch**: `[UI] TileMenus=` in the home's `NVForever.ini`, a comma-separated
+//! - **The switch**: `[UI] TileMenus=` in the home's `TES4Forever.ini`, a comma-separated
 //!   list of menu names, the six Pip-Boy menus by default ([`DEFAULT_PIPBOY_MENUS`]);
 //!   an explicit empty list keeps their hand-built pages [design, #2215]. `HUDMainMenu`,
 //!   and since T15a `MessageMenu`
@@ -263,7 +263,7 @@ pub struct ModXmlOverrides {
 
 /// Whether the run looks for mods' menu files to draw from tiles
 /// ([`TileMenus::auto_enable_mod_overrides`]): unless the list names a menu. A missing list
-/// and an empty `TileMenus=` (the line NVForever.ini's header tells players to add for the
+/// and an empty `TileMenus=` (the line TES4Forever.ini's header tells players to add for the
 /// hand-built Pip-Boy pages, `fnv_install`) both leave it on; so does a list of blanks and
 /// commas only. Only a list naming something (a menu, `-StartMenu`) is the player's own
 /// choice and turns it off [design, #7903].
@@ -794,7 +794,7 @@ mod tests {
     fn the_switch_comes_from_the_aid_else_the_ini() {
         let dir = std::env::temp_dir().join(format!("nvf-tile-menus-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         std::fs::write(&path, "[Game]\nPath=F:\\FNV\n\n[UI]\nTileMenus=HUDMainMenu\n").unwrap();
         let ini = SettingsFile(Some(path.clone()));
         let (list, from) = TileMenus::list_for_run(None, &ini).unwrap();

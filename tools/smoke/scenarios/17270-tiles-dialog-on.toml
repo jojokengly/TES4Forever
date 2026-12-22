@@ -20,7 +20,7 @@ run_seconds = 55
 expect = [
   { re = 'tiles: \[UI\] TileMenus=DialogMenu \(from test aid NVF_PLAY_TEST_TILE_MENUS\): DialogMenu drawn from tiles', label = "the switch is read from the test aid" },
   { re = 'ui: built DialogMenu \(menus\\[^,]+\.xml, [1-9]\d* tiles\)', label = "the conversation builds the menu" },
-  { re = 'tiles: DialogMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\)', label = "the renderer takes the menu, with NVForever's own code tiles" },
+  { re = 'tiles: DialogMenu drawn from tiles \(\d+ file tiles, [1-9]\d* code tiles\)', label = "the renderer takes the menu, with TES4Forever's own code tiles" },
   { re = 'tiles: DialogMenu painted: band 1, name 1, line 1, rows 0, dim 0, frame 0 plain, fill 0, bar 0, brackets 0, hint 0', label = "pieces of a line: band, name, line, nothing of the list" },
   { re = 'tiles: DialogMenu painted: band 1, name 1, line 0, rows [1-9]\d*, dim \d+, frame 0 plain, fill 0, bar 3, brackets 6, hint 1', label = "pieces of the list at open: band, name, rows in the window, nothing framed [observed: the original's], the bar's arrows and marker, the brackets, the hint" },
   { text = "dialogue menu: [Tab] Goodbye shown at the left of the choices", count = 0, label = "the hand-built menu's hint line is never logged" },

@@ -4,7 +4,7 @@ source = "issue #1868: the second half: the next start reads the split row on fr
 note = "One line or the other: the first split reading with its GPU part, or the device without timestamp queries saying so; never the split waiting in vain for GPU times that were taken (the recorder put back in when the row shows) nor timestamps not taken from the start"
 areas = ["renderer", "settings"]
 paths = ["engine/nvforever/src/perf_overlay/*", "engine/nvforever/src/settings.rs", "engine/nvforever/src/graphics.rs", "engine/nvf-play/src/settings.rs", "engine/vendor/bevy_render/src/diagnostic/*"]
-env = { NVFOREVER_HOME = "perf-overlay-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { TES4FOREVER_HOME = "perf-overlay-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--fps"]
 run_seconds = 14
 expect = [

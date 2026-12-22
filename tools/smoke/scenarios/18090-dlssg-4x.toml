@@ -6,7 +6,7 @@ areas = ["graphics", "settings"]
 paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/frame_gen.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings_layout.rs"]
 requires = ["NVF_DLSS_DIR"]
 front = true
-env = { WGPU_BACKEND = "vulkan", NVFOREVER_HOME = "dlssg-4x-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:13", NVF_PLAY_TEST_SETTINGS = "11:frame-generation-frames=4x" }
+env = { WGPU_BACKEND = "vulkan", TES4FOREVER_HOME = "dlssg-4x-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:13", NVF_PLAY_TEST_SETTINGS = "11:frame-generation-frames=4x" }
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--upscaler", "dlss", "--upscaler-quality", "quality", "--frame-generation", "dlss", "--log-frame-times", "10", "--no-voice", "--no-lodgen"]
 run_seconds = 36
 expect = [

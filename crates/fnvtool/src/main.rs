@@ -77,7 +77,7 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Record the game install (read-only) in NVForever.ini and create NVForever's own
+    /// Record the game install (read-only) in TES4Forever.ini and create NVForever's own
     /// home; refused when the game lacks files NVForever needs.
     Setup {
         /// The Fallout New Vegas folder (or its Data folder).
@@ -970,7 +970,7 @@ pub enum DdsCmd {
 
 #[derive(Args)]
 pub struct HomeArg {
-    /// NVForever home directory (default: NVFOREVER_HOME, else Documents\My Games\NVForever
+    /// NVForever home directory (default: TES4FOREVER_HOME, else Documents\My Games\TES4Forever
     /// on Windows, the platform data dir elsewhere).
     #[arg(long)]
     pub home: Option<PathBuf>,
@@ -1009,7 +1009,7 @@ pub enum VfsCmd {
         /// Plugins in load order (default: the base game and its add-on masters).
         plugins: Vec<String>,
         /// A base archive list in place of the shipped `SArchiveList` (comma-separated,
-        /// lowest precedence first), as NVForever.ini's `[Archive] SArchiveList` sets it.
+        /// lowest precedence first), as TES4Forever.ini's `[Archive] SArchiveList` sets it.
         #[arg(long)]
         archive_list: Option<String>,
     },
@@ -1214,11 +1214,11 @@ pub(crate) fn emit(v: &Value) {
     let _ = lock.write_all(b"\n");
 }
 
-/// Diagnostics go to stderr. Default level is `warn`; set `NVFOREVER_LOG` (an
+/// Diagnostics go to stderr. Default level is `warn`; set `TES4FOREVER_LOG` (an
 /// `EnvFilter` directive such as `debug` or `fnv_esm=trace`) for more.
 fn init_logging() {
     use std::io::IsTerminal;
-    let filter = tracing_subscriber::EnvFilter::try_from_env("NVFOREVER_LOG")
+    let filter = tracing_subscriber::EnvFilter::try_from_env("TES4FOREVER_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)

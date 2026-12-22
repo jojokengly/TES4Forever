@@ -4,7 +4,7 @@ source = "#1649 (a user's report): after a mod's MessageBoxEx warning was answer
 note = "the console's MessageBoxEx box is answered by NVF_PLAY_TEST_SCRIPT_MENUS after 1 s and nothing reads its button, as with the mods' start-up warnings; the console's save comes after"
 areas = ["save", "scripts"]
 paths = ["engine/nvf-play/src/save.rs", "crates/fnv-game/src/functions/misc.rs"]
-env = { NVFOREVER_HOME = "save-box-home", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "20:MessageBoxEx \"nvf answered box|Ok\";20.3:close;24:save nvf-after-box;25:close" }
+env = { TES4FOREVER_HOME = "save-box-home", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_CONSOLE = "20:MessageBoxEx \"nvf answered box|Ok\";20.3:close;24:save nvf-after-box;25:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 messages = true  # its checks read message boxes: no --no-messages added (smoke/scenarios.py)
 run_seconds = 27

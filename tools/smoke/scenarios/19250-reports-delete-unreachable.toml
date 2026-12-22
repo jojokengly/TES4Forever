@@ -4,7 +4,7 @@ source = "#2055, docs/design/player-reports.md section 6: Settings > Gameplay > 
 areas = ["reports"]
 paths = ["engine/nvforever/src/reports/delete.rs", "crates/fnv-install/src/reports.rs"]
 # Port 9 on this machine refuses connections: never the project's server.
-env = { NVFOREVER_HOME = "reports-delete-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:14", NVF_PLAY_TEST_SETTINGS = "7:reports-delete=Delete them now" }
+env = { TES4FOREVER_HOME = "reports-delete-home", NVF_REPORTS = "1", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "6:14", NVF_PLAY_TEST_SETTINGS = "7:reports-delete=Delete them now" }
 args = ["--play", "--cell", "Goodsprings"]
 run_seconds = 20
 expect = [

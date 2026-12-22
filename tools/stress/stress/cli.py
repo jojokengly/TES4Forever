@@ -78,7 +78,7 @@ def common(p: argparse.ArgumentParser, comparing=False) -> None:
     p.add_argument("--name", default=None, help="the run's folder name under target/stress/<test>/ (default: the time)")
     p.add_argument("--no-locks", action="store_true", help="do not take the game locks (a machine of your own)")
     p.add_argument("--ini", type=Path, default=None,
-                   help="an NVForever.ini to play with (e.g. the player's, for their graphics settings); default: the engine's defaults")
+                   help="an TES4Forever.ini to play with (e.g. the player's, for their graphics settings); default: the engine's defaults")
 
 
 def positive_int(value: str) -> int:

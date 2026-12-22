@@ -295,7 +295,7 @@ with three tabs; Back closes it to the pause menu. The Co-op screen has no Lobby
   and the host's games options (extra co-op games). Future settings go here.
 
 Who changes what: the host edits Gameplay, Progression and Social's games options; they are kept in
-`coop-lobby.ini` beside `NVForever.ini` so they stay as they are after a lobby closes, and new lobbies start
+`coop-lobby.ini` beside `TES4Forever.ini` so they stay as they are after a lobby closes, and new lobbies start
 from them (`nvf_play::lobby_settings`). A guest sees the host's values there, read-only and greyed with "Set by
 the host." (sent in `Effect::Lobby`). A guest changes exactly two things, both saved in its own home the same
 way: its progression switch (`coop-lobby.ini`) and its emotes (`emote-slots.txt`). Voice chat and the name

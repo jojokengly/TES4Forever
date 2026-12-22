@@ -4,7 +4,7 @@ source = "owner 2026-11-17: a limb blown apart sets off its body part's own blas
 note = "as dismember-chet's first hit: the sniper rifle's 500 on Chet's head explodes it a few hundred units from the player, inside the reach a blast is felt; nothing turns the setting on"
 areas = ["combat"]
 paths = ["engine/nvf-play/src/shake.rs", "engine/nvforever/src/dismember.rs"]
-env = { NVFOREVER_HOME = "gore-shake-off-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:GSChetRef:500:WeapSniperRifle:limb=PerceptionCondition", NVF_PLAY_TEST_GOTO = "5:-583:440:700", NVF_PLAY_TEST_LOOK = "5.5:0:-10" }
+env = { TES4FOREVER_HOME = "gore-shake-off-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_HIT = "8:GSChetRef:500:WeapSniperRifle:limb=PerceptionCondition", NVF_PLAY_TEST_GOTO = "5:-583:440:700", NVF_PLAY_TEST_LOOK = "5.5:0:-10" }
 args = ["--cell", "GSGeneralStore", "--play", "--hour", "12", "--no-voice"]
 run_seconds = 14
 expect = [

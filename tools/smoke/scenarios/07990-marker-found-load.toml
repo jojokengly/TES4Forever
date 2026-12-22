@@ -3,7 +3,7 @@ name = "marker-found-load"
 source = "issue #1571: the second half: --load the save marker-found-write made, at the same place; no second discovery and no XP"
 areas = ["save", "map"]
 paths = ["engine/nvf-play/src/compass.rs", "engine/nvf-play/src/pipboy/data.rs", "engine/nvf-play/src/save.rs"]
-env = { NVFOREVER_HOME = "marker-found-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05" }
+env = { TES4FOREVER_HOME = "marker-found-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05" }
 args = ["--play", "--load", "marker-found", "--no-voice"]
 run_seconds = 18
 expect = [

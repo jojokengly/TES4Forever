@@ -4,7 +4,7 @@ source = "#3569: the second half of the Custom difficulty's round trip: the next
 note = "Runs after difficulty-custom-write in its home. In Goodsprings, Easy Pete 300 units north (3 s); the hit aid's 20-point hits: Pete's takes 15 from the player (75%), the player's does 30 (150%)"
 areas = ["settings", "combat"]
 paths = ["engine/nvf-play/src/difficulty.rs", "crates/fnv-game/src/difficulty.rs", "engine/nvf-play/src/settings.rs"]
-env = { NVFOREVER_HOME = "difficulty-custom-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:300:0", NVF_PLAY_TEST_HIT = "10:player:20:by=EasyPeteRef,11:EasyPeteRef:20" }
+env = { TES4FOREVER_HOME = "difficulty-custom-home", NVF_PLAY_TEST_SCRIPT_MENUS = "1", NVF_PLAY_TEST_SCRIPT = "3:moveto:EasyPeteRef:player:0:300:0", NVF_PLAY_TEST_HIT = "10:player:20:by=EasyPeteRef,11:EasyPeteRef:20" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--heading", "0", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 14
 expect = [

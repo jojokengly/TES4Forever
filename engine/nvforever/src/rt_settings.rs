@@ -605,13 +605,13 @@ pub(crate) const REFUSED_NOTE: &str = "{why}, so this does nothing. It can be tu
 /// and the player's way back, the file key that admits the adapter anyway at their own risk
 /// (rtgi_volume/admit.rs `KNOWN_CRASH_KEY`; no row of the page) [design: the pull request
 /// author's (spooknik's) decision, 15 Dec 2026]. Our words, within the notes' budget.
-pub(crate) const KNOWN_CRASH_NOTE: &str = "Off for a known crash on this graphics driver. At your own risk (the game may crash), {key}=1 under [Settings] in NVForever.ini allows it from the next start.";
+pub(crate) const KNOWN_CRASH_NOTE: &str = "Off for a known crash on this graphics driver. At your own risk (the game may crash), {key}=1 under [Settings] in TES4Forever.ini allows it from the next start.";
 
 /// The note of a row stored on while the known-crash rule refuses its feature, in place of
 /// [`REFUSED_NOTE`]: its "not on again" would be untrue, since the player's key admits the adapter
 /// at the next start, so the key is named here too (as [`KNOWN_CRASH_NOTE`]). Our words, within
 /// the notes' budget.
-pub(crate) const KNOWN_CRASH_ON_NOTE: &str = "Off on this graphics driver (known crash), so this does nothing. At your own risk, {key}=1 under [Settings] in NVForever.ini allows it from the next start.";
+pub(crate) const KNOWN_CRASH_ON_NOTE: &str = "Off on this graphics driver (known crash), so this does nothing. At your own risk, {key}=1 under [Settings] in TES4Forever.ini allows it from the next start.";
 
 /// [`REFUSED_NOTE`] for a refused row that is `on`, in the language shown, or `None` (the row's
 /// own note) while it is off or the feature was not refused. The known-crash rule's own notes,
@@ -1032,7 +1032,7 @@ mod tests {
         assert_eq!(refused_note(Answer::NoRayTracing, true).as_deref(), Some("No ray tracing on this GPU, so this does nothing. It can be turned off, not on again."));
         assert_eq!(
             refused_note(Answer::KnownCrash, true).as_deref(),
-            Some("Off on this graphics driver (known crash), so this does nothing. At your own risk, rt-ignore-known-crash=1 under [Settings] in NVForever.ini allows it from the next start."),
+            Some("Off on this graphics driver (known crash), so this does nothing. At your own risk, rt-ignore-known-crash=1 under [Settings] in TES4Forever.ini allows it from the next start."),
             "#8069: no \"not on again\": the player's key admits it at the next start"
         );
 
@@ -1192,9 +1192,9 @@ mod tests {
         let note = refused_note(Answer::KnownCrash, false).expect("a greyed row's note");
         assert_eq!(
             note,
-            "Off for a known crash on this graphics driver. At your own risk (the game may crash), rt-ignore-known-crash=1 under [Settings] in NVForever.ini allows it from the next start."
+            "Off for a known crash on this graphics driver. At your own risk (the game may crash), rt-ignore-known-crash=1 under [Settings] in TES4Forever.ini allows it from the next start."
         );
-        assert!(note.contains(&format!("{key}=1")) && note.contains("NVForever.ini") && note.contains("own risk"), "{note}");
+        assert!(note.contains(&format!("{key}=1")) && note.contains("TES4Forever.ini") && note.contains("own risk"), "{note}");
         assert_eq!(nvf_play::settings::note_over_budget(&note), None, "{note}");
         assert!(refused_note(Answer::KnownCrash, true).is_some_and(|n| n.starts_with("Off on this graphics driver (known crash)")), "on: the refusal's note");
         for a in [Answer::NoRayTracing, Answer::Short, Answer::Unknown, Answer::Admitted] {
@@ -1251,7 +1251,7 @@ mod tests {
         let key = crate::rtgi_volume::KNOWN_CRASH_KEY;
         let note = refused_note(Answer::KnownCrash, true).expect("a live row's note");
         assert!(note.starts_with("Off on this graphics driver (known crash), so this does nothing."), "{note}");
-        assert!(note.contains(&format!("{key}=1")) && note.contains("NVForever.ini") && note.contains("own risk"), "{note}");
+        assert!(note.contains(&format!("{key}=1")) && note.contains("TES4Forever.ini") && note.contains("own risk"), "{note}");
         assert!(!note.contains("not on again"), "{note}");
         assert_eq!(nvf_play::settings::note_over_budget(&note), None, "{note}");
         assert_ne!(Some(note), refused_note(Answer::KnownCrash, false), "on and off say it apart");

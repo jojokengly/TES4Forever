@@ -7,7 +7,7 @@ paths = [
   "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/", "engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/authored.rs",
   "engine/nvf-assets/src/data.rs", "crates/fnv-pbr/",
 ]
-env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "1", NVFOREVER_HOME = "terrain-parallax-ground-off-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-parallax-ground-pack-off-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_PIPELINE_DEFS = "1", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:grazing:hold,40:head-on:hold" }
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "1", TES4FOREVER_HOME = "terrain-parallax-ground-off-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-parallax-ground-pack-off-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PIPELINE_LOG = "1", NVF_PLAY_TEST_PIPELINE_DEFS = "1", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:grazing:hold,40:head-on:hold" }
 # Authored materials on (so the height maps load), Terrain parallax off, eye adaptation off.
 args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,no-eye-adaptation"]
 run_seconds = 75

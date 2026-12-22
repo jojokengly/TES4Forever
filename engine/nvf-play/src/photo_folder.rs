@@ -6,7 +6,7 @@
 //! The Save tab shows the folder in use and offers Choose Folder (the system's folder
 //! picker where NVForever builds one, Windows and macOS; elsewhere the path is typed in
 //! the panel), Default Folder and Open Folder. The choice is kept in NVForever's own
-//! settings, `NVForever.ini` `[Photo] Folder` ([`SECTION`], [`KEY`]); an empty value or
+//! settings, `TES4Forever.ini` `[Photo] Folder` ([`SECTION`], [`KEY`]); an empty value or
 //! none is the default.
 //!
 //! **Refused folders.** NVForever never writes into the game install or the original
@@ -44,7 +44,7 @@ impl Refusal {
     pub fn message(&self) -> String {
         match self {
             Refusal::NotFull(p) => trf("Not a full path: {path}", &[("path", &p.display())]),
-            Refusal::Protected { protected, .. } => trf("NVForever never writes inside {folder}; choose another folder", &[("folder", &protected.display())]),
+            Refusal::Protected { protected, .. } => trf("TES4Forever never writes inside {folder}; choose another folder", &[("folder", &protected.display())]),
         }
     }
 }
@@ -82,7 +82,7 @@ pub fn write_choice(text: &str, chosen: Option<&Path>) -> String {
     ini_set(text, SECTION, KEY, &value)
 }
 
-/// Keep the choice in the INI at `ini` (NVForever's own `NVForever.ini`), changing only
+/// Keep the choice in the INI at `ini` (NVForever's own `TES4Forever.ini`), changing only
 /// `[Photo] Folder`. The write passes [`fnv_install::guard_write`] and is whole or not at
 /// all ([`fnv_install::write_whole`]).
 pub fn store_choice(ini: &Path, chosen: Option<&Path>) -> Result<(), String> {
@@ -401,7 +401,7 @@ mod tests {
     #[test]
     fn the_choice_is_stored_in_the_ini_file_keeping_its_other_settings() {
         let d = tmp("store");
-        let ini = d.join("NVForever.ini");
+        let ini = d.join("TES4Forever.ini");
         std::fs::write(&ini, "[Game]\nPath=G\n").unwrap();
         let pics = d.join("Pictures");
         store_choice(&ini, Some(&pics)).unwrap();

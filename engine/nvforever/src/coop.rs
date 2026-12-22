@@ -5908,7 +5908,7 @@ mod tests {
     /// with the lobby screen open its page shows it instead.
     #[test]
     fn a_failed_join_from_the_world_says_why_on_screen() {
-        let why = "The host runs another version of NVForever (9.9.9): update both games to the same one.";
+        let why = "The host runs another version of TES4Forever (9.9.9): update both games to the same one.";
         let mut coop = Coop::new("Courier".into());
         let mut notes = Vec::new();
         connect::online_event(&mut coop, nvf_coop::online::OnlineEvent::Failed(why.into()), &mut notes);

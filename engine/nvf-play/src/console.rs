@@ -1411,7 +1411,7 @@ pub fn batch_lines(name: &str, roots: &[std::path::PathBuf]) -> Result<(std::pat
     use std::path::{Path, PathBuf};
     let name = name.trim().trim_matches('"');
     if name.is_empty() {
-        return Err("bat <file>: runs the console lines of a text file in NVForever's folder or the game's (.txt when no extension is given)".into());
+        return Err("bat <file>: runs the console lines of a text file in TES4Forever's folder or the game's (.txt when no extension is given)".into());
     }
     let file = if Path::new(name).extension().is_some() { name.to_string() } else { format!("{name}.txt") };
     let path = if Path::new(&file).is_absolute() { Some(PathBuf::from(&file)).filter(|p| p.is_file()) } else { roots.iter().map(|r| r.join(&file)).find(|p| p.is_file()) };
@@ -1485,9 +1485,9 @@ impl Console {
 pub fn own_file(name: &str, home: Option<&std::path::Path>) -> Result<std::path::PathBuf, String> {
     let name = name.trim().trim_matches('"');
     if name.is_empty() || name.contains(['/', '\\', ':']) || name.starts_with('.') {
-        return Err(format!("{name:?}: a plain file name, written in NVForever's folder"));
+        return Err(format!("{name:?}: a plain file name, written in TES4Forever's folder"));
     }
-    let home = home.ok_or("No NVForever folder to write in")?;
+    let home = home.ok_or("No TES4Forever folder to write in")?;
     let file = if std::path::Path::new(name).extension().is_some() { name.to_string() } else { format!("{name}.txt") };
     Ok(home.join(file))
 }

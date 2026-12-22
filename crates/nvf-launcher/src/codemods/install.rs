@@ -10,7 +10,7 @@ const RECEIPT: &str = ".nvforever-source.json";
 const BROWSER: &str = ".codemod-browser";
 const MANIFEST: u64 = 64 * 1024;
 /// Where the game keeps which code mods are on and the permissions accepted for each
-/// (docs/design/code-mods.md §5); NVForever.ini only has the switch for all of them.
+/// (docs/design/code-mods.md §5); TES4Forever.ini only has the switch for all of them.
 const SWITCHES: &str = "codemods.ini";
 const MAX_SWITCHES: u64 = 256 * 1024;
 // M1's component reader applies this to the extracted Wasm file.
@@ -59,7 +59,7 @@ pub(super) fn add_repo(home: &EngineHome, repo: Repo) -> Result<(), String> {
 pub(super) fn remove_repo(home: &EngineHome, repo: &Repo) -> Result<(), String> {
     edit_sources(home, |repos| {
         if repo.verified() {
-            return Err("The stock source is part of NVForever.".into());
+            return Err("The stock source is part of TES4Forever.".into());
         }
         repos.retain(|r| !r.matches(repo));
         Ok(())
@@ -205,7 +205,7 @@ fn switched_on(switches: &str, id: &str, permissions: &BTreeSet<String>) -> bool
 }
 
 pub(super) fn game_install(ini: &str) -> Option<GameInstall> {
-    std::env::var_os("NVFOREVER_DATA")
+    std::env::var_os("TES4FOREVER_DATA")
         .map(PathBuf::from)
         .or_else(fnv_install::mo2::game_dir)
         .and_then(|path| GameInstall::open(path).ok())
@@ -229,7 +229,7 @@ fn contains_package_manifest(root: &Path) -> bool {
 }
 
 fn data_codemods(data: &Path) -> Option<PathBuf> {
-    fnv_install::child_ci(data, "NVForever")
+    fnv_install::child_ci(data, "TES4Forever")
         .and_then(|folder| fnv_install::child_ci(&folder, "CodeMods"))
 }
 
@@ -245,7 +245,7 @@ fn refuse_data_collision(game: Option<&GameInstall>, id: &str) -> Result<(), Str
             .is_some_and(|name| name.eq_ignore_ascii_case(id))
         {
             return Err(format!(
-                "A package with ID {id} already exists under Data/NVForever/CodeMods."
+                "A package with ID {id} already exists under Data/TES4Forever/CodeMods."
             ));
         }
     }
@@ -699,7 +699,7 @@ pub(crate) fn lock(home: &EngineHome) -> Result<HomeLock, String> {
         .open(path)
         .map_err(string)?;
     lock.try_lock().map_err(|e| {
-        format!("NVForever settings or the Code Mods browser are busy. Try again: {e}")
+        format!("TES4Forever settings or the Code Mods browser are busy. Try again: {e}")
     })?;
     Ok(HomeLock(lock))
 }

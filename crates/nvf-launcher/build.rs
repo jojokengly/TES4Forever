@@ -13,17 +13,17 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/nvf-launcher.ico");
+    println!("cargo:rerun-if-changed=assets/tes4forever-launcher.ico");
     // main.rs `NvOptimusEnablement`: the NVIDIA driver looks for it among the program's exports.
     let msvc = std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
     let windows = std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
     if windows && msvc && std::env::var_os("CARGO_FEATURE_DESKTOP").is_some() {
-        println!("cargo:rustc-link-arg-bin=nvforever-launcher=/EXPORT:NvOptimusEnablement");
+        println!("cargo:rustc-link-arg-bin=tes4forever-launcher=/EXPORT:NvOptimusEnablement");
     }
     #[cfg(all(windows, feature = "desktop"))]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/nvf-launcher.ico");
+        res.set_icon("assets/tes4forever-launcher.ico");
         res.set_manifest(MANIFEST);
         res.compile().expect("embedding the launcher icon (needs the Windows SDK's rc.exe)");
     }

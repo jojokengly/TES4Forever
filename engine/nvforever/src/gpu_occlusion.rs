@@ -3,7 +3,7 @@
 //!
 //! **The run's state is fixed at the start** ([`wanted`]): the test aid
 //! `NVF_OCCLUSION_CULLING` (`1` on, `0` off) when set, else the row's saved value in
-//! `NVForever.ini`, else off. The row keeps the next start's choice ([`OcclusionCullingRow`]),
+//! `TES4Forever.ini`, else off. The row keeps the next start's choice ([`OcclusionCullingRow`]),
 //! as Authored materials does: the camera's culling and its depth pyramid are set up once,
 //! so a change takes effect at the next start.
 //!

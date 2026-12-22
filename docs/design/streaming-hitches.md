@@ -126,7 +126,7 @@ uGridsToLoad=5).
 
   South Vegas ruins tour (#3057: Poseidon gas station, both ruins entrances, New Vegas
   Steel, the Camp McCarran gate and back, `--step 512`, two laps, the owner's
-  NVForever.ini, i7-7700HQ and GTX 1050), main at 36d97f158 against this change
+  TES4Forever.ini, i7-7700HQ and GTX 1050), main at 36d97f158 against this change
   [observed 2026-11-20, target/stress/tour/svruins-*, private]:
 
   | | main | this change |
@@ -354,7 +354,7 @@ stalls, with the processor and the GPU both half idle [observed: thread CPU and
 nvidia-smi during the stutter; 6 of 12 GB of video memory].
 
 Measured on two-lap tours with the owner's settings (`tools/stress run tour --laps 2
---ini <NVForever.ini> --aid NVF_PLAY_TEST_PROFILE=5`, a profile build; lap 2 is the
+--ini <TES4Forever.ini> --aid NVF_PLAY_TEST_PROFILE=5`, a profile build; lap 2 is the
 evening and night, the tours start at noon) [observed, target/stress/tour/*, private]:
 
 - `material::write_material_bind_group_buffers` follows the game hour: about 0.5 ms a
@@ -399,7 +399,7 @@ surface and each blended shape's material clone is made again for it
 crossing into a run of slower ones.
 
 - **Measured** [observed 2026-11-20: `tools/stress run tour --towns Goodsprings Primm
-  --step 1024`, a player's NVForever.ini (Very High, mesh blend on, DLSS Quality at
+  --step 1024`, a player's TES4Forever.ini (Very High, mesh blend on, DLSS Quality at
   3840x2160), `--features nvforever/profile`, `NVF_PLAY_TEST_PROFILE_HITCH_MS=20`, Ryzen 9
   9950X3D and RTX 5090; target/stress/tour/*, private]. Of about 16,600 frames (mean
   8.5 ms), 113 took 20 ms or more with mesh blend on and 61 with it off; with it on the

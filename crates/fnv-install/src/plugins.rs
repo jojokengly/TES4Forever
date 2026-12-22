@@ -48,7 +48,7 @@ use std::path::{Path, PathBuf};
 /// The list's file in the home.
 pub const PLUGINS_FILE: &str = "plugins.txt";
 
-const HEADER: &str = "; NVForever's plugins, in load order (top loads first). A * in front of a plugin turns\n\
+const HEADER: &str = "; TES4Forever's plugins, in load order (top loads first). A * in front of a plugin turns\n\
 ; it on; take the * away to turn it off, or move a line to change the order. A plugin is\n\
 ; read from the mod folders that are on (the highest in the launcher's list first, a\n\
 ; nested folder too), then from the top of the mods folder, then from Data. A mod that\n\
@@ -450,7 +450,7 @@ fn mod_plugin_map(root: &Path) -> std::sync::Arc<std::collections::HashMap<Strin
 }
 
 fn skip_outside_dir(name: &str) -> bool {
-    skip_plugin_dir(name) || matches!(name, "steamapps" | "NVForever")
+    skip_plugin_dir(name) || matches!(name, "steamapps" | "NVForever" | "TES4Forever")
 }
 
 /// A search outside the mods folder. Links are not followed, so it cannot wander off through a link.
@@ -483,7 +483,7 @@ fn link_refused(mods: &Path, data: &Path, dest: &Path) -> bool {
     [mods, dest].iter().any(|p| p.starts_with(data) || p.starts_with(game)) || crate::guard_write(mods, None).is_err() || crate::guard_write(dest, None).is_err()
 }
 
-/// The folders `NVFOREVER_PLUGIN_SEARCH` names, split as the system splits `PATH` (`;` on
+/// The folders `TES4FOREVER_PLUGIN_SEARCH` names, split as the system splits `PATH` (`;` on
 /// Windows, so `C:\Mods` stays whole; `:` elsewhere).
 fn search_roots(value: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(value).filter(|p| !p.as_os_str().is_empty()).collect()
@@ -492,11 +492,11 @@ fn search_roots(value: &std::ffi::OsStr) -> Vec<PathBuf> {
 fn outside_plugins() -> &'static [(String, PathBuf)] {
     static FOUND: std::sync::OnceLock<Vec<(String, PathBuf)>> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
-        if std::env::var_os("NVFOREVER_NO_PLUGIN_SEARCH").is_some() {
+        if std::env::var_os("TES4FOREVER_NO_PLUGIN_SEARCH").is_some() {
             return Vec::new();
         }
         let mut roots = Vec::new();
-        if let Some(extra) = std::env::var_os("NVFOREVER_PLUGIN_SEARCH") {
+        if let Some(extra) = std::env::var_os("TES4FOREVER_PLUGIN_SEARCH") {
             roots.extend(search_roots(&extra).into_iter().filter(|p| p.is_dir()));
         }
         if roots.is_empty() {
@@ -529,9 +529,9 @@ fn symlink_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The plugin `src`, found outside the mods folder and Data by `NVFOREVER_PLUGIN_SEARCH`,
+/// The plugin `src`, found outside the mods folder and Data by `TES4FOREVER_PLUGIN_SEARCH`,
 /// made available as `mods/name`: a hard link, else a file symlink, else (only with
-/// `NVFOREVER_PLUGIN_COPY` set) a copy. Refused, and `src` opened where it is, when `mods`
+/// `TES4FOREVER_PLUGIN_COPY` set) a copy. Refused, and `src` opened where it is, when `mods`
 /// or the target is inside the game folder or where `guard_write` refuses ([`link_refused`]).
 /// Only the launcher path calls this ([`plugin_path_layered`]); `--mo2` never does.
 fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<PathBuf> {
@@ -558,7 +558,7 @@ fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<Pa
                 eprintln!("warning: plugin {name} symlinked into {} from {} because a hard link cannot cross disks. The game Data folder was not written.", mods.display(), src.display());
                 Some(dest)
             }
-            Err(link_err) if std::env::var_os("NVFOREVER_PLUGIN_COPY").is_some() => match std::fs::copy(src, &dest) {
+            Err(link_err) if std::env::var_os("TES4FOREVER_PLUGIN_COPY").is_some() => match std::fs::copy(src, &dest) {
                 Ok(_) => {
                     eprintln!("warning: plugin {name} copied into {} because the link failed ({link_err}). The game Data folder was still not written.", mods.display());
                     Some(dest)
@@ -569,7 +569,7 @@ fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<Pa
                 }
             },
             Err(link_err) => {
-                eprintln!("warning: plugin {name} found at {} but could not be linked ({link_err}). Set NVFOREVER_PLUGIN_COPY=1 to copy it into the mods folder.", src.display());
+                eprintln!("warning: plugin {name} found at {} but could not be linked ({link_err}). Set TES4FOREVER_PLUGIN_COPY=1 to copy it into the mods folder.", src.display());
                 Some(src.to_path_buf())
             }
         },
@@ -642,7 +642,7 @@ pub fn layered_plugin_files(layers: &[PathBuf], mods_top: Option<&Path>) -> std:
 }
 
 /// The file of plugin `name` for a start through the launcher: from the enabled layers
-/// ([`layered_plugin_files`]), else Data. If neither has it and `NVFOREVER_PLUGIN_SEARCH`
+/// ([`layered_plugin_files`]), else Data. If neither has it and `TES4FOREVER_PLUGIN_SEARCH`
 /// found it outside, it may be linked into `mods`, the launcher's mods folder (never a mod's
 /// own folder, never Data). Otherwise `data/name`.
 pub fn plugin_path_layered(data: &Path, layered: &std::collections::HashMap<String, PathBuf>, mods: Option<&Path>, name: &str) -> PathBuf {

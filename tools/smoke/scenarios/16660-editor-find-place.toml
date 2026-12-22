@@ -5,7 +5,7 @@ areas = ["editor"]
 paths = ["engine/nvf-play/src/editor.rs", "engine/nvf-play/src/console.rs"]
 # 0x00000007 is the player's NPC_ base: refused. The find runs as soon as the index the
 # console builds on opening is ready (under a second).
-env = { NVFOREVER_HOME = "editor-home-find", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor find nuka cola;18.5:editor place #1;19:editor place 00000007;19.5:editor place NoSuchEditorId;20:editor;20.5:close" }
+env = { TES4FOREVER_HOME = "editor-home-find", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:editor;17:editor find nuka cola;18.5:editor place #1;19:editor place 00000007;19.5:editor place NoSuchEditorId;20:editor;20.5:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 23
 expect = [

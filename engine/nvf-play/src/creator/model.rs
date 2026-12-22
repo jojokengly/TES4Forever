@@ -287,7 +287,7 @@ pub struct Model {
     pub female_beards: bool,
     /// `NVForever` home root (`EngineHome`), used to verify containment of `presets_dir`.
     home_root: Option<PathBuf>,
-    /// Folder holding custom face presets (`<NVFOREVER_HOME>/face-presets/`).
+    /// Folder holding custom face presets (`<TES4FOREVER_HOME>/face-presets/`).
     presets_dir: Option<PathBuf>,
     /// Active load-order plugin file names, for load-order-portable form refs.
     plugins: Vec<String>,

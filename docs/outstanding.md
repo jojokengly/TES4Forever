@@ -279,7 +279,7 @@ From [spec-notes/npc-behaviour-compare.md](spec-notes/npc-behaviour-compare.md) 
   on `run.lock`, never takes it. The first 3 slot runners in the queue split the slots
   (oldest gets the remainder); an old-style ticket ahead (function_probe, the stress tool,
   `--exclusive`, an older runner) gets its turn alone. Launches with the same
-  `NVFOREVER_HOME` run in order on one worker (save-write before save-load).
+  `TES4FOREVER_HOME` run in order on one worker (save-write before save-load).
 - **Smoke scenario merges**: git's merge of two branches that both appended scenarios to
   the old single `scenarios.toml` dropped the `]` and `[[scenario]]` lines between them (at
   least five times on 2026-10-16/17). Since #7965 each scenario is a file of its own in

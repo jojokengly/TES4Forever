@@ -4,7 +4,7 @@ source = "#2519: after hud-menu-scale-write, HUD 70% and handbuilt menus 100%; u
 note = "The slider and Accept points are wait-pointer-press's authored 100% positions, not the legacy 70% positions. Main/pause/settings/HUD screenshots require visual review."
 areas = ["hud", "settings", "menus", "wait"]
 paths = ["engine/nvf-play/src/menu_scale.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/wait.rs", "engine/nvf-play/src/ui_pointer.rs", "engine/nvf-play/src/settings_layout.rs"]
-env = { NVFOREVER_HOME = "hud-menu-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:14", NVF_PLAY_TEST_SETTINGS = "11:page,12:layout", NVF_PLAY_TEST_SHOTS = "12.5:hud70_menu100_settings.png,17:hud70_menu100_wait.png", NVF_PLAY_TEST_WAIT = "16:open,17.5:point=0.584:0.47,18:press,18.5:release,19:point=0.677:0.576,19.5:press,20.5:release" }
+env = { TES4FOREVER_HOME = "hud-menu-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:14", NVF_PLAY_TEST_SETTINGS = "11:page,12:layout", NVF_PLAY_TEST_SHOTS = "12.5:hud70_menu100_settings.png,17:hud70_menu100_wait.png", NVF_PLAY_TEST_WAIT = "16:open,17.5:point=0.584:0.47,18:press,18.5:release,19:point=0.677:0.576,19.5:press,20.5:release" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 24
 expect = [

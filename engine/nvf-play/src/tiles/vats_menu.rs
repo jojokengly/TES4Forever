@@ -3,7 +3,7 @@
 //!
 //! - **The switch**: on by default [design: the fork owner's decision 2026-11-09, the
 //!   game's own file first and the engine-drawn screen as the fallback]; `[UI]
-//!   VatsMenuFile=0` in the home's `NVForever.ini` or the test aid
+//!   VatsMenuFile=0` in the home's `TES4Forever.ini` or the test aid
 //!   `NVF_PLAY_TEST_VATS_MENU_FILE=0` keeps the engine-drawn screen ([`VatsTiles::on`]).
 //!   It is its own key and not a name in `[UI] TileMenus=`: that list defaults to the
 //!   Pip-Boy menus [design, #2215; super::vanilla] and turns menus on.

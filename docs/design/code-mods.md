@@ -148,7 +148,7 @@ motion-workers = 1                     # API 0.4 motion instances (code-mods-0.4
 
 ## 5. Discovery, load order, enabling
 
-- `NVForever.ini`, section `[CodeMods]`, still supplies the master switch `Enabled=1`
+- `TES4Forever.ini`, section `[CodeMods]`, still supplies the master switch `Enabled=1`
   (default 1). An installed package is off until the player enables it and accepts the
   permissions prompt. [design, M3b] The Settings tab writes `[CodeMods]` and
   `[CodeModPermissions]` in `<home>\codemods.ini`. The first stores `<id>=0|1`, the
@@ -209,7 +209,7 @@ motion-workers = 1                     # API 0.4 motion instances (code-mods-0.4
 | Work per gameplay frame, per mod | 20 M fuel | All of a mod's gameplay calls in one frame together. Running out stops the mod (§6.3), the same on every machine |
 | `init` | 200 M fuel per store | Gameplay initializes first. A visual-enabled mod then initializes its separate instance. |
 | Time per visual tick | 1 ms target per mod; stopped past 8 ms | Cooperative **epoch interruption**. One shared thread advances the engine epoch every 0.5 ms during active ticks. The frame's visual budget starts a mod's tick only with the 1 ms target left; a tick is stopped (and the visual tier retired) only past 16 epochs, as wall time includes time the OS gives other work, and a busy machine made fixed, small ticks miss 1 ms (#8093). The thread shuts down and joins when its last host lease ends. |
-| Visual scheduling budget per frame | 2 ms, `[CodeMods] VisualBudgetMs` in `NVForever.ini` | Start a tick when its full slot fits. Rotate the starting mod each frame. |
+| Visual scheduling budget per frame | 2 ms, `[CodeMods] VisualBudgetMs` in `TES4Forever.ini` | Start a tick when its full slot fits. Rotate the starting mod each frame. |
 | Motion budget per frame (API 0.4) | 4 ms, Settings › Code Mods › Motion budget › Frame time (`codemod-motion-frame-ms`) | Both motion stages and all motion mods together (code-mods-0.4-animation.md §5.2) |
 | Motion instances per mod (API 0.4) | 2, Motion instances (`codemod-motion-instances`, 1–4) | Only for a mod that asks with `motion-workers`; calls are split between them (code-mods-0.4-animation.md §19) |
 | Motion cache per mod (API 0.4) | 512 MiB, Cache per mod (`codemod-motion-cache-mb`) | `anim-assets` cache files; each file at most 64 MiB (code-mods-0.4-animation.md §17) |

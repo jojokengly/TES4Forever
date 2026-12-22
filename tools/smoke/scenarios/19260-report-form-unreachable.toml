@@ -6,7 +6,7 @@ paths = ["engine/nvforever/src/reports/form.rs", "engine/nvforever/src/reports/u
 # Port 9 on this machine refuses connections: never the project's server. No NVF_REPORTS:
 # the form needs no opt-in. The pause comes after the start's DLC message boxes, which
 # hold saves.
-env = { NVFOREVER_HOME = "report-form-home", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "14:26", NVF_PLAY_TEST_PAUSE_MENU = "15:point:report,15.3:press,15.5:release", NVF_PLAY_TEST_REPORT_FORM = "The door in Goodsprings does not open|save|contact=tester|category=differs" }
+env = { TES4FOREVER_HOME = "report-form-home", NVF_REPORTS_ENDPOINT = "http://127.0.0.1:9", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "14:26", NVF_PLAY_TEST_PAUSE_MENU = "15:point:report,15.3:press,15.5:release", NVF_PLAY_TEST_REPORT_FORM = "The door in Goodsprings does not open|save|contact=tester|category=differs" }
 args = ["--play", "--cell", "Goodsprings"]
 run_seconds = 32
 order = [[

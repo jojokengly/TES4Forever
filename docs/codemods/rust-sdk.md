@@ -29,7 +29,7 @@ and API `0.1`, `0.2`, `0.3`, or `0.3.1`.
    `--out <path-outside-project>`. Install the ZIP in Mod Organizer 2.
    It makes no ZIP when a packed file is one of the game's own: every file is
    compared by content with the official game and add-on archives. The game is
-   found from `--data`, then `NVFOREVER_DATA`, then `NVForever.ini`; without one
+   found from `--data`, then `TES4FOREVER_DATA`, then `TES4Forever.ini`; without one
    it reports `game files not checked`. Edited or converted copies are not
    recognised. `codemod check --game-files` does the same over a whole folder:
    run it before committing to a public repository.

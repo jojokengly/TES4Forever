@@ -28,7 +28,7 @@ class DeathRecoveryLaunchTests(unittest.TestCase):
             child = root / "recorder.py"
             child.write_text('''import json, os, sys
 from pathlib import Path
-home = os.environ.get("NVFOREVER_HOME")
+home = os.environ.get("TES4FOREVER_HOME")
 resolved = Path(home).resolve() if home else None
 if resolved:
     assert Path.cwd().resolve() in resolved.parents, "only an owned home (in the out folder) is admitted by this recorder"

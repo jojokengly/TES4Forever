@@ -5,7 +5,7 @@ note = "needs NVF_DLSS_DIR (NVIDIA's files). Since every switch is live with Str
 areas = ["graphics", "ui"]
 paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/upscaler*", "engine/nvforever/src/upscaler/**", "engine/nvforever/src/graphics.rs", "engine/nvforever/src/settings.rs", "engine/nvf-play/src/settings.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings_layout.rs", "engine/nvf-play/src/settings_view.rs"]
 requires = ["NVF_DLSS_DIR"]
-env = { WGPU_BACKEND = "vulkan", NVFOREVER_HOME = "dlss-aa-lock-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:19", NVF_PLAY_TEST_SETTINGS = "11:anti-aliasing=0,14:fsr-upscaling=Off", NVF_PLAY_TEST_PAUSE_MENU = "12:shot" }
+env = { WGPU_BACKEND = "vulkan", TES4FOREVER_HOME = "dlss-aa-lock-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:19", NVF_PLAY_TEST_SETTINGS = "11:anti-aliasing=0,14:fsr-upscaling=Off", NVF_PLAY_TEST_PAUSE_MENU = "12:shot" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--size", "1280x720", "--msaa", "8", "--upscaler", "dlss", "--upscaler-quality", "native-aa", "--no-voice", "--no-lodgen"]
 run_seconds = 21
 expect = [{ re = 'DLSS: output observed: .*, generation 1, mean RGB', label = "DLSS's output seen after the black pre-clear, so NGX wrote it (dlss/evaluate.rs output proof)" }, 

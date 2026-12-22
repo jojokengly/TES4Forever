@@ -51,15 +51,15 @@ fn left_text(left: usize) -> String {
 }
 
 /// Where deletions go: the endpoint reports use (`NVF_REPORTS_ENDPOINT`, `[Reports]
-/// Endpoint`, else the project's server). Deleting is allowed from any build.
-fn endpoint(r: &Reports) -> String {
+/// Endpoint`, else the project's server). Deleting is allowed from any build. `None` when
+/// none is named and the project has no server (upload.rs): nothing was sent anywhere then.
+fn endpoint(r: &Reports) -> Option<String> {
     std::env::var("NVF_REPORTS_ENDPOINT")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| r.endpoint.clone())
-        .unwrap_or_else(|| super::upload::DEFAULT_ENDPOINT.to_string())
-        .trim_end_matches('/')
-        .to_string()
+        .or_else(|| super::upload::PROJECT_SERVER.map(str::to_string))
+        .map(|e| e.trim_end_matches('/').to_string())
 }
 
 fn start() {
@@ -80,8 +80,12 @@ fn start() {
         // (left) for that ID, which is what was asked.
         let mut failed = 0;
         for (id, token) in &all {
-            let status = super::upload::http::delete(&format!("{url}/v1/install/{id}"), token);
-            if done(status) {
+            // No server: nothing under this ID was sent anywhere, so nothing is asked.
+            let taken = match &url {
+                Some(url) => done(super::upload::http::delete(&format!("{url}/v1/install/{id}"), token)),
+                None => true,
+            };
+            if taken {
                 let mut r = Reports::load(&home);
                 r.past.retain(|(i, _)| i != id);
                 if let Err(e) = r.save(&home) {

@@ -13,7 +13,7 @@
 use crate::gpu::{self, Choice, Gpu};
 
 /// The player's key that admits a named adapter anyway, at their own risk, from the next start
-/// (`[Settings]` in NVForever.ini).
+/// (`[Settings]` in TES4Forever.ini).
 pub const KEY: &str = "rt-ignore-known-crash";
 
 /// The four rows the rule refuses: Ray-traced bounce light, its outdoors row, its look and
@@ -24,7 +24,7 @@ pub const ROWS: [&str; 4] = ["rt-bounce-light", "rt-bounce-light-outdoors", "rt-
 pub const AMD: u32 = 0x1002;
 
 /// The line under each of [`ROWS`] where [`hint_applies`] (our words; `{key}` is [`KEY`]).
-pub const HINT: &str = "On AMD integrated graphics under Windows the game keeps this off for a known crash. At your own risk, {key}=1 under [Settings] in NVForever.ini allows it.";
+pub const HINT: &str = "On AMD integrated graphics under Windows the game keeps this off for a known crash. At your own risk, {key}=1 under [Settings] in TES4Forever.ini allows it.";
 
 /// [`HINT`] with the key's name in it.
 pub fn hint() -> String {

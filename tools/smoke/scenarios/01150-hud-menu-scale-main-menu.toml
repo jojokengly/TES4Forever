@@ -3,7 +3,7 @@ name = "hud-menu-scale-main-menu"
 source = "#2519: independent full-size main menu after the HUD-only reduction saved by hud-menu-scale-write"
 areas = ["menus", "settings"]
 paths = ["engine/nvf-play/src/menu_scale.rs", "engine/nvf-play/src/interface.rs", "engine/nvf-play/src/main_menu.rs"]
-env = { NVFOREVER_HOME = "hud-menu-scale-home", NVF_PLAY_TEST_SHOTS = "6:hud70_menu100_main.png" }
+env = { TES4FOREVER_HOME = "hud-menu-scale-home", NVF_PLAY_TEST_SHOTS = "6:hud70_menu100_main.png" }
 args = ["--play", "--menu", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 8
 expect = [

@@ -22,7 +22,7 @@ switch filter. The adapter uses these public views, not raw platform or Gamepad 
 
 [design] Android Mobile > Lockpicking settings offer **Lockpicking touch controls**: Off,
 **Arc + turn** (default), **Precision slider + turn**. **Lockpicking control size** offers
-75%, 100% (default), 125%, 150%. Choices use the normal NVForever.ini settings routes.
+75%, 100% (default), 125%, 150%. Choices use the normal TES4Forever.ini settings routes.
 Desktop touch remains Off by default and these Android settings are not registered there;
 controller operation uses the same existing selected-controller route on either platform.
 

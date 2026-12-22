@@ -3,7 +3,7 @@ name = "drink-contest-solo"
 source = "[design] docs/spec-notes/drinking-contest.md, docs/design/drink.md: the drinking contest, an Extra co-op game. The host's row turned on (aid) makes the whiskey bottle and the bill on the Prospector Saloon's bar counter; E on the bottle opens the stake page (aid), Enter starts a contest against the two nearest people; the aid steers the player out of the target so it passes out; the NPC wins; the row turned off again disables the prop"
 areas = ["minigames"]
 paths = ["crates/fnv-game/src/drink_contest.rs", "crates/fnv-game/src/drink_table.rs", "engine/nvf-play/src/drink_contest.rs", "engine/nvf-play/src/drink_world.rs", "engine/nvf-play/src/drink_coop.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/phys.rs"]
-env = { NVFOREVER_HOME = "drink-contest-solo-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on,76:off", NVF_PLAY_TEST_DRINK_STAKE = "10:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
+env = { TES4FOREVER_HOME = "drink-contest-solo-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_GOTO = "1:215:-600:3457", NVF_PLAY_TEST_EXTRA_GAMES = "4:on,76:off", NVF_PLAY_TEST_DRINK_STAKE = "10:0", NVF_PLAY_TEST_DRINK = "9999:1:2:drift" }
 args = ["--cell", "GSProspectorSaloonInterior", "--play", "--hour", "12", "--no-voice", "--no-messages"]
 run_seconds = 90
 order = [[

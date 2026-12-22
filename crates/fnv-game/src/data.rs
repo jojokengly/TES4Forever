@@ -1815,15 +1815,16 @@ fn carries_units_copying(r: &Record) -> bool {
 }
 
 /// The first OBND of a readable record, if it holds six values; falls back to TES4
-/// 4-byte `f32 MODB` bounding sphere radius when `OBND` is absent.
-fn bounds_of(r: &Record) -> Option<[i16; 6]> {
+/// 4-byte `f32 MODB` bounding sphere radius when `OBND` is absent (`tes4`: an Oblivion
+/// load order; New Vegas's MODB is not read as a radius, TES4Forever #14).
+fn bounds_of(r: &Record, tes4: bool) -> Option<[i16; 6]> {
     let mut first: Option<Option<[i16; 6]>> = None;
     let mut modb_r: Option<f32> = None;
     r.visit_subrecords(|sig, data| {
         if sig == b"OBND" && first.is_none() {
             let v = data.as_chunks::<2>().0;
             first = Some((v.len() >= 6).then(|| std::array::from_fn(|i| i16::from_le_bytes(v[i]))));
-        } else if sig == b"MODB" && modb_r.is_none() && data.len() >= 4 {
+        } else if tes4 && sig == b"MODB" && modb_r.is_none() && data.len() >= 4 {
             let r = f32::from_le_bytes([data[0], data[1], data[2], data[3]]);
             if r.is_finite() && r > 0.0 {
                 modb_r = Some(r);
@@ -1841,13 +1842,13 @@ fn bounds_of(r: &Record) -> Option<[i16; 6]> {
 }
 
 /// [`bounds_of`] as it was first written, for [`GameData::build_the_long_way`].
-fn bounds_of_copying(r: &Record) -> Option<[i16; 6]> {
+fn bounds_of_copying(r: &Record, tes4: bool) -> Option<[i16; 6]> {
     let subs = r.subrecords().ok()?;
     if let Some(s) = subs.iter().find(|s| &s.sig == b"OBND") {
         let v: Vec<i16> = s.data.as_chunks::<2>().0.iter().take(6).map(|b| i16::from_le_bytes(*b)).collect();
         return <[i16; 6]>::try_from(v).ok();
     }
-    let s = subs.iter().find(|s| &s.sig == b"MODB").filter(|s| s.data.len() >= 4)?;
+    let s = subs.iter().find(|s| &s.sig == b"MODB").filter(|s| tes4 && s.data.len() >= 4)?;
     let r = f32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
     if !(r.is_finite() && r > 0.0) {
         return None;
@@ -2235,10 +2236,11 @@ impl GameData {
                 matches!(&r.header.sig, b"NPC_" | b"CREA").then_some((FormId(g), (first.plugin, first.ordinal)))
             })
             .collect();
+        let tes4 = lo.plugins.first().is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4);
         let object_bounds: HashMap<FormId, [i16; 6]> = winners
             .par_iter()
             .filter(|(_, _, r)| BOUNDS_SIGS.contains(&r.header.sig))
-            .filter_map(|&(g, _, r)| Some((FormId(g), if long_way { bounds_of_copying(r) } else { bounds_of(r) }?)))
+            .filter_map(|&(g, _, r)| Some((FormId(g), if long_way { bounds_of_copying(r, tes4) } else { bounds_of(r, tes4) }?)))
             .collect();
         clock.lap("object bounds");
         let form_flags: HashMap<FormId, u32> = winners.iter().filter(|(_, _, r)| r.header.flags != 0).map(|&(g, _, r)| (FormId(g), r.header.flags)).collect();

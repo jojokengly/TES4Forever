@@ -10,41 +10,41 @@ NVForever only reads the game's `Data` folder and never writes into the game fol
 | File | What it is |
 |---|---|
 | `nvforever(.exe)` | the game: opens on the main menu; `--explore` for the free-camera explorer |
-| `nvforever-launcher(.exe)` | the launcher: news, Continue / Main menu, the settings, the load order and the game folder without starting the game |
+| `tes4forever-launcher(.exe)` | the launcher: news, Continue / Main menu, the settings, the load order and the game folder without starting the game |
 | `nvf-viewer(.exe)` | the asset viewer: meshes, textures and animations from your data |
 | `fnvtool(.exe)` | the command-line tool: setup, paths, archive and plugin inspection as JSON |
-| `nvforever.cmd` / `.sh`, `nvf-viewer.cmd` / `.sh` | launchers that point the programs at `schemas/` beside them |
+| `tes4forever.cmd` / `.sh`, `nvf-viewer.cmd` / `.sh` | launchers that point the programs at `schemas/` beside them |
 | `schemas/` | record, NIF and script-function schemas the programs read at start-up |
 
 ## Running
 
-Unpack anywhere outside the game folder (e.g. `C:\Games\NVForever`) and run `nvforever.exe`
-(double-click it) or `nvforever.cmd`. At the first start NVForever asks for your Fallout:
+Unpack anywhere outside the game folder (e.g. `C:\Games\NVForever`) and run `tes4forever.exe`
+(double-click it) or `tes4forever.cmd`. At the first start NVForever asks for your Fallout:
 New Vegas folder (the one holding `Data`, e.g.
 `F:\SteamLibrary\steamapps\common\Fallout New Vegas`), checks that the game files it needs
-are there and remembers the folder in `Documents\My Games\NVForever\NVForever.ini`
+are there and remembers the folder in `Documents\My Games\NVForever\TES4Forever.ini`
 (edit or delete that file to change it; `--data` overrides it for one run). Then you are on
 the main menu: Continue, New Game, Load Game, Settings, Quit. Other starts:
 
 ```
-nvforever.cmd                            # the main menu (the same as no launcher)
-nvforever.cmd --play --new-game          # straight into the opening
-nvforever.cmd --play --cell Primm        # playing, starting in Primm
-nvforever.cmd --explore                  # the free-camera explorer (a developer's view)
-nvforever.cmd --help                     # every option
+tes4forever.cmd                            # the main menu (the same as no launcher)
+tes4forever.cmd --play --new-game          # straight into the opening
+tes4forever.cmd --play --cell Primm        # playing, starting in Primm
+tes4forever.cmd --explore                  # the free-camera explorer (a developer's view)
+tes4forever.cmd --help                     # every option
 nvf-viewer.cmd --mesh meshes\clutter\...
 ```
 
-On Windows, double-click `nvforever.exe` or use the graphical launcher for a start
+On Windows, double-click `tes4forever.exe` or use the graphical launcher for a start
 without a console. Pass `--console` to reuse the parent terminal or open a new console
 if there is no parent terminal. Redirected streams still go to their assigned pipes or
 files, and run logs still go to the NVForever home's `logs/` folder.
 
 Interactive shells can return to the prompt before a GUI executable exits. In Command
-Prompt, use `nvforever.cmd --help` to wait for output. In PowerShell, use
-`& .\nvforever.exe --help | Out-Host`. For PowerShell file redirection, use
-`& .\nvforever.cmd --help > help.txt 2> errors.txt` or
-`& .\nvforever.exe --help 2> errors.txt | Set-Content help.txt`.
+Prompt, use `tes4forever.cmd --help` to wait for output. In PowerShell, use
+`& .\tes4forever.exe --help | Out-Host`. For PowerShell file redirection, use
+`& .\tes4forever.cmd --help > help.txt 2> errors.txt` or
+`& .\tes4forever.exe --help 2> errors.txt | Set-Content help.txt`.
 
 The explorer used to be what `nvforever` opened without `--play`; it now needs `--explore`
 (or `--cell` / `--pos` without `--play`).
@@ -53,8 +53,8 @@ The Linux programs need glibc 2.39 or newer (Ubuntu 24.04, Fedora 40 and later);
 older system they stop at once, before any window or log.
 
 On Linux use the `.sh` launchers and pass `--data` (or set `Path=` under `[Game]` in the
-home's `NVForever.ini`). Settings, saves, logs and crash reports go to
-`Documents\My Games\NVForever` (or `NVFOREVER_HOME`); caches to `%LOCALAPPDATA%\NVForever\cache`.
+home's `TES4Forever.ini`). Settings, saves, logs and crash reports go to
+`Documents\My Games\NVForever` (or `TES4FOREVER_HOME`); caches to `%LOCALAPPDATA%\NVForever\cache`.
 
 `nvforever` finds `schemas/` beside itself, so it runs with or without its launcher.
 Run `nvf-viewer` through its launcher (or pass `--esm-schema` and `--nif-schema`): its
@@ -79,7 +79,7 @@ repository.
 
 ## Mods
 
-- **Mod Organizer 2:** add `nvforever.exe` to MO2's executables (the drop-down beside
+- **Mod Organizer 2:** add `tes4forever.exe` to MO2's executables (the drop-down beside
   **Run**, then **<Edit…>**, **+**, **Add from file…**) and start it from there. It loads the
   plugins ticked in MO2's profile, in MO2's order, and runs on the game folder MO2 manages.
   Details: `docs/mod-organizer-2.md` in the repository.

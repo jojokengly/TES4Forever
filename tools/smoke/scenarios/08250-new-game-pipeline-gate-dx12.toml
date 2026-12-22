@@ -4,7 +4,7 @@ source = "#7294 (player report on DX12): the renderer not on Vulkan says why (en
 areas = ["main-menu"]
 platforms = ["windows"]
 paths = ["engine/nvf-play/src/intro.rs", "engine/nvforever/src/backend_note.rs"]
-env = { NVFOREVER_HOME = "opening-gate-dx12-home", WGPU_BACKEND = "dx12", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "0.5" }
+env = { TES4FOREVER_HOME = "opening-gate-dx12-home", WGPU_BACKEND = "dx12", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "0.5" }
 args = ["--play", "--menu", "--no-voice"]
 run_seconds = 24
 expect = [

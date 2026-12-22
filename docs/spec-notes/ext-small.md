@@ -175,7 +175,7 @@ Saves), `w4h_08_stewie_get_value_whitespace`
 zero DLL, PDB, or third-party source consulted]. Names ignore ASCII case [hypothesis: not
 probed in `w4h_08_stewie_get_value_whitespace`]. The base `nvse_stewie_tweaks.ini` never
 supplies NVForever defaults; mod-shipped `Data\NVSE\Plugins\Tweaks\INIs\*.ini` files may
-override NVForever tweak settings at startup beneath `NVForever.ini` (maintainer decision
+override NVForever tweak settings at startup beneath `TES4Forever.ini` (maintainer decision
 2026-11-24, [stewie-modular-inis.md](stewie-modular-inis.md)). No new settings are added.
 
 | Query | Existing choice and consumer |

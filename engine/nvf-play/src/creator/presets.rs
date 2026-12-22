@@ -1,5 +1,5 @@
 //! Custom character face presets (`[design]`, issue #7867): save, list, load,
-//! overwrite, and delete player-created appearances under `<NVFOREVER_HOME>/face-presets/`.
+//! overwrite, and delete player-created appearances under `<TES4FOREVER_HOME>/face-presets/`.
 //!
 //! Each preset is stored as versioned JSON (`schema = 1`) capturing every field of
 //! [`fnv_game::chargen::Look`] with load-order-portable `(plugin, local_id)` form
@@ -22,7 +22,7 @@ pub const PRESET_SCHEMA: u32 = 1;
 pub const MAX_PRESET_NAME_CHARS: usize = 48;
 /// Upper bound on preset file size read from disk (`[design]`: 1 MiB).
 pub const MAX_PRESET_BYTES: u64 = 1024 * 1024;
-/// Subdirectory under `NVFOREVER_HOME` storing custom face presets (`[design]`).
+/// Subdirectory under `TES4FOREVER_HOME` storing custom face presets (`[design]`).
 pub const PRESETS_SUBDIR: &str = "face-presets";
 
 /// Windows reserved device stems that must never be used as filenames (`[documented:
@@ -94,7 +94,7 @@ impl std::fmt::Display for PresetError {
             PresetError::UnknownPluginForm(id) => write!(f, "form {id} does not belong to a loaded plugin"),
             PresetError::MissingRace { plugin } => write!(f, "race from \"{plugin}\" is missing or unplayable"),
             PresetError::WriteDenied(e) => write!(f, "{e}"),
-            PresetError::OutsideHome => write!(f, "preset path escapes NVForever home"),
+            PresetError::OutsideHome => write!(f, "preset path escapes TES4Forever home"),
             PresetError::SymlinkRejected => write!(f, "symlinks are not permitted in preset storage"),
             PresetError::PresetMismatch => write!(f, "preset file changed on disk"),
         }
@@ -1099,7 +1099,7 @@ mod tests {
         std::fs::create_dir_all(&real_parent).unwrap();
         std::fs::create_dir_all(&outside_dir).unwrap();
 
-        // Simulate a symlinked/junctioned parent above NVFOREVER_HOME (e.g. /home -> /var/home).
+        // Simulate a symlinked/junctioned parent above TES4FOREVER_HOME (e.g. /home -> /var/home).
         let linked_parent = root.path().join("linked-parent");
         link_directory_for_test(&real_parent, &linked_parent).expect("create symlinked/junctioned parent");
 

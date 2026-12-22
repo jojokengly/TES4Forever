@@ -29,7 +29,7 @@ for the scripts' first frame, so a late start on a busy machine cannot run them 
 (tools/smoke/scenarios/README.md; engine/nvf-play/src/pause.rs WorldAidClock).
 Up to NVF_SMOKE_SLOTS (default 3) games run on the machine at once, across every
 runner (smoke/slots.py), dealt first come, first served; --slots N / --jobs N let this
-run use at most N of them. Launches sharing an NVFOREVER_HOME run in order, and a
+run use at most N of them. Launches sharing an TES4FOREVER_HOME run in order, and a
 selection (not --all) takes the scenarios before a chosen one in its home's chain too,
 the ones that write what it reads (`with_home_writers`); the
 longest start first, so a long launch does not start last and hold up the end of the
@@ -79,7 +79,7 @@ from .scenarios import GAME, NAME, Suite, load, scenario_files
 HERE = Path(__file__).resolve().parent.parent  # tools/smoke
 REPO = HERE.parent.parent
 SCENARIOS = HERE / "scenarios"  # one file per scenario; suite.toml beside it
-EXE_NAME = "nvforever.exe" if os.name == "nt" else "nvforever"
+EXE_NAME = "tes4forever.exe" if os.name == "nt" else "tes4forever"
 TOOL_NAME = "fnvtool.exe" if os.name == "nt" else "fnvtool"
 
 
@@ -195,7 +195,7 @@ def out_dir(a) -> Path:
 
 def selection(a, suite: Suite, say) -> tuple[list, list[str] | None]:
     """The chosen scenarios and, for --changed, the changed files. A chosen scenario
-    whose NVFOREVER_HOME earlier scenarios write brings them along (`with_home_writers`)."""
+    whose TES4FOREVER_HOME earlier scenarios write brings them along (`with_home_writers`)."""
     chosen, files = _selection(a, suite, say)
     if a.all:
         return chosen, files
@@ -204,14 +204,14 @@ def selection(a, suite: Suite, say) -> tuple[list, list[str] | None]:
 
 def with_home_writers(chosen: list, scen: list, say) -> list:
     """`chosen` with the game scenarios earlier in the run order (their files' numbers) that share a chosen game
-    scenario's NVFOREVER_HOME: they write the settings or the save it reads (ui-scale-write
+    scenario's TES4FOREVER_HOME: they write the settings or the save it reads (ui-scale-write
     before ui-scale-menus), so it reads what it was written for: each run starts the home
     empty (`runner.fresh_home`, #7338), so without them it would read nothing. Homes under `{repo}` count too: a fixture
     home is copied once per run and shared by the run's launches (`runner.fresh_home`), so
     pickpocket-save-load reads the save pickpocket-save-write made in this run's copy. In the
     run order."""
     def home(s) -> str | None:
-        return s.env.get("NVFOREVER_HOME") if s.kind == GAME else None
+        return s.env.get("TES4FOREVER_HOME") if s.kind == GAME else None
     names = {s.name for s in chosen}
     last: dict[str, int] = {}
     for i, s in enumerate(scen):
@@ -220,7 +220,7 @@ def with_home_writers(chosen: list, scen: list, say) -> list:
     added = [s for i, s in enumerate(scen) if s.name not in names and home(s) in last and i < last[home(s)]]
     if not added:
         return chosen
-    say(f"with the scenarios that write their NVFOREVER_HOME first: {', '.join(s.name for s in added)}")
+    say(f"with the scenarios that write their TES4FOREVER_HOME first: {', '.join(s.name for s in added)}")
     keep = names | {s.name for s in added}
     return [s for s in scen if s.name in keep]
 
@@ -467,7 +467,7 @@ def cmd_run(a, suite: Suite, say) -> int:
             if locks:
                 locks.finish()
     if fronts:
-        say(f"{len(fronts)} launches run last, one at a time with the machine to themselves (front = true, and the rest of their NVFOREVER_HOME chains)")
+        say(f"{len(fronts)} launches run last, one at a time with the machine to themselves (front = true, and the rest of their TES4FOREVER_HOME chains)")
         paths = default_lock_paths(a.repo)
         alone = None if a.no_locks or not paths else Locks(paths, poll=a.lock_poll, say=say)
         try:
@@ -508,12 +508,12 @@ def game_groups(launches: list[Launch]) -> int:
 
 def chains(launches: list[Launch]) -> list[list[int]]:
     """The launches (by index) in groups that run in order on one worker: game launches
-    with the same NVFOREVER_HOME (one writes the save or the settings the next reads,
+    with the same TES4FOREVER_HOME (one writes the save or the settings the next reads,
     e.g. save-write then save-load); every other launch is a group of its own."""
     out: list[list[int]] = []
     home_at: dict[str, int] = {}
     for i, x in enumerate(launches):
-        home = x.env.get("NVFOREVER_HOME") if x.kind == GAME else None
+        home = x.env.get("TES4FOREVER_HOME") if x.kind == GAME else None
         if home is None:
             out.append([i])
         elif home in home_at:

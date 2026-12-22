@@ -117,7 +117,7 @@ fn advance(world: &mut World, field: &mut Field, elapsed: Duration) -> Result<()
     check_layer(world)?;
     if field.scene.is_none() {
         let Some(data) = world.get_resource::<GameData>().cloned() else { return Ok(()) };
-        let home = std::env::var_os("NVFOREVER_HOME").ok_or("missing explicit owned NVFOREVER_HOME")?;
+        let home = std::env::var_os("TES4FOREVER_HOME").ok_or("missing explicit owned TES4FOREVER_HOME")?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("output clock: {e}"))?.as_nanos();
         let output = new_output(Path::new(&home), stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
         write_fixture(&output).map_err(|e| format!("authored fixture: {e}"))?;

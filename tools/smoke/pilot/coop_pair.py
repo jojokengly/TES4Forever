@@ -15,7 +15,7 @@ the two logs and writes `summary.md` / `summary.json`:
   world) and the follower's (`left_behind`, `cannot_follow`, `never_joined`);
 - **co-op log lines** worth a look (lost host, refused, desync, resync, panics).
 
-    python tools/smoke/pilot/coop_pair.py --exe <nvforever.exe> --data <Data> \
+    python tools/smoke/pilot/coop_pair.py --exe <tes4forever.exe> --data <Data> \
         --out F:/nvf-coop-pilot/run1 [--chains intro ghost-town-gunfight] [--minutes 60]
 
 Each game gets its own home under `--out` (`host/`, `guest/`); a chain with its own start
@@ -183,7 +183,7 @@ def main(argv: list[str] | None = None) -> int:
             ini = ["[Settings]", "anti-aliasing=Off", "sun-shadows=Off", "light-shadows=Off", "ambient-occlusion=Off", "bloom=0", "glow=0",
                    "volumetric-clouds=Off", "upscaler=Off", "frame-generation=Off", "voice=0", "frame-cap=60", *(["display-sync=off"] if fast else [])]
             for h in (host_home, guest_home):
-                (h / "NVForever.ini").write_text("".join(f"{line}\n" for line in ini), encoding="utf-8")
+                (h / "TES4Forever.ini").write_text("".join(f"{line}\n" for line in ini), encoding="utf-8")
         guest_start = ["--new-game"]
         if a.start_save:
             src = Path(a.start_save)
@@ -203,9 +203,9 @@ def main(argv: list[str] | None = None) -> int:
         host_cmd += aids
         # The host lets the guest in when it asks (join approval), for the first minutes.
         admits = ",".join(f"{t}:admit" for t in range(10, 600, 4))
-        host_env = dict(os.environ, NVFOREVER_HOME=str(host_home), NVF_PLAY_TEST_LOBBY=admits, **AIDS)
+        host_env = dict(os.environ, TES4FOREVER_HOME=str(host_home), NVF_PLAY_TEST_LOBBY=admits, **AIDS)
         guest_cmd = base + [f"--window-at={a.guest_at}", *guest_start, "--join", f"127.0.0.1:{a.port}", "--pilot-follow", "--pilot-out", str(guest_rep), "--pilot-minutes", str(a.minutes + 2), *aids]
-        guest_env = dict(os.environ, NVFOREVER_HOME=str(guest_home), NVF_COOP_JOINT="1", **AIDS)
+        guest_env = dict(os.environ, TES4FOREVER_HOME=str(guest_home), NVF_COOP_JOINT="1", **AIDS)
         for env in (host_env, guest_env):
             env.pop("NVF_REPORTS", None)
         for r in (host_rep, guest_rep):

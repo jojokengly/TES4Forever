@@ -477,7 +477,7 @@ pub struct KillCam {
 }
 
 /// When kill cameras play: the settings page's Kill camera (`kill-camera` in
-/// NVForever.ini) [owner's playtest requests #1035, #1037].
+/// TES4Forever.ini) [owner's playtest requests #1035, #1037].
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KillCamSetting {
     /// Only for a kill that leaves no other actor in combat with the player.
@@ -1134,7 +1134,7 @@ fn update(
                     ask.stage,
                     match path.filter(|_| !shots.is_empty()) {
                         Some(p) => format!("path {} ({p}), shots {}", rt.game.data.name(p), names.join(", ")),
-                        None => "no path with such a shot, NVForever's own clocks".to_string(),
+                        None => "no path with such a shot, TES4Forever's own clocks".to_string(),
                     }
                 );
                 cam.show = Some(Show {
@@ -1323,7 +1323,7 @@ fn update(
                     "{label}: shot {} of {} {}: {}, held by the {:?} from {:.0}/{:.0}/{:.0} (right/ahead/up), looking at the {:?}, {length:.1} s at world speed {world:.2}, the player at {:.2} of real time{}",
                     show.next,
                     show.shots.len().max(1),
-                    s.map_or_else(|| "NVForever's own".to_string(), |s| rt.game.data.name(s)),
+                    s.map_or_else(|| "TES4Forever's own".to_string(), |s| rt.game.data.name(s)),
                     match (&model, first_person, show.angle) {
                         (_, _, Some((angle, _))) => format!("angle {}", angle.name()),
                         (_, true, _) => "first person".to_string(),

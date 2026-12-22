@@ -750,7 +750,7 @@ fn log_script_runner(runs: Vec<fnv_game::script_runner::SrRun>, m: Moment) {
     }
 }
 
-/// `[Extenders] CompileSource` of NVForever.ini: which units run from their source text
+/// `[Extenders] CompileSource` of TES4Forever.ini: which units run from their source text
 /// (fnv_game::source_compile; `NVF_COMPILE_SOURCE` overrides it). Read before the script
 /// data is built; an unattended run in the player's home leaves the INI alone, as for every
 /// setting (crate::settings).
@@ -3303,7 +3303,7 @@ pub(crate) fn run_scripts(
                     const SHOWN: usize = 20;
                     let names: Vec<String> = unknown.iter().take(SHOWN).map(|(n, units)| format!("{n} ({units})")).collect();
                     warn!(
-                        "scripts: {} functions the plugins' scripts call are not in NVForever, their calls do nothing (scripts calling each in brackets): {}{}",
+                        "scripts: {} functions the plugins' scripts call are not in TES4Forever, their calls do nothing (scripts calling each in brackets): {}{}",
                         unknown.len(),
                         names.join(", "),
                         if unknown.len() > SHOWN { ", ..." } else { "" }

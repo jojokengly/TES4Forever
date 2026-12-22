@@ -16,7 +16,7 @@ order. Then `python tools/smoke verify`.
 
 **Order.** Everything runs, is planned and is reported in the order of the files' numbers
 (then names); the old file's order, kept by the split (its scenarios numbered 10, 20, …).
-It matters for scenarios that share an `NVFOREVER_HOME`: the one that writes the save or the
+It matters for scenarios that share an `TES4FOREVER_HOME`: the one that writes the save or the
 settings must come before the one that reads them (`save-write` before `save-load`), and a
 selection brings the earlier ones along. Members of a shared `launch` join their timed test
 aids in this order too.
@@ -69,7 +69,7 @@ smoke command refuses to run.
 - `front = true` (game scenarios): the runner holds the launch's window in front while it
   runs (tools/smoke/smoke/front.py, Windows), for checks that need the foreground (DLSS
   Frame Generation generates only there). Front launches, with the rest of their
-  NVFOREVER_HOME chains, run last, one at a time with the machine to themselves; the
+  TES4FOREVER_HOME chains, run last, one at a time with the machine to themselves; the
   window's foreground is logged beside the run log (`<launch>.front.txt`).
 - `expect_file = "expected/<file>.toml"`: a path from tools/smoke/ (totals that many
   branches change, in a file of their own; tools/smoke/smoke/scenarios.py).

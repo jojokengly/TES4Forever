@@ -41,7 +41,7 @@ static RELAY_FOR_OTHERS: AtomicBool = AtomicBool::new(true);
 static ASK_BEFORE_JOIN: AtomicBool = AtomicBool::new(true);
 static HOSTED_RELAY: Mutex<Option<SocketAddr>> = Mutex::new(None);
 
-/// The relay this player hosts or uses (`[Coop] Relay=host:port` in NVForever.ini,
+/// The relay this player hosts or uses (`[Coop] Relay=host:port` in TES4Forever.ini,
 /// docs/coop-self-hosting.md): offered to the other side as a last-resort path.
 pub fn hosted_relay() -> Option<SocketAddr> {
     *HOSTED_RELAY.lock().unwrap_or_else(|e| e.into_inner())

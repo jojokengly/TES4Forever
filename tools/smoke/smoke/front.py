@@ -178,7 +178,7 @@ class Win32:
 def split(launches: list, chains: list[list[int]] | None = None) -> tuple[list, list]:
     """(the launches run as usual, the ones run after them one at a time with the machine to
     themselves), each in plan order. The second holds every launch that holds its window in
-    front, and with it the rest of its chain (`cli.chains`: launches sharing an NVFOREVER_HOME,
+    front, and with it the rest of its chain (`cli.chains`: launches sharing an TES4FOREVER_HOME,
     one writing what the next reads), so a chain's order is kept."""
     chains = chains if chains is not None else [[i] for i in range(len(launches))]
     moved = {i for chain in chains if any(getattr(launches[i], "front", False) for i in chain) for i in chain}

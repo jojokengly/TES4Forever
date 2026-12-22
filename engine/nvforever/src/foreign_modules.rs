@@ -50,7 +50,7 @@ pub fn ours(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
     let listed = nvf_dlss_files::RELEASE_DLLS.iter().map(|(f, _)| *f).chain(nvf_dlss_files::FILES).chain(nvf_dlss_files::FG_FILES).any(|f| f.eq_ignore_ascii_case(&n));
     listed
-        || n == "nvforever.exe"
+        || n == "tes4forever.exe"
         || n == "nvf-viewer.exe"
         || n.starts_with("nvngx_")
         || n.eq_ignore_ascii_case(nvf_dlss_files::ffx::LOADER_NAME)
@@ -84,7 +84,7 @@ pub fn line(names: &[String]) -> String {
     let shown = names.iter().take(LIST_AT_MOST).cloned().collect::<Vec<_>>().join(", ");
     let more = names.len().saturating_sub(LIST_AT_MOST);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    format!("foreign modules: {} loaded from the program folder that NVForever does not ship: {shown}{more}", names.len())
+    format!("foreign modules: {} loaded from the program folder that TES4Forever does not ship: {shown}{more}", names.len())
 }
 
 fn watch(time: Res<Time<Real>>, mut next: Local<f32>, mut seen: Local<HashSet<String>>) {
@@ -139,7 +139,7 @@ mod tests {
 
     #[test]
     fn the_files_nvforever_ships_are_its_own() {
-        for n in ["nvforever.exe", "sl.interposer.dll", "SL.COMMON.DLL", "NvLowLatencyVk.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"] {
+        for n in ["tes4forever.exe", "sl.interposer.dll", "SL.COMMON.DLL", "NvLowLatencyVk.dll", "nvngx_dlss.dll", "nvngx_dlssg.dll", "amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"] {
             assert!(ours(n), "{n}");
         }
         for n in ["dxgi.dll", "MochizukiNrRuntime.dll", "amd_fidelityfx_upscaler_dx12.dll", "libxess.dll"] {
@@ -149,15 +149,15 @@ mod tests {
 
     #[test]
     fn the_optiscaler_install_of_6058_is_named_and_nothing_outside_the_folder() {
-        let dir = PathBuf::from(r"C:\Games\NVForever");
+        let dir = PathBuf::from(r"C:\Games\TES4Forever");
         let paths: Vec<PathBuf> = [
-            r"C:\Games\NVForever\nvforever.exe",
-            r"C:\Games\NVForever\dlss\sl.interposer.dll",
-            r"C:\Games\NVForever\dxgi.dll",
+            r"C:\Games\TES4Forever\tes4forever.exe",
+            r"C:\Games\TES4Forever\dlss\sl.interposer.dll",
+            r"C:\Games\TES4Forever\dxgi.dll",
             r"C:\Windows\System32\dxgi.dll",
-            r"c:\games\nvforever\OptiScaler\libxess.dll",
-            r"C:\Games\NVForever\OptiScaler\amd_fidelityfx_upscaler_dx12.dll",
-            r"C:\Games\NVForever\MochizukiNrRuntime.dll",
+            r"c:\games\tes4forever\OptiScaler\libxess.dll",
+            r"C:\Games\TES4Forever\OptiScaler\amd_fidelityfx_upscaler_dx12.dll",
+            r"C:\Games\TES4Forever\MochizukiNrRuntime.dll",
             r"C:\Games\NVForever2\other.dll",
             r"C:\Program Files\RivaTuner Statistics Server\RTSSHooks64.dll",
         ]
@@ -169,7 +169,7 @@ mod tests {
             ["dxgi.dll (stands in for Windows' own)", r"OptiScaler\libxess.dll", r"OptiScaler\amd_fidelityfx_upscaler_dx12.dll", "MochizukiNrRuntime.dll"]
         );
         // A file of a Windows DLL's name in a folder under it stands in for nothing.
-        assert_eq!(foreign(&dir, &[PathBuf::from(r"C:\Games\NVForever\mods\dxgi.dll")]), [r"mods\dxgi.dll"]);
+        assert_eq!(foreign(&dir, &[PathBuf::from(r"C:\Games\TES4Forever\mods\dxgi.dll")]), [r"mods\dxgi.dll"]);
     }
 
     #[test]

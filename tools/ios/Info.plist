@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleDevelopmentRegion</key><string>en</string>
-    <key>CFBundleExecutable</key><string>nvforever</string>
-    <key>CFBundleIdentifier</key><string>com.nv-forever.nvforever</string>
-    <key>CFBundleName</key><string>NVForever</string>
+    <key>CFBundleExecutable</key><string>tes4forever</string>
+    <key>CFBundleIdentifier</key><string>com.tes4forever.tes4forever</string>
+    <key>CFBundleName</key><string>TES4Forever</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleSupportedPlatforms</key><array><string>iPhoneOS</string></array>
     <key>MinimumOSVersion</key><string>18.0</string>

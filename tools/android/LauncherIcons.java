@@ -1,4 +1,4 @@
-/* Derive Android launcher resources from NVForever's own canonical icon.
+/* Derive Android launcher resources from TES4Forever's own canonical icon.
  * Run from the repository root with Java 17:
  *   java -Djava.awt.headless=true tools/android/LauncherIcons.java
  * No fonts, game files, third-party art or imaging dependencies are used.
@@ -16,7 +16,7 @@ class LauncherIcons {
     private static final String[] DENSITIES = {"mdpi", "hdpi", "xhdpi", "xxhdpi", "xxxhdpi"};
     private static final int[] LEGACY = {48, 72, 96, 144, 192};
     private static final int[] ADAPTIVE = {108, 162, 216, 324, 432};
-    private static final Color BACKGROUND = new Color(0x111315);
+    private static final Color BACKGROUND = new Color(0x1C1F2A);
 
     public static void main(String[] args) throws Exception {
         boolean check = args.length == 1 && args[0].equals("--check");

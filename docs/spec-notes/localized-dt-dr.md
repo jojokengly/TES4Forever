@@ -70,7 +70,7 @@ from JIP LN's plugin):
   `localized-dt-dr` (**Localized armor DT/DR**), registered in
   `engine/nvf-play/src/combat.rs` (`LocalizedDtDr` resource, synced live into
   `Combat::localized_dt_dr` by `sync_localized_dt_dr`), placed under `Gameplay › Combat` in
-  `crates/nvf-settings-layout/src/lib.rs`, persisted in `NVForever.ini` `[Settings]`, and
+  `crates/nvf-settings-layout/src/lib.rs`, persisted in `TES4Forever.ini` `[Settings]`, and
   **off by default** (`false`).
 - **[design] No separate `bIgnoreDTDRFix` gate:** JIP LN's INI comment notes
   `(Note: Requires bIgnoreDTDRFix to be enabled)` because unpatched Fallout: New Vegas

@@ -12,7 +12,7 @@ touches `Documents\My Games\FalloutNV`. The game's `Data` folder is read-only in
 |---|---|
 | Original game (read-only) | e.g. `F:\SteamLibrary\steamapps\common\Fallout New Vegas` |
 | NVForever programs | any folder outside the game, e.g. `C:\Games\NVForever` |
-| NVForever home (NVForever.ini, saves, logs, mods) | `Documents\My Games\NVForever` or `NVFOREVER_HOME` (caches: `%LOCALAPPDATA%\NVForever\cache`) |
+| NVForever home (TES4Forever.ini, saves, logs, mods) | `Documents\My Games\NVForever` or `TES4FOREVER_HOME` (caches: `%LOCALAPPDATA%\NVForever\cache`) |
 
 ```
 fnvtool setup --game "F:\SteamLibrary\steamapps\common\Fallout New Vegas"
@@ -85,7 +85,7 @@ With the game installed, two more checks run against your own data:
 # Smoke tests: short game runs described as data in tools/smoke/scenarios/; picks the
 # scenarios your branch's changed files call for and prints one line per scenario.
 python tools/smoke plan
-python tools/smoke run --exe engine/target/release/nvforever.exe --data "$D" --fnvtool target/release/fnvtool.exe
+python tools/smoke run --exe engine/target/release/tes4forever.exe --data "$D" --fnvtool target/release/fnvtool.exe
 # (up to 3 games at once on the machine, the smoke slots; --slots 1 runs one alone;
 # --size 3840x2160 runs every game in that window size, --extra-args "--graphics enhanced"
 # adds arguments to every nvforever launch (not fnvtool); plan shows both, the summary and
@@ -105,7 +105,7 @@ cd parity-lab && python -m fnvlab run                             # summary in r
 
 A smoke game starts as a player's fresh install does (#7903): a launch whose scenario names
 no home runs in `target/smoke/<launch>.home`, emptied before the launch, holding the
-`NVForever.ini` the launcher writes on a first start (`tools/smoke/fixtures/fresh-install.ini`,
+`TES4Forever.ini` the launcher writes on a first start (`tools/smoke/fixtures/fresh-install.ini`,
 kept equal to `fnv_install::Config::to_ini` by a test). The game reads and writes it as a
 player's. Every way a smoke launch still differs from a player's start, and why, is listed in
 `DIFFERENCES` in `tools/smoke/smoke/player.py`.
@@ -181,8 +181,8 @@ cargo run --release --bin nvforever -- --data $D --cell Goodsprings --play     #
 cargo run --release --bin nvforever -- --data $D --cell GSDocMitchellHouse --play --no-messages --graphics enhanced
 ```
 
-`--data` (or `$env:NVFOREVER_DATA`) is for development runs; without it the game folder
-comes from `NVForever.ini`, and the first start asks for it in a folder dialog. For
+`--data` (or `$env:TES4FOREVER_DATA`) is for development runs; without it the game folder
+comes from `TES4Forever.ini`, and the first start asks for it in a folder dialog. For
 playtests, `tools/play/Play.ps1` starts the game at named places
 ([tools/play/README.md](../tools/play/README.md)).
 

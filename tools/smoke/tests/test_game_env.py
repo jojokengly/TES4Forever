@@ -44,11 +44,11 @@ console = env.get("NVF_PLAY_TEST_CONSOLE", "")
 match = re.search(r"<filename>(.*?)</filename>", console)
 filename = match[1] if match else None
 texture = Path(env["NVF_SMOKE_SELFTEST_TEXTURE_ROOT"]) / filename if filename else None
-udf = Path(env.get("NVFOREVER_HOME", "")) / "mods/NVSE/user_defined_functions/NVFInlineOperands/owned_self_distance.gek"
+udf = Path(env.get("TES4FOREVER_HOME", "")) / "mods/NVSE/user_defined_functions/NVFInlineOperands/owned_self_distance.gek"
 print("child receipt " + json.dumps({
     "console": console, "filename": filename,
     "texture": texture.read_text(encoding="utf-8") if texture and texture.is_file() else None,
-    "home": env.get("NVFOREVER_HOME"),
+    "home": env.get("TES4FOREVER_HOME"),
     "udf": udf.read_text(encoding="utf-8") if udf.is_file() else None,
     "queries": env.get("NVF_PLAY_TEST_QUERIES"),
     "literal": env.get("NVF_SMOKE_SELFTEST_LITERAL"),
@@ -58,15 +58,15 @@ print("child receipt " + json.dumps({
     "from_scripts": env.get("NVF_PLAY_AIDS_FROM_SCRIPTS"),
     "unrelated_aid": env.get("NVF_PLAY_TEST_UNRELATED_ENV_TEST"),
     "source_home_optin": env.get("NVF_PLAY_TEST_INLINE_SOURCE_HOME"),
-    "home_files": sorted(p.name for p in Path(env["NVFOREVER_HOME"]).iterdir())
-        if env.get("NVFOREVER_HOME") and Path(env["NVFOREVER_HOME"]).is_dir() else None,
+    "home_files": sorted(p.name for p in Path(env["TES4FOREVER_HOME"]).iterdir())
+        if env.get("TES4FOREVER_HOME") and Path(env["TES4FOREVER_HOME"]).is_dir() else None,
 }, ensure_ascii=True))
 # As the game stores its settings: the switch it flipped, written into its home.
 stored = env.get("NVF_SMOKE_SELFTEST_STORE")
 if stored:
-    home = Path(env["NVFOREVER_HOME"])
+    home = Path(env["TES4FOREVER_HOME"])
     home.mkdir(parents=True, exist_ok=True)
-    (home / "NVForever.ini").write_text(stored, encoding="utf-8")
+    (home / "TES4Forever.ini").write_text(stored, encoding="utf-8")
 ''', encoding="utf-8")
         if os.name == "nt":
             self.exe = self.root / "child.cmd"
@@ -115,7 +115,7 @@ if stored:
         udf.parent.mkdir(parents=True)
         udf.write_text(OWNED_UDF, encoding="utf-8")
         with mock.patch.dict(os.environ, {HOME: str(home)}):
-            launch = self.launch({"NVFOREVER_HOME": "{env:" + HOME + "}", "NVF_PLAY_TEST_QUERIES": QUERY}, [HOME])
+            launch = self.launch({"TES4FOREVER_HOME": "{env:" + HOME + "}", "NVF_PLAY_TEST_QUERIES": QUERY}, [HOME])
             self.assertEqual(runner.missing_requirements(launch.scenarios[0]), [])
             receipt = self.run_child(launch)
         self.assertEqual(receipt["home"], str(home))
@@ -134,7 +134,7 @@ if stored:
         stale = self.out / "homes" / "owned-home" / "left-over.ini"
         stale.parent.mkdir(parents=True)
         stale.write_text("from an earlier run", encoding="utf-8")
-        launch = self.launch({"NVFOREVER_HOME": "{repo}/tools/smoke/fixtures/owned-home"})
+        launch = self.launch({"TES4FOREVER_HOME": "{repo}/tools/smoke/fixtures/owned-home"})
         receipt = self.run_child(launch)
         self.assertEqual(Path(receipt["home"]), self.out / "homes" / "owned-home")
         self.assertEqual(receipt["udf"], OWNED_UDF)
@@ -168,39 +168,39 @@ if stored:
         # #7338: a home of the scenario's own (gore-shake-on-home) is a folder of the out
         # folder, the game's working directory. Each run starts it empty; within a run the
         # launches sharing it read what the earlier ones stored.
-        write = self.launch({"NVFOREVER_HOME": "own-home", "NVF_SMOKE_SELFTEST_STORE": "gore-shake=on"})
-        read = self.launch({"NVFOREVER_HOME": "own-home"})
+        write = self.launch({"TES4FOREVER_HOME": "own-home", "NVF_SMOKE_SELFTEST_STORE": "gore-shake=on"})
+        read = self.launch({"TES4FOREVER_HOME": "own-home"})
         for run in range(2):
             self.env = runner.Env(repo=self.repo, out=self.out, exe=self.exe, data="owned data", fnvtool=None)
             first = self.run_child(write)
             self.assertEqual(first["home"], "own-home", "the game gets the home as the scenario wrote it")
             self.assertIn(first["home_files"], (None, []), f"run {run + 1} starts without the last run's files")
-            self.assertEqual((self.out / "own-home" / "NVForever.ini").read_text(encoding="utf-8"), "gore-shake=on")
-            self.assertEqual(self.run_child(read)["home_files"], ["NVForever.ini"],
+            self.assertEqual((self.out / "own-home" / "TES4Forever.ini").read_text(encoding="utf-8"), "gore-shake=on")
+            self.assertEqual(self.run_child(read)["home_files"], ["TES4Forever.ini"],
                              "a later launch of the run reads what the earlier one stored")
 
     def test_launch_naming_no_home_gets_a_fresh_one_of_its_own(self):
-        # #4379: a launch whose scenarios set no NVFOREVER_HOME ran in the machine's own home,
-        # so the player's NVForever.ini (a stored borderless full screen) decided the run.
+        # #4379: a launch whose scenarios set no TES4FOREVER_HOME ran in the machine's own home,
+        # so the player's TES4Forever.ini (a stored borderless full screen) decided the run.
         # Now it gets a home of its own beside its log (#7903: holding a fresh install's INI,
-        # remade before each launch), and the NVFOREVER_HOME of the runner's own environment
+        # remade before each launch), and the TES4FOREVER_HOME of the runner's own environment
         # never reaches the game.
         player_home = self.root / "player home"
         player_home.mkdir()
-        (player_home / "NVForever.ini").write_text("[Settings]\nborderless=on\n", encoding="utf-8")
+        (player_home / "TES4Forever.ini").write_text("[Settings]\nborderless=on\n", encoding="utf-8")
         launch = self.launch({"NVF_SMOKE_SELFTEST_STORE": "borderless=off"})
         own = (self.out / "game-env.home").absolute()
-        with mock.patch.dict(os.environ, {"NVFOREVER_HOME": str(player_home)}):
+        with mock.patch.dict(os.environ, {"TES4FOREVER_HOME": str(player_home)}):
             for _ in range(2):
                 self.env = runner.Env(repo=self.repo, out=self.out, exe=self.exe, data="owned data", fnvtool=None)
                 receipt = self.run_child(launch)
                 self.assertEqual(Path(receipt["home"]), own, "a home of the launch's own")
-                self.assertEqual((own / "NVForever.ini").read_text(encoding="utf-8"),
+                self.assertEqual((own / "TES4Forever.ini").read_text(encoding="utf-8"),
                                  "borderless=off", "the game wrote into its own home")
-        self.assertEqual((player_home / "NVForever.ini").read_text(encoding="utf-8"), "[Settings]\nborderless=on\n",
+        self.assertEqual((player_home / "TES4Forever.ini").read_text(encoding="utf-8"), "[Settings]\nborderless=on\n",
                          "the player's home is neither read nor written")
-        self.assertEqual(sorted(p.name for p in player_home.iterdir()), ["NVForever.ini"])
-        self.assertIn(f"NVFOREVER_HOME={own}",
+        self.assertEqual(sorted(p.name for p in player_home.iterdir()), ["TES4Forever.ini"])
+        self.assertIn(f"TES4FOREVER_HOME={own}",
                       (self.out / "game-env.cmd.txt").read_text(encoding="utf-8"), "the command file names it")
 
     def test_launch_homes_are_not_shared_between_launches(self):
@@ -213,7 +213,7 @@ if stored:
     def test_relative_home_is_emptied_once_per_run(self):
         home = self.out / "own-home"
         home.mkdir()
-        (home / "NVForever.ini").write_text("from the last run", encoding="utf-8")
+        (home / "TES4Forever.ini").write_text("from the last run", encoding="utf-8")
         self.assertEqual(runner.fresh_home("own-home", self.env), "own-home")
         self.assertFalse(home.exists())
         home.mkdir()
@@ -242,7 +242,7 @@ if stored:
                 os.environ.pop(name, None)
             else:
                 os.environ[name] = value
-            values = {"NVF_PLAY_TEST_CONSOLE": CONSOLE} if name == TEXTURE else {"NVFOREVER_HOME": "{env:" + HOME + "}"}
+            values = {"NVF_PLAY_TEST_CONSOLE": CONSOLE} if name == TEXTURE else {"TES4FOREVER_HOME": "{env:" + HOME + "}"}
             # Direct run_launch must also refuse; it cannot rely on the CLI's requires filter.
             launch = self.launch(values)
             with mock.patch.object(runner.subprocess, "Popen", side_effect=AssertionError("missing env placeholder reached Popen")) as start:
@@ -265,7 +265,7 @@ if stored:
         self.assert_refused(HOME, "")
 
     def test_cli_requires_skip_without_popen(self):
-        for name, values in [(TEXTURE, {"NVF_PLAY_TEST_CONSOLE": CONSOLE}), (HOME, {"NVFOREVER_HOME": "{env:" + HOME + "}"})]:
+        for name, values in [(TEXTURE, {"NVF_PLAY_TEST_CONSOLE": CONSOLE}), (HOME, {"TES4FOREVER_HOME": "{env:" + HOME + "}"})]:
             with self.subTest(name=name), mock.patch.dict(os.environ):
                 os.environ.pop(name, None)
                 launch = self.launch(values, [name])

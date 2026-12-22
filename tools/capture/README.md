@@ -522,7 +522,7 @@ session jobs unchanged, through the plugin's own job runner, and writes the same
 session, started from the campaign's save as an original `.fos`:
 ```
 python tools/capture/observe_ours.py plan tools/capture/observe/silver_rush_intro.campaign.json
-python tools/capture/observe_ours.py run tools/capture/observe/silver_rush_intro.campaign.json --exe <engine target>/release/nvforever.exe --data "<Data>" --save "<Saves>/nvfstrip.fos" --out C:/fnv-private/capture/ours --timeline C:/fnv-private/capture/observe/silver_rush_intro.ours.timeline.json
+python tools/capture/observe_ours.py run tools/capture/observe/silver_rush_intro.campaign.json --exe <engine target>/release/tes4forever.exe --data "<Data>" --save "<Saves>/nvfstrip.fos" --out C:/fnv-private/capture/ours --timeline C:/fnv-private/capture/observe/silver_rush_intro.ours.timeline.json
 python tools/capture/observe_compare.py --base original.timeline.1.json original.timeline.2.json --with silver_rush_intro.ours.timeline.json --text
 ```
 `--base` takes two or more runs of the original, so that what differs between the
@@ -544,7 +544,7 @@ python tools/capture/observe.py run tools/capture/observe/damage_parity.campaign
 python tools/capture/damage_parity.py original C:/fnv-private/capture/out/obs_damage_parity_*.jsonl -o C:/fnv-private/capture/observe/damage_parity/original.rows.json
 
 python tools/capture/damage_parity.py scenarios -o <dir>/damage-parity.toml
-python tools/smoke run --scenarios <dir>/damage-parity.toml --all --no-merge --out <dir>/logs --exe <nvforever.exe> --data "<Data>"
+python tools/smoke run --scenarios <dir>/damage-parity.toml --all --no-merge --out <dir>/logs --exe <tes4forever.exe> --data "<Data>"
 python tools/capture/damage_parity.py nvforever <dir>/logs -o <dir>/nvforever.rows.json
 
 python tools/capture/damage_parity.py compare C:/fnv-private/capture/observe/damage_parity/original.rows.json <dir>/nvforever.rows.json --text

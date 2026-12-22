@@ -1,6 +1,6 @@
 //! The physics rate (docs/spec-notes/physics.md §5): how many fixed steps a second the
 //! physics world takes, chosen on the settings page's Physics rate (`physics-rate` in
-//! NVForever.ini) or for one run with `--physics-hz`, and lowered by a guard while the steps
+//! TES4Forever.ini) or for one run with `--physics-hz`, and lowered by a guard while the steps
 //! cost too much of the frame [design: the owner's approved plan, 2026-11-11].
 //!
 //! - **Choices**: 60 (the default, the rate the captures were taken at), 120, 144 and 160
@@ -84,7 +84,7 @@ impl RateChoice {
         }
     }
 
-    /// As kept in NVForever.ini and given to `--physics-hz`: `60`, `fps`.
+    /// As kept in TES4Forever.ini and given to `--physics-hz`: `60`, `fps`.
     pub fn stored(self) -> String {
         match self {
             RateChoice::Fixed(hz) => hz.to_string(),

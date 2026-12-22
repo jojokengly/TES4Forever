@@ -11532,7 +11532,7 @@ mod tests {
             let dir = std::env::temp_dir().join(format!("nvf-localized-dt-dr-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
-            let path = dir.join("NVForever.ini");
+            let path = dir.join("TES4Forever.ini");
 
             let make_app = |ini_path: &std::path::Path| {
                 let mut app = App::new();
@@ -11553,18 +11553,18 @@ mod tests {
             let row = &app.world().resource::<crate::settings::Settings>().list()[idx];
             assert_eq!(crate::settings::note_over_budget(row.note), None, "note must fit within 200-char budget");
 
-            // Live sync propagates to Combat when flipped on and writes NVForever.ini.
+            // Live sync propagates to Combat when flipped on and writes TES4Forever.ini.
             app.insert_resource(make_combat_with(CombatForms::default()));
             assert_eq!(crate::settings::flip(app.world_mut(), idx), Some(true));
             app.world_mut().run_system_once(sync_localized_dt_dr).unwrap();
             assert!(app.world().resource::<LocalizedDtDr>().0);
             assert!(app.world().resource::<Combat>().localized_dt_dr);
             let ini = std::fs::read_to_string(&path).unwrap();
-            assert!(ini.contains("localized-dt-dr=1"), "persisted to NVForever.ini: {ini}");
+            assert!(ini.contains("localized-dt-dr=1"), "persisted to TES4Forever.ini: {ini}");
 
-            // 2. Next start restores ON from NVForever.ini.
+            // 2. Next start restores ON from TES4Forever.ini.
             let mut reloaded = make_app(&path);
-            assert!(reloaded.world().resource::<LocalizedDtDr>().0, "restored from NVForever.ini");
+            assert!(reloaded.world().resource::<LocalizedDtDr>().0, "restored from TES4Forever.ini");
 
             // 3. Flipping back off writes 0 and restores off on next start.
             let idx2 = reloaded.world().resource::<crate::settings::Settings>().index("localized-dt-dr").unwrap();
@@ -11572,7 +11572,7 @@ mod tests {
             let ini_off = std::fs::read_to_string(&path).unwrap();
             assert!(ini_off.contains("localized-dt-dr=0"), "off persisted: {ini_off}");
             let reloaded_off = make_app(&path);
-            assert!(!reloaded_off.world().resource::<LocalizedDtDr>().0, "off restored from NVForever.ini");
+            assert!(!reloaded_off.world().resource::<LocalizedDtDr>().0, "off restored from TES4Forever.ini");
 
             let _ = std::fs::remove_dir_all(&dir);
         }

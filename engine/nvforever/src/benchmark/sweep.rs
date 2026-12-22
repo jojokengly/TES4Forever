@@ -63,7 +63,7 @@ pub(crate) enum Baseline {
     /// machines (#5197's tables).
     #[default]
     Defaults,
-    /// The Graphics and Display rows of the player's `NVForever.ini`, only read, as
+    /// The Graphics and Display rows of the player's `TES4Forever.ini`, only read, as
     /// `--benchmark-settings stored` reads them: the player's own question.
     Stored,
 }
@@ -80,7 +80,7 @@ impl Baseline {
     fn name(self) -> &'static str {
         match self {
             Baseline::Defaults => "defaults (a fresh install's)",
-            Baseline::Stored => "stored (NVForever.ini, read only)",
+            Baseline::Stored => "stored (TES4Forever.ini, read only)",
         }
     }
 }

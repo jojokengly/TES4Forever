@@ -1,7 +1,7 @@
 //! The updater (#2713, docs/design/launcher.md "Updater"): fetch the newest release's archive
 //! for this system, check it against the release's `SHA256SUMS.txt`, unpack it in the home's
 //! cache folder and swap the program files of the folder the launcher runs from, all or
-//! nothing, keeping the replaced files to roll back. The home (saves, `NVForever.ini`,
+//! nothing, keeping the replaced files to roll back. The home (saves, `TES4Forever.ini`,
 //! `plugins.txt`, mods) is never touched: it is not in the archive and not in the install.
 //!
 //! The steps that decide (which release, which archive, which checksum, where to stage, what
@@ -29,14 +29,14 @@ const PREVIOUS: &str = "previous";
 const NEW_SUFFIX: &str = ".nvf-new";
 
 pub fn launcher_exe() -> String {
-    format!("nvforever-launcher{}", std::env::consts::EXE_SUFFIX)
+    format!("tes4forever-launcher{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// The archive's programs that must not be running while they are replaced (the launcher
 /// itself is renamed aside while it runs, which every system allows).
 pub fn programs() -> [String; 3] {
     let s = std::env::consts::EXE_SUFFIX;
-    [format!("nvforever{s}"), format!("nvf-viewer{s}"), format!("fnvtool{s}")]
+    [format!("tes4forever{s}"), format!("nvf-viewer{s}"), format!("fnvtool{s}")]
 }
 
 /// A release's file, as GitHub's release list gives it.
@@ -60,12 +60,16 @@ pub fn target() -> Option<&'static str> {
     }
 }
 
-/// `NVForever-<tag>-<target>.zip` on Windows, `.tar.gz` elsewhere (release.yml's Package step).
+/// What a release's archives are named after (release.yml's `archive_name`; a test keeps
+/// them the same).
+pub const ARCHIVE_PREFIX: &str = "TES4Forever";
+
+/// `TES4Forever-<tag>-<target>.zip` on Windows, `.tar.gz` elsewhere (release.yml's Package step).
 pub fn archive_name(tag: &str, target: &str) -> (String, ArchiveKind) {
     if target.contains("windows") {
-        (format!("NVForever-{tag}-{target}.zip"), ArchiveKind::Zip)
+        (format!("{ARCHIVE_PREFIX}-{tag}-{target}.zip"), ArchiveKind::Zip)
     } else {
-        (format!("NVForever-{tag}-{target}.tar.gz"), ArchiveKind::TarGz)
+        (format!("{ARCHIVE_PREFIX}-{tag}-{target}.tar.gz"), ArchiveKind::TarGz)
     }
 }
 
@@ -76,7 +80,7 @@ pub fn choose_asset<'a>(assets: &'a [Asset], tag: &str, target: &str) -> Option<
 }
 
 /// Where this repository's releases keep their files on GitHub.
-pub const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/NVForever/releases/download/";
+pub const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/TES4Forever/releases/download/";
 
 /// Whether the launcher's test aids work: in tests and debug builds only, never in a release's
 /// launcher (a local release list, a version taken for an older one, plain `http` to this
@@ -97,7 +101,7 @@ pub fn fetchable(url: &str, tag: &str, name: &str) -> bool {
 }
 
 /// Where the nightly repository's releases keep their files (docs/design/nightly-channel.md §2).
-pub const NIGHTLY_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/NVForever-Nightly/releases/download/";
+pub const NIGHTLY_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/TES4Forever-Nightly/releases/download/";
 
 pub fn checksums_asset(assets: &[Asset]) -> Option<&Asset> {
     assets.iter().find(|a| a.name == CHECKSUMS)
@@ -197,7 +201,7 @@ pub fn stale_staging(cache: &Path, current: &str) -> Vec<PathBuf> {
 /// user folder ([`guard_write`]).
 pub fn check_install(dir: &Path, game: Option<&GameInstall>) -> Result<(), String> {
     if game.is_some_and(|g| g.contains(dir)) {
-        return Err("NVForever is unpacked inside the game folder, which it never writes to: move it to a folder of its own to update it.".into());
+        return Err("TES4Forever is unpacked inside the game folder, which it never writes to: move it to a folder of its own to update it.".into());
     }
     if dir.ancestors().any(|a| a.join("engine").join("Cargo.toml").is_file()) {
         return Err("This launcher is a build of the source code: update it with git and cargo.".into());
@@ -269,7 +273,7 @@ pub fn unpack(archive: &Path, kind: ArchiveKind, dest: &Path) -> Result<PathBuf,
     let root = payload_root(dest).map_err(|e| format!("{}: {e}", dest.display()))?;
     let need = &programs()[0];
     if !root.join(need).is_file() {
-        return Err(format!("the archive has no {need}: not an NVForever release for this system"));
+        return Err(format!("the archive has no {need}: not an TES4Forever release for this system"));
     }
     Ok(root)
 }
@@ -819,10 +823,10 @@ pub fn install(install: &Path, ready: &Ready, current: &str, game: Option<&GameI
 /// inside the game folder.
 pub fn install_new(dir: &Path, ready: &Ready, game: Option<&GameInstall>) -> Result<String, String> {
     if dir.join(&programs()[0]).exists() {
-        return Err(format!("{} already holds NVForever", dir.display()));
+        return Err(format!("{} already holds TES4Forever", dir.display()));
     }
     if game.is_some_and(|g| g.contains(dir)) {
-        return Err("the folder is inside the game folder, which NVForever never writes to".into());
+        return Err("the folder is inside the game folder, which TES4Forever never writes to".into());
     }
     guard_write(dir, game).map_err(|e| e.to_string())?;
     fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -890,17 +894,24 @@ mod tests {
     }
 
     #[test]
+    fn archives_are_named_as_the_release_names_them() {
+        let release = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../.github/workflows/release.yml")).unwrap();
+        assert!(release.contains(&format!("archive_name: {ARCHIVE_PREFIX}-${{{{ inputs.tag || github.ref_name }}}}")), "release.yml's archive_name changed");
+        assert!(REPO_DOWNLOADS.contains("/TES4Forever/") && news::RELEASES.contains("/TES4Forever/"), "updates come from this project's releases (TES4Forever #3)");
+    }
+
+    #[test]
     fn archive_for_the_target() {
-        let assets = [asset("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"), asset("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz"), asset(CHECKSUMS)];
+        let assets = [asset("TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip"), asset("TES4Forever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz"), asset(CHECKSUMS)];
         let (a, k) = choose_asset(&assets, "v0.8.0", "x86_64-pc-windows-msvc").unwrap();
-        assert_eq!((a.name.as_str(), k), ("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip", ArchiveKind::Zip));
+        assert_eq!((a.name.as_str(), k), ("TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip", ArchiveKind::Zip));
         let (a, k) = choose_asset(&assets, "v0.8.0", "x86_64-unknown-linux-gnu").unwrap();
-        assert_eq!((a.name.as_str(), k), ("NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz", ArchiveKind::TarGz));
+        assert_eq!((a.name.as_str(), k), ("TES4Forever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz", ArchiveKind::TarGz));
         assert!(choose_asset(&assets, "v0.7.0", "x86_64-pc-windows-msvc").is_none());
         assert!(choose_asset(&assets, "v0.8.0", "aarch64-apple-darwin").is_none());
         assert_eq!(checksums_asset(&assets).unwrap().name, CHECKSUMS);
-        let ours = format!("{REPO_DOWNLOADS}v0.8.0/NVForever-v0.8.0-x86_64-pc-windows-msvc.zip");
-        assert!(fetchable(&ours, "v0.8.0", "NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"));
+        let ours = format!("{REPO_DOWNLOADS}v0.8.0/TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip");
+        assert!(fetchable(&ours, "v0.8.0", "TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip"));
         assert!(!fetchable(&ours, "v0.8.0", "SHA256SUMS.txt"), "the address must name the asset itself");
         assert!(fetchable("http://127.0.0.1:8765/y.zip", "v0.8.0", "y.zip"), "the tests' local server");
         for bad in [
@@ -921,10 +932,10 @@ mod tests {
     #[test]
     fn checksums_as_sha256sum_writes_them() {
         let h = "ab".repeat(32);
-        let sums = format!("{}  NVForever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz\n{h}  NVForever-v0.8.0-x86_64-pc-windows-msvc.zip\n{} *bin.zip\nnot a line\n", "00".repeat(32), "11".repeat(32));
-        assert_eq!(checksum_for(&sums, "NVForever-v0.8.0-x86_64-pc-windows-msvc.zip"), Some([0xab; 32]));
+        let sums = format!("{}  TES4Forever-v0.8.0-x86_64-unknown-linux-gnu.tar.gz\n{h}  TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip\n{} *bin.zip\nnot a line\n", "00".repeat(32), "11".repeat(32));
+        assert_eq!(checksum_for(&sums, "TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip"), Some([0xab; 32]));
         assert_eq!(checksum_for(&sums, "bin.zip"), Some([0x11; 32]));
-        assert_eq!(checksum_for(&sums, "NVForever-v0.8.0-x86_64-pc-windows"), None);
+        assert_eq!(checksum_for(&sums, "TES4Forever-v0.8.0-x86_64-pc-windows"), None);
         assert_eq!(checksum_for("abc  short.zip", "short.zip"), None);
         assert_eq!(checksum_for(&format!("{}  x.zip", "zz".repeat(32)), "x.zip"), None);
         assert_eq!(hex(&[0xab; 2]), "abab");
@@ -978,21 +989,21 @@ mod tests {
     #[test]
     fn the_swap_plan() {
         let install = Path::new("inst");
-        let payload: Vec<PathBuf> = ["nvforever.exe", "nvforever-launcher.exe", "schemas/a.toml", "new.txt"].iter().map(PathBuf::from).collect();
-        let there: BTreeSet<PathBuf> = ["nvforever.exe", "nvforever-launcher.exe", "schemas/a.toml", "schemas/gone.toml", "mine.txt"].iter().map(|p| install.join(p)).collect();
+        let payload: Vec<PathBuf> = ["tes4forever.exe", "tes4forever-launcher.exe", "schemas/a.toml", "new.txt"].iter().map(PathBuf::from).collect();
+        let there: BTreeSet<PathBuf> = ["tes4forever.exe", "tes4forever-launcher.exe", "schemas/a.toml", "schemas/gone.toml", "mine.txt"].iter().map(|p| install.join(p)).collect();
         let exists = |p: &Path| there.contains(p);
-        let old = Manifest { version: "0.7.0".into(), files: vec!["nvforever.exe".into(), "schemas/gone.toml".into(), "../outside".into(), "update/installed.json".into(), "vanished.txt".into()] };
+        let old = Manifest { version: "0.7.0".into(), files: vec!["tes4forever.exe".into(), "schemas/gone.toml".into(), "../outside".into(), "update/installed.json".into(), "vanished.txt".into()] };
         let p = plan(install, &payload, exists, Some(&old), "0.7.0", "0.8.0").unwrap();
         assert_eq!(p.version, "0.8.0");
         assert_eq!(p.backup, install.join("update").join("previous").join("v0.7.0"));
         let rel = |v: &[&str]| v.iter().map(PathBuf::from).collect::<Vec<_>>();
         // Replaced files and the old release's file the new one lacks; never mine.txt (the
         // player's), the updater's own folder, a path outside or a file already gone.
-        assert_eq!(p.aside, rel(&["nvforever-launcher.exe", "nvforever.exe", "schemas/a.toml", "schemas/gone.toml"]));
-        assert_eq!(p.copy, rel(&["new.txt", "nvforever-launcher.exe", "nvforever.exe", "schemas/a.toml"]));
+        assert_eq!(p.aside, rel(&["schemas/a.toml", "schemas/gone.toml", "tes4forever-launcher.exe", "tes4forever.exe"]));
+        assert_eq!(p.copy, rel(&["new.txt", "schemas/a.toml", "tes4forever-launcher.exe", "tes4forever.exe"]));
         // No manifest (an archive unpacked by hand): only what the payload replaces.
         let p = plan(install, &payload, exists, None, "0.7.0", "0.8.0").unwrap();
-        assert_eq!(p.aside, rel(&["nvforever-launcher.exe", "nvforever.exe", "schemas/a.toml"]));
+        assert_eq!(p.aside, rel(&["schemas/a.toml", "tes4forever-launcher.exe", "tes4forever.exe"]));
         // A payload reaching outside, or into update/, is refused whole.
         assert!(plan(install, &[PathBuf::from("../x")], exists, None, "0.7.0", "0.8.0").is_err());
         assert!(plan(install, &[PathBuf::from("Update/installed.json")], exists, None, "0.7.0", "0.8.0").is_err());
@@ -1012,7 +1023,7 @@ mod tests {
     #[test]
     fn a_case_only_rename_keeps_the_new_file() {
         let d = tmp("case");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         put(&install.join("schemas").join("a.toml"), "a 0.7.0");
         let payload = d.join("payload");
         put(&payload.join("schemas").join("A.toml"), "a 0.8.0");
@@ -1056,14 +1067,14 @@ mod tests {
     fn unpacking_refuses_escapes() {
         let d = tmp("escape");
         let zip_path = d.join("bad.zip");
-        fixture_zip(&zip_path, "NVForever-v0.8.0-t", "0.8.0", &[("../../escaped.txt", "x")]);
+        fixture_zip(&zip_path, "TES4Forever-v0.8.0-t", "0.8.0", &[("../../escaped.txt", "x")]);
         assert!(unpack(&zip_path, ArchiveKind::Zip, &d.join("out")).is_err());
         assert!(!d.join("escaped.txt").exists());
         // Not NVForever: no programs.
         let mut z = zip::ZipWriter::new(fs::File::create(d.join("other.zip")).unwrap());
         z.start_file("readme.txt", zip::write::SimpleFileOptions::default()).unwrap();
         z.finish().unwrap();
-        assert!(unpack(&d.join("other.zip"), ArchiveKind::Zip, &d.join("out")).unwrap_err().contains("not an NVForever release"));
+        assert!(unpack(&d.join("other.zip"), ArchiveKind::Zip, &d.join("out")).unwrap_err().contains("not an TES4Forever release"));
         // A tar.gz with one top folder, as the Linux archive is.
         let tgz = d.join("a.tar.gz");
         {
@@ -1074,12 +1085,12 @@ mod tests {
                 h.set_size(2);
                 h.set_mode(0o755);
                 h.set_cksum();
-                t.append_data(&mut h, format!("NVForever-v0.8.0-t/{p}"), &b"hi"[..]).unwrap();
+                t.append_data(&mut h, format!("TES4Forever-v0.8.0-t/{p}"), &b"hi"[..]).unwrap();
             }
             t.into_inner().unwrap().finish().unwrap();
         }
         let root = unpack(&tgz, ArchiveKind::TarGz, &d.join("tout")).unwrap();
-        assert_eq!(root, d.join("tout").join("NVForever-v0.8.0-t"));
+        assert_eq!(root, d.join("tout").join("TES4Forever-v0.8.0-t"));
         assert_eq!(read(&root.join(launcher_exe())), "hi");
         let _ = fs::remove_dir_all(&d);
     }
@@ -1087,10 +1098,10 @@ mod tests {
     #[test]
     fn update_and_roll_back_a_fixture_install() {
         let d = tmp("swap");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
-        let zip_path = d.join("NVForever-v0.8.0-x86_64-pc-windows-msvc.zip");
-        fixture_zip(&zip_path, "NVForever-v0.8.0-x86_64-pc-windows-msvc", "0.8.0", &[]);
+        let zip_path = d.join("TES4Forever-v0.8.0-x86_64-pc-windows-msvc.zip");
+        fixture_zip(&zip_path, "TES4Forever-v0.8.0-x86_64-pc-windows-msvc", "0.8.0", &[]);
         let want = sha256_file(&zip_path).unwrap();
         let sums = format!("{}  {}\n", hex(&want), zip_path.file_name().unwrap().to_string_lossy());
         assert_eq!(checksum_for(&sums, &zip_path.file_name().unwrap().to_string_lossy()), Some(want));
@@ -1131,7 +1142,7 @@ mod tests {
     #[test]
     fn a_failed_copy_puts_everything_back() {
         let d = tmp("fail");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let payload = d.join("payload");
         put(&payload.join(launcher_exe()), "new launcher");
@@ -1198,12 +1209,12 @@ mod tests {
     fn update_from_a_local_release() {
         let Some(target) = target() else { return };
         let d = tmp("served");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let (name, kind) = archive_name("v0.8.0", target);
         let archive = d.join(&name);
         match kind {
-            ArchiveKind::Zip => fixture_zip(&archive, &format!("NVForever-v0.8.0-{target}"), "0.8.0", &[]),
+            ArchiveKind::Zip => fixture_zip(&archive, &format!("TES4Forever-v0.8.0-{target}"), "0.8.0", &[]),
             ArchiveKind::TarGz => {
                 let gz = flate2::write::GzEncoder::new(fs::File::create(&archive).unwrap(), flate2::Compression::fast());
                 let mut t = tar::Builder::new(gz);
@@ -1213,7 +1224,7 @@ mod tests {
                     h.set_size(text.len() as u64);
                     h.set_mode(0o755);
                     h.set_cksum();
-                    t.append_data(&mut h, format!("NVForever-v0.8.0-{target}/{p}"), text.as_bytes()).unwrap();
+                    t.append_data(&mut h, format!("TES4Forever-v0.8.0-{target}/{p}"), text.as_bytes()).unwrap();
                 }
                 t.into_inner().unwrap().finish().unwrap();
             }
@@ -1275,7 +1286,7 @@ mod tests {
         let d = tmp("in-game");
         put(&d.join("Data").join("FalloutNV.esm"), "TES4");
         let game = GameInstall::open(&d).unwrap();
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         assert!(check_install(&install, Some(&game)).unwrap_err().contains("inside the game folder"));
         let payload = d.join("payload");
@@ -1293,7 +1304,7 @@ mod tests {
     #[test]
     fn a_swap_cut_short_is_finished_at_the_next_start() {
         let d = tmp("cut-short");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let payload = d.join("payload");
         for f in [launcher_exe(), programs()[0].clone(), "schemas/a.toml".to_string()] {
@@ -1315,7 +1326,7 @@ mod tests {
 
         // Cut short before the journal: only staged files, which go; the release is untouched.
         let d2 = tmp("cut-early");
-        let install2 = d2.join("NVForever");
+        let install2 = d2.join("TES4Forever");
         fixture_install(&install2, "0.7.0");
         put(&with_suffix(&install2.join(launcher_exe()), NEW_SUFFIX), "half a file");
         put(&with_suffix(&install2.join("schemas").join("a.toml"), NEW_SUFFIX), "x");
@@ -1335,7 +1346,7 @@ mod tests {
     fn a_failed_second_rename_puts_the_program_back() {
         use std::os::windows::fs::OpenOptionsExt;
         let d = tmp("second-rename");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let payload = d.join("payload");
         for f in [launcher_exe(), programs()[0].clone()] {
@@ -1382,7 +1393,7 @@ mod tests {
     #[test]
     fn a_start_without_nvforever_finishes_the_swap() {
         let d = tmp("no-nvforever");
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let payload = d.join("payload");
         for f in [launcher_exe(), programs()[0].clone()] {
@@ -1405,7 +1416,7 @@ mod tests {
         let d = tmp("bad-journal");
         put(&d.join("Data").join("FalloutNV.esm"), "TES4");
         let game = GameInstall::open(&d).unwrap();
-        let install = d.join("NVForever");
+        let install = d.join("TES4Forever");
         fixture_install(&install, "0.7.0");
         let at = install.display().to_string();
         let outside = Journal { install: at.clone(), version: "0.8.0".into(), copy: vec!["../escape.dll".into()], retire: vec![] };
@@ -1480,7 +1491,7 @@ mod tests {
 
     #[test]
     fn a_nightly_comes_from_the_nightly_repository_only() {
-        let name = "NVForever-nightly-20261212.1-x86_64-pc-windows-msvc.zip";
+        let name = "TES4Forever-nightly-20261212.1-x86_64-pc-windows-msvc.zip";
         let (n, k) = archive_name("nightly-20261212.1", "x86_64-pc-windows-msvc");
         assert_eq!((n.as_str(), k), (name, ArchiveKind::Zip), "the nightly workflow's archive name");
         let ours = format!("{NIGHTLY_DOWNLOADS}nightly-20261212.1/{name}");
@@ -1506,10 +1517,10 @@ mod tests {
     #[test]
     fn the_first_nightly_installs_into_an_empty_folder() {
         let d = tmp("install-new");
-        let stable = d.join("NVForever");
+        let stable = d.join("TES4Forever");
         fixture_install(&stable, "0.9.2");
-        let zip_path = d.join("NVForever-nightly-20261212.1-x86_64-pc-windows-msvc.zip");
-        fixture_zip(&zip_path, "NVForever-nightly-20261212.1-x86_64-pc-windows-msvc", "20261212.1", &[]);
+        let zip_path = d.join("TES4Forever-nightly-20261212.1-x86_64-pc-windows-msvc.zip");
+        fixture_zip(&zip_path, "TES4Forever-nightly-20261212.1-x86_64-pc-windows-msvc", "20261212.1", &[]);
         let payload = unpack(&zip_path, ArchiveKind::Zip, &d.join("cache").join("unpacked")).unwrap();
         let files = list_files(&payload).unwrap();
         let ready = Ready { version: "20261212.1".into(), payload, files, staging: d.join("cache") };

@@ -296,7 +296,7 @@ fn draw(mut commands: Commands, mut c: ResMut<Calibration>, roots: Query<Entity,
             Node { width: u(LOGO_WIDTH), height: u(LOGO_HEIGHT), border: UiRect::all(u(10.0)), justify_content: JustifyContent::Center, align_items: AlignItems::Center, ..default() },
             BorderColor::all(logo),
         ))
-        .with_children(|l| text(l, &faces.entry, "NVForever", logo));
+        .with_children(|l| text(l, &faces.entry, "TES4Forever", logo));
         // The words and buttons on a dark strip at the foot, away from the field.
         root.spawn((
             Node { position_type: PositionType::Absolute, bottom: u(40.0), flex_direction: FlexDirection::Column, align_items: AlignItems::Center, row_gap: u(8.0), padding: UiRect::all(u(16.0)), ..default() },

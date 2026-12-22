@@ -1,6 +1,6 @@
 //! The performance overlay (issue #1868, grown from the frame rate counter of #1087 and
 //! #1704): a small panel at the top right of the screen with a row per reading, each row a
-//! switch of the settings page (`settings.rs`, kept in `NVForever.ini`):
+//! switch of the settings page (`settings.rs`, kept in `TES4Forever.ini`):
 //!
 //! | Row  | Reads | From |
 //! |------|-------|------|

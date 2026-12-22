@@ -99,11 +99,11 @@ final class MobileLauncher {
         ImageView icon = new ImageView(activity);
         icon.setImageResource(R.mipmap.ic_launcher);
         icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        icon.setContentDescription("NVForever");
+        icon.setContentDescription("TES4Forever");
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(36), dp(36));
         iconLp.rightMargin = dp(10);
         header.addView(icon, iconLp);
-        TextView title = label("NVForever", 22, gold); title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        TextView title = label("TES4Forever", 22, gold); title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         title.setSingleLine(true); title.setEllipsize(TextUtils.TruncateAt.END);
         header.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1)); title.setGravity(Gravity.CENTER_VERTICAL);
         countdownBadge = column();
@@ -347,7 +347,7 @@ final class MobileLauncher {
     }
 
     private void homePage() throws JSONException {
-        LinearLayout about = card("NVForever for Android");
+        LinearLayout about = card("TES4Forever for Android");
         add(about, label("Experimental build (" + activity.installedVersion() + ") · play with touch, a controller, or a keyboard and mouse.", 15, weak));
         if (state.isNull("folder")) add(about, tap("Set up a game folder", true, true, () -> showGameFolder("Import a complete game folder to enable Play.")));
         add(about, tap(updateChecking ? "Checking for updates…" : "Check for updates", false, !updateChecking && !updateDownloading, () -> checkForUpdates(true)));
@@ -435,7 +435,7 @@ final class MobileLauncher {
                             confirmAndDownloadUpdate(result);
                         }
                     } else {
-                        if (userInitiated) message("NVForever is up to date (" + current + ").");
+                        if (userInitiated) message("TES4Forever is up to date (" + current + ").");
                         if (page == Page.HOME) render();
                     }
                 });
@@ -460,12 +460,12 @@ final class MobileLauncher {
         if (asset != null) {
             long size = asset.optLong("size", 0);
             String sizeText = size > 0 ? " (" + UpdatePolicy.formatBytes(size) + ")" : "";
-            dialog.setMessage("NVForever v" + nextVersion + " is available" + sizeText
+            dialog.setMessage("TES4Forever v" + nextVersion + " is available" + sizeText
                 + ". Would you like to download and install the update now?")
                 .setPositiveButton("Update", (d, which) -> downloadAndInstallUpdate(info))
                 .setNegativeButton("Later", null);
         } else {
-            dialog.setMessage("NVForever v" + nextVersion + " is available on GitHub, but no ARM64 APK asset is attached yet.")
+            dialog.setMessage("TES4Forever v" + nextVersion + " is available on GitHub, but no ARM64 APK asset is attached yet.")
                 .setNegativeButton("Later", null);
             if (!releaseUrl.isEmpty()) dialog.setPositiveButton("Open release page", (d, which) -> openLink(releaseUrl));
         }
@@ -550,7 +550,7 @@ final class MobileLauncher {
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(15000);
                 connection.setReadTimeout(30000);
-                connection.setRequestProperty("User-Agent", "NVForever-Android-Launcher");
+                connection.setRequestProperty("User-Agent", "TES4Forever-Android-Launcher");
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String location = connection.getHeaderField("Location");
@@ -735,7 +735,7 @@ final class MobileLauncher {
 
     // JNI calls this on the worker. Android supplies DNS, HTTPS and the device trust store.
     // Follows up to UpdatePolicy.MAX_REDIRECTS HTTPS redirects to pinned metadata/download hosts
-    // (nv-forever.com, api.github.com, and GitHub Releases asset hosts for SHA256SUMS.txt 302s)
+    // (tes4-forever.com, api.github.com, and GitHub Releases asset hosts for SHA256SUMS.txt 302s)
     // while preserving size/deadline caps.
     private static String getHttps(String address) {
         String currentUrl = address;
@@ -749,7 +749,7 @@ final class MobileLauncher {
                 connection = (HttpsURLConnection) url.openConnection();
                 connection.setInstanceFollowRedirects(false);
                 connection.setConnectTimeout(10000); connection.setReadTimeout(10000);
-                connection.setRequestProperty("User-Agent", "NVForever-Android-Launcher");
+                connection.setRequestProperty("User-Agent", "TES4Forever-Android-Launcher");
                 int code = connection.getResponseCode();
                 if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
                     String location = connection.getHeaderField("Location");

@@ -82,7 +82,7 @@ pub struct MountArgs {
     #[arg(long, requires = "mo2")]
     profile: Option<String>,
     /// A base archive list in place of the shipped `SArchiveList` (comma-separated, lowest
-    /// precedence first), as NVForever.ini's `[Archive] SArchiveList` sets it.
+    /// precedence first), as TES4Forever.ini's `[Archive] SArchiveList` sets it.
     #[arg(long)]
     archive_list: Option<String>,
 }

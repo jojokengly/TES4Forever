@@ -427,7 +427,7 @@ fn write_with(lo: &LoadOrder, schema: &Schema, plugin: &NewPlugin, edits: &[Plac
         data: [1.34f32.to_le_bytes(), (count(&root) as i32).to_le_bytes(), next.to_le_bytes()].concat(),
         extended: false,
     }];
-    subs.push(Subrecord { sig: *b"CNAM", data: zstring(plugin.author.as_deref().unwrap_or("NVForever"))?, extended: false });
+    subs.push(Subrecord { sig: *b"CNAM", data: zstring(plugin.author.as_deref().unwrap_or("TES4Forever"))?, extended: false });
     if let Some(d) = &plugin.description {
         subs.push(Subrecord { sig: *b"SNAM", data: zstring(d)?, extended: false });
     }

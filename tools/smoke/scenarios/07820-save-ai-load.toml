@@ -4,7 +4,7 @@ source = "docs/design/save-load.md §3.3, §5 item 4: loading save-ai-write's sa
 note = "the actor saved outside its placed cell is Boone (placed in Novac), not Doc Mitchell: since 8e64ae95 (2026-10-26) the actors of interiors a door away from the loaded cells are residents from the start, so Doc (placed in his house) comes in that way, is drawn and walks on, and never reaches the placed-elsewhere step this checks"
 areas = ["save", "ai"]
 paths = ["crates/fnv-ai/src/progress.rs", "crates/fnv-ai/src/sandbox.rs", "engine/nvforever/src/residents.rs"]
-env = { NVFOREVER_HOME = "save-ai-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { TES4FOREVER_HOME = "save-ai-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--play", "--load", "smoke-ai", "--no-voice", "--npc-packages", "all"]
 run_seconds = 24
 expect = [

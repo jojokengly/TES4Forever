@@ -110,7 +110,7 @@ impl FrameGenKind {
         }
     }
 
-    /// As kept in `NVForever.ini` (`frame-generation=`).
+    /// As kept in `TES4Forever.ini` (`frame-generation=`).
     pub fn stored(self) -> &'static str {
         match self {
             FrameGenKind::Off => "off",

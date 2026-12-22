@@ -23,7 +23,7 @@ branch (nothing found was small and clear-cut enough to fix in passing; see "Fol
   step and the game window grabbed from the desktop (the plugin's BitBlt fails, as in the
   effects audit). Private, `C:\fnv-private\references\owb\game`.
 - **Our frames**: the same cameras with `nvforever --play --no-voice --no-messages`
-  (`--god` where creatures attack; free camera for the Sink balcony), `NVFOREVER_HOME`
+  (`--god` where creatures attack; free camera for the Sink balcony), `TES4FOREVER_HOME`
   empty, 1280 × 720, built from **main at af7fca7e** (`ours_main`), and again from
   **`claude/beam-blend` at 8d770059** (PR #636, not merged yet; `ours_bb`). Side by side
   in `C:\fnv-private\references\owb\sbs`. #636 changed none of the findings below (frame

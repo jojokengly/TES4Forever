@@ -2505,12 +2505,13 @@ mod w16_desktop_tests {
         rec.extend_from_slice(&data);
 
         // QUST (raw header FormID 0x0001_E724, type 59) using UESP v125 flags (bit 2 flags + bit 28 stages)
-        let mut qdata = Vec::new();
-        qdata.push(0x02); // quest flags (1 byte)
-        qdata.push(1); // stageNum = 1
-        qdata.push(20); // stageIndex = 20
-        qdata.push(0x01); // stageFlag = done
-        qdata.push(0); // stageEntryNum = 0
+        let qdata = vec![
+            0x02, // quest flags (1 byte)
+            1,    // stageNum = 1
+            20,   // stageIndex = 20
+            0x01, // stageFlag = done
+            0,    // stageEntryNum = 0
+        ];
         let mut rec2 = Vec::new();
         rec2.extend_from_slice(&0x0001_E724u32.to_le_bytes());
         rec2.push(59); // QUST

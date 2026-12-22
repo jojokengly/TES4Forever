@@ -236,7 +236,7 @@ compile keeps its bytes. Names the lists lacked are added after the existing ent
 unit without bytes stays unrun, as in the original (the three never-compiled units of
 scripts.md §3.6).
 
-`[Extenders] CompileSource` in NVForever.ini, read by the engine before the script data is
+`[Extenders] CompileSource` in TES4Forever.ini, read by the engine before the script data is
 built (`NVF_COMPILE_SOURCE` overrides it):
 
 | Value | Units compiled from source |

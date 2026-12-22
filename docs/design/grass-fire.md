@@ -23,7 +23,7 @@ Code: `engine/nvf-play/src/grass_fire.rs` (the model, the ignition, the actors),
   nothing.
 - The landing lights its patch, or the nearest of the eight around it with grass when it
   landed just off the grass. Grass already burning or burnt does not light again.
-- The switch `grass-fire` (Gameplay settings, NVForever.ini `[Settings]`) turns it off; it
+- The switch `grass-fire` (Gameplay settings, TES4Forever.ini `[Settings]`) turns it off; it
   is on by default.
 
 ## 2. Patches and fuel

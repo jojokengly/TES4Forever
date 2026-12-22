@@ -19,5 +19,5 @@ order = [[
   { re = 'travel to worldspace 000DA726 \(WastelandNV\): feet \(-564\d\d, -531\d\d', label = "the player stands at Primm's arrival marker" },
 ]]
 expect = [
-  { text = 'the box says "Fast travel is blocked here for now."', count = 0, label = "the refusal in sNoFastTravelScriptBlock's words, FalloutNV.esm's, not NVForever's stand-in" },
+  { text = 'the box says "Fast travel is blocked here for now."', count = 0, label = "the refusal in sNoFastTravelScriptBlock's words, FalloutNV.esm's, not TES4Forever's stand-in" },
 ]

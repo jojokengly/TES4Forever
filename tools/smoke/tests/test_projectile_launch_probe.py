@@ -32,7 +32,7 @@ class ProjectileLaunchProbeTests(unittest.TestCase):
             child = out / "record.py"
             child.write_text(
                 "import json, os\nfrom pathlib import Path\n"
-                "home = Path(os.environ['NVFOREVER_HOME']).resolve()\n"
+                "home = Path(os.environ['TES4FOREVER_HOME']).resolve()\n"
                 "print(json.dumps({'aid': os.environ.get('NVF_PLAY_TEST_PROJECTILE_LAUNCH'), "
                 "'home': str(home), 'cwd': os.getcwd(), "
                 "'input': (home / 'owned-input.txt').read_text(encoding='utf-8') "

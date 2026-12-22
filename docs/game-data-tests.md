@@ -11,7 +11,7 @@ tests have to run without it too. They find the `Data` folder through one helper
   `grep -c 'game-data test skipped:'` counts them.
 - **`NVF_REQUIRE_GAME_DATA=1` turns each skip into a failure.** A machine that has the game
   sets it, so a wrong path or a missing master cannot pass as "skipped".
-- **The folder** is the first of `FNVLAB_DATA_DIR` (the parity lab's), `NVFOREVER_DATA`
+- **The folder** is the first of `FNVLAB_DATA_DIR` (the parity lab's), `TES4FOREVER_DATA`
   (the game's development variable) and `NVF_DATA` (the smoke runner's) that is set. The
   game's own folder works too: its `Data` is used.
 
@@ -31,7 +31,7 @@ $env:NVF_REQUIRE_GAME_DATA = "1"; $env:FNVLAB_DATA_DIR = "C:\path\to\Data"
 cargo test --release --locked -p fnv-game -p fnv-actor -p fnv-voice
 ```
 
-`NVFOREVER_DATA` or `NVF_DATA` work in place of `FNVLAB_DATA_DIR`. One file alone: the
+`TES4FOREVER_DATA` or `NVF_DATA` work in place of `FNVLAB_DATA_DIR`. One file alone: the
 command in the list, with the same variables. Without `NVF_REQUIRE_GAME_DATA`, count what
 was skipped:
 

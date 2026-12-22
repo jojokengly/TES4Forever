@@ -5,7 +5,7 @@ areas = ["renderer", "graphics", "terrain", "textures"]
 paths = [
   "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/terrain_parallax_ab.rs", "engine/nvforever/src/terrain_parallax_ab/",
 ]
-env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "1", NVFOREVER_HOME = "terrain-base-height-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-base-height-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:grazing:base" }
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "1", TES4FOREVER_HOME = "terrain-base-height-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-base-height-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:grazing:base" }
 args = ["--pos=-76000,-15400,12000", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,terrain-parallax,no-eye-adaptation"]
 run_seconds = 38
 timeout = 180

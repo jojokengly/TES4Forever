@@ -4,7 +4,7 @@ source = "[design, #5088] docs/design/benchmark-mode.md (Scene files): --benchma
 note = "The fixture home's benchmark-scenes/ holds a short made-up Goodsprings route (a-folder-view.toml), a file without most fields (b-broken.toml) and one reusing goodsprings-day (c-clash.toml). Its reports pile up under the fixture's benchmarks/ (ignored)"
 areas = ["benchmark"]
 paths = ["engine/nvforever/src/benchmark/**", "tools/smoke/fixtures/benchmark-scene-folder-home/**"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-scene-folder-home" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-scene-folder-home" }
 args = ["--benchmark", "custom", "--size", "960x540"]
 run_seconds = 30
 ends = "benchmark complete:"

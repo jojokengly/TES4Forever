@@ -1,7 +1,7 @@
-# Launcher (`nvforever-launcher`, #2708)
+# Launcher (`tes4forever-launcher`, #2708)
 
-A small window beside `nvforever.exe` (`crates/nvf-launcher`, egui/eframe on OpenGL) that
-shows the project's news, starts the game and changes the settings in `NVForever.ini` without
+A small window beside `tes4forever.exe` (`crates/nvf-launcher`, egui/eframe on OpenGL) that
+shows the project's news, starts the game and changes the settings in `TES4Forever.ini` without
 starting the game first (owner request, 2026-11-15). The game does not need it: a start
 without the launcher is the same as before.
 
@@ -12,7 +12,7 @@ is available and opens a console otherwise. Run logs are still written to the NV
 home's `logs/` folder. See [Windows launch console](../spec-notes/windows-launch-console.md).
 
 On a Windows laptop with an NVIDIA GPU beside the integrated one (Optimus), the launcher
-asks to run on the NVIDIA GPU, as the game does (#7986): `nvforever-launcher.exe` exports
+asks to run on the NVIDIA GPU, as the game does (#7986): `tes4forever-launcher.exe` exports
 `NvOptimusEnablement = 1` (`src/main.rs`, exported by `build.rs`) [documented: NVIDIA
 GameWorks, "NVIDIA Optimus", driver release 302 and later]. Its window is OpenGL, and an
 integrated GPU's OpenGL driver can draw nothing: on a Radeon 780M with AMD Software 26.11.2
@@ -22,7 +22,7 @@ Graphics, the launcher on High performance [design].
 
 ## Pages
 
-- **Home**: news posts. First the site's `https://nv-forever.com/news.json`
+- **Home**: news posts. First the site's `https://tes4-forever.com/news.json`
   (`{"posts":[{"title","date","author","image","body" (Markdown),"url"}]}`, see
   `src/news.rs`), and while the site has none, this repository's GitHub releases (title, date,
   notes). The last list is kept in the home's cache folder (`launcher-news.json`) for offline
@@ -84,7 +84,7 @@ Graphics, the launcher on High performance [design].
   them (`[Launcher] ModsSplit`: the list's share of the width in percent, written when the drag
   ends and put back by a double-click; a value that is not a finite number is read as the
   default, 55; it is the launcher's own key, not a row of the
-  NVForever.ini card). Above the list: the profile switch, Save, Apply (after a confirm),
+  TES4Forever.ini card). Above the list: the profile switch, Save, Apply (after a confirm),
   Refresh and a menu with Open mods folder… and Profiles…; under the lists: Install mod…,
   Add staged mod… and Catch new files (the last two not built yet). Ctrl+F focuses the search
   box, and the list beside it filters All, On, Off, Conflicts and Has plugin. Drag a row
@@ -97,7 +97,7 @@ Graphics, the launcher on High performance [design].
   rename and delete),
   **FAQ**, **Resources** and **Log**
   (`mods.log`'s newest lines, with Reload and Open logs folder); a tab whose feature has not
-  landed yet says so. The new game's start is in the Game folder page's NVForever.ini card
+  landed yet says so. The new game's start is in the Game folder page's TES4Forever.ini card
   (#4313). Opening the page runs
   `fnv_install::plugins::sync`, as the game's start does, so new plugins get their lines.
 - **Game folder**: `[Game] Path` with the required-files check, the program to start
@@ -105,14 +105,14 @@ Graphics, the launcher on High performance [design].
   game's program, which the page then says; else `nvforever(.exe)` beside the launcher, else
   this checkout's `engine/target/release`), and buttons that open the saves, logs, screenshots and settings
   folders. With no usable game folder (none in the INI that holds the game, no Mod
-  Organizer 2 start, no `NVFOREVER_DATA`) the launcher opens on this page and says so
+  Organizer 2 start, no `TES4FOREVER_DATA`) the launcher opens on this page and says so
   (#2938). The box then starts on the game's usual place when the game is there (Steam's
   default library: `~/.local/share/Steam` or `~/.steam/steam` on Linux, `C:\Program Files
   (x86)\Steam` on Windows, and GOG's `C:\GOG Games\Fallout New Vegas`); it is stored only
   by Save.
-  The same page holds the launcher's other NVForever.ini keys, which are not rows of the
+  The same page holds the launcher's other TES4Forever.ini keys, which are not rows of the
   game's menu (#3483; the Settings page stays the game's own menu, maintainer decision
-  2026-11-24): an **NVForever.ini** card with the new game's start first (below),
+  2026-11-24): an **TES4Forever.ini** card with the new game's start first (below),
   `[Launcher] News`, `CloseOnPlay` and `Exe`
   (empty: the program beside the launcher), the game-written `[Controls] Input Device` shown but not changed, and the file's place. The
   card's Save writes the keys that changed over the file as it is on disk and leaves every
@@ -121,9 +121,9 @@ Graphics, the launcher on High performance [design].
   unsaved change. The file is in `Documents\My Games\NVForever` on Windows,
   `~/Library/Application Support/NVForever` on macOS and `~/.local/share/nvforever` (or
   `$XDG_DATA_HOME/nvforever`) on Linux, unless the Home folder row below moved it;
-  `NVFOREVER_HOME` overrides all of them (`fnv_install::EngineHome::default_root`).
+  `TES4FOREVER_HOME` overrides all of them (`fnv_install::EngineHome::default_root`).
   A **Home folder** card (#6080, `src/home_folder.rs`) shows where the home is and where
-  that comes from: "the default", "chosen here" or the `NVFOREVER_HOME` variable (then
+  that comes from: "the default", "chosen here" or the `TES4FOREVER_HOME` variable (then
   nothing on the card can change it). **Change…** picks a folder, then asks to copy the
   settings, load order, saves and mods there (the default; files already there are kept,
   the old folder is left as it is) or to start empty there; **Move** checks the folder
@@ -135,9 +135,10 @@ Graphics, the launcher on High performance [design].
   only forgets the choice. The rules: install-layout.md, Moving the home.
   The start's row (`src/start.rs`, #2945; on the Mods page until #4313) is `[General]
   sCharGenQuest` and `sIntroMovie`, written by the card's Save only when it changed (an empty
-  field takes its line out, the game's default; "No intro film" writes `sIntroMovie=`). A
-  **TTW on/off** switch fills in TTW's values (`001FFFF8`, no film) or the base game's
-  (`00102037` (VCG00), `FNVIntro.bik`; docs/spec-notes/new-game-start.md); a gold "custom" tag
+  field takes its line out, the game's default; "No intro film" writes `sIntroMovie=`).
+  TES4Forever's launcher has no **TTW on/off** switch (#10: Tale of Two Wastelands is a New
+  Vegas mod; NVForever's fills in TTW's values or the base game's,
+  docs/spec-notes/new-game-start.md); a gold "custom" tag
   shows while the start is neither (`start::Fields::is_custom`); **Custom…** opens a window
   with the start quest, the intro film (a `.bik` file in `Data\Video`) and "No intro film",
   whose OK puts them on the card (Cancel, Escape or a click outside changes nothing; #4288).
@@ -184,12 +185,12 @@ Graphics, the launcher on High performance [design].
   official release sends a result marked as modified, kept out of the shared figures) and
   prints one `benchmark upload: …` line a run, which the card shows under that run's result for
   the runs of this session.
-- **Website / GitHub**: open nv-forever.com and the repository in the browser.
+- **Website / GitHub**: open tes4-forever.com and the repository in the browser.
 - **Introduction** (#6624, `src/intro.rs`): a few short pages over the window on what
   NVForever adds and how each part is reached: the Vanilla and Enhanced looks, the settings
   here and on the pause menu's Settings page, mods and code mods, and where logs, screenshots
   and photos go, with buttons to the launcher's pages and the home's folders. It opens by
-  itself while `[Launcher] IntroSeen` is absent or `0` in the home's `NVForever.ini` (a new
+  itself while `[Launcher] IntroSeen` is absent or `0` in the home's `TES4Forever.ini` (a new
   home), and from **INTRODUCTION** under Website and GitHub at any time. Skip, Done, Escape
   or a page's button closes it and writes `IntroSeen=1`; with "Show this again at the next
   start" ticked it writes `IntroSeen=0`. A test aid that names a page (`NVF_LAUNCHER_PAGE`)
@@ -240,7 +241,7 @@ Three looks, picked from a small dropdown under the top bar's "NVForever" title 
 live: **Classic** (the site's gold on dark blue, the default), **Mojave amber** and
 **Phosphor green** (square corners, capital headings, a soft glow and optional scanlines)
 [design: launcher-themes.md, #6749]. The same dropdown holds **Scanlines** (Off, Subtle,
-Strong), greyed in Classic. Both are kept in `NVForever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
+Strong), greyed in Classic. Both are kept in `TES4Forever.ini`: `[Launcher] Theme=classic|mojave|phosphor`
 (unknown or missing: Classic) and `[Launcher] Scanlines=0|1|2` (default 2). Every theme
 passes the same contrast tests (`src/theme.rs`); the Android launcher stays Classic.
 
@@ -276,7 +277,7 @@ in the dropdown and kept across updates; `[Launcher] Theme=custom:<name>`. While
   kdialog's codes are [hypothesis]. A dialog still open when the launcher closes is closed
   with it [design]. In the path box the path is typed or pasted (`~` is the home folder),
   checked, and taken as a pick would be. The buttons: the Mods page's Install mod…; the Tools
-  tab's Add a tool…, a row's Locate… and the tool editor's Locate…; the NVForever.ini card's
+  tab's Add a tool…, a row's Locate… and the tool editor's Locate…; the TES4Forever.ini card's
   Choose… beside Game program; and the Game folder page's Browse… (the game folder) and Choose
   the game program… [design].
 - Opens only `https://` pages in the browser (`launch::open_url`): the news, release and
@@ -352,7 +353,7 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   names (`[Game] Path`): `check_install` refuses it, every path the swap writes goes through
   `guard_write` with that folder, and the launcher registers it at start (`remember_game`), so
   no write of the launcher's lands in it.
-  The home (saves, `NVForever.ini`, `plugins.txt`, mods, logs) is a different folder and is
+  The home (saves, `TES4Forever.ini`, `plugins.txt`, mods, logs) is a different folder and is
   never touched: it is not in the archive, and the swap only moves the archive's files and the
   ones the last update listed.
 - **The swap** (`update::plan`, then `update::apply`), in two phases so that a launcher
@@ -394,7 +395,7 @@ on fixture folders and a fixture zip/tar.gz (no real release is downloaded by an
   closed"), and before the swap opens each program for writing, which Windows (sharing
   violation) and Linux (ETXTBSY) refuse while it runs; one that is running stops the install
   with its name.
-- **Restart.** After the swap the launcher starts the new `nvforever-launcher` in the install
+- **Restart.** After the swap the launcher starts the new `tes4forever-launcher` in the install
   with `--updated` and closes; the new one says "Updated to vX". A click on the window's X is
   refused only during the swap itself, so the launcher's own close afterwards goes through
   (#3117).

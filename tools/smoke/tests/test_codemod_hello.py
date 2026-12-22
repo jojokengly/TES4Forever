@@ -36,7 +36,7 @@ class CodeModHello(unittest.TestCase):
                 "folder = Path(args[args.index('--codemod')+1])\n"
                 "assert (folder/'mod.wasm').is_file()\n"
                 "print(json.dumps({'folder': str(folder.resolve()), "
-                "'home': str(Path(os.environ['NVFOREVER_HOME']).resolve()), "
+                "'home': str(Path(os.environ['TES4FOREVER_HOME']).resolve()), "
                 "'console': os.environ['NVF_PLAY_TEST_CONSOLE'], "
                 "'handoff': os.environ['NVF_PLAY_TEST_HANDOFF_EXIT']}))\n",
                 encoding="utf-8",

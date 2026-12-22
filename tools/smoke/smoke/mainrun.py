@@ -41,7 +41,7 @@ from pathlib import Path
 from .choose import matches
 from .scenarios import load
 
-EXE = "nvforever.exe" if os.name == "nt" else "nvforever"
+EXE = "tes4forever.exe" if os.name == "nt" else "tes4forever"
 TOOL = "fnvtool.exe" if os.name == "nt" else "fnvtool"
 # An issue body may hold 65,536 characters; the lists are cut well short of it.
 MOST_ROWS = 60

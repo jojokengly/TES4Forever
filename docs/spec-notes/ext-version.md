@@ -191,7 +191,7 @@ low.
   (ext-small.md); Stewie's was promoted to `945` on 2026-11-23 (#3179), to `960` on
   2026-11-24 (#3183), to `970` on 2026-11-24 after completing the 9.65–9.70
   qualification step (§5.1, #3184), and to `975` on 2026-12-06 after verifying the
-  9.71–9.75 features and live `StewVal`/`StewieGetValue` + `NVForever.ini` override
+  9.71–9.75 features and live `StewVal`/`StewieGetValue` + `TES4Forever.ini` override
   precedence (§5.1, #3193).
 - **The other plugins the engine builds** (2026-11-12): until then a mod asking
   `IsPluginInstalled "SUP NVSE Plugin"` got 0 and `GetPluginVersion` -1 for every plugin
@@ -271,7 +271,7 @@ from `970` to **`975`** (`#3193`) once the public 9.71–9.75 changelog features
 (`bRadiationCausesRadioStatic`, `bShowModNameInPerkDescriptions` with live
 `StewVal`/`StewieGetValue` bindings, `bRememberWeaponAmmos`, `bRunningCostsAP`,
 `bBarterCheckActorBuySellFlags`, and modular `Tweaks\INIs`/`Tweaks\GameSettings` loading
-with explicit player `NVForever.ini` override precedence) were built and verified
+with explicit player `TES4Forever.ini` override precedence) were built and verified
 alongside the 9.65–9.70 features (`bDontOpenDoorsAfterLockpick`,
 `bNoSkipDialog`, `bBarterCheckActorBuySellFlags` Stimpak separation, `bActivateHoldsBreath`,
 `bJumpingCostsAP` 9.70 danger check and `bJumpWithoutEnoughAP`,
@@ -291,7 +291,7 @@ and `CallWhile` + `IsKeyPressed`/`IsButtonPressed`). Higher gates
 | 945 (superseded by 960) | 9.45 "No Casino Bans - make GetCasinoWinningStage not return banned" and all 9.42–9.45 items (#3179) | Built & verified: `casino::script_winnings_level` (#2878, live `bNoCasinoBans=0/1` observed in `blackjack.md` §4 via #2962), `SetCasinoWinningsLevel` alignment (#3474 / #3490), Casino Rewards Fix 1.1 consumers (#3180), remaining 9.45 tweaks (#3481), and clean-room E2E contract tests (#3378, #3665) | Casino Rewards Fix 1.1 (`< 945` guard; then `GetCasinoWinningsLevel`, casino menu-close and dialogue-topic events) |
 | 960 (superseded by 970) | 9.50–9.60 tweaks, "Add Command StewieGetValue (alias StewVal)", xNVSE 6.3.0 (#3183) | Built & verified: remaining 9.50–9.60 tweaks & live `bArmorConditionLabel` (#3494), live `StewVal`/`StewieGetValue` for `bKeepPipboyLightOnCellChange` / `bDisableStealthEffectInPipboy` / critical & inventory settings (`ext-small.md`, `stewie-stat-profile.md`), live `GetPipBoyMode` (`nvse_jip2.rs`, probe `w4c_b3_06_toggle_pipboy_tab`), menu search-bar tile publication (`native-menu-search.md`, `ui_search_bar::publish_for_menu`), and clean-room E2E contract tests (`stewie_945_960_970_qualification`, `#3810`) | Pip-Boy UI Tweaks, Quality of Life ESPless (`bKeepPipboyLightOnCellChange`, `GetPipBoyMode`), MCM Extender requirement lists asking 960 |
 | 970 (superseded by 975) | 9.65–9.70 tweaks, `bPreventSwitchWhenEmptyingCategory`, `AddItem`/`AddItemHealthPercent` inventory refresh, and Barter/Container menu events (#3184) | Built & verified: `bPreventSwitchWhenEmptyingCategory` & remaining 9.65–9.70 tweaks + live `StewVal`/`StewieGetValue` (`menu/model.rs`, `stewie_inventory_settings.rs`, `functions/items.rs`), `SetOnMenuOpenEventHandler` (`1053`/`1008`), `SetOnMenuClickEventHandler` nested/wildcard paths, `GetMenuItemFilter`, `ClickMenuButton` multi-step, `OnKeyDown`/`OnButtonDown` + `CallWhile` (`stewie_945_960_970_qualification`) | Barter Categories Icons (`< 970` guard) |
-| 975 (reported) | 9.71–9.75 tweaks (`bRadiationCausesRadioStatic`, `bShowModNameInPerkDescriptions`, `bRememberWeaponAmmos`, `bRunningCostsAP`, `bBarterCheckActorBuySellFlags`) and modular INI override precedence (#3193) | Built & verified: `bRadiationCausesRadioStatic` and `bShowModNameInPerkDescriptions` (`tweaks.rs`, `stewie_inis.rs`, live `StewVal`/`StewieGetValue` in `stewie_inventory_settings.rs`), `bRememberWeaponAmmos`, `bRunningCostsAP`, `bBarterCheckActorBuySellFlags`, modular `Tweaks\INIs`/`Tweaks\GameSettings` loading with explicit player `NVForever.ini` override precedence, and `stewie_945_960_970_qualification` (`975` gate + `< 980` held) | 975+ mods; all prior `<= 970` gates continue passing |
+| 975 (reported) | 9.71–9.75 tweaks (`bRadiationCausesRadioStatic`, `bShowModNameInPerkDescriptions`, `bRememberWeaponAmmos`, `bRunningCostsAP`, `bBarterCheckActorBuySellFlags`) and modular INI override precedence (#3193) | Built & verified: `bRadiationCausesRadioStatic` and `bShowModNameInPerkDescriptions` (`tweaks.rs`, `stewie_inis.rs`, live `StewVal`/`StewieGetValue` in `stewie_inventory_settings.rs`), `bRememberWeaponAmmos`, `bRunningCostsAP`, `bBarterCheckActorBuySellFlags`, modular `Tweaks\INIs`/`Tweaks\GameSettings` loading with explicit player `TES4Forever.ini` override precedence, and `stewie_945_960_970_qualification` (`975` gate + `< 980` held) | 975+ mods; all prior `<= 970` gates continue passing |
 
 [observed: the installed mods' scripts and requirement lists, read locally; only the
 gate numbers and the function/key names they call are kept] The "Mods gated" column.

@@ -4,7 +4,7 @@ source = "#7817 (docs/design/nightly-channel.md §6): a stable build asks before
 areas = ["save"]
 paths = ["engine/nvf-play/src/pause.rs", "crates/fnv-save/src/lib.rs", "crates/nvf-build/src/lib.rs"]
 # The console waits past the add-on packs' message boxes (each held 0.3 s), as save-delete-console does.
-env = { NVFOREVER_HOME = "save-nightly-home", NVF_PLAY_TEST_SAVE_NIGHTLY = "from-nightly", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save from-nightly;22:close", NVF_PLAY_TEST_PAUSE = "24:30", NVF_PLAY_TEST_PAUSE_MENU = "25:load,26:pick,26.5:shot,27:no,28:back" }
+env = { TES4FOREVER_HOME = "save-nightly-home", NVF_PLAY_TEST_SAVE_NIGHTLY = "from-nightly", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:save from-nightly;22:close", NVF_PLAY_TEST_PAUSE = "24:30", NVF_PLAY_TEST_PAUSE_MENU = "25:load,26:pick,26.5:shot,27:no,28:back" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 32
 expect = [

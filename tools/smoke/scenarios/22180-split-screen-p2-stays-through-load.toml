@@ -5,7 +5,7 @@ note = "Player 1's log (both runs) only. NVF_PLAY_TEST_HANDOFF_HOLD=30 stops the
 areas = ["coop", "split"]
 paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvforever/src/handoff.rs", "engine/nvforever/src/coop.rs", "engine/nvf-coop/src/net.rs"]
 platforms = ["windows"]
-env = { NVFOREVER_HOME = "split-screen-load-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "40:save split-load;41:close;44:load split-load", NVF_PLAY_TEST_HANDOFF_HOLD = "30", NVF_SPLIT_TEST_P2_CONSOLE = "500:close" }
+env = { TES4FOREVER_HOME = "split-screen-load-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "40:save split-load;41:close;44:load split-load", NVF_PLAY_TEST_HANDOFF_HOLD = "30", NVF_SPLIT_TEST_P2_CONSOLE = "500:close" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
 run_seconds = 130
 expect = [

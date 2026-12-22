@@ -8,7 +8,7 @@ choice. Code: `engine/nvforever/src/frame_pace.rs`, the settings row in
 
 ## 1. What NVForever does
 
-- **Display sync** (`display-sync` in `[Settings]` of NVForever.ini: `off`, `vsync`,
+- **Display sync** (`display-sync` in `[Settings]` of TES4Forever.ini: `off`, `vsync`,
   `variable`) replaces the old Vertical sync switch. An INI with only the old `vsync=1`/`0`
   still sets Vertical sync / Off at the start (`read_old_vsync`) [design].
 - **Vertical sync** asks Bevy for `PresentMode::AutoVsync`; Bevy presents FIFO relaxed where

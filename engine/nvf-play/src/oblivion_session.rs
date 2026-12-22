@@ -16,13 +16,19 @@ fn capture_flag(arg: &str) -> bool {
     )
 }
 
-/// Unattended capture policy applies to every game, including scripted FNV runs.
+/// The unattended capture policy (no mouse motion, no grabbed cursor, an unfocused
+/// window): Oblivion runs under a capture flag or a test script only. New Vegas keeps its
+/// own unattended rules (test_aid's `Unattended`), and `NVF_PLAY_HANDS_ON` (the smoke
+/// runner's `--hands-on`) turns it off (TES4Forever #14). Asked after the game is known.
 pub fn capture() -> bool {
     static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ACTIVE.get_or_init(|| {
-        std::env::var_os("NVF_PLAY_TEST_SCRIPT").is_some()
-            || std::env::args_os().any(|a| a.to_str().is_some_and(capture_flag))
-    })
+    nvf_assets::data::oblivion_game()
+        && *ACTIVE.get_or_init(|| {
+            let hands_on = std::env::var("NVF_PLAY_HANDS_ON").is_ok_and(|v| !v.is_empty() && v != "0");
+            !hands_on
+                && (std::env::var_os("NVF_PLAY_TEST_SCRIPT").is_some()
+                    || std::env::args_os().any(|a| a.to_str().is_some_and(capture_flag)))
+        })
 }
 
 /// Drop native motion before Bevy accumulates it for look, sway and free cameras.

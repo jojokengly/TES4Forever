@@ -52,7 +52,7 @@ pub fn service() -> Option<String> {
     match std::env::var(SERVICE_ENV) {
         Ok(v) if v.trim().eq_ignore_ascii_case("off") => None,
         Ok(v) if !v.trim().is_empty() => Some(v.trim().trim_end_matches('/').to_string()),
-        _ => Some(nvf_signal::DEFAULT_SERVICE.to_string()),
+        _ => nvf_signal::DEFAULT_SERVICE.map(str::to_string),
     }
 }
 
@@ -148,7 +148,7 @@ impl Drop for SignalIo {
 #[cfg(not(target_os = "android"))]
 fn agent() -> ureq::Agent {
     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(HTTP_TIMEOUT)).http_status_as_error(false).user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION"))).build().into()
+    ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(HTTP_TIMEOUT)).http_status_as_error(false).user_agent(concat!("TES4Forever/", env!("CARGO_PKG_VERSION"))).build().into()
 }
 
 /// The body of an answer, as `T`, or what to tell the player.
@@ -175,12 +175,12 @@ fn answer<T: serde::de::DeserializeOwned>(resp: Result<ureq::http::Response<ureq
 #[cfg(not(target_os = "android"))]
 fn refusal(status: u16, error: &str) -> String {
     match error {
-        "protocol" => "The matchmaking service has turned this game version off: update NVForever.".into(),
-        "wire_version" => "This game's matchmaking is too old for the service: update NVForever.".into(),
+        "protocol" => "The matchmaking service has turned this game version off: update TES4Forever.".into(),
+        "wire_version" => "This game's matchmaking is too old for the service: update TES4Forever.".into(),
         // A moderator blocked this player (its address or its game's key) for a while
         // [documented: docs/design/coop-signal-wire.md, Moderation]. Not tried again.
         "blocked" => BLOCKED.into(),
-        "origin_blocked" => "The matchmaking service does not take this build of NVForever: use an official download.".into(),
+        "origin_blocked" => "The matchmaking service does not take this build of TES4Forever: use an official download.".into(),
         _ => format!("The matchmaking service said no ({status} {error})."),
     }
 }
@@ -524,7 +524,7 @@ mod tests {
     #[ignore = "against the live signalling service, run by hand"]
     fn live_rate_limit_waits() {
         let agent = agent();
-        let service = nvf_signal::DEFAULT_SERVICE;
+        let Some(service) = service() else { return println!("no service: set {SERVICE_ENV}") };
         for i in 0..14 {
             let t = std::time::Instant::now();
             let what = match tries(|| agent.get(format!("{service}/v1/lobbies/ZZZZZZ")).call()) {
@@ -551,8 +551,9 @@ mod tests {
     #[test]
     #[ignore = "against the live signalling service, run by hand"]
     fn live_socket_attempts() {
+        let Some(svc) = service() else { return println!("no service: set {SERVICE_ENV}") };
         for i in 0..10 {
-            let r = tungstenite::connect(ws_url(nvf_signal::DEFAULT_SERVICE, "AAAAAA"));
+            let r = tungstenite::connect(ws_url(&svc, "AAAAAA"));
             let what = match r {
                 Ok(_) => "open".to_string(),
                 Err(tungstenite::Error::Http(resp)) => format!("http {}", resp.status()),
@@ -567,7 +568,7 @@ mod tests {
     #[test]
     #[ignore = "against the live signalling service, run by hand"]
     fn live_lobby_attempts() {
-        let svc = nvf_signal::DEFAULT_SERVICE;
+        let Some(svc) = service() else { return println!("no service: set {SERVICE_ENV}") };
         for i in 0..5 {
             let body = CreateLobby { wire: 1, protocol: crate::net::FAMILY, build: "test".into(), load_order_hash: String::new(), max_players: 6, host_key: "ab".repeat(32), name: "probe".into(), listing: None, origin: None, edition: None };
             let resp = agent().post(format!("{svc}/v1/lobbies")).header("content-type", "application/json").send(serde_json::to_string(&body).unwrap().as_str());
@@ -580,7 +581,7 @@ mod tests {
             };
             let mut ok = Vec::new();
             for who in ["host", "guest"] {
-                let r = tungstenite::connect(ws_url(svc, &made.code));
+                let r = tungstenite::connect(ws_url(&svc, &made.code));
                 ok.push(match r {
                     Ok((mut ws, _)) => {
                         let first = if who == "host" { format!(r#"{{"type":"host","wire":1,"host_secret":"{}"}}"#, made.host_secret) } else { format!(r#"{{"type":"join","wire":1,"name":"g","key":"{}","candidates":[]}}"#, "cd".repeat(32)) };
@@ -610,7 +611,7 @@ mod tests {
         std::env::set_var(SERVICE_ENV, "http://127.0.0.1:8787/");
         assert_eq!(service().as_deref(), Some("http://127.0.0.1:8787"));
         std::env::remove_var(SERVICE_ENV);
-        assert_eq!(service().as_deref(), Some(nvf_signal::DEFAULT_SERVICE));
+        assert_eq!(service().as_deref(), nvf_signal::DEFAULT_SERVICE);
     }
 }
 

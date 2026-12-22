@@ -4,7 +4,7 @@ source = "[design] weapon-mods.md section 5.1, pipboy.md section 5.2.1, issue #1
 note = "As tiles-items-repair-fallback, for the mod menu; the Pip-Boy aid's keys only."
 areas = ["ui", "pipboy", "menus"]
 paths = ["engine/nvf-play/src/tiles/inventory_menu.rs", "engine/nvf-play/src/tiles/item_mod_menu.rs", "engine/nvf-play/src/pipboy/item_mod.rs", "engine/nvf-play/src/pipboy/frame.rs"]
-env = { NVFOREVER_HOME = "tiles-pipboy-mod-items-home", NVF_PLAY_TEST_TILE_MENUS = "InventoryMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "9:call:player:AddItem:Weap10mmPistol:1,9.3:call:player:EquipItem:Weap10mmPistol,9.6:call:player:AddItem:ModNV10mmPistolExtMags:1", NVF_PLAY_TEST_PIPBOY = "25:open,26:page=items,27:tab=0,29:mod=open,31:mod=cancel,33:close", NVF_PLAY_TEST_SHOTS = "30:tiles_items_mod_menu.png" }
+env = { TES4FOREVER_HOME = "tiles-pipboy-mod-items-home", NVF_PLAY_TEST_TILE_MENUS = "InventoryMenu", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "9:call:player:AddItem:Weap10mmPistol:1,9.3:call:player:EquipItem:Weap10mmPistol,9.6:call:player:AddItem:ModNV10mmPistolExtMags:1", NVF_PLAY_TEST_PIPBOY = "25:open,26:page=items,27:tab=0,29:mod=open,31:mod=cancel,33:close", NVF_PLAY_TEST_SHOTS = "30:tiles_items_mod_menu.png" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 36
 expect = [

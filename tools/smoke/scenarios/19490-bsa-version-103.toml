@@ -1,7 +1,7 @@
 [[scenario]]
 name = "bsa-version-103"
 kind = "tool"
-source = "issue #2092: the original game loads version 103 (Oblivion-layout) archives, so NVForever reads them too (docs/spec-notes/bsa.md, Version 103)"
+source = "issue #2092: the original game loads version 103 (Oblivion-layout) archives, so TES4Forever reads them too (docs/spec-notes/bsa.md, Version 103)"
 areas = ["assets"]
 paths = ["crates/fnv-bsa/", "crates/fnvtool/src/bsa_cmd.rs"]
 requires = ["NVF_BSA_103"]

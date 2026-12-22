@@ -1,6 +1,6 @@
 """What a smoke game starts from: a player's fresh install, and the differences kept on purpose.
 
-A player's game reads `NVForever.ini` in their home, the file the launcher (or `fnvtool
+A player's game reads `TES4Forever.ini` in their home, the file the launcher (or `fnvtool
 install`) writes on the first start: `fnv_install::Config::to_ini` with the game folder, the
 header and the first-start mark. A smoke launch that names no home of its own used to run
 with none, so the engine read and wrote no INI at all (engine/nvf-play/src/settings.rs
@@ -8,7 +8,7 @@ with none, so the engine read and wrote no INI at all (engine/nvf-play/src/setti
 page's stored rows and the first start were never exercised, and mod-file writes stayed
 in memory (#7903).
 
-Now every game launch without a home of its own (no `NVFOREVER_HOME`, or an empty one) runs
+Now every game launch without a home of its own (no `TES4FOREVER_HOME`, or an empty one) runs
 in a home made for it, `<out>/<launch>.home`, emptied before the launch and holding the
 fresh install's INI ([`FRESH_INI`], kept equal to `Config::to_ini` by fnv-install's test
 `the_smoke_runs_fresh_ini_is_the_launchers`). The engine treats an unattended run in a
@@ -28,7 +28,7 @@ import shutil
 import stat
 from pathlib import Path
 
-HOME_ENV = "NVFOREVER_HOME"
+HOME_ENV = "TES4FOREVER_HOME"
 
 # The INI a fresh install writes, with an empty `Path=` (the runner fills in the game folder).
 FRESH_INI = Path(__file__).resolve().parent.parent / "fixtures" / "fresh-install.ini"
@@ -65,7 +65,7 @@ DIFFERENCES: tuple[tuple[str, str], ...] = (
      "not played unless asked, crash and load message boxes are logged instead of shown, and a "
      "command-line switch keeps its state over the INI's stored one (settings::GivenSwitches)"),
     ("a home of the launch's own, <out>/<launch>.home",
-     "emptied before each launch, holding the fresh install's NVForever.ini: every launch is a "
+     "emptied before each launch, holding the fresh install's TES4Forever.ini: every launch is a "
      "first start, never a returning player's; a scenario that needs stored settings or saves "
      "names a home of its own"),
     ("the generated LOD cache shared under <out>/player-cache",
@@ -81,7 +81,7 @@ DIFFERENCES: tuple[tuple[str, str], ...] = (
 
 
 def fresh_ini(game_dir: str) -> str:
-    """The fresh install's NVForever.ini with `[Game] Path=` set to `game_dir`."""
+    """The fresh install's TES4Forever.ini with `[Game] Path=` set to `game_dir`."""
     text = FRESH_INI.read_text(encoding="utf-8")
     lines = text.splitlines()
     section = ""
@@ -152,7 +152,7 @@ def launch_home(name: str, out: Path, data: str | None, say=print) -> Path:
     home = out / f"{name}.home"
     remove_home(home)
     home.mkdir(parents=True)
-    (home / "NVForever.ini").write_text(fresh_ini(game_dir_of(data)), encoding="utf-8")
+    (home / "TES4Forever.ini").write_text(fresh_ini(game_dir_of(data)), encoding="utf-8")
     for folder in LOD_FOLDERS:
         shared = out / SHARED_CACHE / folder
         shared.mkdir(parents=True, exist_ok=True)

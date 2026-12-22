@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Where code mods installed as game files lie under `Data`.
-pub const DATA_MODS: &str = "NVForever/CodeMods";
+pub const DATA_MODS: &str = "TES4Forever/CodeMods";
 pub const DEFAULT_VISUAL_BUDGET_MS: f64 = 2.0;
 
 #[derive(Debug)]
@@ -63,7 +63,7 @@ impl Settings {
     }
 
     pub fn read(home: &Path) -> Result<Self> {
-        Ok(Self::parse(&read_optional(&home.join("NVForever.ini"))?))
+        Ok(Self::parse(&read_optional(&home.join("TES4Forever.ini"))?))
     }
 
     pub fn write(&self, home: &Path) -> Result<()> {
@@ -71,7 +71,7 @@ impl Settings {
             self.visual_budget_ms.is_finite() && self.visual_budget_ms >= 0.0,
             "VisualBudgetMs must be finite and nonnegative"
         );
-        let path = home.join("NVForever.ini");
+        let path = home.join("TES4Forever.ini");
         let old = read_optional(&path)?;
         let mut text = String::new();
         for (line, inside) in code_mod_sections(&old) {
@@ -485,7 +485,7 @@ impl Plan {
             validate_id(id)?;
         }
         let mut text =
-            String::from("# NVForever code-mod load order. Enabled flags are in NVForever.ini.\n");
+            String::from("# TES4Forever code-mod load order. Enabled flags are in TES4Forever.ini.\n");
         for id in self.order.iter().chain(self.disabled.keys()) {
             text.push_str(id);
             text.push('\n');
@@ -519,7 +519,7 @@ pub fn resolve(
         } else {
             plan.disabled.insert(
                 id.clone(),
-                "off in NVForever.ini (new code mods default to off)".into(),
+                "off in TES4Forever.ini (new code mods default to off)".into(),
             );
         }
     }

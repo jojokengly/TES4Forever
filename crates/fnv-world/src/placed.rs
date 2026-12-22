@@ -267,14 +267,18 @@ impl BaseObject {
 }
 
 /// OBND as (min, max) corners from a record's fields, falling back to TES4 4-byte `f32 MODB`
-/// bounding sphere radius (`([-r,-r,-r], [r,r,r])`) when `OBND` is absent.
-fn object_bounds(f: &Fields) -> Option<([f32; 3], [f32; 3])> {
+/// bounding sphere radius (`([-r,-r,-r], [r,r,r])`) when `OBND` is absent and the load
+/// order is Oblivion's (New Vegas's MODB is not read as a radius, TES4Forever #14).
+fn object_bounds(f: &Fields, lo: &LoadOrder) -> Option<([f32; 3], [f32; 3])> {
     let corner = |v: &serde_json::Value, k: &str| -> Option<[f32; 3]> {
         let c = v.get(k)?;
         Some([num(c, "x")? as f32, num(c, "y")? as f32, num(c, "z")? as f32])
     };
     if let Some(b) = f.get(b"OBND").and_then(|b| Some((corner(&b, "min")?, corner(&b, "max")?))) {
         return Some(b);
+    }
+    if !lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+        return None;
     }
     let modb = f.subs.iter().find(|s| &s.sig == b"MODB").filter(|s| s.data.len() >= 4)?;
     let r = f32::from_le_bytes([modb.data[0], modb.data[1], modb.data[2], modb.data[3]]);
@@ -290,7 +294,7 @@ pub fn base_object(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<BaseObje
     let world_alt_textures = crate::alt_textures::alt_textures(lo, schema, &f, world_sub.unwrap_or(b"MODL"));
     let general_flags = f.get(b"BMDT").and_then(|b| b.get("general_flags").and_then(|g| crate::fields::num(g, "value"))).map(|v| v as u64);
     let worn_only = (clothing && world_model.is_none()) || worn_only(&r.header.sig, world_model.is_some(), general_flags);
-    let bounds = object_bounds(&f);
+    let bounds = object_bounds(&f, lo);
     Some(BaseObject { form_id: fid, sig: r.header.sig, edid: f.string(b"EDID"), model: f.string(b"MODL"), world_model, world_alt_textures, worn_only, flags: r.header.flags, bounds })
 }
 
@@ -377,7 +381,7 @@ pub fn door_record(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<DoorReco
     let model = f.string(b"MODL").as_deref().and_then(archive_path);
     let sound = |s: &[u8; 4]| f.formid(s, lo).filter(|&v| v != 0);
     let flags = f.get(b"FNAM").and_then(|v| num(&v, "value")).map_or(0, |v| v as u8);
-    let bounds = object_bounds(&f);
+    let bounds = object_bounds(&f, lo);
     Some(DoorRecord { model, open_sound: sound(b"SNAM"), close_sound: sound(b"ANAM"), loop_sound: sound(b"BNAM"), flags, bounds })
 }
 

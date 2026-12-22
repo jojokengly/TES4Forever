@@ -26,7 +26,7 @@ fn independent_sizes_use_actual_settings_write_reload_and_keep_other_settings() 
     struct Files(std::path::PathBuf);
     impl Drop for Files {
         fn drop(&mut self) {
-            for file in ["NVForever.ini", "NVForever.ini.bak", "NVForever.ini.tmp"] {
+            for file in ["TES4Forever.ini", "TES4Forever.ini.bak", "TES4Forever.ini.tmp"] {
                 let path = self.0.join(file);
                 if path.is_file() { std::fs::remove_file(path).unwrap(); }
             }
@@ -34,7 +34,7 @@ fn independent_sizes_use_actual_settings_write_reload_and_keep_other_settings() 
         }
     }
     let _files = Files(dir.clone());
-    let path = dir.join("NVForever.ini");
+    let path = dir.join("TES4Forever.ini");
     std::fs::write(&path, "[Settings]\nmenu-scale=0.3\n[Other]\nkeep=yes\n").unwrap();
     let start = || {
         let mut app = App::new();

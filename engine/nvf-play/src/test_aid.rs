@@ -146,7 +146,7 @@
 //! - `NVF_PLAY_TEST_PBR_MOUNT_PACK=1` (nvf-assets pbr_field/reflect.rs) and
 //!   `NVF_PLAY_TEST_PBR_GROUND_PACK=1` (nvf-assets pbr_field/ground.rs, with nvforever
 //!   terrain.rs `ground_pack_diffuses`): generated authored sets written into a fresh folder
-//!   of the run under an explicit `NVFOREVER_HOME` and mounted over every other loose layer
+//!   of the run under an explicit `TES4FOREVER_HOME` and mounted over every other loose layer
 //!   for that run only; the ground pack gives every landscape texture the load order names a
 //!   height-only set (a ridged `_p` from a formula, depth 0.08) for the terrain parallax
 //!   (#3322), and with `=alpha` a diffuse too: one flat colour a texture, a checkerboard in
@@ -155,7 +155,7 @@
 //! - `NVF_PLAY_TEST_TONE_PRESET=1|2|3` (nvforever tone_presets.rs, #4690): writes a test
 //!   preset ("Smoke Dusk" for `1`, "Smoke Stage 2" carrying `[lighting]`, `[adaptation]`,
 //!   and `[atmosphere]` for `2`, or "Smoke Stage 3" with the `smoke-warm.cube` 3D LUT for
-//!   `3`) into the `Tonemapping` folder of an explicit `NVFOREVER_HOME` before the folder is
+//!   `3`) into the `Tonemapping` folder of an explicit `TES4FOREVER_HOME` before the folder is
 //!   read.
 //! - `NVF_PLAY_TEST_TERRAIN_PARALLAX_AB=<seconds>[:hold][:grazing|head-on][,...]` (nvforever
 //!   terrain_parallax_ab.rs): three screenshots at each time, the Terrain parallax switch

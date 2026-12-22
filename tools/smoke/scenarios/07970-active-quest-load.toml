@@ -3,7 +3,7 @@ name = "active-quest-load"
 source = "issue #1610: the second half: --load the save active-quest-write made; GetActiveQuest still reads VCG02"
 areas = ["save", "scripts"]
 paths = ["engine/nvf-play/src/save.rs", "engine/nvf-play/src/pipboy/data.rs", "crates/fnv-game/src/functions/ui.rs"]
-env = { NVFOREVER_HOME = "active-quest-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "14:printc \"activequest is VCG02: %g\" (GetActiveQuest == VCG02);15:close" }
+env = { TES4FOREVER_HOME = "active-quest-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_CONSOLE = "14:printc \"activequest is VCG02: %g\" (GetActiveQuest == VCG02);15:close" }
 args = ["--play", "--load", "aq-roundtrip", "--no-voice"]
 run_seconds = 18
 expect = [

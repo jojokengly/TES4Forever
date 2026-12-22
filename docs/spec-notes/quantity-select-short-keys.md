@@ -29,7 +29,7 @@ from JIP LN's plugin) or unobserved edge cases (`[hypothesis]`):
   `quantity-select-short-keys` (`Quantity select shortcuts`), registered in
   `engine/nvf-play/src/menu.rs` (`QuantitySelectShortKeys` resource), placed under
   `Gameplay › Menus` in `crates/nvf-settings-layout/src/lib.rs`, persisted in
-  `NVForever.ini` `[Settings]`, and **off by default** (`false`).
+  `TES4Forever.ini` `[Settings]`, and **off by default** (`false`).
 - **[design] Shift-over-Ctrl precedence:** when both Shift and Ctrl are held at the same
   time while the option is enabled, Shift takes precedence (full stack) over Ctrl (single
   item).

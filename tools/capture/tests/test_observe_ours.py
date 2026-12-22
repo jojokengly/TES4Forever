@@ -30,7 +30,7 @@ class Launches(unittest.TestCase):
         self.assertEqual(a["env"]["NVF_PLAY_TEST_OBSERVE_OUT"], a["out"])
         self.assertEqual(a["env"]["NVF_PLAY_TEST_START_FOS"], "s.fos")
         self.assertEqual(a["env"]["NVF_REPORTS"], "0")
-        self.assertTrue(a["env"]["NVFOREVER_HOME"].startswith("out"))
+        self.assertTrue(a["env"]["TES4FOREVER_HOME"].startswith("out"))
         # 0.5 game hours at TimeScale 30 is a real minute; 0.25 at 60 is 15 s; plus the margin.
         self.assertEqual([t["timeout"] for t in todo], [60 + observe.SESSION_MARGIN, 15 + observe.SESSION_MARGIN])
         self.assertNotIn("NVF_PLAY_TEST_START_FOS", oo.launches(CAMPAIGN, None, "out", "x", "Data")[0]["env"])

@@ -1,5 +1,6 @@
-//! The launcher's look: a table of themes (docs/design/launcher-themes.md). **Classic** is the
-//! site's gold on dark blue; the others bring the feel of the game's menus. The theme in use
+//! The launcher's look: a table of themes (docs/design/launcher-themes.md). **Classic**, the
+//! default, is tes4-forever.com's orange-red on dark blue (#10); the others bring the feel of
+//! the game's menus. The theme in use
 //! is read through [`p`] every frame, so a change shows at once.
 //!
 //! Player-made themes (docs/design/launcher-custom-themes.md) are palettes too: the palette in
@@ -15,8 +16,10 @@ use eframe::egui::{self, Color32, CornerRadius, FontId, Stroke, TextStyle};
 #[cfg(feature = "desktop")]
 use std::cell::Cell;
 
-// (Desktop colour, Android field, RGB) from the site's brand and dark-blue palette: Classic's
-// colours. The Android build reads these and has no other theme.
+// (Desktop colour, Android field, RGB) from tes4-forever.com's brand and dark-blue palette
+// (TES4Forever-Site `assets/css/style.css` `:root`, #10): Classic's colours. `gold` is the
+// site's `--accent` (orange-red; the name is kept from NVForever's gold), `onGold` its
+// `--accent-text`. The Android build reads these and has no other theme.
 macro_rules! palette {
     ($(($name:ident, $field:literal, $r:literal, $g:literal, $b:literal)),+ $(,)?) => {
         $(
@@ -31,8 +34,8 @@ macro_rules! palette {
 }
 
 palette! {
-    (GOLD, "gold", 0xF0, 0xA3, 0x2A),
-    (ON_GOLD, "onGold", 0x15, 0x12, 0x0C),
+    (GOLD, "gold", 0xF0, 0x60, 0x2A),
+    (ON_GOLD, "onGold", 0x1A, 0x09, 0x04),
     (BG, "bg", 0x0F, 0x11, 0x15),
     (PANEL, "panel", 0x15, 0x19, 0x22),
     (CARD, "card", 0x1B, 0x20, 0x2B),
@@ -106,7 +109,7 @@ impl Palette {
 #[cfg(feature = "desktop")]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Theme {
-    /// `[Launcher] Theme=` in NVForever.ini.
+    /// `[Launcher] Theme=` in TES4Forever.ini.
     pub id: &'static str,
     pub name: &'static str,
     /// The game whose menus inspired it, named only in the tooltip.
@@ -120,7 +123,9 @@ const fn rgb(v: u32) -> Color32 {
     Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8)
 }
 
-/// Today's look, unchanged.
+/// tes4-forever.com's look (#10): the site's dark blue with its orange-red `--accent`,
+/// `--accent-hover` and `--accent-text` on accent fills. The dim, text and selection tones are
+/// the accent's; `bad` is a rose so an error never reads as the accent.
 #[cfg(feature = "desktop")]
 const CLASSIC: Palette = Palette {
     gold: GOLD,
@@ -133,15 +138,15 @@ const CLASSIC: Palette = Palette {
     button: BUTTON,
     text: TEXT,
     weak: WEAK,
-    gold_hover: rgb(0xFFB84D),
-    gold_dim: rgb(0xA8721D),
-    gold_text: rgb(0xC08424),
+    gold_hover: rgb(0xFF8752),
+    gold_dim: rgb(0xC04E22),
+    gold_text: rgb(0xE8622E),
     button_hover: rgb(0x2A3140),
     button_active: rgb(0x333B4D),
-    selected: rgb(0x262524),
-    selection: rgb(0x5A4318),
+    selected: rgb(0x2A2222),
+    selection: rgb(0x6A2A16),
     line: rgb(0x2A3140),
-    bad: rgb(0xE06A50),
+    bad: rgb(0xFF5C7A),
     good: rgb(0x8CC06A),
     winner: rgb(0x8CC06A),
     loser: rgb(0xE09A3C),
@@ -221,7 +226,7 @@ const PHOSPHOR: Palette = Palette {
 /// Every theme, Classic first (the default).
 #[cfg(feature = "desktop")]
 pub const THEMES: &[Theme] = &[
-    Theme { id: "classic", name: "Classic", inspired_by: None, author: "NVForever", palette: CLASSIC },
+    Theme { id: "classic", name: "Classic", inspired_by: None, author: "TES4Forever", palette: CLASSIC },
     Theme { id: "mojave", name: "Mojave amber", inspired_by: Some("Fallout: New Vegas"), author: "Original None (Discord)", palette: MOJAVE },
     Theme { id: "phosphor", name: "Phosphor green", inspired_by: Some("Fallout 3"), author: "Original None (Discord)", palette: PHOSPHOR },
 ];
@@ -818,11 +823,11 @@ mod tests {
     fn classic_matches_old_constants() {
         let c = &THEMES[0];
         assert_eq!(c.id, "classic");
-        assert_eq!(c.palette.gold, Color32::from_rgb(0xF0, 0xA3, 0x2A));
+        assert_eq!(c.palette.gold, Color32::from_rgb(0xF0, 0x60, 0x2A));
         assert_eq!(c.palette.bg, Color32::from_rgb(0x0F, 0x11, 0x15));
         assert_eq!(c.palette.weak, Color32::from_rgb(0x9A, 0xA3, 0xB2));
-        assert_eq!(c.palette.gold_dim, Color32::from_rgb(0xA8, 0x72, 0x1D));
-        assert_eq!(c.palette.selection, Color32::from_rgb(0x5A, 0x43, 0x18));
+        assert_eq!(c.palette.gold_dim, Color32::from_rgb(0xC0, 0x4E, 0x22));
+        assert_eq!(c.palette.selection, Color32::from_rgb(0x6A, 0x2A, 0x16));
         assert_eq!(c.palette.corner, 4);
         assert!(!c.palette.scanlines && !c.palette.glow && !c.palette.upper_headings);
     }
@@ -833,8 +838,8 @@ mod tests {
             assert!(!t.author.is_empty() && !t.name.is_empty(), "{}", t.id);
             assert!(THEMES[i + 1..].iter().all(|o| o.id != t.id), "{}", t.id);
         }
-        assert_eq!(tooltip(&THEMES[1]), "Inspired by Fallout: New Vegas. Theme by Original None (Discord)");
-        assert_eq!(tooltip(&THEMES[0]), "Theme by NVForever");
+        assert_eq!(tooltip(builtin("mojave")), "Inspired by Fallout: New Vegas. Theme by Original None (Discord)");
+        assert_eq!(tooltip(&THEMES[0]), "Theme by TES4Forever");
     }
 
     /// Classic's visuals are main's: egui's dark visuals plus the assignments main's `apply` made
@@ -916,6 +921,18 @@ mod tests {
         for (id, want) in [("phosphor", "phosphor"), ("Mojave", "classic"), ("x", "classic"), ("", "classic"), ("mojave", "mojave")] {
             assert_eq!(builtin(id).id, want, "{id}");
         }
+    }
+
+    /// #10: Classic is tes4-forever.com's look, its accents as the site's CSS has them.
+    #[test]
+    fn classic_is_the_sites_red() {
+        let d = &THEMES[0];
+        assert_eq!((d.id, d.name), ("classic", "Classic"));
+        assert_eq!(d.palette.gold, Color32::from_rgb(0xF0, 0x60, 0x2A), "--accent");
+        assert_eq!(d.palette.gold_hover, Color32::from_rgb(0xFF, 0x87, 0x52), "--accent-hover");
+        assert_eq!(d.palette.on_gold, Color32::from_rgb(0x1A, 0x09, 0x04), "--accent-text");
+        assert_eq!((d.palette.bg, d.palette.card), (Color32::from_rgb(0x0F, 0x11, 0x15), Color32::from_rgb(0x1B, 0x20, 0x2B)), "--bg, --surface");
+        assert!(!own_frame(&d.palette));
     }
 
     #[test]
@@ -1084,9 +1101,10 @@ mod tests {
     }
 
     #[test]
-    fn android_unchanged() {
+    fn android_takes_classic() {
         let a = android();
-        assert_eq!(a["gold"], 0xFFF0_A32Au32);
+        assert_eq!(a["gold"], 0xFFF0_602Au32, "Classic's accent, tes4-forever.com's (#10)");
+        assert_eq!(a["onGold"], 0xFF1A_0904u32);
         assert_eq!(a["weak"], 0xFF9A_A3B2u32);
         assert_eq!(a.as_object().map(|o| o.len()), Some(8));
     }

@@ -1,0 +1,20 @@
+name: test-build
+
+# A build to try before a release: the same programs and archives release.yml makes, built
+# by the same build.yml (#7914), with nothing published. The archives stay on the run as
+# artifacts (archive-<target>, kept as long as the repository keeps artifacts), to download from
+# the run's page. Run it by hand: Actions tab > test-build > Run workflow, on any branch.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      archive_name: TES4Forever-test-${{ github.sha }}
+    secrets:
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}

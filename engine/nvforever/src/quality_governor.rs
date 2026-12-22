@@ -37,7 +37,7 @@
 //! volumetric_clouds.rs `follow_volume`; the buffer is made again once at the change) and the
 //! upscaling mode a step lower (upscaler.rs `follow_request`, never past Performance, never
 //! turning an upscaler on). Two steps: the clouds and the upscaling mode two lower. The rows,
-//! the settings page and `NVForever.ini` keep the player's choices; the overrides are only in
+//! the settings page and `TES4Forever.ini` keep the player's choices; the overrides are only in
 //! force ([`QualityOverrides`]) and are taken from whatever the rows hold, so they compose with
 //! memory_budget.rs's "Giving memory back" (which lowers the Shadow resolution and
 //! Anti-aliasing rows themselves) and with the Android thermal policy's upscaling: each lowers
@@ -151,7 +151,7 @@ impl Mode {
     }
 }
 
-/// The row's choice (kept in `NVForever.ini` by name).
+/// The row's choice (kept in `TES4Forever.ini` by name).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AdaptiveQuality(pub Mode);
 

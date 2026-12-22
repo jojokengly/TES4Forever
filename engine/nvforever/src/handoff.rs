@@ -622,7 +622,7 @@ fn tell_player(why: &str) {
 
 {why}");
         std::thread::spawn(move || {
-            rfd::MessageDialog::new().set_title("NVForever").set_level(rfd::MessageLevel::Warning).set_description(text).show();
+            rfd::MessageDialog::new().set_title("TES4Forever").set_level(rfd::MessageLevel::Warning).set_description(text).show();
         });
     }
     #[cfg(not(windows))]

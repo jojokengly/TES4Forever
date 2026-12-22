@@ -88,7 +88,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 return Err(IMPORT_FIRST.into());
             }
             let start = if resume {
-                let (path, _) = newest_save(home).ok_or("No NVForever save is available to continue.")?;
+                let (path, _) = newest_save(home).ok_or("No TES4Forever save is available to continue.")?;
                 launch::Start::Load(path)
             } else {
                 launch::Start::MainMenu
@@ -247,16 +247,16 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
                 return Ok(json!({"posts": [], "source": "News fetching is off"}));
             }
             let cache = home.cache();
-            let (posts, source) = match news::select_posts(get(news::SITE_NEWS), || get(news::RELEASES)) {
+            let (posts, source) = match news::select_posts(news::site_news(|u| get(u)), || get(news::RELEASES)) {
                 Ok((posts, source)) => {
                     news::save_cache(&cache, &posts);
                     (posts, source)
                 }
                 Err(_) => (news::load_cache(&cache), news::Source::Cache),
             };
-            let next = get(news::SITE_CONFIG).ok().and_then(|js| news::parse_next_release(&js));
+            let next = if news::HAS_SITE { get(news::SITE_CONFIG).ok().and_then(|js| news::parse_next_release(&js)) } else { None };
             let source = match source {
-                news::Source::Site => "From nv-forever.com",
+                news::Source::Site => "From tes4-forever.com",
                 news::Source::Releases => "Release notes from GitHub",
                 news::Source::Cache => "Offline · saved posts",
             };
@@ -270,7 +270,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
     }
 }
 
-const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/NVForever/releases/download/";
+const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/TES4Forever/releases/download/";
 const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 
 fn safe_component(s: &str) -> bool {

@@ -302,7 +302,7 @@ fn set_persistent_toggles_flag_and_reaches_all_consumers() {
 
     // Set another flag bit first to ensure SetPersistent preserves unrelated record flags.
     q(&mut g, "TempCrateRef.SetReferenceFlag 64 1");
-    assert_eq!(num(&mut g, "TempCrateRef.SetPersistent 1"), 0.0, "NVForever keeps the legacy zero return");
+    assert_eq!(num(&mut g, "TempCrateRef.SetPersistent 1"), 0.0, "TES4Forever keeps the legacy zero return");
     assert_eq!(num(&mut g, "TempCrateRef.IsPersistent"), 1.0);
     assert_eq!(num(&mut g, "TempCrateRef.GetReferenceFlag 1024"), 1.0);
     assert_eq!(num(&mut g, "TempCrateRef.GetReferenceFlag 64"), 1.0, "unrelated flag bit preserved");

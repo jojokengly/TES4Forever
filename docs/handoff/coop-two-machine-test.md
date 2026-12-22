@@ -24,7 +24,7 @@ the internet on main". This file is that run.
   §17).
 - **Co-op on** in Settings › Gameplay › Co-op on both, with **Co-op connection: Automatic**.
 - Windows Firewall: the first time each machine hosts or joins, Windows asks whether
-  nvforever.exe may use the network. **Allow it on Private and Public networks** (a hotspot is
+  tes4forever.exe may use the network. **Allow it on Private and Public networks** (a hotspot is
   often Public). Write down if the prompt appeared and what was clicked: a cancelled prompt
   is a likely cause of a failed join, and that case has never been checked.
 - A save to load on H (any save outside Doc Mitchell's house will do; the same save each
@@ -128,7 +128,7 @@ On H (or any machine with a forwarded UDP port):
 ```
 
 Forward UDP 47961 on the home router to H and allow it in the firewall. On G put
-`Relay=<home public address>:47961` under `[Coop]` in NVForever.ini
+`Relay=<home public address>:47961` under `[Coop]` in TES4Forever.ini
 (docs/coop-self-hosting.md). Join as test 6 with `NVF_COOP_TEST_NO_DIRECT=1` on G and no
 third player. Expect `path=hosted-relay`; nvf-relay prints `1 sessions` and the packets it
 forwarded.

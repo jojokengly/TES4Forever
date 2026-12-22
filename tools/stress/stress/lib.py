@@ -26,7 +26,7 @@ from smoke.expect import clean  # noqa: E402
 from smoke.runner import LOCKED_NOTE, MUTE, Locks, aid_free_environ, default_lock_paths, session_locked  # noqa: E402
 from smoke.stacks import dump as dump_stacks  # noqa: E402
 
-EXE_NAME = "nvforever.exe" if os.name == "nt" else "nvforever"
+EXE_NAME = "tes4forever.exe" if os.name == "nt" else "tes4forever"
 TOOL_NAME = "fnvtool.exe" if os.name == "nt" else "fnvtool"
 
 # Every stress launch: invulnerable, unseen, script boxes closed, nothing that stops the
@@ -59,7 +59,7 @@ class Ctx:
     say: object = print
     locks: Locks | None = None
     masters: list[str] = field(default_factory=list)
-    ini: Path | None = None  # an NVForever.ini copied into each launch's home (the player's settings)
+    ini: Path | None = None  # an TES4Forever.ini copied into each launch's home (the player's settings)
 
 
 def folder_name(name: str) -> str:
@@ -425,10 +425,10 @@ def run(ctx: Ctx, launch: Launch) -> Result:
     home.mkdir(parents=True, exist_ok=True)
     if ctx.ini:
         # The run plays with these settings (graphics, controls) instead of the defaults.
-        (home / "NVForever.ini").write_bytes(Path(ctx.ini).read_bytes())
+        (home / "TES4Forever.ini").write_bytes(Path(ctx.ini).read_bytes())
     log = ctx.out / f"{launch.name}.log"
     cmd = [str(ctx.exe), "--data", str(ctx.data), *BASE_ARGS, *launch.args, "--run-seconds", f"{launch.run_seconds:g}"]
-    aids = {**BASE_AIDS, **launch.aids, "NVFOREVER_HOME": str(home)}
+    aids = {**BASE_AIDS, **launch.aids, "TES4FOREVER_HOME": str(home)}
     (ctx.out / f"{launch.name}.cmd.txt").write_text(
         "".join(f"{k}={v}\n" for k, v in sorted(aids.items())) + subprocess.list2cmdline(cmd) + "\n", encoding="utf-8")
     if ctx.locks:

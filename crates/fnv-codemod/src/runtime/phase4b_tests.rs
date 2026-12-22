@@ -24,7 +24,7 @@ fn v04_luau_allows_non_motion_and_rejects_motion_tokens() {
 id = "test-v04-radio"
 name = "V04 Radio Luau"
 version = "1.0.0"
-authors = ["NVForever"]
+authors = ["TES4Forever"]
 license = "MIT"
 description = "Cut 4A test"
 function-prefix = "t4a"
@@ -40,7 +40,7 @@ permissions = ["audio.radio", "combat.vats", "camera.cinematic", "world.destruct
 id = "test-v04-motion-luau"
 name = "V04 Motion Luau"
 version = "1.0.0"
-authors = ["NVForever"]
+authors = ["TES4Forever"]
 license = "MIT"
 description = "Cut 4A test"
 function-prefix = "t4a"

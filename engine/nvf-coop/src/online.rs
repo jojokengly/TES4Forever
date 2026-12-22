@@ -397,7 +397,7 @@ impl Online {
             return;
         }
         let list: Vec<(SocketAddr, stun::TxId)> = servers.iter().map(|s| (*s, txid())).collect();
-        self.gather = Some(Gather::new(&list, now).with_software(concat!("NVForever ", env!("CARGO_PKG_VERSION"))));
+        self.gather = Some(Gather::new(&list, now).with_software(concat!("TES4Forever ", env!("CARGO_PKG_VERSION"))));
     }
 
     /// A candidate this game found: kept, and given to the service.
@@ -1211,7 +1211,7 @@ fn host_port_open(remotes: &[Candidate]) -> bool {
 /// words; #5002 test 6 told a guest to ask for UPnP the host had working].
 fn give_up_text(why: GiveUp, port_open: bool) -> &'static str {
     match why {
-        GiveUp::NoHelpers if port_open => "Couldn't reach the host from your network, though the host's port is open, and no other player can relay for you. Try a relay of your own ([Coop] Relay in NVForever.ini) or join over Tailscale by address.",
+        GiveUp::NoHelpers if port_open => "Couldn't reach the host from your network, though the host's port is open, and no other player can relay for you. Try a relay of your own ([Coop] Relay in TES4Forever.ini) or join over Tailscale by address.",
         GiveUp::NoHelpers => "Couldn't reach the host from your network, and no other player can relay for you. Ask the host to turn on UPnP on their router or forward UDP port 47960, or join over Tailscale by address.",
         GiveUp::AllRefused => "Couldn't reach the host from your network, and the other players can't relay for you (their setting is off, or they relay for others).",
         GiveUp::NoneReachable => "Couldn't reach the host from your network, nor any player who offered to relay.",
@@ -1379,7 +1379,7 @@ fn route_addrs(v4_port: Option<u16>, v6_port: Option<u16>) -> Vec<SocketAddr> {
 fn host_refusal(host_build: &str, protocol: u32, mine: &nvf_build::Build) -> Option<String> {
     let host = nvf_build::Build::parse(host_build);
     if !mine.plays_with(&host) {
-        return Some(format!("The host runs NVForever {}, this game NVForever {}: both need the same build.", host.display(), mine.display()));
+        return Some(format!("The host runs TES4Forever {}, this game TES4Forever {}: both need the same build.", host.display(), mine.display()));
     }
     (protocol != crate::net::FAMILY).then(|| format!("The host's build ({host_build}) uses an incompatible co-op protocol."))
 }
@@ -1400,7 +1400,7 @@ mod tests {
         assert!(host_refusal("0.9.2", p + 1, &stable).unwrap().contains("incompatible co-op protocol"));
         assert_eq!(host_refusal("0.9.2+nightly.20261210.1", p, &nightly), None);
         let why = host_refusal("0.9.2", p, &nightly).unwrap();
-        assert_eq!(why, "The host runs NVForever 0.9.2, this game NVForever Nightly 10 Dec 2026 (after 0.9.2): both need the same build.");
+        assert_eq!(why, "The host runs TES4Forever 0.9.2, this game TES4Forever Nightly 10 Dec 2026 (after 0.9.2): both need the same build.");
         assert!(host_refusal("0.9.2+nightly.20261211.1", p, &nightly).is_some());
         assert!(host_refusal("0.9.2+nightly.20261210.1", p, &stable).is_some());
     }

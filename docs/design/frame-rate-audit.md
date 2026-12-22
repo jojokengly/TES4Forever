@@ -183,11 +183,11 @@ before a query). Held by furniture or flying with ToggleCollision the steps stil
 ### Many cells, each option, and the stored settings (#1375)
 
 - **Stored settings win over the command line** [documented: `settings.rs` module notes]:
-  `NVForever.ini` `[Settings]` (the settings page) sets the resolution, the anti-aliasing,
+  `TES4Forever.ini` `[Settings]` (the settings page) sets the resolution, the anti-aliasing,
   sun shadows and every enhanced key after the arguments are read, so `--size`, `--msaa`,
   `--no-sun-shadows` and `--graphics` are silently overruled there. [observed 2026-11-02]
   On the desktop the stored `resolution=1920x1080;desktop` and `anti-aliasing=0.50` (8x
-  MSAA) held every run. Measure with `NVFOREVER_HOME` set to a home whose `NVForever.ini`
+  MSAA) held every run. Measure with `TES4FOREVER_HOME` set to a home whose `TES4Forever.ini`
   is a copy without `[Settings]` (with `plugins.txt`); `--graphics-cycle` steps switch at
   run time and hold either way. Test runs (`--run-seconds`) default to `--graphics vanilla`.
   Since #1382 a switch given on the command line of a test run (`--run-seconds`,
@@ -395,7 +395,7 @@ slow frames slow.
 
 ```
 cd engine; cargo build --release -p nvforever --features nvforever/profile --target-dir F:/nvf-target/profile
-python tools/profile/campaign.py run --exe F:/nvf-target/profile/release/nvforever.exe --data <Data> [--only …] [--group …]
+python tools/profile/campaign.py run --exe F:/nvf-target/profile/release/tes4forever.exe --data <Data> [--only …] [--group …]
 python tools/profile/campaign.py report --reparse target/profile-campaign/<run>   # after a parser change
 ```
 
@@ -774,7 +774,7 @@ the whole CPU by about 28 % and the small domain alone gained nothing, more than
 lead of under 10 % could give back [hypothesis for those parts; needs one of them].
 `off` is there for a player who measures otherwise.
 
-**Setting.** `cpu-cache-placement=auto|off` in `[Settings]` of NVForever.ini (default
+**Setting.** `cpu-cache-placement=auto|off` in `[Settings]` of TES4Forever.ini (default
 `auto`, read at start only); `--cpu-cache-placement auto|off` wins over it for one run,
 for A/B runs. The start logs one line, e.g. `cpu placement: L3 domains 96 MiB (16 LPs),
 32 MiB (16 LPs); restricted to the 96 MiB domain (16 LPs), task pools 16`, or `cpu
@@ -1589,7 +1589,7 @@ world is fully drawn (`main_opaque_pass_3d` within 10 % of the run's last three 
 launch starts with no pipeline cache, and on the first launches the opaque pass grew for 20-45 s
 after the loading screen went down while pipelines were still compiling (Goodsprings, Very High
 + enhanced: 4 → 22 ms), so the windows before that understate the frame. Launches with fewer
-than five such windows were run again for 90 s. No other session ran on the machine. Each config was a complete NVForever.ini in the launch's own home:
+than five such windows were run again for 90 s. No other session ran on the machine. Each config was a complete TES4Forever.ini in the launch's own home:
 the Low, Medium and High rows as the install's low.ini, medium.ini and high.ini set them
 (written by a launch that picked the preset on the settings page; a fresh install already
 reads Very High), every other row at a fresh install's value (4x MSAA, the effects off). Two

@@ -16,10 +16,10 @@ Use the same supplied INI for both sides, and choose a fresh output name for eac
 (`tools/stress/stress/lib.py:new_folder`, `cli.py:main`).
 
 ```powershell
-$baseExe = '<absolute baseline nvforever.exe path>'
-$candidateExe = '<absolute candidate nvforever.exe path>'
+$baseExe = '<absolute baseline tes4forever.exe path>'
+$candidateExe = '<absolute candidate tes4forever.exe path>'
 $dataPath = '<absolute read-only data path>'
-$settingsPath = '<absolute comparison NVForever.ini path>'
+$settingsPath = '<absolute comparison TES4Forever.ini path>'
 $runName = 'battle-abba-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
 python tools/stress compare battle --exe-base $baseExe --exe-candidate $candidateExe --base-label baseline --candidate-label candidate --data $dataPath --ini $settingsPath --name $runName --per-side 10 --seconds 60 --every 2 --repetitions 3 --order ABBA --warmup 1 --settle-seconds 10 --measure-seconds 30 --telemetry-seconds 60
 Get-Content "target/stress/battle/$runName/comparison.md"

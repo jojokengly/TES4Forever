@@ -23,7 +23,7 @@ const MANIFEST: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?
 "#;
 
 fn main() {
-    println!("cargo:rerun-if-changed=assets/nvforever.ico");
+    println!("cargo:rerun-if-changed=assets/tes4forever.ico");
     apple_cfgs();
     let commit = commit_file();
     println!("cargo:rustc-env=NVF_COMMIT_FILE={}", commit.display());
@@ -37,7 +37,7 @@ fn main() {
     println!("cargo:rerun-if-env-changed=NVF_OFFICIAL_BUILD");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
-        res.set_icon("assets/nvforever.ico");
+        res.set_icon("assets/tes4forever.ico");
         // Per-monitor DPI aware from the first instruction (`dpiAwareness` PerMonitorV2, the
         // awareness winit asks for once the event loop is made; `dpiAware` true/pm for Windows
         // before 10 1607) [documented: Microsoft Learn, "Application manifests", dpiAware and

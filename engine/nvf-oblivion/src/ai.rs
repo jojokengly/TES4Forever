@@ -2081,10 +2081,7 @@ fn tes4_resident_sigs_and_external_pose_sync() {
 #[cfg(test)]
 #[test]
 fn guard_vs_civilian_arrest_and_authored_profile_sync() {
-    let mut state = OblivionAiSystemState::default();
-    state.player_cell_id = 0x2001;
-    state.player_pos = [100.0, 100.0, 0.0];
-    state.player_bounty = 40;
+    let mut state = OblivionAiSystemState { player_cell_id: 0x2001, player_pos: [100.0, 100.0, 0.0], player_bounty: 40, ..Default::default() };
 
     let guard_id = FormId(0x0001_1001);
     let civilian_id = FormId(0x0001_1002);

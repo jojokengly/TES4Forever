@@ -112,7 +112,7 @@ All fields beyond `format` are optional; omitted keys take Default's values.
 here unchanged, with one exception: a file named like an opt-in built-in (`AgX Neutral`,
 `Mojave Filmic`, `Mojave Clarity`, or `Desert Noir`, any case), which 0.9.0 accepted, is
 now left out because those names became built-ins; its log line says so, and a saved pick
-of that name in `NVForever.ini` now gets the built-in. This build writes those three keys at the top level too, and the newer keys in their tables, so
+of that name in `TES4Forever.ini` now gets the built-in. This build writes those three keys at the top level too, and the newer keys in their tables, so
 a file made here still gives its exposure, contrast and highlights on 0.9.0; 0.9.0 ignores
 the other sections (curve, white balance, `[grade.*]`, `[bloom]`, `[post]`). This build
 reads the three keys in either place (`[tonemapping]` wins when both have one).
@@ -318,7 +318,7 @@ film_grain = 0.03
   them (the values, above).
 
 The active preset is the settings row `tonemap-preset` (Graphics › Lighting and Effects),
-kept in `NVForever.ini` by its name, so the look comes back after a restart. A name no
+kept in `TES4Forever.ini` by its name, so the look comes back after a restart. A name no
 longer on disk falls back to Default.
 
 ## Live reload and A/B toggle
@@ -332,7 +332,7 @@ longer on disk falls back to Default.
   look stays, one warning is logged, and the file is read again at each check until it
   can be, so the save is not lost.
   (Renaming a preset's `name` inside the file updates the active session immediately; pick
-  it again in Settings if the new name should also be saved to `NVForever.ini`.)
+  it again in Settings if the new name should also be saved to `TES4Forever.ini`.)
 - **Instant A/B toggle**: **Toggle Visual Preset** (Controls › Additional Features, unbound
   by default [design]) switches live between the active preset and **Default** for quick
   side-by-side comparison. Picking a preset on the settings page clears bypass. Toggling

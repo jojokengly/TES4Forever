@@ -4,7 +4,7 @@ source = "issue #1904: the tutorial menu's Close hint is in the usual button sty
 note = "Healing Limbs opens at 3 s with the keyboard (the aid closes it after 2 s); the pause menu at 6 s picks Controller at 7 s; the same tutorial at 11 s then names the controller's buttons. Before the fix both read \"[A]\", \"[S]\", \"[E]\""
 areas = ["menus", "controller"]
 paths = ["engine/nvf-play/src/tutorial_menu.rs", "engine/nvf-play/src/pad.rs"]
-env = { NVFOREVER_HOME = "tutorial-close-hint-pad-home", NVF_PLAY_TEST_SCRIPT_MENUS = "2", NVF_PLAY_TEST_SCRIPT = "3:call:-:ShowTutorialMenu:0x00072358,11:call:-:ShowTutorialMenu:0x00072358", NVF_PLAY_TEST_PAUSE = "6:9", NVF_PLAY_TEST_SETTINGS = "7:device:Controller" }
+env = { TES4FOREVER_HOME = "tutorial-close-hint-pad-home", NVF_PLAY_TEST_SCRIPT_MENUS = "2", NVF_PLAY_TEST_SCRIPT = "3:call:-:ShowTutorialMenu:0x00072358,11:call:-:ShowTutorialMenu:0x00072358", NVF_PLAY_TEST_PAUSE = "6:9", NVF_PLAY_TEST_SETTINGS = "7:device:Controller" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 16
 order = [[

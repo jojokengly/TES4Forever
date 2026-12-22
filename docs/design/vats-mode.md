@@ -1122,7 +1122,7 @@ styles:
 - The last shot is held 3 real seconds longer (`CLASSIC_HOLD` + `KILL_HOLD`, owner playtest
   decision 2026-11-10).
 
-The settings page's Kill camera row (`kill-camera` in NVForever.ini, Gameplay; owner's
+The settings page's Kill camera row (`kill-camera` in TES4Forever.ini, Gameplay; owner's
 playtest requests #1035 and #1037, 2026-10-31) narrows that [design: combat is not a
 parity target; the original is thought to play one on any killing shot, hypothesis]:
 

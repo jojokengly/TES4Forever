@@ -6,7 +6,7 @@
      Say so and the maintainer will run the game checks. -->
 
 ## Clean-room checklist
-See [CONTRIBUTING.md](https://github.com/LootJunkieAzza/NVForever/blob/main/CONTRIBUTING.md#clean-room-rules).
+See [CONTRIBUTING.md](https://github.com/LootJunkieAzza/TES4Forever/blob/main/CONTRIBUTING.md#clean-room-rules).
 - [ ] No game data, goldens or game-derived dumps are included, and no game content is
       copied: records are cited by FormID/EditorID, not quoted (no script source,
       dialogue, message, book or quest text, no record field values; tests use made-up

@@ -1,7 +1,7 @@
 """The profiling campaign: every scenario of tools/profile/campaign.toml as one launch of a
 `profile` build, and a report that ranks where the time goes (docs/design/frame-rate-audit.md §5).
 
-    python tools/profile/campaign.py run --exe F:/nvf-target/profile/release/nvforever.exe --data <Data> [--only NAME…] [--group G…] [--name RUN]
+    python tools/profile/campaign.py run --exe F:/nvf-target/profile/release/tes4forever.exe --data <Data> [--only NAME…] [--group G…] [--name RUN]
     python tools/profile/campaign.py report target/profile-campaign/<run>
 
 Build the exe with `cargo build --release -p nvforever --features nvforever/profile` in its own

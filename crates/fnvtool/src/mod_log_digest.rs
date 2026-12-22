@@ -137,7 +137,7 @@ impl Digest {
                         ("compile_error", words)
                     } else if words.contains(": runs without ") {
                         ("compile_lines_omitted", words)
-                    } else if words.contains("functions NVForever does not have") || words.contains("is not built:") {
+                    } else if words.contains("functions NVForever does not have") || words.contains("functions TES4Forever does not have") || words.contains("is not built:") {
                         ("unbuilt", words)
                     } else if words.contains(": skipped:") || words.contains(": skipped at:") || words.contains(" failed:") || words.contains(": stopped early:") {
                         ("script_failure", words)

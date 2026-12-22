@@ -1,14 +1,14 @@
 //! Where NVForever's home is, when the player moved it (#6080).
 //!
-//! The home holds `NVForever.ini`, so the INI cannot be what says where the home is. The
+//! The home holds `TES4Forever.ini`, so the INI cannot be what says where the home is. The
 //! choice is one line in [`LOCATION_FILE`] in the per-user local data folder (Windows
 //! `%LOCALAPPDATA%\NVForever`), a place both the launcher and the game find without the
 //! home [design, docs/design/install-layout.md "Moving the home"].
 //!
 //! The home is, in order ([`resolve`]):
-//! 1. `NVFOREVER_HOME` when set and not empty (developers, the smoke tests);
+//! 1. `TES4FOREVER_HOME` when set and not empty (developers, the smoke tests);
 //! 2. the folder the location file names, when that folder exists;
-//! 3. the default (`Documents\My Games\NVForever` on Windows, the local data folder
+//! 3. the default (`Documents\My Games\TES4Forever` on Windows, the local data folder
 //!    elsewhere).
 //!
 //! A location file naming a folder that is gone (an unplugged drive) is not followed, so no
@@ -28,11 +28,11 @@ pub const LOCATION_FILE: &str = "home-location.txt";
 /// Where the home in use comes from, as the launcher's Home folder row says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HomeSource {
-    /// No choice made: `Documents\My Games\NVForever` (Windows) or the local data folder.
+    /// No choice made: `Documents\My Games\TES4Forever` (Windows) or the local data folder.
     Default,
     /// The launcher's Home folder setting ([`LOCATION_FILE`]).
     Chosen,
-    /// The `NVFOREVER_HOME` environment variable, which the launcher cannot change.
+    /// The `TES4FOREVER_HOME` environment variable, which the launcher cannot change.
     Env,
 }
 
@@ -51,12 +51,13 @@ pub fn location_file() -> Option<PathBuf> {
     crate::local_data_dir().map(|d| d.join(LOCATION_FILE))
 }
 
-/// The default home, as when no choice is made: on Windows `Documents\My Games\NVForever`
+/// The default home, as when no choice is made: on Windows `Documents\My Games\TES4Forever`
+/// ([`crate::PRODUCT_DIR`])
 /// (the Documents known folder, so a redirected Documents is followed; beside the original
 /// game's `My Games\FalloutNV`, never inside it), elsewhere the local data folder.
 pub fn default_home() -> Option<PathBuf> {
     if cfg!(windows) {
-        directories::UserDirs::new().and_then(|u| u.document_dir().map(|d| d.join("My Games").join("NVForever")))
+        directories::UserDirs::new().and_then(|u| u.document_dir().map(|d| d.join("My Games").join(crate::PRODUCT_DIR)))
     } else {
         crate::local_data_dir()
     }
@@ -75,7 +76,7 @@ pub fn parse_location(text: &str) -> Option<PathBuf> {
 /// The text a location file is written with.
 pub fn location_text(home: &Path) -> String {
     format!(
-        "# NVForever's home folder, chosen on the launcher's Game folder page.\n\
+        "# TES4Forever's home folder, chosen on the launcher's Game folder page.\n\
          # Delete this file to go back to the default.\n{}\n",
         home.display()
     )
@@ -215,7 +216,7 @@ mod tests {
         d
     }
 
-    /// #6080: `NVFOREVER_HOME` > the location file > the default.
+    /// #6080: `TES4FOREVER_HOME` > the location file > the default.
     #[test]
     fn the_lookup_order_is_env_then_file_then_default() {
         let d = tmp("order");
@@ -258,7 +259,7 @@ mod tests {
     fn the_location_file_round_trips() {
         let d = tmp("file");
         let file = d.join("local").join(LOCATION_FILE);
-        let home = d.join("D drive").join("NVForever");
+        let home = d.join("D drive").join("TES4Forever");
         store_choice(&file, Some(&home), Some(&d.join("default"))).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         assert_eq!(parse_location(&text), Some(home.clone()));
@@ -286,10 +287,10 @@ mod tests {
     fn overlapping_homes_are_refused() {
         let d = tmp("refuse");
         let game = fake_game(&d.join("Fallout New Vegas"));
-        let current = d.join("My Games").join("NVForever");
+        let current = d.join("My Games").join("TES4Forever");
         std::fs::create_dir_all(&current).unwrap();
         let bad = [
-            d.join("Fallout New Vegas").join("NVForever"),
+            d.join("Fallout New Vegas").join("TES4Forever"),
             d.join("Fallout New Vegas"),
             d.clone(),
             current.join("saves"),
@@ -299,7 +300,7 @@ mod tests {
         for b in &bad {
             assert!(!check_new_home(b, &current, Some(&game)).is_empty(), "{} was allowed", b.display());
         }
-        assert!(check_new_home(&d.join("Games").join("NVForever Home"), &current, Some(&game)).is_empty());
+        assert!(check_new_home(&d.join("Games").join("TES4Forever Home"), &current, Some(&game)).is_empty());
         // Unchanged is no overlap of its own.
         assert!(check_new_home(&current, &current, Some(&game)).is_empty());
     }
@@ -310,7 +311,7 @@ mod tests {
         let d = tmp("original");
         for u in crate::original_dirs() {
             assert!(!check_new_home(&u, &d, None).is_empty());
-            assert!(!check_new_home(&u.join("NVForever"), &d, None).is_empty());
+            assert!(!check_new_home(&u.join("TES4Forever"), &d, None).is_empty());
         }
     }
 
@@ -320,7 +321,7 @@ mod tests {
         let from = d.join("old");
         let to = d.join("new");
         for (p, t) in [
-            ("NVForever.ini", "[Game]\nPath=/g\n"),
+            ("TES4Forever.ini", "[Game]\nPath=/g\n"),
             ("plugins.txt", "*FalloutNV.esm\n"),
             ("saves/one.fos", "1"),
             ("saves/two.fos", "2"),
@@ -338,7 +339,7 @@ mod tests {
         assert_eq!(r, CopyReport { copied: 4, kept: 1 });
         assert_eq!(std::fs::read_to_string(to.join("saves/two.fos")).unwrap(), "mine");
         assert_eq!(std::fs::read_to_string(to.join("mods/A/a.esp")).unwrap(), "a");
-        assert!(to.join("NVForever.ini").is_file() && to.join("plugins.txt").is_file());
+        assert!(to.join("TES4Forever.ini").is_file() && to.join("plugins.txt").is_file());
         assert!(!to.join("cache").exists() && !to.join(LOCATION_FILE).exists());
         // The old home is left as it was.
         assert!(from.join("saves/two.fos").is_file() && from.join("cache/lod/big.bin").is_file());

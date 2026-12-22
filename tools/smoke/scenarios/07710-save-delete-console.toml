@@ -4,7 +4,7 @@ source = "outstanding.md §2 Saves and Console (2026-10-19; docs/design/save-loa
 areas = ["save", "console"]
 paths = ["engine/nvf-play/src/pause.rs", "engine/nvf-play/src/console.rs"]
 # The console waits past the add-on packs' message boxes (each held 0.3 s), which run to about 13 s.
-env = { NVFOREVER_HOME = "save-delete-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:player.setav luck 7; player.getav luck;21:save delete-me;22:close", NVF_PLAY_TEST_PAUSE = "24:30", NVF_PLAY_TEST_PAUSE_MENU = "25:load,26:delete,26.5:shot,27:yes,29:back" }
+env = { TES4FOREVER_HOME = "save-delete-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "20:player.setav luck 7; player.getav luck;21:save delete-me;22:close", NVF_PLAY_TEST_PAUSE = "24:30", NVF_PLAY_TEST_PAUSE_MENU = "25:load,26:delete,26.5:shot,27:yes,29:back" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 32
 expect = [

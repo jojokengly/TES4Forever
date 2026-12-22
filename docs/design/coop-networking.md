@@ -140,7 +140,7 @@ machines tested without sockets:
 
 **Keys** [design]:
 - Each install has a Curve25519 static key pair, made on first co-op use.
-- It is kept in `NVFOREVER_HOME/coop/identity.key`, never in the game folder (charter).
+- It is kept in `TES4FOREVER_HOME/coop/identity.key`, never in the game folder (charter).
 - Its public key is the player's identity in co-op. It replaces `new_token()` and
   `coop-token.txt`.
 

@@ -1,6 +1,6 @@
 [[scenario]]
 name = "scripts-from-source"
-source = "extender task A6 (fnv_game::source_compile): NVF_COMPILE_SOURCE=always runs every shipped unit from its source text, compiled by NVForever; the game starts and runs its scripts as from the bytes"
+source = "extender task A6 (fnv_game::source_compile): NVF_COMPILE_SOURCE=always runs every shipped unit from its source text, compiled by TES4Forever; the game starts and runs its scripts as from the bytes"
 areas = ["scripts"]
 paths = ["crates/fnv-game/src/source_compile.rs", "crates/fnv-script/src/compile/"]
 env = { NVF_COMPILE_SOURCE = "always" }

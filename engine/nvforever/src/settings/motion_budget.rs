@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn motion_limits_reach_the_bridge_and_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("NVForever.ini");
+        let path = dir.path().join("TES4Forever.ini");
         let start = || {
             let mut app = App::new();
             app.init_resource::<Phase4aBridge>().insert_resource(SettingsFile(Some(path.clone())));

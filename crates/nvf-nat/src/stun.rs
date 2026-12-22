@@ -425,7 +425,7 @@ mod tests {
 
     #[test]
     fn request_round_trip() {
-        let req = binding_request(RFC5769_TX, Some("NVForever test"));
+        let req = binding_request(RFC5769_TX, Some("TES4Forever test"));
         assert!(is_stun(&req));
         assert_eq!(req.len() % 4, 0);
         let m = decode(&req).unwrap();

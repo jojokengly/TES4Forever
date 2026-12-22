@@ -81,7 +81,7 @@
 //! the render thread's time a screen (`NVF_LIST_SCREEN_BUDGET`); the rest waits for later screens.
 //!
 //! **Which home:** the cache folder of the home this run uses (`EngineHome::cache`). An
-//! unattended run without its own `NVFOREVER_HOME` reads and writes none, as it reads no
+//! unattended run without its own `TES4FOREVER_HOME` reads and writes none, as it reads no
 //! INI (`nvf_play::settings::SettingsFile::for_run`). `NVF_PIPELINE_CACHE=0` turns all three
 //! off for comparing; `NVF_PIPELINE_CACHE=composed` and `=driver` keep only that one (and the
 //! list); `NVF_PIPELINE_MANIFEST=0` turns the list alone off.
@@ -1027,7 +1027,7 @@ mod tests {
     fn an_unattended_run_keeps_one_only_in_its_own_home() {
         assert!(keeps_cache(false, false), "the player's own runs keep one");
         assert!(keeps_cache(false, true));
-        assert!(keeps_cache(true, true), "a test run with its own NVFOREVER_HOME");
+        assert!(keeps_cache(true, true), "a test run with its own TES4FOREVER_HOME");
         assert!(!keeps_cache(true, false), "a smoke run in no home of its own: none, as its INI");
     }
 

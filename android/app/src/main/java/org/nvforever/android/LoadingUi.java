@@ -143,7 +143,7 @@ final class LoadingUi {
         LinearLayout root = new LinearLayout(activity);
         root.setOrientation(LinearLayout.VERTICAL); root.setGravity(android.view.Gravity.CENTER);
         root.setBackgroundColor(0xff031017); root.setPadding(32, 32, 32, 32);
-        TextView label = new TextView(activity); label.setText("Loading NVForever…");
+        TextView label = new TextView(activity); label.setText("Loading TES4Forever…");
         label.setTextColor(0xffdcf3eb); label.setTextSize(24); root.addView(label);
         ProgressBar progress = new ProgressBar(activity); root.addView(progress);
         TextView hint = new TextView(activity); hint.setText("Back returns to the launcher.");

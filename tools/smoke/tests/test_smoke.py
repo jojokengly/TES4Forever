@@ -251,7 +251,7 @@ class BuildCommitTests(unittest.TestCase):
 
     def exe(self, commit: str, when: float | None = None) -> Path:
         """A file with the stamp as the game's binary holds it: mark, commit, zeros."""
-        exe = self.repo.parent / "nvforever.exe"
+        exe = self.repo.parent / "tes4forever.exe"
         exe.write_bytes(b"\x7fELF..." + runner.COMMIT_MARK + commit.encode() + b"\0" * 20 + b"more")
         if when is not None:
             os.utime(exe, (when, when))
@@ -319,7 +319,7 @@ class BuildCommitTests(unittest.TestCase):
         self.assertEqual(f.label(), f"{self.head()[:10]} with uncommitted changes")
         os.utime(src, (3000, 3000))
         [p] = runner.exe_freshness(self.exe(self.head(), when=2000), self.repo).problems
-        self.assertIn("1 uncommitted sources are newer than nvforever.exe (e.g. engine/x/src/lib.rs)", p)
+        self.assertIn("1 uncommitted sources are newer than tes4forever.exe (e.g. engine/x/src/lib.rs)", p)
 
     def test_a_run_stops_unless_allowed(self):
         sc = self.repo / "s.toml"
@@ -331,12 +331,12 @@ class BuildCommitTests(unittest.TestCase):
         with redirect_stdout(out), self.assertRaises(SystemExit) as stop:
             cli.main(argv)
         self.assertIn("--allow-stale", str(stop.exception.code))
-        self.assertIn("stale build: nvforever.exe was built from ababababab", out.getvalue())
+        self.assertIn("stale build: tes4forever.exe was built from ababababab", out.getvalue())
         # Allowed: a warning, and the summary line names the build (the fake exe cannot start).
         out = io.StringIO()
         with redirect_stdout(out), mock.patch.object(cli, "run_launch", return_value=(0, "", 1.0)):
             cli.main([*argv, "--allow-stale"])
-        self.assertIn("warning: nvforever.exe was built from ababababab", out.getvalue())
+        self.assertIn("warning: tes4forever.exe was built from ababababab", out.getvalue())
         self.assertIn("; nvforever built from ababababab (stale, allowed)", out.getvalue())
 
 
@@ -486,8 +486,8 @@ class FrontTests(unittest.TestCase):
         rest, fronts = front.split(plan(suite, suite.scenarios))
         self.assertEqual([x.name for x in rest], ["a", "c"])
         self.assertEqual([x.name for x in fronts], ["b"])
-        # A chain (one NVFOREVER_HOME) with a front launch in it moves whole, in its order.
-        chained = load_text(game("a", env='{ NVFOREVER_HOME = "h" }') + game("b", env='{ NVFOREVER_HOME = "h" }', extra="front = true") + game("c"))
+        # A chain (one TES4FOREVER_HOME) with a front launch in it moves whole, in its order.
+        chained = load_text(game("a", env='{ TES4FOREVER_HOME = "h" }') + game("b", env='{ TES4FOREVER_HOME = "h" }', extra="front = true") + game("c"))
         launches = plan(chained, chained.scenarios)
         rest, fronts = front.split(launches, cli.chains(launches))
         self.assertEqual(([x.name for x in rest], [x.name for x in fronts]), (["c"], ["a", "b"]))
@@ -728,7 +728,7 @@ class PlatformTests(unittest.TestCase):
         launches = plan(suite, suite.scenarios)
         said = []
         with tempfile.TemporaryDirectory() as d:
-            env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "nvforever.exe", data="D", fnvtool=None)
+            env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "tes4forever.exe", data="D", fnvtool=None)
             def fake_run(x, e, locks):
                 (e.out / f"{x.name}.log").write_text("\n".join(LOG), encoding="utf-8")
                 return 0, "", 1.0
@@ -793,7 +793,7 @@ class RequiresTests(unittest.TestCase):
         launches = plan(suite, suite.scenarios)
         said = []
         with tempfile.TemporaryDirectory() as d:
-            env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "nvforever.exe", data="D", fnvtool=None)
+            env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "tes4forever.exe", data="D", fnvtool=None)
             with mock.patch.object(cli, "run_launch", side_effect=lambda x, e, locks: fake_run(x, e)) as run, \
                     mock.patch("subprocess.Popen", side_effect=AssertionError("a process was started")):
                 verdicts = cli.run_launches(launches, env, None, 1, argparse.Namespace(context=3), said.append)
@@ -842,7 +842,7 @@ class RequiresTests(unittest.TestCase):
 
         def run(fake):
             with tempfile.TemporaryDirectory() as d:
-                env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "nvforever.exe", data="D", fnvtool=None)
+                env = Env(repo=Path(d), out=Path(d), exe=Path(d) / "tes4forever.exe", data="D", fnvtool=None)
                 with mock.patch.object(cli, "run_launch", side_effect=lambda x, e, locks: fake(x, e)):
                     return cli.run_launches(launches, env, None, 1, argparse.Namespace(context=3), lambda _: None)
 
@@ -917,9 +917,9 @@ class RequiresTests(unittest.TestCase):
                 self.assertEqual(s.requires, [], name)
                 self.assertRegex(s.env["NVF_DLSS_DOWNLOAD_URL"], r"^(http://127\.0\.0\.1:\d+|\{serve\})/", name)
         self.assertEqual(down["dlss-download-404"].serve, {"status": 404, "body": ""})
-        self.assertEqual(down["dlss-download-real"].env["NVFOREVER_HOME"], down["dlss-download-real-restart"].env["NVFOREVER_HOME"])
+        self.assertEqual(down["dlss-download-real"].env["TES4FOREVER_HOME"], down["dlss-download-real-restart"].env["TES4FOREVER_HOME"])
         # Every one runs in a home of its own, never the player's (the real pair shares one).
-        homes = {s.env["NVFOREVER_HOME"] for s in down.values()}
+        homes = {s.env["TES4FOREVER_HOME"] for s in down.values()}
         self.assertEqual(len(homes), len(down) - 1)
 
 
@@ -1204,7 +1204,7 @@ class ChildProcessTests(unittest.TestCase):
         kids = child_pids(p.pid, born, exe)
         self.assertEqual(len(kids), 1)
         # Another program's name, or a process made outside the parent's lifetime: not its own.
-        self.assertEqual(child_pids(p.pid, born, "nvforever.exe"), [])
+        self.assertEqual(child_pids(p.pid, born, "tes4forever.exe"), [])
         self.assertEqual(child_pids(p.pid, (born[0], born[0] + 1), exe), [])
         t = time.monotonic()
         self.assertEqual(wait_for_children(p.pid, kids, t + 20), "")

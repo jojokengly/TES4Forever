@@ -16,7 +16,7 @@
 
 use bevy::prelude::*;
 
-/// What V starts: the settings page's "V.A.T.S. style" (`vats-style` in NVForever.ini).
+/// What V starts: the settings page's "V.A.T.S. style" (`vats-style` in TES4Forever.ini).
 /// Classic is the default [design: the owner's ruling of 2026-11-24 on owner-review item
 /// 31a; Dead Eye was the default until then].
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -32,7 +32,7 @@ pub enum VatsStyle {
 impl VatsStyle {
     pub const ALL: [VatsStyle; 2] = [VatsStyle::Classic, VatsStyle::DeadEye];
 
-    /// The style's name on the settings page and in NVForever.ini [design: NVForever's own
+    /// The style's name on the settings page and in TES4Forever.ini [design: NVForever's own
     /// words. The slow-time style's is not the name of the mechanic it is modelled on,
     /// which is another publisher's (LEGAL.md; the owner's review of #2102): the docs
     /// name the model, the page does not].
@@ -44,7 +44,7 @@ impl VatsStyle {
     }
 
     /// The style of this name, any case; `dead-eye` and `deadeye` too (the test aid, and
-    /// an NVForever.ini written before the style had its own name).
+    /// an TES4Forever.ini written before the style had its own name).
     pub fn by_name(name: &str) -> Option<VatsStyle> {
         let n: String = name.trim().chars().filter(|c| !matches!(c, ' ' | '-' | '_')).flat_map(char::to_lowercase).collect();
         match n.as_str() {
@@ -72,7 +72,7 @@ pub const SLOWDOWN_MIN: f32 = 0.0;
 pub const SLOWDOWN_CHOICES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
 
 /// How far the world is slowed while the classic style's targets are chosen: the settings
-/// page's "V.A.T.S. time slowdown" (`vats-slowdown` in NVForever.ini), from
+/// page's "V.A.T.S. time slowdown" (`vats-slowdown` in TES4Forever.ini), from
 /// [`SLOWDOWN_MIN`] to 1, a full stop, which is the original's and the default
 /// [documented: fallout.wiki "Fallout: New Vegas V.A.T.S.", the game is paused while
 /// targets are chosen; design: owner 2026-11-09, the range and the default].

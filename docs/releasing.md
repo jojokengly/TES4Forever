@@ -29,7 +29,7 @@ no such run (design/nightly-channel.md: "CI green, nothing more").
 
 ## Code signing of the Windows programs (#6163)
 
-The package job signs `nvforever-launcher.exe`, `nvforever.exe`, `nvf-viewer.exe` and
+The package job signs `tes4forever-launcher.exe`, `tes4forever.exe`, `nvf-viewer.exe` and
 `fnvtool.exe` with Authenticode (`signtool`, SHA-256, an RFC 3161 timestamp) before they are
 zipped, **only when the repository has a certificate in its secrets**. Without one the step
 logs "Code signing skipped" as a notice and the programs ship unsigned, as every release up

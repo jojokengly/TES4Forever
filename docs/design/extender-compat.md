@@ -276,7 +276,7 @@ Mods check for extenders before using them: `GetNVSEVersion`, `GetNVSERevision`,
 
 - The engine reports, for each extender module, **the version whose behaviour it
   implements**, chosen as the version the coverage tables were captured against.
-- `NVForever.ini` `[Extenders]` can turn a module off (it then reports "not installed") for
+- `TES4Forever.ini` `[Extenders]` can turn a module off (it then reports "not installed") for
   testing a mod's fallback path.
 - A mod asking for a newer version than we report gets a log line naming the mod and the
   version, so the gap is visible.
@@ -389,7 +389,7 @@ Ruled since the plan was written:
   NVForever's own, not the plugin's.
 - **Mod-shipped Stewie's Tweaks INIs** (`Tweaks\INIs`, `Tweaks\GameSettings`) may set
   NVForever's own tweak settings at start-up (owner, 2026-11-24; #3535); a value the player
-  stores in `NVForever.ini` still wins.
+  stores in `TES4Forever.ini` still wins.
 - **The reported Stewie's Tweaks version is 945** (owner, 2026-11-24; #3665), with the live
   Casino Rewards Fix run of [ext-version.md](../spec-notes/ext-version.md) §5.1 waived.
 

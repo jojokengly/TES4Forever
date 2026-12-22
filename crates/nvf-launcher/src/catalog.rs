@@ -2,7 +2,7 @@
 //! 2026-11-16: the launcher follows the game's menus, so it never names a tab or category
 //! the game does not have]. Two sources, both the game's:
 //!
-//! - **The game's menu file** (`settings-menu.json` beside `NVForever.ini`,
+//! - **The game's menu file** (`settings-menu.json` beside `TES4Forever.ini`,
 //!   `nvf_settings_layout::menu`): the page as the game laid it out at its last start, every
 //!   tab, category and row with its label, note and kind (switch, slider and its steps' words,
 //!   list and its choices). Used while its version and table stamp are the launcher's
@@ -582,7 +582,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvf-launcher-menu-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         assert!(!Catalog::load(Some(&ini)).from_game, "no file: built in");
         std::fs::write(dir.join(menu::MENU_FILE), m.to_text()).unwrap();
         assert_eq!(Catalog::load(Some(&ini)), c);
@@ -601,7 +601,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nvf-launcher-menu-words-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         std::fs::write(dir.join(menu::MENU_FILE), m.to_text()).unwrap();
         let c = Catalog::load(Some(&ini));
         assert!(!c.from_game, "another build: this launcher's rows");

@@ -50,7 +50,7 @@
 //!
 //! **The run's state is fixed at the start** ([`wanted`]), as the Texture size row's: the test
 //! aid `NVF_TEXTURE_STREAMING` (`1` on, `0` off) when set, else the row's saved value in
-//! `NVForever.ini` (only for a `--play` run), else the default, on [design: the owner,
+//! `TES4Forever.ini` (only for a `--play` run), else the default, on [design: the owner,
 //! 2026-12-15, #8266; off by default from #7502 until then], but off in a benchmark. A saved
 //! `0` stays (the page writes every row when any changes, so an INI from before #8266 can
 //! hold the old default; it is kept as a choice, as Weapon Inertia's was). Textures start

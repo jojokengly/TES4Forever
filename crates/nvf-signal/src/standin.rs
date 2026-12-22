@@ -165,7 +165,7 @@ fn json<T: serde::Serialize>(v: &T) -> String {
 }
 
 /// The refusal of a blocked origin, as the Worker words it.
-const ORIGIN_BLOCKED: &str = "this build of NVForever may not use the co-op service";
+const ORIGIN_BLOCKED: &str = "this build of TES4Forever may not use the co-op service";
 /// The refusal of a blocked host, as the Worker words it.
 const BLOCKED: &str = "this address or key is blocked from co-op";
 
@@ -200,7 +200,7 @@ impl StandIn {
             return (400, error_body("wire_version", "this service speaks wire versions 1 to 3"));
         }
         if req.protocol < self.cfg.min_protocol {
-            return (403, error_body("protocol", "this game version can no longer host; update NVForever"));
+            return (403, error_body("protocol", "this game version can no longer host; update TES4Forever"));
         }
         if !is_key(&req.host_key) || !(2..=6).contains(&req.max_players) {
             return (400, error_body("bad_request", "bad host key or player count"));

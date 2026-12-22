@@ -5,7 +5,7 @@ note = "Player 1's log only (player 2's console is in the home's split/p2-consol
 areas = ["coop", "split"]
 paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvf-play/src/split_screen.rs", "engine/nvf-coop/src/seam.rs", "engine/nvforever/src/handoff.rs", "crates/fnv-game/src/split_premade.rs"]
 platforms = ["windows"]
-env = { NVFOREVER_HOME = "split-screen-pick-home", NVF_PLAY_TEST_SPLIT_PADS = "2,30:0:South,30.5:1:South,32:0:LeftStickY=1:1,32:1:LeftStickY=1:1", NVF_SPLIT_TEST_P2_PAUSE_MENU = "12:pick" }
+env = { TES4FOREVER_HOME = "split-screen-pick-home", NVF_PLAY_TEST_SPLIT_PADS = "2,30:0:South,30.5:1:South,32:0:LeftStickY=1:1,32:1:LeftStickY=1:1", NVF_SPLIT_TEST_P2_PAUSE_MENU = "12:pick" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
 run_seconds = 90
 expect = [

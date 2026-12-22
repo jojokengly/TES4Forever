@@ -4,7 +4,7 @@ source = "issue #2520: the Silver Rush intro ends with VFSVanGraffCustomerREF.st
 note = "From the new-game state (VMS29a not started) the player stands still inside the Silver Rush door, where the quest pilot stood (chain birds-of-a-feather), and the intro plays by itself: Gloria and the customer, Jean-Baptiste and the volunteer, then the customer's startcombat about 50 s in. He reaches the trigger by the door that disables him. Nothing touches the customer, so his OnHit (SetEnemy VanGraffFaction PlayerFaction) never runs"
 areas = ["combat", "quests", "ai"]
 paths = ["crates/fnv-game/src/provocation.rs", "crates/fnv-game/src/combat_group.rs", "crates/fnv-game/src/awareness.rs", "engine/nvforever/src/provoked.rs", "engine/nvforever/src/npc_combat.rs"]
-env = { NVFOREVER_HOME = "silver-rush-intro-home" }
+env = { TES4FOREVER_HOME = "silver-rush-intro-home" }
 args = ["--cell", "FreesideSilverRush", "--pos=2884,-3479,780", "--heading", "45", "--play", "--no-voice", "--no-messages", "--npc-packages", "all"]
 run_seconds = 100
 expect = [

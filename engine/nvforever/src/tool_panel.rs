@@ -231,7 +231,7 @@ pub(crate) fn draw(mut contexts: EguiContexts, mut panel: ResMut<ToolPanel>, cam
     }
     // The placeholder only for the aid's own opening; a tool draws its own window.
     if aid.is_some() && panel.spike_open {
-        nvf_play::tool_kit::ToolWindow::new("nvf-tool-panel-aid", "NVForever tools").show(ctx, |s| {
+        nvf_play::tool_kit::ToolWindow::new("nvf-tool-panel-aid", "TES4Forever tools").show(ctx, |s| {
             s.rows(|r| r.line("bevy_egui spike (#5831)", nvf_play::tool_kit::Tone::Normal));
         });
     }

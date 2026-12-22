@@ -4,7 +4,7 @@ source = "issue #2313: with a controller the left stick adds and removes points 
 note = "Controller chosen in the settings at 2 s. The SPECIAL page (AddSPECIALPoints 2) at 8 s: the stick right spends a point on the selected attribute, left takes it back, a push right held a second spends one point only, down then right spends the last on the next row, X is Done. The trait menu at 18 s: A takes the first row, the stick down, A takes the second (without the step A would give the first back). Before the fix no stick push did anything"
 areas = ["chargen", "menus", "controller"]
 paths = ["engine/nvf-play/src/pad.rs", "engine/nvf-play/src/chargen.rs", "engine/nvf-play/src/chargen/lists.rs"]
-env = { NVFOREVER_HOME = "stick-special-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "8:call:-:AddSPECIALPoints:2,18:menu:1084", NVF_PLAY_TEST_KEYS = "10:pad-Left Stick Right,11:pad-Left Stick Left,12:pad-Left Stick Right:1.0,14:pad-Left Stick Down,15:pad-Left Stick Right,16:pad-X,20:pad-A,21:pad-Left Stick Down,22:pad-A" }
+env = { TES4FOREVER_HOME = "stick-special-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "8:call:-:AddSPECIALPoints:2,18:menu:1084", NVF_PLAY_TEST_KEYS = "10:pad-Left Stick Right,11:pad-Left Stick Left,12:pad-Left Stick Right:1.0,14:pad-Left Stick Down,15:pad-Left Stick Right,16:pad-X,20:pad-A,21:pad-Left Stick Down,22:pad-A" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 24
 expect = [

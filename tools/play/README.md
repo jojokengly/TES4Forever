@@ -23,8 +23,8 @@ They run in Windows PowerShell 5.1 and in PowerShell 7.
   packs' start-up message boxes are answered without opening (`--no-messages`); `-Messages` keeps them.
 - `-God` sets the test aid `NVF_PLAY_TEST_GOD=1` (no damage to the player); places such as
   `Battle` set their own test aids. Test aids are set for that run only.
-- The game data comes from `-Data`, `NVFOREVER_DATA` or the Steam install; the game from
-  `-Exe`, `NVF_EXE` or `engine\target\release\nvforever.exe`. The schema folders and the
+- The game data comes from `-Data`, `TES4FOREVER_DATA` or the Steam install; the game from
+  `-Exe`, `NVF_EXE` or `engine\target\release\tes4forever.exe`. The schema folders and the
   script function catalogue are always taken from this checkout, so a build made in another
   worktree still runs.
 - The main menu: run nvforever with `--play --menu` (no place): Continue, New Game, Load

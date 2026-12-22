@@ -8,7 +8,7 @@
 //!
 //! ```json
 //! { "posts": [ { "title": "NVForever 0.7.0", "date": "2026-11-11", "author": "LootJunkieAzza",
-//!                "image": "https://nv-forever.com/assets/img/news/070.jpg",
+//!                "image": "https://tes4-forever.com/assets/img/news/070.jpg",
 //!                "body": "Markdown…", "url": "https://…" } ] }
 //! ```
 
@@ -17,9 +17,23 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "desktop")]
 use std::time::Duration;
 
-pub const SITE_NEWS: &str = "https://nv-forever.com/news.json";
-pub const RELEASES: &str = "https://api.github.com/repos/LootJunkieAzza/NVForever/releases?per_page=10";
-pub const SITE: &str = "https://nv-forever.com";
+/// Whether this project has a news site ([`SITE`]): tes4-forever.com (TES4Forever #6). While
+/// it serves no `news.json`, the news are the release notes ([`select_posts`]).
+pub const HAS_SITE: bool = true;
+/// The site's host name, as the launcher names it to the player.
+pub const SITE_HOST: &str = "tes4-forever.com";
+pub const SITE_NEWS: &str = "https://tes4-forever.com/news.json";
+/// This repository's releases: the news when there is no site, and the update check.
+pub const RELEASES: &str = "https://api.github.com/repos/LootJunkieAzza/TES4Forever/releases?per_page=10";
+pub const SITE: &str = "https://tes4-forever.com";
+/// The news site's posts, or why there are none ([`HAS_SITE`]); `get` fetches a URL.
+pub fn site_news(get: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
+    if HAS_SITE {
+        get(SITE_NEWS)
+    } else {
+        Err("no news site".into())
+    }
+}
 const CACHE_FILE: &str = "launcher-news.json";
 /// The longest a news image may be; a bigger one is left out.
 #[cfg(feature = "desktop")]
@@ -126,7 +140,7 @@ pub(crate) fn agent() -> ureq::Agent {
         // A release's launcher fetches over HTTPS only; plain http to a local test server
         // only with the test aids (crate::update::test_aids).
         .https_only(!crate::update::test_aids())
-        .user_agent(concat!("NVForever-Launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("TES4Forever-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -140,7 +154,7 @@ pub(crate) fn download_agent() -> ureq::Agent {
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_per_read(Some(Duration::from_secs(30)))
         .https_only(!crate::update::test_aids())
-        .user_agent(concat!("NVForever-Launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("TES4Forever-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }
@@ -191,7 +205,7 @@ pub enum Source {
 #[cfg(feature = "desktop")]
 pub fn fetch() -> Result<(Vec<Post>, Source), String> {
     let agent = agent();
-    let (mut posts, source) = select_posts(get_text(&agent, SITE_NEWS), || release_list(&agent))?;
+    let (mut posts, source) = select_posts(site_news(|u| get_text(&agent, u)), || release_list(&agent))?;
     std::thread::scope(|s| {
         for p in &mut posts {
             if let Some(url) = p.image.clone().filter(|u| u.starts_with("https://")) {
@@ -234,7 +248,7 @@ pub fn save_cache(cache_dir: &Path, posts: &[Post]) {
 }
 
 /// The site's settings script, whose `nextRelease` drives its countdown bar.
-pub const SITE_CONFIG: &str = "https://nv-forever.com/assets/js/config.js";
+pub const SITE_CONFIG: &str = "https://tes4-forever.com/assets/js/config.js";
 
 /// The site's next release: its version and, when the date is set, the moment (seconds since
 /// the Unix epoch).
@@ -434,7 +448,10 @@ pub fn fetch_latest() -> Result<Option<Latest>, String> {
 /// The nightly channel's newest build (docs/design/nightly-channel.md §7): the code-free
 /// repository's `releases/latest`, which is always the newest nightly (they are not marked
 /// pre-release there). One request, next to the news fetch.
-pub const NIGHTLY_LATEST: &str = "https://api.github.com/repos/LootJunkieAzza/NVForever-Nightly/releases/latest";
+/// TES4Forever's nightlies are published to LootJunkieAzza/TES4Forever-Nightly by
+/// .github/workflows/nightly.yml; until the first one is there GitHub answers 404 (no nightly).
+pub const HAS_NIGHTLY: bool = true;
+pub const NIGHTLY_LATEST: &str = "https://api.github.com/repos/LootJunkieAzza/TES4Forever-Nightly/releases/latest";
 /// What a nightly's tag starts with (`nightly-20261212.1`, .github/workflows/nightly.yml).
 pub const NIGHTLY_TAG: &str = "nightly-";
 
@@ -463,6 +480,9 @@ pub fn is_build_id(s: &str) -> bool {
 /// The newest nightly, when GitHub answers; `None` when there is none yet (404).
 #[cfg(feature = "desktop")]
 pub fn fetch_nightly_latest() -> Result<Option<Latest>, String> {
+    if !HAS_NIGHTLY {
+        return Ok(None);
+    }
     match get_text(&agent(), NIGHTLY_LATEST) {
         Ok(text) => parse_nightly_latest(&text),
         Err(e) if e.contains("404") => Ok(None),
@@ -472,7 +492,7 @@ pub fn fetch_nightly_latest() -> Result<Option<Latest>, String> {
 
 /// Every published nightly, for the nightly launcher's picker (#8081). The repository keeps
 /// the newest 7 (`tools/release/nightly.py prune --keep 7`); one page of 30 holds them all.
-pub const NIGHTLY_RELEASES: &str = "https://api.github.com/repos/LootJunkieAzza/NVForever-Nightly/releases?per_page=30";
+pub const NIGHTLY_RELEASES: &str = "https://api.github.com/repos/LootJunkieAzza/TES4Forever-Nightly/releases?per_page=30";
 
 /// The nightlies in a `releases` list, newest build id first; drafts and other tags are left out.
 pub fn parse_nightly_list(text: &str) -> Result<Vec<Latest>, String> {
@@ -486,6 +506,9 @@ pub fn parse_nightly_list(text: &str) -> Result<Vec<Latest>, String> {
 /// The published nightlies, newest first; empty when there are none yet.
 #[cfg(feature = "desktop")]
 pub fn fetch_nightly_list() -> Result<Vec<Latest>, String> {
+    if !HAS_NIGHTLY {
+        return Ok(Vec::new());
+    }
     match get_text(&agent(), NIGHTLY_RELEASES) {
         Ok(text) => parse_nightly_list(&text),
         Err(e) if e.contains("404") => Ok(Vec::new()),
@@ -496,6 +519,9 @@ pub fn fetch_nightly_list() -> Result<Vec<Latest>, String> {
 /// The site's next release, if it announces one.
 #[cfg(feature = "desktop")]
 pub fn fetch_next_release() -> Result<Option<NextRelease>, String> {
+    if !HAS_SITE {
+        return Ok(None);
+    }
     let js = get_text(&agent(), SITE_CONFIG)?;
     Ok(parse_next_release(&js))
 }
@@ -503,6 +529,15 @@ pub fn fetch_next_release() -> Result<Option<NextRelease>, String> {
 #[cfg(all(test, feature = "desktop"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_site_is_this_projects() {
+        let site = format!("https://{SITE_HOST}");
+        assert_eq!(SITE, site);
+        for url in [SITE_NEWS, SITE_CONFIG] {
+            assert!(url.starts_with(&format!("{site}/")), "{url}: TES4Forever's own site (#6), not nv-forever.com");
+        }
+    }
 
     #[test]
     fn next_release_from_the_sites_config() {
@@ -597,8 +632,8 @@ mod tests {
 
     #[test]
     fn a_nightly_is_read_by_its_build_id() {
-        let text = r#"{"tag_name":"nightly-20261212.2","html_url":"https://github.com/LootJunkieAzza/NVForever-Nightly/releases/tag/nightly-20261212.2","body":"notes\r\n","draft":false,
-            "assets":[{"name":"NVForever-nightly-20261212.2-x86_64-pc-windows-msvc.zip","browser_download_url":"https://x/a.zip","size":5}]}"#;
+        let text = r#"{"tag_name":"nightly-20261212.2","html_url":"https://github.com/LootJunkieAzza/TES4Forever-Nightly/releases/tag/nightly-20261212.2","body":"notes\r\n","draft":false,
+            "assets":[{"name":"TES4Forever-nightly-20261212.2-x86_64-pc-windows-msvc.zip","browser_download_url":"https://x/a.zip","size":5}]}"#;
         let l = parse_nightly_latest(text).unwrap().unwrap();
         assert_eq!((l.version.as_str(), l.tag.as_str(), l.notes.as_str()), ("20261212.2", "nightly-20261212.2", "notes\n"));
         assert_eq!(l.assets.len(), 1);

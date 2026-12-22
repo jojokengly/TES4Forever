@@ -317,7 +317,7 @@ mod imp {
         let (tx, rx) = mpsc::channel::<Option<isize>>();
         let spawned = std::thread::Builder::new().name("handoff cover".into()).spawn(move || { per_monitor_aware(move || {
             let class = wide("NVForeverHandoffCover");
-            let title = wide("NVForever");
+            let title = wide("TES4Forever");
             // SAFETY: a window class and a window of this thread, whose messages the loop
             // below dispatches until the window is destroyed; the bitmap is deleted after.
             unsafe {

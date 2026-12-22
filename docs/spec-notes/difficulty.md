@@ -14,7 +14,7 @@ the settings page row `difficulty` and the console's `SetGameDifficulty` /
   Experience Settings, `fDiffMultXPVE` … `fDiffMultXPVH`].
 - Where the original keeps the chosen level (its INI or the save) is not documented here
   [hypothesis: its preferences INI]. NVForever keeps it as a setting of its own, not of the
-  save: the pause menu's Gameplay page, kept in `NVForever.ini` `[Settings]` as
+  save: the pause menu's Gameplay page, kept in `TES4Forever.ini` `[Settings]` as
   `difficulty=<name>` (`difficulty=Normal`; an older slider part, 0.50 = Normal, still
   loads as the nearest of the five) like every row of that page [design]. A new install
   starts at Normal [hypothesis: the original's default].

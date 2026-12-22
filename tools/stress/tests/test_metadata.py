@@ -28,7 +28,7 @@ class ManifestTest(unittest.TestCase):
             root = Path(td)
             exe = root / "runner.bin"
             tool = root / "fnvtool.bin"
-            ini = root / "NVForever.ini"
+            ini = root / "TES4Forever.ini"
             exe.write_bytes(b"engine")
             tool.write_bytes(b"tool")
             ini.write_bytes(b"[Settings]\nvsync=0\n")

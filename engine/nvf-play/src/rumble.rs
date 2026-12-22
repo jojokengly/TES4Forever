@@ -7,7 +7,7 @@
 //! `FalloutPrefs.ini` [observed 2026-10-16]); how strongly and on what is not captured,
 //! so every strength and length here is [design] (combat is not a parity target). Only
 //! while a controller works the controls (`crate::bindings::InputDevice::Controller`) and
-//! `Rumble` in `[Controller]` of `NVForever.ini` is on (`crate::bindings::Bindings::
+//! `Rumble` in `[Controller]` of `TES4Forever.ini` is on (`crate::bindings::Bindings::
 //! rumble`, the Controls tab's last row with Controller chosen). Each rumble goes to every
 //! connected controller as a Bevy `GamepadRumbleRequest` (gilrs plays it); the first of
 //! each kind is logged (`rumble: first shot …`). An explosion that is a push only (no

@@ -5,7 +5,7 @@ areas = ["crash"]
 paths = ["engine/nvforever/src/exit_watch.rs", "engine/nvforever/src/native_crash.rs", "engine/nvforever/src/crash.rs"]
 # Windows only, as the watcher is. The run after native-crash-dump in the same home: that run's process ended with 0xC0000005.
 requires = ["WINDIR"]
-env = { NVFOREVER_HOME = "native-crash-home" }
+env = { TES4FOREVER_HOME = "native-crash-home" }
 args = ["--cell", "Goodsprings"]
 run_seconds = 5
 expect = [

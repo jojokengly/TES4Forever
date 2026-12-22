@@ -25,7 +25,7 @@ pub const LOW_SECS: f32 = 10.0;
 pub const GRAPH_SECS: f32 = 5.0;
 
 /// Which rows the overlay shows, each a switch of the settings page (`settings.rs`, kept
-/// in `NVForever.ini`), and what the frame rate row's last figure is. The defaults are
+/// in `TES4Forever.ini`), and what the frame rate row's last figure is. The defaults are
 /// issue #1868's. A later row is a field here, a row of [`rows`] and a switch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rows {
@@ -81,7 +81,7 @@ impl Low {
         }
     }
 
-    /// As `NVForever.ini` keeps it.
+    /// As `TES4Forever.ini` keeps it.
     pub fn stored(self) -> &'static str {
         match self {
             Low::OnePercent => "low",

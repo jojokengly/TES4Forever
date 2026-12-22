@@ -43,13 +43,20 @@ fn link_file(target: &Path, link: &Path) -> bool {
     return false;
 }
 
+/// `mklink` reads a `/` inside a path as a switch ("Invalid switch"), and the callers
+/// join paths like "Meshes/TTWLoose": hand it backslashes only.
+#[cfg(windows)]
+fn backslashes(p: &Path) -> String {
+    p.as_os_str().to_string_lossy().replace('/', "\\")
+}
+
 /// A link to a folder: a symbolic link on Unix, a directory junction on Windows (what
 /// Vortex's symlink deployment and a moved install leave).
 fn link_dir(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
     return std::os::unix::fs::symlink(target, link).is_ok();
     #[cfg(windows)]
-    return std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().is_ok_and(|o| o.status.success());
+    return std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(backslashes(link)).arg(backslashes(target)).output().is_ok_and(|o| o.status.success());
     #[cfg(not(any(unix, windows)))]
     return false;
 }

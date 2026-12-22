@@ -235,6 +235,9 @@ pub(crate) struct RagdollHooks<'a> {
     pub of_body: &'a HashMap<RigidBodyHandle, (u32, u16)>,
     /// References that pass through one actor's ragdoll ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub passes: &'a HashMap<u32, u32>,
+    /// Oblivion's rules ([`PhysWorld::oblivion_materials`]): placed objects' ragdolls meet
+    /// characters and actor hit volumes.
+    pub oblivion: bool,
 }
 
 impl PhysicsHooks for RagdollHooks<'_> {
@@ -266,14 +269,17 @@ impl PhysicsHooks for RagdollHooks<'_> {
 
 impl RagdollHooks<'_> {
     /// Whether actor `rag`'s ragdoll has contacts with a collider of `other`: not with
-    /// characters or actor hit volumes, nor with a reference set to pass through it.
+    /// characters or actor hit volumes, nor with a reference set to pass through it
+    /// (in Oblivion, a placed object's ragdoll also ignores its own static ref colliders).
     fn meets(&self, rag: u32, other: Option<Owner>) -> bool {
         match other {
             // Object ragdolls use explicit bounded bump impulses and TrapHit capsule checks
             // in `swing_traps.rs` rather than raw kinematic-controller contacts, and must
             // never collide with their own reference's original static colliders.
             Some(Owner::Character { .. } | Owner::Actor { .. }) => false,
-            Some(Owner::Ref { form_id, .. }) => form_id != rag && self.passes.get(&form_id) != Some(&rag),
+            Some(Owner::Ref { form_id, .. }) => {
+                (!self.oblivion || form_id != rag) && self.passes.get(&form_id) != Some(&rag)
+            }
             _ => true,
         }
     }
@@ -1078,7 +1084,7 @@ impl PhysWorld {
         if self.ragdolls.is_empty() && self.gore.is_empty() {
             self.w.step();
         } else {
-            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll };
+            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll, oblivion: self.oblivion_materials };
             self.w.step_with_events(&hooks, &());
         }
     }

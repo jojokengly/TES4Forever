@@ -5048,6 +5048,20 @@ pub(crate) fn authored_session_sky() -> SkyState {
     session_lighting_tests::sky()
 }
 
+/// Lift very dark TES4 interior `XCLL` ambient bytes into a readable display-value
+/// floor without blowing out stone floors under wall sconces.
+/// Leaves FNV/TTW (`oblivion == false`) byte-identical.
+fn oblivion_interior_ambient(ambient: [u8; 3], directional: [u8; 3], oblivion: bool) -> [f32; 3] {
+    if !oblivion {
+        return ambient.map(|b| b as f32 / 255.0);
+    }
+    let has_dir = directional != [0; 3];
+    ambient.map(|b| {
+        let v = b as f32 / 255.0;
+        if has_dir { (v * 1.15 + 0.05).min(0.55) } else { (v * 1.25 + 0.08).min(0.55) }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8583,18 +8597,4 @@ mod tests {
         // Clamps high values at 0.55.
         assert_eq!(oblivion_interior_ambient([255, 255, 255], [0, 0, 0], true), [0.55, 0.55, 0.55]);
     }
-}
-
-/// Lift very dark TES4 interior `XCLL` ambient bytes into a readable display-value
-/// floor without blowing out stone floors under wall sconces.
-/// Leaves FNV/TTW (`oblivion == false`) byte-identical.
-fn oblivion_interior_ambient(ambient: [u8; 3], directional: [u8; 3], oblivion: bool) -> [f32; 3] {
-    if !oblivion {
-        return ambient.map(|b| b as f32 / 255.0);
-    }
-    let has_dir = directional != [0; 3];
-    ambient.map(|b| {
-        let v = b as f32 / 255.0;
-        if has_dir { (v * 1.15 + 0.05).min(0.55) } else { (v * 1.25 + 0.08).min(0.55) }
-    })
 }

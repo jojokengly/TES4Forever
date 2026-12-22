@@ -19,7 +19,7 @@
 //!   NVIDIA's marks. The folder is looked at off the main thread ([`FilesCheck`]): at the start,
 //!   when a download ends, when the credits open, and every [`RECHECK_SECS`].
 //!
-//! Test aid `NVF_PLAY_TEST_DLSS_DOWNLOAD=<item>[,…]` (only with `--data` / `NVFOREVER_DATA`):
+//! Test aid `NVF_PLAY_TEST_DLSS_DOWNLOAD=<item>[,…]` (only with `--data` / `TES4FOREVER_DATA`):
 //! `clear` at the start deletes the eight
 //! listed files from the DLSS folder, only when `NVF_DLSS_DIR` names a folder whose name
 //! starts with `smoke-dlss-` (never another file, never another folder); `accept` presses I
@@ -75,7 +75,7 @@ fn test_aid_for_run(value: Option<String>, developer_data: bool) -> Option<Strin
     let value = value.filter(|v| !v.trim().is_empty())?;
     if !developer_data {
         static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| warn!("DLSS download: NVF_PLAY_TEST_DLSS_DOWNLOAD and NVF_DLSS_DOWNLOAD_URL ignored without --data / NVFOREVER_DATA"));
+        WARNED.call_once(|| warn!("DLSS download: NVF_PLAY_TEST_DLSS_DOWNLOAD and NVF_DLSS_DOWNLOAD_URL ignored without --data / TES4FOREVER_DATA"));
         return None;
     }
     Some(value)

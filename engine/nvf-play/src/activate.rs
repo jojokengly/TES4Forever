@@ -825,10 +825,13 @@ impl TargetPicker<'_,'_,'_>{
     let containers = of_kind(|d| matches!(d, BaseData::Container(_)));
     let activators = of_kind(|d| matches!(d, BaseData::Activator));
     let items = of_kind(|d| matches!(d, BaseData::Item(_)));
+    // Oblivion only: an item inside an open door's box (TES4Forever #14).
+    let oblivion = nvf_assets::data::oblivion_game();
     let open_doors: std::collections::HashSet<u32> = bounds
         .iter()
         .map(|b| b.0)
         .chain(hit.and_then(|h| h.form_id))
+        .filter(|_| oblivion)
         .filter(|&id| {
             sim.refs.get(FormId(id)).is_some_and(|p| p.teleport.is_none())
                 && sim.base_of(id).and_then(|b| sim.world.activation_base(b)).is_some_and(|f| matches!(f.data, BaseData::Door(_)))

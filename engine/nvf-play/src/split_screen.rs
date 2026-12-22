@@ -58,7 +58,7 @@ pub enum SplitLayout {
 impl SplitLayout {
     pub const ALL: [SplitLayout; 2] = [SplitLayout::TopBottom, SplitLayout::SideBySide];
 
-    /// Its name on the page and in `NVForever.ini`.
+    /// Its name on the page and in `TES4Forever.ini`.
     pub fn name(self) -> &'static str {
         match self {
             SplitLayout::TopBottom => "Top and bottom",
@@ -93,7 +93,7 @@ pub struct SplitAtStart {
     pub layout: Option<SplitLayout>,
 }
 
-/// The row's key in `NVForever.ini` and the settings layout table.
+/// The row's key in `TES4Forever.ini` and the settings layout table.
 pub const LAYOUT_KEY: &str = "split-layout";
 
 fn layout_pick(w: &mut World, name: &str) -> bool {

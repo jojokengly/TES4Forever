@@ -1,10 +1,10 @@
 [[scenario]]
 name = "bison-steve-elevator-load-in-hold"
 source = "#6249: a save made inside the repair's Disable 1 hold, before the upper floor ever loaded: on load the held triggers are disabled at once (Game::restore, #1985), so the upper floor's first load leaves the repaired upper door alone and both doors ride"
-note = "--load bison-in-hold (NVFOREVER_HOME bison-elevator-home, written by bison-steve-elevator-repair-lower 0.2 s after the repair), the player in the lobby BisonSteve01 000D6FAF; BisonLowerElevator (000D702E) activated at 4 s rides up, loading BisonSteve02 000D6FA8 for the first time in this game; BisonUpperElevator (000D702F) at 14 s rides back down"
+note = "--load bison-in-hold (TES4FOREVER_HOME bison-elevator-home, written by bison-steve-elevator-repair-lower 0.2 s after the repair), the player in the lobby BisonSteve01 000D6FAF; BisonLowerElevator (000D702E) activated at 4 s rides up, loading BisonSteve02 000D6FA8 for the first time in this game; BisonUpperElevator (000D702F) at 14 s rides back down"
 areas = ["scripts", "doors", "save"]
 paths = ["crates/fnv-game/src/game.rs", "crates/fnv-game/src/functions/refs.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/activate.rs", "engine/nvf-play/src/save.rs"]
-env = { NVFOREVER_HOME = "bison-elevator-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "4:activate:BisonLowerElevator,14:activate:BisonUpperElevator" }
+env = { TES4FOREVER_HOME = "bison-elevator-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_SCRIPT = "4:activate:BisonLowerElevator,14:activate:BisonUpperElevator" }
 args = ["--play", "--load", "bison-in-hold", "--no-voice"]
 run_seconds = 22
 expect = [

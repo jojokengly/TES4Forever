@@ -106,9 +106,9 @@ themes: the dropdown's themes are greyed while it is open.
 - Press **Reset** beside the theme dropdown (shown while your own theme is in use): it switches
   to the built-in theme yours was made from. Your theme is kept.
 - Or pick any theme in the dropdown.
-- By hand: with the launcher closed, set `Theme=classic` under `[Launcher]` in `NVForever.ini`
+- By hand: with the launcher closed, set `Theme=classic` under `[Launcher]` in `TES4Forever.ini`
   (in `Documents\My Games\NVForever` on Windows, `~/.local/share/nvforever` on Linux, or
-  under `NVFOREVER_HOME` when it is set).
+  under `TES4FOREVER_HOME` when it is set).
 
 ## Where themes are kept
 

@@ -12,7 +12,7 @@
 //! (`crate::pad::game_pad`). NVForever never reads the game's INIs at run time
 //! (docs/design/install-layout.md); the values are built in.
 //!
-//! **The player's own keys** are kept in `[Controls]` of the home's `NVForever.ini`
+//! **The player's own keys** are kept in `[Controls]` of the home's `TES4Forever.ini`
 //! (beside `[Settings]`, `crate::settings::SettingsFile`), one line per control by its
 //! game INI name, the key and mouse button by name: `Forward=W`, `Block=Left Alt, Right
 //! Mouse`, `Use=Left Mouse`, `Auto Move=None` ([`KEY_NAMES`], [`MOUSE_NAMES`]), and
@@ -3312,7 +3312,7 @@ Rumble=1"), "{text}");
     #[test]
     fn the_ini_is_filled_in_and_a_rebind_is_kept() {
         let dir = std::env::temp_dir().join(format!("nvf-controls-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Game]\nPath=F:\\FNV\n\n[Controls]\nJump=J\n").unwrap();

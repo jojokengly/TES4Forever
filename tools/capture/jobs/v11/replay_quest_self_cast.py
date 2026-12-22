@@ -60,7 +60,7 @@ def main():
 
     env = {key: value for key, value in os.environ.items() if not key.startswith("NVF_PLAY_")}
     env.update(
-        NVFOREVER_HOME=str(out / "home"),
+        TES4FOREVER_HOME=str(out / "home"),
         NVF_PLAY_TEST_START_FOS=str(save),
         NVF_PLAY_TEST_CONSOLE="6:close",
         NVF_PLAY_TEST_SCRIPT=script_steps(),

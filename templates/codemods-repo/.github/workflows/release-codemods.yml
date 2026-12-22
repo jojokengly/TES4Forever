@@ -22,16 +22,16 @@ jobs:
           persist-credentials: false
       - name: Check the tool revision
         env:
-          TOOL_REF: ${{ vars.NVFOREVER_TOOL_REF }}
+          TOOL_REF: ${{ vars.TES4FOREVER_TOOL_REF }}
         run: |
           if [[ ! "$TOOL_REF" =~ ^[0-9a-f]{40}$ ]]; then
-            echo 'Set the NVFOREVER_TOOL_REF repository variable to an NVForever commit with fnvtool codemod check.'
+            echo 'Set the TES4FOREVER_TOOL_REF repository variable to an NVForever commit with fnvtool codemod check.'
             exit 1
           fi
       - uses: actions/checkout@v6
         with:
           repository: LootJunkieAzza/NVForever
-          ref: ${{ vars.NVFOREVER_TOOL_REF }}
+          ref: ${{ vars.TES4FOREVER_TOOL_REF }}
           path: .nvforever-tool
           persist-credentials: false
       - name: Install Rust and build fnvtool

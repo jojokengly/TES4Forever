@@ -34,8 +34,8 @@ def stage(output: Path, ndk: Path) -> int:
         shutil.copyfile(source, output / ("NDK-" + name + ".txt"))
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     (output / "SOURCE.txt").write_text(
-        "NVForever is GPL-3.0-or-later. Corresponding source and build instructions:\n"
-        f"https://github.com/LootJunkieAzza/NVForever/tree/{revision}\n"
+        "TES4Forever is GPL-3.0-or-later. Corresponding source and build instructions:\n"
+        f"https://github.com/LootJunkieAzza/TES4Forever/tree/{revision}\n"
         "Android build instructions are in docs/android.md. No game content is included.\n",
         encoding="utf-8")
     return len(packages)

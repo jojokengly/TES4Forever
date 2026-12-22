@@ -100,7 +100,7 @@ fn junctions_are_refused_before_read_or_install() {
     let target = scratch.0.join(FOLDER_NAME);
     let status = std::process::Command::new("cmd.exe").args(["/D", "/C", "mklink", "/J"]).arg(&target).arg(&elsewhere).output().unwrap();
     assert!(status.status.success(), "{status:?}");
-    assert!(Bundle::open(&scratch.0.join("nvforever.exe")).err().unwrap().to_string().contains("reparse"));
+    assert!(Bundle::open(&scratch.0.join("tes4forever.exe")).err().unwrap().to_string().contains("reparse"));
     assert!(install(&scratch.0, TEST_PINS, |_, _| panic!("junction destination"), |_, _| Ok(())).is_err());
     assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
 }
@@ -114,7 +114,7 @@ fn an_ancestor_junction_is_refused_before_read_or_install() {
     let output = std::process::Command::new("cmd.exe").args(["/D", "/C", "mklink", "/J"]).arg(&junction).arg(&elsewhere).output().unwrap();
     assert!(output.status.success(), "{output:?}");
     let program = junction.join("program");
-    assert!(Bundle::open(&program.join("nvforever.exe")).err().unwrap().to_string().contains("reparse"));
+    assert!(Bundle::open(&program.join("tes4forever.exe")).err().unwrap().to_string().contains("reparse"));
     let error = install(&program, TEST_PINS, |_, _| panic!("junction ancestor"), |_, _| Ok(())).unwrap_err();
     assert!(error.to_string().contains("reparse"));
     assert_eq!(fs::read_dir(elsewhere.join("program")).unwrap().count(), 0);
@@ -123,8 +123,8 @@ fn an_ancestor_junction_is_refused_before_read_or_install() {
 #[test]
 fn both_dot_local_redirection_forms_are_refused() {
     let scratch = scratch();
-    let exe = scratch.0.join("nvforever.exe");
-    let local = scratch.0.join("nvforever.exe.local");
+    let exe = scratch.0.join("tes4forever.exe");
+    let local = scratch.0.join("tes4forever.exe.local");
     fs::write(&exe, b"").unwrap();
     fs::create_dir(scratch.0.join(FOLDER_NAME)).unwrap();
     check_executable_redirection(&exe).unwrap();

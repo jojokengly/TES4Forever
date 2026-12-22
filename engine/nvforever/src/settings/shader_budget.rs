@@ -65,7 +65,7 @@ mod tests {
     #[test]
     fn shader_controls_round_trip_without_granting_or_changing_asset_presets() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("NVForever.ini");
+        let path = dir.path().join("TES4Forever.ini");
         let start = || {
             let mut app = App::new();
             app.init_resource::<Phase3cBridge>()

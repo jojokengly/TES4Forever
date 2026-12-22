@@ -116,7 +116,7 @@ pub(crate) const KNOWN_CRASH_AID: &str = "NVF_PLAY_DEBUG_RTGI_ADMIT_KNOWN_CRASH"
 
 /// The player's override of the known-crash rule [design: the pull request author's (spooknik's)
 /// decision, 15 Dec 2026]: `rt-ignore-known-crash=1` (any switch word, `parse_switch`) under
-/// `[Settings]` of NVForever.ini admits an adapter the rule refuses, at the player's own risk (the
+/// `[Settings]` of TES4Forever.ini admits an adapter the rule refuses, at the player's own risk (the
 /// graphics device may be lost: the game may crash). A key of the file alone, no row of the page:
 /// read once before the renderer starts, as the GPU row is, and only by a run that reads the INI
 /// (a `--play` run, or a benchmark with stored settings: rtgi_volume.rs
@@ -160,7 +160,7 @@ impl DriverRule {
         match self {
             DriverRule::Overridden(Override::Aid) => Some(format!("the known-crash rule (#8069) admitted anyway by test aid {KNOWN_CRASH_AID}")),
             DriverRule::Overridden(Override::Key) => Some(format!(
-                "the known-crash rule (issue #8069) names this adapter, admitted anyway by the player's {KNOWN_CRASH_KEY}=1 in NVForever.ini, at their own risk (the device may be lost)"
+                "the known-crash rule (issue #8069) names this adapter, admitted anyway by the player's {KNOWN_CRASH_KEY}=1 in TES4Forever.ini, at their own risk (the device may be lost)"
             )),
             DriverRule::Clear | DriverRule::KnownCrash => None,
         }

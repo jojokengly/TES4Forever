@@ -1,7 +1,7 @@
 //! The reflection field (#2981 reflections; docs/spec-notes/pbr-materials.md
 //! "Reflections on authored materials"), default off, behind
 //! `NVF_PLAY_TEST_PBR_REFLECT_FIELD=1`, on the PBR field's pattern (pbr_field.rs): every file
-//! generated into a fresh folder under `NVFOREVER_HOME`, read through a real VFS, the panels'
+//! generated into a fresh folder under `TES4FOREVER_HOME`, read through a real VFS, the panels'
 //! materials from the real `shape_material`, GPU readbacks judged.
 //!
 //! Twelve panels (2x2 quads) in three rows, drawn by two cameras of the same pose,
@@ -278,7 +278,7 @@ fn advance(world: &mut World, field: &mut ReflectField, elapsed: Duration) -> Re
             return Ok(());
         }
         let Some(data) = world.get_resource::<GameData>().cloned() else { return Ok(()) };
-        let home = super::field_home(std::env::var_os("NVFOREVER_HOME"))?;
+        let home = super::field_home(std::env::var_os("TES4FOREVER_HOME"))?;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("output clock: {e}"))?.as_nanos();
         let output = new_output_in(&home, "pbr-reflect-field-output", stamp, std::process::id()).map_err(|e| format!("fresh run output: {e}"))?;
         write_fixture(&output).map_err(|e| format!("generated fixture: {e}"))?;
@@ -687,12 +687,12 @@ pub fn mount_pack_requested() -> bool {
     std::env::var_os(MOUNT_PACK_ENV).is_some_and(|v| v == "1")
 }
 
-/// The home the mount pack may write under: `NVFOREVER_HOME` when it is set and not empty
+/// The home the mount pack may write under: `TES4FOREVER_HOME` when it is set and not empty
 /// (`fnv_install` takes an empty value for unset, the player's default home), else a refusal.
 pub fn mount_pack_home(value: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     match value.filter(|v| !v.is_empty()) {
         Some(home) => Ok(PathBuf::from(home)),
-        None => Err(format!("{MOUNT_PACK_ENV}=1 needs an explicit, non-empty NVFOREVER_HOME")),
+        None => Err(format!("{MOUNT_PACK_ENV}=1 needs an explicit, non-empty TES4FOREVER_HOME")),
     }
 }
 
@@ -730,7 +730,7 @@ pub fn mount_pack_panel(world: &mut World) -> Result<(Mesh, NifMaterial), String
 /// for this run only (`GameData::open_for_plugins_in_over`); no mods folder is written. The
 /// folder and the number of files written.
 pub fn seed_mount_pack() -> Result<(PathBuf, usize), String> {
-    let home = mount_pack_home(std::env::var_os("NVFOREVER_HOME"))?;
+    let home = mount_pack_home(std::env::var_os("TES4FOREVER_HOME"))?;
     let stamp = SystemTime::now().duration_since(UNIX_EPOCH).map_err(|e| format!("clock: {e}"))?.as_nanos();
     seed_mount_pack_in(&home, stamp, std::process::id())
 }

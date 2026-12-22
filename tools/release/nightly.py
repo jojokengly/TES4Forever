@@ -2,9 +2,9 @@
 
 `.github/workflows/nightly.yml` calls this three times:
 
-    python tools/release/nightly.py gate  --repo OWNER/NVForever --nightly-repo OWNER/NVForever-Nightly
-    python tools/release/nightly.py notes --head SHA [--previous SHA] --repo OWNER/NVForever --out notes.md
-    python tools/release/nightly.py prune --nightly-repo OWNER/NVForever-Nightly --keep 7
+    python tools/release/nightly.py gate  --repo OWNER/TES4Forever --nightly-repo OWNER/TES4Forever-Nightly
+    python tools/release/nightly.py notes --head SHA [--previous SHA] --repo OWNER/TES4Forever --out notes.md
+    python tools/release/nightly.py prune --nightly-repo OWNER/TES4Forever-Nightly --keep 7
 
 - `gate` picks the commit to build: the newest commit of `main` whose `ci` passed, or the
   newest above it when everything between changes docs only (ci.yml's `push.paths` runs

@@ -82,7 +82,7 @@ pub const SUN_SHADOW_CHOICES: [&str; 3] = ["Off", "Performance", "Quality"];
 /// The adaptive quality governor's hold on the mode (quality_governor.rs): `Some(chosen)`
 /// while it keeps Performance in force, `chosen` being whether the player's Sun shadows row
 /// says Performance. The row reads and writes the player's choice through it, so the page and
-/// `NVForever.ini` never take the governor's Performance for the player's; [`PerformanceShadows`]
+/// `TES4Forever.ini` never take the governor's Performance for the player's; [`PerformanceShadows`]
 /// stays what is in force, which every consumer reads as before.
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq, Debug)]
 pub struct GovernedShadows(pub Option<bool>);

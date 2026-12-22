@@ -152,7 +152,7 @@ mod tests {
     fn startup_reads_the_relay_from_the_homes_ini() {
         let dir = std::env::temp_dir().join(format!("nvf-coop-relay-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         std::fs::write(&ini, "[Coop]\r\nRelay=198.51.100.4:47961\r\n").unwrap();
         let mut app = App::new();
         app.insert_resource(nvf_play::settings::SettingsFile(Some(ini)));

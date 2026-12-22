@@ -31,7 +31,7 @@
 //! main thread, already running, is given the same sets itself, so it does not depend on
 //! whether the process default reaches a thread that already exists.
 //!
-//! **The setting.** `cpu-cache-placement` in `[Settings]` of NVForever.ini, `auto` (the
+//! **The setting.** `cpu-cache-placement` in `[Settings]` of TES4Forever.ini, `auto` (the
 //! default) or `off`, read at start only; `--cpu-cache-placement auto|off` on the command
 //! line wins over it for that run (for A/B measurements). Unattended runs (test aids) read
 //! the INI only in their own home, as every setting (`nvf_play::settings`).
@@ -45,7 +45,7 @@
 
 use std::fmt::Write;
 
-/// The key in `[Settings]` of NVForever.ini.
+/// The key in `[Settings]` of TES4Forever.ini.
 pub const INI_KEY: &str = "cpu-cache-placement";
 
 /// The fewest logical processors a domain needs for the game to be put on it: fewer would
@@ -81,7 +81,7 @@ fn mode_of(cli: Option<Mode>, ini: Option<&str>) -> (Mode, &'static str, Option<
     }
     match ini {
         Some(v) => match Mode::parse(v) {
-            Some(m) => (m, "NVForever.ini", None),
+            Some(m) => (m, "TES4Forever.ini", None),
             None => (Mode::Auto, "default", Some(format!("cpu placement: [Settings] {INI_KEY}={v} not understood (auto or off); auto"))),
         },
         None => (Mode::Auto, "default", None),
@@ -340,7 +340,7 @@ pub fn place(cli: Option<Mode>) -> Placement {
     if mode == Mode::Off {
         let line = match from {
             "--cpu-cache-placement" => "cpu placement: off by setting (--cpu-cache-placement off)".to_string(),
-            _ => format!("cpu placement: off by setting (NVForever.ini [Settings] {INI_KEY}=off)"),
+            _ => format!("cpu placement: off by setting (TES4Forever.ini [Settings] {INI_KEY}=off)"),
         };
         return Placement { line, warnings, pool_threads: None, rayon_line: None };
     }
@@ -690,8 +690,8 @@ mod tests {
     #[test]
     fn the_command_line_wins_over_the_ini_and_auto_is_the_default() {
         assert_eq!(mode_of(None, None), (Mode::Auto, "default", None));
-        assert_eq!(mode_of(None, Some("off")), (Mode::Off, "NVForever.ini", None));
-        assert_eq!(mode_of(None, Some(" Auto ")), (Mode::Auto, "NVForever.ini", None));
+        assert_eq!(mode_of(None, Some("off")), (Mode::Off, "TES4Forever.ini", None));
+        assert_eq!(mode_of(None, Some(" Auto ")), (Mode::Auto, "TES4Forever.ini", None));
         assert_eq!(mode_of(Some(Mode::Auto), Some("off")), (Mode::Auto, "--cpu-cache-placement", None));
         assert_eq!(mode_of(Some(Mode::Off), None).0, Mode::Off);
         let (m, from, warning) = mode_of(None, Some("1"));

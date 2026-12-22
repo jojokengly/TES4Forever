@@ -36,7 +36,7 @@ jobs:
   build:
     uses: ./.github/workflows/build.yml
     with:
-      archive_name: NVForever-${{ inputs.tag || github.ref_name }}
+      archive_name: TES4Forever-${{ inputs.tag || github.ref_name }}
     secrets:
       WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
       WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
@@ -71,7 +71,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: NVForever ${{ env.TAG }}
+          name: TES4Forever ${{ env.TAG }}
           body_path: ${{ runner.temp }}/notes.md
           prerelease: true
           files: dist/*

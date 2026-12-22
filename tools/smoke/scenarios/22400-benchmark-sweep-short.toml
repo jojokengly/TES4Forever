@@ -4,7 +4,7 @@ source = "[design, #5229] docs/design/benchmark-mode.md (Settings sweep): the sh
 note = "Limited to two rows (--benchmark-sweep-rows bloom,anti-aliasing) so it takes about a minute; a fresh install's baseline, so the fixture home's made-up INI is not read. The reports pile up under the fixture's benchmarks/ (ignored)"
 areas = ["benchmark", "settings"]
 paths = ["engine/nvforever/src/benchmark/**", "engine/nvforever/src/settings.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/pipeline_gate.rs", "engine/nvf-play/src/settings.rs", "crates/nvf-settings-layout/src/lib.rs", "tools/smoke/smoke/runner.py"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/benchmark-stored-settings-home" }
 args = ["--benchmark-sweep", "--benchmark-sweep-rows", "bloom,anti-aliasing", "--size", "960x540"]
 run_seconds = 60
 ends = "benchmark sweep complete:"

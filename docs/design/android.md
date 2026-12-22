@@ -34,7 +34,7 @@ space for both the old and new copies until replacement completes. App uninstall
 app-owned files, including saves; export important saves before uninstalling.
 
 [design] Settings, logs, saves and generated caches use the internal `files/home` directory
-via `NVFOREVER_HOME`. Schema files are extracted from this APK to `files/runtime/schemas`
+via `TES4FOREVER_HOME`. Schema files are extracted from this APK to `files/runtime/schemas`
 before parsing engine arguments, and translations to `files/home/lang`. Game input and
 engine output stay separate, retaining the existing write guards.
 

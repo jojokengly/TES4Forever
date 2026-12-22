@@ -35,7 +35,7 @@ for natural lighting rather than a 1:1 copy. Branch `claude/beam-blend`.
   interiors were captured three per launch. 2EOVault21, TOPSCasino, RocketLabBasement,
   OVWestSewers02 and Gomorrah00 crashed it before their picture and have no frame.
 - NPCs shooting at the player blur the frame (hit blur): use `tdetect` for frame-only jobs.
-- `--play` renders read the player's own `NVForever.ini` unless `NVFOREVER_HOME` points
+- `--play` renders read the player's own `TES4Forever.ini` unless `TES4FOREVER_HOME` points
   elsewhere (resolution, enhanced Bloom); and the player's heading in `--play` did not
   always match `--heading` (Dead Money frames face another way), so compare those by
   content, not pixel for pixel.

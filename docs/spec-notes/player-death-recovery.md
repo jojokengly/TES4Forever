@@ -87,7 +87,7 @@ its clock, latch, save-directory scan, menu change or load dispatch. Scripted
 resurrection and ordinary save/load commands are not disabled.
 
 [hypothesis] An assisted recovery scenario opts in only with
-`NVF_PLAY_TEST_DEATH_RECOVERY=1`, explicit `NVFOREVER_HOME`, and an existing
+`NVF_PLAY_TEST_DEATH_RECOVERY=1`, explicit `TES4FOREVER_HOME`, and an existing
 canonical `death-recovery-home/saves` directly under that run's working
 directory. The actual `SaveConfig.dir` must equal that saves directory. Missing,
 foreign, redirected or mismatched directories visibly refuse the opt-in. This

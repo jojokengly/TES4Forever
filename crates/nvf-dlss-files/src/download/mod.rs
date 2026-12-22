@@ -362,7 +362,7 @@ fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
 /// The end of a download: the phase set and its log line.
 fn finish(shared: &Shared, phase: Phase) {
     match &phase {
-        Phase::Done(folder) => tracing::info!("DLSS download: installed in {}; restart NVForever to use DLSS", folder.display()),
+        Phase::Done(folder) => tracing::info!("DLSS download: installed in {}; restart TES4Forever to use DLSS", folder.display()),
         Phase::Failed(failure) => tracing::warn!("DLSS download: failed: {failure}; nothing written"),
         Phase::Cancelled => tracing::info!("DLSS download: cancelled; nothing written"),
         _ => {}

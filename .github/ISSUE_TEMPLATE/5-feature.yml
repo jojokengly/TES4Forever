@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Check [docs/status.md](https://github.com/LootJunkieAzza/NVForever/blob/main/docs/status.md)
+        Check [docs/status.md](https://github.com/LootJunkieAzza/TES4Forever/blob/main/docs/status.md)
         first: many parts of the game are already planned in a layer. A request is still
         useful there if it says what matters most to you.
 

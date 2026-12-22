@@ -229,7 +229,7 @@ alpha tested). `keepScope01:0` is the black mask (a ring from radius ~361 out to
 The 3D scope differs from the original's look, and it changes play: the screen around
 the lens is unzoomed, the target is smaller, and the gun hides part of the view. So it
 should be **a switch on the settings page's Gameplay tab**, like true iron sights:
-"3D scopes" on or off, defined in NVForever.ini [Settings]. Off is the original's
+"3D scopes" on or off, defined in TES4Forever.ini [Settings]. Off is the original's
 overlay. Whether it is on by default is the owner's call ([owner-review.md](../owner-review.md)
 item 33).
 

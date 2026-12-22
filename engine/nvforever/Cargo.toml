@@ -18,7 +18,7 @@ crate-type = ["rlib"]
 test = false
 
 [[bin]]
-name = "nvforever"
+name = "tes4forever"
 path = "src/bin/nvforever.rs"
 
 [dependencies]

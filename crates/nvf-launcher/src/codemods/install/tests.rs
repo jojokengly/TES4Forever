@@ -140,7 +140,7 @@ fn registry_persists_repositories_and_trust_is_bound_to_the_stock_name() {
 fn install_update_pin_rollback_uninstall_only_touches_home_packages() {
     let home = Home::new();
     let game = home.0.root.join("fake-original").join("Data");
-    let manual = game.join("NVForever/CodeMods/test-mod");
+    let manual = game.join("TES4Forever/CodeMods/test-mod");
     fs::create_dir_all(&manual).unwrap();
     fs::write(manual.join("codemod.toml"), fixture_toml("0.9.0")).unwrap();
     fs::create_dir(home.0.saves()).unwrap();
@@ -336,7 +336,7 @@ fn detects_missing_inactive_or_wrong_version_requirements_and_plugins() {
     write("1.5.0");
     assert!(read().warnings(&release)[0].contains("disabled"));
     fs::write(home.0.plugins_file(), "*required.ESP\n").unwrap();
-    // NVForever.ini does not turn a mod on, nor does a switch without its permissions accepted.
+    // TES4Forever.ini does not turn a mod on, nor does a switch without its permissions accepted.
     fs::write(home.0.config_file(), "[CodeMods]\nmissing-mod=1\n").unwrap();
     assert!(read().warnings(&release)[0].contains("disabled"));
     for accepted in ["", "[CodeModPermissions]\nmissing-mod=ui\n"] {
@@ -711,7 +711,7 @@ fn settings_save_racing_an_update_or_rollback_keeps_the_new_version_disabled() {
 fn install_refuses_a_data_package_and_preserves_the_enabled_entry() {
     let home = Home::new();
     let game = home.0.root.join("original-install");
-    let manual = game.join("Data/NVForever/CodeMods/test-mod");
+    let manual = game.join("Data/TES4Forever/CodeMods/test-mod");
     fs::create_dir_all(&manual).unwrap();
     fs::write(game.join("Data/FalloutNV.esm"), [1]).unwrap();
     let old_manifest = fixture_toml("1.0.0");
@@ -741,7 +741,7 @@ fn install_refuses_a_data_package_and_preserves_the_enabled_entry() {
         &bytes,
     )
     .unwrap_err();
-    assert!(error.contains("already exists under Data/NVForever/CodeMods"));
+    assert!(error.contains("already exists under Data/TES4Forever/CodeMods"));
     assert_eq!(fs::read_to_string(home.0.config_file()).unwrap(), ini);
     assert_eq!(
         fs::read_to_string(manual.join("codemod.toml")).unwrap(),
@@ -757,7 +757,7 @@ fn installing_leaves_the_games_settings_file_alone() {
     let toml = fixture_toml("1.0.0");
     let bytes = fixture_zip(&toml);
     let (release, sums) = fixture_release(&repo, &toml, &bytes);
-    // With no NVForever.ini yet, the game's own first start still makes it.
+    // With no TES4Forever.ini yet, the game's own first start still makes it.
     for initial in [None, Some("[Game]\nFirstStart=1\n")] {
         let home = Home::new();
         if let Some(ini) = initial {

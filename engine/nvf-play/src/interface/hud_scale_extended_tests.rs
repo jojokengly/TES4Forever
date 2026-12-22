@@ -78,7 +78,7 @@ fn actual_hud_ini_migration_edit_restart_and_wide_drawing_are_process_isolated()
     struct Files(std::path::PathBuf);
     impl Drop for Files {
         fn drop(&mut self) {
-            for file in ["NVForever.ini", "NVForever.ini.bak", "NVForever.ini.tmp"] {
+            for file in ["TES4Forever.ini", "TES4Forever.ini.bak", "TES4Forever.ini.tmp"] {
                 let file = self.0.join(file);
                 if file.is_file() { std::fs::remove_file(file).unwrap(); }
             }
@@ -86,7 +86,7 @@ fn actual_hud_ini_migration_edit_restart_and_wide_drawing_are_process_isolated()
         }
     }
     let _files = Files(dir.clone());
-    let path = dir.join("NVForever.ini");
+    let path = dir.join("TES4Forever.ini");
     std::fs::write(&path, "[Settings]\nui-scale=0.25\nmenu-scale=0.3\n[Other]\nkeep=yes\n").unwrap();
     let start = || {
         set_ui_scale_setting(1.0);

@@ -27,7 +27,7 @@ fnvtool vfs mods "<instance folder>" [--profile <name>] [--data <Data> --path <g
 The instance folder is the one holding `ModOrganizer.ini` (a portable instance, or a global
 one under `%LOCALAPPDATA%\ModOrganizer\<name>` copied over). `--profile` defaults to the
 instance's `selected_profile`. The game's `Data` folder still comes from `--data` /
-`NVForever.ini`, so a profile copied from Windows may keep its Windows `gamePath`.
+`TES4Forever.ini`, so a profile copied from Windows may keep its Windows `gamePath`.
 
 `fnvtool vfs mods` prints the profile as the merge it means (`fnv.vfs.mods/2`): the mods in
 list order with their enabled state, the folders from the lowest priority up, the active
@@ -115,7 +115,7 @@ archives its `SArchiveList` names. NVForever mounts them the same way (#1526 pha
   `fallout.ini` [documented: `FalloutNVDataArchives::archives`, which reads that key from
   the profile's INI with local settings on]. An empty list, or neither file, keeps the
   shipped default list. A list that leaves out a base archive gets a warning, since its
-  files will be missing. Under `--mo2`, `NVForever.ini`'s `[Archive] SArchiveList` is not
+  files will be missing. Under `--mo2`, `TES4Forever.ini`'s `[Archive] SArchiveList` is not
   read at all: the VFS takes one list per run, and the profile's is the game's.
 - A name is opened from the highest layer that has it: the overwrite folder, then the mods
   from the highest priority down, then `Data`. A mod's copy of `Fallout - Meshes.bsa` thus
@@ -159,7 +159,7 @@ into the profile; a save is only ever written to NVForever's own folder.
   `GetStringIniSetting` and the setters (`fnv_game::nvse_settings`) see the profile's values
   under `--mo2`, where before they had none. The engine's own settings are *not* taken from
   it: its controls, LOD and graphics defaults stay its own (`bindings.rs`, `lod.rs`), and
-  `NVForever.ini` keeps its place — merging MO2's INIs into NVForever's own settings is a
+  `TES4Forever.ini` keeps its place — merging MO2's INIs into NVForever's own settings is a
   separate step, and the profile's `[Archive] SArchiveList` is already read as the archive
   list above.
 - **Saves.** With `LocalSaves` on, a bare `--load <name>` reads `<profile>/saves`, the place
@@ -171,7 +171,7 @@ into the profile; a save is only ever written to NVForever's own folder.
 ## What this does not do (yet)
 
 - **The engine's own settings from the profile's INIs.** Controls, LOD and the graphics
-  values stay coded in NVForever (with `NVForever.ini` over them); only the extender's INI
+  values stay coded in NVForever (with `TES4Forever.ini` over them); only the extender's INI
   functions read the profile's text. MO2's global profile switches are not read either (above).
 - **Files read outside `Vfs`.** Anything that opens `Data` with plain file calls instead of
   through the virtual file system will not see the mods. The engine's assets go through
@@ -196,7 +196,7 @@ into the profile; a save is only ever written to NVForever's own folder.
   highest first.
 - `engine/nvforever/src/main.rs`: `--mo2`, `--profile`; the profile's plugins take the place
   of the home `plugins.txt` when `--plugins` is not given, and its archive list the place of
-  `NVForever.ini`'s; with local saves, a bare `--load` reads the profile's `saves` folder
+  `TES4Forever.ini`'s; with local saves, a bare `--load` reads the profile's `saves` folder
   (read-only: saves are never written there); the INI text goes to
   `nvf_play::script::set_ini_texts`.
 - `engine/nvf-play/src/script.rs`: `set_ini_texts`, put into the `GameData` the script VM is

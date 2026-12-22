@@ -469,7 +469,6 @@ pub fn apply_class_menu(
 
     let old_spec = state.specialization;
     let old_majors = state.major_skills;
-    let had_old_class = prev_class_applied || state.class.is_some();
 
     state.class = selection.class;
     state.specialization = selection.specialization;
@@ -488,22 +487,19 @@ pub fn apply_class_menu(
         if selection.major_skills.contains(&skill) {
             new_base = new_base.saturating_add(MAJOR_SKILL_START_BONUS);
         }
-        let final_val = if had_old_class {
-            let mut old_base = BASE_SKILL_START;
-            if skill.specialization() == old_spec {
-                old_base = old_base.saturating_add(SPEC_SKILL_START_BONUS);
-            }
-            if old_majors.contains(&skill) {
-                old_base = old_base.saturating_add(MAJOR_SKILL_START_BONUS);
-            }
-            let earned = i16::from(state.skills[idx]) - i16::from(old_base);
-            (i16::from(new_base) + earned).clamp(1, i16::from(BASE_SKILL_MAX)) as u8
-        } else if state.skills[idx] > BASE_SKILL_START {
-            let earned = i16::from(state.skills[idx]) - i16::from(BASE_SKILL_START);
-            (i16::from(new_base) + earned).clamp(1, i16::from(BASE_SKILL_MAX)) as u8
-        } else {
-            new_base.min(BASE_SKILL_MAX)
-        };
+        // What was earned is measured from the starting skills of the specialization and
+        // majors the state holds now: a chosen class's, or before any class the default
+        // state's own (`OblivionCharacterState::default`, `initial_skills`), so its
+        // starting majors are not counted as earned (TES4Forever #13).
+        let mut old_base = BASE_SKILL_START;
+        if skill.specialization() == old_spec {
+            old_base = old_base.saturating_add(SPEC_SKILL_START_BONUS);
+        }
+        if old_majors.contains(&skill) {
+            old_base = old_base.saturating_add(MAJOR_SKILL_START_BONUS);
+        }
+        let earned = i16::from(state.skills[idx]) - i16::from(old_base);
+        let final_val = (i16::from(new_base) + earned).clamp(1, i16::from(BASE_SKILL_MAX)) as u8;
         state.skills[idx] = final_val;
     }
     game.oblivion_scripts.class_bonuses_applied = true;

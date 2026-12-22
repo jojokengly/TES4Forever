@@ -15,7 +15,7 @@ profile). `--mo2` is a different, read-only path
 
 [design] Each mod is one folder under the launcher home's `mods` directory.
 The home is `~/.local/share/nvforever` on Linux (or `$XDG_DATA_HOME/nvforever`)
-and `Documents\My Games\NVForever` on Windows, unless `NVFOREVER_HOME` is set
+and `Documents\My Games\NVForever` on Windows, unless `TES4FOREVER_HOME` is set
 (code: `EngineHome::default_root` in `crates/fnv-install/src/lib.rs`).
 
 A mod's meshes, textures, and archives sit in that folder, or in a `Data`
@@ -124,7 +124,7 @@ check (`enclosed_name`). An outside program (for `.7z` and `.rar`)
 unpacks by its own rules, so it first lists the archive and every name it lists goes
 through `rel_path`; links are refused after it unpacks (`fomod::extract_external`).
 
-The one plugin link outside an install (`NVFOREVER_PLUGIN_SEARCH`, see
+The one plugin link outside an install (`TES4FOREVER_PLUGIN_SEARCH`, see
 `plugins::link_into_mods`) is refused into the game folder (Data's parent, Data
 included) and anywhere `guard_write` refuses: the remembered game install and
 `Documents\My Games\FalloutNV`. The variable's folders are split as the system

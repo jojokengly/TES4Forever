@@ -116,6 +116,17 @@ pub fn parse_script_line(key: &str) -> Option<&str> {
 
 /// Read one text key; `None` for keys that ask for no sound.
 pub fn parse(key: &str) -> Option<KeySound<'_>> {
+    parse_for(key, false)
+}
+
+/// [`parse`] for Oblivion's clips: `Eum:` is read as `Enum:`, and a quadruped's
+/// `BackLeft`/`BackRight` as footfalls. New Vegas keeps [`parse`], where a creature's back
+/// feet are its sound types (`creature_key_type`) (TES4Forever #14).
+pub fn parse_tes4(key: &str) -> Option<KeySound<'_>> {
+    parse_for(key, true)
+}
+
+fn parse_for(key: &str, tes4: bool) -> Option<KeySound<'_>> {
     let key = key.trim();
     let (head, rest) = key.split_once(':')?;
     let rest = rest.trim();
@@ -127,13 +138,13 @@ pub fn parse(key: &str) -> Option<KeySound<'_>> {
         let name = rest.split_whitespace().next()?;
         return Some(KeySound::Sound(name));
     }
-    if !head.trim().eq_ignore_ascii_case("enum") && !head.trim().eq_ignore_ascii_case("eum") {
+    if !head.trim().eq_ignore_ascii_case("enum") && !(tes4 && head.trim().eq_ignore_ascii_case("eum")) {
         return None;
     }
-    if rest.eq_ignore_ascii_case("left") || rest.eq_ignore_ascii_case("backleft") {
+    if rest.eq_ignore_ascii_case("left") || (tes4 && rest.eq_ignore_ascii_case("backleft")) {
         return Some(KeySound::Foot(Side::Left));
     }
-    if rest.eq_ignore_ascii_case("right") || rest.eq_ignore_ascii_case("backright") {
+    if rest.eq_ignore_ascii_case("right") || (tes4 && rest.eq_ignore_ascii_case("backright")) {
         return Some(KeySound::Foot(Side::Right));
     }
     for (prefix, armor) in [("armor", true), ("foley", false)] {
@@ -535,6 +546,11 @@ mod tests {
         assert_eq!(parse("Sound: OBJVertibirdBladesALP SoundNodeProps"), Some(KeySound::Sound("OBJVertibirdBladesALP")));
         assert_eq!(parse("Enum: Left  "), Some(KeySound::Foot(Side::Left)));
         assert_eq!(parse("Enum: right"), Some(KeySound::Foot(Side::Right)));
+        // TES4Forever #14: back feet and `Eum:` are footfalls in Oblivion's clips only.
+        assert_eq!(parse("Enum: BackLeft"), None);
+        assert_eq!(parse("Eum: Right"), None);
+        assert_eq!(parse_tes4("Enum: BackLeft"), Some(KeySound::Foot(Side::Left)));
+        assert_eq!(parse_tes4("Eum: BackRight"), Some(KeySound::Foot(Side::Right)));
         assert_eq!(parse("Enum: ArmorWalk"), Some(KeySound::Foley { armor: true, gait: Gait::Walk }));
         assert_eq!(parse("Enum: FoleyRun"), Some(KeySound::Foley { armor: false, gait: Gait::Run }));
         assert_eq!(parse("Enum: Equip"), None);

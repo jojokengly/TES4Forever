@@ -13,7 +13,7 @@
 //! is seeded with the unit's own variable and reference lists, so other scripts' bytes
 //! that name its variables by index stay right.
 //!
-//! `[Extenders] CompileSource` in NVForever.ini (the engine reads it, [`set_mode`]):
+//! `[Extenders] CompileSource` in TES4Forever.ini (the engine reads it, [`set_mode`]):
 //! `auto` (the rule above, the default), `always` (every unit with source, for testing:
 //! the shipped units must run the same), `never` (bytes only, as the original game).
 //! `NVF_COMPILE_SOURCE` overrides it.

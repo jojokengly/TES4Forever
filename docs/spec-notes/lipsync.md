@@ -19,7 +19,7 @@ files were read from the archives with throw-away scripts (kept privately, outsi
 repository) and then by `fnvtool voice lip-coverage` (`fnv.voice.lip_coverage/1`) and
 `fnvtool actor tri` (`fnv.actor.tri/1`), which reproduce the counts below and are
 repeated as tests (`crates/fnv-voice/tests/real_data.rs`,
-`crates/fnv-actor/tests/real_data.rs`, run when `NVFOREVER_DATA` is set). Two checks
+`crates/fnv-actor/tests/real_data.rs`, run when `TES4FOREVER_DATA` is set). Two checks
 used the sounds themselves (decoded to loudness with a scratch program) and are marked
 "scratch": they are not repeated by a test. No file, text or sound of the game is in the
 repository.

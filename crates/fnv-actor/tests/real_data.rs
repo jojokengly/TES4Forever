@@ -1,8 +1,8 @@
-//! Checks against a real install (read-only). They run only when `NVFOREVER_DATA` or
+//! Checks against a real install (read-only). They run only when `TES4FOREVER_DATA` or
 //! `FNVLAB_DATA_DIR` names the game's `Data` folder, and pass as skipped otherwise:
 //!
 //! ```text
-//! NVFOREVER_DATA="<...>/Fallout New Vegas/Data" cargo test --release -p fnv-actor --test real_data -- --nocapture
+//! TES4FOREVER_DATA="<...>/Fallout New Vegas/Data" cargo test --release -p fnv-actor --test real_data -- --nocapture
 //! ```
 //!
 //! The numbers are the ones docs/spec-notes/lipsync.md §4 quotes as observed on the

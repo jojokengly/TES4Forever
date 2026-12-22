@@ -4,7 +4,7 @@ source = "issue #1905: with a controller, the left stick Up and Down scroll the 
 note = "Controller chosen in the settings at 2 s; the long Movement and Combat tutorial at 6 s, held open; the scripted controller's left stick pushed down at 8 s and 9 s and up at 10 s (the pad- key aid's stick directions). Before the fix the stick did not scroll"
 areas = ["menus", "controller"]
 paths = ["engine/nvf-play/src/tutorial_menu.rs", "engine/nvf-play/src/test_aid.rs"]
-env = { NVFOREVER_HOME = "tutorial-stick-scroll-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "6:call:-:ShowTutorialMenu:0x0006D914", NVF_PLAY_TEST_KEYS = "8:pad-Left Stick Down,9:pad-Left Stick Down,10:pad-Left Stick Up" }
+env = { TES4FOREVER_HOME = "tutorial-stick-scroll-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "6:call:-:ShowTutorialMenu:0x0006D914", NVF_PLAY_TEST_KEYS = "8:pad-Left Stick Down,9:pad-Left Stick Down,10:pad-Left Stick Up" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 13
 expect = [

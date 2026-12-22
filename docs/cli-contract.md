@@ -267,11 +267,11 @@ against engine `main.rs`, `setup.rs` and `world.rs`):
 - **Mods folder**: outside `--mo2` the engine always layers the home `mods` folder (for
   plugins and loose files); this command only the `--mods` given. Under `--mo2` neither
   uses the home folder.
-- **Archive list**: the engine sets `[Archive] SArchiveList` from NVForever.ini first, and
+- **Archive list**: the engine sets `[Archive] SArchiveList` from TES4Forever.ini first, and
   the list can be set only once per run (`fnv_vfs::set_archive_list`), so with both an INI
   list and a Mod Organizer 2 profile's list the engine keeps the INI's. This command reads
   no INI: it takes `--archive-list`, else the profile's list, else the shipped one.
-- **Code page**: the engine takes `NVF_CODE_PAGE`, else `[Text] CodePage` of NVForever.ini,
+- **Code page**: the engine takes `NVF_CODE_PAGE`, else `[Text] CodePage` of TES4Forever.ini,
   before opening plugins; this command only `NVF_CODE_PAGE` (else Windows-1252). Use
   `65001` or `utf-8` for UTF-8. Master
   names are decoded when a plugin is opened, so set `NVF_CODE_PAGE` to the INI's value
@@ -839,7 +839,7 @@ Their JSON layouts are defined by the code and the spec notes named; `fnvtool <g
 
 | Command | Schema | Purpose |
 |---|---|---|
-| `setup --game <dir>` | — | record the game folder (read-only) in NVForever.ini and create NVForever's home; refused when the game lacks files NVForever needs (design/install-layout.md) |
+| `setup --game <dir>` | — | record the game folder (read-only) in TES4Forever.ini and create NVForever's home; refused when the game lacks files NVForever needs (design/install-layout.md) |
 | `paths` | — | where NVForever keeps its files |
 | `nif coverage <sources…> --schema s` | `fnv.nif.coverage/1` | per block type, how many decode exactly and re-encode byte-identically (the Layer 2 work queue) |
 | `nif anim <archive>` | `fnv.nif.anim/1` | animation sequences of every .kf/.nif, with sanity statistics for the evaluated tracks |

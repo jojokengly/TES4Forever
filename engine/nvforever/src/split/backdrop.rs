@@ -287,7 +287,7 @@ mod imp {
 
     pub fn create((at, size): (IVec2, UVec2)) -> Option<isize> {
         let class = wide("NVForeverSplitBackdrop");
-        let title = wide("NVForever");
+        let title = wide("TES4Forever");
         // SAFETY: a window class and a window of this process, made on the main thread
         // (the caller's `NonSendMarker`), whose messages the game's event loop dispatches.
         // Registering the class again fails harmlessly (it is the same class).

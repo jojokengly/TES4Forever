@@ -13,7 +13,7 @@
 //! body a time bound scaled by its size ([`body_time`]: a minute plus 8 KiB a second), so a
 //! server trickling bytes cannot hold the download forever while a slow line still finishes.
 //!
-//! Test aid (only with `--data` / `NVFOREVER_DATA`): `NVF_DLSS_DOWNLOAD_URL=<url>` replaces
+//! Test aid (only with `--data` / `TES4FOREVER_DATA`): `NVF_DLSS_DOWNLOAD_URL=<url>` replaces
 //! [`ASSET_URL`] only when it is `http` on
 //! this machine (`127.0.0.1`, `localhost`, `[::1]`); anything else is ignored with a warning.
 //! The pins still apply: the size, the entries, every hash.
@@ -121,7 +121,7 @@ mod http {
             .timeout_connect(Some(CONNECT))
             .timeout_recv_response(Some(READ))
             .timeout_per_read(Some(READ))
-            .user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("TES4Forever/", env!("CARGO_PKG_VERSION")))
             .build()
             .into()
     }

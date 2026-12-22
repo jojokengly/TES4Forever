@@ -30,7 +30,7 @@ fn before_save_codemod_time_is_collected_on_the_save_frame() {
             &format!("{module}::before_save_codemod_time_is_collected_on_the_save_frame"),
         ])
         .env(OWNED_HOME, &home)
-        .env("NVFOREVER_HOME", &home)
+        .env("TES4FOREVER_HOME", &home)
         .env("NVF_PLAY_TEST_FRAME_TELEMETRY", "60")
         .env("NVF_PLAY_TEST_FRAME_TELEMETRY_GPU", "0")
         .env_remove("NVF_PLAY_TEST_FRAME_TELEMETRY_RUN_ID")

@@ -60,7 +60,7 @@ def launches(campaign, edids, out_dir, exe, data, save=None, only=None, extra=()
         output = os.path.join(out_dir, f"{name}.jsonl")
         env = {"NVF_PLAY_TEST_OBSERVE": job_path, "NVF_PLAY_TEST_OBSERVE_OUT": output,
                "NVF_PLAY_AIDS_FROM_SCRIPTS": "1", "NVF_REPORTS": "0",
-               "NVFOREVER_HOME": os.path.join(out_dir, "home")}
+               "TES4FOREVER_HOME": os.path.join(out_dir, "home")}
         if save:
             env["NVF_PLAY_TEST_START_FOS"] = save
         out.append({"name": name, "session": session["name"], "job": job, "job_path": job_path, "out": output,

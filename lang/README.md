@@ -51,13 +51,13 @@ Choose Korean on the Language row or keep an existing `language=ko` setting.
 
 ## Where NVForever looks
 
-1. This `lang` folder beside `nvforever.exe` (the translations that come with NVForever).
+1. This `lang` folder beside `tes4forever.exe` (the translations that come with NVForever).
 2. `lang` in NVForever's home (`Documents\My Games\NVForever\lang`), for your own.
 3. The folder `NVF_LANG_DIR` names, if set.
 
 When two folders have the same id, the first one wins. The language is chosen on the
 settings page (Display, Interface: Language) and acts at once. It is kept as `language=<id>` in
-`NVForever.ini`.
+`TES4Forever.ini`.
 
 Until one is chosen there, the start picks the language Steam installed the game in, read
 from Steam's manifest beside the game's folder (`appmanifest_22380.acf`, `UserConfig`
@@ -110,7 +110,7 @@ FULL remains the load order's text [design, #2502].
 ## Simplified Chinese and fonts
 
 Choose **简体中文** under Display → Interface → Language, or set `language=zh` in
-the `[Settings]` section of `NVForever.ini`. This selects NVForever's UTF-8 interface
+the `[Settings]` section of `TES4Forever.ini`. This selects NVForever's UTF-8 interface
 text. Item names, dialogue, quests and other game text come from the installed plugins,
 decoded with the game's text code page. An English install still supplies English
 item names. Reading Chinese game content requires localized plugins and a build that
@@ -123,4 +123,4 @@ The bundled Sharp menu face covers Latin and Cyrillic. Displaying the Simplified
 Chinese translation requires a build with CJK font fallback and a font with the
 needed glyphs. On those builds, NVForever can use a system font or a TrueType or
 OpenType font or collection specified by `[Interface] CjkFontPath` in
-`NVForever.ini`. The translation file itself only supplies text.
+`TES4Forever.ini`. The translation file itself only supplies text.

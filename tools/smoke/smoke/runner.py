@@ -241,7 +241,7 @@ def wait_rest(p: subprocess.Popen, exe: str, deadline: float) -> str:
     return wait_for_group(p.pid, deadline)
 
 
-GAME_PROCESSES = ("nvforever", "falloutnv")
+GAME_PROCESSES = ("tes4forever", "nvforever", "oblivion", "falloutnv")
 
 
 def game_running() -> bool:
@@ -626,7 +626,7 @@ _HOMES_LOCK = threading.Lock()
 
 
 def fresh_home(home: str, env: Env) -> str:
-    """A game launch's NVFOREVER_HOME: a home kept in the repository's fixtures
+    """A game launch's TES4FOREVER_HOME: a home kept in the repository's fixtures
     (`{repo}/tools/smoke/fixtures/<home>`) is copied to `out/homes/<home>` once per run,
     before the first launch that uses it, and every launch of the run with that home runs in
     the one copy (#7260). So a run never writes into the checked-in fixture, every run starts

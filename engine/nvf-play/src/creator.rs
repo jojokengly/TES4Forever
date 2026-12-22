@@ -134,7 +134,7 @@ pub struct CreatorMenu {
     written: Option<fnv_actor::Look>,
     /// Opened by the gene projector: drawn in a studio (`Game::race_menu_studio`).
     studio: bool,
-    /// Optional test override for the `EngineHome` root (avoids touching user `NVFOREVER_HOME`).
+    /// Optional test override for the `EngineHome` root (avoids touching user `TES4FOREVER_HOME`).
     home_root_override: Option<std::path::PathBuf>,
 }
 

@@ -33,7 +33,7 @@ const ENGLISH_NAME: &str = "English";
 /// One language's words.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Table {
-    /// The file's name without `.toml` (`de`, `ru`), as NVForever.ini keeps the choice.
+    /// The file's name without `.toml` (`de`, `ru`), as TES4Forever.ini keeps the choice.
     pub id: String,
     /// The language's own name for itself, as the settings page lists it.
     pub name: String,
@@ -214,14 +214,14 @@ pub fn for_steam_language(name: &str) -> Option<(CodePage, Option<&'static str>)
     })
 }
 
-/// At the start, before NVForever.ini's rows are applied: choose `id` (the language Steam
+/// At the start, before TES4Forever.ini's rows are applied: choose `id` (the language Steam
 /// installed the game in, [`for_steam_language`]) when a file of it was read. The id
 /// chosen, if one was.
 pub fn follow_language(id: &str) -> Option<&'static str> {
     set_language(id).then(language)
 }
 
-/// At the start, before NVForever.ini's rows are applied: choose the language of the
+/// At the start, before TES4Forever.ini's rows are applied: choose the language of the
 /// game's text ([`for_code_page`]) when a file of it was read. A `language=` in the INI,
 /// applied after, still wins. The id chosen, if one was.
 pub fn follow_code_page(page: CodePage) -> Option<&'static str> {

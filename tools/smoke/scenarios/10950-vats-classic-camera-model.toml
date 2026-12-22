@@ -9,7 +9,7 @@ args = ["--cell", "Goodsprings", "--pos=-45600,65000,7000", "--play", "--hour", 
 run_seconds = 20
 order = [[
   "vats mode: firing 2 marked shots",
-  { re = 'vats camera: attack \d on .*, Shoot: angle camera model; path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "an attack's camera stands at the shot's model, not at one of NVForever's angles" },
+  { re = 'vats camera: attack \d on .*, Shoot: angle camera model; path \S+ \(0x[0-9A-F]{8}\), shots \S', label = "an attack's camera stands at the shot's model, not at one of TES4Forever's angles" },
   { re = 'vats camera: shot 1 of \d+ \S+: [^,]+(?i:\.nif), held by the ', label = "the shot plays through its NIF model (loaded, not 'not loaded, the view stays')" },
   { text = "camera shot: the model's field of view, ", label = "the model's NiCamera field of view is put on the view" },
 ]]

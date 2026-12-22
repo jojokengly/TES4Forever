@@ -9,7 +9,7 @@ game's defaults. Facts about the original are in docs/spec-notes/controls.md §2
 
 ## 1. One setting picks the device
 
-`Input Device` in `[Controls]` of `NVForever.ini`, `Keyboard and Mouse` (the default) or
+`Input Device` in `[Controls]` of `TES4Forever.ini`, `Keyboard and Mouse` (the default) or
 `Controller`, and the first row of the settings page's Controls tab. Every control is
 asked through `ControlInput`, whose presses answer from the keyboard and mouse or the
 controller as the setting says; releases remain available from both devices [design,
@@ -27,8 +27,8 @@ SDL 2.26+ CRC16-tagged entries), then firmware-version-masked `(bus, vid, pid)`
 (`bytes[12..14]` zeroed, preferring wildcard version `0` else nearest firmware revision)
 for standard hardware VID/PID GUIDs (non-zero VID/PID, zero reserved and driver-signature
 bytes). Players can override or add mappings without rebuilding by placing a
-`gamecontrollerdb.txt` file in NVForever's home directory (`NVFOREVER_HOME`, beside
-`NVForever.ini`), or via the standard `SDL_GAMECONTROLLERCONFIG_FILE` and
+`gamecontrollerdb.txt` file in NVForever's home directory (`TES4FOREVER_HOME`, beside
+`TES4Forever.ini`), or via the standard `SDL_GAMECONTROLLERCONFIG_FILE` and
 `SDL_GAMECONTROLLERCONFIG` environment variables (precedence: bundled DB < home
 `gamecontrollerdb.txt` < `SDL_GAMECONTROLLERCONFIG_FILE` < `SDL_GAMECONTROLLERCONFIG`;
 user overrides win across all 3 tiers).
@@ -471,7 +471,7 @@ NVForever's own [design, #1452]:
 
 - **Which names.** The settings page's Button style (registered in the Controller group,
   shown on the Controls tab with a controller as the input device; `button-style` in
-  `[Settings]` of NVForever.ini): Auto (the default), Xbox or PlayStation (`pad::ButtonStyle`).
+  `[Settings]` of TES4Forever.ini): Auto (the default), Xbox or PlayStation (`pad::ButtonStyle`).
   Auto takes the PlayStation names while the controller in use reports a PlayStation
   name (`pad::playstation_pad`: "DualSense", "DualShock", "PlayStation", "Sony", "PS3",
   "PS4", "PS5", or the bare "Wireless Controller" of a DualShock 4 or DualSense; a name
@@ -484,7 +484,7 @@ NVForever's own [design, #1452]:
   They are used everywhere a button is named on screen: the crosshair prompt, the menu
   hints (§3), the Controls tab's bindings and the help texts' control strings.
 - **The INI keeps the Xbox names** (`[Controller] Jump=Y`) whatever the style, so every
-  existing NVForever.ini keeps loading and an INI does not change when the pad does;
+  existing TES4Forever.ini keeps loading and an INI does not change when the pad does;
   the rebinding log names them so too.
 - **Glyphs**: NVForever draws its own Cross, Circle, Square and Triangle — a solid cross
   and three ring outlines — computed at start into small pictures (`pad::Glyph`, nothing
@@ -505,7 +505,7 @@ everything below is [design] (combat is not a parity target). Built in
 `engine/nvf-play/src/rumble.rs`.
 
 - **When:** only while Controller works the controls and `Rumble=1` in `[Controller]` of
-  NVForever.ini (default 1, the game's switch). With Controller chosen the settings page's
+  TES4Forever.ini (default 1, the game's switch). With Controller chosen the settings page's
   Controls tab has a last row **Rumble** (ON/OFF). Each rumble is a Bevy
   `GamepadRumbleRequest` sent to every connected controller (gilrs plays it); pulses of one
   frame are joined (the strongest of each motor, the longest). The first of each kind is
@@ -557,7 +557,7 @@ those settings so a mod that changes them changes this too.
   detached camera has the look, without the cursor grabbed, or outside play.
 - **Settings**: the settings page's Controller group (shown on the Controls tab after the
   controls, with a controller as the input device: settings-page.md), kept in `[Settings]` of
-  NVForever.ini: `aim-assist` (on/off, on), `aim-slowdown` and `aim-lock` (strengths 0 to
+  TES4Forever.ini: `aim-assist` (on/off, on), `aim-slowdown` and `aim-lock` (strengths 0 to
   1, 0.6 each; 0 turns that part off).
 - The log says when a lock starts and how it ends (`aim assist: lock-on to 0x…`).
 

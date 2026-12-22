@@ -9,7 +9,7 @@
 //! registers it ([`add_setting`]): nvf-play its own in its plugins, nvforever the
 //! renderer's after adding [`crate::PlayPlugin`].
 //!
-//! Every switch is kept in `[Settings]` of the home's `NVForever.ini`
+//! Every switch is kept in `[Settings]` of the home's `TES4Forever.ini`
 //! (`fnv_install::EngineHome::config_file`, beside the game folder's `[Game]`), one
 //! `key=1` or `key=0` line each: a flip writes all of them, and the next start (also the
 //! restart that loads a save) sets each listed switch to its stored value once every
@@ -17,7 +17,7 @@
 //! command line. A key not in the file keeps the command line's state; a value other
 //! than 1/0 (true/false, on/off, yes/no) is skipped with a warning. Unattended runs (test
 //! aids) leave the INI of the player's home alone, neither read nor written; with
-//! `NVFOREVER_HOME` set they use that home's INI, so a test can check the round trip.
+//! `TES4FOREVER_HOME` set they use that home's INI, so a test can check the round trip.
 //!
 //! A row whose [`Setting::switches`] names a command-line switch (`--msaa`, `--no-lip`)
 //! counts as set by the command line when that switch was given
@@ -1476,7 +1476,7 @@ mod tests {
     #[test]
     fn a_choice_that_sets_other_rows_writes_the_ini_once() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-batch-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = App::new();
@@ -1639,10 +1639,10 @@ mod tests {
 
     #[test]
     fn switches_are_kept_beside_the_game_folder_and_read_back() {
-        let ini = "; NVForever settings.\n[Game]\nPath=F:\\FNV\n";
+        let ini = "; TES4Forever settings.\n[Game]\nPath=F:\\FNV\n";
         let st = |a: &[(&'static str, &str)]| a.iter().map(|(k, v)| (*k, v.to_string())).collect::<Vec<_>>();
         let text = with_switches(ini, &st(&[("grass", "0"), ("god-mode", "1")]));
-        assert_eq!(text, "; NVForever settings.\n[Game]\nPath=F:\\FNV\n\n[Settings]\ngrass=0\ngod-mode=1\n");
+        assert_eq!(text, "; TES4Forever settings.\n[Game]\nPath=F:\\FNV\n\n[Settings]\ngrass=0\ngod-mode=1\n");
         let text = with_switches(&text, &st(&[("grass", "1"), ("god-mode", "1")]));
         assert_eq!(ini_get(&text, SECTION, "grass").as_deref(), Some("1"));
         assert_eq!(ini_get(&text, "Game", "Path").as_deref(), Some("F:\\FNV"));
@@ -1657,7 +1657,7 @@ mod tests {
     #[test]
     fn a_flip_is_saved_and_the_next_start_reads_it() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         let start = |path: &Path| {
             let mut app = App::new();
@@ -1696,7 +1696,7 @@ mod tests {
     #[test]
     fn the_ui_scale_survives_a_restart_and_is_clamped() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-ui-scale-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         let start = |path: &Path| {
             crate::interface::set_ui_scale_setting(1.0);
@@ -1818,7 +1818,7 @@ menu-scale=bad
     #[test]
     fn a_switch_given_on_the_command_line_wins_in_a_test_run_only() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-given-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]\nlamp=0\n").unwrap();
@@ -1854,7 +1854,7 @@ menu-scale=bad
     #[test]
     fn a_row_kept_in_a_test_run_is_not_written_over_until_the_player_changes_it() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-kept-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]
@@ -1886,7 +1886,7 @@ reach=0.5
     #[test]
     fn a_slider_steps_within_its_range_and_is_kept_as_a_number() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-slider-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         let start = |path: &Path| {
             let mut app = App::new();
@@ -1947,7 +1947,7 @@ reach=0.5
     #[test]
     fn a_list_choice_goes_back_unless_kept_and_the_ini_keeps_only_a_kept_one() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-list-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         let start = |path: &Path| {
             let mut app = App::new();
@@ -2068,7 +2068,7 @@ reach=0.5
     #[test]
     fn an_action_choice_is_done_and_nothing_is_kept_or_written() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-action-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]\nsize=1920x1080;kept\n").unwrap();
@@ -2113,7 +2113,7 @@ reach=0.5
     #[test]
     fn a_choice_out_of_reach_is_refused_by_pick_but_loads_from_the_ini() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-reach-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         // A stored choice out of reach now still loads: loading is not the page taking it.
@@ -2149,7 +2149,7 @@ reach=0.5
     #[test]
     fn labels_change_the_words_shown_not_the_names_kept() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-labels-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         let mut app = App::new();
         app.init_resource::<Lamp>().insert_resource(Size("1280x800".into())).insert_resource(Big(true));
@@ -2176,7 +2176,7 @@ reach=0.5
     #[test]
     fn an_older_key_loads_and_its_alias_picks_like_the_row() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-older-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let start = |text: &str| {
@@ -2260,7 +2260,7 @@ size=1920x1080;kept
         #[derive(Resource)]
         struct Pair(String, String);
         let dir = std::env::temp_dir().join(format!("nvf-settings-split-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let start = |text: &str, win: bool| {
@@ -2313,7 +2313,7 @@ size=1920x1080;kept
     #[test]
     fn rows_only_reads_the_ini_once_and_never_writes_it() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-rows-only-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let text = "[Settings]

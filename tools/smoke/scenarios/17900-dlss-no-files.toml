@@ -1,5 +1,5 @@
 # DLSS through NVIDIA Streamline (#2198, docs/design/dlss-upscaling.md). dlss-no-files runs on every
-# machine; the others need NVIDIA's four DLSS files, which NVForever does not ship: set NVF_DLSS_DIR
+# machine; the others need NVIDIA's four DLSS files, which TES4Forever does not ship: set NVF_DLSS_DIR
 # (an absolute path to their folder) in the runner's environment and the game inherits it. Without it
 # they are skipped (`requires`), not failed.
 

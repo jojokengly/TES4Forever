@@ -150,12 +150,16 @@ class CheckLists(unittest.TestCase):
         for name in left_out:
             with self.subTest(library=name):
                 own = {name} | {d for d, _ in deps(members[name], "dependencies") if d in members}
-                wanted = sorted(
+                # What its own manifest turns on it keeps when selected alone, and a feature
+                # two members ask for is named once (TES4Forever #13: nvf-oblivion's tests
+                # ask for nvf-play/test-support, which nvforever's own tests turn on too).
+                kept = {f"{dep}/{feature}" for dep, features in deps(members[name], "dependencies", "dev-dependencies") for feature in features}
+                wanted = sorted({
                     f"{dep}/{feature}"
                     for other, manifest in members.items() if other != name
                     for dep, features in deps(manifest, "dependencies", "dev-dependencies") if dep in own
                     for feature in features
-                )
+                } - kept)
                 cmd = f"(cd engine && cargo test --release --locked -p {name} --lib"
                 cmd += f" --features {','.join(wanted)})" if wanted else ")"
                 found = [c for c in self.ci if c.startswith(f"(cd engine && cargo test --release --locked -p {name} --lib")]

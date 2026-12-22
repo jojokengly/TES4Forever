@@ -219,7 +219,7 @@ What the job sets in that process:
 | The view | The free camera (the console's `tfc`), held by the benchmark: each frame it takes the route's pose, and keys and mouse move nothing (input is held for the whole run). The player is seen from outside, out of the picture |
 | Detection, HUD, messages | Nobody detects the player (`tdetect`'s state), the HUD is hidden (`tm`'s state), no message boxes. The game's own states, not the test aids, which the driver strips |
 | Clock and sky | The game clock starts at the scene's hour and runs for the AI; the sky stays at that hour and weather |
-| The player's home | No save of any kind (every autosave off, no saves folder) and nothing written into the player's `NVForever.ini` or mods folder; the INI is read only as every benchmark reads it ([Stored settings](#stored-settings)), and the process creates only the home's logs and cache folders |
+| The player's home | No save of any kind (every autosave off, no saves folder) and nothing written into the player's `TES4Forever.ini` or mods folder; the INI is read only as every benchmark reads it ([Stored settings](#stored-settings)), and the process creates only the home's logs and cache folders |
 
 [design, #5421] The staging, on the first frame of warm-up, once the cells are loaded:
 each side's fighters are put down in a block of rows 140 units apart, across the way to
@@ -320,12 +320,12 @@ the pair: their `benchmark.md` tables are compared by hand.
 ## Stored settings
 
 [design, #5085, #5229] `--benchmark-settings flags` (the default) draws with the preset
-and the command line alone; no `NVForever.ini` is read, as before the option existed. The
+and the command line alone; no `TES4Forever.ini` is read, as before the option existed. The
 one difference: each scene logs `benchmark <id>: multisampling Nx, settings from the
 command line` (a stored run's says `settings stored (N rows)`).
 `--benchmark-settings stored` measures the game as the player has set it up: each engine
 process registers the renderer's settings rows and applies the values stored in
-`[Settings]` of the player's `NVForever.ini` (the engine home's, or `NVFOREVER_HOME`'s) over
+`[Settings]` of the player's `TES4Forever.ini` (the engine home's, or `TES4FOREVER_HOME`'s) over
 the preset, by the rows' own rules, as the play mode's start does (`apply_stored`). The
 rows that are decided before the renderer exists (authored materials and their
 reflections, physical lighting, subsurface scattering, the upscaler, occlusion culling)
@@ -390,7 +390,7 @@ without `--data` it can store a chosen game folder in the INI, as any start can.
 field of view is not a Graphics or Display row and keeps the command line's. The CPU
 placement is decided before the rows, in both modes: in the player's own home it keeps the
 command line's (the driver's measuring aid makes the process unattended); with
-`NVFOREVER_HOME` set it reads `cpu-cache-placement` from that home's INI, as any
+`TES4FOREVER_HOME` set it reads `cpu-cache-placement` from that home's INI, as any
 unattended run there does.
 
 [design] Each scene's conditions record `settings`: every row the run read, as the INI
@@ -440,7 +440,7 @@ its job (the scene processes run without any `NVF_PLAY_TEST_*` variable, so they
 see the test aid's folder); each reads the files again as the game does.
 
 [design: #5085] How a scene process applies it: it registers the same Graphics and Display
-rows as a stored run, with no `NVForever.ini` at all (`settings.rs`
+rows as a stored run, with no `TES4Forever.ini` at all (`settings.rs`
 `register_for_benchmark_quality`): none is read, none can be written. At `PostStartup` it
 sets the preset's rows (`quality::apply_preset`) and logs `benchmark: quality preset Low:
 N rows: key=value, ...`, each row as the INI would keep it. A row whose switch is given on
@@ -504,10 +504,10 @@ or out of reach (DLSS, SGSR 2, latency reduction) is the renderer's answer on th
 [design] `--benchmark-sweep-baseline` names the values the variants change from:
 `defaults` (the default), a fresh install's (the preset, vanilla unless `--graphics` names
 another, and the command line; no INI is read), so that tables from several machines
-compare (#5197); or `stored`, the player's `NVForever.ini` rows, only read, as a stored run
+compare (#5197); or `stored`, the player's `TES4Forever.ini` rows, only read, as a stored run
 reads them, for a player's own question. A sweep of the defaults reads no settings row of
 the INI, not even those decided before the renderer exists. What every benchmark reads
-there still is read: with `NVFOREVER_HOME` set the CPU placement row
+there still is read: with `TES4FOREVER_HOME` set the CPU placement row
 ([Stored settings](#stored-settings)), and without `--data` the game folder.
 
 [design] What is swept: every row of the Graphics tab, and of the Display tab only the
@@ -812,7 +812,7 @@ scene and the look.
 this run: the long run; rows that take effect at the next start (each needs a process of its
 own, which comes with the long run, and is listed `needs a restart; measured in the long
 run`); uploading the report (#5090); a launcher entry. A run never writes the player's
-`NVForever.ini` (the rows are registered with no file to write, `setup_rows_only`) and never
+`TES4Forever.ini` (the rows are registered with no file to write, `setup_rows_only`) and never
 sends a player report (the job's process runs with `NVF_REPORTS=0`, and the driver sends
 nothing).
 
@@ -930,7 +930,7 @@ schema 1 file, `.toml` or `.json`, the same format as the stock scenes
 
 - **One file, by its path**: `nvforever --benchmark my-scenes.toml` runs every scene in it.
 - **The scene folder**: put files in `benchmark-scenes` in NVForever's home
-  (`Documents\My Games\NVForever\benchmark-scenes\` on Windows, or under `NVFOREVER_HOME`;
+  (`Documents\My Games\NVForever\benchmark-scenes\` on Windows, or under `TES4FOREVER_HOME`;
   docs/design/install-layout.md). Make the folder yourself: the engine only reads it and
   never creates or writes it. `nvforever --benchmark custom` runs every valid scene of
   every file there, files in name order (whatever their case), scenes in file order; the

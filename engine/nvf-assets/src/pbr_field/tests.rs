@@ -24,7 +24,7 @@ impl Drop for Owned {
     }
 }
 
-/// #5135: an empty `NVFOREVER_HOME` is no home (as `fnv_install` reads it), so the fields
+/// #5135: an empty `TES4FOREVER_HOME` is no home (as `fnv_install` reads it), so the fields
 /// refuse it rather than write into the working folder.
 #[test]
 fn the_fields_want_a_non_empty_home() {

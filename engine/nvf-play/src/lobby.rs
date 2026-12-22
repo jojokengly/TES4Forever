@@ -1894,7 +1894,7 @@ fn pieces(screen: &LobbyScreen, state: &LobbyState) -> Vec<Piece> {
                 Hosting::Open { code, note } => {
                     v.push(Line(tr("Lobby code:").into(), Shade::Dim));
                     v.push(Big(code.clone()));
-                    v.push(Line(tr("Tell your friends this code. It is also in lobby-code.txt in the NVForever folder.").into(), Shade::Dim));
+                    v.push(Line(tr("Tell your friends this code. It is also in lobby-code.txt in the TES4Forever folder.").into(), Shade::Dim));
                     if let Some(n) = note {
                         v.push(Line(n.clone(), Shade::Bright));
                     }
@@ -2036,7 +2036,7 @@ fn browse_pieces(v: &mut Vec<Piece>, screen: &LobbyScreen, state: &LobbyState) -
         let about = trf("Region: {region}. Ping: {ping}. Friendly fire: {state}.", &[("region", &region), ("ping", &ping), ("state", &on_off(r.friendly_fire))]);
         v.push(Line(if r.locked { format!("{about}{}", tr(" It has a password.")) } else { about }, Shade::Dim));
         if let Some(origin) = &r.unofficial {
-            v.push(Line(trf("The host runs a build from {origin}, not the main NVForever project's. Join only if you trust the host.", &[("origin", origin)]), Shade::Dim));
+            v.push(Line(trf("The host runs a build from {origin}, not the main TES4Forever project's. Join only if you trust the host.", &[("origin", origin)]), Shade::Dim));
         }
         if let Some(why) = &r.cannot {
             v.push(Line(why.clone(), Shade::Bright));
@@ -2747,7 +2747,7 @@ mod tests {
         let mut fav = lobby_row("FAV-FAV", "Fav", 2, Some(90));
         fav.favourite = true;
         let mut old = lobby_row("OLD-OLD", "Old", 2, Some(5));
-        old.cannot = Some("The host runs another version of NVForever (0.8.0): both games need the same one.".into());
+        old.cannot = Some("The host runs another version of TES4Forever (0.8.0): both games need the same one.".into());
         let rows = vec![lobby_row("NEA-RRR", "Near", 1, Some(15)), locked, fav, lobby_row("FUL-LLL", "Full", 6, None), old];
         let state = LobbyState { browse: Browse::Ready(rows), ..default() };
         let titles = |screen: &LobbyScreen| shown_rows(screen, &state).into_iter().map(|r| r.title).collect::<Vec<_>>();

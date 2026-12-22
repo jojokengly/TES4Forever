@@ -1,5 +1,5 @@
 //! Hardcore mode as a switch of the settings page's Gameplay group (kept in
-//! `NVForever.ini` as every row is) [owner 2026-10-25]. The rules are `fnv_game::needs`'s
+//! `TES4Forever.ini` as every row is) [owner 2026-10-25]. The rules are `fnv_game::needs`'s
 //! (`Game::set_hardcore`: turning it off clears the needs and their stages' effects);
 //! this keeps the switch and the running game agreeing each frame:
 //!

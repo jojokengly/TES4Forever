@@ -16,7 +16,7 @@
 //! own progression answer are not part of a lobby that closes: they stay as they are, so the
 //! next run with the same friends starts from them. [`LobbySettings`] is the one store. It is
 //! read once at the start ([`load`], `PostStartup`) from `coop-lobby.ini` beside
-//! `NVForever.ini` (the same INI form, `[Lobby]`, one `key=1` or `key=0` line each, a choice by
+//! `TES4Forever.ini` (the same INI form, `[Lobby]`, one `key=1` or `key=0` line each, a choice by
 //! its name) and written at once at every change ([`set_text`]). A game that is a guest keeps
 //! its own player's rows the same way: the file is each player's own, in their own home. A run
 //! with no settings file (a unattended test run) reads and writes none. A line that is not
@@ -24,10 +24,10 @@
 //! unreadable file means every row's default.
 //!
 //! **Moved rows.** `kill-in-conversation`, `extra-coop-games` and `coop-ask` used to be rows
-//! of the Settings page and `[Settings]` lines of `NVForever.ini`. When the lobby file has no
+//! of the Settings page and `[Settings]` lines of `TES4Forever.ini`. When the lobby file has no
 //! line for a row, the row's old `[Settings]` line is read as its starting value, once (the
 //! first write of the lobby file then holds it); after that the lobby file owns it and
-//! `NVForever.ini` is neither read nor written for these rows (they are not Settings rows).
+//! `TES4Forever.ini` is neither read nor written for these rows (they are not Settings rows).
 //!
 //! **A session.** The host's own values count: a guest's game shows the host's values,
 //! read-only ([`LobbySettings::set_host`], set by nvforever's replication from the host's
@@ -74,7 +74,7 @@ use fnv_install::{guard_write, ini_get, ini_set};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-/// The file beside `NVForever.ini`, and its INI section.
+/// The file beside `TES4Forever.ini`, and its INI section.
 pub const FILE_NAME: &str = "coop-lobby.ini";
 pub const SECTION: &str = "Lobby";
 /// A row's old place, for the migration.
@@ -834,7 +834,7 @@ mod tests {
     #[test]
     fn a_change_is_written_at_once_and_read_at_the_next_start() {
         let dir = temp_dir("roundtrip");
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         std::fs::write(&ini, "[Settings]\nextra-coop-games=1\n").unwrap();
         let mut app = app_with_file(Some(ini.clone()));
         assert!(is_on(app.world(), "extra-coop-games"), "the old line is the start");
@@ -937,7 +937,7 @@ mod tests {
     #[test]
     fn host_settings_round_trip_through_the_file() {
         let dir = temp_dir("host-round");
-        let ini = dir.join("NVForever.ini");
+        let ini = dir.join("TES4Forever.ini");
         let mut app = app_with_file(Some(ini.clone()));
         for r in ROWS {
             // The opposite of each default, and again from a fresh start.
@@ -961,7 +961,7 @@ mod tests {
         let (a, b) = (temp_dir("player-a"), temp_dir("player-b"));
         let wave = crate::emotes::by_key("wave").expect("the catalogue has the wave");
         for (home, share, slot) in [(&a, "1", 0), (&b, "0", 2)] {
-            let mut app = app_with_file(Some(home.join("NVForever.ini")));
+            let mut app = app_with_file(Some(home.join("TES4Forever.ini")));
             app.world_mut().resource_mut::<LobbySettings>().set_host(Some(Vec::new()));
             assert!(set_text(app.world_mut(), "quest-sync", share));
             let mut slots = crate::emotes::EmoteSlots { file: Some(home.join("emote-slots.txt")), ..Default::default() };
@@ -969,7 +969,7 @@ mod tests {
             slots.save();
         }
         for (home, share, slot) in [(&a, true, 0), (&b, false, 2)] {
-            let app = app_with_file(Some(home.join("NVForever.ini")));
+            let app = app_with_file(Some(home.join("TES4Forever.ini")));
             let s = app.world().resource::<LobbySettings>();
             assert!(s.is_set("quest-sync"));
             assert_eq!(s.own_on("quest-sync"), share, "{}", home.display());

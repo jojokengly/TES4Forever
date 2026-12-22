@@ -65,7 +65,7 @@ Nothing in the launcher links or deletes files in the game `Data` folder.
 
 (code: `link_into_mods` and `symlink_file` in
 `crates/fnv-install/src/plugins.rs`) The only link still made is into the mods
-folder, and only when `NVFOREVER_PLUGIN_SEARCH` finds a plugin that is in
+folder, and only when `TES4FOREVER_PLUGIN_SEARCH` finds a plugin that is in
 neither the mods folder nor `Data`. The destination is refused if it would be
 inside the game folder.
 
@@ -78,7 +78,7 @@ The order is the same on both platforms:
    `std::os::unix::fs::symlink` on Unix, `std::os::windows::fs::symlink_file`
    on Windows. A directory junction is not created. On Windows that file
    symlink fails unless the account is allowed to create symbolic links.
-3. A copy, only when `NVFOREVER_PLUGIN_COPY` is set and the symlink failed.
+3. A copy, only when `TES4FOREVER_PLUGIN_COPY` is set and the symlink failed.
    The copy is still into the mods folder, not into `Data`.
 
 If every link fails, the plugin is read from the path where it was found.

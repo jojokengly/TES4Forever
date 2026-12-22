@@ -5,7 +5,7 @@ name = "bc5-signed-normal-owned-field"
 source = "docs/spec-notes/dds-bc5.md: authored rendered material field; engineering comparator policy, not original-game pixels"
 areas = ["renderer", "textures", "nif"]
 paths = ["crates/fnv-dds/src/lib.rs", "engine/nvf-assets/src/texture.rs", "engine/nvf-assets/src/nif_spawn.rs", "engine/nvf-assets/src/bc5_field.rs", "engine/nvf-assets/src/bc5_field/", "engine/nvf-assets/src/nif_material.rs"]
-env = { NVF_PLAY_TEST_BC5_FIELD = "1", NVFOREVER_HOME = "bc5-field-home", NVF_PLAY_TEST_GOD = "1" }
+env = { NVF_PLAY_TEST_BC5_FIELD = "1", TES4FOREVER_HOME = "bc5-field-home", NVF_PLAY_TEST_GOD = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--size", "1280x720"]
 run_seconds = 20
 timeout = 180

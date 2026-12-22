@@ -2,7 +2,7 @@
 //! console switches it on and off. It has no key of its own (owner 2026-11-01).
 //!
 //! - **Locked by the INI**: only with `editor=1` under `[Settings]` in the home's
-//!   `NVForever.ini` (owner 2026-11-01; read when `editor` is typed, not a row of the
+//!   `TES4Forever.ini` (owner 2026-11-01; read when `editor` is typed, not a row of the
 //!   settings page); otherwise the console says how to turn it on.
 //! - **On**: the console closes, the world stands still (the free camera's mode 1,
 //!   `crate::free_cam`: no game logic, no game clock), the HUD hides and the mouse
@@ -59,7 +59,7 @@
 //!   plugin the target, refusing what a save would refuse (a file of that name not loaded,
 //!   a plugin holding records other than placed references). A name no file has yet is a
 //!   new plugin. The target is remembered as `Target=` under `[Editor]` in the home's
-//!   `NVForever.ini` and opened again on the first `editor` of the next run; the panel
+//!   `TES4Forever.ini` and opened again on the first `editor` of the next run; the panel
 //!   shows it. `editor save` without a name writes into it; with a name, that plugin
 //!   becomes the target.
 //! - **Saving**: `editor save <Name.esp>` in the console writes the moved references, at
@@ -263,7 +263,7 @@ fn switch(
         return;
     }
     if !ed.on && !allowed(file.as_deref()) {
-        let line = "Editor mode is locked: add editor=1 under [Settings] in NVForever.ini (in NVForever's home) and type editor again";
+        let line = "Editor mode is locked: add editor=1 under [Settings] in TES4Forever.ini (in TES4Forever's home) and type editor again";
         info!("editor: {line}");
         console.say(line);
         return;
@@ -441,7 +441,7 @@ fn open_list(d: &crate::PlayData, home: &fnv_install::EngineHome, mo2: bool) -> 
 fn open(mut ed: ResMut<Editor>, mut console: ResMut<Console>, play: Res<PlayWorld>, file: Option<Res<crate::settings::SettingsFile>>) {
     let Some(asked) = ed.open_asked.take() else { return };
     let Some(home) = fnv_install::EngineHome::user() else {
-        console.say("No home folder for NVForever");
+        console.say("No home folder for TES4Forever");
         return;
     };
     let (last, name) = match asked.strip_prefix(LAST) {
@@ -596,7 +596,7 @@ fn save_plugin(
 ) -> Result<Vec<String>, String> {
     use fnv_esm::edit::{write_plugin, NewPlugin, NewRef, Placement};
     let name = plugin_name(name)?;
-    let home = fnv_install::EngineHome::user().ok_or("no home folder for NVForever")?;
+    let home = fnv_install::EngineHome::user().ok_or("no home folder for TES4Forever")?;
     let target = Target::choose(&home, &name);
     let path = target.path.clone();
     let own = d.lo.plugins.iter().position(|p| p.name.eq_ignore_ascii_case(&name));
@@ -638,7 +638,7 @@ fn save_plugin(
     if edits.is_empty() && news.is_empty() {
         return Err("nothing to save: move, delete or place something first".into());
     }
-    let w = write_plugin(d.lo, d.schema, &NewPlugin { name: name.clone(), author: None, description: Some("Made in NVForever's editor mode".into()) }, &edits, &news)?;
+    let w = write_plugin(d.lo, d.schema, &NewPlugin { name: name.clone(), author: None, description: Some("Made in TES4Forever's editor mode".into()) }, &edits, &news)?;
     fnv_install::guard_write(&path, None).map_err(|e| e.to_string())?;
     let dir = path.parent().ok_or("no folder for the plugin")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;

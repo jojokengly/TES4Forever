@@ -63,7 +63,7 @@
 //! **Where it opens** [design: #1953, the fork owner's request 2026-11-09]: Settings opens
 //! the page where it was left this run, its tab (or the Changed list), chosen row and first
 //! line ([`open_settings`]; left from the search, on what the search came from). The tab is
-//! kept across runs too, as `[UI] SettingsTab=<tab>` of `NVForever.ini`, written when it
+//! kept across runs too, as `[UI] SettingsTab=<tab>` of `TES4Forever.ini`, written when it
 //! changes and read at start ([`SettingsTabStore`]; an unknown name opens the first tab;
 //! an unattended run in the player's home neither reads nor writes it). Log `pause menu:
 //! settings open on <tab>; selected <row>`, `settings page: [UI] SettingsTab=<tab> kept in
@@ -80,7 +80,7 @@
 //! and Back (Up from its first line puts them in the search's box), Enter (A) takes one
 //! and F6 gives the keys back to the rows; a click
 //! on a tab shows it. Enter, Space, Left or Right flip a switch, as does a click on it; a
-//! flip acts at once and is kept in `NVForever.ini` (`crate::settings`). A colour's red,
+//! flip acts at once and is kept in `TES4Forever.ini` (`crate::settings`). A colour's red,
 //! green and blue rows show only while the colour's list has Custom (`crate::ui_colour`);
 //! a row chosen while hidden (a test aid's) gives the choice to its colour's row. A slider's row
 //! shows a meter as the "How many?" prompt's (`crate::menu::look`: a ground at a quarter
@@ -161,7 +161,7 @@
 //! key..."; [`Listening`]): the next key or mouse button pressed is bound
 //! (`crate::bindings::rebind`: a control that had it gets the old one), Esc cancels.
 //! Delete clears the row's key; Defaults puts back the game's keys. Each change acts at
-//! once and is kept in `[Controls]` of `NVForever.ini`. Its first row, Input
+//! once and is kept in `[Controls]` of `TES4Forever.ini`. Its first row, Input
 //! Device, switches between the keyboard and mouse and a controller (`crate::pad`);
 //! with Controller chosen the list shows and rebinds each control's controller button
 //! (kept in `[Controller]`), a row waiting for the next button pressed ("Press a
@@ -1044,11 +1044,10 @@ fn delete_save(path: &Path) -> std::io::Result<()> {
     if path.extension().is_none_or(|x| x != fnv_save::EXTENSION) {
         return Err(std::io::Error::other("not a save file"));
     }
+    // Another game's save is refused; one whose header cannot be read (truncated, broken)
+    // can still be deleted, as before (TES4Forever #14).
     let active = crate::save::active_save_game_kind();
-    let header = fnv_save::read_header(path)
-        .map_err(|e| std::io::Error::other(format!("cannot verify save header: {e}")))?
-        .header;
-    if header.game_kind != active {
+    if fnv_save::read_header(path).is_ok_and(|h| h.header.game_kind != active) {
         return Err(std::io::Error::other("save belongs to a different game"));
     }
     std::fs::remove_file(path)?;
@@ -3270,7 +3269,7 @@ fn row_note(list: &[Setting], id: RowId, d: &Drawn) -> String {
         ControlRow::HoldTime => "Left/Right or A: how long a button is held before a Hold binding acts. Kept as \"Hold Time\" in [Controller].".into(),
         ControlRow::DoubleTap => "Left/Right or A: how soon the second press of a Double-tap binding must come. Kept as \"Double Tap Window\" in [Controller].".into(),
         ControlRow::ComboWindow => "Left/Right or A: how far apart a combo's two buttons may go down, in either order; a button in a combo waits this long. Kept as \"Combo Window\" in [Controller].".into(),
-        ControlRow::Device => format!("Enter or a click: work the controls with the keyboard and mouse or with a controller. Kept as \"{DEVICE_ROW}\" in [Controls] of NVForever.ini."),
+        ControlRow::Device => format!("Enter or a click: work the controls with the keyboard and mouse or with a controller. Kept as \"{DEVICE_ROW}\" in [Controls] of TES4Forever.ini."),
         ControlRow::Binding(c, _) if d.listening == Some(c) && controller => format!("Press, hold or double-tap a button for {}, or hold one and press another for a combo. Start cancels.", label(c)),
         ControlRow::Binding(c, _) if d.listening == Some(c) => format!("Press the new key or mouse button for {}. Esc cancels.", label(c)),
         ControlRow::Binding(c, _) if controller => format!("A or a click: bind a controller button to {} as a press, hold, double tap or combo (a control that had it gets the old one). X or Delete clears it.", label(c)),
@@ -3816,7 +3815,7 @@ fn window_bar(root: &mut ChildSpawnerCommands, look: &PauseLook, rows: usize, fi
 /// at the bottom left, observed].
 fn version(root: &mut ChildSpawnerCommands, f: &Faces, top: f32) {
     // A nightly says so: "NVForever Nightly 10 Dec 2026 (after 0.9.2)" (docs/design/nightly-channel.md §3).
-    let words = format!("NVForever {}", nvf_build::display());
+    let words = format!("TES4Forever {}", nvf_build::display());
     let words = words.as_str();
     let w = COLUMN - 5.0;
     root.spawn(from_right(RIGHT, top, w, ITEM)).with_children(|t| {
@@ -8203,7 +8202,7 @@ mod tests {
             app.update();
             let world = app.world_mut();
             let buttons: Vec<PauseButton> = world.query::<&PauseButton>().iter(world).copied().collect();
-            let version = world.query::<&Text>().iter(world).any(|t| t.0.starts_with("NVForever"));
+            let version = world.query::<&Text>().iter(world).any(|t| t.0.starts_with("TES4Forever"));
             let rail: Vec<RailItem> = buttons.iter().filter_map(|b| if let PauseButton::Rail(r) = b { Some(*r) } else { None }).collect();
             let rows: Vec<RowId> = buttons.iter().filter_map(|b| if let PauseButton::Row(RowId::Setting(i)) = b { Some(RowId::Setting(*i)) } else { None }).collect();
             (buttons.contains(&PauseButton::Report), version, rail, rows)
@@ -8259,7 +8258,7 @@ mod tests {
             app.update();
             let world = app.world_mut();
             let reports: Vec<PauseButton> = world.query::<&PauseButton>().iter(world).copied().filter(|b| *b == PauseButton::Report).collect();
-            let version = world.query::<&Text>().iter(world).any(|t| t.0.starts_with("NVForever"));
+            let version = world.query::<&Text>().iter(world).any(|t| t.0.starts_with("TES4Forever"));
             (reports, version)
         };
         // Without the form (a viewer or menu-only run): no entry; the version under the column.
@@ -8862,7 +8861,7 @@ mod tests {
     #[test]
     fn the_tab_is_kept_in_the_ini_and_an_unknown_one_opens_the_first() {
         let dir = std::env::temp_dir().join(format!("nvf-settings-tab-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]\ngrass=0\n").unwrap();
@@ -9881,7 +9880,7 @@ mod tests {
     fn console_entry_reads_custom_label_from_nvforever_ini() {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let dir = std::env::temp_dir().join(format!("nvf-pause-console-label-{}-{stamp}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, "[Settings]\ntweak-help-is-console=1\ntweak-help-console-label=Command Prompt\n").unwrap();
 

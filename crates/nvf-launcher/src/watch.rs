@@ -321,10 +321,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let since = SystemTime::now() - Duration::from_secs(5);
-        std::fs::write(dir.join("crash-1-1.txt"), "NVForever crashed (panic)\nmessage: index out of bounds\n").unwrap();
+        std::fs::write(dir.join("crash-1-1.txt"), "TES4Forever crashed (panic)\nmessage: index out of bounds\n").unwrap();
         std::fs::write(dir.join("notes.txt"), "message: graphics device lost: x\n").unwrap();
         assert!(!crash_report_says_lost(&dir, since));
-        std::fs::write(dir.join("crash-2-1.txt"), "NVForever crashed (panic)\nthread: the graphics driver\nmessage: graphics device lost: Unknown\n").unwrap();
+        std::fs::write(dir.join("crash-2-1.txt"), "TES4Forever crashed (panic)\nthread: the graphics driver\nmessage: graphics device lost: Unknown\n").unwrap();
         assert!(crash_report_says_lost(&dir, since));
         // Written before the start: an earlier run's.
         assert!(!crash_report_says_lost(&dir, SystemTime::now() + Duration::from_secs(60)));

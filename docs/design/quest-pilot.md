@@ -17,7 +17,7 @@ same chains in the running game with the player character and leaves those stand
 ## 2. Running it
 
 ```
-NVFOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
+TES4FOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
   --pilot <chain> [--pilot <chain> ...] [--pilot-expect <headless trace> ...] \
   [--pilot-campaign] [--pilot-given] [--pilot-no-god] [--pilot-out <report.json>]
 ```
@@ -35,7 +35,7 @@ NVFOREVER_HOME=<a folder of its own> nvforever --data <Data> --play --new-game \
 - `--pilot-from N` (with `--load`): the first chain begins at step N from the loaded game, to
   replay a stall from a save near it (a batch run's autosave) in minutes rather than the
   whole chain.
-- Set `NVFOREVER_HOME` to a folder of its own: the game autosaves after travel, and early runs
+- Set `TES4FOREVER_HOME` to a folder of its own: the game autosaves after travel, and early runs
   overwrote the player's own autosave slot.
 - Test aids the runs use: `NVF_PLAY_TEST_SCRIPT_MENUS=900`, `NVF_PLAY_AIDS_FROM_SCRIPTS=1`,
   `NVF_PLAY_TEST_UNATTENDED=1` (and `NVF_PLAY_TEST_INTRO_SKIP=1` from a new game), and
@@ -135,7 +135,7 @@ in which the pilot cannot act end the run.
 and ranks them:
 
 ```
-python tools/smoke/pilot/batch.py --exe <nvforever.exe> --data <Data> --fnvtool <fnvtool.exe>     --home F:/nvf-pilot-home [--jobs 2] [--minutes 30] [--only beyond-the-beef gi-blues] [--skip-fail]
+python tools/smoke/pilot/batch.py --exe <tes4forever.exe> --data <Data> --fnvtool <fnvtool.exe>     --home F:/nvf-pilot-home [--jobs 2] [--minutes 30] [--only beyond-the-beef gi-blues] [--skip-fail]
 ```
 
 Each chain gets its headless trace (cached), a game of its own in `<home>/batch-<slot>` started from

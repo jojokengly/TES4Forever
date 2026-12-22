@@ -187,7 +187,7 @@ pub enum Look {
     /// A preset in the benchmark's own window: the same on every PC. With a quality preset of
     /// the game folder over it, when the folder has one.
     Fixed(Preset, Option<Tier>),
-    /// The player's Graphics and Display rows of NVForever.ini, in the player's window.
+    /// The player's Graphics and Display rows of TES4Forever.ini, in the player's window.
     Mine,
 }
 
@@ -776,7 +776,7 @@ mod tests {
         assert_eq!(progress("benchmark complete: x / y"), None);
 
         let lines = strings(&[
-            "benchmark: graphics and display settings from C:\\NVForever.ini (read only; a fresh install's where it holds none)",
+            "benchmark: graphics and display settings from C:\\TES4Forever.ini (read only; a fresh install's where it holds none)",
             "benchmark: vanilla / goodsprings-day",
             "benchmark: the window closed",
             "benchmark: vanilla / strip",

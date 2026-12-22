@@ -11,7 +11,7 @@ expect = [
   "frame generation: 853x480 -> 1280x720, a generated frame between each two real frames",
   "frame generation active: 1280x720, generated frame presented first, the real frame second",
   { text = "frame generation: the HUD is the UI drawn alone over each generated frame (premultiplied), not interpolated", label = "the UI layer goes over the generated frame (fg_ui_layer.rs)" },
-  { text = "frame generation: presenting on a thread of its own", label = "the presenter thread takes the window's images (h9x000/NVForever#1)" },
+  { text = "frame generation: presenting on a thread of its own", label = "the presenter thread takes the window's images (h9x000/TES4Forever#1)" },
   { re = 'frame generation: \d+ real frames and (\d+) generated in ', range = [200, 1000000], label = "generated frames presented over ten seconds" },
   { text = "frame generation: … presents took … on the presenter thread", label = "presented from the presenter thread, not the render thread" },
   { re = 'latency reduction: on \((AMD Anti-Lag|NVIDIA low latency|NVIDIA Reflex \(Streamline\)|not available on this GPU), with frame generation\)', label = "frame generation turns latency reduction on" },

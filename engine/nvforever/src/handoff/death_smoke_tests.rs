@@ -72,7 +72,7 @@ import json, os, subprocess, sys
 exe, child, report = sys.argv[1:4]
 game_argv = sys.argv[4:]
 with open(report, 'w', encoding='utf8') as output:
-    json.dump({'argv': game_argv, 'home': os.environ.get('NVFOREVER_HOME'),
+    json.dump({'argv': game_argv, 'home': os.environ.get('TES4FOREVER_HOME'),
                'driving': {k:v for k,v in os.environ.items() if k.startswith('NVF_PLAY_TEST_')},
                'clock': os.environ.get('NVF_PLAY_AIDS_FROM_SCRIPTS')}, output)
 os.environ['NVF_DEATH_DELIVERED_ARGV'] = json.dumps(game_argv)
@@ -91,7 +91,7 @@ raise SystemExit(completed.returncode)
         ("NVF_PLAY_TEST_DEATH_RECOVERY", "1"),
         ("NVF_PLAY_AIDS_FROM_SCRIPTS", "1"),
     ] { environment.insert(key.into(), value.into()); }
-    environment.insert("NVFOREVER_HOME".into(), home.as_os_str().to_owned());
+    environment.insert("TES4FOREVER_HOME".into(), home.as_os_str().to_owned());
     environment.insert("NVF_DEATH_HANDOFF_ROOT".into(), root.0.as_os_str().to_owned());
     environment.insert("NVF_DEATH_HANDOFF_SAVE".into(), save.as_os_str().to_owned());
     let report = root.0.join("delivered.json");
@@ -154,10 +154,10 @@ fn unaided_successor_child() {
 #[test]
 fn handoff_retains_existing_exit_and_measuring_exceptions() {
     let mut command = std::process::Command::new("owned-recorder-not-spawned");
-    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"] { command.env(key, "sentinel"); }
-    remove_driving_aids(&mut command, [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"].map(std::ffi::OsString::from));
+    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "TES4FOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"] { command.env(key, "sentinel"); }
+    remove_driving_aids(&mut command, [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "TES4FOREVER_HOME", "NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"].map(std::ffi::OsString::from));
     let values: std::collections::BTreeMap<_, _> = command.get_envs().collect();
-    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "NVFOREVER_HOME"] { assert_eq!(values[std::ffi::OsStr::new(key)], Some(std::ffi::OsStr::new("sentinel"))); }
+    for key in [EXIT_AID, "NVF_PLAY_TEST_SAMPLE", "TES4FOREVER_HOME"] { assert_eq!(values[std::ffi::OsStr::new(key)], Some(std::ffi::OsStr::new("sentinel"))); }
     for key in ["NVF_PLAY_TEST_CONSOLE", "NVF_PLAY_AIDS_FROM_SCRIPTS"] { assert_eq!(values[std::ffi::OsStr::new(key)], None); }
 }
 

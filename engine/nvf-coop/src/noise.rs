@@ -51,7 +51,7 @@ use snow::{Builder, HandshakeState, StatelessTransportState};
 
 const PATTERN: &str = "Noise_XX_25519_ChaChaPoly_BLAKE2s";
 /// Bound into every handshake: a game of another protocol cannot complete one.
-const PROLOGUE: &[u8] = b"NVForever co-op";
+const PROLOGUE: &[u8] = b"TES4Forever co-op";
 
 pub const KIND_DATA: u8 = 0xE0;
 pub const KIND_HS1: u8 = 0xE1;

@@ -33,10 +33,9 @@ and/or other countries. *Fallout: New Vegas* was developed by Obsidian Entertain
 Gamebryo, Havok, SpeedTree, FaceGen, Bink, Steam, Windows and all other product and
 company names mentioned in this repository are trademarks of their respective owners.
 
-NVForever's logo (the "NVF" gear and padlock: `engine/nvforever/assets/icon.png`,
-`nvforever.ico` and `crates/nvf-launcher/assets/`) is the project's own, made by the owner
-with Google Gemini (owner, 2026-11-18, #3006). It uses no Fallout or Bethesda mark, art or
-game asset.
+TES4Forever's logo (the orange-on-navy "TES4 FOREVER" tile: `engine/nvforever/assets/icon.png`,
+`tes4forever.ico`, `crates/nvf-launcher/assets/` and the Android launcher icons) was supplied by
+the owner (2026-12-20). It uses no Bethesda logo, art or game asset.
 
 These names are used only to say what NVForever is compatible with and which file formats
 and behaviours it describes. Their use does not imply any affiliation or endorsement, and
@@ -200,7 +199,7 @@ enforced by `cargo deny` ([deny.toml](deny.toml),
 carries `THIRD-PARTY-LICENSES.txt`: each package the programs are built from, its
 licence and where its source is, and the licence texts the packages ship.
 
-The launcher (`nvforever-launcher`) carries egui's fallback fonts (`epaint_default_fonts`:
+The launcher (`tes4forever-launcher`) carries egui's fallback fonts (`epaint_default_fonts`:
 Hack, Ubuntu-Light, Noto Emoji and two icon fonts), unmodified, under their own licences,
 among them the SIL Open Font Licence 1.1 and the Ubuntu Font Licence 1.0. They are font data shipped beside the program,
 not part of NVForever's code, and keep their own licences; the owner allowed them on

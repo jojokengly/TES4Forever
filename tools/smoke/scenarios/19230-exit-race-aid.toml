@@ -6,7 +6,7 @@ areas = ["crash"]
 paths = ["engine/nvforever/src/gpu_poll.rs", "engine/nvforever/src/main.rs", "engine/nvforever/src/bin/nvforever.rs", "engine/nvforever/src/crash.rs", "engine/nvforever/src/handoff.rs"]
 platforms = ["linux"]
 requires = ["NVF_SMOKE_NVIDIA"]
-env = { NVFOREVER_HOME = "exit-race-aid-home", NVF_PLAY_TEST_EXIT_RACE = "1" }
+env = { TES4FOREVER_HOME = "exit-race-aid-home", NVF_PLAY_TEST_EXIT_RACE = "1" }
 args = ["--cell", "Goodsprings"]
 run_seconds = 15
 known_exit = -11

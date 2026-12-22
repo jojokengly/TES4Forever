@@ -5,7 +5,7 @@
 //! `window_mode`), so the switch is the row's own: the display chosen in the Monitor row,
 //! the full-screen resolution kept in `resolution=<window>;<full screen>` (exclusive full
 //! screen at a smaller one, left as the row leaves it), back to the window at its own
-//! size, kept in `NVForever.ini`, and the row shows it when the page is next drawn.
+//! size, kept in `TES4Forever.ini`, and the row shows it when the page is next drawn.
 //!
 //! Either Alt (Left Alt, Right Alt or AltGr) held, Enter or the keypad's Enter pressed: in
 //! play, in every menu, on the main menu and while loading. The combination's keys reach

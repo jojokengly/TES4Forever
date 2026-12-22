@@ -1,6 +1,6 @@
 [[scenario]]
 name = "ui-hud-code-traits"
-source = "[observed: hud.md §14] T4a: HUD places at 16:10 (visibility is in the unit tests: the console line runs with the console open, a PlayState::Menu that hides NVForever's HUD); [design] GetUIFloat through the console beside the current drawing"
+source = "[observed: hud.md §14] T4a: HUD places at 16:10 (visibility is in the unit tests: the console line runs with the console open, a PlayState::Menu that hides TES4Forever's HUD); [design] GetUIFloat through the console beside the current drawing"
 areas = ["ui", "scripts", "console"]
 paths = [
   "crates/fnv-game/src/lib.rs", "crates/fnv-game/src/ui_hud.rs",

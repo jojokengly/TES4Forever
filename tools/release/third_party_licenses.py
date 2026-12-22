@@ -3,7 +3,7 @@
 
     python tools/release/third_party_licenses.py --target TRIPLE --out FILE
 
-The release programs come from two Cargo workspaces: fnvtool and nvforever-launcher from the root one,
+The release programs come from two Cargo workspaces: fnvtool and tes4forever-launcher from the root one,
 nvforever and nvf-viewer from engine/. This lists every third-party package those
 programs are built from (normal and build dependencies for TRIPLE, not dev
 dependencies, not our own workspace crates) with its licence and source, followed by
@@ -195,7 +195,7 @@ def script_host_bundle() -> list[tuple[str, str]]:
 def render(pkgs: list[dict], rustc: str, notices: tuple[Notice, ...] = NOTICES) -> tuple[str, list[str]]:
     """The file's text and the packages that name no licence and ship no licence file."""
     lines = [
-        "NVForever's programs (fnvtool, nvforever-launcher, nvforever, nvf-viewer) are built from the following",
+        "NVForever's programs (fnvtool, tes4forever-launcher, nvforever, nvf-viewer) are built from the following",
         "third-party Rust packages. Each is used under the licence it names; where a package",
         "offers a choice, either applies. The source of each is at the address given. The",
         "licence texts found in the packages follow the list.",

@@ -170,7 +170,7 @@ pub(super) fn encode(mut v: Value, cap: usize, redact: impl Fn(&str) -> String) 
 }
 
 /// `--benchmark-upload` after the report is written (module notes). `developer_data`:
-/// `--data` / `NVFOREVER_DATA` was given; `data`: the run's Data folder and `mo2` its Mod
+/// `--data` / `TES4FOREVER_DATA` was given; `data`: the run's Data folder and `mo2` its Mod
 /// Organizer 2 folders, hidden in the result as a session summary hides them (the driver
 /// never builds the reports' plugin, which sets them in a game).
 pub(super) fn after_run(report: &Report, developer_data: bool, data: &Path, mo2: &[(PathBuf, &'static str)]) {

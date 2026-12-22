@@ -675,7 +675,7 @@ ambient call, whose highlight the NIF and terrain shaders subtract un-occluded).
 and the settings page calls it "Longer sun shadows" (the INI key stays `fine-shadows`).
 The owner chose the frame rate: "we're going for the smaller one i want as much frames we can
 get". [observed 2026-11-03, main 650911ee, i9-14900K, RTX 4070, 1920 × 1080,
-`--graphics enhanced`, `--play` standing still, `NVFOREVER_HOME` without stored settings;
+`--graphics enhanced`, `--play` standing still, `TES4FOREVER_HOME` without stored settings;
 one run per place cycling the three sets every 10 s (`--graphics-cycle`), the first loop left
 out, three or four periods each]
 
@@ -768,7 +768,7 @@ runs keep `--msaa`, so `--graphics vanilla` draws as before.
 What the multisampling levels cost (#1379; the settings page's note gives the first two rows'
 figures in its own words) [observed 2026-11-02: plain release build, i9-14900K, RTX 4070
 (driver 616.56, Vulkan), 1920 × 1080, `--graphics enhanced`, vsync off (`--log-frame-times
-10`), `--play` standing still, `NVFOREVER_HOME` without stored settings, `--msaa N`, 45 s runs]:
+10`), `--play` standing still, `TES4FOREVER_HOME` without stored settings, `--msaa N`, 45 s runs]:
 
 | Place | Off | 2x | 4x | 8x |
 |---|---|---|---|---|
@@ -7521,7 +7521,7 @@ both slices), and a caster can only shade what lies under it seen from the sun.
 | over the slice | 80, 761, 1,767 | 65, 480, 1,549 |
 
 [observed 2026-11-03] Release builds, i9-14900K, RTX 4070, 1920 × 1080, `--graphics enhanced`,
-`--play` standing still, `NVFOREVER_HOME` without stored settings. Each run is 45 s and logs its
+`--play` standing still, `TES4FOREVER_HOME` without stored settings. Each run is 45 s and logs its
 frame time every 10 s; main and this change were interleaved over 3 rounds. One main run at 07:00
 hit a throttled window at 16.67 ms and is left out.
 

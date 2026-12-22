@@ -6,7 +6,7 @@ areas = ["graphics"]
 paths = ["engine/nvforever/src/dlss/**", "crates/nvf-dlss-files/**", "engine/nvforever/src/frame_pace.rs", "engine/nvforever/src/nv_low_latency.rs", "engine/vendor/wgpu-hal/src/vulkan/**"]
 requires = ["NVF_DLSS_DIR"]
 front = true
-env = { WGPU_BACKEND = "vulkan", NVFOREVER_HOME = "dlssg-cap-start-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
+env = { WGPU_BACKEND = "vulkan", TES4FOREVER_HOME = "dlssg-cap-start-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3" }
 args = ["--cell", "Goodsprings", "--play", "--size", "1280x720", "--upscaler", "dlss", "--upscaler-quality", "quality", "--frame-generation", "dlss", "--log-frame-times", "10", "--frame-cap", "144", "--no-voice", "--no-lodgen"]
 run_seconds = 48
 expect = [

@@ -1,15 +1,16 @@
-# Contributing to NVForever
+# Contributing to TES4Forever
 
-Thanks for helping. NVForever is a clean-room reimplementation of the *Fallout: New Vegas*
-engine, so a few rules here are stricter than in most projects. Please read
+Thanks for helping. TES4Forever runs *The Elder Scrolls IV: Oblivion* natively on NVForever's
+clean-room engine and keeps NVForever's clean-room rules, so a few rules here are stricter
+than in most projects. Please read
 **[Clean-room rules](#clean-room-rules)** before you write any code. A pull request that
 breaks them can't be merged, however good it is.
 
 ## Ways to help
 
 - **Report bugs and differences from the original** with the
-  [issue forms](https://github.com/LootJunkieAzza/NVForever/issues/new/choose). Never
-  attach game files. Crash logs from `Documents\My Games\NVForever\logs` are fine. Say which build you ran (Stable or Nightly, and the version line from the pause
+  [issue forms](https://github.com/LootJunkieAzza/TES4Forever/issues/new/choose). Never
+  attach game files. Crash logs from `Documents\My Games\TES4Forever\logs` are fine. Say which build you ran (Stable or Nightly, and the version line from the pause
   menu or launcher).
   Report security problems privately instead: see [SECURITY.md](SECURITY.md).
 - **Fix something or build something.** [docs/status.md](docs/status.md) says what is
@@ -54,7 +55,7 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
    shows that are not in its data files (built-in labels, a terminal's header) are read
    from the load order when it has them. Otherwise a word seen on the original's screen
    in the running game may be used, tagged `[observed: …]` with where it was seen and
-   checked in game; or write NVForever's own wording. Never pull text out of
+   checked in game; or write TES4Forever's own wording. Never pull text out of
    `FalloutNV.exe` or another game binary (strings tools, hex editors, disassemblers,
    memory dumps) or dump the built-in game-setting values in bulk (LEGAL.md).
 6. **Commit no game data.** That means no `.esm`/`.esp`/`.bsa`, meshes, textures, audio,
@@ -62,9 +63,9 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
    dumps and captures made from your copy stay in a private folder outside the
    repository. CI checks this (`game-data-guard`), but don't rely on it. It refuses
    every image except the app's own icons and the vendored Bevy files; an image of
-   NVForever's own is added to its allow-list by path, in the pull request that adds it.
-7. **Don't write into the game.** The NVForever program never writes into the game folder
-   or `Documents\My Games\FalloutNV`. See
+   TES4Forever's own is added to its allow-list by path, in the pull request that adds it.
+7. **Don't write into the game.** The TES4Forever program never writes into the game folder
+   or the original game's own `Documents\My Games` folder (`Oblivion`, `FalloutNV`). See
    [docs/design/install-layout.md](docs/design/install-layout.md).
 8. **Refer to the game's data; don't copy its content** (owner decision 2026-12-07,
    #6538). Naming a record by FormID or EditorID, and code that acts on a vanilla record
@@ -79,7 +80,7 @@ These come from [LEGAL.md](LEGAL.md), which has the full reasoning.
    the engine runs (the Stewie's Tweaks-style settings). If it adds something the game
    doesn't have, such as a new perk, item, minigame or quest, it is content: it goes in a
    code mod, which registers its own records and carries its logic
-   ([docs/design/code-mods.md](docs/design/code-mods.md); NVForever's own content is a
+   ([docs/design/code-mods.md](docs/design/code-mods.md); TES4Forever's own content is a
    first-party code mod, #6540), never hard-coded in the engine.
 10. **Say how an `[observed: FalloutNV.esm …]` fact was read**: the tool (`fnvtool`, the
    G.E.C.K., xEdit) and the record, so a reviewer can check it on their own copy.
@@ -96,11 +97,11 @@ rules ([parity-lab/AGENT.md](parity-lab/AGENT.md)) apply to people too:
 
 ## Before you start: check nobody else has it
 
-Several people and the project's own AI sessions work on NVForever at once. To avoid two
+Several people and the project's own AI sessions work on TES4Forever at once. To avoid two
 people building the same thing:
 
-- **Search the open [pull requests](https://github.com/LootJunkieAzza/NVForever/pulls)
-  (drafts included) and [issues](https://github.com/LootJunkieAzza/NVForever/issues)**
+- **Search the open [pull requests](https://github.com/LootJunkieAzza/TES4Forever/pulls)
+  (drafts included) and [issues](https://github.com/LootJunkieAzza/TES4Forever/issues)**
   for your topic. A draft pull request means the work is under way. An issue labelled
   `in progress` has been claimed.
 - **Claim it.** Comment on the issue that you are taking it (or open one first, if there
@@ -151,15 +152,15 @@ people building the same thing:
    the summaries in the pull request. You need your own copy of the game for these. If
    you don't have one, say so in the pull request and the maintainer will run them.
 
-   **Don't send player reports from development builds.** NVForever can send opt-in
+   **Don't send player reports from development builds.** TES4Forever can send opt-in
    reports to the project's server (docs/design/player-reports.md); they are meant to
    show how *players'* games run. A build of yours, a half-finished change or a test
    session would mix into those numbers (crash rates, performance, which quests players
-   can finish). Runs with `--data` / `NVFOREVER_DATA` and every smoke test never ask and
+   can finish). Runs with `--data` / `TES4FOREVER_DATA` and every smoke test never ask and
    never send. If you start a build of your own like a player would, answer **Not now**
-   to the "Help fix NVForever?" popup, or set `NVF_REPORTS=0` in your environment, or
-   `Send=0` under `[Reports]` in your `NVForever.ini`. To work on reports themselves, run
-   the server locally (LootJunkieAzza/NVForever-Data, `npm run dev:ingest`) and use
+   to the "Help fix TES4Forever?" popup, or set `NVF_REPORTS=0` in your environment, or
+   `Send=0` under `[Reports]` in your `TES4Forever.ini`. To work on reports themselves, run
+   the server locally (LootJunkieAzza/TES4Forever-Data, `npm run dev:ingest`) and use
    `NVF_REPORTS=1 NVF_REPORTS_ENDPOINT=http://127.0.0.1:8787`; a test run never sends to
    the project's server without its own `NVF_REPORTS_ENDPOINT`. A build you make yourself
    never sends to the project's server anyway: only builds from the release workflow do.
@@ -203,7 +204,7 @@ people building the same thing:
 
 ### AI-assisted contributions
 
-Much of NVForever is written with AI coding assistants, so AI-assisted contributions are
+Much of TES4Forever is written with AI coding assistants, so AI-assisted contributions are
 welcome. You are still responsible for every line. Check that the result follows the
 clean-room rules, and never give an assistant leaked or decompiled code as input.
 [CLAUDE.md](CLAUDE.md) holds the standing instructions the project's own sessions follow,
@@ -220,7 +221,7 @@ has one.
 
 ## Licence
 
-NVForever is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). By opening a pull
+TES4Forever is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). By opening a pull
 request you agree that your contribution is licensed under the same terms, that it is
 your own work or you have the right to submit it, and that it follows the clean-room
 rules above.

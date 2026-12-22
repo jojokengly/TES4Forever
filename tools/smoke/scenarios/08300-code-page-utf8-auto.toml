@@ -5,7 +5,7 @@ note = "Run the smoke runner with --data pointing to a private UTF-8-translated 
 areas = ["main-menu", "settings"]
 paths = ["crates/fnv-esm/src/text_guess.rs", "crates/fnv-util/src/lib.rs", "engine/nvforever/src/setup.rs"]
 requires = ["NVF_UTF8_SMOKE_HOME"]
-env = { NVFOREVER_HOME = "{env:NVF_UTF8_SMOKE_HOME}", NVF_CODE_PAGE = "" }
+env = { TES4FOREVER_HOME = "{env:NVF_UTF8_SMOKE_HOME}", NVF_CODE_PAGE = "" }
 args = ["--play", "--menu", "--no-voice"]
 run_seconds = 8
 order = [[

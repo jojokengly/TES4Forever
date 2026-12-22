@@ -10,10 +10,10 @@
 #
 #   powershell -File tools/profile/tracy-tour.ps1 -Tracy C:\tracy -Data "D:\Steam\...\Fallout New Vegas\Data"
 param(
-    # A home whose NVForever.ini has no [Settings]: stored settings win over --size, --msaa,
+    # A home whose TES4Forever.ini has no [Settings]: stored settings win over --size, --msaa,
     # --no-sun-shadows and the rest (docs/design/frame-rate-audit.md §1).
-    [string]$NvfHome = $env:NVFOREVER_HOME,
-    [string]$Exe = "F:/nvf-target/tracy/release/nvforever.exe",
+    [string]$NvfHome = $env:TES4FOREVER_HOME,
+    [string]$Exe = "F:/nvf-target/tracy/release/tes4forever.exe",
     [Parameter(Mandatory)][string]$Tracy,          # folder with tracy-capture.exe and tracy-csvexport.exe
     [string]$Data = $env:NVF_DATA,
     [string]$Cells = "$PSScriptRoot/cells.csv",
@@ -27,7 +27,7 @@ param(
     [switch]$NoCollector                           # leave NVF_PLAY_TEST_PROFILE off (no profile: log lines, less overhead)
 )
 $ErrorActionPreference = "Stop"
-if ($NvfHome) { $env:NVFOREVER_HOME = $NvfHome } else { Write-Warning "no -NvfHome: the stored settings of your NVForever.ini win over this script's arguments" }
+if ($NvfHome) { $env:TES4FOREVER_HOME = $NvfHome } else { Write-Warning "no -NvfHome: the stored settings of your TES4Forever.ini win over this script's arguments" }
 $capture = Join-Path $Tracy "tracy-capture.exe"
 $export = Join-Path $Tracy "tracy-csvexport.exe"
 foreach ($t in $Exe, $capture, $export) { if (-not (Test-Path $t)) { throw "not found: $t" } }

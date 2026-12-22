@@ -4,7 +4,7 @@ source = "#2754: the GPU budget a run reads is kept in the home (cache\\gpu-budg
 areas = ["renderer"]
 paths = ["engine/nvforever/src/memory_budget.rs", "engine/nvforever/src/dlss/mod.rs"]
 # The run after gpu-blocks-small-card in the same home: that run kept the device's own budget, not the test aid's.
-env = { NVFOREVER_HOME = "gpu-blocks-home" }
+env = { TES4FOREVER_HOME = "gpu-blocks-home" }
 args = ["--cell", "GSDocMitchellHouse"]
 run_seconds = 8
 expect = [

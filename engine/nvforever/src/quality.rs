@@ -29,7 +29,7 @@
 //! registered (the issue: "Without the files the row is not shown"). Test aid
 //! [`PRESETS_ENV`] reads them from another folder (the smoke fixtures' made-up files).
 //!
-//! **Kept in `NVForever.ini`** like the other lists, as the name the row reads
+//! **Kept in `TES4Forever.ini`** like the other lists, as the name the row reads
 //! (`quality=Custom`). The rows are kept on their own and are the truth: the stored name
 //! sets nothing at the start, so a test run's command line still wins over the INI row by
 //! row (#1382) [design: #1966 review]. The row names no command-line switch, so the INI read
@@ -1336,7 +1336,7 @@ mod tests {
     #[test]
     fn a_steam_decks_first_start_takes_the_preset_once() {
         let dir = std::env::temp_dir().join(format!("nvf-quality-deck-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let marked = "[Game]\nPath=/games/FNV\nFirstStart=1\n";
         // (Deck, the INI's text before the start, taken)
         for (deck, ini, taken) in [
@@ -1389,7 +1389,7 @@ mod tests {
     #[test]
     fn a_steam_decks_first_start_keeps_the_launchers_rows() {
         let dir = std::env::temp_dir().join(format!("nvf-quality-deck-launcher-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let head = "[Game]\nPath=/games/FNV\nFirstStart=1\n";
         // (the launcher's [Settings] lines, preset taken, anti-aliasing after the start)
         for (rows, taken, aa) in [
@@ -1432,12 +1432,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// #2248: a preset sets its nine rows and writes `NVForever.ini` once, not once per row
+    /// #2248: a preset sets its nine rows and writes `TES4Forever.ini` once, not once per row
     /// (each write cost ~27 ms on the main thread in the measured run).
     #[test]
     fn a_preset_writes_the_ini_once() {
         let dir = std::env::temp_dir().join(format!("nvf-quality-writes-{}", std::process::id()));
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = app(&[("Low", LOW), ("Very High", HIGH)]);

@@ -199,7 +199,7 @@ fn refresh_tells_the_radio_and_music_host_where_a_new_mod_is() {
 
 #[test]
 fn refresh_does_not_name_a_package_removed_from_data() {
-    let data_folder = |home: &EngineHome| home.root.join("NVForever/CodeMods/delta");
+    let data_folder = |home: &EngineHome| home.root.join("TES4Forever/CodeMods/delta");
     let mut run = start_over(true, &[("bravo", true)], |home| {
         let folder = mod_folder(home, "delta");
         fs::create_dir_all(data_folder(home).parent().unwrap()).unwrap();

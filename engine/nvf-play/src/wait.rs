@@ -270,7 +270,6 @@ impl Plugin for WaitPlugin {
                     )
                         .chain()
                         .run_if(in_state(PlayState::Menu)),
-                    oblivion_sleep_levelup_check.run_if(nvf_assets::data::oblivion_game),
                 )
                     .chain()
                     .after(crate::menu::open_menus)
@@ -1151,31 +1150,6 @@ fn spawn_menu(commands: &mut Commands, images: &mut Assets<Image>) {
             }
         });
     });
-}
-
-/// Trigger Oblivion's Level-Up screen upon completing a Bed sleep when the player has
-/// reached `>= 10` Major skill increases (`MAJOR_SKILL_UPS_PER_LEVEL`).
-fn oblivion_sleep_levelup_check(
-    mut ended: MessageReader<RestEnded>,
-    mut script: Option<ResMut<ScriptState>>,
-    mut next_state: Option<ResMut<NextState<PlayState>>>,
-) {
-    let slept = ended.read().any(|e| e.sleep && e.hours > 0);
-    if !slept {
-        return;
-    }
-    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-        let ready = rt.game.player.oblivion.as_ref().is_some_and(|o| {
-            o.major_skill_ups_since_level >= fnv_game::oblivion_rpg::MAJOR_SKILL_UPS_PER_LEVEL
-        });
-        if ready && (rt.game.menu.is_none() || rt.game.menu == Some(crate::script::MENU_SLEEP_WAIT)) {
-            rt.game.open_menu(fnv_game::game::menus::LEVEL_UP);
-            if let Some(ns) = next_state.as_deref_mut() {
-                ns.set(PlayState::Menu);
-            }
-            info!("oblivion sleep: 10+ Major skill-ups reached; opening Level-Up screen");
-        }
-    }
 }
 
 /// Draw the menu when it opens; after that only what changes: the texts, the marker's

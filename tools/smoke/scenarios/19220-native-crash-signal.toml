@@ -8,7 +8,7 @@ paths = ["engine/nvforever/src/native_crash_unix.rs", "engine/nvforever/src/cras
 # (nor on any later change to crash.rs, which is on both paths).
 platforms = ["linux"]
 # The same aid as the Windows check: a write to an unmapped address 5 s after the first frame.
-env = { NVFOREVER_HOME = "native-crash-signal-home", NVF_PLAY_TEST_NATIVE_CRASH = "5" }
+env = { TES4FOREVER_HOME = "native-crash-signal-home", NVF_PLAY_TEST_NATIVE_CRASH = "5" }
 args = ["--cell", "Goodsprings"]
 run_seconds = 30
 # -11: the handler re-raises SIGSEGV, so a crash still reads as a crash.

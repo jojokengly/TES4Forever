@@ -33,14 +33,14 @@ fn zip_has_sorted_mod_manager_paths_and_reproducible_bytes() {
             .map(|name| name.unwrap().into_owned())
             .collect::<Vec<_>>(),
         [
-            "NVForever/CodeMods/hello/codemod.toml",
-            "NVForever/CodeMods/hello/config.toml",
-            "NVForever/CodeMods/hello/mod.wasm",
-            "NVForever/CodeMods/hello/ui/menu.xml",
+            "TES4Forever/CodeMods/hello/codemod.toml",
+            "TES4Forever/CodeMods/hello/config.toml",
+            "TES4Forever/CodeMods/hello/mod.wasm",
+            "TES4Forever/CodeMods/hello/ui/menu.xml",
         ]
     );
     let mut wasm = Vec::new();
-    zip.by_name("NVForever/CodeMods/hello/mod.wasm")
+    zip.by_name("TES4Forever/CodeMods/hello/mod.wasm")
         .unwrap()
         .read_to_end(&mut wasm)
         .unwrap();
@@ -138,7 +138,9 @@ fn package_includes_assets_and_reports_skipped() {
         "scene.blend1",
         "paint.psd",
         "model.bak",
-        "MODEL.BAK",
+        // Upper-case extension under its own name: on a case-insensitive file system
+        // (Windows, macOS) "MODEL.BAK" would be the same file as "model.bak".
+        "OLD.BAK",
     ] {
         fs::write(assets.join(name), b"left out").unwrap();
     }
@@ -151,7 +153,7 @@ fn package_includes_assets_and_reports_skipped() {
             "assets/.DS_Store",
             "assets/.cache",
             "assets/.hidden",
-            "assets/MODEL.BAK",
+            "assets/OLD.BAK",
             "assets/Thumbs.db",
             "assets/desktop.ini",
             "assets/model.bak",
@@ -167,14 +169,14 @@ fn package_includes_assets_and_reports_skipped() {
             .map(|name| name.unwrap().into_owned())
             .collect::<Vec<_>>(),
         [
-            "NVForever/CodeMods/hello/assets/audio/hum.wav",
-            "NVForever/CodeMods/hello/assets/model.glb",
-            "NVForever/CodeMods/hello/codemod.toml",
-            "NVForever/CodeMods/hello/mod.wasm",
+            "TES4Forever/CodeMods/hello/assets/audio/hum.wav",
+            "TES4Forever/CodeMods/hello/assets/model.glb",
+            "TES4Forever/CodeMods/hello/codemod.toml",
+            "TES4Forever/CodeMods/hello/mod.wasm",
         ]
     );
     let mut model = Vec::new();
-    zip.by_name("NVForever/CodeMods/hello/assets/model.glb")
+    zip.by_name("TES4Forever/CodeMods/hello/assets/model.glb")
         .unwrap()
         .read_to_end(&mut model)
         .unwrap();

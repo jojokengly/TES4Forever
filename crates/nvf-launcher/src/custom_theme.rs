@@ -592,7 +592,7 @@ mod tests {
         assert_eq!(lookup(&all, &t.id()), Lookup::Custom(&all[0]));
         assert_eq!(lookup(&all, "custom:hot pink"), Lookup::Custom(&all[0]));
         assert_eq!(lookup(&all, "custom:Gone"), Lookup::Missing("Gone".into()));
-        assert_eq!(lookup(&all, "phosphor"), Lookup::Builtin(&THEMES[2]));
+        assert_eq!(lookup(&all, "phosphor"), Lookup::Builtin(builtin("phosphor")));
         assert_eq!(lookup(&all, "Hot Pink"), Lookup::Builtin(&THEMES[0]));
         assert_eq!(lookup(&all, ""), Lookup::Builtin(&THEMES[0]));
         // The INI keeps what Save & Apply writes.

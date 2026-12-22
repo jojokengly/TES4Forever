@@ -115,7 +115,7 @@ pub const JIP_NAMES: [&str; 1] = ["JIP NVSE Plugin"];
 /// the 9.71–9.75 features (`bRadiationCausesRadioStatic`, `bShowModNameInPerkDescriptions`
 /// live `StewVal`/`StewieGetValue` bindings, `bRememberWeaponAmmos`, `bRunningCostsAP`,
 /// `bBarterCheckActorBuySellFlags`, and modular `Tweaks\INIs`/`Tweaks\GameSettings` with
-/// explicit `NVForever.ini` override precedence) were verified (#3193, ext-version.md §5.1);
+/// explicit `TES4Forever.ini` override precedence) were verified (#3193, ext-version.md §5.1);
 /// ttw_nvse stays at 1, as TTW only asks whether it is there. Higher versions (980–1005)
 /// remain unpromoted until a gated feature requires and verifies them.
 ///

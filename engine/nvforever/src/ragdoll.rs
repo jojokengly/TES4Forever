@@ -977,7 +977,8 @@ pub(crate) fn pose(
         }
         // Guard interior-cell corpses (no terrain heightmap) and exploded/torn live ragdolls
         // so dead NPCs/creatures never sink through dungeon floors or stretch infinitely.
-        if phys.terrain_z(first[0], first[1]).is_none() {
+        // Oblivion only: New Vegas keeps its own rules above and below (TES4Forever #14).
+        if nvf_assets::data::oblivion_game() && phys.terrain_z(first[0], first[1]).is_none() {
             let root_z = globals.get(rig.nodes[0]).map_or(first[2], |g| space::to_game(g.translation())[2]);
             let scale = globals.get(rig.nodes[0]).map_or(1.0, |g| g.affine().matrix3.x_axis.length().max(0.1));
             let cut = phys.world.ragdoll_cut(id);

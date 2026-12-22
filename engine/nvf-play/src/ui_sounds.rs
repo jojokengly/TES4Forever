@@ -904,7 +904,7 @@ pub struct UiSoundsPlugin;
 
 impl Plugin for UiSoundsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HoverSoundGap>().add_systems(Startup, init).add_systems(Update, play.run_if(resource_exists::<UiSounds>).after(PlaySet::Ui).before(PlaySet::Sync)).add_systems(Last, report);
+        app.init_resource::<HoverSoundGap>().add_message::<PlayOblivionUiSfx>().add_systems(Startup, init).add_systems(Update, play.run_if(resource_exists::<UiSounds>).after(PlaySet::Ui).before(PlaySet::Sync)).add_systems(Last, report);
     }
 }
 
@@ -1076,6 +1076,7 @@ mod tests {
             .add_message::<UiSound>()
             .add_message::<PlaySound>()
             .add_message::<crate::sfx::LoopSound>()
+            .add_message::<PlayOblivionUiSfx>()
             .add_systems(Update, play);
         app
     }

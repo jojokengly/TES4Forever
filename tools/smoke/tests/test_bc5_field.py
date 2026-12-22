@@ -28,7 +28,7 @@ class Bc5FieldSetupTests(unittest.TestCase):
             child.write_text(
                 "import json, os\nfrom pathlib import Path\n"
                 "print(json.dumps({'aid': os.environ.get('NVF_PLAY_TEST_BC5_FIELD'), "
-                "'home': str(Path(os.environ['NVFOREVER_HOME']).resolve()), 'cwd': os.getcwd()}))\n",
+                "'home': str(Path(os.environ['TES4FOREVER_HOME']).resolve()), 'cwd': os.getcwd()}))\n",
                 encoding="utf-8")
             if os.name == "nt":
                 exe = out / "record.cmd"

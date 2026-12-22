@@ -11,7 +11,7 @@ How the observations were made (2026-10-10): the file listings of all archives
 records of the ten masters, first with throw-away scripts and then by
 `fnvtool voice coverage` (`fnv.voice.coverage/1`), which reproduces every count below
 and is repeated as a test (`crates/fnv-voice/tests/real_data.rs`, run when
-`NVFOREVER_DATA` is set). No listing, sound or text is kept in the repository.
+`TES4FOREVER_DATA` is set). No listing, sound or text is kept in the repository.
 
 Sources: xEdit record definitions as recorded in `schemas/fnv/gameplay.json` and
 `placed.json` (field names and offsets); RFC 3533 (the Ogg container); the Vorbis I

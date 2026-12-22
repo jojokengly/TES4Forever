@@ -224,7 +224,7 @@ pub(super) fn add(app: &mut App) {
             key: KEY,
             group: super::GROUP_MENUS,
             label: "Offer a restart after changes",
-            note: "On leaving Settings after changing a row that takes effect at the next start, asks to restart NVForever now, in a game saving to a new slot first.",
+            note: "On leaving Settings after changing a row that takes effect at the next start, asks to restart TES4Forever now, in a game saving to a new slot first.",
             switches: "",
             get: |w| w.resource::<RestartPromptSwitch>().0,
             set: |w, on| w.resource_mut::<RestartPromptSwitch>().0 = on,
@@ -445,7 +445,7 @@ fn notes(place: &Place, new_save: Option<&str>, failed: Option<&str>) -> Vec<Str
     match place {
         Place::Game { no_save: None } => {
             if let Some(name) = new_save {
-                out.push(trf("Saving first writes a new save, \"{name}\", and loads it once NVForever has started again; no save is written over.", &[("name", &name)]));
+                out.push(trf("Saving first writes a new save, \"{name}\", and loads it once TES4Forever has started again; no save is written over.", &[("name", &name)]));
             }
             out.push(tr("Restarting without saving opens the main menu: what was not saved is lost.").to_string());
         }
@@ -477,7 +477,7 @@ fn draw(mut commands: Commands, mut p: ResMut<Prompt>, roots: Query<Entity, With
         Stage::Saving { .. } => {
             commands.spawn((PromptRoot, full, form_shade(), GlobalZIndex(FORM_Z))).with_children(|root| {
                 root.spawn((panel, form_panel(), BorderColor::all(dim))).with_children(|p| {
-                    block(p, title, tr("Restart NVForever"), bright);
+                    block(p, title, tr("Restart TES4Forever"), bright);
                     block(p, small, tr("Saving..."), dim);
                 });
             });
@@ -485,8 +485,8 @@ fn draw(mut commands: Commands, mut p: ResMut<Prompt>, roots: Query<Entity, With
         Stage::Asking { place, choices, selected, rows, new_save, failed } => {
             commands.spawn((PromptRoot, full, form_shade(), GlobalZIndex(FORM_Z))).with_children(|root| {
                 root.spawn((panel, form_panel(), BorderColor::all(dim))).with_children(|p| {
-                    block(p, title, tr("Restart NVForever?"), bright);
-                    block(p, small, &trf("These changes take effect when NVForever starts again: {rows}.", &[("rows", &rows.join(", "))]), bright);
+                    block(p, title, tr("Restart TES4Forever?"), bright);
+                    block(p, small, &trf("These changes take effect when TES4Forever starts again: {rows}.", &[("rows", &rows.join(", "))]), bright);
                     for line in notes(place, new_save.as_deref(), failed.as_deref()) {
                         block(p, small, &line, dim);
                     }

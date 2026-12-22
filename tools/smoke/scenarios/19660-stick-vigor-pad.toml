@@ -4,7 +4,7 @@ source = "issue #2313: with a controller the left stick raises and lowers the Vi
 note = "Controller chosen in the settings at 2 s; the Vigor Tester opened at 7 s. RT turns to Strength (10 s); the left stick right raises it (12.5 s), a push held a second raises it once more and does not repeat (13.5 s), left lowers it (15.5 s), D-pad right raises it again (16.5 s). The vigor aid turns to the review page (12 s after the menu opened); the stick down chooses a row (26 s) and right raises it (27 s). Before the fix no stick push changed a value"
 areas = ["chargen", "vigor", "menus", "controller"]
 paths = ["engine/nvf-play/src/pad.rs", "engine/nvf-play/src/chargen/vigor*"]
-env = { NVFOREVER_HOME = "stick-vigor-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "7:menu:1074", NVF_PLAY_TEST_VIGOR = "12:page:review", NVF_PLAY_TEST_KEYS = "10:pad-RT,12.5:pad-Left Stick Right,13.5:pad-Left Stick Right:1.0,15.5:pad-Left Stick Left,16.5:pad-D-Pad Right,26:pad-Left Stick Down,27:pad-Left Stick Right" }
+env = { TES4FOREVER_HOME = "stick-vigor-pad-home", NVF_PLAY_TEST_PAUSE = "1:4", NVF_PLAY_TEST_SETTINGS = "2:device:Controller", NVF_PLAY_TEST_SCRIPT_MENUS = "off", NVF_PLAY_TEST_SCRIPT = "7:menu:1074", NVF_PLAY_TEST_VIGOR = "12:page:review", NVF_PLAY_TEST_KEYS = "10:pad-RT,12.5:pad-Left Stick Right,13.5:pad-Left Stick Right:1.0,15.5:pad-Left Stick Left,16.5:pad-D-Pad Right,26:pad-Left Stick Down,27:pad-Left Stick Right" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 30
 expect = [

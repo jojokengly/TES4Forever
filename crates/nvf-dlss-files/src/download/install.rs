@@ -559,7 +559,7 @@ pub(super) mod tests {
         fs::write(root.join(format!("{STAGING_PREFIX}5")), b"not a folder: kept").unwrap();
         remove_stale(&root, 12, &|pid| pid == 77);
         assert!(!ended.exists(), "an ended run's folder is removed");
-        assert!(running.exists(), "a running NVForever's folder is kept");
+        assert!(running.exists(), "a running TES4Forever's folder is kept");
         assert!(own.exists(), "this process's own is left to Staging::create");
         assert!(other_name.exists() && plain.exists(), "other names are not staging folders");
         assert!(root.join(format!("{STAGING_PREFIX}5")).is_file());

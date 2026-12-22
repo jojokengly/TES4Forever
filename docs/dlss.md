@@ -23,7 +23,7 @@ folder holds), **Download DLSS…**, **Open dlss folder**, NVIDIA's release page
 again**. Download DLSS… shows NVIDIA's licence first and runs the very download the game's
 dialog runs (below; the code is shared, `crates/nvf-dlss-files`): nothing goes online before
 **I accept** is clicked with the mouse, the same eight files, pins and signature checks, and
-the same `dlss` folder beside `nvforever.exe`. The card shows its progress (Cancel download
+the same `dlss` folder beside `tes4forever.exe`. The card shows its progress (Cancel download
 stops it with nothing written); the game uses DLSS from its next start.
 
 ## Getting the files from the settings: Download DLSS…
@@ -87,7 +87,7 @@ download phase changes. Other loader refusals and a successful download in this 
 suppress the offer before probing. If the folder cannot be resolved, the download stays
 offered only when the loader reports missing files, so its dialog can explain the folder error.
 
-The files go into the `dlss` folder beside `nvforever.exe` (or the folder `NVF_DLSS_DIR`
+The files go into the `dlss` folder beside `tes4forever.exe` (or the folder `NVF_DLSS_DIR`
 names), never into the game folder. The game downloads only when you choose Download DLSS…
 and accept: there are no automatic updates and no checks in the background.
 
@@ -99,7 +99,7 @@ guard; a refusal creates nothing and the log says why
 
 [design] The download's test aids, `NVF_PLAY_TEST_DLSS_DOWNLOAD` (including automatic
 acceptance, cancellation and clearing smoke files) and `NVF_DLSS_DOWNLOAD_URL` (a loopback
-server), work only in developer runs with `--data` or `NVFOREVER_DATA`. A normal player run
+server), work only in developer runs with `--data` or `TES4FOREVER_DATA`. A normal player run
 ignores them with one warning in the log.
 
 ## Getting the files by hand
@@ -118,12 +118,12 @@ ignores them with one warning in the log.
    - `nvngx_dlssg.dll`
    - `sl.reflex.dll`
    - `sl.pcl.dll`
-3. Make a folder named `dlss` next to `nvforever.exe` (in the folder NVForever was unpacked
+3. Make a folder named `dlss` next to `tes4forever.exe` (in the folder NVForever was unpacked
    to, not the game folder) and copy the eight files into it:
 
    ```
    NVForever\
-     nvforever.exe
+     tes4forever.exe
      dlss\
        sl.interposer.dll
        sl.common.dll
@@ -162,7 +162,7 @@ it.
   in the `dlss` folder open so that no other program can change, rename or delete it: the files'
   contents cannot be swapped while the game runs. The `dlss` folder must be a real folder and
   each DLL in it a real file, not a link (a symbolic link or junction), or DLSS stays off. The
-  folder is your own, beside `nvforever.exe` and outside the game folder; the folders above it
+  folder is your own, beside `tes4forever.exe` and outside the game folder; the folders above it
   are not checked.
 - **NVIDIA's Streamline** then checks the plugins it loads (`sl.common.dll`, `sl.dlss.dll`) for
   NVIDIA's signature and refuses unsigned ones. The game's log shows it, in lines such as
@@ -227,7 +227,7 @@ DLSS draws (it is dimmed with "DLSS only" otherwise) and takes effect at once.
 
 The letters are the ones NVIDIA gives these presets. NVIDIA's other presets are left out: some
 are withdrawn and the rest fall back to the default. On the command line: `--dlss-model default`
-(or `k`, `l`, `m`, `j`). It is saved as `dlss-model=` in `NVForever.ini` (`dlss-model=K`; the
+(or `k`, `l`, `m`, `j`). It is saved as `dlss-model=` in `TES4Forever.ini` (`dlss-model=K`; the
 earlier spelling `dlss-model=Preset K` still loads); a value that is not one of the five loads
 as Default.
 
@@ -267,7 +267,7 @@ It needs:
   shows each frame as it comes; that is the choice for a G-Sync screen. A frame now and then
   still comes in a little early and tears near the bottom of the screen; to stop that, set
   **Vertical sync: On** for the game in the NVIDIA Control Panel (Manage 3D settings >
-  Program settings > `nvforever.exe`). The driver's vsync works with frame generation where
+  Program settings > `tes4forever.exe`). The driver's vsync works with frame generation where
   the game's own cannot;
 - the game's window in front: while another window is in front, no frames are generated.
 
@@ -300,7 +300,7 @@ game again. The log
 |---|---|
 | DLSS needs Windows | DLSS runs on Windows only. Elsewhere, FSR 3.1 is the upscaler. |
 | DLSS needs the Vulkan renderer | The game was started with another renderer (the `WGPU_BACKEND` variable, for example `dx12`). Start it with Vulkan, the default. |
-| DLSS files missing: choose Download DLSS… in this list, or put them in the dlss folder beside nvforever.exe, then restart | The `dlss` folder is not next to `nvforever.exe`, or one of the four files is not in it. The log names the missing files. Download DLSS… in the same list gets them (above), or copy them by hand. Once all four are there, DLSS reads DLSS (restart). |
+| DLSS files missing: choose Download DLSS… in this list, or put them in the dlss folder beside tes4forever.exe, then restart | The `dlss` folder is not next to `tes4forever.exe`, or one of the four files is not in it. The log names the missing files. Download DLSS… in the same list gets them (above), or copy them by hand. Once all four are there, DLSS reads DLSS (restart). |
 | The dlss folder holds NVIDIA's updater (nvngx_update.exe): remove it, then restart | Delete `nvngx_update.exe` from the `dlss` folder. This is also shown when the folder could not be read. |
 | A file in the dlss folder is not from the tested NVIDIA release (Streamline 2.14.16) | A DLL in the `dlss` folder did not pass NVForever's checks. Every `sl.*.dll` (and `NvLowLatencyVk.dll`) must be exactly the file of Streamline 2.14.16's `bin\x64`, and `sl.interposer.dll` must also carry NVIDIA's signature; besides those, only NVIDIA's `nvngx_*.dll` files may be there, signed by NVIDIA Corporation. Another version, a changed file, an `nvngx_*.dll` without NVIDIA's signature, a DLL that is a link, or any other DLL is refused. The log names the file, and its SHA-256 or signer. Download release 2.14.16 again from NVIDIA's page, copy its files unchanged, and remove any other DLL from the folder. |
 | DLSS did not start (the log says why) | NVIDIA's Streamline would not load or start. The log's `DLSS:` lines say where it stopped. This is also shown when the `dlss` folder itself is a link (a symbolic link or junction) rather than a real folder, or a DLL in it could not be read. |
@@ -333,7 +333,7 @@ device check]. As administrator:
    installed driver.
 2. Save this as `vk_loader_settings.json` (the file must have exactly that name) in a folder
    of your own, for example `C:\ProgramData\NVForever-vk`, with the two paths changed to yours.
-   `app_keys` must be `nvforever.exe`'s full path exactly as it is started, letter case
+   `app_keys` must be `tes4forever.exe`'s full path exactly as it is started, letter case
    included; other programs, and the AMD card's Vulkan for them, are not affected:
 
    ```json
@@ -341,7 +341,7 @@ device check]. As administrator:
      "file_format_version": "1.0.1",
      "settings_array": [
        {
-         "app_keys": ["D:\\NVForever\\nvforever.exe"],
+         "app_keys": ["D:\\NVForever\\tes4forever.exe"],
          "additional_drivers": [
            { "path": "C:\\WINDOWS\\System32\\DriverStore\\FileRepository\\nv_dispi.inf_amd64_<id>\\nv-vk64.json" }
          ],
@@ -374,7 +374,7 @@ is deleted while DLSS is still chosen, the next start draws without upscaling an
 
 ## Settings saved by an earlier build
 
-Earlier builds kept the upscaler in one row, `fsr-upscaling` in `NVForever.ini` (for example
+Earlier builds kept the upscaler in one row, `fsr-upscaling` in `TES4Forever.ini` (for example
 `fsr-upscaling=DLSS Balanced` or `fsr-upscaling=Quality`). Such a line still loads into the two
 rows; once a row is changed, the two rows are saved as `upscaler=` and `upscaler-quality=`, and
 those win over the older line.

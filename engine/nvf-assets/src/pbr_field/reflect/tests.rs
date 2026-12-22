@@ -230,7 +230,7 @@ fn the_comparator_refuses_a_missing_lift_and_a_hue_shift() {
     assert!(chroma_between([10.0, 20.0, 30.0], [30.0, 20.0, 10.0]) > 0.2);
 }
 
-/// The mount pack's home: an explicit, non-empty `NVFOREVER_HOME` only (empty means the
+/// The mount pack's home: an explicit, non-empty `TES4FOREVER_HOME` only (empty means the
 /// player's default home to fnv-install).
 #[test]
 fn the_mount_pack_needs_an_explicit_home() {

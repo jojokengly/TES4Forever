@@ -3,7 +3,7 @@ name = "editor-save-load"
 source = "owner 2026-11-01 (local editor design): the second half: a start with the plugin editor-save-write saved finds the bottle where it was moved"
 areas = ["editor"]
 paths = ["engine/nvf-play/src/editor.rs", "crates/fnv-esm/src/edit.rs", "crates/fnv-install/src/plugins.rs", "engine/nvforever/src/world.rs"]
-env = { NVFOREVER_HOME = "editor-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:0010A202.getpos x;16.5:0010A202.getangle z;17:close" }
+env = { TES4FOREVER_HOME = "editor-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "16:0010A202.getpos x;16.5:0010A202.getangle z;17:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice", "--plugins", "FalloutNV.esm", "DeadMoney.esm", "HonestHearts.esm", "OldWorldBlues.esm", "LonesomeRoad.esm", "GunRunnersArsenal.esm", "ClassicPack.esm", "MercenaryPack.esm", "TribalPack.esm", "CaravanPack.esm", "EditSmoke.esp"]
 run_seconds = 20
 expect = [

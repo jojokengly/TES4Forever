@@ -39,7 +39,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
 PLUGIN = REPO / "tools" / "capture" / "nvf_capture"
-REPO_URL = "https://github.com/LootJunkieAzza/NVForever"
+REPO_URL = "https://github.com/LootJunkieAzza/TES4Forever"
 TARGET = "i686-pc-windows-msvc"
 DLL_NAME = "nvf_capture.dll"
 EXPORTS = ("NVSEPlugin_Query", "NVSEPlugin_Load")

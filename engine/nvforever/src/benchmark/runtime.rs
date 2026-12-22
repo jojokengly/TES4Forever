@@ -148,7 +148,7 @@ pub(super) fn record_settings(world: &mut World) {
         info!(
             "benchmark: a fresh install's settings: {} holds none of the {} graphics and display rows: {}",
             file.map_or_else(
-                || "NVForever.ini (no engine home)".to_owned(),
+                || "TES4Forever.ini (no engine home)".to_owned(),
                 |p| {
                     if p.is_file() {
                         p.display().to_string()

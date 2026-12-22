@@ -4,7 +4,7 @@ source = "issue #6091 (player report): Boone and ED-E opened fire on the Silver 
 note = "silver-rush-intro-customer-flees with the companions: Boone is put beside the player at 2 s and hired by his recruit line (INFO 0x0015F30D) at 3 s; ED-E (EDE1Ref) is enabled at 2 s, put beside the player at 2.5 s and hired by its recruit line (INFO 0x001579C3) at 4 s. The intro plays by itself; the customer's startcombat comes about 50 s in"
 areas = ["followers", "combat", "quests"]
 paths = ["crates/fnv-game/src/awareness.rs", "crates/fnv-game/src/followers.rs"]
-env = { NVFOREVER_HOME = "companion-silver-rush-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:-120:0:0,2:enable:EDE1Ref,2.5:moveto:EDE1Ref:player:120:0:0,3:info:0x0015F30D:CraigBooneREF,4:info:0x001579C3:EDE1Ref" }
+env = { TES4FOREVER_HOME = "companion-silver-rush-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.05", NVF_PLAY_TEST_SCRIPT = "2:moveto:CraigBooneREF:player:-120:0:0,2:enable:EDE1Ref,2.5:moveto:EDE1Ref:player:120:0:0,3:info:0x0015F30D:CraigBooneREF,4:info:0x001579C3:EDE1Ref" }
 args = ["--cell", "FreesideSilverRush", "--pos=2884,-3479,780", "--heading", "45", "--play", "--no-voice", "--no-messages", "--npc-packages", "all"]
 run_seconds = 100
 expect = [

@@ -1,6 +1,6 @@
 [[scenario]]
 name = "ui-mod-tile-drawn"
-source = "[design] ui-tile-tree.md §6.1 (T5 part C): a tile a script injects into HUDMainMenu (InjectUIComponent, a box with a picture from the interface atlas and a text) is drawn over NVForever's HUD; the HUD's own file tiles and code-made copies are not"
+source = "[design] ui-tile-tree.md §6.1 (T5 part C): a tile a script injects into HUDMainMenu (InjectUIComponent, a box with a picture from the interface atlas and a text) is drawn over TES4Forever's HUD; the HUD's own file tiles and code-made copies are not"
 note = "the console injects the tile at 10 s and closes at 10.4 s (the open console is a PlayState::Menu, which hides the HUD and so the tile); the shot at 14 s"
 areas = ["ui", "hud", "console"]
 paths = [
@@ -17,4 +17,4 @@ expect = [
 forbid = [
   { re = 'tiles: HUDMainMenu: [2-9]\d* mod tiles drawn', label = "no tile of the HUD's own file or a code-made copy draws", known_failing = "bench install 2026-11-12: the owner put Just Assorted Mods's loose menus/prefabs/J*/ files in the game's Data, which every run includes in HUDMainMenu (7 more mod tiles: JBT, JDC, JHI, JHM, JLM, JVO, JWH); main the same" }
 ]
-manual = "ui_mod_tile.png: at the left, about a third down, a dark blue box with 'NVF MOD TILE' in white (font 7) and an amber bar along its bottom; NVForever's HUD as on main"
+manual = "ui_mod_tile.png: at the left, about a third down, a dark blue box with 'NVF MOD TILE' in white (font 7) and an amber bar along its bottom; TES4Forever's HUD as on main"

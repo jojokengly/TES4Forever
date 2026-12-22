@@ -93,11 +93,11 @@ pub fn load_lines<'a>(load_order: &[String], units: impl Iterator<Item = (&'a st
         };
         let functions = each_once(&|u| &u.unknown_functions);
         if !functions.is_empty() {
-            out.push(format!("{plugin}: calls {} NVForever does not have (the calls do nothing): {}", plural(functions.len(), "function", "functions"), functions.join(", ")));
+            out.push(format!("{plugin}: calls {} TES4Forever does not have (the calls do nothing): {}", plural(functions.len(), "function", "functions"), functions.join(", ")));
         }
         let enums = each_once(&|u| &u.unknown_enums);
         if !enums.is_empty() {
-            out.push(format!("{plugin}: uses {} NVForever has no code for: {}", plural(enums.len(), "name", "names"), enums.join(", ")));
+            out.push(format!("{plugin}: uses {} TES4Forever has no code for: {}", plural(enums.len(), "name", "names"), enums.join(", ")));
         }
     }
     out
@@ -393,8 +393,8 @@ mod tests {
                 "A.esp: 4 scripts, 3 use the script extender: 2 run from source, 1 does not compile and cannot run",
                 "A.esp: does not compile: script 2 (line 12: syntax)",
                 "A.esp: 1 script has extender bytes and no source text to compile: what the decoder cannot read of them does not run",
-                "A.esp: calls 2 functions NVForever does not have (the calls do nothing): NoSuch, Other",
-                "A.esp: uses 1 name NVForever has no code for: anim_group: Fly",
+                "A.esp: calls 2 functions TES4Forever does not have (the calls do nothing): NoSuch, Other",
+                "A.esp: uses 1 name TES4Forever has no code for: anim_group: Fly",
                 "B.esp: 1 script, 0 use the script extender: 0 run from source, 0 do not compile and cannot run",
                 "C.esp: no scripts",
             ]

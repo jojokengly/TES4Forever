@@ -786,7 +786,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("nvf-mobile-performance-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let mut first = app(true);
         first.insert_resource(SettingsFile(Some(path.clone())));
         assert!(pick(&mut first, PRESET_KEY, "Battery"));
@@ -1031,7 +1031,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("nvf-thermal-settings-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let mut app = app(true);
         app.insert_resource(SettingsFile(Some(path.clone())));
         assert!(pick(&mut app, PRESET_KEY, "Balanced"));
@@ -1127,7 +1127,7 @@ mod tests {
         use std::path::PathBuf;
         let dir = std::env::temp_dir().join(format!("nvf-mobile-list-limit-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&dir).unwrap();
-        let file = File(dir.join("NVForever.ini"));
+        let file = File(dir.join("TES4Forever.ini"));
         let input = "[Settings]\nframe-cap=0.2\nmobile-performance=Battery\nmobile-resolution=50% (FSR)\n[Unrelated]\nkeep=yes\n";
         std::fs::write(&file.0, input).unwrap();
         let mut loaded = app(false);

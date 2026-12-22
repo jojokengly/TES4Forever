@@ -374,7 +374,7 @@ fn codemod_legacy_opt_in_requires_approval_of_the_current_permissions() {
     let home = EngineHome::new(temp.path());
     installed(&home, "legacy-mod", &["ui"], &[]);
     fs::write(
-        home.root.join("NVForever.ini"),
+        home.root.join("TES4Forever.ini"),
         "[CodeMods]\nlegacy-mod=1\n",
     )
     .unwrap();
@@ -409,7 +409,7 @@ fn codemod_unreadable_ini_cannot_restore_a_legacy_opt_in() {
     let home = EngineHome::new(temp.path());
     installed(&home, "legacy-mod", &["ui"], &[]);
     fs::write(
-        home.root.join("NVForever.ini"),
+        home.root.join("TES4Forever.ini"),
         "[CodeMods]\nlegacy-mod=1\n",
     )
     .unwrap();

@@ -44,7 +44,7 @@ pub fn prepare() -> Result<Vec<String>, String> {
         .internal_data_path()
         .ok_or("Android internal files directory is unavailable")?;
     // Before the engine starts any threads. Saves/logs and the imported game are separate.
-    std::env::set_var("NVFOREVER_HOME", files.join("home"));
+    std::env::set_var("TES4FOREVER_HOME", files.join("home"));
     std::env::set_var("NVF_REPORTS", "0");
     std::env::set_var("WGPU_BACKEND", "vulkan");
     // The function catalogue is built into the program (#7897): no file to name.

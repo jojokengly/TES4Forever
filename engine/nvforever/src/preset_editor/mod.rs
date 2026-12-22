@@ -559,7 +559,7 @@ fn apply(world: &mut World, intent: Intent) {
         }
         Intent::Duplicate(name) => {
             let Some(dir) = world.resource::<PresetEditor>().dir.clone() else {
-                return status(world, Some(trf("Could not save: {why}", &[("why", &"no NVForever home")])));
+                return status(world, Some(trf("Could not save: {why}", &[("why", &"no TES4Forever home")])));
             };
             let done = draft::duplicate(&mut world.resource_mut::<TonePresets>(), &dir, &name);
             match done {

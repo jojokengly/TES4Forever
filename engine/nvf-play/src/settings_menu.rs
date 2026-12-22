@@ -1,4 +1,4 @@
-//! The settings page written beside `NVForever.ini` for the launcher
+//! The settings page written beside `TES4Forever.ini` for the launcher
 //! (`nvf_settings_layout::menu`, [`write_menu`]): every tab, category and row as this run's
 //! page lays them out (the registry through the table, `crate::settings_layout`), with each
 //! row's label and note as the page shows them and how it changes (switch, slider and the
@@ -234,7 +234,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut app = app();
-        app.insert_resource(SettingsFile(Some(dir.join("NVForever.ini"))));
+        app.insert_resource(SettingsFile(Some(dir.join("TES4Forever.ini"))));
         let file = dir.join(menu::MENU_FILE);
         write_menu(app.world());
         let text = std::fs::read_to_string(&file).unwrap();
@@ -306,7 +306,7 @@ mod tests {
         // A switch a row names: the row's state is the command line's, the file stays.
         let mut app = app();
         add_setting(&mut app, setting("voice", "Audio", "Dialogue voice").with_switches("--no-voice"));
-        app.insert_resource(SettingsFile(Some(dir.join("NVForever.ini"))));
+        app.insert_resource(SettingsFile(Some(dir.join("TES4Forever.ini"))));
         app.insert_resource(GivenSwitches { given: vec!["--no-voice".into()], win: false });
         write_menu(app.world());
         assert!(!file.exists(), "a switch a row names: not written");
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(full.rows().count(), 8);
         // A run of the same build with a module missing: fewer rows, the file stays.
         let mut less = self::app();
-        less.insert_resource(SettingsFile(Some(dir.join("NVForever.ini"))));
+        less.insert_resource(SettingsFile(Some(dir.join("TES4Forever.ini"))));
         write_menu(less.world());
         assert_eq!(Menu::parse(&std::fs::read_to_string(&file).unwrap()), Some(full.clone()), "fewer rows of the same build: kept");
         // Another build's file (an older version, or another table): replaced.

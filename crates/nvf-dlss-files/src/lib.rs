@@ -111,7 +111,7 @@ pub enum FolderSource {
 /// The folder: `NVF_DLSS_DIR` when set (it must be absolute: Streamline wants absolute plugin
 /// paths [documented: `sl_core_types.h:565`] and the signature check a full path
 /// [documented: `sl_security.h:328-330`]), else `dlss` beside the program (`exe_dir`, the
-/// folder of `nvforever.exe`; the launcher sits beside it in a release).
+/// folder of `tes4forever.exe`; the launcher sits beside it in a release).
 pub fn resolve_folder(dir_var: Option<&std::ffi::OsStr>, exe_dir: Option<&Path>) -> Result<(PathBuf, FolderSource), String> {
     match dir_var.filter(|v| !v.is_empty()) {
         Some(v) => {
@@ -153,7 +153,7 @@ pub fn still_running(pid: u32) -> bool {
         let named = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len) != 0;
         CloseHandle(h);
         let name = String::from_utf16_lossy(&buf[..len as usize]);
-        alive && named && Path::new(&name).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("nvforever"))
+        alive && named && Path::new(&name).file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("tes4forever"))
     }
 }
 

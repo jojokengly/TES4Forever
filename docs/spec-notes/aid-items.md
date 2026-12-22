@@ -526,7 +526,7 @@ Rules (`crates/fnv-game/src/needs.rs`):
   toward the base value SetAV moved; `ModAV`, `DamageAV` and `ForceAV` by 230 each give
   230 and the stage, and a drink then takes 80 off (230 to 150) [observed: batch o43].
 - Turning Hardcore off (SetHardcore 0, or the settings page's Gameplay switch "Hardcore
-  mode", `hardcore` in `NVForever.ini`) also sets the three needs back to 0 at once, so
+  mode", `hardcore` in `TES4Forever.ini`) also sets the three needs back to 0 at once, so
   their stages' effects go with them and the needs start from nothing if it is turned
   on again [design: owner 2026-10-25]. The switch follows the game when a script, the
   console or a loaded save sets Hardcore, and a new game that never set it plays by the

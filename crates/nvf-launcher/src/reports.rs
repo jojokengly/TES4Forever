@@ -11,18 +11,18 @@ use fnv_install::EngineHome;
 use std::path::Path;
 use std::time::Duration;
 
-/// The project's server, as the game's `upload::DEFAULT_ENDPOINT`.
-pub const DEFAULT_ENDPOINT: &str = "https://reports-api.nv-forever.com";
+/// The project's server, as the game's `upload::PROJECT_SERVER` (TES4Forever #3).
+pub const PROJECT_SERVER: Option<&str> = Some("https://reports-api.tes4-forever.com");
 
-/// Where deletions go: `NVF_REPORTS_ENDPOINT`, `[Reports] Endpoint`, else the project's.
-pub fn endpoint(r: &Reports) -> String {
+/// Where deletions go: `NVF_REPORTS_ENDPOINT`, `[Reports] Endpoint`, else the project's;
+/// `None` only in a build with no project server, where nothing was sent anywhere.
+pub fn endpoint(r: &Reports) -> Option<String> {
     std::env::var("NVF_REPORTS_ENDPOINT")
         .ok()
         .filter(|v| !v.trim().is_empty())
         .or_else(|| r.endpoint.clone())
-        .unwrap_or_else(|| DEFAULT_ENDPOINT.to_string())
-        .trim_end_matches('/')
-        .to_string()
+        .or_else(|| PROJECT_SERVER.map(str::to_string))
+        .map(|e| e.trim_end_matches('/').to_string())
 }
 
 /// The installs to delete: the current one (if any) and the past ones.
@@ -48,7 +48,7 @@ fn delete_request(url: &str, token: &str) -> Option<u16> {
         .tls_config(tls)
         .timeout_global(Some(Duration::from_secs(20)))
         .http_status_as_error(false)
-        .user_agent(concat!("NVForever-Launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("TES4Forever-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
     agent.delete(url).header("X-NVF-Build", env!("CARGO_PKG_VERSION")).header("X-NVF-Delete-Token", token).call().ok().map(|r| r.status().as_u16())
@@ -78,7 +78,9 @@ fn delete_all_with(home: &EngineHome, request: impl Fn(&str, &str) -> Option<u16
     }
     let mut failed = 0;
     for (id, token) in &all {
-        if done(request(&format!("{url}/v1/install/{id}"), token)) {
+        // No server: nothing under this ID was sent anywhere, so nothing is asked.
+        let taken = url.as_ref().is_none_or(|url| done(request(&format!("{url}/v1/install/{id}"), token)));
+        if taken {
             let mut r = Reports::load(home);
             r.past.retain(|(i, _)| i != id);
             r.save(home).map_err(|e| format!("deleted on the server, but could not be noted here: {e}"))?;
@@ -144,7 +146,7 @@ mod tests {
         assert!(src.contains("format!(\"{url}/v1/install/{id}\")"), "the game's delete path changed");
         assert!(src.contains("Some(200..=299 | 404 | 410)"), "the game's done statuses changed");
         let up = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/reports/upload.rs")).unwrap();
-        assert!(up.contains(&format!("pub const DEFAULT_ENDPOINT: &str = \"{DEFAULT_ENDPOINT}\";")), "the game's endpoint changed");
+        assert!(up.contains(&format!("pub const PROJECT_SERVER: Option<&str> = {PROJECT_SERVER:?};")), "the game's server changed");
         assert!(up.contains(".header(\"X-NVF-Delete-Token\", delete_token)"), "the game's token header changed");
         let m = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/reports/mod.rs")).unwrap();
         assert!(m.contains("format!(\"{}{}\", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())"), "the game's token form changed");
@@ -204,7 +206,7 @@ mod tests {
     #[test]
     fn a_pending_report_that_cannot_be_removed_is_counted() {
         use std::os::unix::fs::PermissionsExt;
-        let h = home("left", DEFAULT_ENDPOINT, false);
+        let h = home("left", "https://reports.example", false);
         let pending = h.reports().join("pending");
         // A read-only folder: its files cannot be removed (Unix; Windows has no such folder).
         std::fs::set_permissions(&pending, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -223,7 +225,7 @@ mod tests {
     #[test]
     fn a_pending_report_held_open_is_counted() {
         use std::os::windows::fs::OpenOptionsExt;
-        let h = home("held", DEFAULT_ENDPOINT, false);
+        let h = home("held", "https://reports.example", false);
         let file = h.reports().join("pending").join("session-1.json");
         // FILE_SHARE_READ only: others may read it, not delete it.
         let held = std::fs::OpenOptions::new().read(true).share_mode(0x1).open(&file).unwrap();
@@ -237,7 +239,7 @@ mod tests {
     /// #4591: a pending report that cannot be read (its ID unknown) is counted and kept.
     #[test]
     fn an_unreadable_pending_report_is_counted() {
-        let h = home("unreadable", DEFAULT_ENDPOINT, false);
+        let h = home("unreadable", "https://reports.example", false);
         let file = h.reports().join("pending").join("session-3.json");
         std::fs::write(&file, b"{\"install_id\":\"ol").unwrap();
         assert_eq!(delete_all_with(&h, |_, _| Some(204)), Ok(Deleted { ids: 2, left: 1 }));
@@ -267,13 +269,13 @@ mod tests {
 
     #[test]
     fn reports_off_leave_no_id_and_a_refusal_keeps_them() {
-        let h = home("off", DEFAULT_ENDPOINT, false);
+        let h = home("off", "https://reports.example", false);
         assert_eq!(delete_all_with(&h, |_, _| Some(404)), Ok(Deleted { ids: 2, left: 0 }), "404: nothing left under that ID, which is what was asked");
         let r = Reports::load(&h);
         assert_eq!((r.install_id, r.delete_token), (None, None));
         let _ = std::fs::remove_dir_all(&h.root);
 
-        let h = home("refused", DEFAULT_ENDPOINT, true);
+        let h = home("refused", "https://reports.example", true);
         assert!(delete_all_with(&h, |_, _| Some(500)).is_err());
         let r = Reports::load(&h);
         assert_eq!(r.install_id.as_deref(), Some("now"), "kept, to try again");

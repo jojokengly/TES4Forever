@@ -6,7 +6,7 @@ paths = [
   "engine/nvforever/src/terrain.rs", "engine/nvforever/src/terrain.wesl", "engine/nvforever/src/terrain_weights.wesl",
   "engine/nvf-assets/src/pbr_field/ground.rs", "engine/nvf-assets/src/pbr_field/ground/",
 ]
-env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha", NVFOREVER_HOME = "terrain-layer-alpha-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-layer-alpha-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:hold:grazing" }
+env = { NVF_PLAY_TEST_PBR_GROUND_PACK = "alpha", TES4FOREVER_HOME = "terrain-layer-alpha-home", NVF_PLAY_TEST_SHOT_DIR = "terrain-layer-alpha-shots", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_TERRAIN_PARALLAX_AB = "9:hold:grazing" }
 args = ["--pos=-72000,2152,8390", "--heading", "90", "--play", "--no-voice", "--no-messages", "--no-grass", "--hour", "12", "--size", "1280x720", "--graphics-only", "authored-materials,no-eye-adaptation"]
 run_seconds = 35
 timeout = 180

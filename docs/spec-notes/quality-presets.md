@@ -104,7 +104,7 @@ A key that is in neither list is logged as not known and left unused.
 - A missing or unreadable file leaves its preset out of the list and says so once in the
   log (`quality presets: Medium is not offered: medium.ini not found in …`). With none of
   the four, the row is not registered at all (`… the Quality row is not shown`).
-- Kept as `quality=<name>` in `[Settings]` of `NVForever.ini`. The stored name sets
+- Kept as `quality=<name>` in `[Settings]` of `TES4Forever.ini`. The stored name sets
   nothing at the start: the rows are kept on their own and are the truth, so a test run's
   command line still wins over the INI row by row (#1382).
 - Defaults unchanged: nothing changes until the player takes a preset. With the owner's
@@ -225,7 +225,7 @@ offered only when that file was read. The two rows it changes are the original's
 and the two that cost a Steam Deck's GPU most besides multisampling.
 
 [design] **A Steam Deck's first start** (`quality::deck_first_start`): with no
-`NVForever.ini` yet, or one marked `[Game] FirstStart=1` (`fnv_install::FIRST_START_KEY`:
+`TES4Forever.ini` yet, or one marked `[Game] FirstStart=1` (`fnv_install::FIRST_START_KEY`:
 whatever makes a new INI writes it, the first start, `fnvtool setup` and the launcher;
 every start clears it to `0`, on any machine), and the machine a Deck (Linux DMI
 `sys_vendor` and `board_vendor` both `Valve`; test aid `NVF_PLAY_TEST_STEAM_DECK=1|0`
@@ -323,7 +323,7 @@ check or gameplay choice is added.
 and `window_changes` were 0 for every preset and row, so the held house was neither
 rebuilt nor respawned. `setter_ms` followed `ini_write_attempts`: Low 297.8 ms with 10
 writes, Medium 279.9 ms / 8, High 217.2 ms / 8, Very High 168.6 ms / 6, each row alone
-25-37 ms / 1, about 27 ms per write of `NVForever.ini` on the main thread. Low also
+25-37 ms / 1, about 27 ms per write of `TES4Forever.ini` on the main thread. Low also
 asked 57 pipelines and re-marked 732 materials (`range_materials=732`): Low is the
 first edit to take the distance rows below 100%, so the house meshes that had no
 range yet got one and their pipelines were chosen again with the dither. Every

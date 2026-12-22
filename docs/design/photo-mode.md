@@ -94,7 +94,7 @@ changes it. Its rows:
 - **Open Folder**: opens the folder in the system's file manager (Explorer, Finder,
   `xdg-open`); the default folder is made first when it is not there yet.
 
-The choice is kept in NVForever's own settings, `NVForever.ini` `[Photo] Folder` (empty or
+The choice is kept in NVForever's own settings, `TES4Forever.ini` `[Photo] Folder` (empty or
 missing: the default), read again each time photo mode opens. Picking the default folder
 stores no choice, so a moved home takes its photos with it. Camera paths stay in
 `<NVForever home>\Photos\Paths` whatever the photo folder.

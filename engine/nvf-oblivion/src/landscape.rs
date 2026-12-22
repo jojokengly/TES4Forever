@@ -23,11 +23,16 @@ pub fn tree_limit(far: f32) -> f32 {
 }
 
 pub fn far_mesh(path: &str) -> Option<String> {
-    if path.len() < 4 || !path[path.len() - 4..].eq_ignore_ascii_case(".nif") {
+    // By `get`, not slicing: a path ending in a character of several bytes has no `.nif`
+    // and is not cut inside that character (TES4Forever #14).
+    fn tail(s: &str) -> Option<&str> {
+        s.get(s.len().checked_sub(4)?..)
+    }
+    if !tail(path).is_some_and(|t| t.eq_ignore_ascii_case(".nif")) {
         return None;
     }
     let stem = &path[..path.len() - 4];
-    let already_far = stem.len() >= 4 && stem[stem.len() - 4..].eq_ignore_ascii_case("_far");
+    let already_far = tail(stem).is_some_and(|t| t.eq_ignore_ascii_case("_far"));
     (!already_far).then(|| format!("{stem}_far.nif"))
 }
 
@@ -348,11 +353,22 @@ fn installed_tamriel_leaf_cards() {
 
 
 #[test]
+fn far_mesh_names_and_odd_paths() {
+    assert_eq!(far_mesh("Architecture\\Bridge.NIF").as_deref(), Some("Architecture\\Bridge_far.nif"));
+    assert_eq!(far_mesh("rocks\\cliff_far.nif"), None);
+    assert_eq!(far_mesh("rocks\\cliff.dds"), None);
+    // Multi-byte last characters: no panic, no far model.
+    for odd in ["é", "éabc", "aéé", "nif\u{1F600}"] {
+        assert_eq!(far_mesh(odd), None, "{odd}");
+    }
+}
+
+#[test]
 fn installed_frond_supports_and_sprays() {
     let Some(root) = std::env::var_os("NVF_TEST_SPT_DIR") else { return };
     let root = std::path::PathBuf::from(root);
     let largest_face = |g: &fnv_spt::Geometry| {
-        g.indices.chunks_exact(3).map(|face| {
+        g.indices.as_chunks::<3>().0.iter().map(|face| {
             let v = |i: usize| bevy::math::Vec3::from(g.positions[face[i] as usize]);
             (v(1) - v(0)).cross(v(2) - v(0)).length() * 0.5
         }).fold(0.0f32, f32::max)
@@ -361,7 +377,7 @@ fn installed_frond_supports_and_sprays() {
         let bytes = std::fs::read(root.join(format!("{name}.spt"))).unwrap();
         let tree = fnv_spt::Tree::parse(&bytes).unwrap();
         assert!(!tree.fronds.uvs.is_empty());
-        let old = fnv_spt::generate(&tree);
+        let old = fnv_spt::generate::generate_tes4_without_sprays(&tree);
         let new = fnv_spt::generate::generate_tes4(&tree);
         assert_eq!(old.leaves.len(), new.leaves.len());
         assert!(old.leaves.iter().zip(&new.leaves).any(|(a,b)| a.position != b.position), "{name}");

@@ -110,7 +110,7 @@ that call for it, the test aids, the arguments and the log lines expected. Run, 
 building nvforever (and fnvtool, for the tool checks):
 
 ```
-python tools/smoke run --exe <engine target>/release/nvforever.exe --data <Data> --fnvtool <root target>/release/fnvtool.exe
+python tools/smoke run --exe <engine target>/release/tes4forever.exe --data <Data> --fnvtool <root target>/release/fnvtool.exe
 # (--changed origin/main is the default selection; add --checks to run the push checks it lists)
 ```
 

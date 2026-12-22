@@ -28,7 +28,7 @@
 //! mesh beyond its range is culled on the CPU too, and casts no shadow then. At 100% the
 //! range is the open-ended one again, so nothing changes against the sliders' absence.
 //!
-//! The sliders are kept in `NVForever.ini` [Settings] like the page's switches
+//! The sliders are kept in `TES4Forever.ini` [Settings] like the page's switches
 //! (`nvf_play::settings`).
 //!
 //! **The split-screen profile** [design: lower settings while split, so two games and two

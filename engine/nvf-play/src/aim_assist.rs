@@ -32,7 +32,7 @@
 //!   circling or detached camera, an ungrabbed cursor or anything but play has the look
 //!   (the guards of `crate::player`'s look, and VATS: [`Guards`]).
 //! - **Settings** (Controller group of the settings page, kept in `[Settings]` of
-//!   NVForever.ini): `aim-assist` on/off (on), `aim-slowdown` and `aim-lock` strengths
+//!   TES4Forever.ini): `aim-assist` on/off (on), `aim-slowdown` and `aim-lock` strengths
 //!   (0 turns that part off).
 
 use crate::bindings::{Bindings, InputDevice};

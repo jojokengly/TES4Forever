@@ -509,7 +509,9 @@ pub struct PhysWorld {
     stepped_secs: f64,
     /// Water: cell surfaces by area and placed volumes (`crate::water`).
     pub(crate) water: crate::water::Waters,
-    /// When true, buoyancy selects Oblivion's `OblivionHavokMaterial` floating codes.
+    /// When true, Oblivion's rules: buoyancy selects Oblivion's `OblivionHavokMaterial`
+    /// floating codes, and placed objects' ragdolls take contacts from characters
+    /// (`crate::ragdoll`, TES4Forever #14).
     pub oblivion_materials: bool,
     /// The body held by the player's grab (`crate::grab`), driven before every step.
     pub(crate) grip: Option<crate::grab::Grip>,

@@ -165,7 +165,7 @@ class PilotOptions(unittest.TestCase):
         with tempfile.TemporaryDirectory() as raw:
             home = Path(raw)
             self.assertEqual(batch.pilot_options(argparse.Namespace(), home), ["--size", "640x360"])
-            self.assertFalse((home / "NVForever.ini").exists())
+            self.assertFalse((home / "TES4Forever.ini").exists())
 
     def test_low_load_and_explicit_size(self):
         with tempfile.TemporaryDirectory() as raw:
@@ -174,7 +174,7 @@ class PilotOptions(unittest.TestCase):
             self.assertEqual(flags, ["--size", "320x180", "--graphics", "vanilla", "--no-sun-shadows", "--no-grass", "--no-lod"])
             args = argparse.Namespace(size="", low_load=True, fast_voice=True, low_render=True, speed=3.5)
             self.assertEqual(batch.pilot_options(args, home), flags[2:] + ["--pilot-fast-voice", "--pilot-low-render", "--pilot-speed", "3.5"])
-            ini = (home / "NVForever.ini").read_text(encoding="utf-8")
+            ini = (home / "TES4Forever.ini").read_text(encoding="utf-8")
             self.assertIn("anti-aliasing=Off\n", ini)
             self.assertIn("display-sync=off\n", ini)
 
@@ -204,9 +204,9 @@ class PilotOptions(unittest.TestCase):
             self.assertIn("--pilot-fast-voice", game_cmd)
             self.assertIn("--pilot-low-render", game_cmd)
             self.assertEqual(game_cmd[game_cmd.index("--pilot-speed") + 1], "2.0")
-            job_home = Path(game.kwargs["env"]["NVFOREVER_HOME"])
-            self.assertTrue((job_home / "NVForever.ini").is_file())
-            self.assertFalse((home / "NVForever.ini").exists())
+            job_home = Path(game.kwargs["env"]["TES4FOREVER_HOME"])
+            self.assertTrue((job_home / "TES4Forever.ini").is_file())
+            self.assertFalse((home / "TES4Forever.ini").exists())
             if sys.platform == "win32":
                 self.assertEqual(trace.kwargs["creationflags"], game.kwargs["creationflags"])
                 self.assertEqual(game.kwargs["creationflags"], 0x4000)

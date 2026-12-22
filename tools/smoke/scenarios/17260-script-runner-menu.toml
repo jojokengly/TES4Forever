@@ -3,7 +3,7 @@ name = "script-runner-menu"
 source = "issue #1548, docs/spec-notes/ext-script-runner.md §2: behind the main menu only the gr_ files run; the new game's ln_ files wait for New Game"
 areas = ["scripts", "extender", "main-menu"]
 paths = ["crates/fnv-game/src/script_runner.rs", "engine/nvf-play/src/script.rs", "engine/nvf-play/src/main_menu.rs", "tools/smoke/fixtures/script-runner-home/"]
-env = { NVFOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "7" }
+env = { TES4FOREVER_HOME = "{repo}/tools/smoke/fixtures/script-runner-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_MAIN_MENU = "6:new", NVF_PLAY_TEST_INTRO_SKIP = "7" }
 args = ["--play", "--menu", "--no-voice"]
 run_seconds = 14
 expect = [

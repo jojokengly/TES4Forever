@@ -38,7 +38,7 @@ always one click.
 - Shipping pictures. NVForever ships none; pictures players add are their own files, and the docs say
   not to use or share game art (LEGAL.md).
 - An unreadable launcher by default: Simple mode can't make one, and the way back always stays readable.
-- Writing anywhere but the launcher's home (`EngineHome`, the folder of `NVForever.ini`).
+- Writing anywhere but the launcher's home (`EngineHome`, the folder of `TES4Forever.ini`).
 
 ## Phases
 
@@ -53,7 +53,7 @@ Each phase is its own issue and pull request.
 ### Where themes live
 
 - `<home>/themes/<folder>/theme.json` (+ its pictures from phase 2). `<home>` is the launcher's home.
-- `NVForever.ini` `[Launcher] Theme=custom:<folder>`; the built-in ids stay `classic`, `mojave`,
+- `TES4Forever.ini` `[Launcher] Theme=custom:<folder>`; the built-in ids stay `classic`, `mojave`,
   `phosphor`.
 - The player names the theme. The folder is that name with characters a folder can't hold replaced by
   `-`. Refused, with a message: `; # = [ ]`, a leading `.`, a built-in theme's name (ignoring case),
@@ -230,7 +230,7 @@ The look switches (corner, capital headings, glow, scanlines) are untouched by S
 - In the editor: Revert to <built-in>, and a Reset per colour.
 - Deleting the theme in use switches to its built-in and writes the INI first, then frees its pictures
   and closes the editor.
-- By hand: `Theme=classic` in `NVForever.ini` (on the player page).
+- By hand: `Theme=classic` in `TES4Forever.ini` (on the player page).
 
 ### Launcher updates
 
@@ -238,7 +238,7 @@ When the theme in use (at start or on switching to it) had colour slots filled f
 or fails the table where it passed when last saved, a popup says: "This launcher update changed how
 custom themes are drawn. <Theme> may not look right." Buttons: **Switch to <built-in>** (keeps the custom
 theme), **Open the editor** (switches, then opens it), **Keep it**. It shows once per theme per format
-number, recorded in `NVForever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<format>|…`), so dismissing it never rewrites the theme file.
+number, recorded in `TES4Forever.ini` (`[Launcher] ThemeUpdateSeen=<folder>@<format>|…`), so dismissing it never rewrites the theme file.
 
 ### Pictures (phases 2 and 3)
 

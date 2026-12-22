@@ -5,7 +5,7 @@ areas = ["editor"]
 paths = ["engine/nvf-play/src/editor.rs", "engine/nvf-play/src/console.rs", "crates/fnv-game/src/debugger.rs", "crates/fnv-game/src/dialogue.rs", "crates/fnv-game/src/cond.rs"]
 # Sunny Smiles, selected with prid; GREETING, then GOODBYE by Editor ID, then a word that
 # names no topic and one that names a form that is not a topic.
-env = { NVFOREVER_HOME = "editor-home-why", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "15:editor why;16:editor;17:prid SunnyRef;17.5:editor why;18:editor why GOODBYE all;18.5:editor why NoSuchTopic;19:editor why 00000007;20:editor;20.5:close" }
+env = { TES4FOREVER_HOME = "editor-home-why", NVF_PLAY_TEST_EDITOR = "1", NVF_PLAY_TEST_GOTO = "1:-68375:4800:8600", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "15:editor why;16:editor;17:prid SunnyRef;17.5:editor why;18:editor why GOODBYE all;18.5:editor why NoSuchTopic;19:editor why 00000007;20:editor;20.5:close" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700", "--no-voice"]
 run_seconds = 23
 expect = [

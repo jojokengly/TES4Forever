@@ -648,18 +648,10 @@ pub fn streams_by_path(path: &str) -> bool {
         return false;
     }
     let lower = format!("\\{}", path.to_ascii_lowercase());
-    ![
-        "\\pipboy3000\\",
-        "\\landscape\\",
-        "\\landscapelod\\",
-        "\\interface\\",
-        "\\menus\\",
-        "\\menus50\\",
-        "\\menus75\\",
-        "\\menus80\\",
-    ]
-    .iter()
-    .any(|folder| lower.contains(folder))
+    // Oblivion's distant land and menu pictures too (TES4Forever #14).
+    let oblivion: &[&str] =
+        if crate::data::oblivion_game() { &["\\landscapelod\\", "\\menus\\", "\\menus50\\", "\\menus75\\", "\\menus80\\"] } else { &[] };
+    !["\\pipboy3000\\", "\\landscape\\", "\\interface\\"].iter().chain(oblivion).any(|folder| lower.contains(folder))
 }
 
 thread_local! {
@@ -1331,6 +1323,10 @@ fn read_levels(data: &GameData, file: &str, usage: TextureUsage, bc_supported: b
 /// game's loading-screen pictures lie in such folders, docs/spec-notes/loading-screens.md;
 /// a mod's loading screen named elsewhere is cut like a world texture]
 fn keeps_full_size(path: &str) -> bool {
+    // Oblivion's menu folders, in any case (TES4Forever #14); New Vegas as before.
+    if !crate::data::oblivion_game() {
+        return path.contains("\\interface\\");
+    }
     let lower = path.to_ascii_lowercase();
     lower.contains("\\interface\\")
         || lower.contains("\\menus\\")

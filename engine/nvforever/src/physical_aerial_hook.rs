@@ -3,7 +3,7 @@
 //! Standard-library only so `engine/nvf-shader-tests` validates the exact same edit.
 
 pub const IMPORT_ANCHOR: &str = "import bevy_render::maths::{E, powsafe};\n";
-pub const IMPORT_INSERT: &str = "// NVForever physical aerial perspective LUT (nvforever physical_aerial.rs).\n@if(DISTANCE_FOG && NVF_AERIAL_LUT) import nvforever::physical_aerial::nvf_apply_physical_aerial;\n";
+pub const IMPORT_INSERT: &str = "// TES4Forever physical aerial perspective LUT (nvforever physical_aerial.rs).\n@if(DISTANCE_FOG && NVF_AERIAL_LUT) import nvforever::physical_aerial::nvf_apply_physical_aerial;\n";
 pub const AERIAL_FOG_CALL: &str = "        return nvf_aerial(fog_params, input_color, view_to_world, distance, nvf_haze(fog_params, view_to_world, view_world_position, distance, scattering));";
 pub const BEVY_FOG_CALL: &str = "        return package::render::fog::atmospheric_fog(fog_params, input_color, distance, scattering);";
 

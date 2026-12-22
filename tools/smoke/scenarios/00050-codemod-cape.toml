@@ -5,7 +5,7 @@ note = "Build examples/codemods/cape in place, then stage a new home with python
 requires = ["NVF_SMOKE_CODEMOD_CAPE_HOME"]
 areas = ["codemod", "actors", "animation"]
 paths = ["engine/nvforever/src/codemod_visual*", "engine/nvforever/src/nif_mirror.rs", "engine/nvf-assets/src/bone_overrides.rs", "examples/codemods/cape/**", "tools/smoke/tests/test_codemod_cape.py"]
-env = { NVFOREVER_HOME = "{env:NVF_SMOKE_CODEMOD_CAPE_HOME}", NVF_PLAY_TEST_CODEMOD_CAPE = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.additem 01000800 1;11:player.equipitem 01000800;12:ToggleFirstPerson 0;12.5:close;22:ToggleFirstPerson 1;22.5:close" }
+env = { TES4FOREVER_HOME = "{env:NVF_SMOKE_CODEMOD_CAPE_HOME}", NVF_PLAY_TEST_CODEMOD_CAPE = "1", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_CONSOLE = "10:player.additem 01000800 1;11:player.equipitem 01000800;12:ToggleFirstPerson 0;12.5:close;22:ToggleFirstPerson 1;22.5:close" }
 args = ["--play", "--cell", "Goodsprings", "--pos=-68375,4800,8700", "--plugins", "FalloutNV.esm", "NVFCapeSmoke.esp", "--codemod", "{repo}/examples/codemods/cape"]
 run_seconds = 65
 order = [[

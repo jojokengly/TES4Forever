@@ -10,7 +10,7 @@ run_seconds = 42
 expect = [
   { re = 'tiles: StatsMenu General \(Reputation\) from tiles: 1 rows, "[^"]+" selected, value none, .*switch General, device$', min = 2, label = "the file's first mode, one reputation, no number, the switch's word the setting's; and again after R" },
   { text = "tiles: StatsMenu Switch on its tiles", count = 1, label = "the switch through its tile; the physical R does not click it as well" },
-  { re = 'tiles: StatsMenu General \(General\) from tiles: 43 rows, .*karma picture .*karma_[a-z]+\.dds, karma title \S[^,]*, switch Reputation, device$', min = 1, label = "the statistics, the karma's picture, a title from a setting, and NVForever's word on the switch" },
+  { re = 'tiles: StatsMenu General \(General\) from tiles: 43 rows, .*karma picture .*karma_[a-z]+\.dds, karma title \S[^,]*, switch Reputation, device$', min = 1, label = "the statistics, the karma's picture, a title from a setting, and TES4Forever's word on the switch" },
   { re = 'tiles: pointer over StatsMenu/\S*stats_general_container/People Killed \(id -1\)', min = 1, label = "row 2 at y 100 + 2.5 rows, the file's place for this list" },
   { text = "&-s", count = 0, label = "no setting's name left unresolved in what the log says of the page" },
   { re = 'tiles: StatsMenu General \(Reputation\) from tiles: 1 rows, .*reputation picture , switch General', min = 1, label = "nothing on the side until a row is pointed at" },

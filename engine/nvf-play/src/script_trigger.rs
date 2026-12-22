@@ -573,12 +573,9 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     rt.triggers.entered += ch.entered.len() as u64;
     for &(t, a) in &ch.entered {
         bevy::log::info!("script: {} entered trigger {}", who(g, a), g.data.name(t));
-        if is_obl {
-            // TES4 Oblivion block 0x001B (`ON_TRIGGER_LEAVE` numerically in FNV) is `OnTriggerMob`,
-            // which fires when a living actor enters/overlaps the trigger — NEVER on leave!
-            g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
-            g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
-        } else {
+        // Oblivion's blocks run from the loop over who is inside below, which counts this
+        // frame's newcomers too: run here as well, they ran twice (TES4Forever #14).
+        if !is_obl {
             g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
         }
     }
@@ -597,8 +594,10 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
         }
         g.ref_event(t, event::ON_TRIGGER, Some(Value::Ref(a.0)), Some(a));
         if is_obl {
-            // In TES4 Oblivion, `OnTriggerActor` (`0x001A`) and `OnTriggerMob` (`0x001B`)
-            // also fire continuously while an actor overlaps the trigger volume.
+            // [hypothesis] In TES4
+            // Oblivion block 0x001B (`ON_TRIGGER_LEAVE` numerically in FNV) is
+            // `OnTriggerMob`, run while a living actor overlaps the trigger, never on leaving;
+            // `OnTriggerActor` (`0x001A`) likewise runs every frame an actor is inside.
             g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
             g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
         }

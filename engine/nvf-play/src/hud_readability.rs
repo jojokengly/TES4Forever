@@ -169,7 +169,7 @@ mod tests {
         let dir =
             std::env::temp_dir().join(format!("nvf-hud-size-v1-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
-        let path = dir.join("NVForever.ini");
+        let path = dir.join("TES4Forever.ini");
         let start = || {
             let mut app = App::new();
             app.insert_resource(settings::SettingsFile(Some(path.clone())));
@@ -209,7 +209,7 @@ mod tests {
         drop((app, restored));
         std::fs::remove_file(&path).unwrap();
         // The settings writer may retain its own backup; remove only known owned files.
-        for file in ["NVForever.ini.bak", "NVForever.ini.tmp"] {
+        for file in ["TES4Forever.ini.bak", "TES4Forever.ini.tmp"] {
             let p = dir.join(file);
             if p.is_file() {
                 std::fs::remove_file(p).unwrap();

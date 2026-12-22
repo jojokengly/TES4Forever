@@ -342,7 +342,7 @@ class SlotTests(unittest.TestCase):
 
 
 def launch(name: str, home: str | None = None, kind: str = GAME) -> Launch:
-    env = {"NVFOREVER_HOME": home} if home else {}
+    env = {"TES4FOREVER_HOME": home} if home else {}
     return Launch(name, kind, [Scenario(name)], ["--play"], env, 1.0)
 
 
@@ -437,7 +437,7 @@ class ParallelRunTests(unittest.TestCase):
 
     def test_a_home_reader_brings_the_scenarios_that_write_it(self):
         def s(name, home=None):
-            return Scenario(name, env={"NVFOREVER_HOME": home} if home else {})
+            return Scenario(name, env={"TES4FOREVER_HOME": home} if home else {})
         scen = [s("write", "h"), s("read", "h"), s("menus", "h"), s("other"), s("later", "h"),
                 s("fix-a", "{repo}/f"), s("fix-b", "{repo}/f")]
         said = []

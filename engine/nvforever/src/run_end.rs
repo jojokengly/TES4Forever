@@ -1,6 +1,6 @@
 //! Why a run ended, when something outside the game ended it (#2755).
 //!
-//! `nvforever.exe` is a console program, so Windows gives it a console window of its own
+//! `tes4forever.exe` is a console program, so Windows gives it a console window of its own
 //! when it is started from Explorer or the launcher. Closing that window, Ctrl+C or
 //! Ctrl+Break in it, and Windows shutting down, restarting or signing the user out all end
 //! the game with no panic and no dump: its run log just stopped [observed: player reports of

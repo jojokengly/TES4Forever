@@ -5,7 +5,7 @@ note = "Player 1's log only: player 2's game runs in its own process with its ow
 areas = ["coop", "split"]
 paths = ["engine/nvforever/src/split.rs", "engine/nvforever/src/split/**", "engine/nvf-play/src/split_screen.rs", "engine/nvf-coop/src/seam.rs"]
 platforms = ["windows"]
-env = { NVFOREVER_HOME = "split-screen-home" }
+env = { TES4FOREVER_HOME = "split-screen-home" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--split"]
 run_seconds = 60
 expect = [

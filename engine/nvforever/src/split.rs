@@ -2988,9 +2988,9 @@ mod tests {
 
     #[test]
     fn player_2s_console_end_is_read_without_its_colours() {
-        let text = "\u{1b}[2m2026\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m one\n\nerror: the following required arguments were not provided:\n  --play\n\nUsage: nvforever.exe --play --menu\n";
-        assert_eq!(console_tail(text, 3), "error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
-        assert_eq!(console_tail(text, 9), "2026  INFO one | error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
+        let text = "\u{1b}[2m2026\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m one\n\nerror: the following required arguments were not provided:\n  --play\n\nUsage: tes4forever.exe --play --menu\n";
+        assert_eq!(console_tail(text, 3), "error: the following required arguments were not provided: |   --play | Usage: tes4forever.exe --play --menu");
+        assert_eq!(console_tail(text, 9), "2026  INFO one | error: the following required arguments were not provided: |   --play | Usage: tes4forever.exe --play --menu");
         assert_eq!(console_tail("", 3), "(nothing)");
     }
 

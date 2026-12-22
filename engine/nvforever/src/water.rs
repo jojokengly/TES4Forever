@@ -1790,7 +1790,7 @@ mod distant_tests {
         let (mut min_c, mut max_c) = ([255u8; 3], [0u8; 3]);
         let mut diff_rg = 0u64;
         let mut diff_gb = 0u64;
-        for px in data.chunks_exact(4) {
+        for px in data.as_chunks::<4>().0 {
             for ch in 0..3 {
                 min_c[ch] = min_c[ch].min(px[ch]);
                 max_c[ch] = max_c[ch].max(px[ch]);

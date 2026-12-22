@@ -297,7 +297,7 @@ impl UsePipBoy {
     }
 }
 
-/// The setting's key in `NVForever.ini`.
+/// The setting's key in `TES4Forever.ini`.
 pub const SETTING_KEY: &str = "UsePipBoy";
 
 /// The player's Pip-Boy Glove, the hand worn with the Pip-Boy [observed: FalloutNV.esm

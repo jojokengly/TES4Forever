@@ -1150,7 +1150,7 @@ How many fixed steps a second play takes [design: the owner's approved plan,
 `dev/plans/physics-timestep-and-rapier.md` §5 phase 2; `engine/nvf-play/src/phys_rate.rs`].
 
 - **The choice**: the settings page's Physics rate (Display > Screen, `physics-rate` in
-  `[Settings]` of NVForever.ini): 60 (the default, the rate the captures and the parity
+  `[Settings]` of TES4Forever.ini): 60 (the default, the rate the captures and the parity
   lab's goldens were taken at), 120, 144, 160, or Match FPS (the owner's name,
   2026-11-11; Match display before): the frame rate the game holds, from 60 up to a
   ceiling, the frame rate the display's pace allows. The ceiling is the cap in effect (the
@@ -3700,7 +3700,7 @@ HighwayEndCap01 (0x000F0E5B): at (4860, 58950) the navmesh is at z 4201.5, the d
 collision at 4230.95 and the terrain at 4176.00 [observed: `fnvtool nav near`, `fnvtool phys
 cell --drop`, issue #6651]. The slab's collision is a zero-thickness triangle mesh whose deck
 triangles face up and down [observed: issue #6651]. Two things went wrong there
-[observed: `nvforever.exe`, issue #6651]:
+[observed: `tes4forever.exe`, issue #6651]:
 
 - An actor drawn standing without a character (no AI packages, so no character body) at the
   navmesh's height had its feet looked at only downwards (`PhysState::standing_drawn_feet`,

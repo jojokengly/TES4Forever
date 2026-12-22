@@ -290,7 +290,7 @@ def run(a, ctx, run_once, quality):
                                               for name in ("route.txt", "events.json") if (child.out / name).is_file()}
                 manifest["load_order"] = {"requested_masters": ctx.masters, "effective": "unknown",
                                           "identity": "unknown", "reason": "no resolved load-order export"}
-                home_ini = log.with_suffix(".home") / "NVForever.ini"
+                home_ini = log.with_suffix(".home") / "TES4Forever.ini"
                 manifest["home_ini"] = {"initial_requested": manifest.get("ini", {}).get("file", "engine defaults"),
                                         "final": metadata.file_info(home_ini)}
                 executable = manifest.get("artifacts", {}).get("executable")

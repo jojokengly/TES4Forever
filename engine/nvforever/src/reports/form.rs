@@ -758,7 +758,7 @@ fn answer_of(answer: Option<(u16, Vec<u8>)>) -> Result<String, String> {
         413 => Err("Too large for the server: untick the save or the screenshot.".into()),
         429 => Err("The server takes 5 reports a day from one PC. Try again tomorrow.".into()),
         503 => Err("Reports are switched off on the server for now.".into()),
-        403 => Err("This build can no longer send reports; update NVForever.".into()),
+        403 => Err("This build can no longer send reports; update TES4Forever.".into()),
         _ => Err(format!("The server refused it ({status}): {}", text.chars().take(200).collect::<String>())),
     }
 }

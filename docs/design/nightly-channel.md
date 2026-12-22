@@ -137,10 +137,10 @@ no publishing.
 
 ```
 C:\Games\NVForever\                 ← Stable install (unchanged, updater as today)
-  nvforever.exe, nvforever-launcher.exe, …
+  tes4forever.exe, tes4forever-launcher.exe, …
   update\previous\v0.9.1\           ← Stable's one kept previous version (as today)
   nightly\                          ← the Nightly install, created on first switch
-    nvforever.exe, nvforever-launcher.exe, …
+    tes4forever.exe, tes4forever-launcher.exe, …
     update\previous\<last nightly>\ ← at most one earlier nightly, for Roll back
 ```
 
@@ -168,7 +168,7 @@ C:\Games\NVForever\                 ← Stable install (unchanged, updater as to
 
 ## 6. Saves, settings, mods and caches
 
-The home (`Documents\My Games\NVForever`) holds saves, `NVForever.ini`, `plugins.txt`,
+The home (`Documents\My Games\NVForever`) holds saves, `TES4Forever.ini`, `plugins.txt`,
 mods, logs. A nightly may write data a stable build cannot read yet.
 
 - **Saves: kept apart** [design: owner 2026-12-10, #7279]. The nightly reads and writes
@@ -189,7 +189,7 @@ mods, logs. A nightly may write data a stable build cannot read yet.
   `NVF_PLAY_TEST_SAVE_NIGHTLY`).
   Not chosen: one shared save folder with only the warning. It is simpler for players, but
   one bad nightly could break a save the player then loads in Stable.
-- **Settings (`NVForever.ini`), `plugins.txt`, mods: shared.** A nightly may add INI keys; a
+- **Settings (`TES4Forever.ini`), `plugins.txt`, mods: shared.** A nightly may add INI keys; a
   stable build must keep unknown keys and ignore them (to check: the INI writer keeps lines
   it does not know). A row whose value a stable build does not know falls back to its default.
 - **Caches: separate.** `%LOCALAPPDATA%\NVForever\cache\nightly\` for the nightly, because

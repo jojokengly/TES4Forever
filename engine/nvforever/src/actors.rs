@@ -10,7 +10,6 @@
 //! disabled enable parent) are spawned hidden ([`SpawnedDisabled`]), so a script's
 //! Enable can show them through `RefVisual` sync (docs/design/layer5-play.md §4).
 
-#[path = "../../nvf-oblivion/src/oblivion_skin.rs"]
 mod oblivion_skin;
 
 use bevy::ecs::lifecycle::HookContext;

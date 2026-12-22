@@ -15,7 +15,7 @@ A chain is run from its own `given` state on top of a world that has played the 
 false alarms a thin `given` brings, so read a divergence against the chain's notes before
 calling it a bug. A campaign (`--pilot-campaign` alone, chains in story order) has none.
 
-    python tools/smoke/pilot/batch.py --exe <nvforever.exe> --data <Data> --fnvtool <fnvtool.exe> \
+    python tools/smoke/pilot/batch.py --exe <tes4forever.exe> --data <Data> --fnvtool <fnvtool.exe> \
         --home F:/nvf-pilot-home [--jobs 2] [--minutes 30] [--only beyond-the-beef gi-blues]
 
 Player reports stay off: every run passes `--data`.
@@ -244,7 +244,7 @@ def pilot_options(args: argparse.Namespace, home: Path) -> list[str]:
         options += ["--graphics", "vanilla", "--no-sun-shadows", "--no-grass", "--no-lod"]
         # This home belongs to the low-load job. Keep its bootstrap settings predictable
         # across repeated jobs even if a chain changed a graphics setting in the last run.
-        (home / "NVForever.ini").write_text(
+        (home / "TES4Forever.ini").write_text(
             "[Settings]\nanti-aliasing=Off\nsun-shadows=Off\nlight-shadows=Off\n"
             "ambient-occlusion=Off\nbloom=0\nglow=0\nvolumetric-clouds=Off\n"
             "upscaler=Off\nframe-generation=Off\nvoice=0\n"
@@ -360,7 +360,7 @@ class ReuseJob(NamedTuple):
 
 
 def job_environment(home: Path) -> dict[str, str]:
-    env = dict(os.environ, NVFOREVER_HOME=str(home), **AIDS)
+    env = dict(os.environ, TES4FOREVER_HOME=str(home), **AIDS)
     # Muted, as every smoke game: the output device plays silence while the sound runs on
     # as heard (engine/nvf-play/src/audio_out.rs); NVF_PLAY_TEST_MUTE=0 here lets it be heard.
     env.setdefault("NVF_PLAY_TEST_MUTE", "1")

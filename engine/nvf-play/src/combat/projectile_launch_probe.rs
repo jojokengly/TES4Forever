@@ -215,7 +215,7 @@ impl Probe {
 pub(super) fn install(app: &mut App) {
     let Some(edid) = std::env::var_os("NVF_PLAY_TEST_PROJECTILE_LAUNCH") else { return };
     let configured = (|| {
-        let home = std::env::var_os("NVFOREVER_HOME").ok_or("explicit isolated NVFOREVER_HOME required")?;
+        let home = std::env::var_os("TES4FOREVER_HOME").ok_or("explicit isolated TES4FOREVER_HOME required")?;
         let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
         Probe::configured(edid.to_string_lossy().into_owned(), PathBuf::from(home), &cwd)
     })();

@@ -4,7 +4,7 @@ source = "[design, #2200] fresh use switches the saved Input Device, consumes th
 note = "A synthetic pad from NVF_PLAY_TEST_KEYS exercises hardware-state detection; pad A on the Automatic Input Switching row must not turn it off. The second pad press with the opt-out off must not switch. No physical controller required."
 areas = ["main-menu", "save", "controller"]
 paths = ["engine/nvf-play/src/bindings.rs", "engine/nvf-play/src/pad.rs", "engine/nvf-play/src/pad/**", "engine/nvf-play/src/test_aid.rs", "engine/nvf-play/src/pause.rs", "engine/nvf-play/src/settings_view.rs"]
-env = { NVFOREVER_HOME = "controller-switch-on-use-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:26", NVF_PLAY_TEST_SETTINGS = "11:controls,11.5:device:Keyboard and Mouse,12:automatic-input:1,18:automatic-input:0,19:device:Keyboard and Mouse", NVF_PLAY_TEST_KEYS = "13:pad-A:1,16:enter:1,20:pad-A:1", NVF_PLAY_TEST_PAUSE_MENU = "14.5:inspect,17.5:inspect,22:inspect" }
+env = { TES4FOREVER_HOME = "controller-switch-on-use-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:26", NVF_PLAY_TEST_SETTINGS = "11:controls,11.5:device:Keyboard and Mouse,12:automatic-input:1,18:automatic-input:0,19:device:Keyboard and Mouse", NVF_PLAY_TEST_KEYS = "13:pad-A:1,16:enter:1,20:pad-A:1", NVF_PLAY_TEST_PAUSE_MENU = "14.5:inspect,17.5:inspect,22:inspect" }
 args = ["--cell", "Goodsprings", "--play", "--pos=-68375,4800,8700"]
 run_seconds = 28
 expect = [

@@ -70,7 +70,7 @@ Russian install showed is in "Seen in a Russian install" below.
   finds its file [hypothesis: that a localized install's file names use the plugins'
   code page; every vanilla English name is ASCII, the same in all supported code pages].
 - **How it is chosen.** `NVF_CODE_PAGE`, else `[Text] CodePage=` in NVForever's own
-  `NVForever.ini` (1252, 1251, 1250, 936 or UTF-8), else read from the plugins' text, else
+  `TES4Forever.ini` (1252, 1251, 1250, 936 or UTF-8), else read from the plugins' text, else
   Windows-1252 (the English install's, the release this engine targets) [hypothesis].
   No setting of the install names it: a Russian install's `Fallout_default.ini` says
   `sLanguage=ENGLISH` [observed: the owner's Russian install, 2026-11-08]. So the text
@@ -92,7 +92,7 @@ Russian install showed is in "Seen in a Russian install" below.
   plugins chose it. The game's language plugins (`<master>_lang.esp`) are turned on in
   NVForever's plugin list when it first lists them (`fnv_install::plugins`).
   NVForever's own words (`lang/`) follow: a run whose code page is Windows-1251 starts
-  in Russian when `lang/ru.toml` is there and NVForever.ini keeps no `language=`
+  in Russian when `lang/ru.toml` is there and TES4Forever.ini keeps no `language=`
   (`fnv_util::words::follow_code_page`, #1948) [design; hypothesis: 1251 means
   Russian, the one Cyrillic release; 1250, 1252 and 936 name no language].
 - **Each Windows-125x code page maps all 256 bytes** to a character (the WHATWG tables in
@@ -234,7 +234,7 @@ Apple lists PingFang and Hiragino in its [macOS font list](https://support.apple
 
 [design] NVForever enables CJK fallback and wrapping when the game's text uses
 code page 936 or UTF-8, the current interface language is `ko` or `zh`, or `[Interface] CjkFontPath`
-in `NVForever.ini` names a font. Otherwise the interface uses its original fonts
+in `TES4Forever.ini` names a font. Otherwise the interface uses its original fonts
 and wrapping. The Original menu font can use this fallback when the language name
 contains CJK characters. Sharp remains the fallback for names with letters outside
 both the raster code page and the active CJK fallback.

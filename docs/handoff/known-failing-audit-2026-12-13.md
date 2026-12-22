@@ -31,7 +31,7 @@ were checked against those files on origin/main on 2026-12-14 and are unchanged
 ## How to confirm
 
 ```
-python tools/smoke run --exe <engine target>/release/nvforever.exe --data <Data> --only <scenario>…
+python tools/smoke run --exe <engine target>/release/tes4forever.exe --data <Data> --only <scenario>…
 ```
 
 Look for `now passes, drop its known_failing: '<label>'` in the summary. For a random

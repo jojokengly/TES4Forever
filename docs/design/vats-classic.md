@@ -380,7 +380,7 @@ written into it: spec-notes/vats-menu.md.
   for what the queued attacks and the selected part would take off, a weapon's explosion counted
   (`combat::vats_hit_estimate`); the HUD's HP and AP meters. The picture is neither
   darkened nor tinted in the classic style [design: the fork owner 2026-11-10].
-- **The switch**: on unless `[UI] VatsMenuFile=0` is in `NVForever.ini` [design: the
+- **The switch**: on unless `[UI] VatsMenuFile=0` is in `TES4Forever.ini` [design: the
   fork owner's decision, the game's file first]. Upstream's convention is the other
   way round (`[UI] TileMenus=` lists the menus drawn from files, none by default); to
   go upstream this would become a name in that list.

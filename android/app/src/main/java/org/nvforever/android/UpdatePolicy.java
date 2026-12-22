@@ -8,7 +8,7 @@ import java.util.Set;
 
 /** Pure-Java policy checks for in-app GitHub Release APK downloads. */
 final class UpdatePolicy {
-    static final String REPO_DOWNLOADS = "https://github.com/LootJunkieAzza/NVForever/releases/download/";
+    static final String REPO_DOWNLOADS = "https://github.com/LootJunkieAzza/TES4Forever/releases/download/";
     static final long MAX_APK_BYTES = 512L * 1024L * 1024L;
     static final int MAX_REDIRECTS = 5;
 
@@ -62,7 +62,7 @@ final class UpdatePolicy {
 
     /**
      * Allowed HTTPS redirect hosts for launcher metadata requests (`getHttps`):
-     * nv-forever.com (project news/site config), api.github.com (releases API),
+     * tes4-forever.com (project news/site config), api.github.com (releases API),
      * and the pinned GitHub Release download hosts (for SHA256SUMS.txt redirects).
      */
     static boolean isAllowedMetadataRedirectUrl(String url) {
@@ -74,8 +74,8 @@ final class UpdatePolicy {
             String host = uri.getHost();
             if (host == null || host.isEmpty() || uri.getUserInfo() != null) return false;
             String lower = host.toLowerCase(Locale.ROOT);
-            return lower.equals("nv-forever.com")
-                || lower.equals("www.nv-forever.com")
+            return lower.equals("tes4-forever.com")
+                || lower.equals("www.tes4-forever.com")
                 || lower.equals("api.github.com");
         } catch (IllegalArgumentException e) {
             return false;

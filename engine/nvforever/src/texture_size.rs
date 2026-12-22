@@ -6,7 +6,7 @@
 //!
 //! **The run's size is fixed at the start** ([`wanted`]): the test aid `NVF_TEXTURE_SIZE`
 //! (`Full`, `Half`, `Quarter`, or `0`, `1`, `2`) when set, else the row's saved value in
-//! `NVForever.ini`, else Full. Textures are cut as they load and the cache keeps them, so a
+//! `TES4Forever.ini`, else Full. Textures are cut as they load and the cache keeps them, so a
 //! change in the page would leave a mix of sizes: the row keeps the next start's choice
 //! ([`TextureSizeRow`]), as Occlusion culling does.
 //!

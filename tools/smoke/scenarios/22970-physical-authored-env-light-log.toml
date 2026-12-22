@@ -4,7 +4,7 @@ source = "[design, #6467 slice S0] docs/spec-notes/pbr-materials.md \"Measuring 
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/env_light_log.rs", "engine/nvforever/src/physical_ibl.rs", "engine/nvf-assets/src/reflection_cube.rs"]
 requires = ["NVF_SMOKE_DEV_AIDS"]
-env = { NVF_PLAY_TEST_PBR_MOUNT_PACK = "1", NVFOREVER_HOME = "physical-reflect-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_DEBUG_ENV_LIGHT_LOG = "1" }
+env = { NVF_PLAY_TEST_PBR_MOUNT_PACK = "1", TES4FOREVER_HOME = "physical-reflect-home", NVF_PLAY_TEST_GOD = "1", NVF_PLAY_DEBUG_ENV_LIGHT_LOG = "1" }
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--size", "1280x720", "--graphics-only", "physical-pbr,authored-materials,authored-reflections"]
 run_seconds = 20
 timeout = 180

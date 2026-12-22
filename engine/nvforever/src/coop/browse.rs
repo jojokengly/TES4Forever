@@ -197,7 +197,7 @@ mod tests {
     use nvf_signal::wire::BrowseRow;
 
     fn row(code: &str, protocol: u32, hash: &str, km: Option<u32>) -> BrowseRow {
-        BrowseRow { code: code.into(), title: "t".into(), host_name: "h".into(), host_fp: "0123456789abcdef".into(), place: "Goodsprings".into(), players: 2, max_players: 6, locked: false, friendly_fire: false, plugins: 3, region: "OC/AU".into(), km, age: 5, protocol, build: "0.8.1".into(), origin: "lootjunkieazza/nvforever".into(), load_order_hash: hash.into() }
+        BrowseRow { code: code.into(), title: "t".into(), host_name: "h".into(), host_fp: "0123456789abcdef".into(), place: "Goodsprings".into(), players: 2, max_players: 6, locked: false, friendly_fire: false, plugins: 3, region: "OC/AU".into(), km, age: 5, protocol, build: "0.8.1".into(), origin: nvf_signal::wire::OFFICIAL_ORIGIN.into(), load_order_hash: hash.into() }
     }
 
     #[test]

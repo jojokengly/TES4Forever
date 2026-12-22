@@ -96,7 +96,7 @@ impl DataSetup {
     pub fn report(&self) -> Vec<(bool, String)> {
         let mut out = Vec::new();
         if self.by_vortex() {
-            out.push((false, format!("Data was set up by Vortex ({}); NVForever reads the files Vortex put there, linked or not", self.vortex_signs.join(", "))));
+            out.push((false, format!("Data was set up by Vortex ({}); TES4Forever reads the files Vortex put there, linked or not", self.vortex_signs.join(", "))));
         }
         for name in &self.replaced_base {
             out.push((
@@ -113,7 +113,7 @@ impl DataSetup {
             out.push((
                 true,
                 format!(
-                    "{} plugin(s) in Data are off in NVForever's own load order, so they and their archives are not loaded: {}. NVForever does not read Vortex's load order: turn them on in the launcher's Mods page (or in NVForever's plugins.txt)",
+                    "{} plugin(s) in Data are off in TES4Forever's own load order, so they and their archives are not loaded: {}. TES4Forever does not read Vortex's load order: turn them on in the launcher's Mods page (or in TES4Forever's plugins.txt)",
                     self.plugins_off.len(),
                     self.plugins_off.join(", ")
                 ),

@@ -31,7 +31,7 @@ public final class LauncherActivity extends Activity {
         try {
             launcher = new MobileLauncher(this);
         } catch (IOException | org.json.JSONException | LinkageError e) {
-            new android.app.AlertDialog.Builder(this).setTitle("NVForever launcher")
+            new android.app.AlertDialog.Builder(this).setTitle("TES4Forever launcher")
                 .setMessage("Could not open the launcher: " + e.getMessage())
                 .setPositiveButton("Close", (dialog, which) -> finish()).setCancelable(false).show();
         }
@@ -94,7 +94,7 @@ public final class LauncherActivity extends Activity {
             pendingInstallApk = apkFile;
             new android.app.AlertDialog.Builder(this)
                 .setTitle("Allow app updates")
-                .setMessage("Android requires permission for NVForever to install downloaded updates. Enable \"Allow from this source\" on the next screen, then return to continue.")
+                .setMessage("Android requires permission for TES4Forever to install downloaded updates. Enable \"Allow from this source\" on the next screen, then return to continue.")
                 .setPositiveButton("Open settings", (dialog, which) -> {
                     Intent intent = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + getPackageName()));
@@ -141,7 +141,7 @@ public final class LauncherActivity extends Activity {
         if (request != PICK_GAME || result != RESULT_OK || data == null || data.getData() == null) return;
         Uri tree = data.getData();
         if (busy || runningGame()) { launcher.message("Close the game before importing another install."); return; }
-        working(true, "Copying game files. Keep NVForever open until this finishes…");
+        working(true, "Copying game files. Keep TES4Forever open until this finishes…");
         new Thread(() -> {
             File imported = null;
             boolean selected = false;
@@ -166,7 +166,7 @@ public final class LauncherActivity extends Activity {
                 }
                 File home = new File(getFilesDir(), "home");
                 if (!home.isDirectory() && !home.mkdirs()) throw new IOException("Cannot create settings directory");
-                android.util.AtomicFile config = new android.util.AtomicFile(new File(home, "NVForever.ini"));
+                android.util.AtomicFile config = new android.util.AtomicFile(new File(home, "TES4Forever.ini"));
                 FileOutputStream out = null;
                 try {
                     String old = "";

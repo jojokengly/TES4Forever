@@ -1,12 +1,12 @@
 [package]
 name = "nvf-launcher"
-description = "NVForever's launcher: the project's news, Play/Continue and the settings of NVForever.ini in one window (#2708)"
+description = "NVForever's launcher: the project's news, Play/Continue and the settings of TES4Forever.ini in one window (#2708)"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "nvforever-launcher"
+name = "tes4forever-launcher"
 path = "src/main.rs"
 required-features = ["desktop"]
 
@@ -33,7 +33,7 @@ fnv-save = { path = "../fnv-save" }
 # The languages NVForever's own words come in (the Language list), as the game reads them.
 fnv-util = { path = "../fnv-util" }
 # The game's settings menu: its tabs, categories and row order, and the menu file it writes
-# beside NVForever.ini (src/catalog.rs), so the Settings page is the game's.
+# beside TES4Forever.ini (src/catalog.rs), so the Settings page is the game's.
 nvf-settings-layout = { path = "../nvf-settings-layout" }
 nvf-build = { path = "../nvf-build" }
 # DLSS: NVIDIA's licence and the game's own download, checks and folder (src/dlss.rs, #2765).

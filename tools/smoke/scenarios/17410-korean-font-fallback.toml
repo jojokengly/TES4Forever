@@ -5,7 +5,7 @@ note = "After UTF-8 support is merged, set NVF_CJK_SMOKE_HOME to a disposable ho
 areas = ["settings", "ui"]
 paths = ["crates/fnv-font/", "engine/nvf-play/src/cjk_font.rs", "engine/nvf-play/src/loading_look.rs", "engine/nvf-play/src/pause.rs", "tools/smoke/fixtures/korean-lang/"]
 requires = ["NVF_CJK_SMOKE_HOME"]
-env = { NVFOREVER_HOME = "{env:NVF_CJK_SMOKE_HOME}", NVF_CODE_PAGE = "65001", NVF_LANG_DIR = "{repo}/tools/smoke/fixtures/korean-lang", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:20", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,11:menu-font=Original,12:language=한국어,15:menu-font=Sharp", NVF_PLAY_TEST_SHOTS = "14:korean-original.png,17:korean-sharp.png" }
+env = { TES4FOREVER_HOME = "{env:NVF_CJK_SMOKE_HOME}", NVF_CODE_PAGE = "65001", NVF_LANG_DIR = "{repo}/tools/smoke/fixtures/korean-lang", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:20", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,11:menu-font=Original,12:language=한국어,15:menu-font=Sharp", NVF_PLAY_TEST_SHOTS = "14:korean-original.png,17:korean-sharp.png" }
 args = ["--cell", "GSDocMitchellHouse", "--play", "--no-voice", "--no-messages"]
 run_seconds = 20
 expect = [{ text = "interface: CJK fallback font ", count = 1, label = "the configured Korean font is reused across menu modes" }]

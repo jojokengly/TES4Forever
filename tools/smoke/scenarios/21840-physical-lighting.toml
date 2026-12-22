@@ -4,7 +4,7 @@ source = "[design, #3827 part 5, #5131] docs/design/graphics-enhanced.md §3.25 
 areas = ["renderer", "graphics"]
 paths = ["engine/nvforever/src/physical_ibl.rs", "engine/nvforever/src/lights.rs", "engine/nvforever/src/lights/display_shader.rs", "engine/vendor/bevy_pbr/src/render/pbr_functions.wesl", "engine/nvforever/src/reflection_sky.rs", "engine/nvforever/src/fog.rs", "engine/nvforever/src/eye_adapt.rs"]
 args = ["--cell", "Goodsprings", "--play", "--no-voice", "--no-messages", "--hour", "12", "--graphics-only", "physical-pbr"]
-env = { NVFOREVER_HOME = "physical-lighting-home" }
+env = { TES4FOREVER_HOME = "physical-lighting-home" }
 run_seconds = 20
 expect = [
   { text = "physical PBR: on", count = 1, label = "the run's switch is on" },

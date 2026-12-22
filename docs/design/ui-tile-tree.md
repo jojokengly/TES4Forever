@@ -302,7 +302,7 @@ at the same view size). That is the work of each migration task, not guessed up 
    (JAM's meters, a hardcore needs HUD) show up.
 3. **A menu moves to the tile renderer** when it matches the original as well as the
    current code does: compared against the same screenshots as the current spec notes.
-   - Each menu has a switch, `NVForever.ini` `[UI] TileMenus=`, a list of menu names.
+   - Each menu has a switch, `TES4Forever.ini` `[UI] TileMenus=`, a list of menu names.
      [design, #2215] With no key, the default list is
      `StatsMenu,InventoryMenu,RepairMenu,ItemModMenu,MapMenu,QuantityMenu`: the Pip-Boy's
      pages and its quantity prompt use their menu files. An explicit list replaces these

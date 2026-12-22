@@ -1,5 +1,5 @@
 name: Build, setup or tool problem
-description: NVForever will not build, fnvtool setup or another fnvtool command fails, a test or smoke check fails, or Play.ps1 misbehaves.
+description: TES4Forever will not build, fnvtool setup or another fnvtool command fails, a test or smoke check fails, or Play.ps1 misbehaves.
 title: "[Build] "
 labels: ["build"]
 body:

@@ -21,7 +21,7 @@ order = [[
   "settings: item-distance 50%",
   "settings: water-mirror off",
   "settings: glow off",
-  { text = "settings: smooth-terrain Off", label = "Low turns Smooth terrain off, a row of NVForever's own beside the file's (#2864)" },
+  { text = "settings: smooth-terrain Off", label = "Low turns Smooth terrain off, a row of TES4Forever's own beside the file's (#2864)" },
   { text = "quality presets: Low: Smooth terrain Off, from the next start", label = "and says it applies at the next start" },
   { re = 'quality presets: Low from .*quality-presets: 10 row\(s\) set', label = "Low sets its ten rows: the file's nine and Smooth terrain" },
   "settings: quality Low",

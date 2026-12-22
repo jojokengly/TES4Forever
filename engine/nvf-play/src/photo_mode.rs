@@ -584,7 +584,7 @@ pub fn file_safe_place(place: &str) -> String {
 /// second) and a place: "NVForever 2026-11-10 01-23-45 Goodsprings.png".
 pub fn photo_file_name(when: (i32, u32, u32, u32, u32, u32), place: &str) -> String {
     let (y, mo, d, h, mi, s) = when;
-    format!("NVForever {y:04}-{mo:02}-{d:02} {h:02}-{mi:02}-{s:02} {}.png", file_safe_place(place))
+    format!("TES4Forever {y:04}-{mo:02}-{d:02} {h:02}-{mi:02}-{s:02} {}.png", file_safe_place(place))
 }
 
 /// `name` in `dir`, or with " (2)", " (3)" … before the extension when `taken` says a file
@@ -2310,7 +2310,7 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
         match (picked, &default) {
             (Some(dir), Some(default)) => f.take_folder(Some(&dir), default, ini.as_deref()),
             (None, _) => info!("photo folder: the picker was closed; nothing changes"),
-            (Some(_), None) => warn!("photo folder: no NVForever home folder (set NVFOREVER_HOME)"),
+            (Some(_), None) => warn!("photo folder: no TES4Forever home folder (set TES4FOREVER_HOME)"),
         }
     }
     if !f.on {
@@ -2350,7 +2350,7 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
     typed.clear();
     let Some(row) = f.folder_ask.take() else { return };
     let Some(default) = default else {
-        f.say(tr("No NVForever home folder").to_string());
+        f.say(tr("No TES4Forever home folder").to_string());
         return;
     };
     let current = f.folder.clone().unwrap_or_else(|| default.clone());
@@ -2436,7 +2436,7 @@ fn developed(
     };
     let send = room.send.clone();
     let Some(home) = fnv_install::EngineHome::default_root() else {
-        let _ = send.send(Err("no NVForever home folder (set NVFOREVER_HOME)".into()));
+        let _ = send.send(Err("no TES4Forever home folder (set TES4FOREVER_HOME)".into()));
         return;
     };
     // The computer's local time; UTC when its zone can't be read.
@@ -2853,7 +2853,7 @@ fn folder_list_row(f: &PhotoMode, r: FolderRow) -> ListRow {
             let line = match (&f.typing, &f.folder) {
                 (Some(t), _) => format!("{}_", t.text),
                 (None, Some(dir)) => dir.display().to_string(),
-                (None, None) => fnv_install::EngineHome::user().map_or_else(|| tr("No NVForever home folder").to_string(), |h| photos_dir(&h.root).display().to_string()),
+                (None, None) => fnv_install::EngineHome::user().map_or_else(|| tr("No TES4Forever home folder").to_string(), |h| photos_dir(&h.root).display().to_string()),
             };
             let text = if f.typing.is_some() { tr("Typing") } else if f.folder.is_some() { tr("Chosen") } else { tr("Default") };
             (text.to_string(), true, Some(line))
@@ -3031,11 +3031,11 @@ mod tests {
     /// #6642: a saved photo's notice names the file in full, below "Photo saved".
     #[test]
     fn saved_notice_names_the_file() {
-        let path = Path::new("/home/p/NVForever/Photos/NVForever 2026-12-07 13-53-46 Goodsprings.png");
+        let path = Path::new("/home/p/TES4Forever/Photos/TES4Forever 2026-12-07 13-53-46 Goodsprings.png");
         let n = saved_notice(path, false);
         let mut lines = n.lines();
         assert_eq!(lines.next(), Some("Photo saved"));
-        assert_eq!(lines.next(), Some("/home/p/NVForever/Photos/NVForever 2026-12-07 13-53-46 Goodsprings.png"));
+        assert_eq!(lines.next(), Some("/home/p/TES4Forever/Photos/TES4Forever 2026-12-07 13-53-46 Goodsprings.png"));
         assert_eq!(lines.next(), None);
         // #6639: a photo the chosen folder could not take says it went to the default.
         let n = saved_notice(path, true);
@@ -3437,9 +3437,9 @@ mod tests {
 
     #[test]
     fn a_photo_is_named_by_date_time_and_place() {
-        assert_eq!(photo_file_name((2026, 11, 10, 1, 2, 3), "Goodsprings"), "NVForever 2026-11-10 01-02-03 Goodsprings.png");
-        assert_eq!(photo_file_name((2026, 1, 9, 23, 59, 0), "The Strip: Lucky 38?"), "NVForever 2026-01-09 23-59-00 The Strip Lucky 38.png");
-        assert_eq!(photo_file_name((2026, 1, 9, 0, 0, 0), ""), "NVForever 2026-01-09 00-00-00 Unknown.png");
+        assert_eq!(photo_file_name((2026, 11, 10, 1, 2, 3), "Goodsprings"), "TES4Forever 2026-11-10 01-02-03 Goodsprings.png");
+        assert_eq!(photo_file_name((2026, 1, 9, 23, 59, 0), "The Strip: Lucky 38?"), "TES4Forever 2026-01-09 23-59-00 The Strip Lucky 38.png");
+        assert_eq!(photo_file_name((2026, 1, 9, 0, 0, 0), ""), "TES4Forever 2026-01-09 00-00-00 Unknown.png");
     }
 
     #[test]

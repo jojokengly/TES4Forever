@@ -4,7 +4,7 @@ source = "[design] docs/design/sharp-interface.md: the crosshair prompt level wi
 note = "Writes Menu Font Sharp and HUD scale 50% to its own home (sharp-hud-scale-home) for sharp-font-hud-scale, which reads them at its start; run it first and alone"
 areas = ["hud"]
 paths = ["engine/nvf-play/src/reticle.rs"]
-env = { NVFOREVER_HOME = "sharp-hud-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:13", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,11:ui-scale=50%" }
+env = { TES4FOREVER_HOME = "sharp-hud-scale-home", NVF_PLAY_TEST_SCRIPT_MENUS = "0.3", NVF_PLAY_TEST_PAUSE = "10:13", NVF_PLAY_TEST_SETTINGS = "10.5:menu-font=Sharp,11:ui-scale=50%" }
 args = ["--cell", "GSHouseInterior03", "--play", "--no-voice", "--no-messages"]
 run_seconds = 15
 expect = [

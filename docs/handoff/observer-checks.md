@@ -1241,7 +1241,7 @@ The numbers above stay put so links to them hold; each item here gives its own p
 
 78. **What code page and glyphs does a Russian install use?** (P3; fonts.md §2.1, needs a
     Russian install, not the English one.) NVForever reads all 8-bit text in one code page
-    per run (`[Text] CodePage=` in NVForever.ini, or `NVF_CODE_PAGE`; 1252 by default) and
+    per run (`[Text] CodePage=` in TES4Forever.ini, or `NVF_CODE_PAGE`; 1252 by default) and
     draws a letter with the glyph at its code in it. In a Russian install: the bytes of a
     few `FULL` names and dialogue lines (Windows-1251 or something else?); whether its
     `.fnt` files are still 14 632 bytes with Cyrillic glyphs at their 1251 codes; whether

@@ -24,15 +24,15 @@ REPO = Path(__file__).resolve().parents[3]
 
 CHILD = r'''import json, os, sys
 from pathlib import Path
-home = os.environ.get("NVFOREVER_HOME")
-ini = Path(home) / "NVForever.ini" if home else None
+home = os.environ.get("TES4FOREVER_HOME")
+ini = Path(home) / "TES4Forever.ini" if home else None
 lod = Path(home) / "cache" / "lod" if home else None
 print("child receipt " + json.dumps({
     "argv": sys.argv[1:], "cwd": os.getcwd(), "home": home,
     "ini": ini.read_text(encoding="utf-8") if ini and ini.is_file() else None,
     "home_files": sorted(p.name for p in Path(home).iterdir()) if home and Path(home).is_dir() else None,
     "lod_files": sorted(p.name for p in lod.iterdir()) if lod and lod.is_dir() else None,
-    "env": {k: v for k, v in os.environ.items() if k.startswith(("NVF_", "NVFOREVER_"))},
+    "env": {k: v for k, v in os.environ.items() if k.startswith(("NVF_", "TES4FOREVER_"))},
 }))
 if home and os.environ.get("NVF_SMOKE_SELFTEST_WRITE"):
     # As the game does: a setting written into the home's INI, a pipeline cache kept, a
@@ -72,8 +72,8 @@ class FreshIniTests(unittest.TestCase):
 
     def test_only_a_missing_or_empty_home_is_replaced(self):
         self.assertTrue(player.needs_home({}))
-        self.assertTrue(player.needs_home({"NVFOREVER_HOME": ""}))
-        self.assertFalse(player.needs_home({"NVFOREVER_HOME": "own-home"}))
+        self.assertTrue(player.needs_home({"TES4FOREVER_HOME": ""}))
+        self.assertFalse(player.needs_home({"TES4FOREVER_HOME": "own-home"}))
 
 
 class LaunchHomeTests(unittest.TestCase):
@@ -116,7 +116,7 @@ class LaunchHomeTests(unittest.TestCase):
         return json.loads(rows[0])
 
     def test_a_launch_without_a_home_starts_from_a_fresh_install(self):
-        for env in ({"NVF_PLAY_TEST_SCRIPT_MENUS": "0.3"}, {"NVFOREVER_HOME": "", "NVF_PLAY_TEST_SCRIPT_MENUS": "0.3"}, {}):
+        for env in ({"NVF_PLAY_TEST_SCRIPT_MENUS": "0.3"}, {"TES4FOREVER_HOME": "", "NVF_PLAY_TEST_SCRIPT_MENUS": "0.3"}, {}):
             with self.subTest(env=env):
                 receipt = self.run_child(self.launch(env))
                 home = self.out / "player-start.home"
@@ -124,13 +124,13 @@ class LaunchHomeTests(unittest.TestCase):
                 self.assertEqual(receipt["ini"], player.fresh_ini(str(self.data.parent)))
                 self.assertIn(f"Path={self.data.parent}", ini_lines(receipt["ini"]))
                 self.assertIn("FirstStart=1", ini_lines(receipt["ini"]))
-                self.assertEqual(receipt["home_files"], ["NVForever.ini", "cache"])
-                self.assertIn(f"NVFOREVER_HOME={home.absolute()}", (self.out / "player-start.cmd.txt").read_text(encoding="utf-8"))
+                self.assertEqual(receipt["home_files"], ["TES4Forever.ini", "cache"])
+                self.assertIn(f"TES4FOREVER_HOME={home.absolute()}", (self.out / "player-start.cmd.txt").read_text(encoding="utf-8"))
 
     def test_an_inherited_home_does_not_reach_the_launch(self):
-        # Before #7903 a launch without a home ran in whatever NVFOREVER_HOME the shell had,
+        # Before #7903 a launch without a home ran in whatever TES4FOREVER_HOME the shell had,
         # or the machine owner's own home without one.
-        with unittest.mock.patch.dict(os.environ, {"NVFOREVER_HOME": str(self.root / "my real home")}):
+        with unittest.mock.patch.dict(os.environ, {"TES4FOREVER_HOME": str(self.root / "my real home")}):
             receipt = self.run_child(self.launch({}))
         self.assertEqual(Path(receipt["home"]), (self.out / "player-start.home").absolute())
 
@@ -138,7 +138,7 @@ class LaunchHomeTests(unittest.TestCase):
         write = self.launch({"NVF_SMOKE_SELFTEST_WRITE": "1"}, name="writes")
         first = self.run_child(write)
         home = Path(first["home"])
-        self.assertIn("gore-shake=1", (home / "NVForever.ini").read_text(encoding="utf-8"), "the game writes its own INI")
+        self.assertIn("gore-shake=1", (home / "TES4Forever.ini").read_text(encoding="utf-8"), "the game writes its own INI")
         self.assertFalse((home / "cache" / "pipelines").exists(), "the pipeline cache is dropped after the launch")
         self.assertEqual((self.out / "player-cache" / "lod" / "tile.bin").read_text(encoding="utf-8"), "baked",
                          "the LOD cache baked in the home is the shared one")
@@ -156,7 +156,7 @@ class LaunchHomeTests(unittest.TestCase):
         self.assertTrue((self.out / "player-cache" / "lod" / "tile.bin").is_file())
 
     def test_a_scenarios_own_home_is_kept_as_written(self):
-        receipt = self.run_child(self.launch({"NVFOREVER_HOME": "own-home"}))
+        receipt = self.run_child(self.launch({"TES4FOREVER_HOME": "own-home"}))
         self.assertEqual(receipt["home"], "own-home")
         self.assertIsNone(receipt["ini"], "a home the scenario names is not given the fresh INI")
         self.assertFalse((self.out / "player-start.home").exists())
@@ -166,7 +166,7 @@ class LaunchHomeTests(unittest.TestCase):
         # player.DIFFERENCES: the command line's switches and the environment's names.
         receipt = self.run_child(self.launch({"NVF_PLAY_TEST_SCRIPT_MENUS": "0.3"}))
         listed = " ".join(what for what, _ in player.DIFFERENCES)
-        added_env = set(receipt["env"]) - {"NVF_PLAY_TEST_SCRIPT_MENUS", "NVFOREVER_HOME"}
+        added_env = set(receipt["env"]) - {"NVF_PLAY_TEST_SCRIPT_MENUS", "TES4FOREVER_HOME"}
         self.assertEqual(added_env, {runner.MUTE, runner.FROM_SCRIPTS})
         for name in added_env:
             self.assertIn(name, listed)

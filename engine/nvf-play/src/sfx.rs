@@ -966,11 +966,10 @@ fn with_reverb_live(
 
 impl<S: Source> Source for PanDecoder<S> {
     fn current_span_len(&self) -> Option<usize> {
-        if self.reverb.is_some() {
-            return None;
-        }
-        let ch = self.input.channels().get().max(1) as usize;
-        self.input.current_span_len().map(|n| (n / ch) * 2)
+        // No span: the right sample waits in `self.right` between calls, so a length taken
+        // from the input would be one short then (TES4Forever #14; Oblivion's MP3 voices
+        // are decoded to PCM before they get here).
+        None
     }
 
     fn channels(&self) -> ChannelCount {

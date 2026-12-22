@@ -5,7 +5,7 @@
 //! its pick and registers the row.
 //!
 //! **The run's choice is fixed at the start** ([`at_start`]): the row's saved value in
-//! `NVForever.ini` for a run that reads it (`--play`, a benchmark with stored settings), else
+//! `TES4Forever.ini` for a run that reads it (`--play`, a benchmark with stored settings), else
 //! Auto. A change takes effect at the next start: the GPU is chosen once, when the renderer is
 //! made.
 //!
