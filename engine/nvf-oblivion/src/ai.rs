@@ -179,6 +179,13 @@ pub struct OblivionNpcAiState {
     /// Telemetry tag of the navigation backend that produced the active route
     /// (`"classic_pgrd"`, `"hybrid"`, or `"runtime_navmesh"`).
     pub last_route_source: &'static str,
+    /// True while a script `StartConversation` walk-up greet is pending for this NPC
+    /// (`Game::walk_up_greets`), overriding passive Sleep/Sandbox schedules until arrival.
+    pub walk_up_greet_active: bool,
+    /// Elapsed seconds this NPC has spent walking up to the player for a pending
+    /// `StartConversation` greet (caps furniture/door traps so `DisablePlayerControls`
+    /// force-greets such as `Dark08Whodunit` stage 15 never softlock).
+    pub walk_up_greet_elapsed: f32,
 }
 
 impl Default for OblivionNpcAiState {
@@ -232,6 +239,8 @@ impl Default for OblivionNpcAiState {
             cross_cell_dest: None,
             nav_steer_side: 1.0,
             last_route_source: "classic_pgrd",
+            walk_up_greet_active: false,
+            walk_up_greet_elapsed: 0.0,
         }
     }
 }
@@ -247,6 +256,7 @@ pub struct ConsumedAiOutputs {
     pub melee_attacks: Vec<OblivionNpcMeleeAttack>,
     pub package_activations: Vec<(FormId, FormId)>,
     pub door_transitions: Vec<(FormId, u32, [f32; 3])>,
+    pub walk_up_arrivals: Vec<FormId>,
 }
 
 /// Maps `fnv_game::package::PackageType` to `OblivionPackageType`.
@@ -343,6 +353,7 @@ pub fn consume_pending_ai_outputs(state: &mut OblivionAiSystemState) -> Consumed
     let melee_attacks = std::mem::take(&mut state.pending_melee_attacks);
     let package_activations = std::mem::take(&mut state.pending_package_activations);
     let door_transitions = std::mem::take(&mut state.pending_door_transitions);
+    let walk_up_arrivals = std::mem::take(&mut state.pending_walk_up_arrivals);
     for (&id, &disp) in &dispositions {
         if let Some(npc) = state.npcs.get_mut(&id) {
             npc.current_disposition = disp;
@@ -370,6 +381,7 @@ pub fn consume_pending_ai_outputs(state: &mut OblivionAiSystemState) -> Consumed
         melee_attacks,
         package_activations,
         door_transitions,
+        walk_up_arrivals,
     }
 }
 
@@ -404,6 +416,7 @@ pub struct OblivionAiSystemState {
     pub pending_melee_attacks: Vec<OblivionNpcMeleeAttack>,
     pub pending_package_activations: Vec<(FormId, FormId)>,
     pub pending_door_transitions: Vec<(FormId, u32, [f32; 3])>,
+    pub pending_walk_up_arrivals: Vec<FormId>,
     pub applied_linked_pathpoints: BTreeMap<FormId, bool>,
     /// Delayed interior crime alarm `(interior_cell_id, remaining_secs)` so guards never
     /// teleport-pop instantaneously on the theft frame.
@@ -1018,7 +1031,7 @@ pub fn update_escort_cross_door(
 }
 
 /// Returns `true` when `pkg` should cause the NPC to patrol or travel along `PGRD` nodes.
-const fn package_wants_movement(pkg: OblivionPackageType) -> bool {
+pub(crate) const fn package_wants_movement(pkg: OblivionPackageType) -> bool {
     matches!(
         pkg,
         OblivionPackageType::Find
@@ -1032,6 +1045,7 @@ const fn package_wants_movement(pkg: OblivionPackageType) -> bool {
             | OblivionPackageType::Ambush
             | OblivionPackageType::FleeNonCombat
             | OblivionPackageType::CastMagic
+            | OblivionPackageType::Dialogue
     )
 }
 
@@ -1125,6 +1139,7 @@ fn step_scripted_ai_with_planner(
     state.pending_melee_attacks.clear();
     state.pending_package_activations.clear();
     state.pending_door_transitions.clear();
+    state.pending_walk_up_arrivals.clear();
     if let Some(day) = state.current_calendar_day {
         state.sync_calendar_day(day);
     }
@@ -1182,6 +1197,55 @@ fn step_scripted_ai_with_planner(
         let pdz = state.player_pos[2] - npc.pos[2];
         let p_horiz = pdx.hypot(pdy);
         let p_dist_sq = pdx * pdx + pdy * pdy + pdz * pdz;
+
+        // Script `StartConversation` walk-up greet (`Game::walk_up_greets`): briskly
+        // walk the speaker to the player regardless of passive Sleep/Sandbox packages,
+        // and fire `walk_up_arrivals` once within `WALK_UP_REACH` (300u) or after a
+        // 6s same-cell furniture/door timeout so `DisablePlayerControls` force-greets
+        // (e.g. `Dark08Whodunit` stage 15 `000279A2`) never softlock.
+        if npc.walk_up_greet_active && same_cell_as_player && npc.unconscious_timer <= 0.0 {
+            if dt.is_finite() && dt > 0.0 {
+                npc.walk_up_greet_elapsed += dt;
+            }
+            const WALK_UP_REACH_SQ: f32 = 300.0 * 300.0;
+            const WALK_UP_FALLBACK_SECS: f32 = 6.0;
+            if (p_dist_sq.is_finite() && p_dist_sq <= WALK_UP_REACH_SQ)
+                || npc.walk_up_greet_elapsed >= WALK_UP_FALLBACK_SECS
+            {
+                npc.walk_up_greet_active = false;
+                npc.walk_up_greet_elapsed = 0.0;
+                npc.path_waypoints.clear();
+                npc.waypoint_idx = 0;
+                state.pending_walk_up_arrivals.push(id);
+                continue;
+            }
+            if npc.path_waypoints.is_empty() || npc.combat_repath_cooldown <= 0.0 {
+                let (planned, src) =
+                    plan_route(&state.pathgrids, npc.cell_id, npc.pos, state.player_pos);
+                npc.last_route_source = src;
+                let mut waypoints = planned.unwrap_or_else(|| vec![state.player_pos]);
+                if waypoints.last().is_some_and(|w| {
+                    (w[0] - state.player_pos[0]).hypot(w[1] - state.player_pos[1]) > 72.0
+                }) {
+                    waypoints.push(state.player_pos);
+                }
+                npc.path_waypoints = waypoints;
+                npc.waypoint_idx = 0;
+                npc.combat_repath_cooldown = 0.75;
+            }
+            let walk_up_speed = (npc.move_speed * 1.25).max(160.0);
+            let _ = step_along_waypoints(
+                &mut npc.pos,
+                &npc.path_waypoints,
+                &mut npc.waypoint_idx,
+                walk_up_speed,
+                dt,
+                WAYPOINT_ARRIVAL_RADIUS,
+            );
+            continue;
+        } else if !npc.walk_up_greet_active {
+            npc.walk_up_greet_elapsed = 0.0;
+        }
 
         // Hostile combat detection, dynamic pursuit, and melee swing emission.
         if disp == OblivionCombatDisposition::Hostile

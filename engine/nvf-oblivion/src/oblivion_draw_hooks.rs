@@ -489,7 +489,8 @@ pub(super) fn draw_oblivion_chargen(
                 hair_color_idx: m.hair_color_idx,
                 eye_name,
                 face_sliders_pct,
-                race_attributes: sel_race.map_or([40; 8], |r| r.base_attributes),
+                race_attributes: sel_race
+                    .map_or([40, 40, 40, 40, 40, 40, 40, 50], |r| r.base_attributes),
                 magicka_bonus: sel_race.map_or(0, |r| r.magicka_bonus.round() as i32),
             };
             let menu_label = match m.kind {

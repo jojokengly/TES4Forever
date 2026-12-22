@@ -852,13 +852,23 @@ pub fn find_portal_chain(
         }
         let feet = parent.get(&cur).map_or(from.pos, |(_, door)| door.arrival);
         let mut edges: Vec<_> = grid.outgoing(cur, params, nav).collect();
-        // [design] Prefer nearby entrances among equal-hop paths. Include
-        // the final walk only when both endpoints share coordinates.
+        // [design] Prefer unlocked doors over locked doors among equal-hop candidates,
+        // then nearby entrances (including the final walk when endpoints share a space).
         edges.sort_by_cached_key(|&(dst, d)| {
             let dist = |a: [f32; 3], b: [f32; 3]| (a[0]-b[0]).hypot(a[1]-b[1]);
+            let locked_rank: u8 = if !params.owned_doors.contains(&d.door)
+                && nav
+                    .door_locks
+                    .get(&d.door)
+                    .is_some_and(|l| !l.key.is_some_and(|k| params.keys.contains(&k)))
+            {
+                1
+            } else {
+                0
+            };
             let cost = d.door_at.map_or(f32::INFINITY, |p| dist(feet, p))
                 + if dst == goal.space { dist(d.arrival, goal.pos) } else { 0. };
-            (cost.to_bits(), d.door)
+            (locked_rank, cost.to_bits(), d.door)
         });
         for (next, edge) in edges {
             if visited.insert(next) {

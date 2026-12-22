@@ -212,6 +212,10 @@ pub struct OblivionScriptState {
     /// Persistent player-created custom enchantments (Enchanting Altar).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_enchants: Vec<PersistedCustomEnchant>,
+    /// Set when a scripted `Cast` (`AltarNine` / `CUDI`) or Chapel Altar activation cures
+    /// active Oblivion diseases on the player; consumed by `sync_player_passive_diseases` (`B59`).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub pending_disease_cure: bool,
 }
 
 fn is_zero_u8(v: &u8) -> bool {
@@ -253,6 +257,7 @@ impl OblivionScriptState {
             && self.last_ridden_horse.is_none()
             && self.actor_copies.is_empty()
             && self.force_run_actors.is_empty()
+            && !self.pending_disease_cure
             && self.door_default_open.is_empty()
             && self.active_magic_shaders.is_empty()
             && !self.is_vampire
@@ -1259,6 +1264,39 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
                 let _ = g.apply_magic_item(target, spell, subject, false);
             } else {
                 let _ran = g.on_magic_effect_hit_code(target, spell, subject);
+            }
+            // B59: Scripted Oblivion `Cast` spells containing Cure Disease (`CUDI`, e.g.
+            // Chapel `AltarNine` `0x00064C9D` / Wayshrines) must cure active Oblivion diseases
+            // and restore player vitals via `sync_player_passive_diseases`.
+            if target == FormId::PLAYER_REF {
+                let is_altar_nine = spell == crate::oblivion_living_world::FORM_ALTAR_NINE_BLESSING;
+                let has_cudi = is_altar_nine
+                    || g.data
+                        .edid_of
+                        .get(&spell)
+                        .is_some_and(|e| {
+                            e.eq_ignore_ascii_case("AltarNine")
+                                || e.to_ascii_lowercase().contains("curedisease")
+                        })
+                    || g.data.effect_items.get(&spell).is_some_and(|items| {
+                        items.iter().any(|it| {
+                            g.data
+                                .edid_of
+                                .get(&it.effect)
+                                .is_some_and(|e| e.eq_ignore_ascii_case("CUDI"))
+                        })
+                    });
+                if has_cudi {
+                    g.oblivion_scripts.pending_disease_cure = true;
+                    let _ = crate::oblivion_living_world::cure_all_diseases(
+                        &mut g.oblivion_world.vampirism,
+                    );
+                    if let Some(obl) = g.player.oblivion.as_mut() {
+                        obl.health = obl.max_health;
+                        obl.magicka = obl.max_magicka();
+                        obl.fatigue = obl.max_fatigue();
+                    }
+                }
             }
             Some(Ok(Value::Num(1.0)))
         }

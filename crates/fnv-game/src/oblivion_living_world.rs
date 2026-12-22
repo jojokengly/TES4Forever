@@ -249,13 +249,17 @@ pub fn pray_at_chapel_altar_on_game(game: &mut Game<'_>) -> Option<ChapelPrayerO
         return Some(ChapelPrayerOutcome::BlockedByInfamy { infamy, fame });
     }
     let obl = game.player.oblivion.as_mut()?;
-    Some(pray_at_chapel_altar(
+    let outcome = pray_at_chapel_altar(
         &mut game.oblivion_world.chapel_altar,
         infamy,
         fame,
         obl,
         &mut game.oblivion_world.vampirism,
-    ))
+    );
+    if matches!(outcome, ChapelPrayerOutcome::Blessed { .. }) {
+        game.oblivion_scripts.pending_disease_cure = true;
+    }
+    Some(outcome)
 }
 
 /// Phase B single-call dispatch alias for Chapel Altar activation (strictly `is_oblivion()`-gated).

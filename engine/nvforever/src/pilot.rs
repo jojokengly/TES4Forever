@@ -2672,7 +2672,13 @@ fn walk_inner(
                 }
                 None => None,
             };
-            if h.locks.movement || h.in_menu || hdist(feet, w.seen.1) > STUCK_UNITS {
+            let wp_stalled = grid.is_some()
+                && !h.locks.movement
+                && !h.in_menu
+                && w.follower.as_ref().is_some_and(|f| {
+                    w.exterior.waypoint_stalled(p.now, f.leg, f.next, to_target)
+                });
+            if !wp_stalled && (h.locks.movement || h.in_menu || hdist(feet, w.seen.1) > STUCK_UNITS) {
                 w.seen = (p.now, feet);
             } else if let Some((door, own)) = door_near {
                 w.seen = (p.now, feet);
@@ -2687,7 +2693,7 @@ fn walk_inner(
                     remember_scripted_load_door(w, door, here, p.now, h.phys.travel_serial, r.as_ref());
                     info!("pilot: step {}: held up by load door {door:08X}, which leads where the path goes: uses it: {}", p.i, outcome(r.as_ref()));
                 }
-            } else if p.now - w.seen.0 > STUCK_SECS && grid.is_none() && w.replans >= 2 && w.skips < SKIPS {
+            } else if (wp_stalled || p.now - w.seen.0 > STUCK_SECS) && grid.is_none() && w.replans >= 2 && w.skips < SKIPS {
                 // Two jumps and steps aside did not free it: moved on along its own path,
                 // past what it is caught on, as the engine moves a stuck NPC on
                 // (`fnv_nav::Follower::skip_ahead`). Within the leg: never past a door.
@@ -2701,8 +2707,9 @@ fn walk_inner(
                     }
                     None => w.skips = SKIPS,
                 }
-            } else if p.now - w.seen.0 > STUCK_SECS {
+            } else if wp_stalled || p.now - w.seen.0 > STUCK_SECS {
                 w.seen = (p.now, feet);
+                w.exterior.clear_waypoint_progress();
                 // PGRD edges can run through a hinged door. Confirm the actual
                 // blocker before using it, and allow its animation time to clear.
                 if grid.is_some() {
@@ -2718,6 +2725,37 @@ fn walk_inner(
                         let r = h.activate(FormId(door));
                         info!("pilot: step {}: opens PGRD door {door:08X} (locked={locked}): {}", p.i, outcome(r.as_ref()));
                         return Walked::Going;
+                    }
+                    // Local physics RuntimeNavMesh micro-detour around static rocks/walls/curbs
+                    // on PGRD edges before burning a full replan into the identical blocked edge.
+                    if w.replans >= 1 && w.replans < REPLANS {
+                        let openable_doors: Vec<u32> = {
+                            let loaded: Vec<u32> = h.phys.ref_cell.keys().copied().collect();
+                            h.game(|g| nvf_oblivion::pilot::collect_openable_doors_from_refs(g, loaded))
+                                .unwrap_or_default()
+                        };
+                        if w.follower.as_mut().is_some_and(|f| {
+                            nvf_oblivion::pilot::splice_stuck_detour(f, feet, h.phys, &openable_doors)
+                        }) {
+                            w.replans = w.replans.saturating_add(1);
+                            w.stuck_at = Some(feet);
+                            return Walked::Going;
+                        }
+                    }
+                    // After 2 failed physical/detour recoveries on a non-secret static snag,
+                    // advance along the current leg's own verified PGRD waypoints (never past
+                    // a door or secret wall), matching FNV's stuck-NPC skip_ahead recovery.
+                    if w.replans >= 2 && w.skips < SKIPS {
+                        let blocker_is_secret = nvf_oblivion::pilot::forward_blocker_ref(h.phys, feet, dir)
+                            .is_some_and(|id| h.game(|g| nvf_oblivion::pilot::secret_door(g, id)) == Some(true));
+                        if !blocker_is_secret {
+                            if let Some(at) = w.follower.as_mut().and_then(|f| f.skip_ahead(feet, SKIP_UNITS)) {
+                                w.skips += 1;
+                                p.finding("stuck", format!("caught at ({:.0}, {:.0}, {:.0}): moved {SKIP_UNITS:.0} units on along its path, as a stuck NPC is", feet[0], feet[1], feet[2]));
+                                h.put(Place { space: here.space, pos: at });
+                                return Walked::Going;
+                            }
+                        }
                     }
                 }
                 if grid.is_some() && nvf_oblivion::pilot::unstick(h.intent, &mut w.dodge, &mut w.skips, w.replans, p.now) {
@@ -2929,7 +2967,8 @@ fn walk_inner(
     }
     if w.replans > REPLANS {
         let end = w.snapped.unwrap_or(w.goal.pos);
-        if grid.is_none() && here.space == w.goal.space && hdist(feet, end) <= PUT_WITHIN {
+        let same_floor_ok = grid.is_none() || (end[2] - feet[2]).abs() <= 96.0;
+        if same_floor_ok && here.space == w.goal.space && hdist(feet, end) <= PUT_WITHIN {
             p.finding("stuck", format!("could not walk the last {:.0} units to ({:.0}, {:.0}, {:.0}) from ({:.0}, {:.0}, {:.0}) after {REPLANS} new paths: set on the place", hdist(feet, end), end[0], end[1], end[2], feet[0], feet[1], feet[2]));
             h.put(Place { space: w.goal.space, pos: end });
             return Walked::Put;
@@ -2975,12 +3014,17 @@ fn blocking_grid_door(h: &mut Hands, feet: [f32; 3], dir: [f32; 2]) -> Option<u3
     if let Some(hit) = h.phys.ray([feet[0], feet[1], feet[2] + 64.0], [dir[0], dir[1], 0.0], 96.0, filter) {
         if let Owner::Ref { form_id, .. } = hit.owner {
             if h.game(|g| nvf_oblivion::pilot::secret_door(g, form_id)) == Some(true) { return Some(form_id); }
-            if let Some(door) = h.doors.get(form_id) {
-                if door.motion.phase == fnv_collide::anim::DoorPhase::Closed {
-                    if let Some(pl) = fnv_world::placed::placement(h.world.lo, h.world.schema, form_id) {
-                        if !pl.teleport && pl.base.and_then(|b| fnv_world::placed::door_record(h.world.lo, h.world.schema, b)).is_some() {
-                            return Some(form_id);
-                        }
+            let closed_hinged = h
+                .doors
+                .get(form_id)
+                .map_or_else(
+                    || h.sim.world.peek(FormId(form_id)).is_none_or(|s| !s.open),
+                    |door| door.motion.phase == fnv_collide::anim::DoorPhase::Closed,
+                );
+            if closed_hinged {
+                if let Some(pl) = fnv_world::placed::placement(h.world.lo, h.world.schema, form_id) {
+                    if !pl.teleport && pl.base.and_then(|b| fnv_world::placed::door_record(h.world.lo, h.world.schema, b)).is_some() {
+                        return Some(form_id);
                     }
                 }
             }

@@ -581,9 +581,13 @@ fn tick_oblivion_ai(
         }
         // Bridge script `StartConversation` walk-up greets: steer speaker toward player until in talk range.
         if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
-            if rt.game.walk_up_greets.contains_key(&fid) && entry.cell_id == p_cell_sync {
+            let pending_greet = rt.game.walk_up_greets.contains_key(&fid);
+            entry.walk_up_greet_active = pending_greet;
+            if pending_greet && entry.cell_id == p_cell_sync {
                 entry.package_target_cell = Some(p_cell_sync);
                 entry.package_target_pos = Some(p_pos_sync);
+            } else if !pending_greet {
+                entry.walk_up_greet_elapsed = 0.0;
             }
             if rt.game.teleported.contains(&fid) {
                 if let Some(st) = sim_ref.and_then(|s| s.world.peek(fid)) {
@@ -737,6 +741,44 @@ fn tick_oblivion_ai(
         ) {
             nvf_play::script::with_world(rt_mut, sim_mut, |rt| {
                 finish_tes4_package(&mut rt.game, npc_id, pkg_id);
+            });
+        }
+    }
+    // Complete script `StartConversation` walk-up greets once the speaker reaches the player
+    // (or for any unwalked same-cell speaker already within `WALK_UP_REACH`), preventing
+    // `DisablePlayerControls` force-greet softlocks (e.g. `Dark08Whodunit` stage 15).
+    if let (Some(rt_mut), Some(sim_mut)) = (
+        script.as_deref_mut().and_then(|s| s.rt.as_mut()),
+        sim.as_deref_mut(),
+    ) {
+        let mut ready_speakers = consumed.walk_up_arrivals;
+        for &speaker in rt_mut.game.walk_up_greets.keys() {
+            if !ready_speakers.contains(&speaker)
+                && !state.npcs.contains_key(&speaker)
+                && !rt_mut.game.walk_up_far(speaker)
+            {
+                ready_speakers.push(speaker);
+            }
+        }
+        if !ready_speakers.is_empty() {
+            // Sync each arrived speaker's walked position into `SimState` before opening dialogue.
+            for &speaker in &ready_speakers {
+                if let Some(npc) = state.npcs.get(&speaker) {
+                    if let Ok(st) = sim_mut.world.get(speaker) {
+                        st.pos = npc.pos;
+                        st.cell = Some(FormId(npc.cell_id));
+                    }
+                }
+            }
+            nvf_play::script::with_world(rt_mut, sim_mut, |rt| {
+                for speaker in ready_speakers {
+                    if let Some(line) = rt.game.walk_up_arrived(speaker) {
+                        info!(
+                            "oblivion_ai: walk-up StartConversation arrived for 0x{:08X} (line=0x{:08X})",
+                            speaker.0, line.0
+                        );
+                    }
+                }
             });
         }
     }

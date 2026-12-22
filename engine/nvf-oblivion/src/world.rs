@@ -939,6 +939,17 @@ pub fn resolve_horse_attach_bone(available_bones: &[&str]) -> &'static str {
 /// Seated rider eye height above horse ground origin when mounted (`B58`).
 pub const HORSE_RIDER_SEATED_EYE_HEIGHT: f32 = 148.0;
 
+/// Authored `ActorParent` node offset (`[x, y, z]` in game units, child of `Bip02 Spine2`)
+/// from `meshes\creatures\horse\skeleton.nif` (`B58`).
+///
+/// In 2006 Oblivion, the mounted player's actor world position (`Player::feet`) stays at
+/// `horse_origin` (`delta = 0`), while the 3rd-person rider rig is mounted at `ActorParent`
+/// (`z = +55.06u`) so `meshes\creatures\horse\*.kf`'s `Bip01 NonAccum` (`z = +71.51u`)
+/// seats the rider's pelvis at `z = 126.57u` squarely on top of the saddle (`Bip02 Spine1`
+/// spine centerline at `99.68u`), with legs straddling the flanks instead of clipping under
+/// the horse's belly.
+pub const HORSE_ACTOR_PARENT_OFFSET: [f32; 3] = [0.39, -0.01, 55.06];
+
 /// Computes the player root (`Player::feet`) world position when mounted on a horse (`B58`).
 ///
 /// In original 2006 Oblivion, the mounted player's root origin matches the horse's root origin

@@ -42,19 +42,23 @@ impl PathGrids {
         self.buckets.values().flatten().map(|&i| self.nodes[i])
     }
     /// Nearest enabled point in `p.space` anywhere in the loaded grid, preferring
-    /// connected PGRD nodes and using a vertical-tolerant metric for underwater or
-    /// elevated targets (`MS22`, `Alteration`, interior balconies).
+    /// connected PGRD nodes (and same-floor nodes within `|dz| <= 128u` in multi-level
+    /// interiors) and using a vertical-tolerant metric for underwater or elevated targets.
     pub fn nearest_point_any(&self, p: Place) -> Option<Place> {
         if !p.pos.iter().all(|v| v.abs() < crate::graph::MAX_COORD) {
             return None;
         }
         let metric = |q: [f32; 3]| (q[0] - p.pos[0]).hypot(q[1] - p.pos[1]).hypot((q[2] - p.pos[2]) * 0.25);
-        let best_of = |connected_only: bool| {
+        let best_of = |connected_only: bool, same_floor_only: bool| {
             self.buckets
                 .values()
                 .flatten()
                 .copied()
-                .filter(|&i| self.nodes[i].space == p.space && (!connected_only || self.connected[i]))
+                .filter(|&i| {
+                    self.nodes[i].space == p.space
+                        && (!connected_only || self.connected[i])
+                        && (!same_floor_only || (self.nodes[i].pos[2] - p.pos[2]).abs() <= 128.0)
+                })
                 .min_by(|&a, &b| {
                     metric(self.nodes[a].pos)
                         .total_cmp(&metric(self.nodes[b].pos))
@@ -62,9 +66,15 @@ impl PathGrids {
                 })
                 .map(|i| self.nodes[i])
         };
-        best_of(true).or_else(|| best_of(false))
+        if matches!(p.space, Space::Interior(_)) {
+            best_of(true, true)
+                .or_else(|| best_of(true, false))
+                .or_else(|| best_of(false, false))
+        } else {
+            best_of(true, false).or_else(|| best_of(false, false))
+        }
     }
-    fn assemble(grids: BTreeMap<u32, PathGrid>, space: impl Fn(u32) -> Option<Space>) -> Self {
+    pub fn assemble(grids: BTreeMap<u32, PathGrid>, space: impl Fn(u32) -> Option<Space>) -> Self {
         let mut g = Self::default();
         let mut links = Vec::new();
         for (cell, grid) in grids {
@@ -165,7 +175,7 @@ impl PathGrids {
         true
     }
 
-    fn connect(&mut self, source: Place, dest: Place, mut door: DoorEdge) {
+    pub fn connect(&mut self, source: Place, dest: Place, mut door: DoorEdge) {
         self.transitions
             .entry(source.space)
             .or_default()
@@ -322,6 +332,22 @@ impl PathGrids {
         self.nearest(q, max_radius, |_| true).map(|i| self.nodes[i])
     }
 
+    /// Nearest connected `PGRD` point in `q.space` within `max_radius` game units,
+    /// preferring same-floor nodes (`|dz| <= 128u`) in multi-level interiors before
+    /// falling back to any connected (or isolated) node within `max_radius`.
+    pub fn nearest_connected_in_space(&self, q: Place, max_radius: f32) -> Option<Place> {
+        if matches!(q.space, Space::Interior(_)) {
+            if let Some(i) = self.nearest(q, max_radius, |i| {
+                self.connected[i] && (self.nodes[i].pos[2] - q.pos[2]).abs() <= 128.0
+            }) {
+                return Some(self.nodes[i]);
+            }
+        }
+        self.nearest(q, max_radius, |i| self.connected[i])
+            .or_else(|| self.nearest(q, max_radius, |_| true))
+            .map(|i| self.nodes[i])
+    }
+
     /// Dijkstra with no geometric heuristic across load doors. Legs begin at the
     /// actual feet / XTEL landing so the follower walks the approach to node zero.
     pub fn route(
@@ -379,7 +405,34 @@ impl PathGrids {
         local: bool,
     ) -> Result<Path, PathError> {
         let snap = |q: Place, which| {
-            self.nearest(q, 512., |i| self.connected[i])
+            // In multi-level interiors (e.g. Cheydinhal Sanctuary upper floor `z=6344` directly
+            // above lower floor `z=6128`), prefer strict same-floor connected nodes (`|dz| <= 72u`,
+            // then `<= 128u`) so upper-story targets never snap through the ceiling or onto a
+            // mid-stair landing below the target level.
+            let same_floor = matches!(q.space, Space::Interior(_))
+                .then(|| {
+                    self.nearest(q, 512., |i| {
+                        self.connected[i] && (self.nodes[i].pos[2] - q.pos[2]).abs() <= 72.0
+                    })
+                    .or_else(|| {
+                        self.nearest(q, 1024., |i| {
+                            self.connected[i] && (self.nodes[i].pos[2] - q.pos[2]).abs() <= 72.0
+                        })
+                    })
+                    .or_else(|| {
+                        self.nearest(q, 512., |i| {
+                            self.connected[i] && (self.nodes[i].pos[2] - q.pos[2]).abs() <= 128.0
+                        })
+                    })
+                    .or_else(|| {
+                        self.nearest(q, 1024., |i| {
+                            self.connected[i] && (self.nodes[i].pos[2] - q.pos[2]).abs() <= 128.0
+                        })
+                    })
+                })
+                .flatten();
+            same_floor
+                .or_else(|| self.nearest(q, 512., |i| self.connected[i]))
                 .or_else(|| self.nearest(q, 1024., |i| self.connected[i]))
                 .or_else(|| self.nearest_weighted(q, 1024., 0.25, |i| self.connected[i]))
                 .or_else(|| self.nearest(q, 512., |_| true))

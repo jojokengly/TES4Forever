@@ -2960,10 +2960,14 @@ fn consume_oblivion_combat_anim_and_attachments(
         return;
     };
 
-    // B58: When mounted on an Oblivion horse, drive the 3P player skeleton (`Bip01`) with the
-    // dual-skeleton horse animation (`meshes\creatures\horse\idle.kf` / `forward.kf` / etc.)
-    // so the rider sits cleanly in the saddle with straddled legs instead of standing upright.
+    // B58: When mounted on an Oblivion horse, release `Bip01` from the identity-held
+    // accumulation root, drive the 3P rig with `meshes\creatures\horse\*.kf` at priority > 0,
+    // and seat the 3P rig root at `ActorParent` (`+55.06u` Z from `horse/skeleton.nif`) so
+    // `Bip01 NonAccum` (`+71.51u`) lands squarely in the saddle (`126.57u`) while keeping
+    // `Player::feet` equal to `horse_origin` (`0.0u` actor delta).
     if let Some(h) = horse.as_deref().filter(|h| h.mounted) {
+        b.third.animator.set_accum_root_held(None);
+        let first_mount_frame = horse_rider_clip.is_none();
         let want_kf = h.active_kf;
         let clip_opt = match horse_rider_clip.as_ref() {
             Some((cached_path, clip)) if *cached_path == want_kf => Some(clip.clone()),
@@ -2979,10 +2983,26 @@ fn consume_oblivion_combat_anim_and_attachments(
             }
         };
         if let Some(clip) = clip_opt {
-            let _ = b.third.animator.want(&clip, TAG_HORSE_MOUNT, 1.0, Mode::Loop, 0.12);
+            let fade = if first_mount_frame { 0.0 } else { 0.12 };
+            let idx = b.third.animator.want(&clip, TAG_HORSE_MOUNT, 1.0, Mode::Loop, fade);
+            b.third.animator.layers[idx].sequence_priority = 1;
+            let active_clip = clip.clone();
+            b.third.animator.layers.retain(|l| l.tag != TAG_HORSE_MOUNT || Arc::ptr_eq(&l.clip, &active_clip));
+            if first_mount_frame {
+                b.third.animator.pose();
+                b.third.animator.apply(&mut transforms);
+            }
+        }
+        if let Ok(mut root_tf) = transforms.get_mut(b.third.root) {
+            let saddle_offset = root_tf.rotation * Vec3::from_array(nvf_oblivion::world::HORSE_ACTOR_PARENT_OFFSET);
+            root_tf.translation += saddle_offset;
+            if let Some(posed) = b.third.posed_root.as_mut() {
+                posed.translation += saddle_offset;
+            }
         }
     } else if horse_rider_clip.take().is_some() {
         b.third.animator.cut(TAG_HORSE_MOUNT);
+        b.third.animator.set_accum_root_held(Some("Bip01"));
     }
 
     let shield_active = combat_state
@@ -5457,6 +5477,10 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         let l = &mut a.layers[i];
         (l.rate, l.time) = (0.0, *t);
     }
+    // Keep an active Oblivion mounted-horse rider layer alive across `pose_rig`'s
+    // begin/end cycle (`B58`); `consume_oblivion_combat_anim_and_attachments` owns
+    // starting, switching, and cutting `TAG_HORSE_MOUNT` based on `OblivionHorseMountState`.
+    a.keep_tag(TAG_HORSE_MOUNT);
     a.end();
     // Movement clips play at the speed the character actually moves [hypothesis: the
     // game matches the clip's root motion to the ground speed].
@@ -5999,6 +6023,10 @@ fn pose_furniture(rig: &mut Rig, o: &crate::furniture::BodyClip, special: &IdleS
             l.weight = w;
         }
     }
+    // Keep an active Oblivion mounted-horse rider layer alive across `pose_rig`'s
+    // begin/end cycle (`B58`); `consume_oblivion_combat_anim_and_attachments` owns
+    // starting, switching, and cutting `TAG_HORSE_MOUNT` based on `OblivionHorseMountState`.
+    a.keep_tag(TAG_HORSE_MOUNT);
     a.end();
     a.advance(dt, 1.0);
     a.pose();

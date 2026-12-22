@@ -618,28 +618,55 @@ pub fn route(
     Ok(path)
 }
 
-fn approach(
+pub(crate) fn approach(
     grid: &fnv_nav::pathgrid::PathGrids, from: Place, goal: Place,
     params: &fnv_nav::PathParams, nav: &fnv_nav::NavGraph,
 ) -> Result<fnv_nav::Path, fnv_nav::PathError> {
     let (mut start, mut end) = (from, goal);
-    // [design] Retry missing exterior endpoints via nearest connected node (preserving
-    // ClassicPgrd's faithful `NoTriangle` contract on far off-grid interior spots).
+    // [design] Retry missing exterior endpoints via nearest connected node, AND bridge
+    // ungridded interior entrance alcoves (`NoTriangle { which: "start" }`, e.g.
+    // `ImperialSewerSystemSE` `Interior(614954)` at `1189u` from nearest PGRD node or
+    // `124u` from its exit door) while preserving ClassicPgrd's faithful `NoTriangle`
+    // contract on far off-grid interior goal spots.
     let mut path = loop {
         match grid.local_approach(start, end, params, nav) {
             Err(e @ fnv_nav::PathError::NoTriangle { which, .. }) => {
+                // Direct short-range door/goal reach inside an ungridded alcove (e.g. 124.6u
+                // to exit door 0x000C50A5 in ImperialSewerSystemSE): no PGRD snap needed.
+                if from.space == goal.space && separation(from, goal) <= 320.0 {
+                    return Ok(fnv_nav::Path {
+                        legs: vec![fnv_nav::Leg {
+                            space: from.space,
+                            points: vec![from.pos, goal.pos],
+                            corridor: Vec::new(),
+                            door: None,
+                            door_stops: Vec::new(),
+                            hops: Vec::new(),
+                        }],
+                        length: separation(from, goal),
+                        expanded: 0,
+                        start_snap: 0.0,
+                        goal_snap: 0.0,
+                    });
+                }
                 let point = match which {
                     "start" if start == from => &mut start,
                     "goal" if end == goal => &mut end,
                     _ => return Err(e),
                 };
-                if !matches!(point.space, Space::World(_)) {
-                    return Err(e);
+                if matches!(point.space, Space::Interior(_)) {
+                    // Only bridge ungridded interior start landings within a realistic hall
+                    // span (`<= 2048u`), preserving `NoTriangle` on far off-grid interior goals.
+                    if which != "start" {
+                        return Err(e);
+                    }
+                    *point = grid.nearest_connected_in_space(*point, 2048.0).ok_or(e)?;
+                } else {
+                    *point = grid
+                        .nearest_point_any(*point)
+                        .or_else(|| exterior_snap(*point, grid.enabled_points()))
+                        .ok_or(e)?;
                 }
-                *point = grid
-                    .nearest_point_any(*point)
-                    .or_else(|| exterior_snap(*point, grid.enabled_points()))
-                    .ok_or(e)?;
             }
             result => break result?,
         }
@@ -1017,6 +1044,63 @@ pub fn unstick(
     intent.right = side;
     intent.forward = 1.;
     true
+}
+
+/// Attempts a collision-aware local `RuntimeNavMesh` micro-detour from `feet` to one of
+/// the next waypoints along the active leg of `follower` when stuck on a static obstacle
+/// (rock, street curb, castle wall corner, dock post). Returns `true` if a detour was
+/// spliced cleanly into `follower`'s current leg so the pilot walks around the obstacle
+/// instead of replanning the identical blocked PGRD segment three times.
+pub fn splice_stuck_detour(
+    follower: &mut fnv_nav::Follower,
+    feet: [f32; 3],
+    phys: &mut nvf_play::phys::PhysState,
+    exclude_refs: &[u32],
+) -> bool {
+    if phys.world.fixed_bounds().is_none() {
+        return false;
+    }
+    let Some(leg) = follower.path.legs.get_mut(follower.leg) else {
+        return false;
+    };
+    let start_idx = follower.next.min(leg.points.len().saturating_sub(1));
+    if start_idx >= leg.points.len() {
+        return false;
+    }
+    let space = leg.space;
+    // Try detouring to progressively further waypoints ahead on the same leg (up to 4 ahead,
+    // staying inside RuntimeNavMesh's local bake budget so we never cross unloaded terrain).
+    let max_idx = (start_idx + 4).min(leg.points.len());
+    for target_idx in (start_idx..max_idx).rev() {
+        let target = leg.points[target_idx];
+        let hd = distance(feet, target);
+        if !hd.is_finite() || hd < 24.0 || hd > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE {
+            continue;
+        }
+        let detour = crate::navmesh::with_shared_nav_cache(|cache| {
+            cache.route_in_space(space, feet, target, phys, exclude_refs, 18_000)
+        });
+        if let Ok(res) = detour {
+            if res.points.len() >= 2 {
+                let mut new_pts = Vec::with_capacity(res.points.len() + leg.points.len() - target_idx);
+                new_pts.extend_from_slice(&res.points);
+                if target_idx + 1 < leg.points.len() {
+                    new_pts.extend_from_slice(&leg.points[target_idx + 1..]);
+                }
+                leg.points = new_pts;
+                follower.next = 1.min(leg.points.len().saturating_sub(1));
+                info!(
+                    "oblivion nav: spliced local detour ({} pts, {:.0}u) around obstacle toward leg {} pt {}",
+                    res.points.len(),
+                    res.length,
+                    follower.leg,
+                    target_idx
+                );
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Marker resource inserted only by `PilotPlugin` on Oblivion runs so `--pilot`
@@ -2263,8 +2347,42 @@ pub struct ExteriorProgress {
     obstacle_hits: Vec<(u32, u8)>,
     best_goal_dist: Option<f32>,
     total_replans: u8,
+    /// Tracks `(leg, wp_idx, best_dist_to_wp, since_secs)` to catch slow sideways cliff/wall
+    /// slides (e.g. `TG09Arrow`, `MG16Amulet`) that move > 24u laterally without closing on
+    /// the active waypoint for 6+ seconds.
+    wp_progress: Option<(usize, usize, f32, f64)>,
 }
 impl ExteriorProgress {
+    /// Returns `true` when the player has failed to reduce distance to the active waypoint
+    /// `(leg, wp_idx)` by at least `24u` over `6.0s` (catches slow cliff/wall sliding that
+    /// otherwise keeps resetting `hdist(feet, w.seen.1) > 24` until the 300s wall cap).
+    pub fn waypoint_stalled(&mut self, now: f64, leg: usize, wp_idx: usize, dist_to_wp: f32) -> bool {
+        if !dist_to_wp.is_finite() {
+            return false;
+        }
+        match self.wp_progress {
+            Some((l, w, best, since)) if l == leg && w == wp_idx => {
+                if dist_to_wp + 24.0 < best {
+                    self.wp_progress = Some((leg, wp_idx, dist_to_wp, now));
+                    false
+                } else if now - since >= 6.0 {
+                    self.wp_progress = Some((leg, wp_idx, dist_to_wp, now));
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => {
+                self.wp_progress = Some((leg, wp_idx, dist_to_wp, now));
+                false
+            }
+        }
+    }
+
+    /// Resets waypoint progress tracking after a replan, detour, or skip.
+    pub fn clear_waypoint_progress(&mut self) {
+        self.wp_progress = None;
+    }
     pub fn limit(&mut self, base: f64, place: &nvf_play::Location, feet: [f32; 3]) -> f64 {
         if !nvf_assets::data::oblivion_game() {
             return base;

@@ -531,9 +531,14 @@ impl LocalMapCrop {
 /// matching live 2006 `T241` capture (`17,640u -> +1.00h` at `TimeScale 30`).
 pub const OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30: f64 = 17_640.0;
 
+/// Observed 2006 Oblivion long-distance fast-travel clock cap at `TimeScale 30`
+/// (`T261` Wave 12: both `83,664u` and `175,444u` routes elapsed `5.00h` while
+/// `17,640u` elapsed `1.00h`). Scales proportionally with `time_scale / 30.0`.
+pub const MAX_OBLIVION_FAST_TRAVEL_HOURS_AT_TS30: f64 = 5.0;
+
 /// Computes canonical Oblivion `GameHour` advancement for fast travel over 3D Euclidean
-/// distance `distance_3d` at `time_scale` (`B36`, calibrated to `T241`: `17,640u -> +1.00h`
-/// at `TimeScale 30`, scaling proportionally with distance and `time_scale`).
+/// distance `distance_3d` at `time_scale` (`B36`, calibrated to `T241`/`T261`:
+/// `17,640u -> +1.00h` exact at `TimeScale 30`, capped at `5.00h` on long routes).
 pub fn oblivion_fast_travel_hours(distance_3d: f32, time_scale: f64) -> f64 {
     if !distance_3d.is_finite()
         || distance_3d <= 0.0
@@ -542,7 +547,9 @@ pub fn oblivion_fast_travel_hours(distance_3d: f32, time_scale: f64) -> f64 {
     {
         return 0.0;
     }
-    (f64::from(distance_3d) / OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30) * (time_scale / 30.0)
+    let scale = time_scale / 30.0;
+    let raw_hours = (f64::from(distance_3d) / OBLIVION_FAST_TRAVEL_UNITS_PER_HOUR_AT_TS30) * scale;
+    raw_hours.min(MAX_OBLIVION_FAST_TRAVEL_HOURS_AT_TS30 * scale)
 }
 
 /// Apply a clamped zoom factor to either the Local Map (`0.6..=4.0`) or World Map (`0.26..=4.0`).

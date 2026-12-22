@@ -22,7 +22,8 @@ use fnv_combat::oblivion::{
     apply_armor_rating, apply_reflect_damage, apply_resist_normal_weapons, armor_hit_sfx,
     arrow_launch_speed, block_clang_sfx, bodyfall_sfx, bow_draw_sfx, bow_draw_tension,
     bow_impact_sfx, bow_release_sfx, can_midair_attack, can_shield_bash, combat_anim_path,
-    degrade_armor_on_hit, degrade_armor_slot_roll, degrade_weapon_on_hit,
+    degrade_armor_on_hit_for_skill, degrade_armor_slot_roll_for_skill,
+    degrade_weapon_on_hit,
     difficulty_damage_mult_with_gmst,
     is_over_encumbered, is_verified_arrow_nif, poison_apply_sfx, poison_hit_sfx,
     repair_hammer_sfx, repair_item_with_hammer, resolve_arrow_hit, resolve_block,
@@ -396,6 +397,9 @@ pub struct OblivionCombatState {
     pub shield: Option<EquippedOblivionShield>,
     pub ammo: Option<EquippedOblivionAmmo>,
     pub armor: Vec<ArmorPiece>,
+    /// FormIDs corresponding 1-to-1 with `armor` so incoming wear persists back to inventory.
+    #[serde(default)]
+    pub armor_form_ids: Vec<FormId>,
     pub skills: OblivionCombatSkills,
     pub strength: u8,
     pub agility: u8,
@@ -445,6 +449,7 @@ impl Default for OblivionCombatState {
             shield: None,
             ammo: None,
             armor: Vec::new(),
+            armor_form_ids: Vec::new(),
             skills: OblivionCombatSkills::default(),
             strength: 40,
             agility: 40,
@@ -834,10 +839,16 @@ impl OblivionCombatState {
             if blk.degrades_equipment && !reflect.negates_armor_wear_and_xp {
                 if let Some(sh) = self.shield.as_mut() {
                     let absorbed_by_shield = (after_resist - damage).max(0.0);
-                    let (nc, _) = degrade_armor_on_hit(
+                    let sh_skill = if sh.heavy {
+                        self.skills.heavy_armor
+                    } else {
+                        self.skills.light_armor
+                    };
+                    let (nc, _) = degrade_armor_on_hit_for_skill(
                         sh.condition,
                         sh.max_health,
                         absorbed_by_shield,
+                        sh_skill,
                         sh.unbreakable,
                         false,
                     );
@@ -852,11 +863,12 @@ impl OblivionCombatState {
         let any_heavy = self.armor.iter().any(|p| p.heavy && p.condition > 0.0);
         if !self.armor.is_empty() && !reflect.negates_armor_wear_and_xp {
             sfx_paths.push(armor_hit_sfx(any_heavy, self.swing_variant));
-            // GAP-07: 6-slot hit lottery degrades ONLY the rolled slot by 4.5 × AbsorbedDamage.
-            let _ = degrade_armor_slot_roll(
+            let _ = degrade_armor_slot_roll_for_skill(
                 &mut self.armor,
                 usize::from(self.swing_variant),
                 absorbed_by_armor,
+                self.skills.heavy_armor,
+                self.skills.light_armor,
                 blocked_no_degrade,
                 reflect.negates_armor_wear_and_xp,
             );
@@ -1227,6 +1239,7 @@ fn sync_oblivion_combat_from_world(
     let mut next_reach = 1.0f32;
     let mut next_shield: Option<EquippedOblivionShield> = None;
     let mut next_armor: Vec<ArmorPiece> = Vec::new();
+    let mut next_armor_ids: Vec<FormId> = Vec::new();
     let mut next_ammo: Option<EquippedOblivionAmmo> = None;
 
     for &id in &equipped {
@@ -1276,6 +1289,7 @@ fn sync_oblivion_combat_from_world(
                     max_health,
                     unbreakable: false,
                 });
+                next_armor_ids.push(id);
             }
         } else if let Some((nif_path, base_damage, bypasses_normal, enchanted)) =
             decode_tes4_ammo(pw.lo, id)
@@ -1368,6 +1382,7 @@ fn sync_oblivion_combat_from_world(
                     max_health: 2000,
                     unbreakable: true,
                 });
+                next_armor_ids.push(item.item_id);
             }
         }
     }
@@ -1393,6 +1408,7 @@ fn sync_oblivion_combat_from_world(
     state.weapon_speed = next_speed;
     state.shield = next_shield;
     state.armor = next_armor;
+    state.armor_form_ids = next_armor_ids;
     state.ammo = next_ammo;
 }
 

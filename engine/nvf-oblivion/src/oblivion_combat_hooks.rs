@@ -122,7 +122,7 @@ pub(crate) fn oblivion_actor_attacks(
                 recoil_roll,
                 perk_roll,
             );
-            // Persist degraded shield condition fraction back to authoritative inventory (`P1-11`).
+            // Persist degraded shield & armor condition fractions back to authoritative inventory.
             if let Ok(inv) = sim.world.inventory_mut(FormId::PLAYER_REF) {
                 if let Some(sh) = obl.shield.as_ref() {
                     let ratio = sh.condition.clamp(0.0, 1.25);
@@ -132,6 +132,16 @@ pub(crate) fn oblivion_actor_attacks(
                         .map(|(_, e, _)| e);
                     if let Some(ex) = ex {
                         let _ = inv.set_condition_one(sh.form_id, ex, ratio);
+                    }
+                }
+                for (piece, &armor_id) in obl.armor.iter().zip(obl.armor_form_ids.iter()) {
+                    let ratio = piece.condition.clamp(0.0, 1.25);
+                    let ex = inv
+                        .groups()
+                        .find(|&(id, e, n)| id == armor_id && e.equipped && n > 0)
+                        .map(|(_, e, _)| e);
+                    if let Some(ex) = ex {
+                        let _ = inv.set_condition_one(armor_id, ex, ratio);
                     }
                 }
             }

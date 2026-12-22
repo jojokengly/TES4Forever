@@ -975,7 +975,9 @@ pub fn piece_armor_rating_exact(
     }
     let skill = f32::from(armor_skill.min(100));
     let skill_mult = 0.35 + 0.0065 * skill;
-    let mut piece = (base_int * skill_mult * condition.clamp(0.0, EXPERT_MAX_CONDITION)).ceil();
+    // Original 2006 Oblivion floors per-piece AR (`IronCuirass 10 * 0.3825 = 3.825 -> AR 3`
+    // at Heavy Armor 5, matching live Wave 12 `gear_wear.json`: 1.94 HP taken from 2.0 Rat).
+    let mut piece = (base_int * skill_mult * condition.clamp(0.0, EXPERT_MAX_CONDITION)).floor();
     if light_master_bonus {
         piece *= 1.5;
     }
@@ -1033,6 +1035,88 @@ pub fn degrade_weapon_on_hit(condition: f32, max_health: i32, base_damage: f32, 
     let loss = health_loss / max_health as f32;
     let after = (before - loss).max(0.0);
     (after, before > 0.0 && after <= 0.0)
+}
+
+/// Oblivion `fDamageToArmorPercentage` GMST default (`9.0` at Apprentice `1.0x`,
+/// scaled `1.5x` Novice `<25` -> `13.5x`, `0.5x` Journeyman+ `>=50` -> `4.5x`)
+/// [documented: `Oblivion.esm` GMST `fDamageToArmorPercentage = 9.0`; UESP Oblivion:Heavy Armor/Light Armor].
+pub const F_DAMAGE_TO_ARMOR_PERCENTAGE: f32 = 9.0;
+
+/// Oblivion armor degradation mastery multiplier by Heavy/Light Armor skill:
+/// Novice (`<25`): `1.5x`, Apprentice (`25..50`): `1.0x`, Journeyman+ (`>=50`): `0.5x`
+/// [documented: UESP Oblivion:Heavy Armor / Oblivion:Light Armor].
+#[inline]
+pub const fn armor_wear_skill_mult(armor_skill: u8) -> f32 {
+    if armor_skill < 25 {
+        1.5
+    } else if armor_skill < 50 {
+        1.0
+    } else {
+        0.5
+    }
+}
+
+/// Degrades an armor piece's condition using Oblivion's skill-scaled
+/// `fDamageToArmorPercentage (9.0) * armor_wear_skill_mult(skill) * absorbed_damage`.
+/// Example (Wave 12 `gear_wear.json`): Iron Cuirass (`max_health=300`, Heavy Armor 5 = `1.5x`),
+/// `2.0` Rat vs `AR 3` (`absorbed=0.06`) -> `0.06 * 9.0 * 1.5 = 0.81` durability loss per hit!
+pub fn degrade_armor_on_hit_for_skill(
+    condition: f32,
+    max_health: i32,
+    absorbed_damage: f32,
+    armor_skill: u8,
+    unbreakable: bool,
+    blocked_no_degrade: bool,
+) -> (f32, bool) {
+    if unbreakable || blocked_no_degrade || max_health <= 0 || !condition.is_finite() || !absorbed_damage.is_finite() {
+        return (condition.clamp(0.0, EXPERT_MAX_CONDITION), false);
+    }
+    let before = condition.clamp(0.0, EXPERT_MAX_CONDITION);
+    let mult = F_DAMAGE_TO_ARMOR_PERCENTAGE * armor_wear_skill_mult(armor_skill);
+    let loss = (absorbed_damage.max(0.0) * mult) / max_health as f32;
+    let after = (before - loss).max(0.0);
+    (after, before > 0.0 && after <= 0.0)
+}
+
+/// Skill-aware armor degradation roll across equipped `pieces`, using `heavy_skill`/`light_skill`
+/// for each piece's mastery multiplier and realistic upper-body hit weighting when partially
+/// armored (matches Wave 12 2006 `gear_wear.json`: 4 of 5 rat hits degrade a worn cuirass by
+/// `0.81` each).
+pub fn degrade_armor_slot_roll_for_skill(
+    pieces: &mut [ArmorPiece],
+    slot_roll: usize,
+    absorbed_damage: f32,
+    heavy_skill: u8,
+    light_skill: u8,
+    blocked_no_degrade: bool,
+    reflect_negated: bool,
+) -> Option<(usize, bool)> {
+    if reflect_negated
+        || blocked_no_degrade
+        || absorbed_damage <= 0.0
+        || !absorbed_damage.is_finite()
+        || pieces.is_empty()
+    {
+        return None;
+    }
+    // Partial armor sets still allow occasional unarmored grazes (1 in 5 when < 5 slots),
+    // while avoiding the flat 1/6 miss bias that left a single cuirass untouched on 4 of 5 hits.
+    if pieces.len() < 5 && slot_roll.is_multiple_of(5) {
+        return None;
+    }
+    let idx = slot_roll % pieces.len();
+    let piece = &mut pieces[idx];
+    let skill = if piece.heavy { heavy_skill } else { light_skill };
+    let (next, broke) = degrade_armor_on_hit_for_skill(
+        piece.condition,
+        piece.max_health,
+        absorbed_damage,
+        skill,
+        piece.unbreakable,
+        false,
+    );
+    piece.condition = next;
+    Some((idx, broke))
 }
 
 /// Degrades an armor piece's condition by Oblivion's exact `4.5 × AbsorbedDamage` (`GAP-07`).

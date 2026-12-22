@@ -1464,19 +1464,41 @@ fn preview_alchemy_shared_effects(
     (names, all_harmful)
 }
 
-fn known_effect_sigs_for_player(
+pub(crate) fn known_effect_sigs_for_player(
     g: Option<&fnv_game::game::Game<'_>>,
     magic: &OblivionMagicData,
 ) -> BTreeSet<[u8; 4]> {
+    const PLAYER_BASE: FormId = FormId(0x0000_0007);
     let mut known_sigs_out = BTreeSet::new();
-    let Some(obl) = g.and_then(|g| g.player.oblivion.as_ref()) else {
+    let Some(g) = g else {
         return known_sigs_out;
     };
-    for &sid in &obl.known_spells {
+    let mut collect_spell = |sid: FormId| {
         if let Some(sp) = magic.spells.get(&sid) {
+            if sp.spell_type == SpellType::Disease {
+                return;
+            }
             for eff in &sp.effects {
                 known_sigs_out.insert(eff.effect_sig);
             }
+        }
+    };
+    if let Some(obl) = g.player.oblivion.as_ref() {
+        for &sid in &obl.known_spells {
+            collect_spell(sid);
+        }
+    }
+    // Include spells added via script/console `AddSpell` (`Game::extra[PLAYER_REF].spells`)
+    // and authored `PLAYER_BASE` starting spells immediately on altar open, without
+    // requiring the player to open the F3 spellbook first.
+    if let Some(extra) = g.extra.get(&FormId::PLAYER_REF) {
+        for &sid in &extra.spells {
+            collect_spell(sid);
+        }
+    }
+    if let Some(actor) = g.data.actors.get(&PLAYER_BASE) {
+        for &sid in &actor.spells {
+            collect_spell(sid);
         }
     }
     known_sigs_out

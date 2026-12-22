@@ -219,6 +219,13 @@ pub fn read_snapshot(
             }
         }
     }
+    if let Some(extra) = g.extra.get(&FormId::PLAYER_REF) {
+        for &id in &extra.spells {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+    }
     if let Some(actor) = g.data.actors.get(&PLAYER_BASE) {
         for &id in &actor.spells {
             if !ids.contains(&id) {

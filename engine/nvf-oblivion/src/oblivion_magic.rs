@@ -1406,10 +1406,12 @@ pub fn sync_player_passive_diseases(
 
     let mut stats_changed = false;
 
-    // 1. Honor any pending `Cure Disease` (`CUDI`) by removing all Disease SPEL records
-    //    from `Game::extra`, `known_spells`, and `oblivion_world.diseases`.
-    if runtime.pending_disease_cure {
+    // 1. Honor any pending `Cure Disease` (`CUDI`) from potions, spells, or scripted
+    //    `Cast AltarNine Player` (`B59`) by removing all Disease SPEL records from
+    //    `Game::extra`, `known_spells`, and `oblivion_world.diseases`.
+    if runtime.pending_disease_cure || game.oblivion_scripts.pending_disease_cure {
         runtime.pending_disease_cure = false;
+        game.oblivion_scripts.pending_disease_cure = false;
         let is_disease = |fid: &FormId| {
             data.spells
                 .get(fid)
