@@ -30,6 +30,34 @@ pub const MAX_SHIELD_SPARK_BRIGHTNESS: f32 = 0.25;
 /// Oblivion skeletons, relative to `Bip01 L Hand`).
 pub const OBLIVION_BOW_GRIP_OFFSET: Vec3 = Vec3::new(6.505, 1.369, -2.411);
 
+/// First-person Oblivion shield rest local transform (`B45`): shifts the left-hand shield
+/// away from the near camera plane (`-Y` = away from forearm/face), lower (`-X`), and
+/// outward-left (`-Z`), with gentle outward tilt and compact 1P arms-layer scale so it sits
+/// cleanly in the lower-left edge like original 2006 Oblivion without clipping the viewport.
+pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
+    let tilt = Quat::from_euler(EulerRot::XYZ, 0.18, -0.22, -0.14);
+    Transform {
+        translation: base.translation + Vec3::new(-4.5, -5.5, -3.5),
+        rotation: base.rotation * tilt,
+        scale: base.scale * 0.78,
+    }
+}
+
+/// First-person Oblivion shield rest vs. raised-block local transform (`B45`): raises the
+/// 1P shield into a clear lower-left guard posture when blocking while keeping center sight
+/// lines unobstructed and never crossing the camera near plane.
+pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transform {
+    if !blocking {
+        return rest;
+    }
+    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.10, 0.14, 0.08);
+    Transform {
+        translation: rest.translation + Vec3::new(2.0, -0.8, 2.2),
+        rotation: rest.rotation * guard_rot,
+        scale: rest.scale,
+    }
+}
+
 /// Maximum queued `.kf` animation requests retained when no rig consumer drains them.
 pub const MAX_PENDING_ANIMS: usize = 64;
 

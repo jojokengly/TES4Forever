@@ -784,7 +784,11 @@ fn tick_oblivion_ai(
     }
     if let Some(&guard_id) = consumed.guard_arrests.first() {
         let bounty = state.player_bounty;
-        if bounty > 0 {
+        let already_in_jail = script
+            .as_deref()
+            .and_then(|s| s.rt.as_ref())
+            .is_some_and(|rt| rt.game.oblivion_scripts.player_in_jail);
+        if bounty > 0 && !already_in_jail {
             let guard_name = sim
                 .as_deref()
                 .and_then(|s| s.name(guard_id).map(|n| n.into_owned()))

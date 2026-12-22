@@ -39,7 +39,7 @@ use bevy::prelude::*;
 use fnv_game::oblivion_chargen::MISC_REPAIR_HAMMER;
 use fnv_game::oblivion_gmst::{BarterGmsts, PersuasionBribeGmsts, TrainingAndLuckGmsts};
 use fnv_game::oblivion_magic::{
-    create_custom_spell, enchant_item, preview_craft_alchemy, recharge_weapon_with_gem,
+    create_custom_spell_for_caster, enchant_item, preview_craft_alchemy, recharge_weapon_with_gem,
     visible_ingredient_effects, ApparatusLoadout, ApparatusType, CastDelivery, CraftedKind,
     EffectItemDef, EnchantSource, EnchantTarget, EnchantmentDef, EnchantmentType, IngredientDef,
     InventorySoulGem, MagicSchool, OblivionMagicData, OblivionMagicEffectDef, SoulLevel, SpellDef,
@@ -47,6 +47,7 @@ use fnv_game::oblivion_magic::{
 };
 use fnv_game::oblivion_rpg::{MasteryTier, OblivionAttribute, OblivionSkill};
 use fnv_game::oblivion_scripts::GOLD_001;
+use fnv_oblivion::economy_social::calculate_bribe_for_ceiling;
 use fnv_game::oblivion_systems::{
     award_speechcraft_xp, resolve_arrest, ArrestChoice, ArrestOutcome, NpcPersonality,
     PersuasionAction, PersuasionWheel, ReactionLevel, MAX_TRAINING_PER_LEVEL,
@@ -113,18 +114,20 @@ pub const fn uesp_training_cost(effective_skill: u8) -> i32 {
 }
 
 /// GMST-driven UESP Bribe gold cost scaled by NPC level & Speechcraft (`50%` off at Master 100)
-/// [documented: UESP CS Bribery].
+/// [documented: UESP CS Bribery; B51].
 pub fn uesp_bribe_cost_with_gmst(
     npc_level: u32,
     speechcraft: u8,
     bribe: PersuasionBribeGmsts,
 ) -> i32 {
-    let base = 10.0
-        * bribe.bribe_scale
-        * (1.0 + (npc_level.max(1) as f32) * bribe.bribe_npc_level_mult)
-        * (1.50 - f32::from(speechcraft.min(100)) * 0.0075);
-    let master_mult = if speechcraft >= 100 { 0.5 } else { 1.0 };
-    (base * master_mult).round().max(10.0) as i32
+    calculate_bribe_for_ceiling(
+        35,
+        70,
+        npc_level.clamp(1, u32::from(u16::MAX)) as u16,
+        speechcraft,
+        bribe,
+    )
+    .gold_cost
 }
 
 /// Canonical UESP Bribe gold cost scaled by NPC level & Speechcraft (`50%` off at Master 100)
@@ -314,12 +317,22 @@ pub enum ActiveOblivionSubmenu {
     Loading(LoadingScreenView),
 }
 
+impl ActiveOblivionSubmenu {
+    /// Returns `true` when this submenu requires a free mouse cursor and `PlayState::Menu`
+    /// (`B43`: Spellmaking/Enchanting Altars, Alchemy, Repair, Recharge, Persuasion, Barter, etc.).
+    pub const fn wants_menu_cursor(&self) -> bool {
+        !matches!(self, Self::QuestUpdated(_) | Self::Loading(_))
+    }
+}
+
 /// Active Oblivion modal submenu overlay resource.
 #[derive(Resource, Default)]
 pub struct OblivionSubmenuOverlay {
     pub active: Option<ActiveOblivionSubmenu>,
     pub parent: Option<Box<ActiveOblivionSubmenu>>,
     pub revision: u64,
+    /// True when `sync_submenu_play_state` transitioned `Playing -> Menu` for this overlay (`B43`).
+    pub took_menu_state: bool,
 }
 
 impl OblivionSubmenuOverlay {
@@ -443,12 +456,173 @@ pub fn install(app: &mut App) {
                 open_submenus,
                 sync_dialogue_rumors_and_refresh,
                 tick_submenus,
+                sync_submenu_play_state,
                 draw_submenu_overlay,
             )
                 .chain()
                 .run_if(is_oblivion)
                 .in_set(nvf_play::PlaySet::Ui),
         );
+}
+
+/// Synchronizes `PlayState::Menu` cursor capture with interactive Oblivion modal submenus (`B43`)
+/// and prevents duplicate `GuardArrest` overlays while native ESM `PlayState::Dialogue` is open (`B44`).
+pub fn sync_submenu_play_state(
+    mut overlay: ResMut<OblivionSubmenuOverlay>,
+    play_state: Option<Res<State<nvf_play::PlayState>>>,
+    next_state: Option<ResMut<NextState<nvf_play::PlayState>>>,
+    dialogue: Option<Res<DialogueMenu>>,
+    active_menu: Option<Res<nvf_play::menu::ActiveMenu>>,
+    wait_menu: Option<Res<nvf_play::wait::WaitMenu>>,
+) {
+    let (Some(cur), Some(mut next)) = (play_state, next_state) else {
+        return;
+    };
+    let in_dialogue = *cur.get() == nvf_play::PlayState::Dialogue
+        || dialogue.as_deref().is_some_and(|d| d.view.is_some());
+    // B44: Never overlap the fallback GuardArrest overlay on top of active ESM Guard Dialogue.
+    if in_dialogue && matches!(overlay.active, Some(ActiveOblivionSubmenu::GuardArrest(_))) {
+        overlay.close();
+    }
+    let wants_cursor = overlay
+        .active
+        .as_ref()
+        .is_some_and(ActiveOblivionSubmenu::wants_menu_cursor);
+    if wants_cursor {
+        if *cur.get() == nvf_play::PlayState::Playing {
+            next.set(nvf_play::PlayState::Menu);
+            overlay.took_menu_state = true;
+        }
+    } else if overlay.took_menu_state {
+        overlay.took_menu_state = false;
+        let other_menu_open = active_menu.as_deref().is_some_and(|m| m.0.is_some())
+            || wait_menu.as_deref().is_some_and(nvf_play::wait::WaitMenu::is_open);
+        if *cur.get() == nvf_play::PlayState::Menu && !other_menu_open {
+            next.set(nvf_play::PlayState::Playing);
+        }
+    }
+}
+
+/// Exact Spellmaking Altar preview costs matching [`SubmenuAction::AltarCreate`] (`B43`).
+/// Returns `(casting_magicka_cost, gold_cost)`.
+pub fn preview_spellmaking_costs(
+    sm: &SpellmakingLive,
+    obl: Option<&fnv_game::oblivion_rpg::OblivionCharacterState>,
+    magic: &OblivionMagicData,
+) -> (u32, u32) {
+    let mut effects: Vec<EffectItemDef> = sm
+        .added
+        .iter()
+        .zip(sm.added_sigs.iter())
+        .enumerate()
+        .map(|(idx, ((_, _, m, a, d), &sig))| {
+            let (delivery, actor_value) = sm
+                .added_meta
+                .get(idx)
+                .copied()
+                .unwrap_or((CastDelivery::OnTarget, 0));
+            EffectItemDef {
+                effect_sig: sig,
+                magnitude: *m,
+                area: *a,
+                duration: *d,
+                delivery,
+                actor_value,
+            }
+        })
+        .collect();
+    if let Some(cfg) = sm.editing.as_ref() {
+        if let Some(def) = magic
+            .magic_effects
+            .values()
+            .find(|e| e.name.eq_ignore_ascii_case(&cfg.effect_name))
+        {
+            effects.push(EffectItemDef {
+                effect_sig: def.sig,
+                magnitude: cfg.magnitude,
+                area: cfg.area,
+                duration: cfg.duration,
+                delivery: range_label_to_delivery(&cfg.range_label),
+                actor_value: attr_label_to_av(&cfg.attribute_label),
+            });
+        }
+    }
+    if effects.is_empty() {
+        return (0, 0);
+    }
+    let known: BTreeSet<[u8; 4]> = effects.iter().map(|e| e.effect_sig).collect();
+    match create_custom_spell_for_caster(true, &known, sm.spell_name.clone(), effects, magic, obl) {
+        Ok(created) => (created.casting_cost.max(1), created.gold_cost),
+        Err(_) => (0, 0),
+    }
+}
+
+/// Exact Enchanting Altar preview costs matching [`SubmenuAction::AltarCreate`] (`B43`).
+/// Returns `(cost_per_use, gold_cost, uses)`.
+pub fn preview_enchanting_costs(
+    en: &EnchantingLive,
+    target_kind: EnchantTarget,
+    source: Option<&EnchantSource>,
+    magic: &OblivionMagicData,
+) -> (u32, u32, Option<u32>) {
+    let mut effects: Vec<EffectItemDef> = en
+        .added
+        .iter()
+        .zip(en.added_sigs.iter())
+        .enumerate()
+        .map(|(idx, ((_, _, m, a, d), &sig))| {
+            let (mut delivery, actor_value) = en
+                .added_meta
+                .get(idx)
+                .copied()
+                .unwrap_or((CastDelivery::OnTouch, 0));
+            if target_kind == EnchantTarget::Weapon {
+                delivery = CastDelivery::OnTouch;
+            }
+            EffectItemDef {
+                effect_sig: sig,
+                magnitude: *m,
+                area: *a,
+                duration: *d,
+                delivery,
+                actor_value,
+            }
+        })
+        .collect();
+    if let Some(cfg) = en.editing.as_ref() {
+        if let Some(def) = magic
+            .magic_effects
+            .values()
+            .find(|e| e.name.eq_ignore_ascii_case(&cfg.effect_name))
+        {
+            let delivery = if target_kind == EnchantTarget::Weapon {
+                CastDelivery::OnTouch
+            } else {
+                range_label_to_delivery(&cfg.range_label)
+            };
+            effects.push(EffectItemDef {
+                effect_sig: def.sig,
+                magnitude: cfg.magnitude,
+                area: cfg.area,
+                duration: cfg.duration,
+                delivery,
+                actor_value: attr_label_to_av(&cfg.attribute_label),
+            });
+        }
+    }
+    let default_src = EnchantSource::SoulGem(SoulLevel::Grand);
+    let src = source.unwrap_or(&default_src);
+    if effects.is_empty() && !matches!(src, EnchantSource::SigilStone { .. }) {
+        return (0, 0, None);
+    }
+    match enchant_item(true, target_kind, src, en.item_name.clone(), effects, magic) {
+        Ok(created) => (
+            created.cost_per_use.round().max(0.0) as u32,
+            created.gold_cost,
+            (created.uses > 0).then_some(created.uses),
+        ),
+        Err(_) => (0, 0, None),
+    }
 }
 
 #[derive(Resource, Default)]
@@ -1208,7 +1382,7 @@ const ALTAR_ATTRIBUTES: [&str; 8] = [
 fn range_label_to_delivery(label: &str) -> CastDelivery {
     match label {
         "Self" => CastDelivery::OnSelf,
-        "Touch" => CastDelivery::OnTouch,
+        "Touch" | "Strike" => CastDelivery::OnTouch,
         _ => CastDelivery::OnTarget,
     }
 }
@@ -1295,6 +1469,8 @@ fn known_effect_sigs_for_player(
 fn open_submenus(
     mut requests: MessageReader<OpenOblivionSubmenu>,
     mut overlay: ResMut<OblivionSubmenuOverlay>,
+    play_state: Option<Res<State<nvf_play::PlayState>>>,
+    dialogue: Option<Res<DialogueMenu>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
@@ -1306,6 +1482,15 @@ fn open_submenus(
     let Some(req) = requests.read().last().cloned() else {
         return;
     };
+    // B44: Never open duplicate GuardArrest overlay while native ESM Dialogue owns the arrest.
+    if matches!(req, OpenOblivionSubmenu::GuardArrest { .. })
+        && (play_state
+            .as_deref()
+            .is_some_and(|s| *s.get() == nvf_play::PlayState::Dialogue)
+            || dialogue.as_deref().is_some_and(|d| d.view.is_some()))
+    {
+        return;
+    }
     let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let obl = g.and_then(|g| g.player.oblivion.as_ref());
     let speechcraft = obl.map_or(25, |o| o.skill(OblivionSkill::Speechcraft));
@@ -1343,7 +1528,7 @@ fn open_submenus(
                 npc_level,
                 used_this_round: [false; 4],
                 selected: Some(PersuasionAction::Admire),
-                started: true,
+                started: false,
                 action_disposition_delta: 0,
                 passive_decay_total: 0,
                 rounds_completed: 0,
@@ -1647,24 +1832,25 @@ fn tick_submenus(
                 apply_persuasion_rotate(p, &mut ui_sfx);
                 changed = true;
             }
-            // UESP rule: disposition ticks downward continuously while wheel is open
-            // (50% slower at Journeyman Speechcraft >= 50). Tracked separately from
-            // `action_disposition_delta` so passive decay never masquerades as action delta!
-            let decay_period = if p.speechcraft >= 50 { 2.0 } else { 1.0 };
-            p.decay_accum += dt;
-            if p.decay_accum >= decay_period {
-                p.decay_accum -= decay_period;
-                if p.wheel.disposition > 0 {
-                    p.wheel.disposition = p.wheel.disposition.saturating_sub(1);
-                    p.passive_decay_total += 1;
-                    if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                        g.extra
-                            .entry(p.actor)
-                            .or_default()
-                            .dispositions
-                            .insert(FormId::PLAYER_REF, f64::from(p.wheel.disposition));
+            // UESP rule (`B51`): passive timer decay ticks ONLY while a persuasion wheel
+            // round is actively started (not while idling on Bribe or before clicking Start).
+            if p.started {
+                let decay_period = if p.speechcraft >= 50 { 2.0 } else { 1.0 };
+                p.decay_accum += dt;
+                if p.decay_accum >= decay_period {
+                    p.decay_accum -= decay_period;
+                    if p.wheel.disposition > 0 {
+                        p.wheel.disposition = p.wheel.disposition.saturating_sub(1);
+                        p.passive_decay_total += 1;
+                        if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
+                            g.extra
+                                .entry(p.actor)
+                                .or_default()
+                                .dispositions
+                                .insert(FormId::PLAYER_REF, f64::from(p.wheel.disposition));
+                        }
+                        changed = true;
                     }
-                    changed = true;
                 }
             }
         }
@@ -1909,6 +2095,7 @@ fn on_submenu_action_click(
                 if p.used_this_round[idx] {
                     return;
                 }
+                p.started = true;
                 p.selected = Some(act);
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::PersuasionRotate));
                 let res = p.wheel.pick(act, p.speechcraft, p.personality);
@@ -1918,6 +2105,8 @@ fn on_submenu_action_click(
                 if p.used_this_round.iter().all(|&u| u) {
                     p.used_this_round = [false; 4];
                     p.rounds_completed = p.rounds_completed.saturating_add(1);
+                    p.started = false;
+                    p.decay_accum = 0.0;
                 }
                 if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
                     g.extra
@@ -1953,16 +2142,20 @@ fn on_submenu_action_click(
         }
         SubmenuAction::PersuadeBribe => {
             if let Some(ActiveOblivionSubmenu::Persuasion(p)) = overlay.active.as_mut() {
-                let cost = uesp_bribe_cost_with_gmst(p.npc_level, p.speechcraft, bribe_g);
+                let offer = calculate_bribe_for_ceiling(
+                    i32::from(p.wheel.disposition),
+                    i32::from(p.wheel.max_disposition),
+                    p.npc_level.clamp(1, u32::from(u16::MAX)) as u16,
+                    p.speechcraft,
+                    bribe_g,
+                );
+                let cost = offer.gold_cost;
                 let have = player_gold_peek(sim.as_deref());
-                // Apply bribe on a copy and commit to `p.wheel` ONLY after gold debit succeeds (`P1-B1`).
-                let mut wheel_copy = p.wheel.clone();
-                let res = wheel_copy.bribe(have, cost, p.personality);
-                if res.accepted {
+                if offer.allowed && offer.disposition_gain > 0 && have >= cost {
                     let paid = sim
                         .as_deref_mut()
-                        .and_then(|s| s.world.remove_item(FormId::PLAYER_REF, GOLD_001, res.gold_spent).ok())
-                        == Some(res.gold_spent);
+                        .and_then(|s| s.world.remove_item(FormId::PLAYER_REF, GOLD_001, cost).ok())
+                        == Some(cost);
                     if !paid {
                         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                         if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
@@ -1972,22 +2165,24 @@ fn on_submenu_action_click(
                         overlay.revision = overlay.revision.wrapping_add(1);
                         return;
                     }
-                    p.wheel = wheel_copy;
+                    let new_disp = (i32::from(p.wheel.disposition) + offer.disposition_gain).clamp(0, 100) as u8;
+                    p.wheel.disposition = new_disp;
+                    p.decay_accum = 0.0;
                     p.action_disposition_delta =
-                        p.action_disposition_delta.saturating_add(res.disposition_delta);
+                        p.action_disposition_delta.saturating_add(offer.disposition_gain);
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                     if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
                         g.extra
                             .entry(p.actor)
                             .or_default()
                             .dispositions
-                            .insert(FormId::PLAYER_REF, f64::from(res.new_disposition));
-                        g.oblivion_scripts.last_persuasion_delta = res.disposition_delta;
+                            .insert(FormId::PLAYER_REF, f64::from(new_disp));
+                        g.oblivion_scripts.last_persuasion_delta = offer.disposition_gain;
                         g.oblivion_scripts.service_refusal_reason = 0;
                     }
                     p.status = Some(format!(
                         "Bribed {}g: {:+} Disp (now {})",
-                        res.gold_spent, res.disposition_delta, res.new_disposition
+                        cost, offer.disposition_gain, new_disp
                     ));
                 } else {
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
@@ -2549,14 +2744,15 @@ fn on_submenu_action_click(
         }
         SubmenuAction::AltarAddEffect(name, school) => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+            let is_enchant = matches!(overlay.active, Some(ActiveOblivionSubmenu::Enchanting(_)));
             let cfg = AltarEffectConfig {
                 effect_name: name,
                 school,
                 attribute_label: "Strength".to_string(),
-                range_label: "Target".to_string(),
-                magnitude: 15,
+                range_label: if is_enchant { "Strike" } else { "Target" }.to_string(),
+                magnitude: 10,
                 area: 0,
-                duration: 3,
+                duration: 1,
             };
             match overlay.active.as_mut() {
                 Some(ActiveOblivionSubmenu::Spellmaking(sm)) => sm.editing = Some(cfg),
@@ -2581,18 +2777,24 @@ fn on_submenu_action_click(
         }
         SubmenuAction::AltarCycleRange => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuPrevNext));
-            let cfg_opt = match overlay.active.as_mut() {
-                Some(ActiveOblivionSubmenu::Spellmaking(sm)) => sm.editing.as_mut(),
-                Some(ActiveOblivionSubmenu::Enchanting(en)) => en.editing.as_mut(),
-                _ => None,
-            };
-            if let Some(cfg) = cfg_opt {
-                cfg.range_label = match cfg.range_label.as_str() {
-                    "Self" => "Touch",
-                    "Touch" => "Target",
-                    _ => "Self",
+            match overlay.active.as_mut() {
+                Some(ActiveOblivionSubmenu::Spellmaking(sm)) => {
+                    if let Some(cfg) = sm.editing.as_mut() {
+                        cfg.range_label = match cfg.range_label.as_str() {
+                            "Self" => "Touch",
+                            "Touch" => "Target",
+                            _ => "Self",
+                        }
+                        .to_string();
+                    }
                 }
-                .to_string();
+                Some(ActiveOblivionSubmenu::Enchanting(en)) => {
+                    if let Some(cfg) = en.editing.as_mut() {
+                        // B43: Weapon enchantments are always On Strike (`OnTouch`, 1.0x).
+                        cfg.range_label = "Strike".to_string();
+                    }
+                }
+                _ => {}
             }
         }
         SubmenuAction::EnchantCycleItem => {
@@ -2757,7 +2959,15 @@ fn on_submenu_action_click(
                             }
                         })
                         .collect();
-                    let created = match create_custom_spell(true, &known_sigs, sm.spell_name.clone(), effects, &cache.magic) {
+                    let obl_ref = g.and_then(|g| g.player.oblivion.as_ref());
+                    let created = match create_custom_spell_for_caster(
+                        true,
+                        &known_sigs,
+                        sm.spell_name.clone(),
+                        effects,
+                        &cache.magic,
+                        obl_ref,
+                    ) {
                         Ok(c) => c,
                         Err(err) => {
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
@@ -3432,9 +3642,17 @@ fn draw_submenu_overlay(
                 let bribe_g = gmsts
                     .as_deref()
                     .map_or_else(|| OblivionGmsts::default().persuasion_bribe(), OblivionGmsts::persuasion_bribe);
+                let offer = calculate_bribe_for_ceiling(
+                    i32::from(p.wheel.disposition),
+                    i32::from(p.wheel.max_disposition),
+                    p.npc_level.clamp(1, u32::from(u16::MAX)) as u16,
+                    p.speechcraft,
+                    bribe_g,
+                );
                 let mut view = PersuasionWheelView::from_wheel(&p.npc_name, &p.wheel, p.selected);
                 view.used = p.used_this_round;
-                view.bribe_cost = uesp_bribe_cost_with_gmst(p.npc_level, p.speechcraft, bribe_g).max(1) as u32;
+                view.bribe_cost = offer.gold_cost.max(1) as u32;
+                view.bribe_bonus = offer.disposition_gain.max(0) as u32;
                 view.status = p.status.clone();
                 spawn_persuasion_wheel_bsa(root, kit_ref, bsa_ref, &view);
             }
@@ -3655,6 +3873,7 @@ fn draw_submenu_overlay(
             }
             ActiveOblivionSubmenu::Spellmaking(sm) => {
                 let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+                let obl_ref = g.and_then(|g| g.player.oblivion.as_ref());
                 let known = known_altar_effects(g, &cache.magic, MGEF_FLAG_SPELLMAKING);
                 let added: Vec<AltarEffectRow> = sm
                     .added
@@ -3665,7 +3884,8 @@ fn draw_submenu_overlay(
                         summary: format!("{m} pts, {a} ft, {d}s"),
                     })
                     .collect();
-                let cost: u32 = sm.added.iter().map(|(_, _, m, a, d)| m * 3 + a * 2 + d * 4).sum();
+                let (magicka_cost, spell_value) =
+                    preview_spellmaking_costs(sm, obl_ref, &cache.magic);
                 let status_msg = if known.is_empty() && sm.status.is_none() {
                     Some("No known spellmaking effects.")
                 } else {
@@ -3673,8 +3893,8 @@ fn draw_submenu_overlay(
                 };
                 let view = SpellmakingView {
                     spell_name: sm.spell_name.clone(),
-                    magicka_cost: cost / 2,
-                    spell_value: cost,
+                    magicka_cost,
+                    spell_value,
                     player_gold,
                     known_scroll: sm.known_scroll.min(known.len().saturating_sub(7)),
                     added_scroll: sm.added_scroll.min(added.len().saturating_sub(7)),
@@ -3709,6 +3929,32 @@ fn draw_submenu_overlay(
                     }
                 };
                 let stone = en.soul_gem_id.and_then(|id| cache.magic.sigil_stones.get(&id));
+                let target_kind = en
+                    .item_id
+                    .and_then(|id| sim.as_deref()?.forms.get(id))
+                    .and_then(|b| match &b.data {
+                        fnv_sim::forms::BaseData::Item(it) => Some(it.kind),
+                        _ => None,
+                    })
+                    .map_or(EnchantTarget::Weapon, |k| {
+                        if k == ItemKind::Armor {
+                            EnchantTarget::Apparel
+                        } else {
+                            EnchantTarget::Weapon
+                        }
+                    });
+                let preview_src = if let Some(st) = stone {
+                    st.effects.first().copied().map(|effect| EnchantSource::SigilStone {
+                        uses: st.uses,
+                        effect,
+                    })
+                } else {
+                    en.soul_gem_id
+                        .and_then(|id| resolve_captured_soul_gem(id, &cache.magic, magic_rt.as_deref()))
+                        .map(|(soul, _, _)| EnchantSource::SoulGem(soul))
+                };
+                let (charge_cost, enchant_cost, computed_uses) =
+                    preview_enchanting_costs(en, target_kind, preview_src.as_ref(), &cache.magic);
                 let (known, added) = if let Some(stone) = stone {
                     let rows = stone.effects.iter().filter_map(|effect| {
                         let def = cache.magic.effect_by_sig(effect.effect_sig)?;
@@ -3725,11 +3971,11 @@ fn draw_submenu_overlay(
                     item_icon: en.item_id.and_then(icon),
                     source_icon: en.soul_gem_id.and_then(icon),
                     item_label: en.item_id.and_then(|id| sim.as_deref()?.name(id).map(|n| n.into_owned())),
-                    sigil_uses: stone.map(|s| u32::from(s.uses)),
+                    sigil_uses: stone.map(|s| u32::from(s.uses)).or(computed_uses),
                     item_name: if en.item_id.is_some() || en.item_name != "Enchanted Item" { en.item_name.clone() } else { String::new() },
                     soul_gem_name: en.soul_gem_id.map(|_| en.soul_gem_name.clone()).unwrap_or_default(),
-                    charge_cost: added.len() as u32 * 40,
-                    enchant_cost: added.len() as u32 * 250,
+                    charge_cost,
+                    enchant_cost,
                     player_gold,
                     known_scroll: en.known_scroll.min(known.len().saturating_sub(7)),
                     added_scroll: en.added_scroll.min(added.len().saturating_sub(7)),

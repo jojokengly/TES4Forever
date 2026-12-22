@@ -262,6 +262,7 @@ pub fn read_snapshot(
 
     // Wave 4 M1: Always source HP from `OblivionCharacterState` (default 80/80 when `None`),
     // never falling back to FNV's 45/45 `player_hp`.
+    let mut obl_max_weight: Option<f64> = None;
     if let Some(ch) = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
@@ -269,13 +270,16 @@ pub fn read_snapshot(
     {
         snap.hp = ch.health;
         snap.max_hp = ch.max_health.max(1.0);
+        obl_max_weight = Some(f64::from(ch.carry_capacity()));
     }
 
     if let Some(sim_state) = sim {
         let player = FormId::PLAYER_REF;
         if let Ok(enc) = sim_state.world.encumbrance(player) {
             snap.total_weight = enc.weight;
-            snap.max_weight = enc.capacity;
+            snap.max_weight = obl_max_weight.unwrap_or(enc.capacity);
+        } else if let Some(cap) = obl_max_weight {
+            snap.max_weight = cap;
         }
         snap.gold = sim_state.world.item_count(player, GOLD_001).unwrap_or(0);
 

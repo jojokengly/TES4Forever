@@ -117,9 +117,15 @@ fn breathe(
     let surface = phys.world.water_surface_for(eye);
     let under = surface.is_some_and(|s| eye[2] < s);
     let pb = &mut *pb;
+    let prev_seconds = pb.rules.seconds;
     let mut breathes = false;
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         (pb.rules, breathes) = with_world(rt, &mut sim, |rt| (rt.game.breath_rules(FormId::PLAYER_REF), under && rt.game.breathes_water(FormId::PLAYER_REF)));
+    }
+    // If the breath cap grew (e.g., Oblivion Endurance 40 -> 16.0s vs default 10.0s) before
+    // the player has begun diving, top up `left` to the full breath duration (`B51`).
+    if !pb.breath.under && pb.rules.seconds > prev_seconds && (pb.breath.left - prev_seconds).abs() < 1e-3 {
+        pb.breath.left = pb.rules.seconds;
     }
     let (was_under, had) = (pb.breath.under, pb.breath.left);
     let dmg = pb.breath.step(&pb.rules, under, breathes, time.delta_secs());

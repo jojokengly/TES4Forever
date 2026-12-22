@@ -74,7 +74,8 @@ import bevy_pbr::{
 @if(TERRAIN_HEIGHT_BLEND) import nvforever::terrain_weights::{terrain_height, terrain_ordered_shares, terrain_height_weights};
 @if(TERRAIN_PARALLAX && !TERRAIN_HEIGHT_BLEND) import nvforever::terrain_weights::terrain_ordered_shares;
 @if(TERRAIN_PARALLAX) import bevy_pbr::render::pbr_functions::calculate_view;
-@if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTap, TerrainTaps, terrain_sample_diffuse, terrain_sample_normal, terrain_world_normal};
+@if(!TERRAIN_ANTI_TILING && !TERRAIN_PARALLAX) import nvf_assets::terrain_sampling::terrain_steep_uv_offset;
+@if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTap, TerrainTaps, terrain_sample_diffuse, terrain_sample_normal, terrain_world_normal, terrain_steep_uv_offset};
 @if(TERRAIN_PARALLAX && TERRAIN_ANTI_TILING) import nvf_assets::terrain_sampling::TerrainTap;
 @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING) import nvf_assets::terrain_pbr::{terrain_pbr_begin, terrain_pbr_occlusion, terrain_base_diffuse, terrain_base_normal, terrain_flip_y, terrain_back_face};
 @if(TERRAIN_PARALLAX && !TERRAIN_ANTI_TILING && BINDLESS) import nvf_assets::terrain_pbr::{terrain_bindless_diffuse, terrain_bindless_normal};
@@ -831,7 +832,8 @@ fn fragment(
         @if(VERTEX_UVS_A) {
             let parallax_tile = layer_tile(in.instance_index);
             let parallax_local_uv = (get_local_from_world(in.instance_index) * in.world_position).xy / select(1.0, parallax_tile, parallax_tile > 0.0);
-            let parallax_raw_uv = select(in.uv, parallax_local_uv, parallax_tile > 0.0);
+            var parallax_raw_uv = select(in.uv, parallax_local_uv, parallax_tile > 0.0);
+            @if(!TERRAIN_ANTI_TILING) parallax_raw_uv += terrain_steep_uv_offset(in.world_position.xyz, in.world_normal, layer_repeat(in.instance_index));
             let parallax_dx = dpdx(parallax_raw_uv);
             let parallax_dy = dpdy(parallax_raw_uv);
             parallax_footprint = 0.5 * log2(max(max(dot(parallax_dx, parallax_dx), dot(parallax_dy, parallax_dy)), 1e-12)) + view.mip_bias;
@@ -849,7 +851,7 @@ fn fragment(
             // conditions are resolved, so `tile` and `uv` below would be defined twice.
             let height_tile = layer_tile(in.instance_index);
             let height_local_uv = (get_local_from_world(in.instance_index) * in.world_position).xy / select(1.0, height_tile, height_tile > 0.0);
-            let height_raw_uv = select(in.uv, height_local_uv, height_tile > 0.0);
+            let height_raw_uv = select(in.uv, height_local_uv, height_tile > 0.0) + terrain_steep_uv_offset(in.world_position.xyz, in.world_normal, layer_repeat(in.instance_index));
             let height_uv = (standard_material(in.instance_index).uv_transform * vec3(height_raw_uv, 1.0)).xy;
             height_dx = dpdx(height_uv);
             height_dy = dpdy(height_uv);
@@ -874,6 +876,11 @@ fn fragment(
         opacity[4] = in.uv.x;
         opacity[5] = in.uv.y;
         in.uv = (get_local_from_world(in.instance_index) * in.world_position).xy / tile;
+    }
+    // B27: Suppress steep-slope horizontal banding even when TERRAIN_ANTI_TILING is off
+    // (0 shift on flat/moderate terrain where abs(world_normal.y) >= 0.78).
+    @if(VERTEX_UVS_A && !TERRAIN_ANTI_TILING) {
+        in.uv += terrain_steep_uv_offset(in.world_position.xyz, in.world_normal, layer_repeat(in.instance_index));
     }
     // Parallax: the coordinate moved before the surface is set up, so the base's read and
     // every later read take the moved place (the landscape's texture transform is the

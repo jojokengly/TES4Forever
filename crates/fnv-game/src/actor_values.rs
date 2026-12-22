@@ -541,7 +541,21 @@ impl<'a> Game<'a> {
             // the masters; hypothesis: base + mult × Agility, as Carry Weight's form.]
             ACTION_POINTS => setting(self, "fAVDActionPointsBase", 65.0) + setting(self, "fAVDActionPointsMult", 3.0) * self.formula_input(r, AGILITY),
             // [observed in game: 200 at Strength 5, 160 at Strength 1, simulation.md §3.]
-            CARRY_WEIGHT => setting(self, "fAVDCarryWeightsBase", 150.0) + setting(self, "fAVDCarryWeightMult", 10.0) * self.formula_input(r, STRENGTH),
+            CARRY_WEIGHT => {
+                if self.is_oblivion() {
+                    let str_val = if r == FormId::PLAYER_REF {
+                        self.player
+                            .oblivion
+                            .as_ref()
+                            .map_or_else(|| self.formula_input(r, STRENGTH), |o| f64::from(o.attribute(crate::oblivion_rpg::OblivionAttribute::Strength)))
+                    } else {
+                        self.formula_input(r, STRENGTH)
+                    };
+                    setting(self, "fActorStrengthEncumbranceMult", 5.0) * str_val
+                } else {
+                    setting(self, "fAVDCarryWeightsBase", 150.0) + setting(self, "fAVDCarryWeightMult", 10.0) * self.formula_input(r, STRENGTH)
+                }
+            }
             // [documented: GECK wiki Critical Hit Chance Formula.]
             CRITICAL_CHANCE => setting(self, "fAVDCritLuckBase", 0.0) + setting(self, "fAVDCritLuckMult", 1.0) * self.formula_input(r, LUCK),
             // [observed: FalloutNV.esm holds `fAVDHealRateEndurance6Bonus` to `…10Bonus`

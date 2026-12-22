@@ -17,7 +17,15 @@ pub(super) struct JumpEvents<'w> {
 
 impl JumpEvents<'_> {
     pub(super) fn record(&mut self, actor: FormId, step: &CharacterStep) {
-        if step.jump_started && self.script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.has_itr_jump_start_handlers()) {
+        let wants_oblivion = nvf_assets::data::oblivion_game() && actor == FormId::PLAYER_REF;
+        if step.jump_started
+            && (wants_oblivion
+                || self
+                    .script
+                    .as_deref()
+                    .and_then(|s| s.rt.as_ref())
+                    .is_some_and(|rt| rt.game.has_itr_jump_start_handlers()))
+        {
             self.out.write(JumpStarted(actor));
         }
     }
@@ -26,7 +34,18 @@ impl JumpEvents<'_> {
 pub(super) fn dispatch(mut jumps: MessageReader<JumpStarted>, mut script: Option<ResMut<ScriptState>>, mut sim: Option<ResMut<SimState>>) {
     for &JumpStarted(actor) in jumps.read() {
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            with_world(rt, sim, |rt| rt.game.itr_jump_start(actor));
+            // B42: Oblivion player jump drains fatigue (30.0 base, halved at Acrobatics >= 75).
+            if nvf_assets::data::oblivion_game() && actor == FormId::PLAYER_REF {
+                if let Some(obl) = rt.game.player.oblivion.as_mut() {
+                    let cost = fnv_game::oblivion_living_world::acrobatics_jump_fatigue_cost(
+                        obl.skill(fnv_game::oblivion_rpg::OblivionSkill::Acrobatics),
+                    );
+                    obl.fatigue = (obl.fatigue - cost).max(0.0);
+                }
+            }
+            if rt.game.has_itr_jump_start_handlers() {
+                with_world(rt, sim, |rt| rt.game.itr_jump_start(actor));
+            }
         }
     }
 }

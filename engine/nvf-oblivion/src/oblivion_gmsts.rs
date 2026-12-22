@@ -175,6 +175,7 @@ pub fn compute_live_oblivion_move_speeds(
     let mut worn_light_weight = 0.0f32;
     let mut worn_heavy_weight = 0.0f32;
     let mut worn_other_weight = 0.0f32;
+    let mut total_carry_weight = 0.0f32;
     let lo = play_world.map(|pw| pw.0.lo);
     if let Some(sim_st) = sim {
         if let Some(inv) = sim_st
@@ -183,7 +184,7 @@ pub fn compute_live_oblivion_move_speeds(
             .and_then(|r| r.inventory.as_ref())
         {
             for (id, extra, count) in inv.groups() {
-                if count <= 0 || !extra.equipped {
+                if count <= 0 {
                     continue;
                 }
                 let Some(base) = sim_st.forms.get(id) else {
@@ -194,6 +195,10 @@ pub fn compute_live_oblivion_move_speeds(
                 };
                 let wt = it.weight.unwrap_or(0.0).max(0.0);
                 if wt <= 0.0 {
+                    continue;
+                }
+                total_carry_weight += wt * (count as f32);
+                if !extra.equipped {
                     continue;
                 }
                 match it.kind {
@@ -224,7 +229,7 @@ pub fn compute_live_oblivion_move_speeds(
         speed,
         athletics,
         strength,
-        carry_weight: 0.0,
+        carry_weight: total_carry_weight,
         worn_light_weight,
         worn_heavy_weight,
         worn_other_weight,

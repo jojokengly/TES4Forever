@@ -372,6 +372,30 @@ pub const fn can_midair_attack(acrobatics_skill: u8, power: bool) -> bool {
     }
 }
 
+/// Canonical Oblivion fall gravity constant calibrated against `fJumpFallVelocityMin` (600),
+/// `fJumpFallTimeMin` (0.20), `fJumpFallTimeMult` (80.0), and `fJumpFallSkillBase` (1.25)
+/// matching live 2006 Wave 10 drops (`295u -> 0`, `494.94u -> 21.29`, `800.09u -> 58.88`).
+pub const OBLIVION_FALL_GRAVITY: f32 = 515.77;
+/// Threshold fall duration (seconds) before Oblivion fall damage begins (`v_min / g` ≈ `1.1723s`,
+/// corresponding to ~`354u` safe drop height).
+pub const OBLIVION_FALL_SAFE_TIME_SECS: f32 = 1.1723;
+
+/// Computes Oblivion fall damage from vertical drop distance `height` (in game units)
+/// and `acrobatics_skill` (`0..=100`), matching original 2006 (`B50`):
+/// - `height <= ~354u` (`300u` drop): `0.0` HP
+/// - `494.94u` drop at Acrobatics 5: `~21.3` HP
+/// - `800.09u` drop at Acrobatics 5: `~58.9` HP
+///
+/// [documented: UESP CS FJumpFallTimeMult, FJumpFallSkillBase, FJumpFallSkillMult].
+pub fn fall_damage_oblivion_height(height: f32, acrobatics_skill: u8, uop_patch: bool) -> f32 {
+    if !height.is_finite() || height <= 0.0 {
+        return 0.0;
+    }
+    let t_total = (2.0 * height / OBLIVION_FALL_GRAVITY).sqrt();
+    let t_over = t_total - OBLIVION_FALL_SAFE_TIME_SECS;
+    fall_damage_oblivion(t_over, acrobatics_skill, uop_patch)
+}
+
 /// Oblivion fall damage formula (`GAP-10`).
 ///
 /// Triggers when `fall_time_secs > 0.20s` (`fJumpFallTimeMin`):
@@ -406,6 +430,9 @@ pub struct MeleeAttackInput {
     pub weapon_kind: OblivionWeaponKind,
     /// Base weapon damage (or base fist damage for `HandToHand`).
     pub base_damage: f32,
+    /// Weapon weight in pounds (used for canonical Oblivion swing fatigue drain:
+    /// `fFatigueAttackWeaponBase (7.0) + fFatigueAttackWeaponMult (0.1) * weapon_weight`, `B42`).
+    pub weapon_weight: f32,
     /// Weapon skill (`Blade`, `Blunt`, or `HandToHand`), `0..=100`.
     pub skill: u8,
     /// Attacker's `Sneak` skill (`0..=100`), used for sneak multiplier & Master AR bypass (`C6`).
@@ -439,6 +466,7 @@ impl Default for MeleeAttackInput {
         Self {
             weapon_kind: OblivionWeaponKind::Blade1H,
             base_damage: 10.0,
+            weapon_weight: 10.0,
             skill: 25,
             sneak_skill: 25,
             luck: 50,
@@ -517,28 +545,46 @@ pub fn melee_sneak_mult(weapon_kind: OblivionWeaponKind, sneak_skill: u8) -> f32
     }
 }
 
-/// Fatigue cost paid by the attacker on a melee swing.
-pub fn melee_fatigue_cost(weapon_kind: OblivionWeaponKind, power: Option<PowerDir>, tier: SkillTier) -> f32 {
-    let base = match (weapon_kind, power) {
-        (OblivionWeaponKind::HandToHand, None) => 4.0,
-        (OblivionWeaponKind::HandToHand, Some(_)) => 16.0,
-        (k, None) if k.is_two_handed() => 9.0,
-        (k, Some(_)) if k.is_two_handed() => 28.0,
-        (_, None) => 6.0,
-        (_, Some(_)) => 20.0,
-    };
-    // Apprentice+ reduces power-attack fatigue drain slightly; stays >= 0.
-    if power.is_some() && tier >= SkillTier::Apprentice {
-        base * 0.75
+/// Canonical Oblivion melee swing fatigue cost `[documented: UESP Oblivion:Fatigue, CS Fatigue Game Settings]` (`B42`):
+/// - Normal swing: `fFatigueAttackWeaponBase (7.0) + fFatigueAttackWeaponMult (0.1) * weapon_weight`
+///   (e.g., Iron Longsword wt 32 -> `10.2`; Hand-to-Hand wt 0 -> `7.0`).
+/// - Power attack: normal cost × `fPowerAttackFatiguePenalty (5.0)` (Iron Longsword -> `51.0`).
+pub fn melee_fatigue_cost_weighted(
+    weapon_kind: OblivionWeaponKind,
+    weapon_weight: f32,
+    power: Option<PowerDir>,
+    _tier: SkillTier,
+) -> f32 {
+    let wt = if weapon_kind == OblivionWeaponKind::HandToHand {
+        0.0
+    } else if weapon_weight.is_finite() {
+        weapon_weight.max(0.0)
     } else {
-        base
+        10.0
+    };
+    let normal = 7.0 + 0.1 * wt;
+    if power.is_some() {
+        normal * 5.0
+    } else {
+        normal
     }
+}
+
+/// Fatigue cost paid by the attacker on a melee swing (using representative default weight).
+pub fn melee_fatigue_cost(weapon_kind: OblivionWeaponKind, power: Option<PowerDir>, tier: SkillTier) -> f32 {
+    let default_wt = match weapon_kind {
+        OblivionWeaponKind::HandToHand => 0.0,
+        k if k.is_two_handed() => 45.0,
+        _ => 24.0,
+    };
+    melee_fatigue_cost_weighted(weapon_kind, default_wt, power, tier)
 }
 
 /// Resolves an Oblivion Blade, Blunt, or Hand-to-Hand melee attack.
 pub fn resolve_melee_attack(input: &MeleeAttackInput) -> MeleeAttackOutcome {
     let tier = SkillTier::from_skill(input.skill);
-    let attacker_fatigue_cost = melee_fatigue_cost(input.weapon_kind, input.power, tier);
+    let attacker_fatigue_cost =
+        melee_fatigue_cost_weighted(input.weapon_kind, input.weapon_weight, input.power, tier);
     let fatigue_mult = fatigue_damage_mult(input.current_fatigue, input.max_fatigue);
     let power_mult = power_attack_mult(input.power, tier);
 

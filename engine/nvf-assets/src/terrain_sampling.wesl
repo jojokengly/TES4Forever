@@ -225,16 +225,24 @@ fn terrain_world_uv(world: vec3<f32>, repeat: f32) -> vec2<f32> {
     return vec2<f32>(world.x, -world.z) / repeat;
 }
 
-// Steep-slope compensated world UV (`B27`): preserves exact planar `(world.x, -world.z) / repeat`
-// on flat/moderate terrain (`abs(world_normal.y) >= 0.72`, zero change to flat FNV/Oblivion),
-// and smoothly projects vertical elevation `world.y` along the horizontal slope normal
-// `vec2(n.x, -n.z)` on steep cliffs (`abs(n.y) < 0.72`), eliminating horizontal stripe banding
-// with isotropic 1:1 vertical texel density and zero axis-flip seams.
-fn terrain_slope_uv(world: vec3<f32>, world_normal: vec3<f32>, repeat: f32) -> vec2<f32> {
-    let planar = vec2<f32>(world.x, -world.z);
+// Steep-slope UV offset (`B27`): returns `vec2(0.0)` on flat/moderate terrain
+// (`abs(world_normal.y) >= 0.78`, zero change to flat FNV/Oblivion), and smoothly projects
+// vertical elevation `world.y` along the unit horizontal slope normal on steep cliffs
+// (`abs(n.y) < 0.78`), eliminating horizontal stripe banding with isotropic 1:1 vertical
+// texel density and zero axis-flip seams.
+fn terrain_steep_uv_offset(world: vec3<f32>, world_normal: vec3<f32>, repeat: f32) -> vec2<f32> {
     let len = length(world_normal);
     let n = select(vec3<f32>(0.0, 1.0, 0.0), world_normal / len, len > 1e-5);
-    let steep = smoothstep(0.72, 0.30, abs(n.y));
-    let slope_shift = vec2<f32>(n.x, -n.z) * (world.y * steep);
-    return (planar + slope_shift) / repeat;
+    let steep = smoothstep(0.78, 0.28, abs(n.y));
+    let horiz = vec2<f32>(n.x, -n.z);
+    let hlen = length(horiz);
+    let hdir = select(vec2<f32>(1.0, 0.0), horiz / hlen, hlen > 1e-4);
+    let denom = select(256.0, repeat, repeat > 1e-3);
+    return hdir * (world.y * steep) / denom;
+}
+
+// Steep-slope compensated world UV (`B27`): preserves exact planar `(world.x, -world.z) / repeat`
+// on flat/moderate terrain and adds `terrain_steep_uv_offset` on steep cliffs.
+fn terrain_slope_uv(world: vec3<f32>, world_normal: vec3<f32>, repeat: f32) -> vec2<f32> {
+    return terrain_world_uv(world, repeat) + terrain_steep_uv_offset(world, world_normal, repeat);
 }

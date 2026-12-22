@@ -77,7 +77,14 @@ pub fn effect_base_magicka_cost(effect: &EffectItemDef, mgef: Option<&OblivionMa
     (base * mag_factor * dur_factor * area_factor * 0.1 * effect.delivery.range_cost_mult()).max(0.0)
 }
 
+/// `SPIT.flags` bit 0 (`0x01`): `No Auto-Calc` — when clear (`0`), Oblivion calculates base
+/// spell cost dynamically from `EFIT` effects rather than using stale `SPIT.cost` (`B47`).
+pub const SPEL_FLAG_NO_AUTO_CALC: u8 = 0x01;
+
 /// Computes the dominant magic school and base Magicka cost for a spell.
+///
+/// Honors TES4 `SPIT.flags & 0x01` (`No Auto-Calc`): standard auto-calc spells compute
+/// base cost directly from their `EFIT` entries via `fMagicCostScale (1.28)` (`B47`).
 pub fn spell_dominant_school_and_base_cost(
     spell: &SpellDef,
     magic_data: &OblivionMagicData,
@@ -99,8 +106,38 @@ pub fn spell_dominant_school_and_base_cost(
             }
         }
     }
-    let base_cost = if spell.cost > 0 { spell.cost as f32 } else { total_base_cost };
+    let no_auto_calc = (spell.flags & SPEL_FLAG_NO_AUTO_CALC) != 0;
+    let base_cost = if (no_auto_calc && spell.cost > 0) || total_base_cost <= 0.0 {
+        spell.cost as f32
+    } else {
+        total_base_cost
+    };
     (best_school, base_cost)
+}
+
+/// Computes canonical integer-truncated Oblivion casting Magicka cost for `spell` given
+/// caster `state` (`B47`: matches original 2006 `Heal Minor Wounds 25 MP`, `Flare 14 MP`,
+/// `Flash Bolt 57 MP`, `Protect 14 MP`, `Starlight 18 MP`).
+pub fn actual_spell_casting_cost(
+    spell: &SpellDef,
+    magic_data: &OblivionMagicData,
+    state: &OblivionCharacterState,
+) -> f32 {
+    if spell.spell_type == SpellType::Power {
+        return 0.0;
+    }
+    let (school, base_cost) = spell_dominant_school_and_base_cost(spell, magic_data);
+    if spell.spell_type == SpellType::LesserPower {
+        return base_cost.floor().max(0.0);
+    }
+    let skill_level = state.skill(school.as_skill());
+    let luck = state.attribute(OblivionAttribute::Luck);
+    let raw = scaled_spell_cost_with_luck(base_cost, skill_level, luck);
+    if raw <= 0.0 {
+        0.0
+    } else {
+        (raw + 1e-4).floor().max(1.0)
+    }
 }
 
 /// Returns `true` when `skill_level` meets or exceeds `spell_mastery`.
@@ -222,7 +259,7 @@ pub fn cast_spell(
         return Err(CastError::EmptySpell);
     }
     let is_power = matches!(spell.spell_type, SpellType::Power | SpellType::LesserPower);
-    let (school, base_cost) = spell_dominant_school_and_base_cost(spell, magic_data);
+    let (school, _base_cost) = spell_dominant_school_and_base_cost(spell, magic_data);
     let skill_level = state.skill(school.as_skill());
     // Greater & Lesser Powers ignore school mastery requirements, armor Spell Effectiveness,
     // Magicka cost (for Greater Powers), and grant 0 magic XP (`GAP-14`).
@@ -232,13 +269,7 @@ pub fn cast_spell(
             have: MasteryTier::from_skill_level(skill_level),
         });
     }
-    let cost = if spell.spell_type == SpellType::Power {
-        0.0
-    } else if spell.spell_type == SpellType::LesserPower {
-        base_cost.max(0.0)
-    } else {
-        scaled_spell_cost_with_luck(base_cost, skill_level, state.attribute(OblivionAttribute::Luck))
-    };
+    let cost = actual_spell_casting_cost(spell, magic_data, state);
     if state.magicka + 1e-4 < cost {
         return Err(CastError::InsufficientMagicka {
             needed: cost.ceil() as u32,

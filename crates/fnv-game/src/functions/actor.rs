@@ -59,6 +59,11 @@ pub fn av_code(g: &Game, name: &str) -> Result<u16, String> {
     if let Ok(n) = name.parse::<u16>() {
         return Ok(n);
     }
+    if g.is_oblivion() {
+        if let Some(c) = crate::oblivion_systems::oblivion_av_code(name) {
+            return Ok(c);
+        }
+    }
     let want = squash(name);
     if let Some(m) = g.data.table.enums.get("actor_value") {
         if let Some((&c, _)) = m.iter().find(|(_, n)| squash(n) == want) {
@@ -93,6 +98,11 @@ fn world_special(g: &Game, actor: FormId, code: u16) -> Option<f64> {
 
 /// The base value: SetActorValue's number, else the record's or the formula's.
 fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    if actor == FormId::PLAYER_REF {
+        if let Some(v) = crate::oblivion_systems::read_oblivion_player_base_av(g, code) {
+            return Ok(v);
+        }
+    }
     match base_override(g, actor, code) {
         Some(v) => Ok(v),
         None => g.base_actor_value(actor, code),
@@ -122,6 +132,11 @@ pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, St
     }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
+    }
+    if actor == FormId::PLAYER_REF {
+        if let Some(v) = crate::oblivion_systems::read_oblivion_player_av(g, code) {
+            return Ok(g.fold_codemod_av_layers(actor, code, v));
+        }
     }
     let raw = inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
         + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code));
@@ -240,12 +255,15 @@ fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
     {
         return;
     }
+    let old_d = damage(g, actor, code);
+    let new_d = d.max(0.0);
     let e = g.extra.entry(actor).or_default();
-    if d > 0.0 {
-        e.av_damage.insert(code, d);
+    if new_d > 0.0 {
+        e.av_damage.insert(code, new_d);
     } else {
         e.av_damage.remove(&code);
     }
+    crate::oblivion_systems::sync_oblivion_damage_delta(g, actor, code, old_d, new_d);
     sync_carry(g, actor, code);
 }
 
@@ -328,6 +346,11 @@ fn current_value(g: &mut Game, actor: FormId, code: u16, include_codemods: bool)
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
+    if actor == FormId::PLAYER_REF {
+        if let Some(v) = crate::oblivion_systems::read_oblivion_player_av(g, code) {
+            return Ok(if include_codemods { g.fold_codemod_av_layers(actor, code, v) } else { v });
+        }
+    }
     let permanent = permanent(g, actor, code)?;
     let temp = if include_codemods {
         temporary(g, actor, code)
@@ -361,11 +384,13 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
         // Something that has no attributes takes none.
         base(g, actor, code)?;
         if g.world.set_actor_value(actor, name, (v + modifier(g, actor, code)) as f32).is_ok() {
+            crate::oblivion_systems::sync_oblivion_set_base(g, actor, code, v);
             sync_carry(g, actor, code);
             return Ok(());
         }
     }
     g.extra.entry(actor).or_default().actor_values.insert(code, v);
+    crate::oblivion_systems::sync_oblivion_set_base(g, actor, code, v);
     g.invalidate_aggression(actor, code);
     sync_carry(g, actor, code);
     Ok(())
@@ -394,6 +419,7 @@ fn add_modifier_untold(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result
         // record's and the modifier is added on reading.
         let _ = g.world.set_actor_value(actor, name, (before + d) as f32);
     }
+    crate::oblivion_systems::sync_oblivion_mod_av(g, actor, code, d);
     sync_carry(g, actor, code);
     Ok(())
 }
@@ -469,7 +495,11 @@ pub fn set_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     // level 50, 27 from the attributes: Repair 127 read 62 after SetAV 35 and Science 127
     // read 27 after SetAV 0, Guns 142 read 92 after SetAV 50, 15 above; that the 15 is
     // Guns' tag bonus (fAVDTagSkillBonus) is a hypothesis, the save's tags were not read].
-    let v = if r == FormId::PLAYER_REF && crate::actor_values::SKILLS.contains(&code) { v + g.derived_skill(r, code) + g.tag_bonus(code) } else { v };
+    let v = if !g.is_oblivion() && r == FormId::PLAYER_REF && crate::actor_values::SKILLS.contains(&code) {
+        v + g.derived_skill(r, code) + g.tag_bonus(code)
+    } else {
+        v
+    };
     set_base(g, r, code, v)?;
     none()
 }

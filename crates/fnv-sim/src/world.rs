@@ -2429,19 +2429,32 @@ impl<'a> World<'a> {
     pub fn encumbrance(&mut self, actor: FormId) -> Result<Encumbrance, SimError> {
         let capacity = self.formula_capacity(actor)? + self.carry_bonus.get(&actor).copied().unwrap_or(0.0) as f32;
         let t = self.inventory_totals(actor)?;
+        let is_tes4_carry = self.setting("fAVDCarryWeightsBase").is_err();
+        let over = if is_tes4_carry {
+            t.weight > capacity as f64 + 1e-4
+        } else {
+            t.weight.floor() > capacity as f64
+        };
         Ok(Encumbrance {
             weight: t.weight,
             capacity: capacity as f64,
-            over: t.weight.floor() > capacity as f64,
+            over,
             unknown_weight: t.unknown_weight,
         })
     }
 
     /// The carry capacity from the permanent Strength alone: fAVDCarryWeightsBase +
-    /// fAVDCarryWeightMult × Strength.
+    /// fAVDCarryWeightMult × Strength (or TES4 `fActorStrengthEncumbranceMult × Strength`
+    /// when `fAVDCarryWeightsBase` is absent).
     pub fn formula_capacity(&mut self, actor: FormId) -> Result<f32, SimError> {
         let strength = self.actor_value(actor, "strength")?;
-        Ok(self.setting("fAVDCarryWeightsBase")? + self.setting("fAVDCarryWeightMult")? * strength)
+        if let (Ok(base), Ok(mult)) = (self.setting("fAVDCarryWeightsBase"), self.setting("fAVDCarryWeightMult")) {
+            Ok(base + mult * strength)
+        } else if let Ok(mult) = self.setting("fActorStrengthEncumbranceMult") {
+            Ok(mult * strength)
+        } else {
+            Ok(5.0 * strength)
+        }
     }
 
     /// What the game layer adds to the capacity of [`World::formula_capacity`] (the

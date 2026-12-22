@@ -154,6 +154,8 @@ pub struct EquippedOblivionWeapon {
     pub kind: OblivionWeaponKind,
     pub material: OblivionWeaponMaterial,
     pub base_damage: f32,
+    #[serde(default)]
+    pub weapon_weight: f32,
     pub condition: f32,
     pub max_health: i32,
     pub enchanted: bool,
@@ -597,19 +599,21 @@ impl OblivionCombatState {
         self.swing_variant = self.swing_variant.wrapping_add(1);
         self.active_anim_clip = Some(clip_path);
 
-        let (base_damage, condition, _enchanted, bypasses_ethereal, poisoned) = match self.weapon.as_ref() {
+        let (base_damage, weapon_weight, condition, _enchanted, bypasses_ethereal, poisoned) = match self.weapon.as_ref() {
             Some(w) => (
                 w.base_damage,
+                w.weapon_weight,
                 w.condition,
                 w.enchanted,
                 w.enchanted || !matches!(w.material, OblivionWeaponMaterial::Normal),
                 w.poison.as_ref().is_some_and(WeaponPoisonCharge::is_active),
             ),
-            None => (4.0, 1.0, false, false, false),
+            None => (4.0, 0.0, 1.0, false, false, false),
         };
         let out = resolve_melee_attack(&MeleeAttackInput {
             weapon_kind: kind,
             base_damage,
+            weapon_weight,
             skill: self.skills.for_weapon_kind(kind),
             sneak_skill: self.skills.sneak,
             luck: self.luck,
@@ -679,19 +683,21 @@ impl OblivionCombatState {
         self.swing_variant = self.swing_variant.wrapping_add(1);
         self.active_anim_clip = Some(clip_path);
 
-        let (base_damage, condition, enchanted, bypasses_ethereal, poisoned) = match self.weapon.as_ref() {
+        let (base_damage, weapon_weight, condition, enchanted, bypasses_ethereal, poisoned) = match self.weapon.as_ref() {
             Some(w) => (
                 w.base_damage,
+                w.weapon_weight,
                 w.condition,
                 w.enchanted,
                 w.enchanted || !matches!(w.material, OblivionWeaponMaterial::Normal),
                 w.poison.as_ref().is_some_and(WeaponPoisonCharge::is_active),
             ),
-            None => (4.0, 1.0, false, false, false),
+            None => (4.0, 0.0, 1.0, false, false, false),
         };
         let out = resolve_melee_attack(&MeleeAttackInput {
             weapon_kind: kind,
             base_damage,
+            weapon_weight,
             skill: self.skills.for_weapon_kind(kind),
             sneak_skill: self.skills.sneak,
             luck: self.luck,
@@ -1154,6 +1160,18 @@ fn sync_oblivion_combat_from_world(
     let (Some(pw), Some(sim_st)) = (play_world, sim.as_deref_mut()) else {
         return;
     };
+    // B48: Keep `sim_st.world`'s Strength aligned with `OblivionCharacterState::strength`
+    // so `world.encumbrance(PLAYER_REF)` always reflects live Strength * 5 carry capacity.
+    let target_str = f32::from(state.strength);
+    if sim_st
+        .world
+        .actor_value(FormId::PLAYER_REF, "strength")
+        .map_or(true, |cur| (cur - target_str).abs() > 1e-4)
+    {
+        let _ = sim_st
+            .world
+            .set_actor_value(FormId::PLAYER_REF, "strength", target_str);
+    }
     if let Ok(enc) = sim_st.world.encumbrance(FormId::PLAYER_REF) {
         state.carry_weight = (enc.weight as f32 - enc_bonus).max(0.0);
     }
@@ -1215,11 +1233,18 @@ fn sync_oblivion_combat_from_world(
             let keep_poison = if prev_weapon_id == Some(id) { prev_poison } else { None };
             next_speed = speed;
             next_reach = reach;
+            let weapon_weight = sim_st
+                .forms
+                .item(id)
+                .and_then(|i| i.weight)
+                .unwrap_or(10.0)
+                .max(0.0);
             next_weapon = Some(EquippedOblivionWeapon {
                 form_id: id,
                 kind,
                 material,
                 base_damage,
+                weapon_weight,
                 condition: cond,
                 max_health,
                 enchanted,
@@ -1298,6 +1323,7 @@ fn sync_oblivion_combat_from_world(
                 kind,
                 material: OblivionWeaponMaterial::Bound,
                 base_damage,
+                weapon_weight: 0.0,
                 condition: 1.0,
                 max_health,
                 enchanted: false,
@@ -1479,11 +1505,28 @@ fn sync_oblivion_encumbrance_and_fatigue(
     mut state: ResMut<OblivionCombatState>,
     magic: Option<Res<OblivionMagicRuntime>>,
     mut intent: Option<ResMut<MoveIntent>>,
+    mut hud: Option<ResMut<HudMessage>>,
     mut sfx: MessageWriter<OblivionCombatSfxRequest>,
+    mut encum_notice: Local<(bool, f32)>,
 ) {
+    let dt = time.delta_secs();
+    if dt.is_finite() && dt > 0.0 && encum_notice.1 > 0.0 {
+        encum_notice.1 = (encum_notice.1 - dt).max(0.0);
+    }
     state.over_encumbered = is_over_encumbered(state.carry_weight, f32::from(state.strength));
+    let trying_to_move = intent
+        .as_deref()
+        .is_some_and(|i| i.forward.abs() > 0.05 || i.right.abs() > 0.05 || i.jump);
+    // B49: Notify the player on becoming over-encumbered or attempting movement while rooted.
+    if state.over_encumbered && (!encum_notice.0 || (trying_to_move && encum_notice.1 <= 0.0)) {
+        if let Some(h) = hud.as_deref_mut() {
+            h.show("You are over-encumbered.".to_string());
+        }
+        encum_notice.1 = 4.0;
+    }
+    encum_notice.0 = state.over_encumbered;
     let fatigue = state.fatigue;
-    let just_collapsed = state.fatigue_collapse.step(fatigue, time.delta_secs());
+    let just_collapsed = state.fatigue_collapse.step(fatigue, dt);
     if just_collapsed {
         let heavy = state.armor.iter().any(|p| p.heavy && p.condition > 0.0);
         sfx.write(OblivionCombatSfxRequest {
@@ -2511,6 +2554,7 @@ mod tests {
             kind,
             material: OblivionWeaponMaterial::Normal,
             base_damage: 12.0,
+            weapon_weight: 20.0,
             condition: 1.0,
             max_health: 150,
             enchanted: false,
@@ -2546,6 +2590,7 @@ mod tests {
                 kind: OblivionWeaponKind::Blade1H,
                 material: OblivionWeaponMaterial::Normal,
                 base_damage: 10.0,
+                weapon_weight: 20.0,
                 condition: 1.0,
                 max_health: 100,
                 enchanted: false,
@@ -2583,6 +2628,7 @@ mod tests {
             kind: OblivionWeaponKind::Blade1H,
             material: OblivionWeaponMaterial::Normal,
             base_damage: 14.0,
+            weapon_weight: 20.0,
             condition: 1.0,
             max_health: 100,
             enchanted: false,
@@ -2614,6 +2660,7 @@ mod tests {
             kind: OblivionWeaponKind::Blade1H,
             material: OblivionWeaponMaterial::Enchanted,
             base_damage: 15.0,
+            weapon_weight: 20.0,
             condition: 0.9,
             max_health: 200,
             enchanted: true,
@@ -2648,6 +2695,7 @@ mod tests {
                 kind: OblivionWeaponKind::Blade1H,
                 material: OblivionWeaponMaterial::Normal,
                 base_damage: 10.0,
+                weapon_weight: 20.0,
                 condition: 1.0,
                 max_health: 100,
                 enchanted: false,
@@ -2728,6 +2776,7 @@ mod tests {
                 kind: OblivionWeaponKind::Blade1H,
                 material: OblivionWeaponMaterial::Normal,
                 base_damage: 10.0,
+                weapon_weight: 20.0,
                 condition: 1.0,
                 max_health: 100,
                 enchanted: false,
@@ -2797,6 +2846,7 @@ mod tests {
             kind: OblivionWeaponKind::Blade1H,
             material: OblivionWeaponMaterial::Normal,
             base_damage: 14.0,
+            weapon_weight: 20.0,
             condition: 1.0,
             max_health: 100,
             enchanted: false,
@@ -2824,6 +2874,7 @@ mod tests {
             kind: OblivionWeaponKind::Blade1H,
             material: OblivionWeaponMaterial::Normal,
             base_damage: 14.0,
+            weapon_weight: 20.0,
             condition: 1.0,
             max_health: 100,
             enchanted: true,

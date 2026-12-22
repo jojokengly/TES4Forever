@@ -47,9 +47,8 @@ pub fn oblivion_shield_bone(skel: &PreparedSkeleton) -> Option<(usize, &'static 
         .find_map(|name| skel.by_name.get(name).map(|&idx| (idx, name)))
 }
 
-pub fn oblivion_1p_shield_rest_transform(mut base: Transform) -> Transform {
-    base.translation.y -= 1.0;
-    base
+pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
+    nvf_oblivion::combat_render::oblivion_1p_shield_rest_transform(base)
 }
 
 /// Computes the local transform for an Oblivion shield shape given its rest `base`
@@ -187,6 +186,7 @@ pub struct ShieldHold {
     pub bone_index: usize,
     pub heavy: bool,
     pub blocking: bool,
+    pub is_first_person: bool,
     pub shapes: Vec<Entity>,
     pub base_transforms: Vec<Transform>,
 }
@@ -220,7 +220,15 @@ pub fn attach_oblivion_shield(
         shapes.push(e);
         base_transforms.push(tr);
     }
-    Some(ShieldHold { shield, bone_index, heavy, blocking: false, shapes, base_transforms })
+    Some(ShieldHold {
+        shield,
+        bone_index,
+        heavy,
+        blocking: false,
+        is_first_person: false,
+        shapes,
+        base_transforms,
+    })
 }
 
 /// Updates an attached Oblivion shield's raised-block pose from `blocking`, deriving
@@ -237,7 +245,11 @@ pub fn set_oblivion_shield_blocking(
     hold.blocking = blocking;
     for (&entity, &base) in hold.shapes.iter().zip(hold.base_transforms.iter()) {
         if let Ok(mut tr) = transforms.get_mut(entity) {
-            *tr = oblivion_shield_transform(base, blocking);
+            *tr = if hold.is_first_person {
+                nvf_oblivion::combat_render::oblivion_1p_shield_transform(base, blocking)
+            } else {
+                oblivion_shield_transform(base, blocking)
+            };
         }
     }
 }
@@ -1350,6 +1362,7 @@ mod tests {
                 bone_index: 5,
                 heavy: true,
                 blocking: false,
+                is_first_person: false,
                 shapes: vec![shape_a],
                 base_transforms: vec![Transform::IDENTITY],
             })
@@ -1363,6 +1376,7 @@ mod tests {
                 bone_index: 5,
                 heavy: false,
                 blocking: false,
+                is_first_person: false,
                 shapes: vec![shape_b],
                 base_transforms: vec![Transform::IDENTITY],
             })
@@ -1446,6 +1460,7 @@ mod tests {
             bone_index: 5,
             heavy: true,
             blocking: false,
+            is_first_person: false,
             shapes: vec![shape],
             base_transforms: vec![base],
         };

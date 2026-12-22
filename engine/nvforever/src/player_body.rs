@@ -3212,6 +3212,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                                 let bone_name = crate::weapons::oblivion_shield_bone(&first.animator.skel)
                                     .map(|(_, n)| n)
                                     .unwrap_or("unknown");
+                                hold.is_first_person = true;
                                 for (i, (s, &shape_e)) in part.shapes.iter().filter(|s| !s.cap).zip(&hold.shapes).enumerate() {
                                     let mat = arms_material(&mut models.materials, &s.material);
                                     let rest_tr = crate::weapons::oblivion_1p_shield_rest_transform(hold.base_transforms[i]);

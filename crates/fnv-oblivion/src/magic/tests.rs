@@ -91,7 +91,7 @@ fn school_cost_curve_mastery_and_armor_effectiveness() {
         spell_type: SpellType::Spell,
         cost: 20,
         mastery: MasteryTier::Apprentice,
-        flags: SPEL_FLAG_IGNORE_LOS,
+        flags: SPEL_FLAG_NO_AUTO_CALC | SPEL_FLAG_IGNORE_LOS,
         effects: vec![EffectItemDef {
             effect_sig: *b"FIDG",
             magnitude: 15,

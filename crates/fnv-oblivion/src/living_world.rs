@@ -1219,6 +1219,16 @@ pub fn compute_oblivion_walk_run_speeds(
     inputs: &OblivionMovementInputs,
     gmst: &crate::gmst::OblivionGmstTable,
 ) -> (f32, f32) {
+    let encum_mult_per_str = gmst.float_or("fActorStrengthEncumbranceMult", 5.0).max(0.0);
+    let max_encum = (inputs.strength.max(0.0) * encum_mult_per_str).max(0.0);
+    let carry = if inputs.carry_weight.is_finite() {
+        inputs.carry_weight.max(0.0)
+    } else {
+        0.0
+    };
+    if carry > max_encum + 1e-4 {
+        return (0.0, 0.0);
+    }
     let speed = if inputs.speed.is_finite() { inputs.speed.max(0.0) } else { 40.0 };
     let athletics = if inputs.athletics.is_finite() {
         inputs.athletics.clamp(0.0, 255.0)

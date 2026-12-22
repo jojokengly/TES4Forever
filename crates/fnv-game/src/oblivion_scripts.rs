@@ -726,7 +726,24 @@ fn pay_fine(g: &mut Game, thief: bool) {
         g.oblivion_scripts.stolen_fines_paid = g.oblivion_scripts.stolen_fines_paid.saturating_add(1);
     } else {
         g.oblivion_scripts.fines_paid = g.oblivion_scripts.fines_paid.saturating_add(1);
+        // Canonical Oblivion `Pay Gold`: teleport player outside the hold's prison/castle
+        // (e.g., Imperial Prison District `(37098.34, 78022.72, 3181.46)`, `B44`).
+        let _ = crate::oblivion_systems::teleport_player_to_prison_exterior(g);
     }
+}
+
+/// Formats an Oblivion `Message` / `MessageBox` string by substituting `ArgValue::Vars`
+/// into printf-style specifiers (`%.0f`, `%.2f`, etc.) so notices never render raw `%.0f` (`B44`).
+pub fn format_oblivion_script_text(args: &[ArgValue]) -> String {
+    let raw = arg_str(args, 0);
+    let Some(ArgValue::Vars(vars)) = args.get(1) else {
+        return raw;
+    };
+    if vars.is_empty() || !raw.contains('%') {
+        return raw;
+    }
+    let nums: Vec<f64> = vars.iter().map(|v| v.num()).collect();
+    crate::functions::misc::format_message(&raw, &nums).unwrap_or(raw)
 }
 
 /// Evaluates Oblivion-specific `CTDA` / `CTDT` condition indices.
@@ -784,7 +801,7 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
     let subject = ctx.on.or(ctx.self_ref);
     match ctx.opcode {
         op::OP_MESSAGE_BOX => {
-            let text = arg_str(args, 0);
+            let text = format_oblivion_script_text(args);
             // args[1] is ArgValue::Vars(format_vars); args[2..] are literal button strings.
             let buttons: Vec<String> = args
                 .iter()
@@ -842,7 +859,7 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             Some(Ok(Value::ZERO))
         }
         op::OP_MESSAGE | op::OP_ESSENTIAL_DEATH_RELOAD => {
-            let text = arg_str(args, 0);
+            let text = format_oblivion_script_text(args);
             let owner = MessageBox::owner_of(ctx.inst, &ctx.unit);
             g.oblivion_scripts.messages.push(OblivionMessage {
                 text: text.clone(),

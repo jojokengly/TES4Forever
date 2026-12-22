@@ -265,7 +265,18 @@ fn report_landings(mut fell: MessageReader<Fell>, mut sim: Option<ResMut<SimStat
 const FALL_DISMEMBER_LOCATIONS: [i32; 2] = [7, 10];
 
 fn landing_damage(script: Option<&mut ScriptState>, sim: &mut SimState, actor: FormId, rules: FallRules, height: f32, mult: f64) -> f32 {
-    crate::codemods::hook(script, sim, fnv_game::code_mod::Hook::FallDamage { actor }, rules.damage(height) * mult as f32)
+    let base = if nvf_assets::data::oblivion_game() {
+        let acro = script
+            .as_deref()
+            .and_then(|s| s.rt.as_ref())
+            .and_then(|rt| rt.game.player.oblivion.as_ref())
+            .filter(|_| actor == FormId::PLAYER_REF)
+            .map_or(5, |o| o.skill(fnv_game::oblivion_rpg::OblivionSkill::Acrobatics));
+        fnv_combat::oblivion::fall_damage_oblivion_height(height, acro, false)
+    } else {
+        rules.damage(height)
+    };
+    crate::codemods::hook(script, sim, fnv_game::code_mod::Hook::FallDamage { actor }, base * mult as f32)
 }
 
 /// Apply the falls' damage.

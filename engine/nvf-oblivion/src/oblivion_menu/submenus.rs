@@ -1865,6 +1865,7 @@ pub struct PersuasionWheelView {
     pub selected: Option<PersuasionAction>,
     pub used: [bool; 4],
     pub bribe_cost: u32,
+    pub bribe_bonus: u32,
     pub status: Option<String>,
 }
 
@@ -1886,6 +1887,7 @@ impl PersuasionWheelView {
             selected,
             used: [false; 4],
             bribe_cost: 5 + u32::from(wheel.disposition / 12),
+            bribe_bonus: 6,
             status: None,
         }
     }
@@ -2239,9 +2241,9 @@ fn spawn_persuasion_wheel_inner(
             );
         });
 
-        // Floating white-outlined Bribe hint (`ref_20.jpg`).
+        // Floating white-outlined Bribe hint (`ref_20.jpg`, `B51`: exact bribe_cost & bribe_bonus).
         let bribe_gold = view.bribe_cost.max(1);
-        let bribe_bonus = 6 + u32::from(view.disposition / 18);
+        let bribe_bonus = view.bribe_bonus;
         col.spawn((
             Node {
                 padding: UiRect::new(Val::Px(22.0), Val::Px(0.0), Val::Px(4.0), Val::Px(0.0)),

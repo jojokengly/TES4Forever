@@ -209,6 +209,50 @@ fn next_lcg(state: &mut u64) -> u64 {
 
 /// Imperial City Prison interior `CELL` FormID `[observed: Oblivion.esm]`.
 pub const CELL_IC_PRISON: FormId = FormId(0x0003_8EE7);
+/// Imperial City Bastion jail interior `CELL` (`0x0002C17C`) and intake coordinates
+/// `[observed: Oblivion.esm / T242 Wave 9]`.
+pub const CELL_IC_BASTION: FormId = FormId(0x0002_C17C);
+pub const IC_BASTION_POS: [f32; 3] = [2767.51, 176.97, -817.19];
+/// Imperial City Prison District exterior worldspace (`0x0002C10E`) & release coordinates
+/// `[observed: Oblivion.esm / T242 Wave 9]`.
+pub const WORLD_IC_PRISON_DISTRICT: FormId = FormId(0x0002_C10E);
+pub const IC_PRISON_EXTERIOR_POS: [f32; 3] = [37098.34, 78022.72, 3181.46];
+
+/// Resolves the hold prison exterior release destination `(cell, pos, rot_z)` used on
+/// `Pay Gold` (and after serving a jail sentence) (`B44`).
+pub fn resolve_prison_exterior_destination(game: &Game<'_>) -> Option<(FormId, [f32; 3], f32)> {
+    // 1. Look for the Imperial City Prison District exterior cell in the loaded data.
+    for edid in ["icprisondistrict01", "icprisondistrict", "icprisondistrict02"] {
+        if let Some(&cell) = game.world.placed.cell_edids.get(edid) {
+            return Some((cell, IC_PRISON_EXTERIOR_POS, 0.0));
+        }
+    }
+    if let Some((&cell, _)) = game
+        .world
+        .placed
+        .cell_world
+        .iter()
+        .find(|(_, &w)| w == WORLD_IC_PRISON_DISTRICT)
+    {
+        return Some((cell, IC_PRISON_EXTERIOR_POS, 0.0));
+    }
+    None
+}
+
+/// Teleports the player to the hold's prison exterior marker on `Pay Gold` (`B44`).
+pub fn teleport_player_to_prison_exterior(game: &mut Game<'_>) -> bool {
+    let Some((cell, pos, rot_z)) = resolve_prison_exterior_destination(game) else {
+        return false;
+    };
+    crate::functions::refs::put_ref(
+        game,
+        FormId::PLAYER_REF,
+        Some(cell),
+        pos,
+        Some([0.0, 0.0, rot_z]),
+    );
+    true
+}
 
 /// Confiscates all tracked stolen items from `FormId::PLAYER_REF` into the canonical
 /// `game.oblivion_world.evidence_chest`, returning the number of confiscated item stacks.
@@ -241,7 +285,8 @@ pub fn confiscate_stolen_to_evidence(game: &mut Game<'_>) -> usize {
 /// Resolves the destination `(cell, pos, rot_z)` for `GoToJail` / `OP_GOTO_JAIL`:
 /// 1. Explicit `game.oblivion_scripts.jail_cell_override`
 /// 2. Placed `"PrisonMarker"` / `"ICPrisonMarker"` reference in the loaded data
-/// 3. `CELL_IC_PRISON` (`0x00038EE7`) if present in `world.placed`
+/// 3. `CELL_IC_BASTION` (`0x0002C17C`, Imperial City Bastion jail) if present
+/// 4. `CELL_IC_PRISON` (`0x00038EE7`) if present in `world.placed`
 pub fn resolve_jail_destination(game: &Game<'_>) -> Option<(FormId, [f32; 3], f32)> {
     if let Some(cell) = game.oblivion_scripts.jail_cell_override {
         return Some((cell, [0.0, 0.0, 0.0], 0.0));
@@ -255,6 +300,9 @@ pub fn resolve_jail_destination(game: &Game<'_>) -> Option<(FormId, [f32; 3], f3
             }
         }
     }
+    if game.world.placed.by_cell.contains_key(&CELL_IC_BASTION) {
+        return Some((CELL_IC_BASTION, IC_BASTION_POS, 0.0));
+    }
     if game.world.placed.by_cell.contains_key(&CELL_IC_PRISON) {
         return Some((CELL_IC_PRISON, [0.0, 0.0, 0.0], 0.0));
     }
@@ -265,13 +313,30 @@ pub fn resolve_jail_destination(game: &Game<'_>) -> Option<(FormId, [f32; 3], f3
 /// `resolve_arrest(..., ArrestChoice::GoToJail, ...)`.
 /// Sets `player_in_jail = true`, clears `crime_gold`, confiscates stolen items into
 /// `game.oblivion_world.evidence_chest`, teleports player to prison when a jail cell is
-/// resolved, advances `GameDaysPassed`, and applies jail skill loss.
+/// resolved, advances `GameDaysPassed` by `ceil(bounty / iCrimeDaysInPrisonMod)` (`100g -> 1 day`),
+/// and applies `1` skill point loss per day served (max `10`) (`B44`).
 pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome {
     if !game.is_oblivion() {
         return ArrestOutcome::NotOblivion;
     }
     let bounty = game.oblivion_scripts.crime_gold.max(0);
-    let days_served = ((bounty.max(1) as u32).saturating_add(99)) / 100;
+    // Idempotency guard: if a duplicate arrest trigger fires when bounty is already cleared
+    // and the player is already in jail, do not double-sentence (`B44`).
+    if bounty == 0 && game.oblivion_scripts.player_in_jail {
+        return ArrestOutcome::WentToJail {
+            days_served: 0,
+            bounty_cleared: 0,
+            skills_lost: Vec::new(),
+            stolen_confiscated: 0,
+        };
+    }
+    let days_mod = game
+        .world
+        .setting_f32("iCrimeDaysInPrisonMod")
+        .map(|v| v.round() as i32)
+        .unwrap_or(100)
+        .max(1) as u32;
+    let days_served = ((bounty.max(1) as u32).saturating_add(days_mod - 1)) / days_mod;
     let days_served = days_served.max(1);
     let stolen_confiscated = confiscate_stolen_to_evidence(game);
     game.oblivion_scripts.crime_gold = 0;
@@ -298,18 +363,20 @@ pub fn send_player_to_jail(game: &mut Game<'_>, rng_seed: u64) -> ArrestOutcome 
 
     let mut skills_lost = Vec::new();
     if let Some(obl) = game.player.oblivion.as_mut() {
-        let losses = (1 + days_served / 3).min(10) as usize;
+        // Canonical Oblivion rule: 1 skill point lost per day served, capped at 10 (`B44`)
+        // [documented: UESP Oblivion:Crime].
+        let losses = (days_served as usize).min(10);
         let mut seed = rng_seed;
         let eligible: Vec<OblivionSkill> = OblivionSkill::ALL
             .into_iter()
-            .filter(|&s| is_jail_loss_eligible(s) && obl.skill(s) > 5)
+            .filter(|&s| is_jail_loss_eligible(s) && obl.skill(s) > 1)
             .collect();
         if !eligible.is_empty() {
             for _ in 0..losses {
                 let pick = (next_lcg(&mut seed) as usize) % eligible.len();
                 let skill = eligible[pick];
                 let idx = skill.index();
-                if obl.skills[idx] > 5 {
+                if obl.skills[idx] > 1 {
                     obl.skills[idx] -= 1;
                     skills_lost.push((skill, 1));
                 }
@@ -354,6 +421,7 @@ pub fn resolve_arrest(
             game.oblivion_scripts.crime_gold = 0;
             game.oblivion_scripts.fines_paid = game.oblivion_scripts.fines_paid.saturating_add(1);
             game.oblivion_scripts.hostile_guards.remove(&guard);
+            let _ = teleport_player_to_prison_exterior(game);
             ArrestOutcome::PaidFine {
                 gold_paid: bounty,
                 stolen_confiscated,
@@ -679,4 +747,217 @@ pub fn select_next_radiant_package(
 ) -> Option<(FormId, OblivionPackageType)> {
     select_actor_oblivion_package(game, actor)
 }
+
+// ============================================================================
+// 7. B48 — Unified Game <-> OblivionCharacterState Actor-Value Bridge
+// ============================================================================
+
+/// Resolves an Oblivion actor-value name (including TES4-only attributes/skills such as
+/// `Willpower`, `Speed`, `Personality`, `Magicka`, `Acrobatics`, `Blade`, `Destruction`,
+/// `Restoration`, `Athletics`, etc.) to its unified `fnv-game` `u16` code (`B48`).
+pub fn oblivion_av_code(name: &str) -> Option<u16> {
+    crate::oblivion_rpg::OblivionAv::from_name(name).map(|av| av.to_game_av_code())
+}
+
+/// Reads an Oblivion player actor value directly from unified `game.player.oblivion`
+/// (with `Game` temporary/carry modifiers folded in) when `game.is_oblivion()` (`B48`).
+pub(crate) fn read_oblivion_player_av(game: &Game<'_>, code: u16) -> Option<f64> {
+    use crate::oblivion_rpg::OblivionAv;
+    if !game.is_oblivion() {
+        return None;
+    }
+    let av = OblivionAv::from_game_av_code(code)?;
+    let obl = game.player.oblivion.as_ref()?;
+    let temp = crate::functions::actor::temporary(game, FormId::PLAYER_REF, code);
+    let perm_carry = if av == OblivionAv::CarryWeight {
+        game.extra
+            .get(&FormId::PLAYER_REF)
+            .and_then(|e| e.av_permanent.get(&code))
+            .copied()
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    Some(match av {
+        OblivionAv::Health => {
+            let obl_hp = f64::from(obl.read_av(av));
+            let dmg = game
+                .extra
+                .get(&FormId::PLAYER_REF)
+                .and_then(|e| e.av_damage.get(&crate::actor_values::HEALTH))
+                .copied()
+                .unwrap_or(0.0);
+            let perm = game
+                .extra
+                .get(&FormId::PLAYER_REF)
+                .and_then(|e| e.av_permanent.get(&crate::actor_values::HEALTH))
+                .copied()
+                .unwrap_or(0.0);
+            let fnv_hp = (f64::from(obl.max_health.max(1.0)) + perm - dmg).max(0.0);
+            if dmg > 0.0 || perm < 0.0 {
+                obl_hp.min(fnv_hp)
+            } else {
+                obl_hp
+            }
+        }
+        OblivionAv::Magicka | OblivionAv::Fatigue => f64::from(obl.read_av(av)),
+        OblivionAv::CarryWeight => f64::from(obl.carry_capacity()) + perm_carry + temp,
+        OblivionAv::Attribute(_) | OblivionAv::Skill(_) => f64::from(obl.read_av(av)) + temp,
+    })
+}
+
+/// Reads the Oblivion player base actor value (used by `GetBaseAV` / `GetPermanentAV`, `B48`).
+pub(crate) fn read_oblivion_player_base_av(game: &Game<'_>, code: u16) -> Option<f64> {
+    use crate::oblivion_rpg::OblivionAv;
+    if !game.is_oblivion() {
+        return None;
+    }
+    let av = OblivionAv::from_game_av_code(code)?;
+    let obl = game.player.oblivion.as_ref()?;
+    Some(match av {
+        OblivionAv::Health => f64::from(obl.max_health.max(1.0)),
+        OblivionAv::Magicka => f64::from(obl.max_magicka()),
+        OblivionAv::Fatigue => f64::from(obl.max_fatigue()),
+        OblivionAv::CarryWeight => f64::from(obl.carry_capacity()),
+        OblivionAv::Attribute(_) | OblivionAv::Skill(_) => f64::from(obl.read_av(av)),
+    })
+}
+
+/// Synchronizes `SetAV` on `PLAYER_REF` into `game.player.oblivion` and keeps `world`
+/// Strength + carry capacity unified (`B48`).
+pub(crate) fn sync_oblivion_set_base(game: &mut Game<'_>, actor: FormId, code: u16, v: f64) {
+    use crate::oblivion_rpg::{OblivionAttribute, OblivionAv, OblivionCharacterState};
+    if !game.is_oblivion() || actor != FormId::PLAYER_REF {
+        return;
+    }
+    let Some(av) = OblivionAv::from_game_av_code(code) else {
+        return;
+    };
+    let obl = game.player.oblivion.get_or_insert_with(OblivionCharacterState::default);
+    obl.set_av_base(av, v as f32);
+    if av == OblivionAv::Attribute(OblivionAttribute::Strength) {
+        let s = f32::from(obl.attribute(OblivionAttribute::Strength));
+        let _ = game.world.set_actor_value(FormId::PLAYER_REF, "strength", s);
+        sync_oblivion_world_carry_capacity(game);
+    } else if av == OblivionAv::Health {
+        if let Some(e) = game.extra.get_mut(&FormId::PLAYER_REF) {
+            e.av_damage.remove(&crate::actor_values::HEALTH);
+        }
+    }
+}
+
+/// Synchronizes `ModAV` / `ForceAV` on `PLAYER_REF` into `game.player.oblivion` (`B48`).
+pub(crate) fn sync_oblivion_mod_av(game: &mut Game<'_>, actor: FormId, code: u16, delta: f64) {
+    use crate::oblivion_rpg::{OblivionAttribute, OblivionAv, OblivionCharacterState};
+    if !game.is_oblivion() || actor != FormId::PLAYER_REF {
+        return;
+    }
+    let Some(av) = OblivionAv::from_game_av_code(code) else {
+        return;
+    };
+    let obl = game.player.oblivion.get_or_insert_with(OblivionCharacterState::default);
+    obl.mod_av(av, delta as f32);
+    if av == OblivionAv::Attribute(OblivionAttribute::Strength) {
+        let s = f32::from(obl.attribute(OblivionAttribute::Strength));
+        let _ = game.world.set_actor_value(FormId::PLAYER_REF, "strength", s);
+        sync_oblivion_world_carry_capacity(game);
+    }
+}
+
+/// Synchronizes `DamageAV` / `RestoreAV` / `apply_hit` damage-pool deltas on `PLAYER_REF`
+/// into `game.player.oblivion` (`B48`).
+pub(crate) fn sync_oblivion_damage_delta(
+    game: &mut Game<'_>,
+    actor: FormId,
+    code: u16,
+    old_damage: f64,
+    new_damage: f64,
+) {
+    use crate::oblivion_rpg::{OblivionAv, OblivionCharacterState};
+    if !game.is_oblivion() || actor != FormId::PLAYER_REF {
+        return;
+    }
+    let delta = new_damage - old_damage;
+    if delta.abs() <= 1e-9 {
+        return;
+    }
+    let Some(av) = OblivionAv::from_game_av_code(code) else {
+        return;
+    };
+    let obl = game.player.oblivion.get_or_insert_with(OblivionCharacterState::default);
+    if delta > 0.0 {
+        obl.damage_av(av, delta as f32);
+    } else {
+        obl.restore_av(av, (-delta) as f32);
+    }
+}
+
+/// Restores Oblivion player Health, Magicka, and Fatigue to full maximum on Wait or Sleep,
+/// and clears matching `Game` damage pools (`B48`).
+pub fn sync_oblivion_rest_recovery(game: &mut Game<'_>) {
+    if !game.is_oblivion() {
+        return;
+    }
+    if let Some(obl) = game.player.oblivion.as_mut() {
+        obl.full_rest_recovery();
+    }
+    if let Some(e) = game.extra.get_mut(&FormId::PLAYER_REF) {
+        e.av_damage.remove(&crate::actor_values::HEALTH);
+        e.av_damage.remove(&crate::actor_values::FATIGUE);
+        e.av_damage.remove(&crate::oblivion_rpg::OblivionAv::Magicka.to_game_av_code());
+        // Clear any negative permanent Health modifier from console `ModAV Health -N`
+        // only when it was clamping current health below max? Keep buffs (`> 0`), clear
+        // only damage pools; if `av_permanent[HEALTH] < 0` also restore it on full rest
+        // so `ModAV Health -50` followed by sleep matches 2006 full 80/80 recovery.
+        if e.av_permanent
+            .get(&crate::actor_values::HEALTH)
+            .is_some_and(|&m| m < 0.0)
+        {
+            e.av_permanent.remove(&crate::actor_values::HEALTH);
+        }
+    }
+}
+
+/// Keeps `game.world`'s carry-weight capacity (`World::encumbrance`) locked to
+/// `OblivionCharacterState::carry_capacity()` (`Strength * 5.0`) plus any carry modifiers (`B48`).
+pub fn sync_oblivion_world_carry_capacity(game: &mut Game<'_>) {
+    if !game.is_oblivion() {
+        return;
+    }
+    let Some(obl) = game.player.oblivion.as_ref() else {
+        return;
+    };
+    let s = f32::from(obl.attribute(crate::oblivion_rpg::OblivionAttribute::Strength));
+    let _ = game.world.set_actor_value(FormId::PLAYER_REF, "strength", s);
+    let target = f64::from(obl.carry_capacity())
+        + game
+            .extra
+            .get(&FormId::PLAYER_REF)
+            .and_then(|e| e.av_permanent.get(&crate::actor_values::CARRY_WEIGHT))
+            .copied()
+            .unwrap_or(0.0)
+        + crate::functions::actor::temporary(game, FormId::PLAYER_REF, crate::actor_values::CARRY_WEIGHT);
+    if let Ok(formula) = game.world.formula_capacity(FormId::PLAYER_REF) {
+        game.world.set_carry_bonus(FormId::PLAYER_REF, target - f64::from(formula));
+    }
+}
+
+/// Syncs `Game`'s `av_damage[HEALTH]` to reflect `game.player.oblivion.health` after
+/// Oblivion-side combat, potion, or spell changes (`B48`).
+pub fn sync_game_health_from_oblivion(game: &mut Game<'_>) {
+    if !game.is_oblivion() {
+        return;
+    }
+    let Some(obl) = game.player.oblivion.as_ref() else {
+        return;
+    };
+    let missing = (obl.max_health - obl.health).max(0.0);
+    let e = game.extra.entry(FormId::PLAYER_REF).or_default();
+    if missing > 1e-4 {
+        e.av_damage.insert(crate::actor_values::HEALTH, f64::from(missing));
+    } else {
+        e.av_damage.remove(&crate::actor_values::HEALTH);
+    }
+}
+
 

@@ -461,8 +461,10 @@ fn t232_b34_sex_age_face_maps_and_ears_egt_lookup() {
     ] {
         let (m20, m20_n) = resolve_oblivion_face_texture(base, false, 20.0, |p| tex_vfs.exists(p));
         let (f60, f60_n) = resolve_oblivion_face_texture(base, true, 60.0, |p| tex_vfs.exists(p));
-        assert!(m20.to_ascii_lowercase().ends_with("m20.dds"), "expected m20 for {base}, got {m20}");
-        assert!(f60.to_ascii_lowercase().ends_with("f60.dds"), "expected f60 for {base}, got {f60}");
+        // B46/B34: Keep the warm base skin diffuse (never swap to dark-gray age wrinkle maps),
+        // while selecting the sex+age tangent-space `_n.dds` normal map!
+        assert_eq!(m20.to_ascii_lowercase(), base.to_ascii_lowercase(), "must keep warm base diffuse for {base}");
+        assert_eq!(f60.to_ascii_lowercase(), base.to_ascii_lowercase(), "must keep warm base diffuse for {base}");
         assert!(m20_n.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with("m20_n.dds")), "missing m20_n for {base}");
         assert!(f60_n.as_deref().is_some_and(|n| n.to_ascii_lowercase().ends_with("f60_n.dds")), "missing f60_n for {base}");
     }

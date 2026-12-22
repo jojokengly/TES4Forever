@@ -351,7 +351,11 @@ pub fn answer(
     }
     // Long Haul's Has Fast Travel Always: over-encumbered does not stop it
     // (docs/spec-notes/perk-entry-points.md §7).
-    let over = sim.world.encumbrance(FormId::PLAYER_REF).is_ok_and(|e| e.over) && !crate::combat::god_mode();
+    let obl_over = nvf_assets::data::oblivion_game()
+        && script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.oblivion.as_ref()).is_some_and(|obl| {
+            sim.world.carried_weight(FormId::PLAYER_REF).unwrap_or(0.0) > f64::from(obl.carry_capacity()) + 1e-4
+        });
+    let over = (sim.world.encumbrance(FormId::PLAYER_REF).is_ok_and(|e| e.over) || obl_over) && !crate::combat::god_mode();
     let long_haul = over
         && script.as_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.player_has_entry(fnv_game::perks::HAS_FAST_TRAVEL_ALWAYS)));
     if long_haul {

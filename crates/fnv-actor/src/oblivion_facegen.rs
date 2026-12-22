@@ -109,14 +109,17 @@ pub fn estimate_oblivion_face_age(
     30.0
 }
 
-/// Resolves Oblivion's sex + age face diffuse & normal maps (`B34` Layer #2).
+/// Resolves Oblivion's sex + age face diffuse & normal maps (`B34`/`B46`).
 ///
-/// Given a race base face texture (e.g. `textures\characters\imperial\headhuman.dds`
-/// or `characters\darkelf\headdarkelf.dds`), derives `<stem><f|m><10..60>.dds` and
-/// checks `exists` (receiving normalized `textures\...` VFS paths). If the sex+age
-/// diffuse exists, returns `(diffuse, normal_if_exists)`; otherwise falls back to
-/// `(base_diffuse, base_normal_if_exists)` (handling races without age variants such
-/// as Khajiit and Dremora cleanly).
+/// In Oblivion's BSAs, `head<race><f|m><10..60>.dds` are dark-gray age/wrinkle detail maps
+/// (not standalone skin diffuse textures — swapping them onto `base_color` makes Imperial/
+/// Dunmer/Argonian faces cold gray-blue against warm peach ears and necks!), while
+/// `head<race><f|m><10..60>_n.dds` are true tangent-space age normal maps.
+///
+/// Therefore this always preserves the warm base skin diffuse (`headhuman.dds`,
+/// `headdarkelf.dds`, etc., stripping any stray `<f|m><10..60>` suffix so repeated calls
+/// remain idempotent) as `.0`, and resolves the sex+age `_n.dds` normal map (falling back
+/// to `<base>_n.dds`) as `.1`.
 pub fn resolve_oblivion_face_texture(
     base_diffuse: &str,
     female: bool,
@@ -130,7 +133,7 @@ pub fn resolve_oblivion_face_texture(
         .strip_suffix(".dds")
         .or_else(|| norm.strip_suffix(".DDS"))
         .unwrap_or(&norm);
-    // Strip any already-suffixed `<f|m><10|20|30|40|50|60>` so repeated calls stay idempotent.
+    // Strip any already-suffixed `<f|m><10|20|30|40|50|60>` so we always return the base skin diffuse.
     let base_stem = if stem.len() >= 3 {
         let tail = &stem[stem.len() - 3..];
         let b = tail.as_bytes();
@@ -144,21 +147,23 @@ pub fn resolve_oblivion_face_texture(
     } else {
         stem
     };
+    let age_normal = format!("{base_stem}{sex_ch}{bracket}_n.dds");
+    let clean_base = if norm.to_ascii_lowercase().ends_with(".dds") {
+        format!("{base_stem}.dds")
+    } else {
+        norm
+    };
     let normal_beside = |path: &str| -> Option<String> {
         let lower = path.to_ascii_lowercase();
         let dot = lower.rfind('.')?;
         Some(format!("{}_n{}", &path[..dot], &path[dot..]))
     };
-    let candidate = format!("{base_stem}{sex_ch}{bracket}.dds");
-    let candidate_vfs = crate::resolve::texture_path(&candidate);
-    if exists(&candidate_vfs) {
-        let normal = normal_beside(&candidate)
-            .filter(|n| exists(&crate::resolve::texture_path(n)));
-        return (candidate, normal);
+    if exists(&crate::resolve::texture_path(&age_normal)) {
+        return (clean_base, Some(age_normal));
     }
-    let fallback_normal = normal_beside(&norm)
+    let fallback_normal = normal_beside(&clean_base)
         .filter(|n| exists(&crate::resolve::texture_path(n)));
-    (norm, fallback_normal)
+    (clean_base, fallback_normal)
 }
 
 /// Derives the FaceGen `.egt` path sitting beside an Oblivion ear mesh NIF (`B34` Layer #3),

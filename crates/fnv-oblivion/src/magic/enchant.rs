@@ -177,18 +177,35 @@ pub struct CreatedSpell {
     pub name: String,
     pub effects: Vec<EffectItemDef>,
     pub base_cost: f32,
+    /// Caster skill-adjusted Magicka cost at creation time (`floor(base * (1.4 - 0.012*mod_skill))`).
+    #[serde(default)]
+    pub casting_cost: u32,
     pub gold_cost: u32,
     pub dominant_school: MagicSchool,
     pub required_mastery: MasteryTier,
 }
 
-/// Builds a custom spell at a Spellmaking Altar from known base effects.
+/// Builds a custom spell at a Spellmaking Altar from known base effects using canonical
+/// Oblivion 2006 pricing (`GoldCost = floor(ActualCastingCost) * fSpellmakingGoldMult (3.0)`, `B43`).
 pub fn create_custom_spell(
     at_altar: bool,
     known_effect_sigs: &BTreeSet<[u8; 4]>,
     name: String,
     effects: Vec<EffectItemDef>,
     magic_data: &OblivionMagicData,
+) -> Result<CreatedSpell, SpellmakingError> {
+    create_custom_spell_for_caster(at_altar, known_effect_sigs, name, effects, magic_data, None)
+}
+
+/// Builds a custom spell at a Spellmaking Altar with optional live caster skill & Luck so
+/// previewed Magicka cost, cast Magicka cost, and gold cost (`3 * casting_cost`) match 2006 (`B43`).
+pub fn create_custom_spell_for_caster(
+    at_altar: bool,
+    known_effect_sigs: &BTreeSet<[u8; 4]>,
+    name: String,
+    effects: Vec<EffectItemDef>,
+    magic_data: &OblivionMagicData,
+    caster: Option<&OblivionCharacterState>,
 ) -> Result<CreatedSpell, SpellmakingError> {
     if !at_altar {
         return Err(SpellmakingError::AltarRequired);
@@ -223,12 +240,22 @@ pub fn create_custom_spell(
         c if c < 400.0 => MasteryTier::Expert,
         _ => MasteryTier::Master,
     };
-    let gold_cost = (total_base_cost * SPELLMAKING_GOLD_MULT).ceil().max(1.0) as u32;
+    let (skill, luck) = caster.map_or((5u8, 50u8), |c| {
+        (
+            c.skill(best_school.as_skill()),
+            c.attribute(crate::rpg::OblivionAttribute::Luck),
+        )
+    });
+    let casting_cost = super::scaled_spell_cost_with_luck(total_base_cost, skill, luck)
+        .floor()
+        .max(1.0) as u32;
+    let gold_cost = ((casting_cost as f32) * SPELLMAKING_GOLD_MULT).round().max(1.0) as u32;
 
     Ok(CreatedSpell {
         name,
         effects,
         base_cost: total_base_cost,
+        casting_cost,
         gold_cost,
         dominant_school: best_school,
         required_mastery,
@@ -348,8 +375,21 @@ pub fn enchant_item(
             if effects.is_empty() {
                 return Err(EnchantingError::NoEffects);
             }
+            // Weapon enchantments at an Altar are ALWAYS Cast-on-Strike (`OnTouch`, 1.0× range),
+            // never `OnTarget` (1.5×), and Apparel enchantments are Constant Effect (`OnSelf`) (`B43`).
+            let normalized_effects: Vec<EffectItemDef> = effects
+                .into_iter()
+                .map(|mut e| {
+                    e.delivery = if constant_effect {
+                        super::CastDelivery::OnSelf
+                    } else {
+                        super::CastDelivery::OnTouch
+                    };
+                    e
+                })
+                .collect();
             let mut total_cost = 0.0f32;
-            for eff in &effects {
+            for eff in &normalized_effects {
                 let mgef = magic_data.effect_by_sig(eff.effect_sig);
                 if mgef.is_some_and(|m| !m.has_flag(MGEF_FLAG_ENCHANTING)) {
                     return Err(EnchantingError::DisallowedEffect);
@@ -357,7 +397,7 @@ pub fn enchant_item(
                 total_cost += effect_base_magicka_cost(eff, mgef);
             }
             let max_charge = soul.charge_value() as f32;
-            let cost_per_use = if constant_effect { 0.0 } else { total_cost.max(1.0) };
+            let cost_per_use = if constant_effect { 0.0 } else { total_cost.floor().max(1.0) };
             // GAP-17: Custom weapons at Altar of Enchanting cap at 85 Magicka per strike.
             if !constant_effect && cost_per_use > MAX_WEAPON_ENCHANT_STRIKE_COST + 1e-4 {
                 return Err(EnchantingError::ExceedsMaxStrikeCost);
@@ -370,11 +410,15 @@ pub fn enchant_item(
             } else {
                 (max_charge / cost_per_use).floor().max(1.0) as u32
             };
-            let gold_cost = (total_cost * ENCHANTING_GOLD_MULT).ceil().max(1.0) as u32;
+            let gold_cost = if constant_effect {
+                (total_cost.floor().max(1.0) * ENCHANTING_GOLD_MULT).round().max(1.0) as u32
+            } else {
+                (cost_per_use * ENCHANTING_GOLD_MULT).round().max(1.0) as u32
+            };
             Ok(CreatedEnchantment {
                 name,
                 enchantment_type,
-                effects,
+                effects: normalized_effects,
                 max_charge: if constant_effect { 0.0 } else { max_charge },
                 cost_per_use,
                 uses: uses_count,

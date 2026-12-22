@@ -2196,7 +2196,10 @@ fn typing(
                 None => c.print("poker [t|g|u|l|b]: The Tops, Gomorrah, Ultra-Luxe, Lucky 38 or a plain deck"),
             },
             "coc" => match coc(&sim, rest) {
-                Ok((t, name)) => {
+                Ok((mut t, name)) => {
+                    if nvf_assets::data::oblivion_game() {
+                        snap_exterior_travel_to_ground(&play.0, &mut t);
+                    }
                     c.print(format!("Travelling to {name}"));
                     travel.write(crate::loading::TravelRequest(t));
                 }
@@ -2563,6 +2566,59 @@ pub fn coc(sim: &SimState, name: &str) -> Result<(Travel, String), String> {
     let world = refs.cell_world.get(&cell).map(|w| w.0);
     let t = Travel { world, interior: if world.is_some() { None } else { Some(cell.0) }, feet: spot.feet, heading_deg: spot.heading.to_degrees(), pitch_deg: None };
     Ok((t, name.to_string()))
+}
+
+/// Clamps an exterior `coc` destination's Z coordinate onto real sampled terrain height
+/// when the raw marker/fallback Z is dangerously high above ground (e.g. `coc Anvil`
+/// dropping >1,100u to death) or below ground (`B26`).
+pub fn snap_exterior_travel_to_ground(d: &PlayData, t: &mut Travel) {
+    let Some(world) = t.world else { return };
+    let Some(ws) = d.index.worldspaces.get(&world) else { return };
+    let gx = (t.feet[0] / fnv_world::CELL_SIZE).floor() as i32;
+    let gy = (t.feet[1] / fnv_world::CELL_SIZE).floor() as i32;
+    let lx = t.feet[0] - gx as f32 * fnv_world::CELL_SIZE;
+    let ly = t.feet[1] - gy as f32 * fnv_world::CELL_SIZE;
+    let sample_at = |at: (i32, i32), sx: f32, sy: f32| -> Option<f32> {
+        let c = ws.grid.get(&at).and_then(|c| d.index.cells.get(c))?;
+        c.land?;
+        let ids = fnv_world::land_surface::land_ids(at, |n| {
+            ws.grid.get(&n).and_then(|c| d.index.cells.get(c)).and_then(|c| c.land)
+        });
+        fnv_world::land_surface::load_surface(d.lo, d.schema, &ids, crate::smooth_terrain::spec())?
+            .height_at(sx, sy)
+            .filter(|h| h.is_finite() && *h > -1.0e5)
+    };
+    let land = sample_at((gx, gy), lx, ly)
+        .or_else(|| sample_at((gx, gy), CELL_CENTRE, CELL_CENTRE))
+        .or_else(|| {
+            [(-1, 0), (1, 0), (0, -1), (0, 1)]
+                .into_iter()
+                .find_map(|(dx, dy)| sample_at((gx + dx, gy + dy), CELL_CENTRE, CELL_CENTRE))
+        })
+        .or_else(|| ws.default_land_height.filter(|h| h.is_finite() && *h > -1.0e5));
+    let Some(mut ground) = land else { return };
+    if let Some(cell) = ws.grid.get(&(gx, gy)).and_then(|c| d.index.cells.get(c)) {
+        if let Some(w) = cell
+            .has_water()
+            .then(|| cell.water_height.or(ws.default_water_height))
+            .flatten()
+            .filter(|w| w.abs() < 1.0e6)
+        {
+            ground = ground.max(w);
+        }
+    }
+    t.feet[2] = snap_exterior_z(t.feet[2], ground);
+}
+
+/// Pure Z-snap rule for exterior `coc` arrival (`B26`): keeps valid grounded/plaza markers
+/// within `[ground - 16, ground + 128]`, and snaps floating mid-air drops or underground
+/// spawns softly to `ground + 32.0`.
+pub fn snap_exterior_z(raw_z: f32, ground_z: f32) -> f32 {
+    if !raw_z.is_finite() || raw_z < ground_z - 16.0 || raw_z > ground_z + 128.0 {
+        ground_z + 32.0
+    } else {
+        raw_z
+    }
 }
 
 /// A worldspace by Editor ID (not case sensitive) or FormID.

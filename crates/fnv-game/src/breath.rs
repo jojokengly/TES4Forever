@@ -95,11 +95,24 @@ impl Game<'_> {
     /// The breath rule for `r` now: its Endurance's breath, a fifth of its maximum health
     /// a second, and the breath back at once above the water.
     pub fn breath_rules(&mut self, r: FormId) -> BreathRules {
-        let end = actor::actor_value(self, r, crate::actor_values::ENDURANCE).unwrap_or(5.0);
         // The player's Slow Breath Regen tweak: breath comes back at a rate, not at once
         // [design: docs/design/tweaks.md].
         let rate = self.tweaks.breath_regain;
         let recover = if r == FormId::PLAYER_REF && rate > 0.0 { rate } else { f32::INFINITY };
+        if self.is_oblivion() {
+            // Oblivion canonical breath formula [documented: UESP CS FActorSwimBreathBase/Mult/Damage]:
+            // `fActorSwimBreathBase (4.0) + Endurance * fActorSwimBreathMult (0.30)` -> 16.0s at End 40.
+            let end = actor::actor_value(self, r, crate::actor_values::ENDURANCE).unwrap_or(40.0) as f32;
+            let base = self.world.setting_f32("fActorSwimBreathBase").unwrap_or(4.0);
+            let mult = self.world.setting_f32("fActorSwimBreathMult").unwrap_or(0.30);
+            let dmg_share = self.world.setting_f32("fActorSwimBreathDamage").unwrap_or(DROWN_SHARE);
+            return BreathRules {
+                seconds: (base + end * mult).max(1.0),
+                damage: dmg_share * self.max_health(r) as f32,
+                recover,
+            };
+        }
+        let end = actor::actor_value(self, r, crate::actor_values::ENDURANCE).unwrap_or(5.0);
         BreathRules { seconds: breath_seconds(end), damage: DROWN_SHARE * self.max_health(r) as f32, recover }
     }
 

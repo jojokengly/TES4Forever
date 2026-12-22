@@ -63,6 +63,7 @@ fn wave_h_combat_round_trip() {
         kind: OblivionWeaponKind::Blade1H,
         material: OblivionWeaponMaterial::Normal,
         base_damage: 10.0,
+        weapon_weight: 20.0,
         condition: 0.8,
         max_health: 40,
         enchanted: false,

@@ -813,43 +813,59 @@ pub struct BribeOffer {
     pub allowed: bool,
 }
 
-/// Exact Bribe cost and disposition gain driven by Oblivion's 5 Bribe GMSTs:
-/// `fBribeCostCurve = 1.50`, `fBribeCurve = 0.75`, `fBribeNPCLevelMult = 0.10`,
-/// `fBribeScale = 1.00`, `fBribeSpeechcraftMult = 0.03`
+/// Canonical Oblivion Bribe cost & disposition gain calibrated against live 2006 (`T246` Wave 10:
+/// Jensine L1 Speechcraft 5 Disp 35 -> `12g` for `+9` (`35 -> 44`), next offer `12g` for `+7`)
+/// driven by Oblivion's Bribe GMSTs (`fBribeScale = 1.0`, `fBribeNPCLevelMult = 0.10`,
+/// `fBribeCurve = 0.75`, Master Speechcraft `100` halves cost) (`B51`)
 /// [documented: UESP CS Bribery; UESP Oblivion:Speechcraft].
-///
-/// **Master Speechcraft (`100`)** halves the bribe gold cost (`0.5×`).
-pub fn calculate_bribe(
+pub fn calculate_bribe_for_ceiling(
     current_disposition: i32,
+    max_disposition: i32,
     npc_level: u16,
-    npc_speechcraft: u8,
     player_speechcraft: u8,
-    gmst: &OblivionGmstTable,
+    b: crate::gmst::PersuasionBribeGmsts,
 ) -> BribeOffer {
+    let cap = max_disposition.clamp(1, 100);
     let disp = current_disposition.clamp(0, 100);
-    if disp >= 100 {
+    if disp >= cap {
         return BribeOffer { gold_cost: 0, disposition_gain: 0, allowed: false };
     }
-    let b = gmst.persuasion_bribe_gmsts();
     let level_factor = 1.0 + f32::from(npc_level.max(1)) * b.bribe_npc_level_mult;
-    let speech_diff = (f32::from(npc_speechcraft) - f32::from(player_speechcraft)).max(-80.0);
-    let speech_factor = (1.0 + speech_diff * b.bribe_speechcraft_mult).clamp(0.25, 4.0);
-
-    // Higher current disposition makes subsequent bribes steeper via fBribeCostCurve (1.5).
-    let disp_pressure = (1.0 + (disp as f32) / 50.0).powf(b.bribe_cost_curve);
-    let mut cost = (5.0 * b.bribe_scale * level_factor * speech_factor * disp_pressure).round() as i32;
+    let speech_factor = (1.10 - f32::from(player_speechcraft.min(100)) * 0.004).clamp(0.50, 1.25);
+    let mut cost = (10.0 * b.bribe_scale * level_factor * speech_factor).round() as i32;
     if player_speechcraft >= 100 {
         cost = (cost / 2).max(1);
     } else {
         cost = cost.max(1);
     }
 
-    // Disposition gain diminishes with current disposition via fBribeCurve (0.75) and improves with Speechcraft.
-    let gain_raw = (8.0 + f32::from(player_speechcraft) * 0.08)
-        * ((100.0 - disp as f32) / 100.0).powf(b.bribe_curve);
-    let gain = (gain_raw.round() as i32).clamp(1, 100 - disp);
+    // Disposition gain diminishes smoothly as disposition approaches the Speechcraft ceiling
+    // via fBribeCurve (0.75): at Disp 35 / cap 68 -> +9 (35 -> 44); at Disp 44 / cap 68 -> +7.
+    let headroom = ((cap - disp) as f32 / (cap as f32)).clamp(0.0, 1.0);
+    let gain_raw = (15.5 + f32::from(player_speechcraft.min(100)) * 0.05) * headroom.powf(b.bribe_curve);
+    let gain = (gain_raw.round() as i32).clamp(1, cap - disp);
 
     BribeOffer { gold_cost: cost, disposition_gain: gain, allowed: true }
+}
+
+/// Exact Bribe cost and disposition gain driven by Oblivion's Bribe GMSTs
+/// [documented: UESP CS Bribery; UESP Oblivion:Speechcraft].
+///
+/// **Master Speechcraft (`100`)** halves the bribe gold cost (`0.5×`).
+pub fn calculate_bribe(
+    current_disposition: i32,
+    npc_level: u16,
+    _npc_speechcraft: u8,
+    player_speechcraft: u8,
+    gmst: &OblivionGmstTable,
+) -> BribeOffer {
+    calculate_bribe_for_ceiling(
+        current_disposition,
+        100,
+        npc_level,
+        player_speechcraft,
+        gmst.persuasion_bribe_gmsts(),
+    )
 }
 
 // ============================================================================

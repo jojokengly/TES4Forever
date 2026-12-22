@@ -906,6 +906,117 @@ pub struct LevelUpResult {
     pub remaining_major_skill_ups: u32,
 }
 
+/// Collision-free `u16` actor-value code base for Oblivion-only attributes/skills/vitals
+/// (well above FNV's `0..=76` actor-value table so FNV/TTW codes never collide, `B48`).
+pub const OBL_AV_OFFSET: u16 = 1000;
+
+/// Unified Oblivion actor-value identifier used to bridge console/OBScript
+/// `GetAV`/`SetAV`/`ModAV`/`ForceAV`/`DamageAV`/`RestoreAV` with `OblivionCharacterState` (`B48`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OblivionAv {
+    Attribute(OblivionAttribute),
+    Skill(OblivionSkill),
+    Health,
+    Magicka,
+    Fatigue,
+    CarryWeight,
+}
+
+impl OblivionAv {
+    /// Parses a case/whitespace/underscore-insensitive Oblivion actor value name.
+    pub fn from_name(name: &str) -> Option<Self> {
+        let squashed: String = name
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != '_')
+            .flat_map(char::to_lowercase)
+            .collect();
+        match squashed.as_str() {
+            "strength" => Some(Self::Attribute(OblivionAttribute::Strength)),
+            "intelligence" => Some(Self::Attribute(OblivionAttribute::Intelligence)),
+            "willpower" => Some(Self::Attribute(OblivionAttribute::Willpower)),
+            "agility" => Some(Self::Attribute(OblivionAttribute::Agility)),
+            "speed" => Some(Self::Attribute(OblivionAttribute::Speed)),
+            "endurance" => Some(Self::Attribute(OblivionAttribute::Endurance)),
+            "personality" => Some(Self::Attribute(OblivionAttribute::Personality)),
+            "luck" => Some(Self::Attribute(OblivionAttribute::Luck)),
+            "health" => Some(Self::Health),
+            "magicka" => Some(Self::Magicka),
+            "fatigue" => Some(Self::Fatigue),
+            "encumbrance" | "carryweight" => Some(Self::CarryWeight),
+            "armorer" => Some(Self::Skill(OblivionSkill::Armorer)),
+            "athletics" => Some(Self::Skill(OblivionSkill::Athletics)),
+            "blade" => Some(Self::Skill(OblivionSkill::Blade)),
+            "block" => Some(Self::Skill(OblivionSkill::Block)),
+            "blunt" => Some(Self::Skill(OblivionSkill::Blunt)),
+            "handtohand" => Some(Self::Skill(OblivionSkill::HandToHand)),
+            "heavyarmor" => Some(Self::Skill(OblivionSkill::HeavyArmor)),
+            "alchemy" => Some(Self::Skill(OblivionSkill::Alchemy)),
+            "alteration" => Some(Self::Skill(OblivionSkill::Alteration)),
+            "conjuration" => Some(Self::Skill(OblivionSkill::Conjuration)),
+            "destruction" => Some(Self::Skill(OblivionSkill::Destruction)),
+            "illusion" => Some(Self::Skill(OblivionSkill::Illusion)),
+            "mysticism" => Some(Self::Skill(OblivionSkill::Mysticism)),
+            "restoration" => Some(Self::Skill(OblivionSkill::Restoration)),
+            "acrobatics" => Some(Self::Skill(OblivionSkill::Acrobatics)),
+            "lightarmor" => Some(Self::Skill(OblivionSkill::LightArmor)),
+            "marksman" => Some(Self::Skill(OblivionSkill::Marksman)),
+            "mercantile" => Some(Self::Skill(OblivionSkill::Mercantile)),
+            "security" => Some(Self::Skill(OblivionSkill::Security)),
+            "sneak" => Some(Self::Skill(OblivionSkill::Sneak)),
+            "speechcraft" => Some(Self::Skill(OblivionSkill::Speechcraft)),
+            _ => None,
+        }
+    }
+
+    /// Maps an `OblivionAv` to its unified `fnv-game` `u16` actor-value code:
+    /// shared names reuse their existing FNV `actor_values` codes (`Strength = 5`,
+    /// `Endurance = 7`, `Intelligence = 8`, `Agility = 10`, `Luck = 11`,
+    /// `CarryWeight = 13`, `Health = 16`, `Fatigue = 17`, `Sneak = 45`) while
+    /// TES4-only values map cleanly into `OBL_AV_OFFSET..`.
+    pub const fn to_game_av_code(self) -> u16 {
+        match self {
+            Self::Attribute(OblivionAttribute::Strength) => 5,
+            Self::Attribute(OblivionAttribute::Endurance) => 7,
+            Self::Attribute(OblivionAttribute::Intelligence) => 8,
+            Self::Attribute(OblivionAttribute::Agility) => 10,
+            Self::Attribute(OblivionAttribute::Luck) => 11,
+            Self::CarryWeight => 13,
+            Self::Health => 16,
+            Self::Fatigue => 17,
+            Self::Skill(OblivionSkill::Sneak) => 45,
+            Self::Attribute(OblivionAttribute::Willpower) => OBL_AV_OFFSET + 2,
+            Self::Attribute(OblivionAttribute::Speed) => OBL_AV_OFFSET + 4,
+            Self::Attribute(OblivionAttribute::Personality) => OBL_AV_OFFSET + 6,
+            Self::Magicka => OBL_AV_OFFSET + 9,
+            Self::Skill(s) => OBL_AV_OFFSET + 12 + (s.index() as u16),
+        }
+    }
+
+    /// Inverse of [`Self::to_game_av_code`].
+    pub const fn from_game_av_code(code: u16) -> Option<Self> {
+        match code {
+            5 => Some(Self::Attribute(OblivionAttribute::Strength)),
+            7 => Some(Self::Attribute(OblivionAttribute::Endurance)),
+            8 => Some(Self::Attribute(OblivionAttribute::Intelligence)),
+            10 => Some(Self::Attribute(OblivionAttribute::Agility)),
+            11 => Some(Self::Attribute(OblivionAttribute::Luck)),
+            13 => Some(Self::CarryWeight),
+            16 => Some(Self::Health),
+            17 => Some(Self::Fatigue),
+            45 => Some(Self::Skill(OblivionSkill::Sneak)),
+            c if c == OBL_AV_OFFSET + 2 => Some(Self::Attribute(OblivionAttribute::Willpower)),
+            c if c == OBL_AV_OFFSET + 4 => Some(Self::Attribute(OblivionAttribute::Speed)),
+            c if c == OBL_AV_OFFSET + 6 => Some(Self::Attribute(OblivionAttribute::Personality)),
+            c if c == OBL_AV_OFFSET + 9 => Some(Self::Magicka),
+            c if c >= OBL_AV_OFFSET + 12 && c < OBL_AV_OFFSET + 12 + 21 => {
+                let idx = (c - (OBL_AV_OFFSET + 12)) as usize;
+                Some(Self::Skill(OblivionSkill::ALL[idx]))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// Complete serializable Oblivion character RPG state (designed for W1.6 save persistence).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OblivionCharacterState {
@@ -1069,6 +1180,134 @@ impl OblivionCharacterState {
             self.attribute(OblivionAttribute::Agility),
             self.attribute(OblivionAttribute::Willpower),
         )
+    }
+
+    /// Canonical Oblivion carry-weight capacity (`Strength * fActorStrengthEncumbranceMult`, default `5.0`)
+    /// `[documented: UESP CS FActorStrengthEncumbranceMult]`.
+    pub fn carry_capacity(&self) -> f32 {
+        f32::from(self.attribute(OblivionAttribute::Strength)) * 5.0
+    }
+
+    /// Canonical Oblivion Wait/Sleep full vital recovery (`T246` Wave 10: 1h Wait or Sleep restores
+    /// Health, Magicka, and Fatigue to their full maxima).
+    pub fn full_rest_recovery(&mut self) {
+        self.health = self.max_health.max(1.0);
+        self.magicka = self.max_magicka();
+        self.fatigue = self.max_fatigue();
+    }
+
+    /// Reads an Oblivion actor value from this character state (`B48`).
+    pub fn read_av(&self, av: OblivionAv) -> f32 {
+        match av {
+            OblivionAv::Attribute(a) => f32::from(self.attribute(a)),
+            OblivionAv::Skill(s) => f32::from(self.skill(s)),
+            OblivionAv::Health => self.health,
+            OblivionAv::Magicka => self.magicka,
+            OblivionAv::Fatigue => self.fatigue,
+            OblivionAv::CarryWeight => self.carry_capacity(),
+        }
+    }
+
+    /// Sets the base value of an Oblivion actor value on this character state (`B48`),
+    /// updating derived maxima when governing attributes change.
+    pub fn set_av_base(&mut self, av: OblivionAv, val: f32) {
+        if !val.is_finite() {
+            return;
+        }
+        match av {
+            OblivionAv::Attribute(a) => {
+                let prev_end = self.attribute(OblivionAttribute::Endurance);
+                let next = val.round().clamp(0.0, 255.0) as u8;
+                self.attributes[a.index()] = next;
+                if a == OblivionAttribute::Endurance && self.level <= 1 && next != prev_end {
+                    let next_max = starting_health(next);
+                    let missing = (self.max_health - self.health).max(0.0);
+                    self.max_health = next_max;
+                    self.health = (next_max - missing).clamp(0.0, next_max);
+                }
+                self.clamp_pools();
+            }
+            OblivionAv::Skill(s) => {
+                self.skills[s.index()] = val.round().clamp(0.0, 255.0) as u8;
+            }
+            OblivionAv::Health => {
+                let next = val.max(1.0);
+                self.max_health = next;
+                self.health = next;
+            }
+            OblivionAv::Magicka => {
+                self.magicka = val.clamp(0.0, self.max_magicka().max(val));
+            }
+            OblivionAv::Fatigue => {
+                self.fatigue = val.clamp(0.0, self.max_fatigue().max(val));
+            }
+            OblivionAv::CarryWeight => {}
+        }
+    }
+
+    /// Modifies an Oblivion actor value by `delta` (`ModAV`, `B48`).
+    pub fn mod_av(&mut self, av: OblivionAv, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
+        match av {
+            OblivionAv::Attribute(a) => {
+                let cur = f32::from(self.attribute(a));
+                self.set_av_base(OblivionAv::Attribute(a), cur + delta);
+            }
+            OblivionAv::Skill(s) => {
+                let cur = f32::from(self.skill(s));
+                self.skills[s.index()] = (cur + delta).round().clamp(0.0, 255.0) as u8;
+            }
+            OblivionAv::Health => {
+                self.health = (self.health + delta).clamp(0.0, self.max_health.max(self.health + delta).max(1.0));
+            }
+            OblivionAv::Magicka => {
+                let cap = self.max_magicka().max(self.magicka + delta);
+                self.magicka = (self.magicka + delta).clamp(0.0, cap.max(0.0));
+            }
+            OblivionAv::Fatigue => {
+                let cap = self.max_fatigue().max(self.fatigue + delta);
+                self.fatigue = (self.fatigue + delta).clamp(0.0, cap.max(0.0));
+            }
+            OblivionAv::CarryWeight => {}
+        }
+    }
+
+    /// Applies positive damage to an Oblivion vital or attribute (`DamageAV`, `B48`).
+    pub fn damage_av(&mut self, av: OblivionAv, amount: f32) {
+        if !amount.is_finite() {
+            return;
+        }
+        let amt = amount.abs();
+        match av {
+            OblivionAv::Health => self.health = (self.health - amt).max(0.0),
+            OblivionAv::Magicka => self.magicka = (self.magicka - amt).max(0.0),
+            OblivionAv::Fatigue => self.fatigue = (self.fatigue - amt).max(0.0),
+            OblivionAv::Attribute(a) => {
+                let cur = f32::from(self.attribute(a));
+                self.set_av_base(OblivionAv::Attribute(a), (cur - amt).max(0.0));
+            }
+            OblivionAv::Skill(s) => {
+                let cur = f32::from(self.skill(s));
+                self.skills[s.index()] = (cur - amt).round().clamp(0.0, 255.0) as u8;
+            }
+            OblivionAv::CarryWeight => {}
+        }
+    }
+
+    /// Restores an Oblivion vital up to its maximum (`RestoreAV`, `B48`).
+    pub fn restore_av(&mut self, av: OblivionAv, amount: f32) {
+        if !amount.is_finite() {
+            return;
+        }
+        let amt = amount.abs();
+        match av {
+            OblivionAv::Health => self.health = (self.health + amt).min(self.max_health),
+            OblivionAv::Magicka => self.magicka = (self.magicka + amt).min(self.max_magicka()),
+            OblivionAv::Fatigue => self.fatigue = (self.fatigue + amt).min(self.max_fatigue()),
+            OblivionAv::Attribute(_) | OblivionAv::Skill(_) | OblivionAv::CarryWeight => {}
+        }
     }
 
     /// Clamps current Health, Magicka, and Fatigue into `[0.0, max]`.
