@@ -107,10 +107,10 @@ pub(super) fn syncing(
         st.decided = true;
         let handoff_run = std::env::args().any(|a| a == "--handoff");
         if !due(marked, handoff_run) {
-            info!("co-op: syncing: this run came from an ordinary load: no syncing screen");
+            crate::__nvf_fast_log_info!("co-op: syncing: this run came from an ordinary load: no syncing screen");
             return;
         }
-        info!("co-op: syncing: {}: the syncing screen holds until this game has the host's world", if marked { "a join or a load after going down" } else { "a first join" });
+        crate::__nvf_fast_log_info!("co-op: syncing: {}: the syncing screen holds until this game has the host's world", if marked { "a join or a load after going down" } else { "a first join" });
         st.up = true;
         st.since = now;
     }
@@ -119,7 +119,7 @@ pub(super) fn syncing(
         return;
     }
     let down = |st: &mut Sync, screen: &mut SyncingScreen, why: &str| {
-        info!("co-op: syncing: {why}: the syncing screen comes down after {:.1} s", now - st.since);
+        crate::__nvf_fast_log_info!("co-op: syncing: {why}: the syncing screen comes down after {:.1} s", now - st.since);
         st.up = false;
         screen.0 = false;
     };
@@ -146,7 +146,7 @@ pub(super) fn syncing(
     if let (Some((serial, _)), Some(done)) = (st.asked, coop.repl.sync_done) {
         if done == serial && st.answered.is_none() {
             st.answered = Some(now);
-            info!("co-op: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
+            crate::__nvf_fast_log_info!("co-op: syncing: the host's answer came {:.1} s after the ask", now - st.asked.map_or(now, |(_, at)| at));
         }
     }
     // A joining guest asks once it stands beside the host (`rejoin`): its own save's
@@ -172,7 +172,7 @@ pub(super) fn syncing(
                 // A full stream refuses it; the stream starts again and resends the whole state.
                 let _ = link.send_reliable(None, item);
             }
-            info!("co-op: syncing: asked the host for its world here ({serial})");
+            crate::__nvf_fast_log_info!("co-op: syncing: asked the host for its world here ({serial})");
             st.asked = Some((serial, now));
         }
     }

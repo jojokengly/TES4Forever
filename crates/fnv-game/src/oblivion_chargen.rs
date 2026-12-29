@@ -9,7 +9,6 @@
 use std::collections::BTreeSet;
 
 use fnv_sim::FormId;
-use serde::{Deserialize, Serialize};
 
 use crate::functions::console::{form as resolve_console_form, ConsoleRequest};
 use crate::game::Game;
@@ -23,11 +22,11 @@ use crate::oblivion_magic::{
 use crate::oblivion_rpg::{
     starting_health, OblivionAttribute, OblivionSkill, OblivionSpecialization, BASE_ATTRIBUTE_MAX,
     BASE_SKILL_MAX, BASE_SKILL_START, FAVORED_ATTRIBUTE_START_BONUS, MAJOR_SKILL_START_BONUS,
-    MAJOR_SKILL_UPS_PER_LEVEL, SPEC_SKILL_START_BONUS,
+    SPEC_SKILL_START_BONUS,
 };
 use crate::oblivion_scripts::GOLD_001;
 use crate::oblivion_systems::{
-    disposition_price_modifier, evaluate_barter, train_skill, BarterQuote, TrainingOutcome,
+    disposition_price_modifier, evaluate_barter, train_skill, TrainingOutcome,
 };
 
 // ============================================================================
@@ -38,28 +37,6 @@ use crate::oblivion_systems::{
 pub const QUEST_CHARACTERGEN: FormId = FormId(0x0002_466E);
 /// `QUST MQ01` ("Tutorial") [observed: Oblivion.esm].
 pub const QUEST_MQ01: FormId = FormId(0x0001_E723);
-/// `DOOR CGSewerExitGate01` (chargen revision gate) [observed: Oblivion.esm].
-pub const DOOR_SEWER_EXIT_GATE: FormId = FormId(0x0004_BED6);
-/// `MQ01` stage set when exiting the Imperial Sewers [observed: Oblivion.esm].
-pub const MQ01_EXIT_STAGE: i32 = 88;
-
-/// `CONT MGNecroAltar` (container, NOT activator) [observed: Oblivion.esm].
-pub const CONT_NECRO_ALTAR: FormId = FormId(0x0000_38AB);
-/// `REFR MGDarkFissureAltar` placed outside Dark Fissure [observed: Oblivion.esm].
-pub const REFR_DARK_FISSURE_ALTAR: FormId = FormId(0x0003_36F5);
-/// `CELL DarkFissureExterior` [observed: Oblivion.esm].
-pub const CELL_DARK_FISSURE_EXT: FormId = FormId(0x0000_31D0);
-/// `CELL DarkFissure` [observed: Oblivion.esm].
-pub const CELL_DARK_FISSURE: FormId = FormId(0x0001_4999);
-/// `QUST MG11NecroMoon` ("Necromancer's Moon") [observed: Oblivion.esm].
-pub const QUEST_MG11_NECRO_MOON: FormId = FormId(0x0003_6300);
-/// `QUST MGNecroAnchorites` ("Necromancer Anchorites") [observed: Oblivion.esm].
-pub const QUEST_MG_NECRO_ANCHORITES: FormId = FormId(0x0003_36FA);
-/// `MG11NecroMoon` stage before converting a Black Soul Gem [observed: Oblivion.esm].
-pub const MG11_PRE_ALTAR_STAGE: i32 = 50;
-/// `MG11NecroMoon` stage after converting a Black Soul Gem [observed: Oblivion.esm].
-pub const MG11_POST_ALTAR_STAGE: i32 = 60;
-
 /// `SLGM SoulGemEmpty5Grand` [observed: Oblivion.esm].
 pub const SLGM_EMPTY_GRAND: FormId = FormId(0x0001_5B8E);
 /// `SLGM SoulGem5Grand5GrandSoul` [observed: Oblivion.esm].
@@ -132,10 +109,6 @@ pub const APPA_RETORT_TIERS: [FormId; 5] = [
     FormId(0x0006_EE6A),
 ];
 
-/// Shade of the Revenant cycle period in in-game days
-/// [documented: UESP Oblivion:Black_Soul_Gem].
-pub const SHADE_OF_REVENANT_CYCLE_DAYS: u32 = 8;
-
 /// Oblivion `SPEL.SPIT.type` codes excluded by `psb` (PlayerSpellBook)
 /// [observed: Oblivion.esm].
 const SPEL_TYPE_DISEASE: i64 = 1;
@@ -152,60 +125,9 @@ pub const MAX_DURABILITY_EXPERT: f32 = 125.0;
 // 1. Live Menu & Service Request Router
 // ============================================================================
 
-/// Interactive Oblivion menu/service windows queued via `menu_requests`
-/// (`oblivion_scripts.rs`) or console commands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum OblivionMenuKind {
-    RaceMenu,
-    ClassMenu,
-    BirthsignMenu,
-    SewerExitReview,
-    SpellMaking,
-    Enchantment,
-    Alchemy,
-    Barter,
-    Training,
-    Repair,
-    Recharge,
-}
-
-impl OblivionMenuKind {
-    /// Canonical request string pushed to `OblivionScriptState::menu_requests`.
-    pub const fn request_name(self) -> &'static str {
-        match self {
-            Self::RaceMenu => "RaceMenu",
-            Self::ClassMenu => "ClassMenu",
-            Self::BirthsignMenu => "BirthsignMenu",
-            Self::SewerExitReview => "SewerExitMenu",
-            Self::SpellMaking => "SpellmakingMenu",
-            Self::Enchantment => "EnchantmentMenu",
-            Self::Alchemy => "AlchemyMenu",
-            Self::Barter => "BarterMenu",
-            Self::Training => "TrainingMenu",
-            Self::Repair => "RepairMenu",
-            Self::Recharge => "RechargeMenu",
-        }
-    }
-
-    /// Parses a menu request name (case-insensitive) emitted by Oblivion scripts
-    /// or console commands.
-    pub fn from_request_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "racemenu" => Some(Self::RaceMenu),
-            "classmenu" => Some(Self::ClassMenu),
-            "birthsignmenu" => Some(Self::BirthsignMenu),
-            "sewerexitmenu" | "sewerexit" | "sewerexitreview" => Some(Self::SewerExitReview),
-            "spellmakingmenu" | "spellmaking" => Some(Self::SpellMaking),
-            "enchantmentmenu" | "enchantment" | "enchantingmenu" => Some(Self::Enchantment),
-            "alchemymenu" | "alchemy" => Some(Self::Alchemy),
-            "bartermenu" | "barter" => Some(Self::Barter),
-            "trainingmenu" | "training" => Some(Self::Training),
-            "repairmenu" | "repair" => Some(Self::Repair),
-            "rechargemenu" | "recharge" => Some(Self::Recharge),
-            _ => None,
-        }
-    }
-}
+pub use fnv_oblivion::script_state::{
+    BarterServiceOutcome, OblivionMenuKind, RepairOutcome,
+};
 
 /// Enqueues a typed Oblivion menu request onto `game.oblivion_scripts.menu_requests`.
 /// Strictly gated on `Game::is_oblivion()` and avoids duplicating consecutive identical entries.
@@ -222,11 +144,19 @@ pub fn enqueue_oblivion_menu(game: &mut Game<'_>, kind: OblivionMenuKind) -> boo
     {
         return false;
     }
-    if kind == OblivionMenuKind::SewerExitReview {
-        game.oblivion_scripts.sewer_exit_review_open = true;
-    }
     game.oblivion_scripts.menu_requests.push(name.to_string());
     true
+}
+
+/// Open the creator and publish its UI request as one TES4 operation.
+pub fn open_race_creator(game: &mut Game<'_>) {
+    if !game.is_oblivion() {
+        return;
+    }
+    enqueue_oblivion_menu(game, OblivionMenuKind::RaceMenu);
+    game.race_menu = crate::game::RaceMenu::Creator;
+    game.race_menu_studio = false;
+    game.open_menu(crate::game::menus::RACE);
 }
 
 /// Pops and returns the earliest recognized Oblivion menu request from
@@ -243,75 +173,6 @@ pub fn pop_pending_oblivion_menu(game: &mut Game<'_>) -> Option<OblivionMenuKind
         .position(|s| OblivionMenuKind::from_request_name(s).is_some())?;
     let entry = game.oblivion_scripts.menu_requests.remove(idx);
     OblivionMenuKind::from_request_name(&entry)
-}
-
-/// Choice presented at `CGSewerExitGate01` (`0x0004BED6`) before `MQ01` stage `88`
-/// [observed: Oblivion.esm `CGSewerExitScript`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum SewerExitChoice {
-    EditRace,
-    EditBirthsign,
-    EditClass,
-    ExitSewers,
-}
-
-/// Outcome of handling a sewer-exit revision gate choice.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum SewerExitOutcome {
-    NotOblivion,
-    OpenedMenu(OblivionMenuKind),
-    StageFailed {
-        quest: FormId,
-        stage: i32,
-    },
-    ExitedSewers {
-        stage: i32,
-        crime_gold_cleared: i32,
-    },
-}
-
-/// Handles `CGSewerExitScript` choices: queues the requested chargen menu, or
-/// advances `MQ01` to stage `88` and clears `crime_gold = 0` **only** if
-/// `game.set_stage(QUEST_MQ01, MQ01_EXIT_STAGE)` actually succeeds.
-pub fn handle_sewer_exit_choice(game: &mut Game<'_>, choice: SewerExitChoice) -> SewerExitOutcome {
-    if !game.is_oblivion() {
-        return SewerExitOutcome::NotOblivion;
-    }
-    match choice {
-        SewerExitChoice::EditRace => {
-            game.oblivion_scripts
-                .menu_requests
-                .push(OblivionMenuKind::RaceMenu.request_name().to_string());
-            SewerExitOutcome::OpenedMenu(OblivionMenuKind::RaceMenu)
-        }
-        SewerExitChoice::EditBirthsign => {
-            game.oblivion_scripts
-                .menu_requests
-                .push(OblivionMenuKind::BirthsignMenu.request_name().to_string());
-            SewerExitOutcome::OpenedMenu(OblivionMenuKind::BirthsignMenu)
-        }
-        SewerExitChoice::EditClass => {
-            game.oblivion_scripts
-                .menu_requests
-                .push(OblivionMenuKind::ClassMenu.request_name().to_string());
-            SewerExitOutcome::OpenedMenu(OblivionMenuKind::ClassMenu)
-        }
-        SewerExitChoice::ExitSewers => {
-            if !game.set_stage(QUEST_MQ01, MQ01_EXIT_STAGE) {
-                return SewerExitOutcome::StageFailed {
-                    quest: QUEST_MQ01,
-                    stage: MQ01_EXIT_STAGE,
-                };
-            }
-            let crime_gold_cleared = game.oblivion_scripts.crime_gold;
-            game.oblivion_scripts.crime_gold = 0;
-            game.oblivion_scripts.sewer_exit_review_open = false;
-            SewerExitOutcome::ExitedSewers {
-                stage: MQ01_EXIT_STAGE,
-                crime_gold_cleared,
-            }
-        }
-    }
 }
 
 // ============================================================================
@@ -476,8 +337,7 @@ pub fn apply_class_menu(
     state.major_skills = selection.major_skills;
 
     // Recompute starting skill bases cleanly while preserving earned skill deltas
-    // across BOTH initial class selection (e.g., tutorial skill-ups) and sewer-exit
-    // re-edits in any order.
+    // across initial class selection and later edits.
     for skill in OblivionSkill::ALL {
         let idx = skill.index();
         let mut new_base = BASE_SKILL_START;
@@ -645,35 +505,6 @@ pub fn perform_alchemy(
     craft_alchemy(state, ingredients, loadout, magic_data).map_err(AlchemyServiceError::Alchemy)
 }
 
-/// Outcome of an inventory-backed barter transaction via [`perform_barter`].
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum BarterServiceOutcome {
-    NotOblivion,
-    InvalidQuantity,
-    HaggleRejected {
-        quote: BarterQuote,
-    },
-    InsufficientPlayerGold {
-        owed: i32,
-        available: i32,
-    },
-    InsufficientMerchantGold {
-        owed: i32,
-        available: i32,
-    },
-    InsufficientStock {
-        requested: i32,
-        available: i32,
-    },
-    Completed {
-        quote: BarterQuote,
-        item: FormId,
-        quantity: i32,
-        gold_transferred: i32,
-        mercantile_levels_gained: u8,
-    },
-}
-
 /// Evaluates barter pricing via `oblivion_systems::evaluate_barter`, transfers
 /// `item` and `GOLD_001` between player and merchant, and awards Mercantile XP.
 #[allow(clippy::too_many_arguments)]
@@ -812,29 +643,6 @@ pub fn perform_training(
     trainer_max_level: u8,
 ) -> TrainingOutcome {
     train_skill(game, skill, trainer_max_level)
-}
-
-/// Outcome of a repair-hammer or blacksmith service repair.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-pub enum RepairOutcome {
-    NotOblivion,
-    NoHammer,
-    RequiresJourneymanArmorer,
-    AlreadyRepaired {
-        condition: f32,
-        max_condition: f32,
-    },
-    InsufficientGold {
-        cost: i32,
-        available: i32,
-    },
-    Repaired {
-        new_condition: f32,
-        restored: f32,
-        hammer_broke: bool,
-        gold_paid: i32,
-        armorer_levels_gained: u8,
-    },
 }
 
 /// Repairs an item using a carried `RepairHammer` (`0x0000000C`).
@@ -1079,111 +887,6 @@ pub fn perform_service_recharge(
 }
 
 // ============================================================================
-// 4. Black Soul Gem / Dark Fissure Necromancer Altar (Shade of the Revenant)
-// ============================================================================
-
-/// Returns `true` when the Shade of the Revenant beam is active over Dark Fissure
-/// (every 8th in-game day) [documented: UESP Oblivion:Black_Soul_Gem].
-pub fn is_shade_of_revenant_active(game_days_passed: f32) -> bool {
-    if !game_days_passed.is_finite() || game_days_passed < 0.0 {
-        return false;
-    }
-    (game_days_passed.floor() as u32).is_multiple_of(SHADE_OF_REVENANT_CYCLE_DAYS)
-}
-
-/// Outcome of casting Soul Trap on `MGNecroAltar` (`0x000038AB`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum NecroAltarOutcome {
-    NotOblivion,
-    ShadeNotActive,
-    NoEmptyGrandGem,
-    Converted {
-        converted_count: u32,
-        quest_advanced_to: Option<i32>,
-    },
-}
-
-fn advance_mg11_after_altar(game: &mut Game<'_>) -> Option<i32> {
-    let cur = game
-        .quests
-        .get(&QUEST_MG11_NECRO_MOON)
-        .map(|q| q.stage())
-        .unwrap_or(0);
-    if cur == MG11_PRE_ALTAR_STAGE {
-        if !game.set_stage(QUEST_MG11_NECRO_MOON, MG11_POST_ALTAR_STAGE) {
-            let q = game.quest(QUEST_MG11_NECRO_MOON);
-            q.running = true;
-            q.stages_done.insert(MG11_POST_ALTAR_STAGE);
-        }
-        Some(MG11_POST_ALTAR_STAGE)
-    } else {
-        None
-    }
-}
-
-/// Matches `NecroAltarScript` (`0x000038AD`): during the Shade of the Revenant,
-/// converts 1 empty Grand Soul Gem (`0x00015B8E`) into 1 empty Black Soul Gem
-/// (`0x00000192`) per Soul Trap cast and advances `MG11NecroMoon` `50 -> 60`.
-pub fn activate_necro_altar_soul_trap(
-    game: &mut Game<'_>,
-    shade_active: bool,
-    empty_grand_gems: &mut u32,
-    black_soul_gems: &mut u32,
-) -> NecroAltarOutcome {
-    if !game.is_oblivion() {
-        return NecroAltarOutcome::NotOblivion;
-    }
-    if !shade_active {
-        return NecroAltarOutcome::ShadeNotActive;
-    }
-    if *empty_grand_gems == 0 {
-        return NecroAltarOutcome::NoEmptyGrandGem;
-    }
-    *empty_grand_gems -= 1;
-    *black_soul_gems = black_soul_gems.saturating_add(1);
-    let quest_advanced_to = advance_mg11_after_altar(game);
-    NecroAltarOutcome::Converted {
-        converted_count: 1,
-        quest_advanced_to,
-    }
-}
-
-/// Inventory-backed variant of [`activate_necro_altar_soul_trap`], swapping one
-/// `SoulGemEmpty5Grand` (`0x00015B8E`) for one `BlackSoulGem` (`0x00000192`) in
-/// the player's inventory and advancing `MG11NecroMoon` `50 -> 60`.
-pub fn activate_necro_altar_on_game(game: &mut Game<'_>, shade_active: bool) -> NecroAltarOutcome {
-    if !game.is_oblivion() {
-        return NecroAltarOutcome::NotOblivion;
-    }
-    if !shade_active {
-        return NecroAltarOutcome::ShadeNotActive;
-    }
-    if game.world.item_count(FormId::PLAYER_REF, SLGM_EMPTY_GRAND).unwrap_or(0) <= 0 {
-        return NecroAltarOutcome::NoEmptyGrandGem;
-    }
-    let removed = game
-        .world
-        .remove_item(FormId::PLAYER_REF, SLGM_EMPTY_GRAND, 1)
-        .unwrap_or(0);
-    if removed == 0 {
-        return NecroAltarOutcome::NoEmptyGrandGem;
-    }
-    if game
-        .world
-        .add_item(FormId::PLAYER_REF, SLGM_BLACK_EMPTY, 1)
-        .is_err()
-    {
-        let _ = game.world.add_item(FormId::PLAYER_REF, SLGM_EMPTY_GRAND, 1);
-        return NecroAltarOutcome::NoEmptyGrandGem;
-    }
-    let quest_advanced_to = advance_mg11_after_altar(game);
-    NecroAltarOutcome::Converted {
-        converted_count: 1,
-        quest_advanced_to,
-    }
-}
-
-// ============================================================================
 // 5. Oblivion Console Command Parity Dispatcher
 // ============================================================================
 
@@ -1341,15 +1044,15 @@ fn cmd_setstage(game: &mut Game<'_>, args: &[&str]) -> Result<Vec<String>, Strin
 }
 
 fn cmd_advlevel(game: &mut Game<'_>) -> Result<Vec<String>, String> {
+    let threshold = crate::oblivion_systems::major_skill_threshold(game);
     let state = game
         .player
         .oblivion
         .as_mut()
         .ok_or_else(|| "Oblivion character state not initialized".to_string())?;
-    state.major_skill_ups_since_level =
-        state.major_skill_ups_since_level.max(MAJOR_SKILL_UPS_PER_LEVEL);
+    state.major_skill_ups_since_level = state.major_skill_ups_since_level.max(threshold);
     Ok(vec![format!(
-        "Ready to level up (major skill-ups: {}/{MAJOR_SKILL_UPS_PER_LEVEL}); sleep in a bed to advance",
+        "Ready to level up (major skill-ups: {}/{threshold}); sleep in a bed to advance",
         state.major_skill_ups_since_level
     )])
 }
@@ -1411,3 +1114,6 @@ fn cmd_psb(game: &mut Game<'_>) -> Result<Vec<String>, String> {
         state.known_spells.len()
     )])
 }
+
+mod records;
+pub use records::{ChargenRecords, RaceRecord};

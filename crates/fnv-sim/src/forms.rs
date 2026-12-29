@@ -566,6 +566,36 @@ struct RuntimeFormOverlay {
     leveled_injections: HashMap<FormId, Vec<(u64, LeveledEntry)>>,
 }
 
+/// TES4 `CREA.DATA` byte 0 enum value for Horse (`4`)
+/// [documented: UESP Tes4Mod:Mod File Format/CREA DATA byte 0 = creature type enum;
+/// observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion.esm (51/51) & DLCHorseArmor.esp (20/20)].
+pub const TES4_CREATURE_TYPE_HORSE: u8 = 4;
+
+fn decode_tes4_creature_type_from_record(r: &Record) -> Option<u8> {
+    let mut ctype = None;
+    let _ = r.visit_subrecords(|sig, data| {
+        if sig == b"DATA" && !data.is_empty() {
+            ctype = Some(data[0]);
+        }
+    });
+    ctype
+}
+
+/// Decodes TES4 `CREA.DATA` byte 0 (`0=Creature, 1=Daedra, 2=Undead, 3=Humanoid, 4=Horse,
+/// 5=Giant`) from the winning non-deleted `CREA` record in a `HeaderFormat::Tes4` plugin.
+/// Returns `None` for non-TES4 (FO3/FNV) plugins, non-`CREA` records, deleted (`0x0020`)
+/// records, or `CREA` records without a `DATA` subrecord.
+pub fn decode_tes4_creature_type_in_load_order(lo: &LoadOrder, base_id: FormId) -> Option<u8> {
+    let (plugin, rec) = lo.winner(base_id.0)?;
+    if plugin.format != fnv_esm::raw::HeaderFormat::Tes4
+        || &rec.header.sig != b"CREA"
+        || (rec.header.flags & record_flags::DELETED) != 0
+    {
+        return None;
+    }
+    decode_tes4_creature_type_from_record(rec)
+}
+
 #[derive(Default)]
 pub struct FormStore {
     pub bases: BTreeMap<FormId, BaseForm>,
@@ -584,6 +614,12 @@ pub struct FormStore {
     /// TES4 Oblivion `NPC_` 8 primary attributes (`[Str, Int, Wil, Agi, Spd, End, Per, Luc]`)
     /// by base FormID. Empty for FNV/TTW load orders.
     pub oblivion_attributes: HashMap<FormId, [u8; 8]>,
+    /// TES4 Oblivion `CREA.DATA[0]` creature type enum by base FormID, populated strictly from
+    /// winning non-deleted `CREA` records in `HeaderFormat::Tes4` plugins (empty for FNV/TTW).
+    pub tes4_creature_types: HashMap<FormId, u8>,
+    /// Whether the active load order's primary master uses the TES4 Oblivion plugin header
+    /// format (`HeaderFormat::Tes4`), matching `GameData::is_oblivion()`.
+    pub is_tes4: bool,
     pub issues: Issues,
     /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
     has_runtime_overlay: AtomicBool,
@@ -592,7 +628,13 @@ pub struct FormStore {
 
 impl FormStore {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> FormStore {
-        let mut store = FormStore::default();
+        let mut store = FormStore {
+            is_tes4: lo
+                .plugins
+                .first()
+                .is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4),
+            ..FormStore::default()
+        };
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();
         let mut named: Vec<(FormId, &Record)> = Vec::new();
         for (&g, defs) in &lo.index {
@@ -606,6 +648,13 @@ impl FormStore {
                 continue;
             }
             store.sigs.insert(FormId(g), r.header.sig);
+            if &r.header.sig == b"CREA"
+                && lo.plugins[d.plugin as usize].format == fnv_esm::raw::HeaderFormat::Tes4
+            {
+                if let Some(ctype) = decode_tes4_creature_type_from_record(r) {
+                    store.tes4_creature_types.insert(FormId(g), ctype);
+                }
+            }
             if NAMED_SIGS.contains(&&r.header.sig) {
                 named.push((FormId(g), r));
             } else if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) {
@@ -740,6 +789,13 @@ impl FormStore {
                 _ => None,
             },
         }
+    }
+
+    /// Winning TES4 `CREA.DATA[0]` creature type enum (`0=Creature, 1=Daedra, 2=Undead,
+    /// 3=Humanoid, 4=Horse, 5=Giant`), or `None` for non-TES4 records, non-`CREA` records,
+    /// deleted records, or `CREA` records lacking `DATA`.
+    pub fn tes4_creature_type(&self, id: FormId) -> Option<u8> {
+        self.tes4_creature_types.get(&id).copied()
     }
 
     pub fn by_edid(&self, edid: &str) -> Option<FormId> {
@@ -958,6 +1014,7 @@ fn record_edid(r: &Record) -> Option<String> {
 }
 
 fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, issues: &mut Issues) -> Loaded {
+    let is_tes4 = lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4;
     let sig = r.header.sig;
     let sig_s = String::from_utf8_lossy(&sig).into_owned();
     let d = match extract::decode(r, schema) {
@@ -993,7 +1050,7 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                         weapon_damage: None,
                         weight_mods: [0.0; 3],
                         drawable: false, not_for_npcs: false, thrown: false,
-                        quest_item: quest_flag(schema, r),
+                        quest_item: quest_flag(schema, r, is_tes4),
                         icon: None,
                         placed_count: None,
                         teaches: None,
@@ -1058,7 +1115,6 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
             }
         }
     };
-    let is_tes4 = lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4;
     let name = first(&d, b"FULL").and_then(text);
     let script = fid(first(&d, b"SCRI"), "SCRI");
     let mut obl_attrs: Option<[u8; 8]> = None;
@@ -1071,7 +1127,7 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                     // Hide Rings/Amulets, Non-Playable, Heavy Armor, and uninitialized padding.
                     i.slots = i.slots.map(|s| s & 0x0000_FFFF);
                 }
-                i.quest_item = quest_flag(schema, r);
+                i.quest_item = quest_flag(schema, r, is_tes4);
                 if (i.value.is_none() || i.weight.is_none()) && kind_has_value_weight(kind) {
                     issues.note(&format!("{sig_s}: value/weight not decoded"), || format!("{id}"));
                 }
@@ -1173,7 +1229,12 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
 
 /// Whether the record's header carries the flag the schema names "Quest Item" for its
 /// type (false when the schema names no such bit for the type).
-fn quest_flag(schema: &Schema, r: &Record) -> bool {
+fn quest_flag(schema: &Schema, r: &Record, is_tes4: bool) -> bool {
+    // TES4 item header bit 10 (observed in 2006 BOOK, CLOT, INGR and
+    // SLGM records). Some item schemas omit the common header metadata.
+    if is_tes4 {
+        return r.header.flags & (1 << 10) != 0;
+    }
     schema.header_flag(&r.header.sig, QUEST_ITEM_FLAG).is_some_and(|m| r.header.flags & m != 0)
 }
 
@@ -1531,6 +1592,14 @@ const fn tes4_attrs_to_special_compat(a: [u8; 8]) -> [u8; 7] {
     [a[0], a[2], a[5], a[6], a[1], a[3], a[7]]
 }
 
+fn inventory_quantity(format: fnv_esm::HeaderFormat, count: i32) -> Option<i32> {
+    if format == fnv_esm::HeaderFormat::Tes4 {
+        count.checked_abs()
+    } else {
+        Some(count)
+    }
+}
+
 fn entries(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Issues) -> Vec<Entry> {
     // COED belongs to the CNTO right before it [documented: xEdit wbCNTO/wbCOED
     // struct; observed: all 1,661 COED in the masters directly follow a CNTO].
@@ -1553,7 +1622,13 @@ fn entries(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Is
                 };
                 match global(lo, pi, local) {
                     Ok(Some(item)) => {
-                        out.push(Entry::new(item, count as i32));
+                        // TES4 encodes restocking stock with a signed quantity. Materialize its
+                        // magnitude only at base population, never on a saved inventory delta.
+                        let Some(count) = inventory_quantity(lo.plugins[pi].format, count as i32) else {
+                            issues.note("CNTO quantity outside stack range", || format!("{id}"));
+                            continue;
+                        };
+                        out.push(Entry::new(item, count));
                         last_kept = true;
                     }
                     Ok(None) => issues.note("CNTO with null item", || format!("{id}")),
@@ -1647,6 +1722,15 @@ mod aid_value_tests {
     use super::*;
     use fnv_esm::decode::SubStatus;
     use serde_json::json;
+
+    #[test]
+    fn t141b_quantity_is_tes4_only() {
+        use fnv_esm::HeaderFormat::{Fallout, Tes4};
+        for n in [i32::MIN, -3, -1, 0, 2] {
+            assert_eq!(inventory_quantity(Fallout, n), Some(n));
+            assert_eq!(inventory_quantity(Tes4, n), n.checked_abs());
+        }
+    }
 
     fn sub(sig: &[u8; 4], value: Value) -> Decoded {
         Decoded { sig: *sig, status: SubStatus::Ok, value: Some(value) }

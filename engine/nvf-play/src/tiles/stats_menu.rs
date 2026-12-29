@@ -1885,19 +1885,19 @@ pub(crate) fn page(ui: &mut Ui, snap: &Snapshot, view: &mut StatsView, tab: usiz
             w.layout_desc_area = tiles.desc_area;
         }
         if std::mem::take(&mut w.tell) {
-            info!("{}", describe(ui, &p, w));
+            crate::__nvf_fast_log_info!("{}", describe(ui, &p, w));
         }
         if let Some(most) = list_most {
             let drawn = list::value_shown(ui, list).unwrap_or(0.0);
             if w.list_drawn != Some(drawn) {
                 let n = |x: f64| Value::Num(x).text();
-                info!("tiles: {STATS_MENU} list scrolled to {} of {}", n(drawn), n(most));
+                crate::__nvf_fast_log_info!("tiles: {STATS_MENU} list scrolled to {} of {}", n(drawn), n(most));
                 let [up, down, marker] = list_bar_pictures(ui, list).map(|t| {
                     t.is_some_and(|tile| tiles.pieces.iter().any(|p| p.tile == tile && matches!(p.look, Look::Picture { .. }) && p.rect.width > 0.0 && p.rect.height > 0.0))
                 });
-                info!("tiles: {STATS_MENU} list bar pictures to paint: up {up}, down {down}, marker {marker}");
+                crate::__nvf_fast_log_info!("tiles: {STATS_MENU} list bar pictures to paint: up {up}, down {down}, marker {marker}");
                 if let Some(marker) = list::child(ui, list, list::SCROLLBAR).and_then(|b| list::child(ui, b, list::MARKER)) {
-                    info!("tiles: {STATS_MENU} list marker {} high, {} a step", n(num(ui, marker, "height")), n(num(ui, marker, "_step_height")));
+                    crate::__nvf_fast_log_info!("tiles: {STATS_MENU} list marker {} high, {} a step", n(num(ui, marker, "height")), n(num(ui, marker, "_step_height")));
                 }
                 w.list_drawn = Some(drawn);
             }
@@ -1905,7 +1905,7 @@ pub(crate) fn page(ui: &mut Ui, snap: &Snapshot, view: &mut StatsView, tab: usiz
         let now = (num(ui, p.bar, "_current_value"), num(ui, p.desc, "y"), view.desc_bound());
         if w.drawn != Some(now) {
             let (scroll, text_y) = (Value::Num(now.0).text(), Value::Num(now.1).text());
-            info!("tiles: {STATS_MENU} description scroll drawn at {scroll} of {}, text y {text_y}", view.desc_bound());
+            crate::__nvf_fast_log_info!("tiles: {STATS_MENU} description scroll drawn at {scroll} of {}, text y {text_y}", view.desc_bound());
             w.drawn = Some(now);
         }
     }
@@ -2054,7 +2054,7 @@ pub(crate) fn write(mut p: StatsPage) {
 /// one decision every reader of this frame shares.
 pub(crate) fn settle(mut p: StatsPage) {
     if p.tiles.cut_until.is_some_and(|until| p.time.elapsed_secs() >= until) {
-        info!("test aid: {CUT_AID} over");
+        crate::__nvf_fast_log_info!("test aid: {CUT_AID} over");
         p.tiles.cut = None;
         p.tiles.cut_until = None;
     }
@@ -2063,7 +2063,7 @@ pub(crate) fn settle(mut p: StatsPage) {
         Some(Err(reason)) => {
             let line = format!("{STATS_MENU} drawn by hand: {reason}");
             if p.tiles.written.fallbacks.insert(line.clone()) && !nvf_assets::data::oblivion_game() {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             None
         }
@@ -2453,7 +2453,7 @@ pub(crate) fn feed(
             }
         }
         let Some(tile) = what(c.tile) else { continue };
-        info!("tiles: {STATS_MENU} {tile:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {STATS_MENU} {tile:?} on its tiles");
         match tile {
             StatsTile::Row(i) => view.select(tab, i),
             StatsTile::Tab(i) => {

@@ -114,7 +114,7 @@ impl BulletSnap {
         let bytes = match read {
             Ok(b) => b,
             Err(e) => {
-                warn!("bullet snap: could not read {BULLET_SNAP_INI_PATH}: {e}");
+                crate::__nvf_fast_log_warn!("bullet snap: could not read {BULLET_SNAP_INI_PATH}: {e}");
                 return BulletSnap::inactive();
             }
         };
@@ -136,7 +136,7 @@ impl BulletSnap {
             }
         }
         let folders = snap.folder_sounds.iter().filter(|s| s.is_some()).count();
-        info!(
+        crate::__nvf_fast_log_info!(
             "bullet snap: loaded {BULLET_SNAP_INI_PATH} ({found_files} audio file(s) in {folders}/{} folders; distance_based={}, subsonic={}, subsonic_speed={:.0}, angle={:.0}°, impact_player={})",
             SoundFolder::ALL.len(),
             config.distanced_based_snap,
@@ -290,7 +290,7 @@ pub(crate) fn tick(
             SnapBand::Distance => snap.stats.distance += 1,
             SnapBand::Far => snap.stats.far += 1,
         }
-        debug!(
+        crate::__nvf_fast_log_debug!(
             "bullet snap: projectile {} {:?} {:?} at {:.0} units (gain {:.2}, folder {}, impact={})",
             trig.id,
             trig.kind,
@@ -312,7 +312,7 @@ fn report(mut exit: MessageReader<AppExit>, snap: Option<Res<BulletSnap>>) {
     if let (Some(_), Some(s)) = (exit.read().last(), snap) {
         if s.loaded() {
             let st = s.stats;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "bullet snap summary: {} snap(s) ({} supersonic, {} subsonic, {} on player impact; bands very_close={}, close={}, distance={}, far={})",
                 st.triggered, st.supersonic, st.subsonic, st.player_impacts, st.very_close, st.close, st.distance, st.far,
             );

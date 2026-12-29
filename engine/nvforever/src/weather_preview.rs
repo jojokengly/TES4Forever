@@ -72,19 +72,19 @@ fn drive(
     }
     let Some(rt) = script.rt.as_mut() else { return };
     if rt.game.weather.request.is_some() || rt.game.weather.release {
-        info!("weather preview: stopped for another weather request");
+        crate::__nvf_fast_log_info!("weather preview: stopped for another weather request");
         commands.remove_resource::<Preview>();
         return;
     }
     if preview.legs.is_none() {
         let id = fnv_game::runner::resolve(&rt.game, &preview.target).ok();
         let Some(id) = id.filter(|id| fnv_world::sky::weather(world.lo, world.schema, id.0).is_some()) else {
-            warn!("weather preview: unknown weather {}", preview.target);
+            crate::__nvf_fast_log_warn!("weather preview: unknown weather {}", preview.target);
             commands.remove_resource::<Preview>();
             return;
         };
         if id.0 == sky.weather.form_id {
-            warn!("weather preview: target is already the starting weather");
+            crate::__nvf_fast_log_warn!("weather preview: target is already the starting weather");
             commands.remove_resource::<Preview>();
             return;
         }
@@ -97,14 +97,14 @@ fn drive(
             let args = [format!("{id:08X}"), u8::from(hold).to_string()];
             match fnv_game::functions::console::call_words(&mut rt.game, None, "SetWeather", &args, "weather preview") {
                 Ok(_) => {
-                    info!("weather preview: SetWeather {} {}", args[0], args[1]);
+                    crate::__nvf_fast_log_info!("weather preview: SetWeather {} {}", args[0], args[1]);
                     return;
                 }
-                Err(e) => warn!("weather preview: SetWeather failed: {e}"),
+                Err(e) => crate::__nvf_fast_log_warn!("weather preview: SetWeather failed: {e}"),
             }
         }
-        Action::Finished => info!("weather preview: return fade settled"),
-        Action::Interrupted => info!("weather preview: stopped after the weather changed independently"),
+        Action::Finished => crate::__nvf_fast_log_info!("weather preview: return fade settled"),
+        Action::Interrupted => crate::__nvf_fast_log_info!("weather preview: stopped after the weather changed independently"),
     }
     commands.remove_resource::<Preview>();
 }

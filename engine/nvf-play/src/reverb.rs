@@ -827,7 +827,7 @@ fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, p
         (None, Some(c)) => format!("exterior cell {c:08X}"),
         (None, None) => "outside any cell".to_string(),
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "reverb: {place}: acoustic space {} environment {} -> {}",
         aspc.map_or_else(|| "none".to_string(), |a| format!("{} ({:08X})", a.edid.as_deref().unwrap_or("?"), a.form_id)),
         aspc.and_then(|a| a.environment.as_deref()).unwrap_or("-"),
@@ -845,7 +845,7 @@ fn report(mut exit: MessageReader<AppExit>, room: Res<RoomReverb>, sfx: Option<R
         let (sounds, kept_out, sends) = sfx.map_or((0, 0, 0.0), |s| (s.reverbed, s.reverb_kept_out, s.reverb_send_sum));
         let mean = if sounds > 0 { sends / sounds as f32 } else { 0.0 };
         let voices = voice.map_or(0, |v| v.reverbed);
-        info!(
+        crate::__nvf_fast_log_info!(
             "reverb summary: {} changes of space, environments {}, {} sounds through a reverb (mean send {mean:.2}), {kept_out} kept out by their reverb attenuation control, {voices} voice lines through it (cut at their end)",
             room.changes,
             if heard.is_empty() { "none".to_string() } else { heard.join(", ") },

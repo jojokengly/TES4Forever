@@ -67,7 +67,7 @@ use bevy::render::render_resource::{
     BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BindGroupLayoutId, Buffer,
     BufferId, CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
     FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, ShaderStages, ShaderType, StoreOp, TextureDescriptor, TextureDimension,
+    RenderPipelineDescriptor, ShaderStages, StoreOp, TextureDescriptor, TextureDimension,
     TextureFormat, TextureSampleType, TextureUsages, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -167,12 +167,7 @@ pub fn kernel() -> [Vec4; TAPS] {
     std::array::from_fn(|i| Vec4::new(w[i][0] / sum[0], w[i][1] / sum[1], w[i][2] / sum[2], o[i]))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, ShaderType)]
-struct SsssUniform {
-    params: Vec4,
-    rect: Vec4,
-    kernel: [Vec4; TAPS],
-}
+use nvf_shader_types::SsssUniform;
 
 #[derive(Resource, Default)]
 struct SsssUniformBuffers(HashMap<Entity, (UniformBuffer<SsssUniform>, SsssUniform)>);
@@ -672,7 +667,7 @@ fn screen_sss_pass(
     let (target, prepass, ssss) = view.into_inner();
     let mut skip = |reason: SkipReason, detail: &dyn Fn() -> String| {
         if let Some(line) = skips.skipped(reason, detail) {
-            warn!("{line}");
+            crate::__nvf_fast_log_warn!("{line}");
         }
     };
     // Checked against this frame's textures: in the frame the anti-aliasing changes the
@@ -717,7 +712,7 @@ fn screen_sss_pass(
             for (name, id) in [("blur_h", pipelines.blur_h), ("blur_v", ssss.blur_v)] {
                 if let CachedPipelineState::Err(err) = cache.get_render_pipeline_state(id) {
                     if !matches!(err, ShaderCacheError::ShaderImportNotYetAvailable | ShaderCacheError::ShaderNotLoaded(_)) {
-                        warn!("screen-space skin scattering: {name} pipeline compilation failed: {err:?}");
+                        crate::__nvf_fast_log_warn!("screen-space skin scattering: {name} pipeline compilation failed: {err:?}");
                         *error_logged = true;
                     }
                 }
@@ -733,10 +728,10 @@ fn screen_sss_pass(
         return;
     };
     if let Some(line) = skips.drew() {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
     if !*active_logged {
-        info!("screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)");
+        crate::__nvf_fast_log_info!("screen-space skin scattering: active (separable 17-tap diffusion profile blur after the opaque pass)");
         *active_logged = true;
     }
 

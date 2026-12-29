@@ -629,14 +629,14 @@ pub(crate) fn page(ui: &mut Ui, s: Shown, device: bool, late: bool, secs: f64, t
         let w = &mut tiles.written;
         if std::mem::take(&mut w.tell) {
             if let Some(s) = w.shown.as_ref() {
-                info!("{}", describe(ui, s));
+                crate::__nvf_fast_log_info!("{}", describe(ui, s));
             }
         }
         let now = ui.find_tile(LIST).and_then(|l| list::value_shown(ui, l));
         if w.drawn != now {
             if let Some(v) = now {
                 let (value, most) = (Value::Num(v).text(), Value::Num(w.view.counts.most()).text());
-                info!("tiles: {REPAIR_MENU} list scrolled to {value} of {most}");
+                crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} list scrolled to {value} of {most}");
             }
             w.drawn = now;
         }
@@ -712,7 +712,7 @@ pub(crate) fn settle(mut p: RepairPage) {
         Some(Err(reason)) => {
             let line = format!("{REPAIR_MENU} drawn by hand: {reason}");
             if p.tiles.fallbacks.insert(line.clone()) {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             None
         }
@@ -831,7 +831,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             RepairTile::Row(index) => {
                 let at_row = if row_acted { None } else { tiles.row_at(index) };
                 let Some(index) = at_row else {
-                    info!("tiles: {REPAIR_MENU} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} a click on a row no longer there is ignored");
                     continue;
                 };
                 row_acted = true;
@@ -850,14 +850,14 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             RepairTile::Bar(piece) => {
                 let value = tiles.written.view.value;
                 if let Some(v) = ui.find_tile(LIST).and_then(|l| list::after_piece(ui, l, piece, value)) {
-                    info!("tiles: {REPAIR_MENU} {piece:?} on its tiles");
+                    crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} {piece:?} on its tiles");
                     tiles.written.view.scroll_to(v);
                 }
                 continue;
             }
             RepairTile::Other => continue,
         };
-        info!("tiles: {REPAIR_MENU} {ask:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} {ask:?} on its tiles");
         out.write(ask);
     }
     // A drag: the scroll under the pointer while the press holds.
@@ -875,7 +875,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             tiles.on_rows = true;
             tiles.asked = Some(i);
             if !row_acted && session.selected != i {
-                info!("tiles: {REPAIR_MENU} Hover({i}) on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} Hover({i}) on its tiles");
                 out.write(RepairInput::Hover(i));
             }
         }
@@ -883,7 +883,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             tiles.on_rows = false;
             tiles.asked = Some(0);
             if !row_acted && session.selected != 0 {
-                info!("tiles: {REPAIR_MENU} Hover(0) on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {REPAIR_MENU} Hover(0) on its tiles");
                 out.write(RepairInput::Hover(0));
             }
         }

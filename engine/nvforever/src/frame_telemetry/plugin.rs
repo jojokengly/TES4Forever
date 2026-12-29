@@ -32,7 +32,7 @@ impl Plugin for FrameTelemetryPlugin {
             Ok(config) if !config.duration.is_zero() => config,
             Ok(_) => return,
             Err(error) => {
-                warn!("frame telemetry: disabled: {error}");
+                crate::__nvf_fast_log_warn!("frame telemetry: disabled: {error}");
                 return;
             }
         };
@@ -56,7 +56,7 @@ impl Plugin for FrameTelemetryPlugin {
         let pending = match pending {
             Ok(pending) => pending,
             Err(error) => {
-                warn!("frame telemetry: disabled: {error}");
+                crate::__nvf_fast_log_warn!("frame telemetry: disabled: {error}");
                 return;
             }
         };
@@ -98,7 +98,7 @@ fn remove_old_captures(dir: &std::path::Path, game: &fnv_install::GameInstall) {
     let old = crate::crash::old_files(&names, "frame-telemetry-", ".jsonl", KEEP_CAPTURES - 1);
     let removed = old.iter().map(|n| dir.join(n)).filter(|p| fnv_install::guard_write(p, Some(game)).is_ok() && std::fs::remove_file(p).is_ok()).count();
     if removed > 0 {
-        info!("frame telemetry: removed {removed} older captures (keeping {KEEP_CAPTURES})");
+        crate::__nvf_fast_log_info!("frame telemetry: removed {removed} older captures (keeping {KEEP_CAPTURES})");
     }
 }
 
@@ -280,7 +280,7 @@ fn start(pending: Pending, inputs: &Inputs<'_, '_>) -> Result<Session, String> {
     }
     let header = Header::new(&pending.id, pending.config.clone(), metadata).map_err(|e| e.to_string())?;
     let capture = Capture::create(&pending.path, header, pending.epoch).map_err(|e| e.to_string())?;
-    info!(
+    crate::__nvf_fast_log_info!(
         "frame telemetry: capturing {} s to {} (frames{})",
         pending.config.duration.as_secs_f64(),
         pending.path.display(),
@@ -312,7 +312,7 @@ fn collect(mut telemetry: ResMut<Telemetry>, inputs: Inputs) {
         match start(pending, &inputs) {
             Ok(session) => telemetry.session = Some(session),
             Err(error) => {
-                warn!("frame telemetry: disabled: {error}");
+                crate::__nvf_fast_log_warn!("frame telemetry: disabled: {error}");
                 return;
             }
         }
@@ -346,7 +346,7 @@ fn collect(mut telemetry: ResMut<Telemetry>, inputs: Inputs) {
         return;
     }
     if !matches!(*inputs.strategy, TimeUpdateStrategy::Automatic) {
-        warn!("frame telemetry: automatic Time<Real> changed during capture");
+        crate::__nvf_fast_log_warn!("frame telemetry: automatic Time<Real> changed during capture");
         session.begin_finish(StopReason::SettingsChanged);
         session.poll();
         return;
@@ -558,12 +558,12 @@ fn log_summary(path: &std::path::Path, result: Shutdown, gpu: bool) {
                 report.bytes_written
             );
             if report.error.is_some() {
-                warn!("{summary}");
+                crate::__nvf_fast_log_warn!("{summary}");
             } else {
-                info!("{summary}");
+                crate::__nvf_fast_log_info!("{summary}");
             }
         } else {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "frame telemetry: {} truncated ({}), trailer unavailable: {}",
                 path.display(),
                 report.stop_reason.name(),
@@ -571,9 +571,9 @@ fn log_summary(path: &std::path::Path, result: Shutdown, gpu: bool) {
             );
         }
     } else if matches!(result, Shutdown::TimedOut) {
-        warn!("frame telemetry: {} truncated (shutdown_timeout), trailer unavailable", path.display());
+        crate::__nvf_fast_log_warn!("frame telemetry: {} truncated (shutdown_timeout), trailer unavailable", path.display());
     } else {
-        warn!("frame telemetry: {} trailer in progress, final status unavailable", path.display());
+        crate::__nvf_fast_log_warn!("frame telemetry: {} trailer in progress, final status unavailable", path.display());
     }
 }
 

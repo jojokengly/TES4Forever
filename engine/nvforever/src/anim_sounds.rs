@@ -265,7 +265,7 @@ impl AnimSounds {
         if s.is_none() {
             self.counts.unknown_keys += 1;
             if self.unknown.insert(edid.to_string()) {
-                debug!("anim sounds: no SOUN {edid}");
+                crate::__nvf_fast_log_debug!("anim sounds: no SOUN {edid}");
             }
         }
         s
@@ -420,7 +420,7 @@ fn sound_heard(
                 Who::Player(true) => None,
                 Who::Player(false) | Who::Actor(_) => at.or(Some(feet)),
             };
-            debug!("anim sounds: {:?} soundpath {path}", h.who);
+            crate::__nvf_fast_log_debug!("anim sounds: {:?} soundpath {path}", h.who);
             path_out.write(PlaySoundPath { path, at: sound_at });
         }
         KeySound::Foot(side) => {
@@ -443,7 +443,7 @@ fn sound_heard(
                 Who::Actor(_) => s.counts.footsteps_actors += 1,
             }
             *s.counts.grounds.entry(family).or_default() += 1;
-            debug!("anim sounds: {:?} footstep {family}{} {:?} {side:?}", h.who, if stairs { " stairs" } else { "" }, gait);
+            crate::__nvf_fast_log_debug!("anim sounds: {:?} footstep {family}{} {:?} {side:?}", h.who, if stairs { " stairs" } else { "" }, gait);
             play_key(out, actor.as_deref_mut(), sound, at);
             s.told.push((sound, source, false));
             // Armour's footfall, beside the ground's step (#2541).
@@ -465,7 +465,7 @@ fn sound_heard(
                 return;
             }
             s.counts.rustles += 1;
-            debug!("anim sounds: {:?} rustle {} {gait:?}", h.who, if armor { "armour" } else { "cloth" });
+            crate::__nvf_fast_log_debug!("anim sounds: {:?} rustle {} {gait:?}", h.who, if armor { "armour" } else { "cloth" });
             // The player's tweak: in third person the player's own rustle is heard from the
             // body, not at the ear (docs/design/tweaks.md).
             let body = h.who == Who::Player(false) && nvf_play::tweaks::ARMOR_3D.load(std::sync::atomic::Ordering::Relaxed);
@@ -502,7 +502,7 @@ fn player_keys(
         None => {
             let f = foley_of(d.lo, d.schema, worn);
             if let Some(step) = f.1 {
-                info!("anim sounds: the player's armour steps as {:?} ({})", step, step.record(Side::Left));
+                crate::__nvf_fast_log_info!("anim sounds: the player's armour steps as {:?} ({})", step, step.record(Side::Left));
             }
             s.worn.insert(worn.to_vec(), f.clone());
             f
@@ -668,7 +668,7 @@ fn execute_script_lines(game: &mut fnv_game::Game<'_>, queued: Vec<(FormId, Stri
     for (actor, cmd) in queued {
         let Err(err) = game.run_anim_script_line(actor, &cmd) else { continue };
         if remember_script_failure(failed, &cmd) {
-            debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
+            crate::__nvf_fast_log_debug!("anim scriptline failed on {:08X}: {cmd:?}: {err}", actor.0);
         }
     }
 }
@@ -796,7 +796,7 @@ fn actor_keys(
         if let (Some(list), Some(r)) = (&creature, rig) {
             let cold = is_out_cold(script.as_deref(), r.reference);
             if cold && s.out_cold.insert(r.reference) {
-                info!("anim sounds: {:08X} is out cold: its Conscious and Movement Loops stop", r.reference);
+                crate::__nvf_fast_log_info!("anim sounds: {:08X} is out cold: its Conscious and Movement Loops stop", r.reference);
             } else if !cold {
                 s.out_cold.remove(&r.reference);
             }
@@ -923,7 +923,7 @@ fn creature_list(
                                 chance: e.chance,
                             })
                             .collect();
-                        debug!(
+                        crate::__nvf_fast_log_debug!(
                             "anim sounds: Oblivion CSCR catalog resolved {} sounds for creature {:08X}",
                             list.len(),
                             rig.reference
@@ -931,7 +931,7 @@ fn creature_list(
                     }
                 }
             }
-            debug!("anim sounds: creature {:08X} lists {} sounds", rig.reference, list.len());
+            crate::__nvf_fast_log_debug!("anim sounds: creature {:08X} lists {} sounds", rig.reference, list.len());
             Some(Arc::new(list))
         })
         .clone()
@@ -950,7 +950,7 @@ fn creature_heard(s: &mut AnimSounds, out: &mut MessageWriter<ActorSound>, who: 
     let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
     let Some(sound) = pick_creature_sound(list, kind, pick, roll) else { return };
     *s.counts.creature.entry(creature_sound_type_name(kind)).or_default() += 1;
-    debug!("anim sounds: {who:?} creature {}", creature_sound_type_name(kind));
+    crate::__nvf_fast_log_debug!("anim sounds: {who:?} creature {}", creature_sound_type_name(kind));
     out.write(ActorSound { sound: FormId(sound), at });
 }
 
@@ -977,7 +977,7 @@ fn creature_hits(
         } else {
             s.counts.creature_hits += 1;
         }
-        debug!("anim sounds: creature {:08X} {}", h.form_id, creature_sound_type_name(kind));
+        crate::__nvf_fast_log_debug!("anim sounds: creature {:08X} {}", h.form_id, creature_sound_type_name(kind));
         out.write(ActorSound { sound: FormId(sound), at: bevy_to_game(gt.translation()).to_array() });
     }
 }
@@ -1005,7 +1005,7 @@ fn jumps_and_landings(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, ph
     } else {
         s.counts.jumps += 1;
     }
-    debug!("anim sounds: the player {} on {family}", if landing { "lands" } else { "jumps" });
+    crate::__nvf_fast_log_debug!("anim sounds: the player {} on {family}", if landing { "lands" } else { "jumps" });
 }
 
 /// The ground's `FST…Jump` (`landing` false) or `FST…Land` sound under `feet`, played
@@ -1068,7 +1068,7 @@ fn actor_jumps(
         } else {
             s.counts.actor_jumps += 1;
         }
-        info!("anim sounds: actor {:08X} {} on {family}", m.reference, if landing { "lands" } else { "jumps" });
+        crate::__nvf_fast_log_info!("anim sounds: actor {:08X} {} on {family}", m.reference, if landing { "lands" } else { "jumps" });
     }
 }
 
@@ -1111,7 +1111,7 @@ fn door_sounds(
             }
         };
         if let Some(sound) = sound {
-            debug!("anim sounds: door 0x{:08X} {} {:?}", m.door, if m.opening { "opens" } else { "closes" }, m.key);
+            crate::__nvf_fast_log_debug!("anim sounds: door 0x{:08X} {} {:?}", m.door, if m.opening { "opens" } else { "closes" }, m.key);
             out.write(PlaySound { sound, at });
         }
     }
@@ -1130,7 +1130,7 @@ fn object_sounds(mut s: ResMut<AnimSounds>, sfx: Option<Res<Sfx>>, mut keys: Mes
         // A key naming no SOUN is counted by `sound`.
         if let Some(sound) = s.sound(&k.key) {
             s.counts.object_sounds += 1;
-            debug!("anim sounds: object key {} at {:?}", k.key, k.at);
+            crate::__nvf_fast_log_debug!("anim sounds: object key {} at {:?}", k.key, k.at);
             out.write(KeyedSound { sound, at: k.at });
         }
     }
@@ -1155,7 +1155,7 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<AnimSounds>) {
     let grounds: Vec<String> = c.grounds.iter().map(|(k, n)| format!("{k} {n}")).collect();
     let mut unknown: Vec<&String> = s.unknown.iter().collect();
     unknown.sort();
-    info!(
+    crate::__nvf_fast_log_info!(
         "anim sounds summary: {} footsteps ({} by the player, {} by actors; ground: {}), {} armour rustles, {} reload keys, {} other sound keys, {} door sounds ({} from door records), {} object group sounds, {} keys without a SOUN{}; creatures: {} sounds ({}), {} hits, {} deaths, {} keys of a type not listed; the player jumped {} and landed {} times; actors jumped {} and landed {} times; {} armour footfalls; {} sound path keys",
         c.footsteps_player + c.footsteps_actors,
         c.footsteps_player,

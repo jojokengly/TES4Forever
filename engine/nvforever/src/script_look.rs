@@ -117,7 +117,7 @@ fn show(
                     commands.entity(e).insert(LookOverride(at));
                     if ours.is_none() {
                         looks.started += 1;
-                        info!("script look: {} looks at {}", game.data.name(id), game.data.name(game.script_look(id).map_or(id, |l| l.target)));
+                        crate::__nvf_fast_log_info!("script look: {} looks at {}", game.data.name(id), game.data.name(game.script_look(id).map_or(id, |l| l.target)));
                     }
                     looks.on.insert(rig.reference, (e, at));
                 }
@@ -129,7 +129,7 @@ fn show(
                     }
                     looks.on.remove(&rig.reference);
                     looks.stopped += 1;
-                    info!("script look: {} stops looking", game.data.name(id));
+                    crate::__nvf_fast_log_info!("script look: {} stops looking", game.data.name(id));
                 }
             }
         }
@@ -215,7 +215,7 @@ pub(crate) fn turn_bodies(
                 } else {
                     looks.stayed += 1;
                 }
-                info!("script look: {} looks at {} with its body; the body stays here: {why}", name(who), name(to));
+                crate::__nvf_fast_log_info!("script look: {} looks at {} with its body; the body stays here: {why}", name(who), name(to));
             }
             continue;
         }
@@ -224,7 +224,7 @@ pub(crate) fn turn_bodies(
         let Ok(parent) = globals.get(child_of.parent()).map(|g| g.affine()) else { continue };
         let off = yaw_pitch((parent * root.compute_affine()).inverse().transform_point3(target)).0;
         if let Some(b) = BodyTurn::plan(root.rotation, off) {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "script look: {} turns its body to {}: {:+.0}° off its front, the body turns {:+.0}° in {:.2} s from heading {:.0}°",
                 name(who),
                 name(to),
@@ -281,7 +281,7 @@ fn same_space(s: &SimState, actor: FormId, target: FormId) -> bool {
 
 fn report(mut exit: MessageReader<AppExit>, looks: Res<ScriptLooks>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "script look summary: {} looks started, {} stopped; {} body turns, {} bodies left to the AI, {} stayed",
             looks.started, looks.stopped, looks.body_turns, looks.by_ai, looks.stayed
         );

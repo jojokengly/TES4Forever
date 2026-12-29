@@ -192,15 +192,7 @@ pub struct QualityTier {
     pub rows: BTreeMap<String, String>,
 }
 
-/// `--benchmark-process`: one engine process per scene (`fresh`), or one per preset for
-/// its world routes (`shared`).
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub enum Process {
-    #[default]
-    Fresh,
-    Shared,
-}
+pub use nvf_cli::BenchmarkProcess as Process;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Frame {
@@ -256,7 +248,7 @@ impl Stats {
         let ms = |ns: u64| ns as f64 / 1_000_000.0;
         let total = |ns: &[u64]| ns.iter().map(|&v| u128::from(v)).sum::<u128>() as f64;
         let mean = |ns: &[u64]| total(ns) / (ns.len().max(1) as f64 * 1_000_000.0);
-        let fps = |ms: f64| (ms > 0.0).then(|| 1_000.0 / ms);
+        let fps = |ms: f64| (ms > 0.0).then_some(1_000.0 / ms);
         let rank = |p: usize| {
             times
                 .get((n * p).div_ceil(100).saturating_sub(1))

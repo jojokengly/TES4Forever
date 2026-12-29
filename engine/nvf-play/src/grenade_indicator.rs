@@ -164,7 +164,7 @@ fn draw(
         }
         let Some(data) = data.as_deref() else { return };
         let Some((image, texels)) = texture(TEXTURE, data, &mut images, bc_supported(formats.as_deref())) else {
-            warn!("hud: no grenade indicator: {TEXTURE} not read");
+            crate::__nvf_fast_log_warn!("hud: no grenade indicator: {TEXTURE} not read");
             *read = Some(Read::Missing);
             return;
         };
@@ -183,7 +183,7 @@ fn draw(
                     p.spawn((picture, ImageNode { rect: Some(rect), color: colour, image_mode: NodeImageMode::Stretch, ..ImageNode::new(image.clone()) }, decor, Pickable::IGNORE));
                 });
         }
-        info!("hud: grenade indicator read: {:.0} x {:.0} texels", texels.x, texels.y);
+        crate::__nvf_fast_log_info!("hud: grenade indicator read: {:.0} x {:.0} texels", texels.x, texels.y);
         *read = Some(Read::Pool);
         return;
     }
@@ -209,7 +209,7 @@ fn draw(
         vis.set_if_neq(Visibility::Inherited);
     }
     if shown != *last {
-        info!("hud: grenade indicator: {shown} shown");
+        crate::__nvf_fast_log_info!("hud: grenade indicator: {shown} shown");
         *last = shown;
     }
 }

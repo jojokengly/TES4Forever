@@ -82,11 +82,11 @@ fn forced_roll(v: Option<&str>) -> Option<f32> {
     let v = v?.trim();
     match v.parse::<f32>() {
         Ok(r) if (0.0..=1.0).contains(&r) => {
-            info!("dismember: every roll is {r} (NVF_PLAY_TEST_DISMEMBER_ROLL)");
+            crate::__nvf_fast_log_info!("dismember: every roll is {r} (NVF_PLAY_TEST_DISMEMBER_ROLL)");
             Some(r)
         }
         _ => {
-            warn!("dismember: NVF_PLAY_TEST_DISMEMBER_ROLL={v}: not a number from 0 to 1, rolls are rolled");
+            crate::__nvf_fast_log_warn!("dismember: NVF_PLAY_TEST_DISMEMBER_ROLL={v}: not a number from 0 to 1, rolls are rolled");
             None
         }
     }
@@ -137,14 +137,14 @@ fn roll(c: &Combat, d: &mut Dismemberment, sim: &mut SimState, rt: &mut Runtime,
     let settings = *d.settings.get_or_insert_with(|| Settings::from_forms(&c.forms));
     for k in std::mem::take(&mut d.checks) {
         let Some(data_id) = parts.data_of(k.target.0) else {
-            debug!("dismember: {} has no body parts drawn", k.target);
+            crate::__nvf_fast_log_debug!("dismember: {} has no body parts drawn", k.target);
             continue;
         };
         let Some(data) = c.forms.body_parts.get(&data_id) else { continue };
         let Some(part) = data.parts.get(k.part) else { continue };
         // A dead turret blows up whole instead (`combat::turret_death`, #8149).
         if rt.game.is_dead(k.target) && rt.game.blows_up_on_death(k.target) {
-            debug!("dismember: {} blows up on death: its parts are not rolled", k.target);
+            crate::__nvf_fast_log_debug!("dismember: {} blows up on death: its parts are not rolled", k.target);
             continue;
         }
         if !limb_available(rt, sim, k.target, part.location()) {
@@ -163,7 +163,7 @@ fn roll(c: &Combat, d: &mut Dismemberment, sim: &mut SimState, rt: &mut Runtime,
             }
         };
         let Some(fate) = fate else {
-            debug!("dismember: {} {}: stays ({why})", k.target, part.name.as_deref().unwrap_or("part"));
+            crate::__nvf_fast_log_debug!("dismember: {} {}: stays ({why})", k.target, part.name.as_deref().unwrap_or("part"));
             continue;
         };
         let gone = dismember::parts_gone(data, k.part, fate);
@@ -212,7 +212,7 @@ fn announce(
             d.severed += 1;
         }
         let name = name.map_or_else(|| k.target.to_string(), str::to_string);
-        info!("dismember: {name} {}: {} {} ({why})", k.target, part.name.as_deref().unwrap_or("part"), if exploded { "exploded" } else { "severed" });
+        crate::__nvf_fast_log_info!("dismember: {name} {}: {} {} ({why})", k.target, part.name.as_deref().unwrap_or("part"), if exploded { "exploded" } else { "severed" });
         out.write(Dismembered { form_id: k.target.0, data: data_id, part: i, location: part.location(), exploded, point: k.point, dir: k.dir });
     }
 }

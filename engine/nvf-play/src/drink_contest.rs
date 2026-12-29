@@ -283,7 +283,7 @@ pub fn keep_people(drinkers: Vec<Drinker>, fit: impl Fn(u32) -> Fit) -> Vec<Drin
             Who::Npc(r) => {
                 let f = fit(r);
                 if !f.may_drink() {
-                    info!("drink contest: {} ({r:08X}) may not drink ({f:?}): left out", d.name);
+                    crate::__nvf_fast_log_info!("drink contest: {} ({r:08X}) may not drink ({f:?}): left out", d.name);
                 }
                 f.may_drink()
             }
@@ -333,11 +333,11 @@ fn open(mut starts: MessageReader<DrinkStart>, mut screen: ResMut<DrinkScreen>, 
     for s in starts.read() {
         // A game NVForever adds: nothing starts it with the Extra co-op games off [design].
         if !extra_games::enabled(extra.as_deref()) {
-            info!("drink contest: the extra co-op games are off; the start at {:08X} is not taken", s.bottle);
+            crate::__nvf_fast_log_info!("drink contest: the extra co-op games are off; the start at {:08X} is not taken", s.bottle);
             continue;
         }
         if screen.0.is_some() {
-            warn!("drink contest: a contest is already on; the start at {:08X} is not taken", s.bottle);
+            crate::__nvf_fast_log_warn!("drink contest: a contest is already on; the start at {:08X} is not taken", s.bottle);
             continue;
         }
         // The last gate: an NPC drinker who may not drink ([`Fit`]) is left out, whatever
@@ -358,7 +358,7 @@ fn open(mut starts: MessageReader<DrinkStart>, mut screen: ResMut<DrinkScreen>, 
             (true, true) => " (co-op, deciding)",
             (true, false) => " (co-op, following)",
         };
-        info!("drink contest: starts at {:08X}, seed {}, stake {}, pot {}: {}; this player slot {:?}{role}", s.bottle, s.seed, s.stake, d.contest.pot(), who.join(", "), d.me);
+        crate::__nvf_fast_log_info!("drink contest: starts at {:08X}, seed {}, stake {}, pot {}: {}; this player slot {:?}{role}", s.bottle, s.seed, s.stake, d.contest.pot(), who.join(", "), d.me);
         screen.0 = Some(d);
         if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
             rt.game.other.alt_locks.insert(LOCK_KEY.to_string(), LOCKS);
@@ -419,7 +419,7 @@ fn step(time: AidTime, mut screen: ResMut<DrinkScreen>, mut link: ResMut<DrinkLi
     if d.want_leave && deciding && d.me.is_some_and(|i| d.contest.slots[i].out.is_none()) {
         link.leave = false;
         if let Some(me) = d.me {
-            info!("drink contest: this player gets up; passes out (forfeit)");
+            crate::__nvf_fast_log_info!("drink contest: this player gets up; passes out (forfeit)");
             let ev = d.contest.leave(me);
             d.inbox.extend(ev);
         }
@@ -427,7 +427,7 @@ fn step(time: AidTime, mut screen: ResMut<DrinkScreen>, mut link: ResMut<DrinkLi
     if link.on {
         if deciding {
             for slot in std::mem::take(&mut link.drop_slot) {
-                info!("drink contest: slot {slot} left the contest; passes out");
+                crate::__nvf_fast_log_info!("drink contest: slot {slot} left the contest; passes out");
                 let ev = d.contest.leave(slot);
                 d.inbox.extend(ev);
             }
@@ -495,7 +495,7 @@ fn show_events(time: AidTime, mut screen: ResMut<DrinkScreen>, mut out: MessageW
         out.write(DrinkEvent { bottle: d.bottle, tick, event: e });
         match e {
             Event::Shrink { slot, step, radius } => {
-                info!("drink contest: {} takes drink {step}, target {radius:.2} (tick {tick})", d.name(slot));
+                crate::__nvf_fast_log_info!("drink contest: {} takes drink {step}, target {radius:.2} (tick {tick})", d.name(slot));
                 if Some(slot) == d.me {
                     d.drank_at = Some(now);
                 }
@@ -507,12 +507,12 @@ fn show_events(time: AidTime, mut screen: ResMut<DrinkScreen>, mut out: MessageW
                     Why::OffCentre => "off centre at a drink",
                     Why::Left => "got up",
                 };
-                info!("drink contest: {} passes out ({why}) at {:.1}s, drinks {}", d.name(slot), tick as f32 * dc::DT, d.contest.slots.get(slot).map_or(0, finished_drinks));
+                crate::__nvf_fast_log_info!("drink contest: {} passes out ({why}) at {:.1}s, drinks {}", d.name(slot), tick as f32 * dc::DT, d.contest.slots.get(slot).map_or(0, finished_drinks));
             }
             Event::Winner { slot, pot } => {
                 let won = slot.is_some() && slot == d.me;
                 let who = |s: usize| format!("slot {s} ({}) wins{}", d.contest.drinkers.get(s).map_or("", |x| x.name.as_str()), if won { ", this player" } else { "" });
-                info!("drink contest: {} after {:.1}s, pot {pot}", slot.map_or_else(|| "a draw".to_string(), who), tick as f32 * dc::DT);
+                crate::__nvf_fast_log_info!("drink contest: {} after {:.1}s, pot {pot}", slot.map_or_else(|| "a draw".to_string(), who), tick as f32 * dc::DT);
                 d.page = Page::Result;
                 d.ended = Some(now);
                 if won {
@@ -533,7 +533,7 @@ fn close(time: AidTime, mut screen: ResMut<DrinkScreen>, mut script: Option<ResM
     }
     let winner = d.contest.winner.flatten().and_then(|s| d.contest.drinkers.get(s)).map(|x| x.who);
     ended.write(DrinkEnded { bottle: d.bottle, winner, won, pot: d.contest.pot() });
-    info!("drink contest: closed");
+    crate::__nvf_fast_log_info!("drink contest: closed");
     screen.0 = None;
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
         rt.game.other.alt_locks.remove(LOCK_KEY);
@@ -725,7 +725,7 @@ fn test_aid(time: AidTime, mut done: Local<bool>, mut script: Option<ResMut<Scri
     for r in nearest_drinkers(near, me, a.npcs) {
         drinkers.push(npc_drinker(rt, &mut sim, r));
     }
-    info!("drink contest: test aid starts a contest ({:?}) with {} NPCs", a.mode, drinkers.len() - 1);
+    crate::__nvf_fast_log_info!("drink contest: test aid starts a contest ({:?}) with {} NPCs", a.mode, drinkers.len() - 1);
     start.write(DrinkStart { bottle: 0, drinkers, seed: a.seed, stake: 25 });
 }
 
@@ -762,7 +762,7 @@ fn test_shots(time: AidTime, mut events: MessageReader<DrinkEvent>, mut ended: M
             return true;
         }
         let path = dir.join(name);
-        info!("drink contest: screenshot {}", path.display());
+        crate::__nvf_fast_log_info!("drink contest: screenshot {}", path.display());
         commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
         false
     });

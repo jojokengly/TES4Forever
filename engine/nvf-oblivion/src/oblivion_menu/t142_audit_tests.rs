@@ -232,7 +232,7 @@ fn b4_alchemy_persists_exact_distinct_recipes_across_cold_reload() {
     assert_eq!(recipe2.effects.len(), 2);
     assert_ne!(recipe1.effects, recipe2.effects);
 
-    let mut rt = OblivionMagicRuntime { data: Some(magic_data), ..Default::default() };
+    let mut rt = OblivionMagicRuntime { data: Some(std::sync::Arc::new(magic_data)), ..Default::default() };
     let forms: &'static FormStore = Box::leak(Box::new(FormStore::default()));
     let refs: &'static RefTable = Box::leak(Box::new(RefTable::default()));
     let mut sim = SimState {
@@ -271,7 +271,7 @@ fn b4_alchemy_persists_exact_distinct_recipes_across_cold_reload() {
 
     // Cold reload round-trip preserves BOTH custom potions identically!
     let snap = snapshot_oblivion_magic_state(&rt);
-    let mut cold = OblivionMagicRuntime { data: Some(OblivionMagicData::default()), ..Default::default() };
+    let mut cold = OblivionMagicRuntime { data: Some(std::sync::Arc::new(OblivionMagicData::default())), ..Default::default() };
     hydrate_oblivion_magic_state(&mut cold, &snap);
     assert_eq!(cold.custom_potions[&def1.form_id].effects, def1.effects);
     assert_eq!(cold.custom_potions[&def2.form_id].effects, def2.effects);

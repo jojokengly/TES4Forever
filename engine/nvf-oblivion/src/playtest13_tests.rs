@@ -90,7 +90,7 @@ fn sample_effect_def(id: u32, sig: [u8; 4], name: &str, base_cost: f32) -> Obliv
     }
 }
 
-fn make_test_clip(tracks: &[(&str, [f32; 3], i32)], len: f32) -> Arc<Clip> {
+pub(super) fn make_test_clip(tracks: &[(&str, [f32; 3], i32)], len: f32) -> Arc<Clip> {
     Arc::new(Clip {
         name: "test".into(),
         start: 0.0,
@@ -664,7 +664,7 @@ fn t264_b59_chapel_altar_cures_ataxia_and_restores_drained_attributes() {
     );
 
     let mut runtime = OblivionMagicRuntime {
-        data: Some(magic_data),
+        data: Some(std::sync::Arc::new(magic_data)),
         ..Default::default()
     };
     game.extra.entry(FormId::PLAYER_REF).or_default().spells.push(ataxia_id);
@@ -929,7 +929,7 @@ fn t266_b60_cold_reload_magic_digest_round_trips_identically_with_disease_and_ac
     );
 
     let mut rt = OblivionMagicRuntime {
-        data: Some(magic_data),
+        data: Some(std::sync::Arc::new(magic_data)),
         ..Default::default()
     };
     rt.item_charges.insert(FormId(0x0001_0002), 350.0);
@@ -1086,7 +1086,7 @@ fn t266_b44_guard_arrest_modal_holds_world_unheld_and_pauses_combat() {
 #[test]
 fn t266_b44_jail_bedroll_release_advances_game_days_passed_by_served_sentence() {
     use fnv_game::oblivion_systems::{
-        release_player_from_jail, send_player_to_jail, ArrestOutcome, CELL_IC_BASTION,
+        release_player_from_jail, send_player_to_jail, ArrestOutcome,
     };
 
     let data = empty_oblivion_game_data();
@@ -1094,14 +1094,22 @@ fn t266_b44_jail_bedroll_release_advances_game_days_passed_by_served_sentence() 
     let days_id = FormId(0x0000_0039);
     forms.edids.insert("gamedayspassed".into(), days_id);
     forms.globals.insert(days_id, 2.06);
-    let refs = RefTable::default();
+    let mut refs = RefTable::default();
+    let player = crate::test_fixtures::placed(FormId::PLAYER_REF.0, 7, 90);
+    refs.refs.insert(player.id, player);
+    for (id, cell) in [(201, 91), (202, 92)] {
+        let mut marker = crate::test_fixtures::placed(id, 4, cell);
+        marker.pos = [id as f32, 1., 2.];
+        refs.refs.insert(marker.id, marker);
+    }
+    refs.cell_world.insert(FormId(92), FormId(93));
     let world = SimWorld::new(&forms, &refs, Default::default());
     let mut game = fnv_game::Game::new(&data, world, Default::default());
     game.player.oblivion = Some(OblivionCharacterState::default());
 
     // 150g bounty at default iCrimeDaysInPrisonMod (100g/day) = 2 days sentence.
     game.oblivion_scripts.crime_gold = 150;
-    game.oblivion_scripts.jail_cell_override = Some(CELL_IC_BASTION);
+    game.oblivion_scripts.jail_cell_override = Some(FormId(91));
     let outcome = send_player_to_jail(&mut game, 7);
     assert!(matches!(outcome, ArrestOutcome::WentToJail { days_served: 2, .. }));
     assert_eq!(game.oblivion_scripts.pending_jail_days, 2);

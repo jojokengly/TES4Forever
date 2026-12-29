@@ -253,7 +253,7 @@ fn report(world: &mut World, result: std::io::Result<()>, success: &'static str)
     let status = match result {
         Ok(()) => success,
         Err(error) => {
-            warn!("codemod[settings]: {error}");
+            crate::__nvf_fast_log_warn!("codemod[settings]: {error}");
             "Could not save the code mod change. Check the setting's type and bounds."
         }
     };

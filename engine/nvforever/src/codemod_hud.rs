@@ -118,20 +118,20 @@ fn load_hud_icon(
     }
     let mod_count = state.icon_cache.keys().filter(|(m, _)| m == mod_id).count();
     if mod_count >= MAX_HUD_ICONS_PER_MOD {
-        warn!("codemod[{mod_id}]: hud icon cache limit ({MAX_HUD_ICONS_PER_MOD}) exceeded");
+        crate::__nvf_fast_log_warn!("codemod[{mod_id}]: hud icon cache limit ({MAX_HUD_ICONS_PER_MOD}) exceeded");
         return None;
     }
     let bytes = match p2a.read_mod_asset(mod_id, asset, &[".png", ".dds"], MAX_MOD_ASSET_BYTES) {
         Ok(b) => b,
         Err(e) => {
-            warn!("codemod[{mod_id}]: failed to read hud icon {asset:?}: {e}");
+            crate::__nvf_fast_log_warn!("codemod[{mod_id}]: failed to read hud icon {asset:?}: {e}");
             return None;
         }
     };
     let img = crate::codemod_vfx::decode_mod_texture_bytes(asset, &bytes)?;
     let decoded_bytes = img.data.as_ref().map_or(0, Vec::len);
     if state.icon_cache_bytes.saturating_add(decoded_bytes) > MAX_HUD_ICON_CACHE_BYTES {
-        warn!("codemod[{mod_id}]: hud icon decoded memory budget (64 MiB) exceeded");
+        crate::__nvf_fast_log_warn!("codemod[{mod_id}]: hud icon decoded memory budget (64 MiB) exceeded");
         return None;
     }
     let handle = images.add(img);

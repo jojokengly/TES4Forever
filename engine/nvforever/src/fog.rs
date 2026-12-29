@@ -130,12 +130,12 @@ fn patch_fog(mut state: ResMut<FogShader>, mut shaders: ResMut<Assets<Shader>>, 
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!("{PBR_FOG}: not WESL; the fog stays linear");
+        crate::__nvf_fast_log_warn!("{PBR_FOG}: not WESL; the fog stays linear");
         return;
     };
     let source = crate::lights::unix_lines(source);
     if !source.contains(BEVY_ATMOSPHERIC) {
-        warn!("{PBR_FOG}: atmospheric fog not found (Bevy changed?); the fog stays linear");
+        crate::__nvf_fast_log_warn!("{PBR_FOG}: atmospheric fog not found (Bevy changed?); the fog stays linear");
         return;
     }
     let patched = with_source(shader, source.replace(BEVY_ATMOSPHERIC, GAME_FOG));
@@ -144,7 +144,7 @@ fn patch_fog(mut state: ResMut<FogShader>, mut shaders: ResMut<Assets<Shader>>, 
     if let Some(mut sky) = sky {
         sky.refresh();
     }
-    info!("fog: the game's fog curve installed");
+    crate::__nvf_fast_log_info!("fog: the game's fog curve installed");
 }
 
 /// `shader` with its source replaced by `source` (a patched copy of it): the import

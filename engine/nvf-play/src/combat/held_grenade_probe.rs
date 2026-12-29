@@ -74,7 +74,7 @@ impl Default for Probe {
                 let id = |v: &str| u32::from_str_radix(v.trim_start_matches("0x"), 16).ok().map(FormId);
                 Some(Config { actor: id(parts[0])?, grenade: id(parts[1])?, held: match parts[2] { "held" => true, "carried" => false, _ => return None } })
             })();
-            if parsed.is_none() { error!("held grenade probe: FAIL invalid configuration {value:?}"); }
+            if parsed.is_none() { crate::__nvf_fast_log_error!("held grenade probe: FAIL invalid configuration {value:?}"); }
             parsed
         });
         Self { config, started: None, armed: None, tracking: false, frame: None, pending: false, ballistics: None, gun: None, first_deadline: None, before: 0, after: 0, requests: 0, accepted: 0, gun_shots: 0, last_gun_shot: None, observed: 0.0, depleted: None, next_wait_log: 0.0, timed_out: false, failed: false, passed: false }
@@ -101,7 +101,7 @@ impl Probe {
 
     fn fail(&mut self, why: &str) {
         if !self.failed {
-            error!("held grenade probe: FAIL {why}; frame={:?} counts={}->{} requests={} accepted={}", self.frame, self.before, self.after, self.requests, self.accepted);
+            crate::__nvf_fast_log_error!("held grenade probe: FAIL {why}; frame={:?} counts={}->{} requests={} accepted={}", self.frame, self.before, self.after, self.requests, self.accepted);
         }
         self.failed = true;
     }
@@ -128,17 +128,17 @@ impl Probe {
         let selected = frame.selected.is_some_and(intended_weapon);
         let only_grenades = game.world.peek(cfg.actor).and_then(|s| s.inventory.as_ref()).is_some_and(|i| i.iter().all(|(id, n)| n <= 0 || id == cfg.grenade || !forms.weapons.contains_key(&id)));
         if self.armed.is_none() && frame.clock >= self.next_wait_log {
-            info!("held grenade probe: waiting count={} distance={distance:.1} legal_band={legal} only_grenades={only_grenades} combat=true actor_dead={} target_dead={} frame={frame:?}", self.before, game.is_dead(cfg.actor), game.is_dead(frame.target));
+            crate::__nvf_fast_log_info!("held grenade probe: waiting count={} distance={distance:.1} legal_band={legal} only_grenades={only_grenades} combat=true actor_dead={} target_dead={} frame={frame:?}", self.before, game.is_dead(cfg.actor), game.is_dead(frame.target));
             self.next_wait_log = frame.clock + 5.0;
         }
         if !self.tracking && self.before == 2 && selected {
             self.tracking = true;
-            info!("held grenade probe: fixture inventory and selected weapon present; observing all subsequent requests");
+            crate::__nvf_fast_log_info!("held grenade probe: fixture inventory and selected weapon present; observing all subsequent requests");
         }
         if self.armed.is_none() && self.before == 2 && selected && intended && frame.selected == frame.held && frame.drawn && frame.ready && frame.person && !frame.fleeing && frame.collision_ready && legal && frame.target == FormId::PLAYER_REF && (!cfg.held || only_grenades) {
             self.armed = Some(frame.clock);
             self.gun = (!cfg.held).then_some(frame.held).flatten();
-            info!("held grenade probe: armed mode={} actor={} held={:?} count=2 clock={:.3} distance={distance:.1} ready=true drawn=true", if cfg.held { "held" } else { "carried" }, cfg.actor, frame.held, frame.clock);
+            crate::__nvf_fast_log_info!("held grenade probe: armed mode={} actor={} held={:?} count=2 clock={:.3} distance={distance:.1} ready=true drawn=true", if cfg.held { "held" } else { "carried" }, cfg.actor, frame.held, frame.clock);
         }
         if self.tracking {
             if !frame.collision_ready { self.fail("actor or target collision space is not ready"); }
@@ -160,7 +160,7 @@ impl Probe {
             if self.tracking && cfg.held && self.first_deadline.is_none() {
                 if let Some(due) = f.due {
                     self.first_deadline = Some(due);
-                    info!("held grenade probe: first deadline={due:.3} observed clock={clock:.3}");
+                    crate::__nvf_fast_log_info!("held grenade probe: first deadline={due:.3} observed clock={clock:.3}");
                 }
             }
         } else {
@@ -169,7 +169,7 @@ impl Probe {
         }
         self.after = count(&game.world, cfg.actor, cfg.grenade);
         if self.armed.is_none() && self.frame.is_none() && clock >= self.next_wait_log {
-            info!("held grenade probe: waiting no dispatch actor={} clock={clock:.3} count={} selected={:?} combat={fighting} actor_dead={} player_dead={} deadline={deadline:?}; rendered/drawn/ready/collision/distance/legal_band/target unavailable", cfg.actor, self.after, game.held_weapon(cfg.actor).map(|(w, _)| w), game.is_dead(cfg.actor), game.is_dead(FormId::PLAYER_REF));
+            crate::__nvf_fast_log_info!("held grenade probe: waiting no dispatch actor={} clock={clock:.3} count={} selected={:?} combat={fighting} actor_dead={} player_dead={} deadline={deadline:?}; rendered/drawn/ready/collision/distance/legal_band/target unavailable", cfg.actor, self.after, game.held_weapon(cfg.actor).map(|(w, _)| w), game.is_dead(cfg.actor), game.is_dead(FormId::PLAYER_REF));
             self.next_wait_log = clock + 5.0;
         }
         if self.tracking {
@@ -178,7 +178,7 @@ impl Probe {
         }
         if clock - start > TIMEOUT && !self.passed && !self.timed_out {
             self.timed_out = true;
-            error!("held grenade probe: FAIL timeout before complete lifecycle; tracking={} armed={:?} combat={fighting} clock={clock:.3} count={} requests={} accepted={} observed_seconds={:.3} frame={:?}", self.tracking, self.armed, self.after, self.requests, self.accepted, self.observed, self.frame);
+            crate::__nvf_fast_log_error!("held grenade probe: FAIL timeout before complete lifecycle; tracking={} armed={:?} combat={fighting} clock={clock:.3} count={} requests={} accepted={} observed_seconds={:.3} frame={:?}", self.tracking, self.armed, self.after, self.requests, self.accepted, self.observed, self.frame);
             self.failed = true;
         }
         // Before fixture activation, fight can run during loading while its
@@ -194,7 +194,7 @@ impl Probe {
         // emissions are outside the check; once the fixture appears this never resets.
         if !self.tracking { return None; }
         self.requests += 1;
-        info!("held grenade probe: request={} actor={} weapon={} origin={:?} aim={:?} cone={} inventory={} frame={:?}", self.requests, shot.shooter, shot.weapon, shot.origin, shot.aim, shot.cone, count(world, cfg.actor, cfg.grenade), self.frame);
+        crate::__nvf_fast_log_info!("held grenade probe: request={} actor={} weapon={} origin={:?} aim={:?} cone={} inventory={} frame={:?}", self.requests, shot.shooter, shot.weapon, shot.origin, shot.aim, shot.cone, count(world, cfg.actor, cfg.grenade), self.frame);
         if !self.pending || self.frame.is_none() || self.armed.is_none() { self.fail("request without an armed emission snapshot"); }
         if let Some(f) = self.frame {
             if cfg.held {
@@ -220,7 +220,7 @@ impl Probe {
     /// Called immediately after the real Flying insertion, for EVERY projectile.
     pub fn accepted(&mut self, token: Option<u32>, shot: &ActorFire, projectile: &Projectile, projectile_form: FormId, visual_id: u64) {
         let Some(token) = token else { return };
-        info!("held grenade probe: accepted request={token} actor={} weapon={} projectile={projectile_form} visual_id={visual_id} velocity={:?} gravity={} shooter={:?}", shot.shooter, shot.weapon, projectile.vel, projectile.gravity, projectile.shooter);
+        crate::__nvf_fast_log_info!("held grenade probe: accepted request={token} actor={} weapon={} projectile={projectile_form} visual_id={visual_id} velocity={:?} gravity={} shooter={:?}", shot.shooter, shot.weapon, projectile.vel, projectile.gravity, projectile.shooter);
         let Some(cfg) = self.config else { return };
         if cfg.held {
             if let (Some(f), Some(b)) = (self.frame, self.ballistics) {
@@ -264,7 +264,7 @@ impl Probe {
             if self.after != 2 - self.accepted as i32 { self.fail("inventory and accepted projectiles disagree"); }
             if self.after == 0 && self.accepted == 2 && self.depleted.is_none() {
                 self.depleted = Some((f.clock, self.observed));
-                info!("held grenade probe: depleted clock={:.3} accepted=2 count=0; observing {TAIL:.0}s", f.clock);
+                crate::__nvf_fast_log_info!("held grenade probe: depleted clock={:.3} accepted=2 count=0; observing {TAIL:.0}s", f.clock);
             }
         }
         let complete = if cfg.held {
@@ -274,7 +274,7 @@ impl Probe {
         };
         if complete && !self.failed && !self.passed {
             self.passed = true;
-            info!("held grenade probe: PASS mode={} requests={} accepted={} gun_projectiles={} count={} clock={:.3} observed_seconds={:.3}", if cfg.held { "held" } else { "carried" }, self.requests, self.accepted, self.gun_shots, self.after, f.clock, self.observed);
+            crate::__nvf_fast_log_info!("held grenade probe: PASS mode={} requests={} accepted={} gun_projectiles={} count={} clock={:.3} observed_seconds={:.3}", if cfg.held { "held" } else { "carried" }, self.requests, self.accepted, self.gun_shots, self.after, f.clock, self.observed);
         }
     }
 }

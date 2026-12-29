@@ -42,7 +42,7 @@ use bevy::math::Affine3A;
 use bevy::mesh::{Indices, MeshTag, MeshVertexAttribute, MeshVertexBufferLayoutRef, PrimitiveTopology, VertexFormat};
 use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialExtensionKey, MaterialExtensionPipeline, MeshPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, RenderPipelineDescriptor, SpecializedMeshPipelineError};
 use bevy::render::renderer::{RenderAdapter, RenderDevice};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{ShaderDefVal, ShaderRef};
@@ -102,28 +102,7 @@ const PROTO_LABEL: &str = "grass model vertices";
 /// `GrassVertex`).
 pub const ATTRIBUTE_GRASS_VERTEX: MeshVertexAttribute = MeshVertexAttribute::new("Grass_Vertex", 0x4E56_4647_7261_7376, VertexFormat::Uint32);
 
-/// The `GrassParams` uniform of grass.wesl.
-#[derive(Clone, Copy, Debug, Default, ShaderType, Reflect)]
-pub struct GrassParams {
-    /// xyz: wind direction (Bevy world space, horizontal, unit); w: how far a vertex with
-    /// sway weight 1 moves (game units).
-    pub wind: Vec4,
-    /// x: wave angular speed (rad/s); y: distance at which the grass starts to go; z:
-    /// distance over which it goes (game units); w: the shape's tuft height before the plant's
-    /// scale (game units), for the canopy's root shading (grass.wesl `NVF_CANOPY`).
-    pub motion: Vec4,
-    /// x: factor on the ambient light; y: factor on every other light (the sun).
-    pub light: Vec4,
-    /// Parameters before the most recent change; used only on that rendered frame.
-    pub previous_wind: Vec4,
-    pub previous_motion: Vec4,
-    /// x: rendered frame of the change (FrameCount increments in Last).
-    pub change_frame: UVec4,
-    /// x: the shape's reach from its foot across (game units, before the plant's scale, at
-    /// least 4), for the instanced path's tuft normals (grass.wesl `GRASS_TUFT_NORMALS`);
-    /// yzw unused.
-    pub shape: Vec4,
-}
+pub use nvf_shader_types::GrassParams;
 
 /// The extension part of [`GrassMaterial`]: the vertex shader of the main pass and the
 /// prepass (so the depth matches), and the main pass's fragment shader, which softens
@@ -363,8 +342,8 @@ fn choose_path(mut path: ResMut<GrassPath>, device: Option<Res<RenderDevice>>, a
         _ => Err("no render device"),
     };
     match chosen {
-        Ok(()) => info!("grass: instanced ({RECORD_BYTES} bytes a plant, each model's vertices on the GPU once)"),
-        Err(why) => info!("grass: merged meshes ({why})"),
+        Ok(()) => crate::__nvf_fast_log_info!("grass: instanced ({RECORD_BYTES} bytes a plant, each model's vertices on the GPU once)"),
+        Err(why) => crate::__nvf_fast_log_info!("grass: merged meshes ({why})"),
     }
     path.instanced = chosen.is_ok();
 }
@@ -726,7 +705,7 @@ fn upload_instances(mut cache: ResMut<GrassCache>, mut new: ResMut<GrassBuffers>
     // The buffers of the shapes built this frame, before anything reads them.
     for (handle, buffer) in new.pending.drain(..) {
         if let Err(e) = buffers.insert(handle.id(), buffer) {
-            warn!("grass: a shape's buffer was not kept: {e}");
+            crate::__nvf_fast_log_warn!("grass: a shape's buffer was not kept: {e}");
         }
     }
     if !cache.instanced.values().any(|g| g.pool.dirty) {
@@ -766,22 +745,37 @@ fn grow_owed(
     }
 }
 
+/// Whether world grass should be hidden to keep the Oblivion 3D inventory portrait clear
+/// of foreground grass blades.
+fn hide_grass_for_portrait(oblivion: bool, portrait_active: bool) -> bool {
+    oblivion && portrait_active
+}
+
+/// Whether a single grass chunk is visible on this frame.
+fn show_grass_chunk(enabled: bool, portrait_hidden: bool, dist_minus_radius: f32, reach: f32) -> bool {
+    enabled && !portrait_hidden && dist_minus_radius <= reach
+}
+
 /// Hide the grass meshes that lie wholly beyond the grass distance (the shader has
-/// lowered all their plants into the ground), or all of them while grass is switched
-/// off, and count the plants.
+/// lowered all their plants into the ground), all of them while grass is switched off,
+/// or while the Oblivion 3D inventory portrait camera is active so foreground grass
+/// never occludes the character preview, and count the plants.
 fn cull(
     config: Res<GrassConfig>,
     mut cache: ResMut<GrassCache>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut chunks: Query<(&GrassChunk, &mut Visibility)>,
+    control: Option<Res<nvf_play::control::PlayerControl>>,
 ) {
     let Ok(cam) = camera.single() else { return };
     let eye = bevy_to_game(cam.translation());
-    let fade_range = if nvf_assets::data::oblivion_game() { config.fade_range.max(nvf_oblivion::landscape::GRASS_FADE_RANGE_MIN) } else { config.fade_range };
+    let obl = nvf_assets::data::oblivion_game();
+    let fade_range = if obl { config.fade_range.max(nvf_oblivion::landscape::GRASS_FADE_RANGE_MIN) } else { config.fade_range };
     let reach = config.fade_start + fade_range;
+    let portrait_hidden = hide_grass_for_portrait(obl, control.as_deref().is_some_and(|c| c.portrait.is_some()));
     let (mut plants, mut near) = (0, 0);
     for (c, mut v) in &mut chunks {
-        let show = config.enabled && eye.distance(c.centre) - c.radius <= reach;
+        let show = show_grass_chunk(config.enabled, portrait_hidden, eye.distance(c.centre) - c.radius, reach);
         plants += c.plants as usize;
         near += if show { c.plants as usize } else { 0 };
         v.set_if_neq(if show { Visibility::Inherited } else { Visibility::Hidden });
@@ -811,7 +805,7 @@ impl GrassCtx<'_> {
             self.cache.types.len() - 1
         });
         if k.is_none() {
-            warn!("grass {grass:08X}: no GRAS record");
+            crate::__nvf_fast_log_warn!("grass {grass:08X}: no GRAS record");
         }
         self.cache.by_form.insert(grass, k);
         k
@@ -846,7 +840,7 @@ impl GrassCtx<'_> {
         let made = match made {
             Ok(m) => Some(Arc::new(m)),
             Err(e) => {
-                warn!("grass {name}: {e}");
+                crate::__nvf_fast_log_warn!("grass {name}: {e}");
                 None
             }
         };
@@ -1366,7 +1360,7 @@ fn load_model(path: &str, models: &mut ModelCtx, sink: &mut ShapeSink) -> Result
         // stores no clamp mode].
         let image = texture.as_deref().and_then(|t| models.textures.get_clamped(t, true, &models.data, &mut models.images, models.formats.as_deref()));
         if image.is_none() {
-            warn!("{path}: grass texture {texture:?} not loaded");
+            crate::__nvf_fast_log_warn!("{path}: grass texture {texture:?} not loaded");
         }
         let clean = |v: f32| if v.is_finite() { v.clamp(0.0, 1.0) } else { 1.0 };
         let colors: Vec<[f32; 4]> = if md.colors.len() == n {
@@ -1663,5 +1657,19 @@ mod tests {
         assert!(!instanced_defs(true, false, false).contains(&"VERTEX_NORMALS"), "a depth prepass reads no normals");
         assert!(instanced_defs(true, true, false).contains(&"VERTEX_NORMALS"));
         assert!(instanced_defs(true, false, true).contains(&"GRASS_TUFT_NORMALS"));
+    }
+
+    #[test]
+    fn oblivion_portrait_hides_and_restores_grass_without_affecting_fnv() {
+        assert!(!hide_grass_for_portrait(false, false));
+        assert!(!hide_grass_for_portrait(false, true), "FNV/FO3 must not suppress grass on portrait");
+        assert!(!hide_grass_for_portrait(true, false));
+        assert!(hide_grass_for_portrait(true, true), "Oblivion 3D portrait hides foreground grass");
+
+        assert!(show_grass_chunk(true, false, 100.0, 500.0));
+        assert!(!show_grass_chunk(true, true, 100.0, 500.0), "hidden while portrait is active");
+        assert!(show_grass_chunk(true, false, 100.0, 500.0), "restored once portrait closes");
+        assert!(!show_grass_chunk(false, false, 100.0, 500.0));
+        assert!(!show_grass_chunk(true, false, 600.0, 500.0));
     }
 }

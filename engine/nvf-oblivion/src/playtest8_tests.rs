@@ -4,7 +4,7 @@
 //! - B16: `Show first-person body` toggle & Oblivion 1P `UpperBody` arm-only triangle filtering
 //! - B37: Quest Updated / Tutorial popup newline separation, crisp serif typography & warm parchment ink
 //! - B38: HUD Compass framing aspect (`220:84`), native `768px/360°` UV alignment & serif cardinal letters
-//! - B05 & B06: `MQ01` Imperial Prison escort packages, Mythic Dawn Bound Mace ambush & Crumble Wall (`pushed`/`GetDestroyed` with `triggered == 0`)
+//! - B05 & B06: idle package controls and destroyed activators
 //! - B24 & B25: Inventory & Hotkey potion drinking restoring live HP/MP/SP (instant + HoT + `DamageAV`/`ModAV`)
 //! - B39: Oblivion Barter Buy/Sell prices responding to Disposition & Mercantile (`T236` Jensine parity)
 //! - B40: Oblivion Armorer Repair Hammer flat HP gain (`Skill 5 -> +10 HP`, `Skill 50 -> +55 HP` at Str 50)
@@ -29,11 +29,6 @@ use fnv_sim::refs::RefTable;
 use fnv_sim::world::World as SimWorld;
 use fnv_sim::{FormId, SimConfig};
 
-use crate::ai::{
-    collapsed, ensure_mq01_assassins_bound_mace, is_prison_escort_package, sync_prison_packages,
-    OblivionAiSystemState, MQ01_AMBUSH_A_TARGETS, MQ01_AMBUSH_GATE, MQ01_BOUND_MACE,
-    MQ01_SUBTERRANE_WOOD_DOOR,
-};
 use crate::combat_render::oblivion_arm_only_mesh;
 use crate::oblivion_gmsts::compute_live_oblivion_move_speeds;
 use crate::oblivion_hud::{
@@ -148,7 +143,7 @@ fn t238_b35_local_and_world_map_pan_zoom_clamped() {
     }
     assert!((state.world_map_zoom - 0.26).abs() < 1e-4);
 
-    // Local Map zoom clamps to [0.6, 4.0].
+    // Local Map zoom clamps to [0.35, 4.0].
     assert!(apply_map_zoom_step(&mut state, true, 1.5));
     assert!((state.local_map_zoom - 1.5).abs() < 1e-4);
     for _ in 0..20 {
@@ -158,7 +153,7 @@ fn t238_b35_local_and_world_map_pan_zoom_clamped() {
     for _ in 0..20 {
         apply_map_zoom_step(&mut state, true, 0.5);
     }
-    assert!((state.local_map_zoom - 0.6).abs() < 1e-4);
+    assert!((state.local_map_zoom - 0.35).abs() < 1e-4);
 
     // Pan deltas move both World & Local viewports and stay strictly clamped.
     assert!(apply_map_zoom_step(&mut state, false, 4.0));
@@ -176,8 +171,8 @@ fn t238_b35_local_and_world_map_pan_zoom_clamped() {
     for _ in 0..100 {
         apply_map_pan_delta(&mut state, true, -10_000.0, -10_000.0);
     }
-    assert!(state.local_map_pan[0].abs() <= 0.51);
-    assert!(state.local_map_pan[1].abs() <= 0.51);
+    assert!(state.local_map_pan[0].abs() <= 1.0 - state.local_map_zoom.recip());
+    assert!(state.local_map_pan[1].abs() <= 1.0 - state.local_map_zoom.recip());
 
     // Shared WorldMapCrop & LocalMapCrop transforms keep player + background consistent.
     let wcrop = WorldMapCrop::with_view(0.5, 0.5, true, 2.0, [0.05, -0.05]);
@@ -384,163 +379,21 @@ fn t238_b38_hud_compass_framing_uv_aspect_and_cardinals() {
 }
 
 // ---------------------------------------------------------------------------
-// 6. B05 & B06: MQ01 Escort, Bound Mace Ambush, Gate Unlock & Crumble Wall
-// ---------------------------------------------------------------------------
-
+// B05/B06: idle actors cannot open unrelated doors or gain combat equipment.
 #[test]
-fn t238_b05_b06_mq01_escort_ambush_gate_and_crumble_wall() {
-    // B05: Secret-passage & post-ambush escort packages are protected against doorway deflection.
-    for pkg in [
-        0x32b16, 0x4d84e, 0x2c2f0, 0x4d84d, 0x32b18, 0x32b19, 0x32b15, 0x32b17, 0x1513a, 0x15139,
-        0x15138,
-    ] {
-        assert!(
-            is_prison_escort_package(Some(FormId(pkg))),
-            "MQ01 escort package {:08X} must be covered",
-            pkg
-        );
-    }
-    assert_eq!(MQ01_AMBUSH_A_TARGETS.len(), 4);
-    assert_eq!(MQ01_AMBUSH_A_TARGETS[3], (FormId(0x0001_78c4), FormId(0x0003_2a15)));
-
-    let mut forms = FormStore::default();
-    let mut mace_base = make_item_base(
-        MQ01_BOUND_MACE,
-        *b"WEAP",
-        "Bound Mace",
-        ItemKind::Weapon,
-        0.0,
-        0,
-    );
-    if let BaseData::Item(ref mut it) = mace_base.data {
-        it.drawable = true;
-        it.health = Some(100);
-    }
-    forms.bases.insert(mace_base.id, mace_base);
-    let mut refs = RefTable::default();
-    for (i, (assassin, _)) in MQ01_AMBUSH_A_TARGETS.iter().enumerate() {
-        let base_id = FormId(0x0009_0001 + i as u32);
-        forms.bases.insert(base_id, make_actor_base(base_id, "Mythic Dawn Assassin"));
-        let mut p = crate::test_fixtures::placed(assassin.0, base_id.0, 0x0002_68D5);
-        p.pos = [-500.0, 100.0 + i as f32 * 40.0, 0.0];
-        p.scale = Some(1.0);
-        refs.refs.insert(p.id, p);
-    }
-    for door_id in [MQ01_AMBUSH_GATE, MQ01_SUBTERRANE_WOOD_DOOR] {
-        let mut p = crate::test_fixtures::placed(door_id.0, 0x0009_1000, 0x0002_68D5);
-        p.scale = Some(1.0);
-        p.lock = Some(fnv_sim::refs::Lock {
-            level: 100,
-            key: Some(FormId(0x0002_6C12)),
-            leveled: false,
+fn t238_b05_b06_idle_actor_and_destroyed_activator() {
+    crate::ai::generic_ai_collision_tests::fixture(|game| {
+        let actor = FormId(152);
+        let mut state = crate::ai::OblivionAiSystemState::default();
+        state.npcs.insert(actor, crate::ai::OblivionNpcAiState {
+            form_id: actor, cell_id: 77, ..Default::default()
         });
-        refs.refs.insert(p.id, p);
-    }
-    let crumble = FormId(0x0003_E31C);
-    let crumble_base_id = FormId(0x0003_E31B);
-    let crumble_script_id = FormId(0x0003_E31D);
-    let mut crumble_base = crate::test_fixtures::base(
-        crumble_base_id.0,
-        Some("CGCrumbleWall01"),
-        BaseData::Activator,
-    );
-    crumble_base.sig = *b"ACTI";
-    crumble_base.script = Some(crumble_script_id);
-    forms.bases.insert(crumble_base.id, crumble_base);
-    refs.refs.insert(
-        crumble,
-        crate::test_fixtures::placed(crumble.0, crumble_base_id.0, 0x0002_68D5),
-    );
-    let mut data = make_tes4_game_for_tests(&refs);
-    let unit = fnv_script::ScriptUnit {
-        plugin: "Oblivion.esm".to_string(),
-        owner: fnv_script::UnitOwner::Script {
-            form: crumble_script_id.0,
-        },
-        kind: fnv_script::ScriptKind::Object,
-        header: fnv_script::unit::Header {
-            variable_count: 2,
-            ..Default::default()
-        },
-        variables: vec![
-            fnv_script::VarDecl {
-                index: 1,
-                name: "triggered".to_string(),
-                ty: fnv_script::VarType::Int,
-            },
-            fnv_script::VarDecl {
-                index: 2,
-                name: "pushed".to_string(),
-                ty: fnv_script::VarType::Int,
-            },
-        ],
-        refs: Vec::new(),
-        has_scda: false,
-        bytes: Vec::new(),
-        source: None,
-    };
-    let uid = data.units.len();
-    data.units.push(fnv_game::data::Compiled::new(
-        unit,
-        fnv_script::Program {
-            script_name: true,
-            blocks: Vec::new(),
-            top: Vec::new(),
-        },
-        0,
-    ));
-    data.scripts.insert(crumble_script_id, uid);
-    data.form_script.insert(crumble_base_id, crumble_script_id);
-    let world = SimWorld::new(&forms, &refs, SimConfig::default());
-    let mut game = fnv_game::Game::new(&data, world, Default::default());
-    game.set_loaded([FormId(0x0002_68D5)].into_iter().collect());
-
-    // Bound Mace equipped on all 4 assassins.
-    ensure_mq01_assassins_bound_mace(&mut game);
-    for (assassin, _) in MQ01_AMBUSH_A_TARGETS {
-        assert_eq!(game.world.item_count(assassin, MQ01_BOUND_MACE).unwrap_or(0), 1);
-        assert!(game.world.equipment(assassin).unwrap_or_default().contains(&MQ01_BOUND_MACE));
-    }
-
-    // CharacterGen 28 unlocks & opens follow-on gate 0003F1B0 while keeping wooden door 00026C11 locked.
-    game.quests
-        .entry(fnv_game::oblivion_chargen::QUEST_CHARACTERGEN)
-        .or_default()
-        .stages_done
-        .insert(28);
-    let mut ai_state = OblivionAiSystemState::default();
-    sync_prison_packages(&mut game, &mut ai_state);
-    let is_locked = |g: &mut fnv_game::Game<'_>, id: FormId| {
-        g.world
-            .get(id)
-            .ok()
-            .and_then(|r| r.lock.as_ref())
-            .is_some_and(|l| l.locked)
-    };
-    let is_open = |g: &fnv_game::Game<'_>, id: FormId| {
-        g.world.peek(id).is_some_and(|r| r.open)
-    };
-    assert!(!is_locked(&mut game, MQ01_AMBUSH_GATE), "0003F1B0 gate must unlock at stage 28");
-    assert!(is_open(&game, MQ01_AMBUSH_GATE), "0003F1B0 gate must open at stage 28");
-    assert!(
-        is_locked(&mut game, MQ01_SUBTERRANE_WOOD_DOOR),
-        "00026C11 wooden door must stay locked (Needs a key)"
-    );
-
-    // B06: Crumble Wall (`0003E31C`) collapses via `pushed >= 1` OR `destroyed`, even when `triggered == 0`!
-    assert!(!collapsed(&game, crumble, None));
-    assert!(game.set_ref_var_named(crumble, "triggered", 0.0));
-    assert!(game.set_ref_var_named(crumble, "pushed", 1.0));
-    assert!(
-        collapsed(&game, crumble, None),
-        "crumble wall must collapse when pushed >= 1 even if triggered == 0"
-    );
-
-    // Also collapses via GetDestroyed even when pushed == 0 and triggered == 0.
-    assert!(game.set_ref_var_named(crumble, "pushed", 0.0));
-    assert!(!collapsed(&game, crumble, None));
-    game.extra.entry(crumble).or_default().destroyed = true;
-    assert!(collapsed(&game, crumble, None));
+        crate::ai::sync_actor_packages(game, &mut state);
+        assert!(!game.world.peek(FormId(151)).is_some_and(|r| r.open));
+        assert!(game.world.equipment(actor).unwrap_or_default().is_empty());
+        game.extra.entry(FormId(150)).or_default().destroyed = true;
+        assert!(crate::ai::collapsed(game, FormId(150), None));
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -596,7 +449,7 @@ fn t238_b24_b25_potions_restore_actual_hp_mp_sp_under_damage_and_modav() {
         }],
     };
     let mut rt = OblivionMagicRuntime {
-        data: Some(magic_data.clone()),
+        data: Some(std::sync::Arc::new(magic_data.clone())),
         ..Default::default()
     };
 
@@ -677,9 +530,9 @@ fn t238_b24_b25_potions_restore_actual_hp_mp_sp_under_damage_and_modav() {
         .av_damage
         .insert(fnv_game::combat::HEALTH, 30.0);
     game.player.oblivion.as_mut().unwrap().health = 50.0;
-    crate::oblivion_magic::drink_oblivion_potion(&mut rt, &hot_pot)
+    let (dose, _) = crate::oblivion_magic::drink_oblivion_potion(&mut rt, &hot_pot)
         .expect("timed HoT potion must register in active_potions");
-    let (_, dmp, dsp) = apply_oblivion_potion_effects_to_game(&mut rt, &mut game, &magic_data, &hot_pot);
+    let (_, dmp, dsp) = crate::oblivion_magic::apply_potion_rows(&mut rt, &mut game, &magic_data, &hot_pot, &dose.immediate_effect_ids);
     assert!((dmp - 25.0).abs() < 1e-4, "Restore Magicka must restore +25 MP");
     assert!((dsp - 30.0).abs() < 1e-4, "Restore Fatigue must restore +30 SP");
 

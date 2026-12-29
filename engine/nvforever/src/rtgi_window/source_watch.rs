@@ -2,7 +2,7 @@
 //! the scene rebuild budget. The last accepted phase remains available while a replacement waits.
 
 use crate::rtgi_collect::capture::{Capture, TranslucentWatch as Row, WindowScope, MAX_WATCHED_BLENDS};
-use bevy::prelude::{info, Entity};
+use bevy::prelude::Entity;
 use nvf_rtgi::Material;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::{Duration, Instant};
@@ -197,7 +197,7 @@ impl Track {
                 }
             }
             if let Some(source) = self.edges.iter().find_map(|(_, r)| *r) {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "rtgi window: cycling translucent source ref {:08X} shape {:?}; holding the time-averaged emission",
                     source.reference, source.entity
                 );

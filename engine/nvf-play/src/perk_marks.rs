@@ -151,7 +151,7 @@ fn mark(
     for (i, (perk, what)) in [("Spotter", "hostile actors"), ("Search and Mark", "items")].into_iter().enumerate() {
         if counts[i] != logged[i] {
             logged[i] = counts[i];
-            info!("perk marks: {perk} marks {} {what} while the player aims", counts[i]);
+            crate::__nvf_fast_log_info!("perk marks: {perk} marks {} {what} while the player aims", counts[i]);
         }
     }
     if marks.0 != now {

@@ -136,7 +136,7 @@ fn put_on(
         if *logged != Some((width, height)) {
             *logged = Some((width, height));
             let across = |v: f32| (2.0 * ((v / 2.0).tan() * aspect).atan()).to_degrees();
-            info!("split: the view of a {width}x{height} half: {:.1} degrees across ({:.1} high), not {:.1}", across(drawn), drawn.to_degrees(), across(base));
+            crate::__nvf_fast_log_info!("split: the view of a {width}x{height} half: {:.1} degrees across ({:.1} high), not {:.1}", across(drawn), drawn.to_degrees(), across(base));
         }
         p.fov = drawn;
         commands.entity(e).insert(HalfFov { base, drawn });

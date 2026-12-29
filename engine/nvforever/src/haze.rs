@@ -356,20 +356,20 @@ pub(crate) fn patch_haze(mut state: ResMut<HazeShader>, mut shaders: ResMut<Asse
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!("{PBR_FUNCTIONS}: not WESL; no desert haze");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: not WESL; no desert haze");
         PATCH.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };
     let source = crate::lights::unix_lines(source);
     let Some(patched) = haze_patched(&source) else {
-        warn!("{PBR_FUNCTIONS}: apply_fog not as expected (Bevy changed?); no desert haze");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: apply_fog not as expected (Bevy changed?); no desert haze");
         PATCH.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };
     let patched = crate::fog::with_source(shader, patched);
     let _ = shaders.insert(&state.handle, patched);
     PATCH.store(PATCH_IN_PLACE, Ordering::Relaxed);
-    debug!("haze: the desert haze's fog call installed");
+    crate::__nvf_fast_log_debug!("haze: the desert haze's fog call installed");
 }
 
 // ---- Following the sky ----
@@ -488,7 +488,7 @@ fn update_haze(
     let installed = crate::fog::installed() && PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE;
     if wanted && PATCH.load(Ordering::Relaxed) == PATCH_FAILED && !state.said_not_installed {
         state.said_not_installed = true;
-        warn!("haze: the desert haze's shader edit is not in place; no desert haze");
+        crate::__nvf_fast_log_warn!("haze: the desert haze's shader edit is not in place; no desert haze");
     }
     let indoors = sky.as_deref().is_none_or(|s| s.interior.is_some());
     let Some(sky) = sky.filter(|_| wanted && installed && !indoors) else {
@@ -498,7 +498,7 @@ fn update_haze(
         }
         if state.active {
             state.active = false;
-            info!("haze: desert haze off{}", if wanted && indoors { " indoors" } else { "" });
+            crate::__nvf_fast_log_info!("haze: desert haze off{}", if wanted && indoors { " indoors" } else { "" });
         }
         state.base = None;
         state.last_camera = None;
@@ -507,12 +507,12 @@ fn update_haze(
     };
     let base_multiplier = *state.debug.get_or_insert_with(|| match debug_multiplier(std::env::var(DEBUG_VAR).ok().as_deref()) {
         Ok(Some(m)) => {
-            info!("debug switch {DEBUG_VAR}: the desert haze's density x{m}");
+            crate::__nvf_fast_log_info!("debug switch {DEBUG_VAR}: the desert haze's density x{m}");
             m
         }
         Ok(None) => 1.0,
         Err(e) => {
-            warn!("{e}; the haze as designed");
+            crate::__nvf_fast_log_warn!("{e}; the haze as designed");
             1.0
         }
     });
@@ -569,14 +569,14 @@ fn update_haze(
     let name = sky.weather.edid.as_deref();
     if !state.active {
         state.active = true;
-        info!("haze: desert haze on: {}, base z {base:.0}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
+        crate::__nvf_fast_log_info!("haze: desert haze on: {}, base z {base:.0}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
         state.logged = Some(Logged { weather: name.map(str::to_string), weight: w, density: d });
     } else if sky.time_scale <= 0.0 {
         let notable = state.logged.as_ref().is_none_or(|l| {
             l.weather.as_deref() != name || (l.weight - w).abs() >= 0.1 || (d > 0.0) != (l.density > 0.0) || (l.density > 0.0 && !(0.8..=1.25).contains(&(d / l.density)))
         });
         if notable {
-            info!("haze: {}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
+            crate::__nvf_fast_log_info!("haze: {}", describe(name, w, wind, d, far_now, base_multiplier, preset_haze));
             state.logged = Some(Logged { weather: name.map(str::to_string), weight: w, density: d });
         }
     }

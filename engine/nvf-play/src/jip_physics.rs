@@ -69,13 +69,13 @@ fn apply(script: Option<ResMut<ScriptState>>, phys: Option<ResMut<PhysState>>, m
             }
             PhysRequest::Collision { r, on } => {
                 let n = p.world.set_script_collision(r.0, on);
-                info!("jip physics: {r} collision {} ({n} colliders)", if on { "on" } else { "off" });
+                crate::__nvf_fast_log_info!("jip physics: {r} collision {} ({n} colliders)", if on { "on" } else { "off" });
             }
             PhysRequest::Gravity(v) => {
                 let own = *gravity.get_or_insert_with(|| p.world.script_gravity());
                 let to = v.unwrap_or(own);
                 p.world.set_script_gravity(to);
-                info!("jip physics: the moving bodies' gravity {to:?}");
+                crate::__nvf_fast_log_info!("jip physics: the moving bodies' gravity {to:?}");
             }
             PhysRequest::Shove { r, dir, speed } => {
                 if speed != 0.0 {

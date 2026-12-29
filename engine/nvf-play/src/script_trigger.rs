@@ -291,27 +291,44 @@ pub fn model_shapes(objects: &[fnv_collide::CollisionObject], pos: [f32; 3], rot
 /// The actors that can fire triggers now, with their capsules: the player (its physics
 /// capsule, `player`) and the present, living NPCs and creatures of the loaded cells.
 fn actors(rt: &mut Runtime, phys: &PhysState, player: Capsule) -> Vec<(FormId, Capsule)> {
-    let placed = rt.game.world.placed;
-    let mut ids: BTreeSet<FormId> = BTreeSet::new();
-    for c in &rt.game.loaded_cells {
+    let g = &rt.game;
+    let placed = g.world.placed;
+    let tes4 = g.is_oblivion();
+    let placed_actor = |r: &FormId| placed.get(*r).is_some_and(|p| {
+        is_actor(&p.sig) || (tes4 && fnv_game::ai::is_actor_base(g.world.forms, p.base))
+    });
+    let mut ids = BTreeSet::new();
+    let mut changed = Vec::new();
+    for c in &g.loaded_cells {
         let list = rt.triggers.actors_by_cell.entry(*c).or_insert_with(|| {
-            placed.by_cell.get(c).map_or_else(Vec::new, |v| v.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))).collect())
+            placed.by_cell.get(c).map_or_else(Vec::new, |v| v.iter().copied().filter(placed_actor).collect())
         });
         ids.extend(list.iter().copied());
+        // Never cache dynamic membership. PlaceAtMe, copies and MoveTo can
+        // change it even while the same trigger cells stay loaded.
+        if tes4 {
+            g.world.changed_in_cell(*c, &mut changed);
+        }
     }
-    let g = &rt.game;
-    // Actors a script moved in from elsewhere.
-    ids.extend(g.moved.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
+    ids.extend(g.moved.iter().copied().filter(placed_actor));
+    ids.extend(changed.into_iter().filter(|&r| {
+        r.is_dynamic() && !g.is_coop_actor(r)
+            && g.world.peek(r).is_some_and(|s| fnv_game::ai::is_actor_base(g.world.forms, s.base))
+    }));
     let npc = CharacterParams::default();
     let mut out = vec![(FormId::PLAYER_REF, player)];
     for r in ids {
-        if !g.present(r) || g.extra.get(&r).is_some_and(|e| e.dead) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
+        if (tes4 && r == FormId::PLAYER_REF) || !g.present(r) || g.is_dead(r)
+            || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
             continue;
         }
-        let Some(p) = placed.get(r) else { continue };
-        // The live feet of its physics body, as the player's capsule; else its state's
-        // position. Sized by its scale now, SetScale's included (#1091).
-        let feet = phys.npcs.get(&r.0).map(|b| b.ch.feet).unwrap_or_else(|| g.world.peek(r).map_or(p.pos, |s| s.pos));
+        let body = phys.npcs.get(&r.0).map(|b| &b.ch);
+        if let Some(ch) = body.filter(|_| tes4) {
+            out.push((r, Capsule { feet: ch.feet, radius: ch.params.radius, height: ch.params.height }));
+            continue;
+        }
+        let Some(feet) = body.map(|ch| ch.feet).or_else(|| g.world.peek(r).map(|s| s.pos))
+            .or_else(|| placed.get(r).map(|p| p.pos)) else { continue };
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         out.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
@@ -588,7 +605,15 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     // The runs for the second and later actors inside one trigger come 0 s after its
     // first (`Game::trigger_again`, issue #2455).
     let mut ran = BTreeSet::new();
+    // A previous overlapping script may have killed or removed the actor,
+    // or disabled this trigger. Do not deliver stale pairs later in the tick.
+    let active = |g: &fnv_game::Game, t, a| {
+        g.present(t) && !g.is_dead(a) && (a == FormId::PLAYER_REF || g.present(a))
+    };
     for &(t, a) in &ch.inside {
+        if is_obl && !active(g, t, a) {
+            continue;
+        }
         if !ran.insert(t) {
             g.trigger_again(t);
         }
@@ -598,8 +623,12 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
             // Oblivion block 0x001B (`ON_TRIGGER_LEAVE` numerically in FNV) is
             // `OnTriggerMob`, run while a living actor overlaps the trigger, never on leaving;
             // `OnTriggerActor` (`0x001A`) likewise runs every frame an actor is inside.
-            g.ref_event(t, event::ON_TRIGGER_ENTER, Some(Value::Ref(a.0)), Some(a));
-            g.ref_event(t, event::ON_TRIGGER_LEAVE, Some(Value::Ref(a.0)), Some(a));
+            for block in [event::ON_TRIGGER_ENTER, event::ON_TRIGGER_LEAVE] {
+                if !active(g, t, a) {
+                    break;
+                }
+                g.ref_event(t, block, Some(Value::Ref(a.0)), Some(a));
+            }
         }
     }
     if !is_obl {
@@ -1089,3 +1118,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "script_trigger/t147b_tests.rs"]
+mod t147b_tests;

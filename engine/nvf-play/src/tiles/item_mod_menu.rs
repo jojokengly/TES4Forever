@@ -548,14 +548,14 @@ pub(crate) fn page(ui: &mut Ui, s: Shown, device: bool, late: bool, tiles: &mut 
         let w = &mut tiles.written;
         if std::mem::take(&mut w.tell) {
             if let Some(s) = w.shown.as_ref() {
-                info!("{}", describe(ui, s));
+                crate::__nvf_fast_log_info!("{}", describe(ui, s));
             }
         }
         let now = ui.find_tile(LIST).and_then(|l| list::value_shown(ui, l));
         if w.drawn != now {
             if let Some(v) = now {
                 let (value, most) = (Value::Num(v).text(), Value::Num(w.view.counts.most()).text());
-                info!("tiles: {ITEM_MOD_MENU} list scrolled to {value} of {most}");
+                crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} list scrolled to {value} of {most}");
             }
             w.drawn = now;
         }
@@ -635,7 +635,7 @@ pub(crate) fn settle(mut p: ModPage) {
         Some(Err(reason)) => {
             let line = format!("{ITEM_MOD_MENU} drawn by hand: {reason}");
             if p.tiles.fallbacks.insert(line.clone()) {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             why = Some(reason);
             None
@@ -651,13 +651,13 @@ pub(crate) fn settle(mut p: ModPage) {
     let tiles = &mut *p.tiles;
     match (tiles.ready, ready) {
         (None, Some(_)) => {
-            info!("tiles: {ITEM_MOD_MENU} ready: drawn from tiles");
+            crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} ready: drawn from tiles");
             tiles.passes = 1;
         }
         (Some(_), Some(_)) => tiles.passes = tiles.passes.saturating_add(1),
         (Some(_), None) => {
             let why = why.unwrap_or_else(|| if tiles.open { "its tree is not there".into() } else { "closed".into() });
-            info!("tiles: {ITEM_MOD_MENU} no longer drawn from tiles after {} passes: {why}", tiles.passes);
+            crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} no longer drawn from tiles after {} passes: {why}", tiles.passes);
             tiles.passes = 0;
         }
         (None, None) => {}
@@ -755,7 +755,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             ModTile::Row(index) => {
                 let at_row = if row_acted { None } else { tiles.row_at(index) };
                 let Some(index) = at_row else {
-                    info!("tiles: {ITEM_MOD_MENU} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} a click on a row no longer there is ignored");
                     continue;
                 };
                 row_acted = true;
@@ -773,14 +773,14 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             ModTile::Bar(piece) => {
                 let value = tiles.written.view.value;
                 if let Some(v) = ui.find_tile(LIST).and_then(|l| list::after_piece(ui, l, piece, value)) {
-                    info!("tiles: {ITEM_MOD_MENU} {piece:?} on its tiles");
+                    crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} {piece:?} on its tiles");
                     tiles.written.view.scroll_to(v);
                 }
                 continue;
             }
             ModTile::Other => continue,
         };
-        info!("tiles: {ITEM_MOD_MENU} {ask:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} {ask:?} on its tiles");
         out.write(ask);
     }
     // A drag: the scroll under the pointer while the press holds.
@@ -796,7 +796,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
     if let Some(Some(i)) = follow_hover(&mut state.acted, under_row, settled) {
         tiles.asked = Some(i);
         if !row_acted && session.selected != i {
-            info!("tiles: {ITEM_MOD_MENU} Hover({i}) on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {ITEM_MOD_MENU} Hover({i}) on its tiles");
             out.write(ModInput::Hover(i));
         }
     }

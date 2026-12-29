@@ -665,14 +665,53 @@ pub struct EssGlobalValue {
     pub value: f32,
 }
 
+/// One decoded stage entry header from a `QUST` change record (`B131`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EssQuestStageEntry {
+    pub stage: u8,
+    pub flags: u8,
+    pub entry_count: u8,
+}
+
+/// Decoded value of a quest script local with verified type (`B131`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum EssScriptVarValue {
+    Int(i32),
+    Float(f64),
+    Ref(u32),
+}
+
+/// A quest script local carrying explicit slot identity and declared type (`B131`).
+///
+/// Raw `.ess` `CHANGE_QUST_SCRIPT_VARS` segments have no verified slot mapping in the
+/// archived 2006 fixture (`0/16` prefix matches, `16/16` ordinal misses), so the raw
+/// decoder leaves `verified_script_vars` empty rather than guessing a slot offset.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct EssQuestScriptVar {
+    pub slot: u16,
+    pub value: EssScriptVarValue,
+}
+
 /// Decoded quest state from a `QUST` change record.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EssQuestState {
     pub form_id: u32,
     pub flags: u8,
+    /// True only when `CHANGE_QUST_FLAGS` was present and decoded without truncation (`B131`).
+    #[serde(default)]
+    pub has_flags: bool,
     pub current_stage: u8,
     pub completed_stages: Vec<u8>,
+    /// All decoded stage entry headers (preserving non-completed and multi-entry records, `B131`).
+    #[serde(default)]
+    pub stage_entries: Vec<EssQuestStageEntry>,
+    /// Legacy sequential ordinals decoded from raw `.ess` `CHANGE_QUST_SCRIPT_VARS` segments.
+    /// These do NOT carry verified declared slot identity or type; `ess_convert` treats them
+    /// as unresolved (`B131`).
     pub script_vars: Vec<(u16, f64)>,
+    /// Quest script locals with verified slot identity and type (`B131`).
+    #[serde(default)]
+    pub verified_script_vars: Vec<EssQuestScriptVar>,
 }
 
 /// Decoded inventory item delta `(item_form_id, count)`.
@@ -1417,13 +1456,17 @@ fn decode_quest_record(
     record: &EssChangeRecord,
     warnings: &mut Vec<EssLoadWarning>,
 ) -> EssQuestState {
-    let mut state = EssQuestState {
+    let empty_state = || EssQuestState {
         form_id,
         flags: 0,
+        has_flags: false,
         current_stage: 0,
         completed_stages: Vec::new(),
+        stage_entries: Vec::new(),
         script_vars: Vec::new(),
+        verified_script_vars: Vec::new(),
     };
+    let mut state = empty_state();
     let mut cur = Cursor::new(&record.data, 0);
 
     if record.flags & CHANGE_FORM_FLAGS != 0 && cur.u32().is_err() {
@@ -1432,18 +1475,21 @@ fn decode_quest_record(
             EssWarningCode::SkippedChangeRecordPayload,
             format!("QUST {form_id:#010X}: truncated form flags"),
         );
-        return state;
+        return empty_state();
     }
     if record.flags & CHANGE_QUST_FLAGS != 0 {
         match cur.u8() {
-            Ok(qflags) => state.flags = qflags,
+            Ok(qflags) => {
+                state.flags = qflags;
+                state.has_flags = true;
+            }
             Err(_) => {
                 push_warning(
                     warnings,
                     EssWarningCode::SkippedChangeRecordPayload,
                     format!("QUST {form_id:#010X}: truncated quest flags"),
                 );
-                return state;
+                return empty_state();
             }
         }
     }
@@ -1455,10 +1501,11 @@ fn decode_quest_record(
                 EssWarningCode::SkippedChangeRecordPayload,
                 format!("QUST {form_id:#010X}: truncated stage count"),
             );
-            return state;
+            return empty_state();
         };
         let count_usize = usize::from(stage_num);
         state.completed_stages = Vec::with_capacity(count_usize);
+        state.stage_entries = Vec::with_capacity(count_usize);
         for _ in 0..count_usize {
             let (Ok(stage_idx), Ok(stage_flag), Ok(entry_num)) = (cur.u8(), cur.u8(), cur.u8()) else {
                 push_warning(
@@ -1466,7 +1513,7 @@ fn decode_quest_record(
                     EssWarningCode::SkippedChangeRecordPayload,
                     format!("QUST {form_id:#010X}: truncated stage entry header"),
                 );
-                return state;
+                return empty_state();
             };
             let skip = usize::from(entry_num) * 5;
             if cur.take(skip).is_err() {
@@ -1475,8 +1522,13 @@ fn decode_quest_record(
                     EssWarningCode::SkippedChangeRecordPayload,
                     format!("QUST {form_id:#010X}: truncated stage entry dates"),
                 );
-                return state;
+                return empty_state();
             }
+            state.stage_entries.push(EssQuestStageEntry {
+                stage: stage_idx,
+                flags: stage_flag,
+                entry_count: entry_num,
+            });
             if stage_flag & 0x01 != 0 {
                 state.completed_stages.push(stage_idx);
                 state.current_stage = state.current_stage.max(stage_idx);
@@ -1484,18 +1536,49 @@ fn decode_quest_record(
         }
     }
     if record.flags & CHANGE_QUST_SCRIPT_VARS != 0 {
-        // UESP QUST Script: `u16 dataNum` + `u8` + variable 12-byte segments (guarded by remaining bytes).
-        if let (Ok(count), Ok(_pad)) = (cur.u16(), cur.u8()) {
-            let count_usize = usize::from(count).min(MAX_QUEST_SCRIPT_VARS);
-            for i in 0..count_usize {
-                if cur.remaining() < 12 {
-                    break;
-                }
-                let Ok(seg) = cur.take(12) else { break };
-                let val = f64::from_le_bytes([seg[4], seg[5], seg[6], seg[7], seg[8], seg[9], seg[10], seg[11]]);
-                if val.is_finite() {
-                    state.script_vars.push((i as u16, val));
-                }
+        // UESP QUST Script: `u16 dataNum` + `u8` + variable 12-byte segments.
+        // Validate the declared count AND full byte payload BEFORE applying any
+        // mutation so over-limit or truncated records are rejected atomically (`B131`).
+        let (Ok(count), Ok(_pad)) = (cur.u16(), cur.u8()) else {
+            push_warning(
+                warnings,
+                EssWarningCode::SkippedChangeRecordPayload,
+                format!("QUST {form_id:#010X}: truncated script variable header"),
+            );
+            return empty_state();
+        };
+        let count_usize = usize::from(count);
+        if count_usize > MAX_QUEST_SCRIPT_VARS {
+            push_warning(
+                warnings,
+                EssWarningCode::SkippedChangeRecordPayload,
+                format!(
+                    "QUST {form_id:#010X}: script variable count {count} exceeds limit {MAX_QUEST_SCRIPT_VARS}"
+                ),
+            );
+            return empty_state();
+        }
+        let needed = count_usize.checked_mul(12);
+        if needed.is_none_or(|n| n > cur.remaining()) {
+            push_warning(
+                warnings,
+                EssWarningCode::SkippedChangeRecordPayload,
+                format!("QUST {form_id:#010X}: truncated script variable payload"),
+            );
+            return empty_state();
+        }
+        for i in 0..count_usize {
+            let Ok(seg) = cur.take(12) else {
+                push_warning(
+                    warnings,
+                    EssWarningCode::SkippedChangeRecordPayload,
+                    format!("QUST {form_id:#010X}: truncated script variable entry"),
+                );
+                return empty_state();
+            };
+            let val = f64::from_le_bytes([seg[4], seg[5], seg[6], seg[7], seg[8], seg[9], seg[10], seg[11]]);
+            if val.is_finite() {
+                state.script_vars.push((i as u16, val));
             }
         }
     }
@@ -2569,5 +2652,147 @@ mod w16_desktop_tests {
 
         let err = parse_ess_save(&bytes, Some("trunc.ess"), &["Oblivion.esm"]).unwrap_err();
         assert!(matches!(err, EssError::CountOutOfBounds { table: "temp_effects", .. }), "{err:?}");
+    }
+
+    #[test]
+    fn quest_record_preserves_flag_presence_and_all_stage_entries() {
+        let mut warnings = Vec::new();
+        // 1. Absent CHANGE_QUST_FLAGS -> has_flags must remain false (B131).
+        let absent = EssChangeRecord {
+            form_id: 0x0001_0001,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_STAGES,
+            version: 0,
+            // 2 stages: stage 10 (flag 0x00, 1 entry date), stage 20 (flag 0x01, 2 entry dates)
+            data: vec![
+                2,
+                10, 0x00, 1, 0, 0, 0, 0, 0,
+                20, 0x01, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        };
+        let q_absent = decode_quest_record(0x0001_0001, &absent, &mut warnings);
+        assert!(!q_absent.has_flags);
+        assert_eq!(q_absent.flags, 0);
+        assert_eq!(q_absent.completed_stages, vec![20]);
+        assert_eq!(q_absent.current_stage, 20);
+        assert_eq!(
+            q_absent.stage_entries,
+            vec![
+                EssQuestStageEntry { stage: 10, flags: 0x00, entry_count: 1 },
+                EssQuestStageEntry { stage: 20, flags: 0x01, entry_count: 2 },
+            ]
+        );
+
+        // 2. Explicit CHANGE_QUST_FLAGS = 0x00 -> has_flags true, flags 0 (explicit stop).
+        let stopped = EssChangeRecord {
+            form_id: 0x0001_0002,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS,
+            version: 0,
+            data: vec![0x00],
+        };
+        let q_stopped = decode_quest_record(0x0001_0002, &stopped, &mut warnings);
+        assert!(q_stopped.has_flags);
+        assert_eq!(q_stopped.flags, 0x00);
+
+        // 3. Explicit completed + running (0x03).
+        let comp_run = EssChangeRecord {
+            form_id: 0x0001_0003,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS,
+            version: 0,
+            data: vec![0x03],
+        };
+        let q_cr = decode_quest_record(0x0001_0003, &comp_run, &mut warnings);
+        assert!(q_cr.has_flags);
+        assert_eq!(q_cr.flags, 0x03);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        let mut truncated_payload = vec![0x00u8, 2, 10, 0x01, 0];
+        let rec_trunc = EssChangeRecord {
+            form_id: 0x0000_1014,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS | CHANGE_QUST_STAGES,
+            version: 125,
+            data: std::mem::take(&mut truncated_payload),
+        };
+        let mut w_trunc = Vec::new();
+        let q_trunc = decode_quest_record(rec_trunc.form_id, &rec_trunc, &mut w_trunc);
+        assert!(!q_trunc.has_flags, "explicit flags=0 must be rolled back when stages truncate");
+        assert!(q_trunc.stage_entries.is_empty());
+        assert!(!w_trunc.is_empty());
+
+        let mut w_vars = Vec::new();
+        let rec_trunc_vars = EssChangeRecord {
+            form_id: 0x0000_1015,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS | CHANGE_QUST_SCRIPT_VARS,
+            version: 125,
+            data: vec![0x03u8, 2, 0, 0, 1, 2, 3, 4], // claims 2 vars, only 4 bytes left
+        };
+        let q_trunc_vars = decode_quest_record(rec_trunc_vars.form_id, &rec_trunc_vars, &mut w_vars);
+        assert!(!q_trunc_vars.has_flags, "truncated script vars must reject atomically");
+        assert!(q_trunc_vars.script_vars.is_empty());
+        assert!(!w_vars.is_empty());
+
+        // Exact limit (4096 valid segments) -> accepted cleanly with flags and all entries.
+        let mk_var_payload = |declared: u16, present: usize| {
+            let mut d = vec![0x00u8]; // explicit stop flag
+            d.extend_from_slice(&declared.to_le_bytes());
+            d.push(0); // pad
+            for i in 0..present {
+                d.extend_from_slice(&0u32.to_le_bytes());
+                d.extend_from_slice(&(i as f64).to_le_bytes());
+            }
+            d
+        };
+        let mut w_exact = Vec::new();
+        let rec_exact = EssChangeRecord {
+            form_id: 0x0000_1016,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS | CHANGE_QUST_SCRIPT_VARS,
+            version: 125,
+            data: mk_var_payload(MAX_QUEST_SCRIPT_VARS as u16, MAX_QUEST_SCRIPT_VARS),
+        };
+        let q_exact = decode_quest_record(rec_exact.form_id, &rec_exact, &mut w_exact);
+        assert!(q_exact.has_flags, "exact MAX_QUEST_SCRIPT_VARS count must succeed");
+        assert_eq!(q_exact.flags, 0);
+        assert_eq!(q_exact.script_vars.len(), MAX_QUEST_SCRIPT_VARS);
+        assert!(w_exact.is_empty(), "exact limit must emit no warnings");
+
+        // Over-limit complete (4097 declared, 4097 present) -> rejected atomically with warning.
+        let mut w_over_full = Vec::new();
+        let rec_over_full = EssChangeRecord {
+            form_id: 0x0000_1017,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS | CHANGE_QUST_SCRIPT_VARS,
+            version: 125,
+            data: mk_var_payload((MAX_QUEST_SCRIPT_VARS + 1) as u16, MAX_QUEST_SCRIPT_VARS + 1),
+        };
+        let q_over_full = decode_quest_record(rec_over_full.form_id, &rec_over_full, &mut w_over_full);
+        assert!(!q_over_full.has_flags, "over-limit complete vars must not commit explicit stop");
+        assert!(q_over_full.script_vars.is_empty());
+        assert!(!w_over_full.is_empty());
+
+        // Over-limit short (4097 declared, 4096 present) -> rejected atomically with warning.
+        let mut w_over_short = Vec::new();
+        let rec_over_short = EssChangeRecord {
+            form_id: 0x0000_1018,
+            form_type: EssFormType::Qust,
+            raw_type: 59,
+            flags: CHANGE_QUST_FLAGS | CHANGE_QUST_SCRIPT_VARS,
+            version: 125,
+            data: mk_var_payload((MAX_QUEST_SCRIPT_VARS + 1) as u16, MAX_QUEST_SCRIPT_VARS),
+        };
+        let q_over_short = decode_quest_record(rec_over_short.form_id, &rec_over_short, &mut w_over_short);
+        assert!(!q_over_short.has_flags, "over-limit short vars must not commit explicit stop");
+        assert!(q_over_short.script_vars.is_empty());
+        assert!(!w_over_short.is_empty());
     }
 }

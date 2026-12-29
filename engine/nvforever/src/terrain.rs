@@ -716,12 +716,12 @@ fn height_blend_params() -> &'static HeightBlendParams {
     static PARAMS: OnceLock<HeightBlendParams> = OnceLock::new();
     PARAMS.get_or_init(|| match std::env::var("NVF_PLAY_TEST_HEIGHT_BLEND") {
         Ok(value) => parse_height_blend(&value).unwrap_or_else(|why| {
-            warn!("terrain: invalid NVF_PLAY_TEST_HEIGHT_BLEND ({why}); using 0.10:8:global");
+            crate::__nvf_fast_log_warn!("terrain: invalid NVF_PLAY_TEST_HEIGHT_BLEND ({why}); using 0.10:8:global");
             HeightBlendParams::default()
         }),
         Err(std::env::VarError::NotPresent) => HeightBlendParams::default(),
         Err(std::env::VarError::NotUnicode(_)) => {
-            warn!("terrain: non-Unicode NVF_PLAY_TEST_HEIGHT_BLEND; using 0.10:8:global");
+            crate::__nvf_fast_log_warn!("terrain: non-Unicode NVF_PLAY_TEST_HEIGHT_BLEND; using 0.10:8:global");
             HeightBlendParams::default()
         }
     })
@@ -729,7 +729,7 @@ fn height_blend_params() -> &'static HeightBlendParams {
 
 fn log_height_blend_params() {
     let p = height_blend_params();
-    info!("terrain: height blend parameters algorithm=depth depth={} gain={} source={} height_limit=0.25 (start-up configuration; graphics switch enables)", p.depth, p.gain, if p.local { "local" } else { "global" });
+    crate::__nvf_fast_log_info!("terrain: height blend parameters algorithm=depth depth={} gain={} source={} height_limit=0.25 (start-up configuration; graphics switch enables)", p.depth, p.gain, if p.local { "local" } else { "global" });
 }
 
 /// Bit of `counts.w` set while the material blends by height (the pipeline's
@@ -835,6 +835,7 @@ impl MaterialExtension for TerrainLayers {
         // Land fades in and out with its cell (fade.rs), and is opaque.
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::depth_equal(descriptor, key.mesh_key);
+        nvf_assets::terrain_sampling::land_projection_def(descriptor, nvf_assets::data::oblivion_game());
         height_blend_def(descriptor, key.bind_group_data);
         parallax_def(descriptor, key.bind_group_data);
         if key.bind_group_data.anti_tiling {
@@ -954,7 +955,7 @@ fn rebind_terrain_normals(
     }
     // Let Bevy release the old GPU assets after all of their readers drop their handles.
     textures.retire_terrain_normals(&ready);
-    debug!("terrain BC1 prototype: retired {} variants from the cache, rebound {changed} materials", ready.len());
+    crate::__nvf_fast_log_debug!("terrain BC1 prototype: retired {} variants from the cache, rebound {changed} materials", ready.len());
 }
 
 /// The terrain switches' systems: each flips the folded materials in place, all before the
@@ -1007,7 +1008,7 @@ pub fn sync_height_blend(graphics: Option<Res<crate::graphics::Graphics>>, mut m
         }
     }
     if last.is_some() || want {
-        info!(
+        crate::__nvf_fast_log_info!(
             "terrain: height blending {} ({} folded quadrant materials, {} changed; layers drawn separately keep the ordered blend)",
             if want { "on" } else { "off" },
             materials.len(),
@@ -1045,7 +1046,7 @@ pub fn sync_parallax(graphics: Option<Res<crate::graphics::Graphics>>, mut mater
     }
     if last.is_some() || want {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!(
+        crate::__nvf_fast_log_info!(
             "terrain: parallax {} ({} folded quadrant materials, {heights} with height maps, {} changed; separately drawn layers stay unshifted)",
             if want { "on" } else { "off" },
             materials.len(),
@@ -1081,7 +1082,7 @@ pub fn sync_parallax_depth(depth: Option<Res<TerrainParallaxDepth>>, mut materia
     }
     if last.is_some() || want != TerrainParallaxDepth::default() {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!("terrain: parallax depth {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.factor() * 100.0, stale.len());
+        crate::__nvf_fast_log_info!("terrain: parallax depth {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.factor() * 100.0, stale.len());
     }
     *last = Some(want);
 }
@@ -1112,7 +1113,7 @@ pub fn sync_parallax_contrast(contrast: Option<Res<TerrainParallaxContrast>>, mu
     }
     if last.is_some() || want != TerrainParallaxContrast::default() {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!("terrain: parallax contrast {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.strength() * 100.0, stale.len());
+        crate::__nvf_fast_log_info!("terrain: parallax contrast {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.strength() * 100.0, stale.len());
     }
     *last = Some(want);
 }
@@ -1223,7 +1224,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
         }
     }
     if sync.pending.is_empty() && sync.changed > 0 {
-        info!("terrain: heights from diffuse alphas {}: {} folded quadrant materials changed, {} textures", if want { "on" } else { "off" }, sync.changed, sync.textures.len());
+        crate::__nvf_fast_log_info!("terrain: heights from diffuse alphas {}: {} folded quadrant materials changed, {} textures", if want { "on" } else { "off" }, sync.changed, sync.textures.len());
     }
 }
 
@@ -1496,11 +1497,11 @@ pub fn sync_anti_tiling(
     if want {
         let repeat = settings.as_deref().map_or(0.0, |s| s.tile);
         if !nvf_assets::terrain_sampling::repeat_valid(repeat) {
-            warn!("terrain: anti-tiling needs a texture repeat above 0 (it is {repeat}); the textures keep their ordinary reads");
+            crate::__nvf_fast_log_warn!("terrain: anti-tiling needs a texture repeat above 0 (it is {repeat}); the textures keep their ordinary reads");
         }
     }
     if last.is_some() || want {
-        info!("terrain: anti-tiling {} ({} folded quadrant materials, {} changed) and {landscape} separate landscape materials ({stale_separate} changed)", if want { "on" } else { "off" }, folded.len(), stale.len());
+        crate::__nvf_fast_log_info!("terrain: anti-tiling {} ({} folded quadrant materials, {} changed) and {landscape} separate landscape materials ({stale_separate} changed)", if want { "on" } else { "off" }, folded.len(), stale.len());
     }
     *last = Some(want);
 }
@@ -1529,7 +1530,7 @@ impl TerrainMaterials<'_> {
         }
         static ONCE: std::sync::Once = std::sync::Once::new();
         let folds = self.device.as_ref().is_some_and(|d| bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d));
-        ONCE.call_once(|| info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
+        ONCE.call_once(|| crate::__nvf_fast_log_info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
         folds
     }
 }
@@ -1750,15 +1751,15 @@ impl TerrainCtx<'_, '_, '_> {
             cache.alpha_height_textures.extend(layers.iter().enumerate().take(FOLDED_LAYERS).chain(tex.iter().map(|t| (BASE_HEIGHT, t))).filter(|(k, _)| alpha_heights & 1 << k != 0).map(|(_, l)| l.clone()));
             let n = cache.alpha_height_materials;
             if n == 1 {
-                info!("terrain: first folded material with heights from diffuse alphas: {} of {} layers{} (depth {})", (alpha_heights & LAYER_BITS).count_ones(), layers.len(), if alpha_heights >> BASE_HEIGHT != 0 { " and the base" } else { "" }, nvf_assets::ALPHA_HEIGHT_DEPTH);
+                crate::__nvf_fast_log_info!("terrain: first folded material with heights from diffuse alphas: {} of {} layers{} (depth {})", (alpha_heights & LAYER_BITS).count_ones(), layers.len(), if alpha_heights >> BASE_HEIGHT != 0 { " and the base" } else { "" }, nvf_assets::ALPHA_HEIGHT_DEPTH);
             } else if n.is_power_of_two() {
-                info!("terrain: {n} folded materials made with heights from {} textures' diffuse alphas", cache.alpha_height_textures.len());
+                crate::__nvf_fast_log_info!("terrain: {n} folded materials made with heights from {} textures' diffuse alphas", cache.alpha_height_textures.len());
             }
         }
         if extension.height_bits() & !extension.alpha_heights & LAYER_BITS != 0 {
             self.tm.cache.parallax_materials += 1;
             if self.tm.cache.parallax_materials == 1 {
-                info!("terrain: first folded material with authored height maps: {} of {} layers (depths {:?}, marched on scale {PARALLAX_SCALE})", (extension.height_bits() & !extension.alpha_heights & LAYER_BITS).count_ones(), layers.len(), extension.layer_depths());
+                crate::__nvf_fast_log_info!("terrain: first folded material with authored height maps: {} of {} layers (depths {:?}, marched on scale {PARALLAX_SCALE})", (extension.height_bits() & !extension.alpha_heights & LAYER_BITS).count_ones(), layers.len(), extension.layer_depths());
             }
         }
         let base = self.surface(tex.as_deref());
@@ -2394,7 +2395,7 @@ impl TerrainSpawn {
             let first = tm.tm.cache.overflow_layers == 0;
             tm.tm.cache.overflow_layers += overflow;
             if first {
-                info!("terrain: {overflow} layers drawn blended over folded quadrants (past the first {most} of a quadrant), in the first cell that has them");
+                crate::__nvf_fast_log_info!("terrain: {overflow} layers drawn blended over folded quadrants (past the first {most} of a quadrant), in the first cell that has them");
             }
         }
         if let Some(captured) = captured {
@@ -2668,7 +2669,7 @@ fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer]
         if count && n == 0 {
             tm.tm.cache.marched_bases += 1;
             if tm.tm.cache.marched_bases == 1 {
-                info!("terrain: first quadrant without painted layers drawn by the folded material (its base has or may have a height)");
+                crate::__nvf_fast_log_info!("terrain: first quadrant without painted layers drawn by the folded material (its base has or may have a height)");
             }
         }
         blended_from = n;

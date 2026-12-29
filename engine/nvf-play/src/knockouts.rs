@@ -36,7 +36,7 @@ impl Plugin for KnockoutsPlugin {
     fn build(&self, app: &mut App) {
         let hits = match std::env::var("NVF_PLAY_TEST_HIT") {
             Ok(v) => parse_hits(&v).unwrap_or_else(|e| {
-                warn!("NVF_PLAY_TEST_HIT: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_HIT: {e}");
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -140,14 +140,14 @@ fn test_hits(
         let (target, weapon, by) = match found {
             Ok(x) => x,
             Err(e) => {
-                warn!("test aid: hit {}: {e}", h.target);
+                crate::__nvf_fast_log_warn!("test aid: hit {}: {e}", h.target);
                 continue;
             }
         };
         let limb = match h.limb.as_deref().map(|l| fnv_game::combat::limb_condition(l).ok_or(l)) {
             Some(Ok(condition)) => Some(fnv_game::combat::LimbHit { condition, health_percent: 1.0, damage: h.damage as f64, points: false }),
             Some(Err(l)) => {
-                warn!("test aid: hit {}: no limb condition {l:?}", h.target);
+                crate::__nvf_fast_log_warn!("test aid: hit {}: no limb condition {l:?}", h.target);
                 continue;
             }
             None => None,
@@ -176,8 +176,8 @@ fn test_hits(
             }
         }
         match r {
-            Some(r) => info!("test aid: {} hits {target} for {:.0}{}: health {:.0}/{:.0}", if by == FormId::PLAYER_REF { "the player".to_string() } else { by.to_string() }, r.dealt, weapon.map_or(String::new(), |w| format!(" with {w}")), r.health, r.max_health),
-            None => warn!("test aid: hit {target}: no scripts"),
+            Some(r) => crate::__nvf_fast_log_info!("test aid: {} hits {target} for {:.0}{}: health {:.0}/{:.0}", if by == FormId::PLAYER_REF { "the player".to_string() } else { by.to_string() }, r.dealt, weapon.map_or(String::new(), |w| format!(" with {w}")), r.health, r.max_health),
+            None => crate::__nvf_fast_log_warn!("test aid: hit {target}: no scripts"),
         }
     }
 }
@@ -190,10 +190,10 @@ fn report_news(mut script: Option<ResMut<ScriptState>>, sim: Res<SimState>, mut 
         use fnv_game::magic_archetypes::MagicNews;
         let name = |r: FormId| sim.ref_name(Some(&rt.game), r.0).map_or_else(|| r.to_string(), |n| format!("{n} {r}"));
         match n {
-            MagicNews::Paralyzed { actor, effect, seconds } => info!("magic: {} paralyzed by {} for {seconds:.0} s", name(actor), rt.game.data.name(effect)),
-            MagicNews::Cured { actor, what, count } => info!("magic: {what} on {}: {count} effects ended", name(actor)),
-            MagicNews::Concussed { actor, seconds } => info!("magic: {} concussed for {seconds:.0} s", name(actor)),
-            MagicNews::Palm { target } => info!("magic: Paralyzing Palm strikes {}", name(target)),
+            MagicNews::Paralyzed { actor, effect, seconds } => crate::__nvf_fast_log_info!("magic: {} paralyzed by {} for {seconds:.0} s", name(actor), rt.game.data.name(effect)),
+            MagicNews::Cured { actor, what, count } => crate::__nvf_fast_log_info!("magic: {what} on {}: {count} effects ended", name(actor)),
+            MagicNews::Concussed { actor, seconds } => crate::__nvf_fast_log_info!("magic: {} concussed for {seconds:.0} s", name(actor)),
+            MagicNews::Palm { target } => crate::__nvf_fast_log_info!("magic: Paralyzing Palm strikes {}", name(target)),
         }
     }
     for n in rt.game.take_knockout_news() {
@@ -201,9 +201,9 @@ fn report_news(mut script: Option<ResMut<ScriptState>>, sim: Res<SimState>, mut 
         match n.what {
             Happened::Up => {
                 stats.got_up += 1;
-                info!("knockout: {name} {} gets up ({} knockout over)", n.actor, n.cause.name());
+                crate::__nvf_fast_log_info!("knockout: {name} {} gets up ({} knockout over)", n.actor, n.cause.name());
             }
-            Happened::Held => info!("knockout: {name} {} stays down: a fight goes on near it", n.actor),
+            Happened::Held => crate::__nvf_fast_log_info!("knockout: {name} {} stays down: a fight goes on near it", n.actor),
             Happened::Down => {
                 match n.cause {
                     Cause::Essential => stats.essential += 1,
@@ -212,7 +212,7 @@ fn report_news(mut script: Option<ResMut<ScriptState>>, sim: Res<SimState>, mut 
                     Cause::Paralyzed => stats.paralyzed += 1,
                 }
                 let how = if n.cause.awake() { "knocked down" } else { "knocked out" };
-                info!("knockout: {name} {} {how} ({})", n.actor, n.cause.name());
+                crate::__nvf_fast_log_info!("knockout: {name} {} {how} ({})", n.actor, n.cause.name());
             }
         }
     }
@@ -222,7 +222,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<KnockoutStats>) {
     if exit.read().last().is_none() || stats.essential + stats.fatigue + stats.knocked_down + stats.paralyzed == 0 {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "knockouts: {} essential, {} by fatigue, {} knocked down, {} paralyzed, {} got up",
         stats.essential, stats.fatigue, stats.knocked_down, stats.paralyzed, stats.got_up
     );

@@ -84,10 +84,10 @@ fn sample(time: Res<Time>, mut probe: ResMut<Probe>, mut script: Option<ResMut<S
         for name in std::mem::take(&mut probe.names) {
             match fnv_game::runner::resolve(game, &name) {
                 Ok(id) => {
-                    info!("walk probe: measuring {name} ({id})");
+                    crate::__nvf_fast_log_info!("walk probe: measuring {name} ({id})");
                     probe.actors.insert(id.0, Track { label: name, ..Default::default() });
                 }
-                Err(e) => warn!("walk probe: {name} is not a reference: {e}"),
+                Err(e) => crate::__nvf_fast_log_warn!("walk probe: {name} is not a reference: {e}"),
             }
         }
     }
@@ -159,12 +159,12 @@ fn report(mut exit: MessageReader<AppExit>, probe: Res<Probe>) {
     for t in probe.actors.values() {
         for (state, phase) in [("drawn", &t.drawn), ("holstered", &t.holstered)] {
             if phase.speeds.is_empty() {
-                info!("walk probe: {} {state}: no windows", t.label);
+                crate::__nvf_fast_log_info!("walk probe: {} {state}: no windows", t.label);
             } else {
-                info!("walk probe: {} {state} speed={:.1} ({} windows; {})", t.label, median(&phase.speeds), phase.speeds.len(), phase.about);
+                crate::__nvf_fast_log_info!("walk probe: {} {state} speed={:.1} ({} windows; {})", t.label, median(&phase.speeds), phase.speeds.len(), phase.about);
             }
         }
-        info!("walk probe: {} windows left out: {} in combat, {} running, {} off a walk", t.label, t.combat, t.running, t.off);
+        crate::__nvf_fast_log_info!("walk probe: {} windows left out: {} in combat, {} running, {} off a walk", t.label, t.combat, t.running, t.off);
     }
 }
 

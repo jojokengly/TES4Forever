@@ -58,7 +58,7 @@ fn preflight(world: &mut World) {
         state.preflight_path.clone()
     };
     let Some(path) = path.filter(|p| !p.is_empty()) else {
-        warn!("nif attach probe: preflight unavailable reason=missing_fixture_path");
+        crate::__nvf_fast_log_warn!("nif attach probe: preflight unavailable reason=missing_fixture_path");
         world.resource_mut::<Probe>().preflight_done = true;
         return;
     };
@@ -74,7 +74,7 @@ fn preflight(world: &mut World) {
     if !ready {
         let mut state = world.resource_mut::<Probe>();
         if !state.preflight_waiting {
-            info!("nif attach probe: preflight waiting reason=model_resources_not_available");
+            crate::__nvf_fast_log_info!("nif attach probe: preflight waiting reason=model_resources_not_available");
             state.preflight_waiting = true;
         }
         return;
@@ -83,14 +83,14 @@ fn preflight(world: &mut World) {
     let mut params = SystemState::<ModelCtx>::new(world);
     {
         let Ok(mut models) = params.get_mut(world) else {
-            warn!("nif attach probe: preflight unavailable reason=model_params_not_available");
+            crate::__nvf_fast_log_warn!("nif attach probe: preflight unavailable reason=model_params_not_available");
             return;
         };
         let Some(model) = models.model(&path) else {
-            warn!("nif attach probe: preflight unavailable reason=model_not_prepared");
+            crate::__nvf_fast_log_warn!("nif attach probe: preflight unavailable reason=model_not_prepared");
             return;
         };
-        info!(
+        crate::__nvf_fast_log_info!(
             "nif attach probe: preflight prepared shapes={} triangles={} rig={} bounds={:?}",
             model.shapes.len(), model.triangles, u8::from(model.rig.is_some()), model.bounds,
         );
@@ -98,15 +98,15 @@ fn preflight(world: &mut World) {
             let mesh_id = shape.mesh.id();
             let material_id = shape.material.id();
             let Some(mesh) = models.meshes.get(mesh_id) else {
-                info!("nif attach probe: preflight unavailable index={index} reason=missing_mesh_asset");
+                crate::__nvf_fast_log_info!("nif attach probe: preflight unavailable index={index} reason=missing_mesh_asset");
                 continue;
             };
             let Some(VertexAttributeValues::Float32x3(positions)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
-                info!("nif attach probe: preflight unavailable index={index} reason=missing_cpu_positions");
+                crate::__nvf_fast_log_info!("nif attach probe: preflight unavailable index={index} reason=missing_cpu_positions");
                 continue;
             };
             let Some(material) = models.materials.get(material_id) else {
-                info!("nif attach probe: preflight unavailable index={index} reason=missing_material_asset");
+                crate::__nvf_fast_log_info!("nif attach probe: preflight unavailable index={index} reason=missing_material_asset");
                 continue;
             };
             let mut low = Vec3::splat(f32::INFINITY);
@@ -119,7 +119,7 @@ fn preflight(world: &mut World) {
                 high = high.max(p);
             }
             let roughness = material.base.perceptual_roughness;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "nif attach probe: preflight shape index={index} mesh={mesh_id:?} material={material_id:?} vertices={} local_min={:?} local_max={:?} positions_finite={} roughness={:.9} roughness_bits={} roughness_finite={}",
                 positions.len(), low.to_array(), high.to_array(), u8::from(finite),
                 roughness, roughness.to_bits(), u8::from(roughness.is_finite()),
@@ -232,7 +232,7 @@ fn sample(
 }
 
 fn terminal(state: &mut Probe, now: f32, reason: &str) {
-    warn!("nif attach probe: terminal time={now:.6} reason={reason}");
+    crate::__nvf_fast_log_warn!("nif attach probe: terminal time={now:.6} reason={reason}");
     state.finished = true;
     state.captured.clear();
 }
@@ -259,7 +259,7 @@ fn observe(
         let gone = state.captured.iter().filter(|c| entities.get(c.entity).is_err()).count();
         let named_count = named.iter().filter(|(_, n, ..)| n.as_str() == LABEL).count();
         if !host_live || !same_root {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "nif attach probe: recipient time={now:.6} captured_root={} selected_root={:?} host_live={} selected_same={} captured_gone={gone}",
                 root.to_bits(), selected.map(Entity::to_bits), u8::from(host_live), u8::from(same_root),
             );
@@ -268,7 +268,7 @@ fn observe(
         }
         if gone != 0 {
             let ids: Vec<_> = state.captured.iter().map(|c| c.entity.to_bits()).collect();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "nif attach probe: removed time={now:.6} root={} captured_entities={ids:?} captured_count={} gone={gone} matching_named={named_count} host_live={} selected_same={}",
                 root.to_bits(), state.captured.len(), u8::from(host_live), u8::from(same_root),
             );
@@ -289,7 +289,7 @@ fn observe(
                 ancestry(c.entity, root, |e| parents.get(e).ok().map(|p| p.parent()))
                     .is_ok_and(|path| path == c.ancestors)
             });
-            info!(
+            crate::__nvf_fast_log_info!(
                 "nif attach probe: retained time={now:.6} root={} captured_count={} matching_named={named_count} same_handles={} same_ancestry={}",
                 root.to_bits(), state.captured.len(), u8::from(same_handles), u8::from(same_ancestry),
             );
@@ -318,7 +318,7 @@ fn observe(
     if total == 0 {
         return;
     }
-    info!("nif attach probe: candidates time={now:.6} root={} matching_named={total}", root.to_bits());
+    crate::__nvf_fast_log_info!("nif attach probe: candidates time={now:.6} root={} matching_named={total}", root.to_bits());
     if total != 2 {
         terminal(&mut state, now, "authored_field_count");
         return;
@@ -329,7 +329,7 @@ fn observe(
         let field = match sample(entity, root, &named, &parents, &meshes, &materials) {
             Ok(field) => field,
             Err(reason) => {
-                info!("nif attach probe: unavailable time={now:.6} root={} entity={} reason={reason}", root.to_bits(), entity.to_bits());
+                crate::__nvf_fast_log_info!("nif attach probe: unavailable time={now:.6} root={} entity={} reason={reason}", root.to_bits(), entity.to_bits());
                 terminal(&mut state, now, reason);
                 return;
             }
@@ -338,7 +338,7 @@ fn observe(
     }
     for c in &captured {
         let ancestors: Vec<_> = c.ancestors.iter().map(|e| e.to_bits()).collect();
-        info!(
+        crate::__nvf_fast_log_info!(
             "nif attach probe: present time={now:.6} root={} entity={} mesh={:?} material={:?} vertices={} local_min={:?} local_max={:?} roughness={:.9} roughness_bits={} local_translation={:?} local_rotation={:?} local_scale={:?} world_translation={:?} ancestors={ancestors:?}",
             root.to_bits(), c.entity.to_bits(), c.mesh, c.material, c.vertices,
             c.low, c.high, c.roughness, c.roughness.to_bits(), c.local_translation,
@@ -347,7 +347,7 @@ fn observe(
     }
     let distinct_meshes = captured[0].mesh != captured[1].mesh;
     let distinct_entities = captured[0].entity != captured[1].entity;
-    info!(
+    crate::__nvf_fast_log_info!(
         "nif attach probe: captured time={now:.6} root={} count={} distinct_entities={} distinct_meshes={}",
         root.to_bits(), captured.len(), u8::from(distinct_entities), u8::from(distinct_meshes),
     );

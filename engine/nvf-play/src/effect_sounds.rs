@@ -63,7 +63,7 @@ fn play(
                 loops.write(SoundSource { key: SoundSource::key(HIT_LOOP_KIND, e.id), sound: hit, at, looping: false });
             } else if started {
                 st.hits += 1;
-                debug!("effect sounds: {} on {}: hit sound {hit}", e.effect, e.target);
+                crate::__nvf_fast_log_debug!("effect sounds: {} on {}: hit sound {hit}", e.effect, e.target);
                 if e.target == FormId::PLAYER_REF {
                     sounds.write(PlaySound { sound: hit, at: None });
                 } else {
@@ -81,7 +81,7 @@ fn play(
 
 fn report(mut exit: MessageReader<AppExit>, st: Res<EffectSounds>) {
     if exit.read().last().is_some() {
-        info!("effect sounds summary: {} hit sounds played; {} effects with a looping hit sound, {} with an effect sound", st.hits, st.hit_loops.len(), st.effect_loops.len());
+        crate::__nvf_fast_log_info!("effect sounds summary: {} hit sounds played; {} effects with a looping hit sound, {} with an effect sound", st.hits, st.hit_loops.len(), st.effect_loops.len());
     }
 }
 

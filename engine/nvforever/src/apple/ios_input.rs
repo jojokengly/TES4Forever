@@ -52,7 +52,7 @@ fn poll(world: &mut World, mut held: Local<Held>) {
     let window = world.get::<Window>(entity).unwrap();
     let drawable = window.resolution.physical_size();
     if held.drawable != Some(drawable) {
-        info!("iPad drawable: {}x{}, logical {}x{}", drawable.x, drawable.y, window.width(), window.height());
+        crate::__nvf_fast_log_info!("iPad drawable: {}x{}, logical {}x{}", drawable.x, drawable.y, window.width(), window.height());
         bevy::winit::WINIT_WINDOWS.with_borrow(|windows| {
             use winit::platform::ios::WindowExtIOS;
             if let Some(window) = windows.get_window(entity) {

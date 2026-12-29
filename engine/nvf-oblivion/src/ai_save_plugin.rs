@@ -14,13 +14,28 @@ impl Plugin for AiSavePlugin {
 
 impl AiPersistence for OblivionAiSystemState {
     fn save_payload(&self) -> AiPayload {
-        AiPayload {
-            bounty: self.player_bounty,
-            completed_day: self.completed_daily_day,
-            npcs: self
-                .npcs
-                .iter()
-                .map(|(id, npc)| NpcProgress {
+        let mut merged: std::collections::BTreeMap<FormId, NpcProgress> = self
+            .dormant_npcs
+            .iter()
+            .map(|(&id, p)| {
+                (
+                    id,
+                    NpcProgress {
+                        id: p.id,
+                        pos: p.pos,
+                        completed: p.completed.clone(),
+                        count: p.count,
+                        unconscious: p.unconscious,
+                        chatter: p.chatter,
+                        provoked: p.provoked,
+                    },
+                )
+            })
+            .collect();
+        for (&id, npc) in &self.npcs {
+            merged.insert(
+                id,
+                NpcProgress {
                     id: id.0,
                     pos: npc.pos,
                     completed: npc.completed_daily_packages.iter().copied().collect(),
@@ -28,8 +43,13 @@ impl AiPersistence for OblivionAiSystemState {
                     unconscious: npc.unconscious_timer,
                     chatter: npc.chatter_cooldown,
                     provoked: npc.provoked,
-                })
-                .collect(),
+                },
+            );
+        }
+        AiPayload {
+            bounty: self.player_bounty,
+            completed_day: self.completed_daily_day,
+            npcs: merged.into_values().collect(),
         }
     }
 

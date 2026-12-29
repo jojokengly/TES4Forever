@@ -1,0 +1,19 @@
+[package]
+name = "nvf-cli"
+description = "NVForever: clap CLI argument parser and pure CLI value enums (extracted from nvforever)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+clap.workspace = true
+fnv-ai.workspace = true
+nvf-oblivion.workspace = true
+nvf-play.workspace = true
+serde = { version = "1", features = ["derive"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[features]
+dev-aids = []

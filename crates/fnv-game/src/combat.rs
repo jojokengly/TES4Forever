@@ -399,6 +399,11 @@ impl Game<'_> {
     pub fn max_health(&self, r: FormId) -> f64 {
         let level = self.actor_level(r);
         let Some((id, d)) = self.stats_source(r) else { return 100.0 };
+        if self.is_oblivion() && r != FormId::PLAYER_REF {
+            if let Some(stats) = &d.tes4_stats {
+                return f64::from(stats.health);
+            }
+        }
         // The permanent value, as before the other actor values were read
         // [hypothesis: whether damage to Endurance lowers the maximum].
         let end = actor::inspect_permanent_actor_value(self, r, crate::actor_values::ENDURANCE);
@@ -475,6 +480,7 @@ impl Game<'_> {
                 continue;
             }
             self.extra.entry(r).or_default().dead = true;
+            self.strip_conjured_bound_items(r);
             // Its death item, read when its inventory is first made (`crate::death_items`).
             self.owe_death_item(r);
             n += 1;
@@ -667,6 +673,8 @@ impl Game<'_> {
         // A body already lying knocked out is a ragdoll already [hypothesis].
         let lying = self.knockout(r).is_some_and(|k| k.lying());
         let day = self.game_days();
+        self.dispel_headless_charm(r, None);
+        self.dispel_command(r, None);
         let e = self.extra.entry(r).or_default();
         e.dead = true;
         e.died_day = day;
@@ -678,6 +686,7 @@ impl Game<'_> {
         if r != FormId::PLAYER_REF {
             e.furniture = None;
         }
+        self.strip_conjured_bound_items(r);
         self.deaths.push(r);
         // A turret blows up and is gone (`crate::turret_death`, #8149).
         self.blow_up_if_turret(r, killer);

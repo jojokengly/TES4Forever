@@ -603,22 +603,26 @@ fn apparel_recompute_preserves_innate_water_breathing_and_night_eye() {
         }],
     };
 
-    // Argonian equips & unequips non-WB ring -> innate water_breathing stays true.
+    // Innate water_breathing from loaded race Ability profile survives ring equip/unequip.
     let mut ch = OblivionCharacterState::default();
     let mut arg = OblivionMagicState::default();
-    arg.apply_race_and_birthsign(&mut ch, Some(PlayableRace::Argonian), None);
+    let wb_race = LoadedOriginProfile {
+        water_breathing: true,
+        ..Default::default()
+    };
+    arg.apply_origin_profiles(&mut ch, Some(FormId(0x9001)), Some(&wb_race), None, None);
     assert!(arg.water_breathing);
     arg.recompute_apparel_enchantments(&[(FormId(300), &ring_fire)], &data);
     assert!(arg.water_breathing);
     arg.recompute_apparel_enchantments(&[], &data);
     assert!(arg.water_breathing);
-    // Even equipping & removing a WB ring leaves Argonian innate water_breathing intact.
+    // Even equipping & removing a WB ring leaves innate water_breathing intact.
     arg.recompute_apparel_enchantments(&[(FormId(301), &ring_wb)], &data);
     assert!(arg.water_breathing);
     arg.recompute_apparel_enchantments(&[], &data);
     assert!(arg.water_breathing);
 
-    // Non-Argonian equips WB ring (true), then unequips (false).
+    // Non-amphibious character equips WB ring (true), then unequips (false).
     let mut imperial = OblivionMagicState::default();
     assert!(!imperial.water_breathing);
     imperial.recompute_apparel_enchantments(&[(FormId(301), &ring_wb)], &data);
@@ -634,23 +638,42 @@ fn apparel_recompute_preserves_innate_water_breathing_and_night_eye() {
 
 #[test]
 fn apply_race_and_birthsign_is_idempotent() {
+    let race_a = LoadedOriginProfile {
+        magicka_bonus: 100.0,
+        weakness_fire: 25.0,
+        ..Default::default()
+    };
+    let sign_a = LoadedOriginProfile {
+        magicka_bonus: 150.0,
+        spell_absorb: 50.0,
+        stunted_magicka: true,
+        ..Default::default()
+    };
     let mut ch1 = OblivionCharacterState::default();
     let mut ms1 = OblivionMagicState::default();
-    ms1.apply_race_and_birthsign(&mut ch1, Some(PlayableRace::HighElf), Some(BirthsignKind::Atronach));
+    ms1.apply_origin_profiles(&mut ch1, Some(FormId(0x9001)), Some(&race_a), Some(FormId(0x9002)), Some(&sign_a));
     let ch_once = ch1.clone();
     let ms_once = ms1.clone();
 
-    ms1.apply_race_and_birthsign(&mut ch1, Some(PlayableRace::HighElf), Some(BirthsignKind::Atronach));
+    ms1.apply_origin_profiles(&mut ch1, Some(FormId(0x9001)), Some(&race_a), Some(FormId(0x9002)), Some(&sign_a));
     assert_eq!(ch1, ch_once);
     assert_eq!(ms1, ms_once);
 
-    // Also verify attribute-granting birthsign (Thief: +10 Agi/Spd/Lck) does not double-stack.
+    // Also verify attribute-granting birthsign (+10 Agi/Spd/Lck) does not double-stack.
+    let sign_b = LoadedOriginProfile {
+        attribute_bonuses: vec![
+            (OblivionAttribute::Agility, 10),
+            (OblivionAttribute::Speed, 10),
+            (OblivionAttribute::Luck, 10),
+        ],
+        ..Default::default()
+    };
     let mut ch2 = OblivionCharacterState::default();
     let mut ms2 = OblivionMagicState::default();
-    ms2.apply_race_and_birthsign(&mut ch2, Some(PlayableRace::Breton), Some(BirthsignKind::Thief));
+    ms2.apply_origin_profiles(&mut ch2, Some(FormId(0x9003)), None, Some(FormId(0x9004)), Some(&sign_b));
     let ch2_once = ch2.clone();
     let ms2_once = ms2.clone();
-    ms2.apply_race_and_birthsign(&mut ch2, Some(PlayableRace::Breton), Some(BirthsignKind::Thief));
+    ms2.apply_origin_profiles(&mut ch2, Some(FormId(0x9003)), None, Some(FormId(0x9004)), Some(&sign_b));
     assert_eq!(ch2, ch2_once);
     assert_eq!(ms2, ms2_once);
 }
@@ -750,29 +773,36 @@ fn apparel_enchant_stacking_and_weapon_on_strike_charge_drain() {
 
 #[test]
 fn atronach_stunted_magicka_racials_birthsigns_and_ghost_rules() {
+    // Hardcoded enum profiles are retired and neutral; bonuses come from loaded records.
     assert_eq!(PlayableRace::ALL.len(), 10);
     assert_eq!(BirthsignKind::ALL.len(), 13);
+    assert_eq!(PlayableRace::HighElf.profile(), RacialProfile::EMPTY);
+    assert_eq!(BirthsignKind::Atronach.profile(), BirthsignProfile::EMPTY);
 
-    // Atronach: +150 Magicka, 50% Spell Absorption, stunted passive Magicka regen.
+    // Record-decoded origin profiles: +100 race Magicka + +150 sign Magicka + 50% absorb + stunted.
+    let race_prof = LoadedOriginProfile {
+        magicka_bonus: 100.0,
+        ..Default::default()
+    };
+    let sign_prof = LoadedOriginProfile {
+        magicka_bonus: 150.0,
+        spell_absorb: 50.0,
+        stunted_magicka: true,
+        ..Default::default()
+    };
     let mut ch = OblivionCharacterState::default();
     let base_max = ch.max_magicka();
     let mut ms = OblivionMagicState::default();
-    ms.apply_race_and_birthsign(&mut ch, Some(PlayableRace::HighElf), Some(BirthsignKind::Atronach));
+    ms.apply_origin_profiles(&mut ch, Some(FormId(0x9001)), Some(&race_prof), Some(FormId(0x9002)), Some(&sign_prof));
     assert!(ms.stunted_magicka);
     assert!((ms.resists.spell_absorb - 50.0).abs() < 1e-4);
-    assert!((ch.max_magicka() - (base_max + 250.0)).abs() < 1e-4); // +100 HighElf + 150 Atronach
+    assert!((ch.max_magicka() - (base_max + 250.0)).abs() < 1e-4);
 
     ch.magicka = 10.0;
     ch.fatigue = 10.0;
     ms.tick_regen_respecting_stunted(&mut ch, 5.0, false);
-    assert!((ch.magicka - 10.0).abs() < 1e-4, "Atronach blocks passive Magicka regen");
+    assert!((ch.magicka - 10.0).abs() < 1e-4, "Stunted Magicka blocks passive Magicka regen");
     assert!(ch.fatigue > 10.0, "Fatigue still regenerates normally");
-
-    // Apprentice & Mage quick verification.
-    let apprentice = BirthsignKind::Apprentice.profile();
-    assert!((apprentice.magicka_bonus - 100.0).abs() < 1e-4);
-    assert!((apprentice.weakness_magic - 100.0).abs() < 1e-4);
-    assert!((BirthsignKind::Mage.profile().magicka_bonus - 50.0).abs() < 1e-4);
 
     // 24h Greater Power cooldown.
     let pwr = FormId(0x0003_0001);
@@ -1149,4 +1179,159 @@ fn w15_b17_1_gmst_potion_cap_above_four_and_preview_alchemy_zero_xp() {
     let preview = preview_craft_alchemy(&ch, &[&ing_a, &ing_b], &loadout, &data);
     assert!(preview.is_ok());
     assert_eq!(ch.skill_xp[OblivionSkill::Alchemy.index()], before_xp);
+}
+
+#[test]
+fn t159a_ordered_dose_receipts() {
+    let data = mk_data();
+    let mk_pot = |id: u32, dur: u32| PotionDef {
+        form_id: FormId(id),
+        edid: format!("Pot{id}"),
+        name: format!("Potion {id}"),
+        model_path: String::new(),
+        icon_path: String::new(),
+        weight: 0.5,
+        value: 20,
+        flags: 0,
+        effects: vec![EffectItemDef {
+            effect_sig: *b"REHE",
+            magnitude: 10,
+            area: 0,
+            duration: dur,
+            delivery: CastDelivery::OnSelf,
+            actor_value: -1,
+        }],
+    };
+
+    let mut ms = OblivionMagicState::default();
+
+    let mut pot = mk_pot(710, 0);
+    for (av, duration) in [(3, 5), (1, 15), (1, 20)] {
+        pot.effects.push(EffectItemDef {
+            effect_sig: *b"DRAT",
+            actor_value: av,
+            duration,
+            ..pot.effects[0].clone()
+        });
+    }
+    // A restored permanent row can have the same source/signature and
+    // an ID ahead of the saved counter. No dose may take its identity.
+    ms.add_or_refresh_effect_detailed(
+        pot.form_id,
+        *b"DRAT",
+        MagicSchool::Restoration,
+        1.,
+        0.,
+        true,
+        true,
+        -1,
+        0.,
+        ActiveEffectSourceKind::Disease,
+        ActiveEffectRevert::default(),
+    );
+    ms.next_effect_id = 0;
+    let mut ids = BTreeSet::from([ms.active_effects[0].id]);
+    for _ in 0..2 {
+        let out = ms.drink_potion_with_cap(&pot, &data, 2).unwrap();
+        assert!(ids.insert(out.active_potion_id));
+        assert_eq!(out.immediate_effect_ids.len(), 4);
+        for (&id, item) in out.immediate_effect_ids.iter().zip(&pot.effects) {
+            assert!(ids.insert(id), "shared EFIT id {id}");
+            let row = ms.active_effects.iter().find(|e| e.id == id).unwrap();
+            assert_eq!(
+                (row.source, row.effect_sig, row.remaining_secs),
+                (pot.form_id, item.effect_sig, item.duration as f32)
+            );
+        }
+        assert_eq!(ms.active_potions.last().unwrap().remaining_secs, 20.);
+    }
+    assert!(ms.drink_potion_with_cap(&pot, &data, 2).is_err());
+    assert_eq!(ms.tick_timers(6.).expired_effects.len(), 4);
+    assert_eq!(ms.active_potions.len(), 2);
+    assert_eq!(ms.tick_timers(14.).expired_potions.len(), 2);
+    assert_eq!(ms.active_effects.len(), 1);
+    assert_eq!(ms.active_effects[0].source_kind, ActiveEffectSourceKind::Disease);
+}
+
+#[test]
+fn actor_impact_defenses_are_ordered_capped_and_slot_specific() {
+    let mut data = mk_data();
+    let m = mk_mgef(*b"SEFF", MagicSchool::Illusion, 1., MGEF_FLAG_HOSTILE, -1);
+    data.magic_effects_by_sig.insert(m.sig, m.form_id);
+    data.magic_effects.insert(m.form_id, m);
+    let spell = EffectItemDef {
+        effect_sig: *b"SEFF", magnitude: 20, area: 0, duration: 1,
+        delivery: CastDelivery::OnTarget, actor_value: -1,
+    };
+    let mut target = EffectActorSnapshot { magicka: 15., max_magicka: 18., ..Default::default() };
+    let mut caster = EffectActorSnapshot { magicka: 10., max_magicka: 15., ..Default::default() };
+    target.resists.spell_reflect = 50.;
+    target.resists.spell_absorb = 100.;
+    caster.resists.spell_absorb = 100.;
+    let hit = |reflect, absorb, disabled| resolve_hostile_magic_hit(2, &spell, &data, &caster, &target, 1., 12., disabled, reflect, absorb);
+    assert!(matches!(hit(0.2,0.1,false), HostileHitResolution::Reflected {caster_absorbed:true, caster_magicka_restored:5., ..}));
+    assert!(matches!(hit(0.2,0.8,false), HostileHitResolution::Reflected {caster_absorbed:false, outcome, ..} if outcome.script_effect_index==Some(2)));
+    assert!(matches!(hit(0.5,0.8,false), HostileHitResolution::Absorbed {magicka_restored:3., outcome} if !outcome.script_effect_pending));
+    assert!(matches!(hit(0.,0.,true), HostileHitResolution::Applied {outcome} if outcome.script_effect_index==Some(2)));
+    target.resists.magic=50.;
+    target.resists.fire=50.;
+    let fire=EffectItemDef {effect_sig:*b"FIDG", ..spell};
+    let r=resolve_hostile_magic_hit(0,&fire,&data,&caster,&target,1.,12.,true,0.,0.);
+    assert!(matches!(r,HostileHitResolution::Applied {outcome} if outcome.effective_magnitude==5.));
+}
+
+#[test]
+fn self_attr_manual_lesser_power_price() {
+    let data = mk_data();
+    let ch = OblivionCharacterState::default();
+    let price = |spell_type, flags, cost| {
+        let spell = SpellDef {
+            form_id: FormId(21),
+            edid: "Arc".into(),
+            name: "Arc".into(),
+            spell_type,
+            cost,
+            mastery: MasteryTier::Novice,
+            flags,
+            effects: vec![EffectItemDef {
+                effect_sig: *b"REHE",
+                magnitude: 10,
+                area: 0,
+                duration: 5,
+                delivery: CastDelivery::OnSelf,
+                actor_value: 0,
+            }],
+        };
+        actual_spell_casting_cost(&spell, &data, &ch)
+    };
+    let manual = SPEL_FLAG_NO_AUTO_CALC;
+    assert!(price(SpellType::Spell, manual, 0) > 0.);
+    assert!(price(SpellType::LesserPower, 0, 0) > 0.);
+    assert_eq!(price(SpellType::LesserPower, manual, 35), 35.);
+    assert_eq!(price(SpellType::LesserPower, manual, 0), 0.);
+}
+
+#[test]
+fn self_attr_resisted_armored_drain_uses_resolved_magnitude() {
+    let mut actor = EffectActorSnapshot::default();
+    actor.resists.magic = 50.;
+    let item = EffectItemDef {
+        effect_sig: *b"DRAT", magnitude: 20, area: 0, duration: 4,
+        delivery: CastDelivery::OnSelf, actor_value: 0,
+    };
+    let attr = OblivionAttribute::Strength;
+    let effect = execute_effect(&item, &mk_data(), &actor, &actor, armor_spell_effectiveness(true, false, 0, 0));
+    assert_eq!(effect.attribute_deltas, [(attr, -8.)]);
+    let mut state = OblivionMagicState::default();
+    let mut ch = OblivionCharacterState::default();
+    ch.set_attribute(attr, 3);
+    state.start_timed_attribute(
+        &mut ch, FormId(17), 0, ActiveEffectSourceKind::Spell, MagicSchool::Destruction,
+        2., TimedAttribute::resolve(attr, &effect).unwrap(),
+    );
+    assert_eq!(ch.attribute(attr), 0);
+    assert_eq!(state.active_effects[0].revert.attribute_deltas, [(attr, -3.)]);
+    let expired = state.tick_timers(4.);
+    state.revert_batch(&expired.expired_effects, Some(&mut ch));
+    assert_eq!(ch.attribute(attr), 3);
 }

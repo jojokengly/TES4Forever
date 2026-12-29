@@ -160,7 +160,7 @@ fn extract(
     wanted.on = path.on();
     if wanted.logged != Some(path) {
         let mode = present.map_or_else(|| "no window".to_owned(), |mode| format!("{mode:?}"));
-        bevy::log::info!("deferred present: {} (present mode {mode})", path.reason());
+        crate::__nvf_fast_log_info!("deferred present: {} (present mode {mode})", path.reason());
         wanted.logged = Some(path);
     }
 }
@@ -199,7 +199,7 @@ fn manage(
             } else {
                 "the row, the test aid or latency reduction"
             };
-            bevy::log::info!("deferred present: off ({why}); the window is presented as before");
+            crate::__nvf_fast_log_info!("deferred present: off ({why}); the window is presented as before");
             return;
         }
         if !state.is_some_and(|(_, deferred)| deferred) {
@@ -227,10 +227,10 @@ fn manage(
         Ok(thread) => {
             commands.insert_resource(Presenter { window: entity, jobs: Some(jobs), thread: Some(thread) });
             commands.entity(entity).insert(DeferredSwapchain::default());
-            bevy::log::info!("deferred present: on (the window's image is taken off the render thread)");
+            crate::__nvf_fast_log_info!("deferred present: on (the window's image is taken off the render thread)");
         }
         Err(e) => {
-            bevy::log::warn!("deferred present: the presenter thread could not start ({e}); keeping Bevy's path");
+            crate::__nvf_fast_log_warn!("deferred present: the presenter thread could not start ({e}); keeping Bevy's path");
             commands.insert_resource(Failed(true));
         }
     }

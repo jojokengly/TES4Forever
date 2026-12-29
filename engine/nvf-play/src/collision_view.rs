@@ -158,7 +158,7 @@ impl Plugin for CollisionViewPlugin {
         let mut view = CollisionView::default();
         if let Some(r) = env_radius(std::env::var(ENV).ok().as_deref()) {
             view.set(true, Some(r));
-            info!("collision view: on ({ENV}, radius {r} units)");
+            crate::__nvf_fast_log_info!("collision view: on ({ENV}, radius {r} units)");
         }
         app.insert_resource(view)
             .init_gizmo_group::<CollisionGizmos>()
@@ -190,7 +190,7 @@ fn switched(mut store: ResMut<GizmoConfigStore>, mut view: ResMut<CollisionView>
     let (config, _) = store.config_mut::<CollisionGizmos>();
     if config.enabled != view.on {
         config.enabled = view.on;
-        info!("collision view: {}", if view.on { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("collision view: {}", if view.on { "on" } else { "off" });
     }
     if !view.on {
         if let Some((e, h)) = view.bypass_change_detection().still_gizmo.take() {
@@ -303,7 +303,7 @@ fn draw(
         let (a, b) = (still.lines.counts(), moving.lines.counts());
         let kinds: Vec<String> = Category::ALL.iter().map(|c| format!("{} {}", c.name(), a[c.index()] + b[c.index()])).collect();
         let ((sg, sms), (mg, mms)) = (still.mean_ms(), moving.mean_ms());
-        info!(
+        crate::__nvf_fast_log_info!(
             "collision view: {} segments within {} units of ({:.0}, {:.0}, {:.0}): {}; {} colliders, {} dropped, {} script trigger volumes; still {} gathers {:.2} ms each, moving {} gathers {:.2} ms each",
             still.lines.segments.len() + moving.lines.segments.len(),
             radius,

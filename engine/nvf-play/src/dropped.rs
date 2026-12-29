@@ -120,6 +120,14 @@ impl Placed {
     }
 }
 
+/// TES4 ammunition can package the projectile and the worn quiver as
+/// sibling subtrees. Numbered spare arrows inherit the quiver node.
+pub fn visible_ammo_shape(projectile: bool, name: Option<&str>, ancestors: &[String]) -> bool {
+    const QUIVER: &[u8] = b"Quiver";
+    !projectile || !name.into_iter().chain(ancestors.iter().map(String::as_str))
+        .any(|node| node.as_bytes().windows(QUIVER.len()).any(|w| w.eq_ignore_ascii_case(QUIVER)))
+}
+
 /// What to change so that the drawn created references match the simulation.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Plan {
@@ -389,7 +397,7 @@ fn sync_drawn(
         let kept = roots.contains(r.root) && loaded.get(&r.at.cell).is_some_and(|(e, _)| *e == r.cell_entity);
         if !kept {
             commands.entity(r.root).try_despawn();
-            info!("dropped reference 0x{id:08X} no longer drawn ({:?} was unloaded)", r.at.cell);
+            crate::__nvf_fast_log_info!("dropped reference 0x{id:08X} no longer drawn ({:?} was unloaded)", r.at.cell);
         }
         kept
     });
@@ -403,7 +411,7 @@ fn sync_drawn(
         if let Some(DrawnRef { root, at, .. }) = drawn.0.remove(id) {
             commands.entity(root).try_despawn();
             let why = if wanted.contains_key(id) { "left its cell" } else { "taken" };
-            info!("dropped reference 0x{id:08X} no longer drawn ({why}; was in {:?})", at.cell);
+            crate::__nvf_fast_log_info!("dropped reference 0x{id:08X} no longer drawn ({why}; was in {:?})", at.cell);
         }
     }
     for id in p.moved {
@@ -427,7 +435,7 @@ fn sync_drawn(
     for id in p.spawn {
         let w = wanted[&id];
         let (cell_e, origin) = loaded[&w.cell];
-        let Some((base, mods)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods)) else { continue };
+        let Some((base, mods, lodged)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods, s.lodged_projectile)) else { continue };
         let original = sim.world.temporary_scene_base(base).map_or(base, |descriptor| descriptor.original);
         let shown_mods = drawn_mods(&d, original, mods, |p| models.data.vfs.exists(p));
         if shown_mods != mods {
@@ -440,7 +448,7 @@ fn sync_drawn(
         // only holds its light ([`DroppedLight`]).
         if light && created_model_path(&d, &sim.world, base, mods).is_none() {
             let root = commands.spawn((Name::new(format!("Dropped {id:08X}")), DroppedRoot(id), DroppedLight { reference: id, base: base.0 }, t, Visibility::default(), ChildOf(cell_e))).id();
-            info!("dropped reference 0x{id:08X} drawn: light {base}, no model, in {:?} at ({:.1}, {:.1}, {:.1})", w.cell, w.pos[0], w.pos[1], w.pos[2]);
+            crate::__nvf_fast_log_info!("dropped reference 0x{id:08X} drawn: light {base}, no model, in {:?} at ({:.1}, {:.1}, {:.1})", w.cell, w.pos[0], w.pos[1], w.pos[2]);
             drawn.0.insert(id, DrawnRef { root, cell_entity: cell_e, at: w });
             continue;
         }
@@ -449,7 +457,7 @@ fn sync_drawn(
             continue;
         }
         if !created_draws_model(&d, &sim.world, base, mods) {
-            info!("dropped reference 0x{id:08X}: base {base} draws nothing (a marker, or a type with no model in the world)");
+            crate::__nvf_fast_log_info!("dropped reference 0x{id:08X}: base {base} draws nothing (a marker, or a type with no model in the world)");
             not_drawn.insert((base, mods));
             continue;
         }
@@ -477,7 +485,9 @@ fn sync_drawn(
         // (nvforever world.rs), nor for a rig that only plays the model as an effect
         // (`Rig::effect`, a mine's light controller): the flat shapes keep a mine's light
         // parts (`crate::mines::MineLight`).
-        let shapes = match &model.rig {
+        // Use the same flat projectile geometry as the flight renderer.
+        // Spawning the full animated hierarchy would restore the quiver.
+        let shapes = match model.rig.as_ref().filter(|_| !lodged) {
             Some(rig) if rig.door.is_some() || rig.idle.as_ref().map_or(!rig.groups.is_empty(), |c| !c.only_free_motion()) => {
                 let (r, drawn_shapes, by_name) = rig.spawn_nodes(&mut commands, root, Transform::IDENTITY, &path, 0.0);
                 commands.entity(r).insert(RefVisual(id));
@@ -495,14 +505,19 @@ fn sync_drawn(
                 drawn_shapes.len()
             }
             _ => {
+                let mut count = 0;
                 for s in &model.shapes {
+                    if !visible_ammo_shape(lodged, s.name.as_deref(), &s.ancestors) {
+                        continue;
+                    }
+                    count += 1;
                     let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), Transform::from_matrix(Mat4::from(s.transform)), RefVisual(id), ChildOf(root))).id();
                     if let Some(l) = crate::mines::MineLight::of(s.name.as_deref(), &s.ancestors) {
                         commands.entity(e).insert(l);
                     }
                 }
                 // Its add-on nodes: an entity at each, where the model places it.
-                for n in &model.nodes {
+                for n in model.nodes.iter().filter(|_| !lodged) {
                     let Some(index) = n.addon else { continue };
                     let mut at = n.local;
                     let mut up = n.parent;
@@ -512,10 +527,10 @@ fn sync_drawn(
                     }
                     commands.spawn((Transform::from_matrix(Mat4::from(at)), Visibility::Inherited, AddonNode { reference: id, index }, ChildOf(root)));
                 }
-                model.shapes.len()
+                count
             }
         };
-        info!(
+        crate::__nvf_fast_log_info!(
             "dropped reference 0x{id:08X} drawn: {path}, {shapes} shapes, in {:?} at ({:.1}, {:.1}, {:.1})",
             w.cell, w.pos[0], w.pos[1], w.pos[2]
         );

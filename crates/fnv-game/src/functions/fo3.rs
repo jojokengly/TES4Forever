@@ -19,7 +19,11 @@ pub fn mod_disposition(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     let me = ctx.subject()?;
     let target = a.form(0)?;
     let change = a.num(1)?;
-    let now = actor::get_disposition(g, ctx, &Args(&[ArgValue::Value(Value::Ref(target.0))]))?.num();
+    let now = if g.is_oblivion() {
+        crate::oblivion_scripts::base_disposition(g, me, target)
+    } else {
+        actor::get_disposition(g, ctx, &Args(&[ArgValue::Value(Value::Ref(target.0))]))?.num()
+    };
     g.extra.entry(me).or_default().dispositions.insert(target, (now + change).clamp(0.0, 100.0));
     none()
 }

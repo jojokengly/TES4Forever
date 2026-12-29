@@ -93,11 +93,11 @@ pub(super) fn coop_areas(
     if now_list != coop.areas.last {
         for (id, place, centre) in &now_list {
             if !coop.areas.last.iter().any(|(i, p, c)| i == id && p == place && c == centre) {
-                info!("co-op areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
+                crate::__nvf_fast_log_info!("co-op areas: player {} is away from the host, in {}: its surroundings are simulated here", id + 1, place_name(&world, *place, *centre));
             }
         }
         for (id, ..) in coop.areas.last.iter().filter(|(i, ..)| !now_list.iter().any(|(j, ..)| j == i)) {
-            info!("co-op areas: player {} is back in the host's area (or gone)", id + 1);
+            crate::__nvf_fast_log_info!("co-op areas: player {} is back in the host's area (or gone)", id + 1);
         }
         coop.areas.last = now_list;
     }
@@ -121,7 +121,7 @@ pub(super) fn coop_areas(
                 format!("player {} in {}: {n} actors simulated undrawn", id + 1, place_name(&world, *place, *centre))
             })
             .collect();
-        info!(
+        crate::__nvf_fast_log_info!(
             "co-op areas: {} away from the host; host frame avg {:.2} ms over {} frames; private memory {} MB; script cells {}{}{}",
             per.len(),
             1000.0 * a.frame_secs / a.frames.max(1) as f32,

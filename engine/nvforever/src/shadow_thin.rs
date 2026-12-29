@@ -46,7 +46,8 @@ pub const NEAR: f32 = 1000.0;
 /// nothing: 0, off (module notes). For scale: 0.006 rad is a radius of about 3 pixels at
 /// 720 lines and a 75° field of view, objects under 12 units at 2,000 and under 48 at
 /// 8,000.
-pub const DEFAULT_RATIO: f32 = 0.0;
+#[cfg(test)]
+pub use nvf_cli::DEFAULT_SHADOW_THIN_RATIO as DEFAULT_RATIO;
 
 /// An object that casts nothing casts again at this many times the ratio.
 pub const HYSTERESIS: f32 = 1.15;

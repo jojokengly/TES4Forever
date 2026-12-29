@@ -1,4 +1,11 @@
 //! Native pilot policy. Keep world interactions on the same paths as play.
+mod input;
+pub mod record;
+#[cfg(test)]
+mod gate_travel_tests;
+#[cfg(test)]
+mod discovery_tests;
+pub use input::{arrest_observation, arrest_preempts, box_auto_dismissible, close_barter_input, close_top_tes4_menu_preserving_choices, attack_admitted, retry_melee_approach, drive_menu, is_tes4_book_read, is_world_walk_step, melee_available, melee_step, MeleeStep, melee_input, menu_input, menu_input_for_game, single_actionable_notice, step_tes4_close_menus, step_unattended_menu_timers, tes4_close_menus_message, unattended_non_message_menu_protected, MenuProgress, ModalBoxState, Tes4CloseMenusMessage, Tes4CloseMenusStep, UnattendedMenuAction};
 use bevy::prelude::*;
 use fnv_game::Game;
 use fnv_sim::FormId;
@@ -27,6 +34,7 @@ pub struct FastTravel {
     pending: Option<(u32, u8, f32)>,
     retry_after: f64,
     missed: Option<(Place, Place, usize)>,
+    portal_revision: (u64, u64, u64),
     logged_no_marker: Option<(Space, [i32; 3])>,
     markers: Option<Vec<nvf_play::pipboy::data::read::Marker>>,
 }
@@ -95,11 +103,88 @@ pub struct TravelAid<'w> {
     yes: Option<ResMut<'w, Messages<FastTravelConfirmed>>>,
 }
 
-fn long_leg(enabled: bool, here: Place, dest: Place, tamriel: u32) -> bool {
+fn long_leg(enabled: bool, here: Place, dest: Place, world: u32) -> bool {
     enabled
-        && here.space == Space::World(tamriel)
+        && here.space == Space::World(world)
         && dest.space == here.space
         && distance(here.pos, dest.pos) > 61_440.0
+}
+
+/// [design] Search backwards from the destination through usable, directed
+/// XTELs. Stop at the first outdoor frontier. Prefer the shortest indoor
+/// approach at equal depth, independent of the route from the player.
+fn travel_approach(
+    grid: &fnv_nav::pathgrid::PathGrids, nav: &fnv_nav::NavGraph,
+    here: Place, goal: Place, params: &fnv_nav::PathParams, refs: &fnv_sim::RefTable,
+) -> Option<(Place, Option<Place>)> {
+    let Space::World(origin) = here.space else { return None };
+    let root = map_root(refs, origin)?;
+    if here.space == goal.space {
+        return Some((goal, None));
+    }
+    let mut incoming = std::collections::HashMap::<_, Vec<_>>::new();
+    for (src, dst, edge) in grid.portal_edges(params, nav) {
+        if let Some(pos) = edge.door_at {
+            incoming.entry(dst).or_default().push((Place { space: src, pos }, edge));
+        }
+    }
+    let mut frontier = vec![(goal, 0.0f32)];
+    let mut seen = std::collections::HashSet::new();
+    loop {
+        let mut next = std::collections::BTreeMap::new();
+        let mut exits = Vec::new();
+        for (at, cost) in frontier {
+            if let Space::World(world) = at.space {
+                if map_root(refs, world) == Some(root) {
+                    if world == root || world == origin { return Some((at, None)); }
+                    // Prefer an actual parent-side gate for a child city. A
+                    // marker inside that city remains usable without one.
+                    let gate = incoming.get(&at.space).into_iter().flatten()
+                        .filter(|(p, _)| p.space == Space::World(root))
+                        .min_by(|(_, a), (_, b)| distance(a.arrival, at.pos)
+                            .total_cmp(&distance(b.arrival, at.pos)).then(a.door.cmp(&b.door)));
+                    return Some((gate.map_or(at, |(p, _)| *p), Some(at)));
+                }
+                continue;
+            }
+            for &(src, edge) in incoming.get(&at.space).into_iter().flatten() {
+                let total = cost + separation(at, Place { space: at.space, pos: edge.arrival });
+                if !total.is_finite() || seen.contains(&edge.door) { continue; }
+                if let Space::World(w) = src.space {
+                    if map_root(refs, w) == Some(root) {
+                        exits.push((total, edge.door, src));
+                    }
+                } else {
+                    let entry = next.entry(edge.door).or_insert((src, total));
+                    entry.1 = entry.1.min(total);
+                }
+            }
+        }
+        if let Some((cost, _, src)) = exits.into_iter().min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))) {
+            frontier = vec![(src, cost)];
+        } else if next.is_empty() {
+            return None;
+        } else {
+            seen.extend(next.keys().copied());
+            frontier = next.into_values().collect();
+        }
+    }
+}
+
+#[cfg(test)]
+fn outdoor_goal(
+    grid: &fnv_nav::pathgrid::PathGrids, nav: &fnv_nav::NavGraph,
+    here: Place, goal: Place, params: &fnv_nav::PathParams, refs: &fnv_sim::RefTable,
+) -> Option<Place> {
+    travel_approach(grid, nav, here, goal, params, refs).map(|(anchor, _)| anchor)
+}
+
+fn map_root(refs: &fnv_sim::RefTable, mut world: u32) -> Option<u32> {
+    for _ in 0..=refs.world_parents.len() {
+        let Some(parent) = refs.world_parents.get(&FormId(world)) else { return Some(world) };
+        world = parent.0;
+    }
+    None // cyclic parent links
 }
 
 fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
@@ -107,30 +192,25 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 fn in_world_or_child(refs: &fnv_sim::RefTable, marker_world: u32, world: u32) -> bool {
-    marker_world == world || refs.world_parents.get(&FormId(marker_world)) == Some(&FormId(world))
+    map_root(refs, marker_world) == Some(world)
 }
 
-fn marker_landing_pos(
+fn marker_landing(
     refs: &fnv_sim::RefTable,
     world: u32,
     marker: &nvf_play::pipboy::data::read::Marker,
-) -> Option<[f32; 3]> {
+    game: Option<&Game<'_>>,
+) -> Option<Place> {
     if !in_world_or_child(refs, marker.world, world) {
         return None;
     }
-    if let Some(linked) = refs
-        .get(FormId(marker.form))
-        .and_then(|p| p.linked)
-        .and_then(|l| refs.get(l))
-    {
-        if let Some(lw) = linked.cell.and_then(|c| refs.world_of(c)) {
-            if in_world_or_child(refs, lw.0, world) {
-                return Some(linked.pos);
-            }
-            return None;
-        }
-    }
-    Some(marker.pos)
+    let id = FormId(marker.form);
+    let link = game.map_or_else(|| refs.get(id).and_then(|r| r.linked), |g| g.linked_ref(id));
+    let Some(landing) = link.and_then(|l| refs.get(l)) else {
+        return Some(Place { space: Space::World(marker.world), pos: marker.pos });
+    };
+    let space = refs.world_of(landing.cell?)?.0;
+    in_world_or_child(refs, space, world).then_some(Place { space: Space::World(space), pos: landing.pos })
 }
 
 fn route_improves_by(current_len: f32, candidate_len: f32, min_savings: f32) -> bool {
@@ -147,26 +227,44 @@ fn candidate_markers(
     world: u32,
     here: Place,
     dest: Place,
+    child: Option<Place>,
     excluded: &[u32],
     best_remaining: Option<f32>,
-) -> Vec<(f32, u32, [f32; 3])> {
+    script: Option<&nvf_play::script::ScriptState>,
+) -> Vec<(f32, u32, Place)> {
     let current_dist = distance(here.pos, dest.pos);
-    let mut out: Vec<(f32, u32, [f32; 3])> = markers
+    let game = script.and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    let mut out: Vec<_> = markers
         .iter()
         .filter_map(|m| {
             if excluded.contains(&m.form) {
                 return None;
             }
-            if !(m.flags & 3 == 3 || map.is_discovered(m.form))
+            if nvf_play::pipboy::data::eval_marker_visibility(
+                script.and_then(|s| s.rt.as_ref()), true, map.is_discovered(m.form), m,
+            ) != Some(true) || !nvf_play::pipboy::data::travel::travel_target(map, script, m)
+                || game.is_some_and(|g| g.marker_flag_override(FormId(m.form), fnv_game::nvse_lu2::MARKER_VISIBLE) == Some(false))
             {
                 return None;
             }
-            let landing = marker_landing_pos(refs, world, m)?;
-            let jump_dist = distance(here.pos, landing);
+            let landing = marker_landing(refs, world, m, game)?;
+            // A shared map root does not make sibling cities interchangeable.
+            // Compare a child landing with its own entrance, not with the
+            // parent-side gate (a mod may use a different coordinate origin).
+            let local = match child {
+                Some(city) if landing.space == city.space => city,
+                Some(_) if landing.space != Space::World(world) => return None,
+                _ => dest,
+            };
+            let jump_dist = if child.is_some() && landing.space != here.space {
+                current_dist
+            } else {
+                distance(here.pos, landing.pos)
+            };
             if jump_dist <= FT_MIN_AWAY_FROM_HERE || jump_dist <= FT_MIN_JUMP_DIST {
                 return None;
             }
-            let remaining = distance(landing, dest.pos);
+            let remaining = distance(landing.pos, local.pos);
             if !route_improves_by(current_dist, remaining, FT_MIN_SAVINGS) {
                 return None;
             }
@@ -190,10 +288,95 @@ fn nearest_marker(
     dest: Place,
     excluded: &[u32],
 ) -> Option<(f32, u32)> {
-    candidate_markers(markers, map, refs, world, here, dest, excluded, None)
+    candidate_markers(markers, map, refs, world, here, dest, None, excluded, None, None)
         .into_iter()
         .next()
         .map(|(remaining, form, _)| (remaining, form))
+}
+
+/// A portal-chain estimate walks only the first leg. For interiors and child
+/// worlds, require a complete directed grid path through the final door.
+/// Bound each search like a local approach and compare actual walking costs.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+fn choose_landing(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    graph: &fnv_nav::NavGraph,
+    sim: &fnv_sim::World<'_>,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    child: Option<Place>,
+    current: f32,
+    candidates: Vec<(f32, u32, Place)>,
+) -> Option<(f32, u32)> {
+    choose_landing_with_game(grid, graph, sim, None, goal, params, child, current, candidates)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choose_landing_with_game(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    graph: &fnv_nav::NavGraph,
+    sim: &fnv_sim::World<'_>,
+    game: Option<&Game<'_>>,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    child: Option<Place>,
+    current: f32,
+    candidates: Vec<(f32, u32, Place)>,
+) -> Option<(f32, u32)> {
+    let mut viable = candidates
+        .into_iter()
+        .filter(|&(_, id, _)| sim.present(FormId(id)));
+    if child.is_none() && matches!(goal.space, Space::World(_)) {
+        return viable.find_map(|(rem, id, landing)| {
+            let local = route(grid, landing, goal, params, graph).ok()?;
+            route_improves_by(current, local.length, FT_MIN_SAVINGS).then_some((rem, id))
+        });
+    }
+    let mut strict = params.clone();
+    strict.open_locked = false;
+    strict.max_expanded = strict.max_expanded.min(4999);
+    if let Some(inv) = sim
+        .peek(FormId::PLAYER_REF)
+        .and_then(|p| p.inventory.as_ref())
+    {
+        strict.keys.extend(inv.iter().map(|(id, _)| id.0));
+    }
+    viable
+        .filter_map(|(_, id, landing)| {
+            // A discovered landing *inside* the requested exterior can
+            // shorten a trip even when the last courtyard has no PGRD link.
+            // Score the local approach only. The final gap still needs a
+            // collision-checked walk after travel, never an assumed portal.
+            let path = if landing.space == goal.space && matches!(goal.space, Space::World(_)) {
+                grid.local_approach(landing, goal, &strict, graph).ok().filter(|path| {
+                    let points = &path.legs[0].points;
+                    let Some(&last) = points.iter().rev().nth(1) else { return false };
+                    let gap = separation(Place { space: goal.space, pos: last }, goal);
+                    gap <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE
+                        && grid.same_subspace_places(landing, goal)
+                        && gap < distance(landing.pos, goal.pos) * 0.5
+                        && path.expanded < strict.max_expanded
+                }).or_else(|| grid.route(landing, goal, &strict, graph).ok())
+            } else {
+                grid.route(landing, goal, &strict, graph).ok()
+            }?;
+            if path
+                .legs
+                .iter()
+                .filter_map(|leg| leg.door)
+                .any(|edge| {
+                    game.map_or_else(
+                        || sim.locked_against(FormId::PLAYER_REF, FormId(edge.door)),
+                        |g| g.door_locked_against_in(sim, FormId::PLAYER_REF, FormId(edge.door)),
+                    )
+                })
+            {
+                return None;
+            }
+            route_improves_by(current, path.length, FT_MIN_SAVINGS).then_some((path.length, id))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
 }
 
 impl TravelAid<'_> {
@@ -261,81 +444,55 @@ impl TravelAid<'_> {
         if !rt.game.is_oblivion() || map.has_popup() {
             return false;
         }
-        let world = [
-            rt.game.data.edids.get("tamriel").copied(),
-            rt.game.data.edids.get("seworld").copied(),
-        ]
-        .into_iter()
-        .flatten()
-        .find(|w| here.space == Space::World(w.0))
-        .map(|w| w.0);
-        let Some(world) = world else {
+        let Space::World(world) = here.space else {
             return false;
         };
+        let revision = (sim.world.presence_serial(), sim.world.lock_serial(), rt.game.minimal_use_serial);
+        if policy.portal_revision != revision {
+            policy.portal_revision = revision;
+            policy.missed = None;
+        }
         let discoveries = map.discovered().len();
         if !policy.should_scan(here, dest, world, discoveries) {
             return false;
         }
-        // For interiors or walled cities, measure the actual outdoor approach
-        // to the first entrance, never the interior's local coordinates.
-        // Evaluate on the first exterior frame, including the landing frame
-        // before physics reports grounded. Only dispatch from safe footing.
-        if dest.space == here.space && !long_leg(true, here, dest, world) {
-            return false;
-        }
+        let Some((grid, graph)) = nav else { return false };
         let mut route_params = fnv_nav::PathParams {
             open_locked: true,
             ..Default::default()
         };
         let original_goal = dest;
-        let (dest, cur_route_len) = if dest.space == here.space {
-            let euclid = distance(here.pos, dest.pos);
-            let cur_len = nav
-                .and_then(|(grid, graph)| {
-                    route(grid, here, dest, &route_params, graph).ok().map(|p| p.length.max(euclid))
-                })
-                .or(Some(euclid));
-            (dest, cur_len)
-        } else {
-            let Some((grid, graph)) = nav else {
-                return false;
-            };
-            exclude_disabled(grid, graph, &sim.world, &[], &mut route_params);
-            let Ok(path) = route(grid, here, dest, &route_params, graph) else {
-                return false;
-            };
-            let Some(pos) = path.legs.first().and_then(|l| l.door?.door_at) else {
-                return false;
-            };
-            let outdoor_euclid = distance(here.pos, pos);
-            let outdoor_len = path
-                .legs
-                .first()
-                .filter(|l| l.points.len() >= 2)
-                .map(|l| {
-                    l.points
-                        .windows(2)
-                        .map(|w| {
-                            separation(
-                                Place { space: l.space, pos: w[0] },
-                                Place { space: l.space, pos: w[1] },
-                            )
-                        })
-                        .sum::<f32>()
-                        .max(outdoor_euclid)
-                })
-                .or(Some(outdoor_euclid));
-            (
-                Place {
-                    space: here.space,
-                    pos,
-                },
-                outdoor_len,
-            )
+        if dest.space != here.space {
+            // ScriptState holds a standby world outside with_world. Use the
+            // live simulation for enable parents, deleted refs, keys and locks.
+            filter_player_portals(grid, graph, &rt.game, &sim.world, here, dest, &mut route_params, true);
+        }
+        let Some(world) = map_root(sim.refs, world) else { return false };
+        let Some((dest, child)) = travel_approach(grid, graph, here, dest, &route_params, sim.refs) else {
+            policy.missed = Some((here, original_goal, discoveries));
+            return false;
         };
-        if !long_leg(true, here, dest, world) {
+        let direct = distance(here.pos, dest.pos);
+        if direct <= FT_MIN_SAVINGS {
+            policy.missed = Some((here, original_goal, discoveries));
             return false;
         }
+        // A capped approach cannot supply a length. The straight-line lower
+        // bound still lets us prove a saving against a routed local leg.
+        // Child city coordinates share the map frame. Only compare map
+        // distances there. A local grid walk still requires the actual space.
+        let walk = (here.space == dest.space).then(|| approach(grid, here, dest, &route_params, graph));
+        let on_map = |place: Place| Place { space: Space::World(world), ..place };
+        // A short parent-world leg may still save a substantial walk
+        // through a city gate. Keep the normal savings tests below.
+        if child.is_none() && !long_leg(true, on_map(here), on_map(dest), world)
+            && !matches!(&walk, Some(Err(fnv_nav::PathError::Unreachable { expanded: 4999.. })))
+            && !walk.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|path| path.expanded >= 4999))
+        {
+            policy.missed = Some((here, original_goal, discoveries));
+            return false;
+        }
+        let cur_len = walk.and_then(Result::ok).map_or(direct, |path| path.length.max(direct));
         let Some(play) = self.play.as_deref() else {
             return false;
         };
@@ -349,32 +506,23 @@ impl TravelAid<'_> {
             world,
             here,
             dest,
+            child,
             &policy.used_markers,
             policy.best_remaining,
+            Some(script),
         );
-        // Reject candidates whose Euclidean distance looks closer but whose actual
-        // PGRD route around water, mountains, or walls is longer (MS23/SQ04 guard).
-        let chosen = match (nav, cur_route_len) {
-            (Some((grid, graph)), Some(cur_len)) => {
-                candidates.into_iter().find_map(|(rem, id, landing)| {
-                    let cand = Place {
-                        space: here.space,
-                        pos: landing,
-                    };
-                    let cand_len = route(grid, cand, dest, &route_params, graph).ok()?.length;
-                    if route_improves_by(cur_len, cand_len, FT_MIN_SAVINGS) {
-                        Some((rem, id))
-                    } else {
-                        info!(
-                            "pilot: rejected fast travel to {:?}: route {cur_len:.0} -> {cand_len:.0} (needs >={FT_MIN_SAVINGS:.0}u savings)",
-                            FormId(id)
-                        );
-                        None
-                    }
-                })
-            }
-            _ => None,
-        };
+        let chosen = choose_landing_with_game(
+            grid,
+            graph,
+            &sim.world,
+            script.rt.as_ref().map(|rt| &rt.game),
+            original_goal,
+            &route_params,
+            child,
+            cur_len,
+            candidates,
+        )
+            .filter(|(remaining, _)| policy.best_remaining.is_none_or(|prev| *remaining < prev));
         let Some((remaining, id)) = chosen else {
             policy.missed = Some((here, original_goal, discoveries));
             let marker_count = markers.len();
@@ -423,53 +571,31 @@ fn marker_travel_requires_opt_in_and_long_tamriel_leg() {
     assert!(!long_leg(true, here, dest, 7));
 }
 
-/// [observed: Remastered Oblivion.esm PGRP/PGRR/PGRI flood from
-/// 000133BD and 00007A67] The nearest pair between the 42-point island
-/// and mainland are submerged. Walk/swim normally between them [design].
-pub fn link_niben_bay(grid: &mut fnv_nav::pathgrid::PathGrids, nav: &fnv_nav::NavGraph) -> bool {
-    let p = fnv_nav::PathParams {
-        opens_doors: true,
-        open_locked: true,
-        through_disabled: true,
-        ..Default::default()
-    };
-    let space = Space::World(60);
-    if !grid
-        .portals(&p, nav)
-        .any(|(a, b, id)| id == 0x133bd && a.space == space && b == Space::World(73595))
-    {
-        return false;
-    }
-    let shore = Place {
-        space,
-        pos: [84736., -45056., -184.],
-    };
-    let island = Place {
-        space,
-        pos: [86447.625, -34587.8, -18.],
-    };
-    let linked = grid.link_points(shore, island);
-    info!("pilot: Niben Bay PGRD swim link installed={linked}");
-    linked
+/// Only a resolved, active key-only lock is a hard denial. The simulation
+/// resolves the paired source, the player's live key inventory, and TES4
+/// faction-authorized unkeyed `RequiresKey` door access.
+pub fn requires_missing_key(g: &Game<'_>, door: u32) -> bool {
+    let id = FormId(door);
+    g.is_oblivion() && g.door_locked_against(FormId::PLAYER_REF, id) && key_only_lock(&g.world, id)
 }
 
-/// Returns `true` when an Oblivion load door cannot currently be opened by the player
-/// because either (a) it is already locked at `RequiresKey` (`level >= 100`) without the
-/// key, or (b) its `OnActivate` script checks a `KEYM` item the player does not carry and
-/// executes `Lock` (e.g. `DarkSancWellScript` `0004BCFD` on `0001E550` without `DarkSancWellKey`).
+fn key_only_lock(world: &fnv_sim::World<'_>, id: FormId) -> bool {
+    world.lock_of(id).is_some_and(|lock| {
+        fnv_game::lockpick::Level::of_for_game(lock.level, true)
+            == fnv_game::lockpick::Level::RequiresKey
+    })
+}
+
+/// [hypothesis] Prefer another route when activation may lock a door.
+/// Only the running script can establish whether its condition passes.
 pub fn script_locked_without_key(g: &Game<'_>, door: u32) -> bool {
-    if !g.is_oblivion() {
-        return false;
-    }
+    if !g.is_oblivion() { return false; }
+    if requires_missing_key(g, door) { return true; }
     let id = FormId(door);
-    if g.world.locked_against(FormId::PLAYER_REF, id)
-        && g.world.lock_of(id).is_some_and(|l| {
-            fnv_game::lockpick::Level::of_for_game(l.level, true)
-                == fnv_game::lockpick::Level::RequiresKey
-        })
-    {
-        return true;
-    }
+    activation_may_lock(g, &g.world, id)
+}
+
+fn activation_may_lock(g: &Game<'_>, world: &fnv_sim::World<'_>, id: FormId) -> bool {
     let Some(script) = g.ref_script(id) else {
         return false;
     };
@@ -480,10 +606,9 @@ pub fn script_locked_without_key(g: &Game<'_>, door: u32) -> bool {
         return false;
     }
     let has_key = |k: FormId| {
-        g.world
-            .peek(FormId::PLAYER_REF)
+        world.peek(FormId::PLAYER_REF)
             .and_then(|s| s.inventory.as_ref())
-            .is_some_and(|inv| inv.iter().any(|(item, count)| item == k && count > 0))
+            .is_some_and(|inv| inv.count(k) > 0)
     };
     let missing_key = unit.unit.refs.iter().any(|slot| match *slot {
         fnv_script::unit::RefSlot::Form(k) => {
@@ -494,15 +619,16 @@ pub fn script_locked_without_key(g: &Game<'_>, door: u32) -> bool {
     if !missing_key {
         return false;
     }
-    unit.unit.source.as_deref().is_some_and(|src| {
-        let low = src.to_ascii_lowercase();
-        low.contains("getitemcount") && (low.contains("lock 100") || low.contains("\tlock ") || low.contains("\nlock "))
-    })
+    let mut calls = std::collections::BTreeMap::new();
+    let activation = fnv_script::ir::Program {
+        blocks: unit.program.blocks.iter().filter(|b| b.event == fnv_game::game::event::ON_ACTIVATE).cloned().collect(),
+        ..Default::default()
+    };
+    fnv_game::intro::calls(&activation, &mut calls);
+    ["GetItemCount", "Lock"].iter().all(|name| g.data.table.by_name(name).is_some_and(|op| calls.contains_key(&op)))
 }
 
-/// Excludes disabled portals and, whenever an alternate route exists to `goal`, also
-/// excludes key-gated scripted doors the player currently lacks the key for (such as
-/// `DarkSancWellRef` `0001E550` when the player lacks `DarkSancWellKey`).
+/// A forced search may approach a pickable door, but cannot erase a hard denial.
 pub fn exclude_unusable_oblivion_doors(
     grid: &fnv_nav::pathgrid::PathGrids,
     nav: &fnv_nav::NavGraph,
@@ -512,35 +638,124 @@ pub fn exclude_unusable_oblivion_doors(
     pending: &[(u32, u32)],
     params: &mut fnv_nav::PathParams,
 ) {
-    exclude_disabled(grid, nav, &g.world, pending, params);
-    if !g.is_oblivion() || from.space == goal.space {
+    if !g.is_oblivion() {
+        exclude_disabled(grid, nav, &g.world, pending, params);
         return;
     }
+    filter_player_portals(grid, nav, g, &g.world, from, goal, params, false);
+}
+
+/// Resolve live admission once for the forward portal chain and the reverse
+/// travel search. Keep dormant edges in PathGrids so scripts can reopen them.
+/// A prospective map landing must not rely on picking a lock after the jump.
+#[allow(clippy::too_many_arguments)]
+fn filter_player_portals(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    game: &Game<'_>,
+    world: &fnv_sim::World<'_>,
+    from: Place,
+    goal: Place,
+    params: &mut fnv_nav::PathParams,
+    travel: bool,
+) {
+    let secondary = player_portal_policy(grid, nav, game, world, from, goal, params, travel);
+    // Match NavGraph's Minimal Use rule. Only relax preferences when there
+    // is no ordinary way through. Hard refusals survive every retry.
+    if !secondary.is_empty() {
+        let mut ordinary = params.clone();
+        ordinary.refused_doors.extend(&secondary);
+        if crate::navmesh::find_portal_chain(grid, nav, from, goal, &ordinary).is_some() {
+            params.refused_doors.extend(secondary);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn player_portal_policy(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    game: &Game<'_>,
+    world: &fnv_sim::World<'_>,
+    from: Place,
+    goal: Place,
+    params: &mut fnv_nav::PathParams,
+    travel: bool,
+) -> Vec<u32> {
     let all = fnv_nav::PathParams {
         open_locked: true,
         through_disabled: true,
+        through_minimal_use: true,
         ..Default::default()
     };
-    let key_blocked: Vec<u32> = grid
-        .portals(&all, nav)
-        .filter_map(|(_, _, id)| {
-            (!params.refused_doors.contains(&id)
-                && !pending.iter().any(|&(_, d)| d == id)
-                && script_locked_without_key(g, id))
-            .then_some(id)
-        })
-        .collect();
-    if key_blocked.is_empty() {
-        return;
+    let mut secondary = Vec::new();
+    for (_, _, edge) in grid.portal_edges(&all, nav) {
+        let id = FormId(edge.door);
+        let Some(placed) = world.placed.get(id) else {
+            params.refused_doors.push(edge.door);
+            continue;
+        };
+        let locked = game.door_locked_against_in(world, FormId::PLAYER_REF, id);
+        // A landing need not link back, but an authored XTEL must still
+        // resolve. An ACTI with XTEL has no default door activation.
+        if !world.present(id)
+            || placed.teleport.is_some_and(|tp| !world.present(tp.door))
+            || world.forms.sig(placed.base) != Some(*b"DOOR")
+            || placed.parent_activate_only
+            || game.activation_refused(id)
+            || game.player_interaction_disabled(id)
+            || (locked && (travel || key_only_lock(world, id)))
+        {
+            params.refused_doors.push(edge.door);
+            continue;
+        }
+        if !locked && (nav.door_locks.contains_key(&edge.door)
+            || nav.door_locks.contains_key(&edge.to_door))
+        {
+            params.owned_doors.push(edge.door);
+        }
+        if from.space == goal.space {
+            continue;
+        }
+        let minimal = game.extra.get(&id).and_then(|e| e.minimal_use).unwrap_or_else(|| {
+            nav.minimal_use_doors.contains(&edge.door)
+                || world.forms.get(placed.base).is_some_and(|base| {
+                    matches!(&base.data, fnv_sim::forms::BaseData::Door(d) if d.minimal_use)
+                })
+        });
+        let scripted = activation_may_lock(game, world, id);
+        if travel && scripted {
+            params.refused_doors.push(edge.door);
+        } else if scripted || (minimal && !params.through_minimal_use) {
+            secondary.push(edge.door);
+        }
     }
-    // Only pre-exclude key-gated doors if an alternate portal chain to `goal` exists
-    // (allowing `open_locked: true` for pickable alternate doors like Abandoned House).
-    let mut probe = params.clone();
-    probe.open_locked = true;
-    probe.refused_doors.extend(key_blocked.iter().copied());
-    if crate::navmesh::find_portal_chain(grid, nav, from, goal, &probe).is_some() {
-        params.refused_doors.extend(key_blocked);
+    // Evaluate non-portal hinged doors indexed in `nav.door_locks` using the exact
+    // same live authorization check so faction-authorized hinges (which stay physically
+    // locked by design) are admitted while unauthorized/script-locked hinges stay blocked.
+    for &door in nav.door_locks.keys() {
+        let id = FormId(door);
+        let Some(placed) = world.placed.get(id) else {
+            continue;
+        };
+        if placed.teleport.is_some() || world.forms.sig(placed.base) != Some(*b"DOOR") {
+            continue;
+        }
+        let locked = game.door_locked_against_in(world, FormId::PLAYER_REF, id);
+        if !world.present(id)
+            || placed.parent_activate_only
+            || game.activation_refused(id)
+            || game.player_interaction_disabled(id)
+            || (locked && (travel || key_only_lock(world, id)))
+        {
+            if !params.refused_doors.contains(&door) {
+                params.refused_doors.push(door);
+            }
+        } else if !locked && !params.owned_doors.contains(&door) {
+            params.owned_doors.push(door);
+        }
     }
+    secondary
 }
 
 /// Computes desired swim pitch (radians, positive up / negative down) so the Oblivion
@@ -601,11 +816,72 @@ pub fn route(
     params: &fnv_nav::PathParams,
     nav: &fnv_nav::NavGraph,
 ) -> Result<fnv_nav::Path, fnv_nav::PathError> {
-    let chain = crate::navmesh::find_portal_chain(grid, nav, from, goal, params)
-        .ok_or(fnv_nav::PathError::Unreachable { expanded: 0 })?;
+    let (chain_opt, expanded) =
+        crate::navmesh::find_portal_chain_with_stats(grid, nav, from, goal, params);
+    let Some(mut chain) = chain_opt else {
+        let all_params = fnv_nav::PathParams {
+            open_locked: true,
+            through_disabled: true,
+            ..Default::default()
+        };
+        let usable_out = grid.outgoing(from.space, params, nav).count();
+        let raw_out = grid
+            .portals(&all_params, nav)
+            .filter(|(p, _, _)| p.space == from.space)
+            .count();
+        let raw_in = grid
+            .portals(&all_params, nav)
+            .filter(|(_, dst, _)| *dst == goal.space)
+            .count();
+        debug!(
+            "pilot route: no portal chain {:?} -> {:?} (expanded={expanded}, usable_out={usable_out}, raw_out={raw_out}, raw_in={raw_in})",
+            from.space,
+            goal.space
+        );
+        return Err(fnv_nav::PathError::Unreachable { expanded });
+    };
+    compare_world_gates(grid, nav, from, goal, params, &mut chain);
+    // Two interiors can have several reciprocal loads on separate floors.
+    // A cheap return-only exit on another component must not hide the
+    // reachable door. As with every portal, replan on the loaded landing.
+    if let [(dst, first)] = chain.as_mut_slice() {
+        if matches!((from.space, *dst), (Space::Interior(_), Space::Interior(_))) {
+            crate::navmesh::bridge::reachable_exit(grid, nav, from, *dst, first, params);
+        }
+    }
     let next = |i: usize| chain.get(i).and_then(|(_, d)| d.door_at).unwrap_or(goal.pos);
     let target = Place { space: from.space, pos: next(0) };
-    let mut path = approach(grid, from, target, params, nav)?;
+    // The space-level chain is empty for a local hatch. Local approach
+    // ignores XTEL and may append an unreachable goal to its nearest point.
+    // Never accept that chord across levels when the grid has a distinct
+    // goal floor (128 is the interior PGRD snap tolerance).
+    let walk = approach(grid, from, target, params, nav);
+    if from.space == goal.space && matches!(from.space, Space::Interior(_)) {
+        let retry = match &walk {
+            Err(fnv_nav::PathError::Unreachable { .. }) => grid.outgoing(from.space, params, nav)
+                .any(|(dst, _)| dst == from.space),
+            Ok(path) => path.legs.last().and_then(|leg| leg.points.iter().rev().nth(1))
+                .is_some_and(|p| (p[2] - goal.pos[2]).abs() > 128.)
+                && grid.nearest_connected_in_space(goal, 1024.)
+                    .is_some_and(|p| (p.pos[2] - goal.pos[2]).abs() <= 128.),
+            _ => false,
+        };
+        if retry {
+            // Search snapped door edges with the caller's full access policy,
+            // restricting this retry to the original interior.
+            let mut local = params.clone();
+            local.refused_doors.extend(grid.outgoing(from.space, params, nav)
+                .filter_map(|(dst, d)| (dst != from.space).then_some(d.door)));
+            return grid.route(from, goal, &local, nav);
+        }
+    }
+    let mut path = match walk {
+        Ok(path) => path,
+        Err(err) if !chain.is_empty() && !grid.same_subspace_places(from, target) => {
+            return reroute_isolated_exit(grid, nav, from, goal, params, chain[0].1.door, err);
+        }
+        Err(err) => return Err(err),
+    };
     for (i, &(space, door)) in chain.iter().enumerate() {
         path.legs[i].door = Some(door);
         let end = next(i + 1);
@@ -616,6 +892,115 @@ pub fn route(
         });
     }
     Ok(path)
+}
+
+/// A straight-line estimate behind a city wall can hide a long walk around
+/// water or cliffs. Compare parallel gates using both local PGRD legs before
+/// the pilot queues the crossing, including when starting inside a building.
+fn compare_world_gates(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    mut at: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    chain: &mut [(Space, fnv_nav::graph::DoorEdge)],
+) {
+    for i in 0..chain.len() {
+        let (space, current) = chain[i];
+        if matches!((at.space, space), (Space::World(_), Space::World(_))) {
+            let end = Place {
+                space,
+                pos: chain
+                    .get(i + 1)
+                    .and_then(|(_, d)| d.door_at)
+                    .unwrap_or(goal.pos),
+            };
+            let gates = || {
+                grid.outgoing(at.space, params, nav)
+                    .filter(|(dst, d)| *dst == space && d.door_at.is_some())
+            };
+            if gates().nth(1).is_some() {
+                let best = gates()
+                    .filter_map(|(_, door)| {
+                        let locked = crate::navmesh::portal_locked(nav, params, door);
+                        if locked && !params.open_locked {
+                            return None;
+                        }
+                        let exit = Place {
+                            space: at.space,
+                            pos: door.door_at?,
+                        };
+                        let landing = Place {
+                            space,
+                            pos: door.arrival,
+                        };
+                        let before = approach(grid, at, exit, params, nav).ok()?;
+                        let after = approach(grid, landing, end, params, nav).ok()?;
+                        Some((locked, before.length + after.length, door))
+                    })
+                    .min_by(|a, b| {
+                        a.0.cmp(&b.0)
+                            .then(a.1.total_cmp(&b.1))
+                            .then(a.2.door.cmp(&b.2.door))
+                    });
+                chain[i].1 = best.map_or(current, |(_, _, door)| door);
+            }
+        }
+        at = Place {
+            space,
+            pos: chain[i].1.arrival,
+        };
+    }
+}
+
+/// [design] Only pay for replanning when a static chain starts across an
+/// unreachable subspace boundary. Check every replacement leg to avoid
+/// committing the player to an exit that fails on the next landing.
+fn reroute_isolated_exit(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    exit: u32,
+    original: fnv_nav::PathError,
+) -> Result<fnv_nav::Path, fnv_nav::PathError> {
+    let mut blocked = vec![(0, exit)];
+    // [design] Bound repeated graph searches on broken plugin networks.
+    'retry: for _ in 0..16 {
+        let (Some(chain), _) = crate::navmesh::portal_chain_avoiding(
+            grid, nav, from, goal, params, &blocked,
+        ) else { break };
+        let mut at = from;
+        let mut via = 0;
+        let mut path: Option<fnv_nav::Path> = None;
+        for (space, door) in chain {
+            let Some(pos) = door.door_at else { return Err(original) };
+            let Ok(mut walk) = approach(grid, at, Place { space: at.space, pos }, params, nav) else {
+                blocked.push((via, door.door));
+                continue 'retry;
+            };
+            walk.legs[0].door = Some(door);
+            if let Some(path) = &mut path {
+                path.length += walk.length;
+                path.expanded += walk.expanded;
+                path.legs.extend(walk.legs);
+            } else {
+                path = Some(walk);
+            }
+            at = Place { space, pos: door.arrival };
+            via = door.door;
+        }
+        if let Some(mut path) = path {
+            let last = approach(grid, at, goal, params, nav)?;
+            path.length += last.length;
+            path.expanded += last.expanded;
+            path.goal_snap = last.goal_snap;
+            path.legs.extend(last.legs);
+            return Ok(path);
+        }
+    }
+    Err(original)
 }
 
 pub(crate) fn approach(
@@ -632,8 +1017,16 @@ pub(crate) fn approach(
         match grid.local_approach(start, end, params, nav) {
             Err(e @ fnv_nav::PathError::NoTriangle { which, .. }) => {
                 // Direct short-range door/goal reach inside an ungridded alcove (e.g. 124.6u
-                // to exit door 0x000C50A5 in ImperialSewerSystemSE): no PGRD snap needed.
-                if from.space == goal.space && separation(from, goal) <= 320.0 {
+                // to exit door 0x000C50A5 in ImperialSewerSystemSE): no PGRD snap needed,
+                // while strictly respecting TES4 `SBSP` SubSpace isolation!
+                if from.space == goal.space
+                    && separation(from, goal) <= 320.0
+                    && fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(
+                        grid.subspaces_in(from.space),
+                        from.pos,
+                        goal.pos,
+                    )
+                {
                     return Ok(fnv_nav::Path {
                         legs: vec![fnv_nav::Leg {
                             space: from.space,
@@ -664,7 +1057,14 @@ pub(crate) fn approach(
                 } else {
                     *point = grid
                         .nearest_point_any(*point)
-                        .or_else(|| exterior_snap(*point, grid.enabled_points()))
+                        .or_else(|| {
+                            exterior_snap(
+                                *point,
+                                grid.enabled_points().filter(|&q| {
+                                    grid.segment_respects_subspaces_places(*point, q)
+                                }),
+                            )
+                        })
                         .ok_or(e)?;
                 }
             }
@@ -701,13 +1101,16 @@ pub fn collect_openable_doors_from_refs(
     }
     let mut out = Vec::new();
     for ref_id in loaded_refs {
-        if secret_door(game, ref_id) {
-            continue;
-        }
         let Some(r) = game.world.placed.get(FormId(ref_id)) else {
             continue;
         };
-        if game.world.forms.sig(r.base) == Some(*b"DOOR") {
+        if game.world.forms.sig(r.base) == Some(*b"DOOR")
+            && game.world.is_enabled(FormId(ref_id)) == Ok(true)
+            && !game.door_locked_against(FormId::PLAYER_REF, FormId(ref_id))
+            && game.ref_script(FormId(ref_id)).is_none()
+            && !game.parent_activate_only(FormId(ref_id))
+            && !game.activation_refused(FormId(ref_id))
+        {
             out.push(ref_id);
         }
     }
@@ -730,7 +1133,7 @@ pub fn route_with_mode(
     phys: &mut nvf_play::phys::PhysState,
     nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
     exclude_refs: &[u32],
-) -> Result<(fnv_nav::Path, &'static str), fnv_nav::PathError> {
+) -> Result<(RouteProgress, &'static str), RouteFailure> {
     let mode = crate::nav::current_oblivion_nav_mode();
     let res = match nav_cache {
         Some(cache) => route_for_mode(mode, grid, from, goal, params, nav, phys, Some(cache), exclude_refs),
@@ -750,8 +1153,366 @@ pub fn route_with_mode(
             path.length
         );
     }
-    res
+    let (path, source) = res?;
+    if mode == crate::nav::OblivionNavMode::Hybrid {
+        let mut queue = PlannedPortalQueue::default();
+        let progress = routing::executable(&mut queue, path, from, goal, grid, params, phys, exclude_refs)?;
+        return Ok((progress, source));
+    }
+    Ok((RouteProgress::Complete(path), source))
 }
+
+// [design] A nearest grid point can be on the balcony above a stair
+// landing. Reattach only to one of the next two authored points, never
+// the unsnapped goal. Require continuous body clearance to the new join.
+fn rejoin_stair_descent(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    path: &mut fnv_nav::Path,
+    phys: &mut nvf_play::phys::PhysState,
+) {
+    let Some(leg) = path.legs.first_mut() else { return };
+    let Some(p) = phys.player.as_ref().map(|c| c.params) else { return };
+    let [feet, seed, ..] = leg.points.as_slice() else { return };
+    let rise = seed[2] - feet[2];
+    if !matches!(leg.space, Space::Interior(_))
+        || rise <= p.stair_step_height.max(p.step_height)
+        || rise <= distance(*feet, *seed) * p.max_slope_deg.to_radians().tan()
+        || !leg.door_stops.is_empty() || !leg.hops.is_empty()
+    {
+        return;
+    }
+    let start = Place { space: leg.space, pos: *feet };
+    for i in 2..leg.points.len().saturating_sub(1).min(4) {
+        let next = Place { pos: leg.points[i], ..start };
+        let join = separation(start, next);
+        if next.pos[2] >= feet[2] || join > fnv_nav::path::SNAP_RADIUS
+            || !grid.segment_respects_subspaces_places(start, next)
+            || !safe_walk(phys, *feet, next.pos)
+        {
+            continue;
+        }
+        let old: f32 = leg.points[..=i].windows(2)
+            .map(|pair| Vec3::from_array(pair[0]).distance(pair[1].into())).sum();
+        path.length = (path.length - old).max(0.) + join;
+        path.start_snap = join;
+        leg.points.drain(1..i);
+        break;
+    }
+}
+
+// [design] An exterior grid can sit on a deck above the player. Connect
+// nearby banks through loaded water without changing the authored graph.
+fn swim_route(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    phys: &mut nvf_play::phys::PhysState,
+    from: Place,
+    goal: Place,
+) -> Option<fnv_nav::Path> {
+    let Space::World(world) = from.space else {
+        return None;
+    };
+    if goal.space != from.space
+        || world != phys.worldspace
+        || phys.space != nvf_play::phys::cells::Space::Exterior
+        || !phys.ready_at(goal.pos)
+        || distance(from.pos, goal.pos) > fnv_world::CELL_SIZE * 2.
+    {
+        return None;
+    }
+    let p = phys.player.as_ref()?.params;
+    let surface = phys.world.water_surface_for(goal.pos)?;
+    let float = surface - p.float_depth;
+    if goal.pos[2] > surface + p.height * 0.5 || from.pos[2] > surface + p.stair_step_height {
+        return None;
+    }
+    let filter = player_filter(phys);
+    let same_space = |a, b| {
+        grid.segment_respects_subspaces_places(Place { pos: a, ..from }, Place { pos: b, ..from })
+    };
+    let wet = |phys: &nvf_play::phys::PhysState, at| {
+        phys.ready_at(at) && phys.world.water_surface_for(at) == Some(surface)
+    };
+    let directions = || (0..12).map(|i| (i as f32 * std::f32::consts::FRAC_PI_6).sin_cos());
+    let deep = |phys: &mut nvf_play::phys::PhysState, at: [f32; 3]| {
+        let origin = [at[0], at[1], surface.max(at[2]) + p.step_height];
+        phys.world
+            .queries_no_hitvol()
+            .ray(
+                origin,
+                [0., 0., -1.],
+                origin[2] - surface + p.wade_depth,
+                &filter,
+            )
+            .is_none()
+    };
+    // Sample to wading depth in short spokes. Only keep an entry or
+    // exit connected by the same floor and capsule checks as walking.
+    let bank = |phys: &mut nvf_play::phys::PhysState, at: [f32; 3]| {
+        if !wet(phys, at) {
+            return None;
+        }
+        if at[2] <= surface - p.swim_depth || deep(phys, at) {
+            return Some([at[0], at[1], at[2].min(float)]);
+        }
+        let foot = supported(phys, at, p.step_height, p.height)?;
+        if at == from.pos && (foot[2] - at[2]).abs() > p.stair_step_height {
+            return None;
+        }
+        for (x, y) in directions() {
+            for n in 1..=64 {
+                let d = n as f32 * 24.;
+                let pt = [at[0] + x * d, at[1] + y * d, float];
+                if !wet(phys, pt) {
+                    break;
+                }
+                if deep(phys, pt) {
+                    if same_space(at, pt) && safe_walk(phys, foot, pt) {
+                        return Some(pt);
+                    }
+                    break;
+                }
+            }
+        }
+        None
+    };
+    // Keep ordinary short walks on the same bank. There must be a
+    // distinct swimming leg rather than two walks to the same waterline.
+    let start = bank(phys, from.pos)?;
+    let end = bank(phys, goal.pos)?;
+    if distance(start, end) < p.radius * 2. {
+        return None;
+    }
+    let clear = |phys: &mut nvf_play::phys::PhysState, a: [f32; 3], b: [f32; 3]| {
+        let steps = (distance(a, b) / 64.).ceil().max(1.) as usize;
+        same_space(a, b)
+            && (0..=steps).all(|n| {
+                wet(
+                    phys,
+                    Vec3::from_array(a)
+                        .lerp(b.into(), n as f32 / steps as f32)
+                        .to_array(),
+                )
+            })
+            && phys
+                .world
+                .queries_no_hitvol()
+                .sweep_capsule(a, b, p.radius, p.height, &filter)
+                .is_none()
+    };
+    // A pier or boulder may obstruct the straight swim at either bank.
+    let turns = |phys: &mut nvf_play::phys::PhysState, at: [f32; 3]| {
+        std::iter::once(at)
+            .chain(directions().filter_map(|(x, y)| {
+                let pt = [at[0] + x * 512., at[1] + y * 512., at[2]];
+                clear(phys, at, pt).then_some(pt)
+            }))
+            .collect::<Vec<_>>()
+    };
+    let mut points = vec![from.pos, start];
+    if !clear(phys, start, end) {
+        let a = turns(phys, start);
+        let b = turns(phys, end);
+        let (a, b) = a
+            .iter()
+            .flat_map(|&x| b.iter().map(move |&y| (x, y)))
+            .find(|&(x, y)| clear(phys, x, y))?;
+        points.extend([a, b]);
+    }
+    points.extend([end, goal.pos]);
+    points.dedup_by(|a, b| distance(*a, *b) < 1.);
+    if points.len() < 2 {
+        return None;
+    }
+    Some(fnv_nav::Path {
+        length: points
+            .windows(2)
+            .map(|w| Vec3::from_array(w[0]).distance(w[1].into()))
+            .sum(),
+        legs: vec![fnv_nav::Leg {
+            space: from.space,
+            points,
+            corridor: vec![],
+            door: None,
+            door_stops: vec![],
+            hops: vec![],
+        }],
+        expanded: 0,
+        start_snap: 0.,
+        goal_snap: 0.,
+    })
+}
+
+/// Keep authored edges in Classic mode, but retry a blocked interior
+/// approach with live player-width clearance. Do not turn a failed search
+/// into a direct chord, remove a collider, or skip a door stop.
+fn clear_interior_route(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    phys: &mut nvf_play::phys::PhysState,
+    path: &mut fnv_nav::Path,
+) {
+    use fnv_nav::pathgrid::EdgePolicy;
+    let [leg] = path.legs.as_slice() else { return };
+    let Space::Interior(_) = leg.space else {
+        return;
+    };
+    if leg.door.is_some()
+        || !leg.door_stops.is_empty()
+        || !leg.hops.is_empty()
+        || leg.points.len() < 4
+        || phys.world.fixed_bounds().is_none()
+    {
+        return;
+    }
+    let Some(p) = phys.player.as_ref().map(|c| c.params) else {
+        return;
+    };
+    let filter = player_filter(phys);
+    let queries = phys.world.queries_no_hitvol();
+    let blocked = |a: [f32; 3], b: [f32; 3]| {
+        let lift = p.stair_step_height.max(p.step_height);
+        let raise = |v: [f32; 3]| [v[0], v[1], v[2] + lift];
+        // Test level edges at torso height. A stair riser isn't a wall.
+        (a[2] - b[2]).abs() <= p.skin + 1.0
+            && distance(a, b) > p.skin
+            && queries
+                .sweep_capsule(
+                    raise(a),
+                    raise(b),
+                    p.radius + p.skin,
+                    p.height - lift,
+                    &filter,
+                )
+                .is_some()
+    };
+    let points = &leg.points;
+    // Leave the off-grid joins (notably the interaction endpoint) alone.
+    if !points[1..points.len() - 1]
+        .windows(2)
+        .any(|pair| blocked(pair[0], pair[1]))
+    {
+        return;
+    }
+    let mut local = params.clone();
+    local.doors = false;
+    local.max_expanded = local.max_expanded.min(4999);
+    let at = |pos| Place {
+        space: leg.space,
+        pos,
+    };
+    let Ok(mut alternate) = grid.find_path_with_policy(
+        at(points[0]),
+        at(points[points.len() - 1]),
+        &local,
+        nav,
+        |a, b| {
+            if blocked(a.pos, b.pos) {
+                EdgePolicy::Block
+            } else {
+                EdgePolicy::Allow
+            }
+        },
+    ) else {
+        return;
+    };
+    let replacement = &alternate.legs[0].points;
+    if replacement
+        .windows(2)
+        .all(|pair| safe_walk(phys, pair[0], pair[1]))
+    {
+        alternate.goal_snap = path.goal_snap;
+        *path = alternate;
+    }
+}
+
+/// A load door's pivot can be above its usable surface. Keep the pivot for
+/// facing, but validate the walk to the last anchor and the interaction there
+/// separately. The return XTEL must put us on this floor, not a balcony.
+fn valid_exterior_approach(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    from: Place,
+    goal: Place,
+    path: &mut fnv_nav::Path,
+    phys: &mut nvf_play::phys::PhysState,
+    exclude: &[u32],
+) -> bool {
+    let first = &path.legs[0];
+    let subs = grid.subspaces_in(from.space);
+    let valid = |phys: &mut _, points: &[_], end| {
+        crate::steering::verified_exterior_links(
+            Some(phys), from.pos, points, end, exclude, subs, Some((grid, from.space)),
+        )
+    };
+    let end = first.door.and_then(|d| d.door_at).unwrap_or(goal.pos);
+    if valid(phys, &first.points, end) {
+        return true;
+    }
+    if first.door.is_none() {
+        return matches!(
+            first.points.as_slice(),
+            [approach @ .., anchor, last]
+                if *last == goal.pos
+                    && crate::steering::deferred_unloaded_goal_snap(
+                        phys, grid, from.space, *anchor, goal.pos, subs,
+                    )
+                    && valid(phys, approach, *anchor)
+        );
+    }
+    let (Some(door), Some(dest), [approach @ .., anchor, pivot]) =
+        (first.door, path.legs.get(1), first.points.as_slice())
+    else {
+        return false;
+    };
+    let Some(landing) = grid.reciprocal_landing(from.space, dest.space, door) else {
+        return false;
+    };
+    if door.door_at != Some(*pivot) || !valid(phys, approach, *anchor) {
+        return false;
+    }
+    // Keep the authored transfer and the validated prefix. A projected
+    // stand replaces only the terminal walking point. If unavailable,
+    // retain the existing test for direct contact from the anchor.
+    if crate::navmesh::bridge::door_component_connected(grid, from, Place { space: from.space, pos: *anchor }) {
+        if let Some(stand) = crate::navmesh::bridge::exterior_door_stand(
+            phys, grid, Place { space: from.space, pos: *pivot }, FormId(door.door), landing, *anchor,
+        ) {
+            *path.legs[0].points.last_mut().unwrap() = stand.pos;
+            return true;
+        }
+    }
+    let run = distance(*anchor, *pivot);
+    if !(64.0..LOAD_DOOR_MAX_DZ).contains(&(pivot[2] - anchor[2]))
+        || (landing[2] - anchor[2]).abs() > 64.
+        || !(1.0..=DOOR_APPROACH_RUN).contains(&run)
+        || !phys.ready_at(*anchor) || !phys.ready_at(*pivot)
+        || !fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(subs, *anchor, *pivot)
+        || !fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(subs, *anchor, landing)
+        || !crate::steering::los_walkable_clear(phys, *anchor, landing, exclude)
+    {
+        return false;
+    }
+    let mut filter = crate::steering::static_nav_filter(&[], &[]);
+    filter.no_dynamic = false;
+    // Require the first chest-height hit within activation range to be
+    // this leaf. A clear ray under a balcony is insufficient.
+    let eye = [anchor[0], anchor[1], anchor[2] + 60.];
+    let dir = [(pivot[0] - anchor[0]) / run, (pivot[1] - anchor[1]) / run, 0.];
+    phys.world.queries_no_hitvol().ray(eye, dir, 128., &filter).is_some_and(|hit| {
+        matches!(hit.owner, fnv_phys::Owner::Ref { form_id, .. } if form_id == door.door)
+    })
+}
+
+mod routing;
+pub mod motion_trace;
+mod traversal;
+pub use traversal::{LinkAction, Traversal};
+pub(crate) mod regional;
+pub use routing::{check_water, moving_actor_pose, BlockCause, RouteFailure, RouteProgress, TargetMotion};
+pub(crate) mod exterior;
+mod joins;
+pub use exterior::ExteriorTravel;
+use exterior::{road_prefix, terrain_alternate, terrain_traverse};
 
 /// Deterministic mode-explicit version of [`route_with_mode`] for head-to-head tests and trials.
 #[allow(clippy::too_many_arguments)]
@@ -765,22 +1526,149 @@ pub fn route_for_mode(
     phys: &mut nvf_play::phys::PhysState,
     nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
     exclude_refs: &[u32],
-) -> Result<(fnv_nav::Path, &'static str), fnv_nav::PathError> {
+) -> Result<(fnv_nav::Path, &'static str), RouteFailure> {
+    route_local(mode, grid, from, goal, params, nav, phys, nav_cache, exclude_refs, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn route_local(
+    mode: crate::nav::OblivionNavMode,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    nav: &fnv_nav::NavGraph,
+    phys: &mut nvf_play::phys::PhysState,
+    mut nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
+    exclude_refs: &[u32],
+    exit: Option<PlannedPortalStep>,
+) -> Result<(fnv_nav::Path, &'static str), RouteFailure> {
+    let allowed = routing::exclusions(exclude_refs, params);
+    let exclude_refs = allowed.as_ref();
     use crate::nav::OblivionNavMode;
-    match mode {
-        OblivionNavMode::ClassicPgrd => route(grid, from, goal, params, nav).map(|p| (p, "classic_pgrd")),
-        OblivionNavMode::Hybrid => {
+    let (mut path, source) = match mode {
+        OblivionNavMode::ClassicPgrd => {
+            let walk = route(grid, from, goal, params, nav);
+            match swim_route(grid, phys, from, goal) {
+                Some(path) if !walk.as_ref().is_ok_and(|w| w.length <= path.length) => Ok((path, "swim")),
+                _ => walk.map(|p| (p, "classic_pgrd")).map_err(RouteFailure::Native),
+            }
+        }
+        OblivionNavMode::Hybrid | OblivionNavMode::RuntimeNavMesh
+            if crate::navmesh::bridge::submerged(phys, from, goal) =>
+        {
+            crate::navmesh::bridge::dive(grid, nav, from, goal, params, phys)
+                .map(|p| (p, "swim_bridge"))
+                .ok_or(RouteFailure::NoValidApproach { which: "goal", at: goal.pos })
+        }
+        OblivionNavMode::Hybrid => 'hybrid: {
             let has_phys = phys.world.fixed_bounds().is_some();
             match route(grid, from, goal, params, nav) {
                 Ok(mut path) => {
+                    if matches!(from.space, Space::World(_)) {
+                        let valid = |p: &mut fnv_nav::Path, phys: &mut nvf_play::phys::PhysState| {
+                            // A queued exit is still a real XTEL. Supply the paired
+                            // landing to the same stance validator as an unqueued
+                            // path, retaining only the verified walking points.
+                            let attach = exit.filter(|_| p.legs.len() == 1 && p.legs[0].door.is_none());
+                            if let Some(step) = attach {
+                                p.legs[0].door = Some(step.door);
+                                p.legs.push(fnv_nav::Leg {
+                                    space: step.to_space, points: vec![step.door.arrival],
+                                    corridor: vec![], door: None, door_stops: vec![], hops: vec![],
+                                });
+                            }
+                            let valid = valid_exterior_approach(grid, from, goal, p, phys, exclude_refs)
+                                || (crate::navmesh::bridge::repair_grade(phys, grid, p, params)
+                                    && valid_exterior_approach(grid, from, goal, p, phys, exclude_refs));
+                            if attach.is_some() {
+                                p.legs.pop();
+                                p.legs[0].door = None;
+                            }
+                            valid
+                        };
+                        if !valid(&mut path, phys) && !crate::navmesh::repair_exterior_slope(
+                            &mut path, from, goal, phys, exclude_refs, grid.subspaces_in(from.space),
+                            params.max_expanded,
+                        ) {
+                            // Search actual edges, including permitted XTELs that
+                            // leave and re-enter the same world on a different island.
+                            path = match routing::strict_retry(grid, nav, from, goal, params, |retry| {
+                                // An exit already in activation reach needs no walk
+                                // to its elevated pivot or its distant grid anchor.
+                                // The player stays on this side of the subspace.
+                                let first = &mut retry.legs[0];
+                                if has_phys && first.door.is_some_and(|door| {
+                                    door.door_at.is_some_and(|at| {
+                                        distance(from.pos, at) <= 48.
+                                            && (from.pos[2] - at[2]).abs() <= 96.
+                                            && crate::steering::interaction_clear(
+                                                phys, from.pos, at, Some(fnv_sim::FormId(door.door)),
+                                            )
+                                    })
+                                }) {
+                                    first.points.truncate(1);
+                                }
+                                valid(retry, phys)
+                            }) {
+                                Ok(path) => path,
+                                Err(e) => {
+                                    // Preserve a failed seed join independently of the
+                                    // strict search's component rejection.
+                                    if let Some(pair) = path.legs[0].points.get(..2) {
+                                        if phys.ready_at(pair[0]) && phys.ready_at(pair[1])
+                                            && !crate::steering::verified_exterior_links(Some(phys),
+                                                pair[0], &[], pair[1], exclude_refs,
+                                                grid.subspaces_in(from.space), Some((grid, from.space)))
+                                        {
+                                            debug!("invalid start connector, retry: {e:?}");
+                                            break 'hybrid Err(RouteFailure::connector([pair[0], pair[1]], e));
+                                        }
+                                    }
+                                    break 'hybrid Err(e);
+                                }
+                            };
+                        }
+                    }
                     if has_phys {
                         if let Some(leg0) = path.legs.first_mut() {
-                            if leg0.space == from.space && leg0.points.len() > 2 {
-                                leg0.points = crate::steering::shortcut_waypoints(
-                                    phys,
-                                    &leg0.points,
-                                    exclude_refs,
-                                );
+                            if leg0.space == from.space {
+                                let leg0_subs = grid.subspaces_in(from.space);
+                                if leg0.points.len() > 2 {
+                                    leg0.points = crate::steering::shortcut_waypoints_in_subspaces(
+                                        phys,
+                                        &leg0.points,
+                                        exclude_refs,
+                                        leg0_subs,
+                                    );
+                                }
+                                // Proactive first-leg obstacle validation (`Hybrid` RC-7):
+                                // inspect the first ~800u of `leg0` against live collision and
+                                // splice a local tiled RuntimeNavMesh detour immediately if a
+                                // furniture/counter/rock obstacle blocks a static PGRD leg,
+                                // while strictly respecting `SBSP` SubSpace boundaries!
+                                let allow_local_phys = matches!(from.space, Space::Interior(_))
+                                    || distance(from.pos, goal.pos)
+                                        <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE;
+                                if allow_local_phys && !leg0.points.is_empty() {
+                                    if let Some(cache) = nav_cache.as_deref_mut() {
+                                        let deferred = cache.total_budget_deferrals;
+                                        splice_blocked_pilot_leg0(
+                                            from.space,
+                                            from.pos,
+                                            &mut leg0.points,
+                                            phys,
+                                            cache,
+                                            exclude_refs,
+                                            leg0_subs,
+                                        );
+                                        if crate::navmesh::planning_door()
+                                            && cache.total_budget_deferrals != deferred
+                                        {
+                                            return Err(RouteFailure::Pending("door connector tile"));
+                                        }
+                                    }
+                                }
                                 path.length = path
                                     .legs
                                     .iter()
@@ -793,26 +1681,88 @@ pub fn route_for_mode(
                             }
                         }
                     }
-                    Ok((path, "hybrid"))
+                    if let Some(alt) = terrain_alternate(&path, grid, nav, from, goal, params, phys, exclude_refs) {
+                        Ok((alt, "terrain_alternate"))
+                    } else {
+                        crate::navmesh::bridge::support_first_leg(phys, grid, from, params, &mut path);
+                        Ok((path, "hybrid"))
+                    }
                 }
                 Err(err @ (fnv_nav::PathError::NoTriangle { .. } | fnv_nav::PathError::Unreachable { .. })) => {
-                    hybrid_off_grid_bridge(grid, from, goal, params, nav, phys, nav_cache, exclude_refs, err)
+                    hybrid_off_grid_bridge(
+                        grid,
+                        from,
+                        goal,
+                        params,
+                        nav,
+                        phys,
+                        nav_cache.as_deref_mut(),
+                        exclude_refs,
+                        err,
+                    )
                 }
-                Err(err) => Err(err),
+                Err(err) => Err(err.into()),
+            }
+        }.or_else(|err| {
+            if matches!(err, RouteFailure::Pending(_)) { return Err(err); }
+            crate::navmesh::bridge::reconnect(grid, nav, from, goal, params, phys)
+                .map(|p| (p, "hybrid_rejoin")).ok_or(err)
+        }),
+        OblivionNavMode::RuntimeNavMesh if matches!(from.space, Space::World(_))
+            && from.space == goal.space && grid.same_subspace_places(from, goal)
+            && distance(from.pos, goal.pos) <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE
+            && !params.open_locked && !params.through_disabled && nav_cache.is_some() => {
+            // Separate native success, pending and failure before any macro fallback.
+            // The latter must pass the same exterior checks as a Hybrid leg.
+            let cache = nav_cache.as_deref_mut().expect("runtime cache checked");
+            let before = cache.total_budget_deferrals;
+            let result = cache.route_in_space_in_subspaces(from.space, from.pos, goal.pos, phys,
+                exclude_refs, params.max_expanded.min(60_000), grid.subspaces_in(from.space));
+            if cache.total_budget_deferrals != before {
+                return Err(RouteFailure::Pending("runtime exterior bake"));
+            }
+            match result {
+                Ok(r) => Ok((fnv_nav::Path {
+                    legs: vec![fnv_nav::Leg { space: from.space, points: r.points, corridor: vec![],
+                        door: None, door_stops: vec![], hops: vec![] }],
+                    length: r.length, expanded: r.expanded, start_snap: r.start_snap, goal_snap: r.goal_snap,
+                }, "runtime_navmesh")),
+                Err(native) => return route_local(OblivionNavMode::Hybrid, grid, from, goal, params,
+                    nav, phys, nav_cache, exclude_refs, exit).map_err(|e| match e {
+                        RouteFailure::Pending(_) => e,
+                        e => RouteFailure::RuntimeMiss {
+                            native, fallback: Box::new(e.classify(params.max_expanded.min(4999))),
+                        },
+                    }),
             }
         }
         OblivionNavMode::RuntimeNavMesh => {
             let has_phys = phys.world.fixed_bounds().is_some();
-            if has_phys {
-                if let Some(cache) = nav_cache {
-                    if let Ok(res) = cache.route_multi_space(grid, nav, from, goal, params, phys, exclude_refs) {
-                        return Ok(res);
-                    }
-                }
-            }
-            route(grid, from, goal, params, nav).map(|p| (p, "classic_pgrd"))
+            nav_cache
+                .as_deref_mut()
+                .filter(|_| has_phys)
+                .and_then(|cache| cache.route_multi_space(grid, nav, from, goal, params, phys, exclude_refs).ok())
+                .map_or_else(|| route(grid, from, goal, params, nav).map(|p| (p, "classic_pgrd")), Ok)
+                .map_err(RouteFailure::Native)
         }
+    }?;
+    if mode == OblivionNavMode::ClassicPgrd {
+        rejoin_stair_descent(grid, &mut path, phys);
+        clear_interior_route(grid, nav, params, phys, &mut path);
     }
+    if !params.refused_doors.is_empty() {
+        check_refused_leg(
+            mode,
+            &mut path,
+            phys,
+            grid,
+            nav,
+            params,
+            nav_cache,
+            exclude_refs,
+        )?;
+    }
+    Ok((path, source))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -826,15 +1776,20 @@ fn hybrid_off_grid_bridge(
     nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
     exclude_refs: &[u32],
     orig_err: fnv_nav::PathError,
-) -> Result<(fnv_nav::Path, &'static str), fnv_nav::PathError> {
+) -> Result<(fnv_nav::Path, &'static str), RouteFailure> {
     let has_phys = phys.world.fixed_bounds().is_some();
     if from.space == goal.space {
+        let subspaces = grid.subspaces_in(from.space);
+        let same_sub = fnv_nav::pathgrid::PathGrids::same_subspace(subspaces, from.pos, goal.pos);
         let horiz = distance(from.pos, goal.pos);
         let allow_local_phys =
             matches!(from.space, Space::Interior(_)) || horiz <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE;
-        // 1. Direct clear physics line-of-sight bridge (zero PGRD required, bounded in exteriors).
+        // 1. Direct clear physics line-of-sight bridge (zero PGRD required, bounded in exteriors,
+        //    and strictly honoring `SBSP` SubSpace ownership — an `SBSP` is a navigation
+        //    constraint even on an open physics floor!).
         if has_phys
             && allow_local_phys
+            && fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(subspaces, from.pos, goal.pos)
             && crate::steering::los_walkable_clear(phys, from.pos, goal.pos, exclude_refs)
         {
             let len = separation(from, goal);
@@ -856,10 +1811,20 @@ fn hybrid_off_grid_bridge(
                 "hybrid",
             ));
         }
-        // 2. Local RuntimeNavMesh bridge around obstacles/pillars/stairs when PGRD is broken.
-        if has_phys && allow_local_phys {
+        // 2. Local RuntimeNavMesh bridge around obstacles/pillars/stairs when PGRD is broken,
+        //    strictly respecting `SBSP` SubSpace boundaries on both endpoints and edges.
+        if has_phys && allow_local_phys && same_sub {
             if let Some(cache) = nav_cache {
-                if let Ok(res) = cache.route_in_space(from.space, from.pos, goal.pos, phys, exclude_refs, 24_000) {
+                // Use the player-sized solver (including its ramp recovery).
+                // Only a deferral inside this call can make this query pending.
+                let before = cache.total_budget_deferrals;
+                let result = cache.route_in_space_in_subspaces(
+                    from.space, from.pos, goal.pos, phys, exclude_refs, 24_000, subspaces,
+                );
+                if result.is_err() && cache.total_budget_deferrals != before {
+                    return Err(RouteFailure::Pending("local tile bake"));
+                }
+                if let Ok(res) = result {
                     return Ok((
                         fnv_nav::Path {
                             legs: vec![fnv_nav::Leg {
@@ -880,15 +1845,26 @@ fn hybrid_off_grid_bridge(
                 }
             }
         }
-        // 3. Extended interior PGRD snap bridge (nearest connected node) when start/goal lies off-grid.
+        // 3. Extended interior PGRD snap bridge (nearest connected node with full segment
+        //    clearance against all `SBSP` volumes) when start/goal lies off-grid.
         if matches!(orig_err, fnv_nav::PathError::NoTriangle { .. }) {
             let s_snap = grid
                 .nearest_point_in_space(from, 1536.0)
                 .or_else(|| grid.nearest_point_any(from))
+                .filter(|&s| {
+                    fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(
+                        subspaces, from.pos, s.pos,
+                    )
+                })
                 .unwrap_or(from);
             let g_snap = grid
                 .nearest_point_in_space(goal, 1536.0)
                 .or_else(|| grid.nearest_point_any(goal))
+                .filter(|&g| {
+                    fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(
+                        subspaces, goal.pos, g.pos,
+                    )
+                })
                 .unwrap_or(goal);
             if s_snap != from || g_snap != goal {
                 if let Ok(mut path) = route(grid, s_snap, g_snap, params, nav) {
@@ -905,7 +1881,7 @@ fn hybrid_off_grid_bridge(
                 }
             }
         }
-        return Err(orig_err);
+        return Err(orig_err.into());
     }
 
     // Cross-space off-grid bridge: find portal chain and bridge Leg 0 from off-grid `from.pos`
@@ -917,7 +1893,143 @@ fn hybrid_off_grid_bridge(
             }
         }
     }
-    Err(orig_err)
+    if crate::navmesh::find_portal_chain_with_stats(grid, nav, from, goal, params).0.is_none() {
+        return Err(RouteFailure::NoTransition { from: from.space, to: goal.space });
+    }
+    Err(orig_err.into())
+}
+
+/// Proactively validates the first `~800u` of a `Hybrid` pilot leg against live collision
+/// and splices a local tiled `RuntimeNavMesh` detour when a static `PGRD` segment cuts
+/// through furniture, counters, or cluttered geometry, while strictly honoring `SBSP`
+/// SubSpace boundaries [design].
+fn splice_blocked_pilot_leg0(
+    space: Space,
+    from: [f32; 3],
+    points: &mut Vec<[f32; 3]>,
+    phys: &mut nvf_play::phys::PhysState,
+    cache: &mut crate::navmesh::OblivionRuntimeNavCache,
+    exclude_refs: &[u32],
+    subspaces: &[fnv_nav::pathgrid::SubSpaceVolume],
+) {
+    const CHECK_HORIZON: f32 = 800.0;
+    const REJOIN_HORIZON: f32 = 960.0;
+    let mut prev = from;
+    let mut accum = 0.0_f32;
+    let mut blocked_idx: Option<usize> = None;
+    for (idx, &pt) in points.iter().enumerate() {
+        // Never overwrite an authored cross-`SBSP` PGRD segment with a local mesh splice.
+        if !fnv_nav::pathgrid::PathGrids::same_subspace(subspaces, from, pt) {
+            break;
+        }
+        let seg_len = distance(prev, pt);
+        if seg_len > 8.0
+            && !crate::steering::capsule_corridor_clear(phys, prev, pt, 22.0, 128.0, exclude_refs)
+        {
+            blocked_idx = Some(idx);
+            break;
+        }
+        accum += seg_len;
+        prev = pt;
+        if accum >= CHECK_HORIZON {
+            break;
+        }
+    }
+    let Some(first_blocked) = blocked_idx else {
+        return;
+    };
+    let mut rejoin_idx = first_blocked;
+    while rejoin_idx + 1 < points.len()
+        && distance(from, points[rejoin_idx]) < 120.0
+        && fnv_nav::pathgrid::PathGrids::same_subspace(subspaces, from, points[rejoin_idx + 1])
+    {
+        rejoin_idx += 1;
+    }
+    while rejoin_idx + 1 < points.len()
+        && distance(from, points[rejoin_idx + 1]) <= REJOIN_HORIZON
+        && fnv_nav::pathgrid::PathGrids::same_subspace(subspaces, from, points[rejoin_idx + 1])
+    {
+        let cand = points[rejoin_idx];
+        let next = points[rejoin_idx + 1];
+        if crate::steering::capsule_corridor_clear(phys, cand, next, 22.0, 128.0, exclude_refs) {
+            break;
+        }
+        rejoin_idx += 1;
+    }
+    let rejoin_target = points[rejoin_idx];
+    if !fnv_nav::pathgrid::PathGrids::same_subspace(subspaces, from, rejoin_target) {
+        return;
+    }
+    if let Ok(detour) = cache.route_in_space_with_policy_in_subspaces(
+        space,
+        from,
+        rejoin_target,
+        phys,
+        exclude_refs,
+        &[],
+        18_000,
+        subspaces,
+    ) {
+        if !detour.points.is_empty() {
+            let mut spliced = detour.points;
+            if rejoin_idx + 1 < points.len() {
+                spliced.extend_from_slice(&points[rejoin_idx + 1..]);
+            }
+            *points = spliced;
+        }
+    }
+}
+
+/// Collects live positions of nearby living non-player actors (`NPC_`/`CREA`) within `max_dist`
+/// of `around` from the loaded game world so Pilot whisker steering cleanly sidesteps crowds.
+pub fn collect_nearby_living_actors(
+    game: &Game<'_>,
+    around: [f32; 3],
+    max_dist: f32,
+) -> Vec<[f32; 3]> {
+    if !game.is_oblivion() || !max_dist.is_finite() || max_dist <= 0.0 {
+        return Vec::new();
+    }
+    let max_sq = max_dist * max_dist;
+    let mut seen = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    let candidates = game
+        .loaded_cells
+        .iter()
+        .filter_map(|c| game.world.placed.by_cell.get(c))
+        .flat_map(|refs| refs.iter().copied())
+        .chain(game.extra.keys().copied());
+    for id in candidates {
+        if id == FormId::PLAYER_REF || !seen.insert(id) {
+            continue;
+        }
+        let base = game
+            .world
+            .placed
+            .get(id)
+            .map(|p| p.base)
+            .or_else(|| game.world.peek(id).map(|s| s.base));
+        let Some(base) = base else { continue };
+        if !matches!(game.world.forms.sig(base), Some([b'N', b'P', b'C', b'_'] | [b'C', b'R', b'E', b'A'])) {
+            continue;
+        }
+        if !game.present(id) || game.is_dead(id) {
+            continue;
+        }
+        let pos = game
+            .world
+            .peek(id)
+            .map(|s| s.pos)
+            .or_else(|| game.world.placed.get(id).map(|p| p.pos));
+        let Some(pos) = pos else { continue };
+        let dx = pos[0] - around[0];
+        let dy = pos[1] - around[1];
+        let dz = (pos[2] - around[2]).abs();
+        if dz <= 160.0 && dx * dx + dy * dy <= max_sq {
+            out.push(pos);
+        }
+    }
+    out
 }
 
 /// Applies shared live physics obstacle avoidance to the Quest Pilot's walking heading and
@@ -950,15 +2062,20 @@ pub fn steer_pilot_walk(
     )
 }
 
-/// Mode-explicit version of [`steer_pilot_walk`] for deterministic 3-way unit testing.
+/// Context-rich Pilot steering entry point wired with live nearby actors, authorized
+/// openable doors (excluded from whiskers so the Pilot never swerves away from a door it
+/// is walking up to open), and persistent [`crate::steering::AvoidState`] wall-following.
 #[allow(clippy::too_many_arguments)]
-pub fn steer_pilot_walk_for_mode(
+pub fn steer_pilot_walk_with_context(
     mode: crate::nav::OblivionNavMode,
     feet: [f32; 3],
     dir: [f32; 2],
     target: [f32; 3],
     phys: &mut nvf_play::phys::PhysState,
     nearby_actors: &[[f32; 3]],
+    openable_doors: &[u32],
+    avoid: &mut crate::steering::AvoidState,
+    dt: f32,
     dodge: &Option<(f64, f32)>,
     now: f64,
     intent: &mut nvf_play::player::MoveIntent,
@@ -973,12 +2090,14 @@ pub fn steer_pilot_walk_for_mode(
     }
     let goal_dist = distance(feet, target);
     if goal_dist <= 16.0 || phys.world.fixed_bounds().is_none() {
+        avoid.reset();
         return false;
     }
-    let mut exclude = Vec::new();
+    let mut exclude = Vec::with_capacity(1 + openable_doors.len());
     if let Some(c) = phys.player.as_ref() {
         exclude.push(c.key());
     }
+    exclude.extend(openable_doors.iter().copied().map(fnv_phys::Key::Ref));
     let params = crate::steering::WhiskerParams {
         reach: if mode == OblivionNavMode::Hybrid { 72.0 } else { 52.0 },
         crowd_radius: 54.0,
@@ -986,12 +2105,26 @@ pub fn steer_pilot_walk_for_mode(
         exclude,
         ..Default::default()
     };
-    let preferred_side = dodge.map_or(1.0, |(_, s)| s);
-    let decision = crate::steering::steer_around_obstacles(
+    if let Some((_, s)) = *dodge {
+        avoid.side = if s < 0.0 { -1.0 } else { 1.0 };
+    }
+    // Whiskers projected from a rising capsule see the side of a
+    // tread above the approach. Keep aiming at the landing instead.
+    if phys.player.as_ref().is_some_and(|c| !c.swimming && !c.grounded && c.get_velocity()[2] > 0.) {
+        avoid.reset();
+        return false;
+    }
+    if let Some(jump) = crate::steering::swim_exit(phys, feet, target) {
+        avoid.reset();
+        intent.jump |= jump;
+        return false;
+    }
+    let decision = crate::steering::steer_around_obstacles_persistent(
         phys,
         feet,
         dir,
-        preferred_side,
+        avoid,
+        dt,
         nearby_actors,
         &params,
     );
@@ -999,10 +2132,55 @@ pub fn steer_pilot_walk_for_mode(
         intent.jump = true;
     }
     if decision.deflected {
+        // Probes along a bend can see the side of a rising tread. Only
+        // prefer the original heading over static avoidance if the
+        // controller can travel it. Keep crowd avoidance authoritative.
+        if nearby_actors.is_empty() && matches!(phys.space, nvf_play::phys::cells::Space::Interior(_))
+            && (crate::navmesh::tread_stride(phys, feet, dir[0].atan2(dir[1]), target, &[])
+                || crate::navmesh::bridge::climb_clear(phys, feet, target, &[]))
+        {
+            avoid.reset();
+            return false;
+        }
         *want_heading = decision.dir[0].atan2(decision.dir[1]);
         return true;
     }
     false
+}
+
+/// Mode-explicit version of [`steer_pilot_walk`] for deterministic 3-way unit testing.
+#[allow(clippy::too_many_arguments)]
+pub fn steer_pilot_walk_for_mode(
+    mode: crate::nav::OblivionNavMode,
+    feet: [f32; 3],
+    dir: [f32; 2],
+    target: [f32; 3],
+    phys: &mut nvf_play::phys::PhysState,
+    nearby_actors: &[[f32; 3]],
+    dodge: &Option<(f64, f32)>,
+    now: f64,
+    intent: &mut nvf_play::player::MoveIntent,
+    want_heading: &mut f32,
+) -> bool {
+    let mut avoid = crate::steering::AvoidState {
+        side: dodge.map_or(1.0, |(_, s)| if s < 0.0 { -1.0 } else { 1.0 }),
+        ..Default::default()
+    };
+    steer_pilot_walk_with_context(
+        mode,
+        feet,
+        dir,
+        target,
+        phys,
+        nearby_actors,
+        &[],
+        &mut avoid,
+        0.05,
+        dodge,
+        now,
+        intent,
+        want_heading,
+    )
 }
 
 fn separation(a: Place, b: Place) -> f32 {
@@ -1046,6 +2224,22 @@ pub fn unstick(
     true
 }
 
+/// Mode-gated entry point for [`splice_stuck_detour`]: strictly a no-op in
+/// [`crate::nav::OblivionNavMode::ClassicPgrd`] so Classic mode never triggers a
+/// `RuntimeNavMesh` bake on stuck recovery.
+pub fn splice_stuck_detour_for_mode(
+    mode: crate::nav::OblivionNavMode,
+    follower: &mut fnv_nav::Follower,
+    feet: [f32; 3],
+    phys: &mut nvf_play::phys::PhysState,
+    exclude_refs: &[u32],
+) -> bool {
+    if mode == crate::nav::OblivionNavMode::ClassicPgrd {
+        return false;
+    }
+    splice_stuck_detour(follower, feet, phys, exclude_refs)
+}
+
 /// Attempts a collision-aware local `RuntimeNavMesh` micro-detour from `feet` to one of
 /// the next waypoints along the active leg of `follower` when stuck on a static obstacle
 /// (rock, street curb, castle wall corner, dock post). Returns `true` if a detour was
@@ -1063,6 +2257,9 @@ pub fn splice_stuck_detour(
     let Some(leg) = follower.path.legs.get_mut(follower.leg) else {
         return false;
     };
+    if leg.door_stops.get(follower.stop).is_some() {
+        return false;
+    }
     let start_idx = follower.next.min(leg.points.len().saturating_sub(1));
     if start_idx >= leg.points.len() {
         return false;
@@ -1082,6 +2279,16 @@ pub fn splice_stuck_detour(
         });
         if let Ok(res) = detour {
             if res.points.len() >= 2 {
+                let mut at = feet;
+                // A headless route query has no controller. Live splices also
+                // require clearance for the actual player before replacing the leg.
+                if phys.player.is_some() && !res.points.iter().chain([&target]).all(|&next| {
+                    let clear = safe_walk(phys, at, next);
+                    at = next;
+                    clear
+                }) {
+                    continue;
+                }
                 let mut new_pts = Vec::with_capacity(res.points.len() + leg.points.len() - target_idx);
                 new_pts.extend_from_slice(&res.points);
                 if target_idx + 1 < leg.points.len() {
@@ -1160,23 +2367,173 @@ pub(crate) fn auto_confirm_chargen_for_pilot(
     }
 }
 
+/// Total failed traversal windows (initial attempt + cooldown retries) before
+/// blacklisting an unlocked TES4 load/portal door whose `OnActivate` script ran
+/// without transferring (blacklists on the 3rd failed window).
+pub const SCRIPTED_DOOR_MAX_RETRIES: u8 = 3;
+/// Cooldown (sim seconds) before retrying a temporarily script-gated portal door.
+pub const SCRIPTED_DOOR_COOLDOWN_SECS: f64 = 6.0;
+/// Maximum sim seconds a `talk` action waits for an initially-disabled TES4 NPC
+/// (e.g. one enabled by a quest startup `GameMode` script) before timing out cleanly.
+pub const DISABLED_TALK_WAIT_SECS: f64 = 20.0;
+
+/// Policy decision when a `talk` action inspects whether its target reference is enabled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DisabledTalkAction {
+    /// Target is enabled — proceed with approach/activation immediately.
+    Proceed,
+    /// Target is still disabled within the wait budget — hold and re-check later.
+    Wait,
+    /// Wait budget expired while target remained disabled — fail cleanly.
+    TimedOut,
+}
+
+/// Evaluates whether a `talk` step targeting a TES4 actor should proceed, wait for
+/// a startup/quest script to enable it, or time out cleanly.
+pub fn disabled_talk_action(enabled: bool, waited_secs: f64, limit_secs: f64) -> DisabledTalkAction {
+    if enabled {
+        DisabledTalkAction::Proceed
+    } else if waited_secs.is_finite() && limit_secs.is_finite() && waited_secs < limit_secs {
+        DisabledTalkAction::Wait
+    } else {
+        DisabledTalkAction::TimedOut
+    }
+}
+
+/// Returns `true` when `g.events[events_before..]` records an actual `OnActivate`
+/// script block execution (`ran == true` in `Game::activate`) on `door`.
+pub fn door_on_activate_script_ran(g: &Game<'_>, door: u32, events_before: usize) -> bool {
+    let id = FormId(door);
+    g.events.get(events_before..).is_some_and(|slice| {
+        slice.iter().any(|ev| {
+            matches!(
+                &ev.kind,
+                fnv_game::trace::EventKind::BlockRun { block, on: Some(r), .. }
+                    if *r == id && block.eq_ignore_ascii_case("OnActivate")
+            )
+        })
+    })
+}
+
+/// Revalidates live lock, key, disabled, refusal, and `OnActivate` script eligibility
+/// before retrying a temporarily script-gated TES4 load door after cooldown.
+pub fn scripted_door_retry_eligible(g: &Game<'_>, door: u32, locked: bool) -> bool {
+    if !g.is_oblivion() || locked {
+        return false;
+    }
+    let id = FormId(door);
+    if g.world.is_enabled(id) != Ok(true)
+        || requires_missing_key(g, door)
+        || g.activation_refused(id)
+        || g.parent_activate_only(id)
+        || g.player_interaction_disabled(id)
+    {
+        return false;
+    }
+    g.ref_script(id)
+        .and_then(|s| g.data.enabled_script(s))
+        .is_some_and(|u| u.has_block(fnv_game::game::event::ON_ACTIVATE))
+}
+
+/// Decision for a load/portal door whose wait window expired without transferring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DoorFailureAction {
+    /// Temporarily script-gated portal door: back off until cooldown elapses and retry
+    /// activation without permanently blacklisting the door.
+    CooldownRetry,
+    /// Retry budget exhausted: blacklist the door in `tried` and seek another route.
+    Blacklist,
+    /// Non-scripted, locked, or refused door: run normal lock/switch/fallback handling.
+    InspectLockOrFallback,
+}
+
 /// [design] Count completed, unsuccessful activation windows, never frames.
 /// A different edge or a successful crossing starts a fresh streak.
-#[derive(Default)]
-pub struct DoorFailures(Option<(u32, u8)>);
+/// Unlocked doors whose `OnActivate` script actually ran without transferring receive
+/// bounded cooldown retries before permanent blacklisting on the 3rd failed window.
+#[derive(Default, Debug, Clone)]
+pub struct DoorFailures {
+    streak: Option<(u32, u8)>,
+    last_scripted: Option<(u32, bool)>,
+    retry_after: Option<(u32, f64)>,
+}
 
 impl DoorFailures {
-    pub fn rejected(&mut self, door: u32, tried: &mut Vec<(u32, String)>) -> bool {
-        let count = match self.0 {
+    /// Records whether the most recent activation of `door` actually executed an
+    /// `OnActivate` script block (`ran == true`).
+    pub fn note_activation(&mut self, door: u32, script_ran: bool) {
+        self.last_scripted = Some((door, script_ran));
+        if self.retry_after.is_some_and(|(d, _)| d == door) {
+            self.retry_after = None;
+        }
+    }
+
+    /// Returns `true` when `door` has a pending scripted cooldown retry (cooling or ready).
+    pub fn has_pending_retry(&self, door: u32) -> bool {
+        self.retry_after.is_some_and(|(d, _)| d == door)
+    }
+
+    /// Returns `true` while `door` is still cooling down before its next scripted retry.
+    pub fn in_cooldown(&self, door: u32, now: f64) -> bool {
+        self.retry_after.is_some_and(|(d, until)| d == door && now < until)
+    }
+
+    /// Cancels a pending scripted cooldown retry when live door eligibility changed
+    /// during cooldown, optionally blacklisting `door` in `tried`.
+    pub fn abort_retry(
+        &mut self,
+        door: u32,
+        blacklist_reason: Option<&str>,
+        tried: &mut Vec<(u32, String)>,
+    ) {
+        if self.retry_after.is_some_and(|(d, _)| d == door) {
+            self.retry_after = None;
+        }
+        if self.last_scripted.is_some_and(|(d, _)| d == door) {
+            self.last_scripted = Some((door, false));
+        }
+        if let Some(reason) = blacklist_reason {
+            blacklist_disabled_door(tried, door, reason);
+        }
+    }
+
+    /// Evaluates a completed wait window that did not transfer the player through `door`.
+    pub fn on_timeout(
+        &mut self,
+        door: u32,
+        now: f64,
+        locked: bool,
+        activation_refused: bool,
+        tried: &mut Vec<(u32, String)>,
+    ) -> DoorFailureAction {
+        let count = match self.streak {
             Some((previous, n)) if previous == door => n.saturating_add(1),
             _ => 1,
         };
-        self.0 = Some((door, count));
-        if count < 3 {
-            return false;
+        self.streak = Some((door, count));
+        let scripted = self.last_scripted == Some((door, true));
+        if scripted && !locked && !activation_refused {
+            if count < SCRIPTED_DOOR_MAX_RETRIES {
+                self.retry_after = Some((door, now + SCRIPTED_DOOR_COOLDOWN_SECS));
+                return DoorFailureAction::CooldownRetry;
+            }
+            self.retry_after = None;
+            blacklist_disabled_door(tried, door, "scripted portal remained closed after retries");
+            return DoorFailureAction::Blacklist;
         }
-        blacklist_disabled_door(tried, door, "three failed traversals");
-        true
+        self.retry_after = None;
+        if count >= 3 {
+            blacklist_disabled_door(tried, door, "three failed traversals");
+            return DoorFailureAction::Blacklist;
+        }
+        DoorFailureAction::InspectLockOrFallback
+    }
+
+    pub fn rejected(&mut self, door: u32, tried: &mut Vec<(u32, String)>) -> bool {
+        matches!(
+            self.on_timeout(door, 0.0, false, true, tried),
+            DoorFailureAction::Blacklist
+        )
     }
 }
 
@@ -1196,11 +2553,6 @@ pub fn secret_switch(g: &Game, switch: FormId, door: u32) -> bool {
     });
     control.cell == gate.cell && g.world.forms.sig(control.base) == Some(*b"ACTI")
         && (linked(switch, FormId(door)) || linked(FormId(door), switch))
-        && g.data.edid_of.get(&control.base).is_some_and(|s| {
-            let name = s.to_ascii_lowercase();
-            ["lever", "switch", "handle", "chain", "button", "wheel", "pull", "crank"]
-                .iter().any(|word| name.contains(word))
-        })
 }
 
 pub(crate) fn animated_object(g: &Game, id: FormId) -> bool {
@@ -1464,12 +2816,8 @@ pub fn ladder_clear(
             .is_none_or(|hit| matches!(hit.owner,Owner::Ref{form_id,..} if form_id==id.0))
 }
 
-/// Horizontal stand-off cap for tall Oblivion activators / Daedric shrines
-/// whose stone pedestal blocks the player well outside `NEAR_TARGET` (`100u`).
-const TALL_ACTI_MAX_HDIST: f32 = 260.0;
-/// Vertical delta cap for tall Oblivion activators / Daedric shrines
-/// (e.g. Clavicus Vile `00026B31` and Molag Bal `00026F92` sit `273-376u` above ground).
-const TALL_ACTI_MAX_DZ: f32 = 450.0;
+// Maximum local walk to a door threshold.
+const DOOR_APPROACH_RUN: f32 = 260.;
 /// Vertical delta cap for tall exterior city gates (e.g. Chorrol `0000092F` `221.4u`,
 /// Shivering Isles `SEManiaCityGateInner` `00012CA8` `528.9u`).
 const CITY_GATE_MAX_DZ: f32 = 560.0;
@@ -1500,21 +2848,6 @@ fn is_city_gate_edid(edid: &str) -> bool {
     lower.contains("citydoor") || lower.contains("citygate")
 }
 
-fn is_shrine_edid(edid: &str) -> bool {
-    edid.to_ascii_lowercase().contains("shrine")
-}
-
-fn tall_activator_reach_ok(
-    feet: [f32; 3],
-    target_pos: [f32; 3],
-    is_shrine: bool,
-    ray_hit_self: bool,
-) -> bool {
-    let hdist = distance(feet, target_pos);
-    let dz = (target_pos[2] - feet[2]).abs();
-    hdist < TALL_ACTI_MAX_HDIST && dz < TALL_ACTI_MAX_DZ && (is_shrine || ray_hit_self)
-}
-
 fn door_reach_ok(
     feet: [f32; 3],
     door_pos: [f32; 3],
@@ -1533,53 +2866,6 @@ fn door_reach_ok(
     }
 }
 
-fn ray_hits_target_ref(
-    phys: &mut nvf_play::phys::PhysState,
-    id: FormId,
-    feet: [f32; 3],
-    eye: [f32; 3],
-    target_pos: [f32; 3],
-) -> bool {
-    use fnv_phys::world::{Filter, Owner};
-    let mut filter = Filter {
-        no_actors: true,
-        ..Default::default()
-    };
-    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
-    // Chest-high horizontal ray toward the statue pedestal collider.
-    let dx = target_pos[0] - feet[0];
-    let dy = target_pos[1] - feet[1];
-    let hlen = dx.hypot(dy);
-    if hlen > 1e-3 {
-        if let Some(hit) = phys.ray(
-            [feet[0], feet[1], feet[2] + 64.0],
-            [dx / hlen, dy / hlen, 0.0],
-            TALL_ACTI_MAX_HDIST,
-            filter.clone(),
-        ) {
-            if matches!(hit.owner, Owner::Ref { form_id, .. } if form_id == id.0) {
-                return true;
-            }
-        }
-    }
-    // Direct 3D ray from the player's eye toward the elevated target origin.
-    let delta = Vec3::from(target_pos) - Vec3::from(eye);
-    let len = delta.length();
-    if len > 1.0 {
-        if let Some(hit) = phys.ray(
-            eye,
-            (delta / len).to_array(),
-            len.min(TALL_ACTI_MAX_HDIST + TALL_ACTI_MAX_DZ),
-            filter,
-        ) {
-            if matches!(hit.owner, Owner::Ref { form_id, .. } if form_id == id.0) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
 /// Result of inspecting an Oblivion walk/aim target before releasing the `Game` borrow.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ReachProbe {
@@ -1589,8 +2875,10 @@ pub enum ReachProbe {
     Arrived,
     /// Ladder target requires a clear eye-to-rung ray check.
     Ladder { at: [f32; 3] },
-    /// Non-shrine tall `ACTI` requires confirming the forward ray hits the target itself.
-    TallActivatorRay { target_pos: [f32; 3] },
+    /// Requires contact with the loaded collision of this reference.
+    Activator,
+    /// Only an approach hint. Activation still needs the live crosshair pick.
+    ElevatedItem,
 }
 
 impl ReachProbe {
@@ -1604,15 +2892,68 @@ impl ReachProbe {
         match self {
             ReachProbe::NotApplicable => false,
             ReachProbe::Arrived => true,
-            ReachProbe::Ladder { at } => ladder_clear(phys, id, eye, at),
-            ReachProbe::TallActivatorRay { target_pos } => {
-                ray_hits_target_ref(phys, id, feet, eye, target_pos)
+            ReachProbe::ElevatedItem | ReachProbe::Activator => {
+                phys.player.as_ref().is_some_and(|c| c.grounded)
+                    && supported(phys, feet, 12., 12.).is_some()
+                    && item_visible(phys, id, eye)
             }
+            ReachProbe::Ladder { at } => ladder_clear(phys, id, eye, at),
         }
     }
 }
 
-/// Checks Oblivion ladders, tall Daedric shrines / `ACTI` pedestals, and elevated
+mod activator;
+pub use activator::{DoorSearch, activator_path, activator_pick, has_surface, surface_handoff, seat_path, surface_stance, seat_target, door_hint, door_prefix, physical_path};
+
+fn item_visible(phys: &mut nvf_play::phys::PhysState, id: FormId, eye: [f32; 3]) -> bool {
+    !nvf_play::activate::aim::samples(phys, None, id.0, eye, None).is_empty()
+}
+
+/// Sample a small ring on the player's floor, not the item's shelf. Only
+/// propose feet reachable by a continuous capsule walk. Never move the body.
+pub fn elevated_item_stance(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    here: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+) -> Option<Place> {
+    let loaded = match (here.space, phys.space) {
+        (Space::Interior(cell), nvf_play::phys::cells::Space::Interior(active)) => cell == active,
+        (Space::World(world), nvf_play::phys::cells::Space::Exterior) => world == phys.worldspace,
+        _ => false,
+    };
+    if !loaded || here.space != goal.space || !grid.same_subspace_places(here, goal)
+        || !phys.ready_at(goal.pos) || !phys.player.as_ref()?.grounded
+    {
+        return None;
+    }
+    let origin = Vec3::from(here.pos);
+    let offset = Vec3::from(eye) - origin;
+    let delta = (origin - Vec3::from(goal.pos)).truncate();
+    if delta.length() > 512. {
+        return None;
+    }
+    let toward = delta.normalize_or(Vec2::X);
+    for radius in [64., 40., 88., 24.] {
+        for turn in [0, 1, -1, 2, -2, 3, -3, 4] {
+            let dir = Vec2::from_angle(turn as f32 * std::f32::consts::FRAC_PI_4).rotate(toward);
+            let point = [goal.pos[0] + radius * dir.x, goal.pos[1] + radius * dir.y, here.pos[2]];
+            let Some(at) = supported(phys, point, 32., 32.) else { continue };
+            let stand = Place { pos: at, ..here };
+            if grid.segment_respects_subspaces_places(stand, goal)
+                && item_visible(phys, id, (Vec3::from(at) + offset).into())
+                && object_view_clear(phys, grid, here, at)
+            {
+                return Some(stand);
+            }
+        }
+    }
+    None
+}
+
+/// Checks Oblivion ladders, physical activators, and elevated
 /// city gates / load doors without bypassing disabled or locked door checks.
 pub fn target_reach_probe(g: &Game, id: FormId, feet: [f32; 3], radius: f32) -> ReachProbe {
     if !g.is_oblivion() || !g.present(id) {
@@ -1624,26 +2965,22 @@ pub fn target_reach_probe(g: &Game, id: FormId, feet: [f32; 3], radius: f32) -> 
     let Some(r) = g.world.placed.get(id) else {
         return ReachProbe::NotApplicable;
     };
-    if !same_space_or_world(g, r.cell, g.cell_of(FormId::PLAYER_REF)) {
+    if !same_space_or_world(g, g.cell_of(id), g.cell_of(FormId::PLAYER_REF)) {
         return ReachProbe::NotApplicable;
     }
     let sig = g.world.forms.sig(r.base);
+    if g.world.peek(id).map_or(r.pos, |s| s.pos)[2] - feet[2] >= 160.
+        && g.world.forms.get(r.base).is_some_and(|b| matches!(b.data, fnv_sim::forms::BaseData::Item(_)))
+    {
+        return ReachProbe::ElevatedItem;
+    }
     let edid = g.data.edid_of.get(&r.base).map(String::as_str).unwrap_or("");
     match sig {
         Some([b'A', b'C', b'T', b'I']) => {
             if secret_door(g, id.0) {
                 return ReachProbe::NotApplicable;
             }
-            if tall_activator_reach_ok(feet, r.pos, is_shrine_edid(edid), false) {
-                return ReachProbe::Arrived;
-            }
-            if distance(feet, r.pos) < TALL_ACTI_MAX_HDIST
-                && (r.pos[2] - feet[2]).abs() < TALL_ACTI_MAX_DZ
-            {
-                ReachProbe::TallActivatorRay { target_pos: r.pos }
-            } else {
-                ReachProbe::NotApplicable
-            }
+            ReachProbe::Activator
         }
         Some([b'D', b'O', b'O', b'R']) => {
             let is_city_gate = is_city_gate_edid(edid);
@@ -1729,7 +3066,7 @@ pub fn grid_door_ahead_candidate(
 /// partner's lock, including changes made since the route was planned.
 pub fn paired_lock(game: &Game<'_>, door: u32) -> Option<String> {
     let door = FormId(door);
-    if !game.is_oblivion() || !game.world.locked_against(FormId::PLAYER_REF, door) {
+    if !game.is_oblivion() || !game.door_locked_against(FormId::PLAYER_REF, door) {
         return None;
     }
     let source = game.world.lock_source(door);
@@ -1754,13 +3091,12 @@ pub(crate) fn installed_portals(
     );
     let ix = fnv_world::WorldIndex::build(lo, schema);
     let mut nav = fnv_nav::NavGraph::default();
-    let mut grid = fnv_nav::pathgrid::PathGrids::load(lo, schema, &ix, &mut nav);
+    let grid = fnv_nav::pathgrid::PathGrids::load(lo, schema, &ix, &mut nav);
     let mut params = fnv_nav::PathParams {
         opens_doors: true,
         open_locked: true,
         ..Default::default()
     };
-    assert!(link_niben_bay(&mut grid, &nav));
     // Force both endpoints beyond the native 1024-unit snap at the eastern
     // edge of the installed Tamriel grid. The same real node joins both legs.
     let edge = grid
@@ -1831,7 +3167,16 @@ pub(crate) fn installed_portals(
     DataState::restore_discovered(&mut state, [priory.form].into_iter().collect());
     assert_eq!(nearest_marker(&markers, state.resource::<DataState>(), refs, 60, gate, wey, &[])
         .map(|(_, id)| id), Some(priory.form));
+    // Without any hardcoded Remastered shortcut, the shared `PathGrids` graph has NO
+    // artificial edge across Niben Bay water between mainland 0x7a67 and island 0x133bd;
+    // generic `pilot::route` (XTEL portal chain + `local_approach` + swimming) still reaches
+    // World(74469) and Interior(77653) cleanly!
     let start = at(Space::World(60), 0x7a67);
+    assert!(
+        grid.route(start, at(Space::World(60), 0x133bd), &params, &nav)
+            .is_err(),
+        "shared PathGrids graph must contain no hardcoded Niben Bay water shortcut"
+    );
     for goal in [
         at(Space::World(74469), 0x1302b),
         at(Space::Interior(77653), 0x1307c),
@@ -1989,25 +3334,6 @@ pub(crate) fn installed_routes(
         target_reach_probe(&g, chorrol_gate, far_from_gate, 100.0),
         ReachProbe::NotApplicable
     );
-
-    // Daedric Shrines: Clavicus Vile (00026B31) and Molag Bal (00026F92) elevated statues.
-    for shrine_id in [0x0002_6B31, 0x0002_6F92] {
-        let shrine = FormId(shrine_id);
-        let sref = refs.get(shrine).expect("Daedric shrine ref");
-        g.world.get(FormId::PLAYER_REF).unwrap().cell = sref.cell;
-        g.set_loaded([sref.cell.unwrap()].into_iter().collect());
-        let below_plinth = [sref.pos[0] + 200.0, sref.pos[1], sref.pos[2] - 350.0];
-        assert_eq!(
-            target_reach_probe(&g, shrine, below_plinth, 100.0),
-            ReachProbe::Arrived,
-            "shrine {shrine_id:08X} should arrive at dz=350u, hdist=200u"
-        );
-        let too_far = [sref.pos[0] + 400.0, sref.pos[1], sref.pos[2] - 350.0];
-        assert_eq!(
-            target_reach_probe(&g, shrine, too_far, 100.0),
-            ReachProbe::NotApplicable
-        );
-    }
 
     // MS13 paired Cheydinhal Castle tower doors: 00031D2A <-> 0001FBD5.
     let tower_a = FormId(0x0003_1D2A);
@@ -2187,18 +3513,39 @@ pub(crate) fn installed_routes(
     for _ in 0..300 {
         step_oblivion_ai_state(&mut state, 0.1);
         let out = consume_pending_ai_outputs(&mut state);
-        assert!(!out.package_activations.contains(&(baurus, emperor)));
+        assert!(!out.package_activations.iter().any(|&(a, t, _)| a == baurus && t == emperor));
         if out.completed_packages.contains(&(baurus, approach)) {
             g.world.get(baurus).unwrap().pos = state.npcs[&baurus].pos;
             finish_tes4_package(&mut g, baurus, approach);
             break;
         }
     }
+    // Find targeting an NPC opens the authored HELLO conversation (0x4ea44 -> 0x4ea45 -> 0x5144a)
+    // rather than jumping straight to GOODBYE; advance ticks through the real conversation chain.
+    assert!(
+        g.speech
+            .iter()
+            .any(|line| line.speaker == baurus && line.info == FormId(0x4ea44)),
+        "expected Baurus HELLO conversation opener 0x4ea44, got {:?}",
+        g.speech
+    );
+    let mut saw_emperor_reply = false;
+    let mut saw_closing_line = false;
+    for _ in 0..900 {
+        if g.speech.iter().any(|line| line.speaker == emperor && line.info == FormId(0x4ea45)) {
+            saw_emperor_reply = true;
+        }
+        if g.speech.iter().any(|line| line.speaker == baurus && line.info == FormId(0x5144a)) {
+            saw_closing_line = true;
+        }
+        if g.quest_state(q).stage() >= 27 && saw_closing_line {
+            break;
+        }
+        g.tick();
+    }
+    assert!(saw_emperor_reply, "expected Emperor reply 0x4ea45 in conversation chain");
+    assert!(saw_closing_line, "expected Baurus closing line 0x5144a in conversation chain");
     assert_eq!(g.quest_state(q).stage(), 27);
-    assert!(g
-        .speech
-        .iter()
-        .any(|line| line.speaker == baurus && line.info == FormId(0x5144a)));
     for _ in 0..900 {
         g.tick();
         if g.quest_state(q).stage() >= 29 {
@@ -2239,7 +3586,7 @@ pub(crate) fn installed_routes(
     for _ in 0..300 {
         step_oblivion_ai_state(&mut state, 0.1);
         let out = consume_pending_ai_outputs(&mut state);
-        if out.package_activations.contains(&(rat, wall)) {
+        if out.package_activations.iter().any(|&(a, t, _)| a == rat && t == wall) {
             activate_package(&mut g, rat, wall).unwrap();
             break;
         }
@@ -2382,6 +3729,12 @@ impl ExteriorProgress {
     /// Resets waypoint progress tracking after a replan, detour, or skip.
     pub fn clear_waypoint_progress(&mut self) {
         self.wp_progress = None;
+    }
+    /// A new verified window retires the prior obstacle, never the overall replan cap.
+    pub fn confirm_window(&mut self) {
+        self.clear_waypoint_progress();
+        self.obstacle_hits.clear();
+        self.best_goal_dist = None;
     }
     pub fn limit(&mut self, base: f64, place: &nvf_play::Location, feet: [f32; 3]) -> f64 {
         if !nvf_assets::data::oblivion_game() {
@@ -2578,7 +3931,6 @@ fn pilot_auto_confirm_leaves_real_player_chargen_open() {
         face_sliders: [0.0; 6],
         hair_options: Vec::new(),
         eye_options: Vec::new(),
-        sewer_choice_idx: 0,
         draft: None,
         custom_class: None,
         last_error: None,
@@ -2622,6 +3974,38 @@ pub fn is_corrupted_origin_pose(live: [f32; 3], placed: [f32; 3]) -> bool {
     let live_mag = live[0].hypot(live[1]).hypot(live[2]);
     let placed_mag = placed[0].hypot(placed[1]).hypot(placed[2]);
     live_mag < 64.0 && placed_mag > 1024.0
+}
+
+/// Keep a resident's cell and position together. During a crossing the cell
+/// may update before its pose. Never snap an interior pose to a distant
+/// exterior PGRD and then append the original coordinates to that walk.
+pub fn route_pose(game: &Game<'_>, id: FormId) -> Option<(Option<FormId>, [f32; 3])> {
+    let refs = game.world.placed;
+    let placed = refs.get(id);
+    let (cell, pos) = resolve_actor_pos(
+        game.world.peek(id).map(|s| (s.cell, s.pos)),
+        placed.map(|p| (p.cell, p.pos)),
+        game.teleported.contains(&id),
+    )?;
+    if placed.is_some_and(|r| crate::ai::is_tes4_resident_sig(&r.sig)) {
+        let cell = cell?;
+        if let Some(world) = refs.world_of(cell) {
+            // Persistent cells have no local grid square. At a normal exterior
+            // seam the actor may already be in a neighboring square.
+            if refs.world_persistent.get(&world) != Some(&cell)
+                && refs.world_cell_at(world, pos) != Some(cell)
+            {
+                let (x, y) = fnv_world::cell_of(pos[0], pos[1]);
+                let grid = refs.world_grid.get(&world)?;
+                if !(-1..=1).any(|dx| (-1..=1).any(|dy| {
+                    grid.get(&(x.saturating_add(dx), y.saturating_add(dy))) == Some(&cell)
+                })) {
+                    return None;
+                }
+            }
+        }
+    }
+    Some((cell, pos))
 }
 
 /// Resolves an Oblivion actor's cell and position, rejecting corrupted near-origin
@@ -2987,20 +4371,20 @@ fn fast_travel_rejects_ms23_sq04_route_regressions_and_enforces_monotonic_saving
     let dest = Place { space: Space::World(60), pos: [100_000.0, 0.0, 0.0] };
     // Marker within 4,000u of player (e.g. 2,500u) is rejected.
     let close = mk(0x201, 2_500.0, "NearTown");
-    assert!(candidate_markers(&[close], &map, &refs, 60, here, dest, &[], None).is_empty());
+    assert!(candidate_markers(&[close], &map, &refs, 60, here, dest, None, &[], None, None).is_empty());
     // Marker that saves only 10,000u (< 15,000u) is rejected.
     let small_save = mk(0x202, 10_000.0, "SmallSave");
-    assert!(candidate_markers(&[small_save], &map, &refs, 60, here, dest, &[], None).is_empty());
+    assert!(candidate_markers(&[small_save], &map, &refs, 60, here, dest, None, &[], None, None).is_empty());
     // Marker saving 40,000u passes initially, then a worse marker after confirmation is rejected.
     let good = mk(0x203, 40_000.0, "GoodTown");
     let worse = mk(0x204, 25_000.0, "WorseTown");
     let mut ft = FastTravel::default();
     ft.sync_step((0, 7));
-    let first = candidate_markers(&[good.clone(), worse.clone()], &map, &refs, 60, here, dest, &ft.used_markers, ft.best_remaining);
+    let first = candidate_markers(&[good.clone(), worse.clone()], &map, &refs, 60, here, dest, None, &ft.used_markers, ft.best_remaining, None);
     assert_eq!(first.first().map(|c| (c.0, c.1)), Some((60_000.0, 0x203)));
     ft.note_confirmed(0x203, 60_000.0);
     // Even from a position farther back, neither used 0x203 nor worse 0x204 (75,000u remaining >= 60,000u) is allowed.
-    assert!(candidate_markers(&[good, worse], &map, &refs, 60, here, dest, &ft.used_markers, ft.best_remaining).is_empty());
+    assert!(candidate_markers(&[good, worse], &map, &refs, 60, here, dest, None, &ft.used_markers, ft.best_remaining, None).is_empty());
 }
 
 #[test]
@@ -3054,14 +4438,7 @@ fn wall_groups_are_reversible_and_ladder_reach_is_local() {
 }
 
 #[test]
-fn tall_shrine_and_city_gate_reach_accept_plinth_and_reject_far_targets() {
-    // Tall Daedric shrine statue: dz = 350u, hdist = 200u at stone plinth.
-    assert!(tall_activator_reach_ok([0.0, 0.0, 0.0], [200.0, 0.0, 350.0], true, false));
-    assert!(!tall_activator_reach_ok([0.0, 0.0, 0.0], [270.0, 0.0, 350.0], true, false));
-    assert!(!tall_activator_reach_ok([0.0, 0.0, 0.0], [200.0, 0.0, 460.0], true, false));
-    // Non-shrine tall ACTI requires the forward collision ray to hit the target itself.
-    assert!(!tall_activator_reach_ok([0.0, 0.0, 0.0], [200.0, 0.0, 350.0], false, false));
-    assert!(tall_activator_reach_ok([0.0, 0.0, 0.0], [200.0, 0.0, 350.0], false, true));
+fn city_gate_reach_rejects_far_targets() {
     // Tall exterior city gates (Chorrol 0000092F dz=221.4u, SEManiaCityGateInner dz=528.9u).
     assert!(door_reach_ok([0.0, 0.0, 0.0], [180.0, 0.0, 221.4], 100.0, true, true));
     assert!(door_reach_ok([0.0, 0.0, 0.0], [180.0, 0.0, 528.9], 100.0, true, true));
@@ -3071,8 +4448,7 @@ fn tall_shrine_and_city_gate_reach_accept_plinth_and_reject_far_targets() {
     assert!(door_reach_ok([0.0, 0.0, 0.0], [100.0, 0.0, 220.0], 100.0, false, true));
     assert!(!door_reach_ok([0.0, 0.0, 0.0], [100.0, 0.0, 350.0], 100.0, false, true));
     assert!(is_city_gate_edid("CastleChorrolCityDoor01"));
-    assert!(is_shrine_edid("DAClavicusShrine"));
-    assert!(is_shrine_edid("DAMolagBalShrine"));
+
 }
 
 #[test]
@@ -3102,3 +4478,3028 @@ fn fast_travel_no_eligible_marker_logs_once_per_step_and_cell() {
     ft.sync_step((0, 4));
     assert!(ft.should_log_no_marker(dest));
 }
+
+#[cfg(test)]
+#[path = "pilot_safety_tests.rs"]
+pub(crate) mod pilot_safety_tests;
+
+// [design] Check a proposed walking chord against the live controller dimensions.
+// Sweeps cover the whole chord. Overlapping support probes follow the foot pad,
+// including both endpoints, without snapping to a different floor.
+fn player_filter(phys: &nvf_play::phys::PhysState) -> fnv_phys::Filter {
+    let mut filter = fnv_phys::Filter::excluding(
+        phys.player
+            .as_ref()
+            .map_or(fnv_phys::world::Key::Character(0), |c| c.key()),
+    );
+    // Character owners are distinct from the BIPED hit-volume layers.
+    // Mirror the controller: when crowd clipping owns actor separation,
+    // another capsule is neither floor nor a static movement obstruction.
+    filter.no_actors = phys.player.as_ref().is_some_and(|c| c.passes_characters);
+    filter.exclude_layers = fnv_phys::layers::character_ignores().union(fnv_phys::layers::actor_volumes());
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter
+}
+
+fn supported(phys: &mut nvf_play::phys::PhysState, at: [f32; 3], up: f32, down: f32) -> Option<[f32; 3]> {
+    let filter = player_filter(phys);
+    support_with_filter(phys, at, up, down, &filter)
+}
+
+fn support_sample_with_filter(
+    phys: &mut nvf_play::phys::PhysState,
+    at: [f32; 3],
+    up: f32,
+    down: f32,
+    filter: &fnv_phys::Filter,
+    require_walkable_normal: bool,
+) -> Option<[f32; 3]> {
+    let p = phys.player.as_ref()?.params;
+    let q = phys.world.queries_no_hitvol();
+    // [design] Cast just the top cap upwards. The lower hemisphere may
+    // already touch the next riser, which says nothing about headroom.
+    let crown = [at[0], at[1], at[2] + p.height - 2.0 * p.radius];
+    let raised = [at[0], at[1], crown[2] + up];
+    let available_lift = match q.sweep_capsule(crown, raised, p.radius, 2.0 * p.radius, filter) {
+        Some(hit) if hit.fraction <= 0.0 => return None,
+        Some(hit) => (hit.distance - p.skin).max(0.0),
+        None => up,
+    };
+    let start = [at[0], at[1], at[2] + available_lift];
+    let end = [at[0], at[1], at[2] - down];
+    // A rounded contact can be on a neighboring tread while the center is
+    // beyond its edge. Require an independent load-bearing center sample.
+    let floor = q.ray(start, [0., 0., -1.], available_lift + down, filter)?;
+    let max_slope_cos = p.max_slope_deg.to_radians().cos();
+    if !floor_normal_ok(floor.normal[2], max_slope_cos, !require_walkable_normal) {
+        return None;
+    }
+    let hit = q.sweep_capsule(start, end, p.radius, p.height, filter)?;
+    if hit.fraction <= 0.0 {
+        return None;
+    }
+    let cap_z = start[2] + (end[2] - start[2]) * hit.fraction;
+    if cap_z - floor.point[2] > p.stair_step_height.max(p.step_height) + p.skin {
+        return None;
+    }
+    Some([at[0], at[1], cap_z.max(floor.point[2]) + p.skin])
+}
+
+fn support_with_filter(
+    phys: &mut nvf_play::phys::PhysState,
+    at: [f32; 3],
+    up: f32,
+    down: f32,
+    filter: &fnv_phys::Filter,
+) -> Option<[f32; 3]> {
+    support_sample_with_filter(phys, at, up, down, filter, true)
+}
+
+pub fn safe_walk(phys: &mut nvf_play::phys::PhysState, from: [f32; 3], to: [f32; 3]) -> bool {
+    walk_clearance(phys, from, to, &[])
+}
+
+/// [design] Floor surface normal check: requires `normal_z >= max_slope_cos` on normal
+/// walkable ground, or `normal_z >= 0.0` during a bounded riser/bevel crossing so vertical
+/// stair risers are allowed while downward-facing overhangs/ceilings (`normal_z < 0.0`)
+/// are always rejected.
+fn floor_normal_ok(normal_z: f32, max_slope_cos: f32, allow_bevel: bool) -> bool {
+    normal_z.is_finite()
+        && if allow_bevel {
+            normal_z >= 0.0
+        } else {
+            normal_z >= max_slope_cos
+        }
+}
+
+/// [design] Maximum continuous horizontal span (in multiples of player capsule radius,
+/// `1.5 * 22 = 33u`) permitted across non-walkable stair risers or exterior 128u terrain
+/// vertex creases before requiring a confirmed walkable landing (`normal.z >= max_slope_cos`),
+/// while strictly bounding vertical delta across the span to `stair_step_height + skin`.
+const STEP_BEVEL_REACH_MULT: f32 = 1.5;
+
+fn walk_clearance(phys: &mut nvf_play::phys::PhysState, from: [f32; 3], to: [f32; 3], openable: &[u32]) -> bool {
+    let Some(p) = phys.player.as_ref().map(|c| c.params) else {
+        return false;
+    };
+    let a = Vec3::from_array(from);
+    let delta = Vec3::from_array(to) - a;
+    let length = delta.truncate().length();
+    if !a.is_finite() || !delta.is_finite() || length > 4096. || p.radius <= 0. || p.height < 2. * p.radius {
+        return false;
+    }
+    let stride = (p.bottom_flat * 0.5).clamp(1., 4.);
+    let steps = (length / stride).ceil().max(1.) as usize;
+    let limit = p.stair_step_height.max(p.step_height) + p.skin;
+    let max_bevel_span = p.radius * STEP_BEVEL_REACH_MULT;
+    let step_dist = length / steps as f32;
+    let mut filter = player_filter(phys);
+    filter.exclude.extend(openable.iter().copied().map(fnv_phys::Key::Ref));
+    let (mut last, mut bevel_run, mut bevel_start_z) =
+        if let Some(walkable) = support_with_filter(phys, from, limit, limit, &filter) {
+            (walkable, 0.0_f32, walkable[2])
+        } else if let Some(bevel) = support_sample_with_filter(phys, from, limit, limit, &filter, false) {
+            // [design] Allow starting on an already-supported beveled stair tread,
+            // requiring a genuine walkable landing within `max_bevel_span` and `<= limit`.
+            (bevel, step_dist, bevel[2])
+        } else {
+            return false;
+        };
+    if (last[2] - from[2]).abs() > limit {
+        return false;
+    }
+    for i in 1..=steps {
+        let mut point = (a + delta * (i as f32 / steps as f32)).to_array();
+        point[2] = last[2];
+        let next = if let Some(walkable) = support_with_filter(phys, point, limit, limit, &filter) {
+            if bevel_run > 0.0 && (walkable[2] - bevel_start_z).abs() > limit {
+                return false;
+            }
+            bevel_run = 0.0;
+            bevel_start_z = walkable[2];
+            walkable
+        } else if i < steps && bevel_run + step_dist <= max_bevel_span {
+            let Some(bevel) = support_sample_with_filter(phys, point, limit, limit, &filter, false) else {
+                return false;
+            };
+            if (bevel[2] - bevel_start_z).abs() > limit {
+                return false;
+            }
+            bevel_run += step_dist;
+            bevel
+        } else {
+            return false;
+        };
+        if (next[2] - last[2]).abs() > limit {
+            return false;
+        }
+        let mut high = last;
+        high[2] = last[2].max(next[2]);
+        let mut end = next;
+        end[2] = high[2];
+        let q = phys.world.queries_no_hitvol();
+        for (u, v) in [(last, high), (high, end), (end, next)] {
+            if u != v && q.sweep_capsule(u, v, p.radius, p.height, &filter).is_some() {
+                return false;
+            }
+        }
+        last = next;
+    }
+    bevel_run <= 0.0 && (last[2] - to[2]).abs() <= limit
+}
+
+// [design] A speculative endpoint is never a placement. Check the entire
+// connection, including the joins to any locally baked route (when permitted by mode).
+fn connection_with_navmesh(
+    phys: &mut nvf_play::phys::PhysState,
+    space: Space,
+    feet: [f32; 3],
+    goal: [f32; 3],
+    allow_navmesh: bool,
+) -> Option<f32> {
+    if safe_walk(phys, feet, goal) {
+        return Some(distance(feet, goal));
+    }
+    if !allow_navmesh {
+        return None;
+    }
+    let route = crate::navmesh::with_shared_nav_cache(|c| {
+        c.route_in_space_checked(space, feet, goal, phys, &[], 18_000, safe_walk)
+    })
+    .ok()?;
+    let mut at = feet;
+    let mut length = 0.;
+    for next in route.points.into_iter().chain([goal]) {
+        if !safe_walk(phys, at, next) {
+            return None;
+        }
+        length += distance(at, next);
+        at = next;
+    }
+    Some(length)
+}
+
+fn connection(phys: &mut nvf_play::phys::PhysState, space: Space, feet: [f32; 3], goal: [f32; 3]) -> Option<f32> {
+    connection_with_navmesh(phys, space, feet, goal, true)
+}
+
+pub fn touches_goal(phys: &nvf_play::phys::PhysState, feet: [f32; 3], shapes: &[nvf_play::script_events::TriggerShape]) -> bool {
+    phys.player.as_ref().is_some_and(|c| shapes.iter().any(|s| s.touches(&nvf_play::script_events::Capsule {
+        feet, radius: c.params.radius, height: c.params.height,
+    })))
+}
+
+pub fn trigger_goal(
+    phys: &mut nvf_play::phys::PhysState,
+    space: Space,
+    feet: [f32; 3],
+    shapes: &[nvf_play::script_events::TriggerShape],
+) -> Option<[f32; 3]> {
+    use nvf_play::script_events::Capsule;
+    let p = phys.player.as_ref()?.params;
+    let up = p.stair_step_height.max(p.step_height);
+    let stand_off = (p.radius - p.skin).max(0.0);
+    let mut candidates = Vec::new();
+    let mut push_candidate = |phys: &mut nvf_play::phys::PhysState,
+                              shape: &nvf_play::script_events::TriggerShape,
+                              point: [f32; 3]| {
+        let Some(at) = supported(phys, point, up, p.height) else {
+            return;
+        };
+        if shape.touches(&Capsule {
+            feet: at,
+            radius: p.radius,
+            height: p.height,
+        }) && !candidates.contains(&at)
+        {
+            candidates.push(at);
+        }
+    };
+    for shape in shapes {
+        let center = Vec3::from_array(shape.pos);
+        for sample in std::iter::once(Vec3::from_array(feet))
+            .chain(std::iter::once(center))
+            .chain((0..12).map(|i| {
+                let (s, c) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
+                center + Vec3::new(s, c, 0.) * center.distance(Vec3::from_array(feet)).max(p.height)
+            }))
+            // A tall volume can straddle the floor even when its center is
+            // more than one capsule height above it. Also project the radial
+            // samples at foot level, keeping the normal support, overlap and
+            // path checks for both elevations.
+            .flat_map(|sample| {
+                std::iter::once(sample).chain((sample.z > feet[2]).then(|| sample.with_z(feet[2])))
+            })
+        {
+            let edge = shape.nearest_inside(sample.to_array(), p.skin);
+            push_candidate(phys, shape, edge);
+            let inset = shape.nearest_inside(sample.to_array(), p.radius);
+            if inset != edge {
+                push_candidate(phys, shape, inset);
+            }
+            // Wall-flush thin triggers may not fit a capsule center inside their
+            // bounds even when standing right in front of them contacts the volume.
+            let outward = Vec3::new(sample.x - edge[0], sample.y - edge[1], 0.0);
+            let outward_len = outward.length();
+            if outward_len > p.skin && stand_off > 0.0 {
+                let front = Vec3::from_array(edge) + outward * (stand_off / outward_len);
+                push_candidate(phys, shape, front.to_array());
+            }
+        }
+    }
+    candidates.sort_by(|a, b| distance(feet, *a).total_cmp(&distance(feet, *b)));
+    let mut best = None;
+    let mut cost = f32::INFINITY;
+    let mut navmesh_attempts = 0usize;
+    const MAX_NAVMESH_CANDIDATES: usize = 6;
+    for at in candidates {
+        if distance(feet, at) >= cost {
+            continue;
+        }
+        if safe_walk(phys, feet, at) {
+            cost = distance(feet, at);
+            best = Some(at);
+            continue;
+        }
+        if navmesh_attempts >= MAX_NAVMESH_CANDIDATES {
+            continue;
+        }
+        navmesh_attempts += 1;
+        if let Some(len) = connection(phys, space, feet, at).filter(|&x| x < cost) {
+            cost = len;
+            best = Some(at);
+        }
+    }
+    best
+}
+
+pub fn switch_in_reach_from(phys: &mut nvf_play::phys::PhysState, eye: [f32; 3], switch: FormId, pos: [f32; 3]) -> bool {
+    use bevy::math::Vec3;
+    use fnv_phys::world::{Filter, Owner};
+
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::INVISIBLE_WALL);
+    let delta = Vec3::from_array(pos) - Vec3::from_array(eye);
+    let distance = delta.length();
+    if !(0.0..=nvf_play::activate::pick::REACH).contains(&distance) {
+        // A hanging control can have its pivot at the ceiling. Only an
+        // actual first hit on that same reference grants surface reach.
+        return nvf_assets::data::oblivion_game()
+            && delta.is_finite()
+            && delta.truncate().length() <= nvf_play::activate::pick::REACH
+            && crate::navmesh::visible_interaction_surface(
+                phys, switch, eye, [pos[0], pos[1], eye[2]],
+                nvf_play::activate::pick::REACH, filter,
+            );
+    }
+    if distance == 0.0 {
+        return true;
+    }
+    phys.ray(eye, (delta / distance).to_array(), distance, filter)
+        .is_none_or(|hit| matches!(hit.owner, Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } if form_id == switch.0))
+}
+
+pub fn switch_pose(
+    phys: &mut nvf_play::phys::PhysState,
+    space: Space,
+    feet: [f32; 3],
+    pos: [f32; 3],
+    visible: impl FnMut(&mut nvf_play::phys::PhysState, [f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
+    switch_pose_for_mode(crate::nav::OblivionNavMode::Hybrid, phys, space, feet, pos, visible)
+}
+
+/// Mode-aware version of [`switch_pose`]: in [`crate::nav::OblivionNavMode::ClassicPgrd`],
+/// validates stand poses strictly via [`safe_walk`] without triggering a `RuntimeNavMesh`
+/// bake; in `Hybrid`/`RuntimeNavMesh`, bounds navmesh probes so unreachable switches never
+/// stall the main loop [design].
+pub fn switch_pose_for_mode(
+    mode: crate::nav::OblivionNavMode,
+    phys: &mut nvf_play::phys::PhysState,
+    space: Space,
+    feet: [f32; 3],
+    pos: [f32; 3],
+    mut visible: impl FnMut(&mut nvf_play::phys::PhysState, [f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
+    let p = phys.player.as_ref()?.params;
+    let mut poses = Vec::new();
+    for i in 0..12 {
+        let (s, c) = (i as f32 * std::f32::consts::TAU / 12.).sin_cos();
+        for r in [p.radius * 2., nvf_play::activate::pick::REACH * 0.75] {
+            // Also sample the approach floor for overhead controls. Both
+            // candidates require independent support, visibility and a route.
+            let below = (pos[2] - feet[2] > p.height).then_some(feet[2]);
+            for z in std::iter::once(pos[2]).chain(below) {
+                let point = [pos[0] + s * r, pos[1] + c * r, z];
+                if let Some(at) = supported(phys, point, p.step_height, p.height) {
+                    if visible(phys, at) {
+                        poses.push(at);
+                    }
+                }
+            }
+        }
+    }
+    poses.sort_by(|a, b| distance(feet, *a).total_cmp(&distance(feet, *b)));
+    // Prefer direct `safe_walk` poses first (cheap, zero navmesh bake).
+    if let Some(&direct) = poses.iter().find(|&&at| safe_walk(phys, feet, at)) {
+        return Some(direct);
+    }
+    if mode == crate::nav::OblivionNavMode::ClassicPgrd {
+        return None;
+    }
+    // Bound navmesh fallback probes per switch candidate to keep main-loop frame time safe.
+    const MAX_SWITCH_NAVMESH_PROBES: usize = 4;
+    poses
+        .into_iter()
+        .take(MAX_SWITCH_NAVMESH_PROBES)
+        .find(|&at| connection_with_navmesh(phys, space, feet, at, true).is_some())
+}
+
+pub fn threat_eligible(g: &mut Game<'_>, id: FormId) -> bool {
+    if g.with_player(id) {
+        return false;
+    }
+    if !g.is_oblivion() {
+        return true;
+    }
+    if g.is_dead(id) || g.is_ghost(id) || g.world.is_enabled(id) != Ok(true) {
+        return false;
+    }
+    let hostile = g.would_attack_player_in_view(id);
+    if g.coop_guest && g.coop_verdicts.contains(&id) {
+        return hostile;
+    }
+    let target = g.fighting_target_of(id).or_else(|| {
+        g.awareness.get(id).filter(|a| a.state == fnv_game::awareness::State::Combat)?.fighting
+    });
+    hostile || target == Some(FormId::PLAYER_REF)
+}
+
+#[derive(Default, Debug, Clone, Copy)]
+pub struct TriggerContact {
+    pub target: Option<FormId>,
+    pub entered: bool,
+}
+impl TriggerContact {
+    /// Seed the player action from the last published contact set, before
+    /// the first walk tick can encounter a now-disabled target.
+    pub fn for_action(action: &fnv_game::runner::Action, rt: &nvf_play::script::Runtime, id: FormId) -> Self {
+        use fnv_game::runner::Action;
+        if !rt.game.is_oblivion() {
+            return Self::default();
+        }
+        match action {
+            Action::MovePlayer { .. } => Self::for_move(rt, id),
+            Action::TriggerEnter { .. } => {
+                let mut contact = Self { target: Some(id), entered: false };
+                contact.observe(&rt.triggers.inside);
+                contact
+            }
+            _ => Self::default(),
+        }
+    }
+
+    pub fn for_move(rt: &nvf_play::script::Runtime, id: FormId) -> Self {
+        use fnv_game::game::event;
+        let script = rt.game.ref_script(id).and_then(|script| rt.game.data.enabled_script(script));
+        let volume = rt.triggers.shapes_of(id).is_some() || script.is_some_and(|unit| {
+            [event::ON_TRIGGER_ENTER, event::ON_TRIGGER, event::ON_TRIGGER_LEAVE]
+                .iter().any(|&op| unit.has_block(op))
+        });
+        let entered = rt.triggers.inside.contains(&(id, FormId::PLAYER_REF));
+        Self { target: (volume || entered).then_some(id), entered }
+    }
+
+    pub fn goal_radius(&self, radius: f32, switch: bool) -> f32 {
+        if self.target.is_some() { radius } else { oblivion_goal_radius(radius, switch) }
+    }
+
+    pub fn observe(&mut self, inside: &std::collections::BTreeSet<(FormId, FormId)>) {
+        self.entered |= self.target.is_some_and(|id| inside.contains(&(id, FormId::PLAYER_REF)));
+    }
+}
+
+pub fn recovery_goal(
+    phys: &mut nvf_play::phys::PhysState,
+    follower: &fnv_nav::Follower,
+    feet: [f32; 3],
+    budget: f32,
+) -> Option<fnv_nav::SkipCandidate> {
+    follower
+        .skip_candidates(feet, &[budget, budget * 0.5, budget * 0.25])
+        .into_iter()
+        .find(|c| distance(feet, c.pos) > 8. && safe_walk(phys, feet, c.pos))
+}
+
+pub fn constrain_route_intent(
+    phys: &mut nvf_play::phys::PhysState,
+    feet: [f32; 3],
+    heading: f32,
+    intent: &mut nvf_play::player::MoveIntent,
+    target: Option<[f32; 3]>,
+    subs: &[fnv_nav::pathgrid::SubSpaceVolume],
+) {
+    let forward = intent.forward;
+    let right = intent.right;
+    let jump = intent.jump;
+    let straight = forward > 0. && intent.right == 0. && !intent.jump;
+    if straight
+        && matches!(phys.space, nvf_play::phys::cells::Space::Interior(_))
+        && phys
+            .player
+            .as_ref()
+            .is_some_and(|c| c.grounded && !c.swimming)
+        && target.is_some_and(|to| {
+            let d = Vec3::from(to) - Vec3::from(feet);
+            phys.player.as_ref().is_some_and(|c| {
+                d.z > c.params.step_height && d.length() <= c.params.height + c.params.radius
+            }) && d
+                .truncate()
+                .normalize_or_zero()
+                .dot(Vec2::new(heading.sin(), heading.cos()))
+                > 0.98
+                && !crate::navmesh::tread_stride(phys, feet, heading, to, subs)
+                && crate::navmesh::bridge::climb_clear(phys, feet, to, subs)
+        })
+    {
+        intent.jump = true;
+        return;
+    }
+    constrain_intent(phys, feet, heading, intent);
+    if let Some((ahead, side)) = target.filter(|_| straight && intent.forward == 0.)
+        .and_then(|to| terrain_traverse(phys, heading, to, subs))
+    {
+        intent.forward = forward * ahead;
+        intent.right = forward * side;
+        return;
+    }
+    if forward > 0.
+        && intent.forward == 0.
+        && target.is_some()
+        && crate::navmesh::supported_arc(phys, feet, heading, (forward, right), jump, subs)
+    {
+        intent.forward = forward;
+        intent.right = right;
+        return;
+    }
+    if forward > 0.
+        && (intent.forward == 0. || jump)
+        && target.is_some()
+        && crate::navmesh::supported_lip(phys, feet, heading, subs)
+    {
+        intent.forward = forward;
+        intent.right = 0.;
+        intent.walk = true;
+        intent.jump = false;
+        return;
+    }
+    if straight
+        && intent.forward == 0.
+        && target.is_some_and(|to| {
+            crate::navmesh::descent_along_route(phys, feet, heading, to, subs)
+                || crate::navmesh::tread_stride(phys, feet, heading, to, subs)
+        })
+    {
+        intent.forward = forward;
+    }
+    if forward > 0. && !jump && !intent.jump {
+        if let Some(to) = target {
+            if intent.forward == 0. {
+                if let Some(dir) = crate::navmesh::bridge::bank_stride(phys, to, subs) {
+                    let (s, c) = heading.sin_cos();
+                    intent.forward = dir.dot(Vec2::new(s, c));
+                    intent.right = dir.dot(Vec2::new(c, -s));
+                    intent.walk = true;
+                    return;
+                }
+            }
+            crate::navmesh::recover_departure(phys, heading, intent, to, subs);
+        }
+    }
+}
+
+pub fn constrain_intent(
+    phys: &mut nvf_play::phys::PhysState,
+    feet: [f32; 3],
+    heading: f32,
+    intent: &mut nvf_play::player::MoveIntent,
+) {
+    let Some(player) = phys.player.as_ref() else {
+        intent.forward = 0.;
+        intent.right = 0.;
+        return;
+    };
+    if player.swimming {
+        return;
+    }
+    let falling = !player.grounded && player.get_velocity()[2] < 0.;
+    if falling {
+        intent.forward = 0.;
+        intent.right = 0.;
+        intent.jump = false;
+        return;
+    }
+    let (sin, cos) = heading.sin_cos();
+    let dir = Vec2::new(
+        sin * intent.forward + cos * intent.right,
+        cos * intent.forward - sin * intent.right,
+    );
+    if dir == Vec2::ZERO {
+        return;
+    }
+    // Only stop when moving into open air over an unsupported cliff/void drop.
+    // Solid wall contact is preserved so `fnv-phys` slides smoothly along angled
+    // corridors, approaches doors/corners, and executes `unstick` jumps.
+    let p = player.params;
+    let step = dir.normalize() * p.radius;
+    let next = [feet[0] + step.x, feet[1] + step.y, feet[2]];
+    let limit = p.stair_step_height.max(p.step_height) + p.skin;
+    let filter = player_filter(phys);
+    let max_slope_cos = p.max_slope_deg.to_radians().cos();
+    let q = phys.world.queries_no_hitvol();
+    let contact = q.sweep_capsule(
+        [feet[0], feet[1], feet[2] + p.skin],
+        [next[0], next[1], next[2] + p.skin],
+        p.radius,
+        p.height,
+        &filter,
+    ).filter(|hit| hit.normal[2] < max_slope_cos);
+    // [design] Preserve the controller's slide and jump input. Check floor
+    // support up to contact and along the remaining tangential movement.
+    let (approach, slide) = if let Some(hit) = contact {
+        let normal = Vec2::new(hit.normal[0], hit.normal[1]).normalize_or_zero();
+        let approach = step * hit.fraction.clamp(0., 1.);
+        let remaining = step - approach;
+        (approach, remaining - normal * remaining.dot(normal).min(0.))
+    } else {
+        (step, Vec2::ZERO)
+    };
+    let mut origin = Vec2::new(feet[0], feet[1]);
+    let mut cur_z = feet[2];
+    let stride = (p.bottom_flat * 0.5).clamp(1., 4.);
+    let max_bevel_span = p.radius * STEP_BEVEL_REACH_MULT;
+    let mut bevel_run = 0.0_f32;
+    let mut bevel_start_z = cur_z;
+    let heading = step.normalize_or_zero();
+    let mut last_dir = heading;
+    let both_empty = approach.length_squared() <= f32::EPSILON && slide.length_squared() <= f32::EPSILON;
+    let floor_ok = [approach, slide].into_iter().enumerate().all(|(idx, segment)| {
+        let seg_len = segment.length();
+        if seg_len <= f32::EPSILON && !(both_empty && idx == 0) {
+            return true;
+        }
+        if seg_len > f32::EPSILON {
+            last_dir = segment / seg_len;
+        }
+        let samples = (seg_len / stride).ceil().max(1.) as usize;
+        let sample_step = seg_len / samples as f32;
+        let supported = (1..=samples).all(|i| {
+            let at = origin + segment * (i as f32 / samples as f32);
+            let Some(h) = q.ray([at.x, at.y, cur_z + limit], [0., 0., -1.], limit * 2., &filter) else {
+                return false;
+            };
+            if (h.point[2] - cur_z).abs() > limit {
+                return false;
+            }
+            // [design] A grounded player may traverse a LAND cross-slope
+            // just beyond the normal limit. Bound both the surface angle
+            // and the grade along actual travel. Never relax wall, void,
+            // jump or steep downhill checks. [design] A unit normal with
+            // z >= 0.6 bounds the full grade at 4:3, and the requested
+            // heading itself must stay within the normal walk limit.
+            let traverse = player.grounded && !intent.jump
+                && matches!(h.owner, fnv_phys::Owner::Terrain { .. })
+                && h.normal[2] >= 0.6
+                && Vec2::new(h.normal[0], h.normal[1]).dot(heading).abs() <= h.normal[2] * p.max_slope_deg.to_radians().tan();
+            if floor_normal_ok(h.normal[2], max_slope_cos, false) || traverse {
+                if bevel_run > 0.0 && (h.point[2] - bevel_start_z).abs() > limit {
+                    return false;
+                }
+                bevel_run = 0.0;
+                cur_z = h.point[2];
+                bevel_start_z = cur_z;
+                true
+            } else if floor_normal_ok(h.normal[2], max_slope_cos, true)
+                && bevel_run + sample_step <= max_bevel_span
+                && (h.point[2] - bevel_start_z).abs() <= limit
+            {
+                if bevel_run == 0.0 {
+                    bevel_start_z = cur_z;
+                }
+                bevel_run += sample_step;
+                cur_z = h.point[2];
+                true
+            } else {
+                false
+            }
+        });
+        origin += segment;
+        supported
+    }) && (bevel_run <= 0.0 || {
+        // Segment ended mid-bevel/riser: confirm a walkable landing exists immediately
+        // across the remaining bevel span without a void or out-of-limit drop.
+        let remaining = (max_bevel_span - bevel_run).max(0.0);
+        let extra_steps = (remaining / stride).ceil().max(1.0) as usize;
+        let mut landed = false;
+        let mut probe_z = cur_z;
+        for i in 1..=extra_steps {
+            let dist = (i as f32 * stride).min(remaining);
+            let at = origin + last_dir * dist;
+            let Some(h) = q.ray([at.x, at.y, probe_z + limit], [0., 0., -1.], limit * 2., &filter) else {
+                break;
+            };
+            if (h.point[2] - probe_z).abs() > limit || (h.point[2] - bevel_start_z).abs() > limit {
+                break;
+            }
+            probe_z = h.point[2];
+            if floor_normal_ok(h.normal[2], max_slope_cos, false) {
+                landed = true;
+                break;
+            }
+            if !floor_normal_ok(h.normal[2], max_slope_cos, true) {
+                break;
+            }
+        }
+        landed
+    });
+    if !floor_ok {
+        if matches!(phys.space, nvf_play::phys::cells::Space::Interior(_))
+            && crate::steering::supported_transition(&q, &filter, feet, heading.into(), p, player.grounded && !intent.jump)
+        {
+            return;
+        }
+        const SAFE_JUMP_OFF_DROP: f32 = 96.0;
+        const RECOVERY_DEPTH: f32 = SAFE_JUMP_OFF_DROP + 56.0;
+        // [design] Climbing and stepping down have different limits. A grounded
+        // player can walk off a low lip if there is a full body width of floor
+        // beyond it. Probe the whole approach too, never bridging a gap.
+        // The controller still owns the fall and all collision resolution.
+        if player.grounded && !intent.jump {
+            let down = p.step_height * 2. + p.skin;
+            let span = p.radius * 3. + stride;
+            let samples = (span / stride).ceil() as usize;
+            let mut landing = None;
+            let supported = (1..=samples).all(|i| {
+                let dist = span * i as f32 / samples as f32;
+                let at = Vec2::new(feet[0], feet[1]) + heading * dist;
+                let Some(hit) = q.ray([at.x, at.y, feet[2] + p.skin], [0., 0., -1.], p.skin + down, &filter) else {
+                    return false;
+                };
+                let drop = feet[2] - hit.point[2];
+                if !floor_normal_ok(hit.normal[2], max_slope_cos, false) || drop < -p.skin || drop > down {
+                    return false;
+                }
+                if drop > limit && landing.is_none() {
+                    landing = Some(dist);
+                }
+                landing.is_none() || drop > limit
+            });
+            if supported && landing.is_some_and(|start| start <= p.radius + stride) {
+                return;
+            }
+
+            // [design] A raised prop can stand on a continuous room floor.
+            // Distinguish that from a cliff: the same lower support must run
+            // under the prop and through a full landing beyond the lip.
+            if matches!(phys.space, nvf_play::phys::cells::Space::Interior(_)) {
+                let start = Vec2::new(feet[0], feet[1]);
+                let above = |at: Vec2| [at.x, at.y, feet[2] + p.skin];
+                let ray = |at: Vec2, mask: &fnv_phys::Filter| {
+                    q.ray(above(at), [0., 0., -1.], SAFE_JUMP_OFF_DROP, mask)
+                        .filter(|hit| hit.normal[2] >= max_slope_cos)
+                };
+                let safe_exit = || {
+                    let top = ray(start, &filter)?;
+                    let fnv_phys::Owner::Ref { form_id, .. } = top.owner else {
+                        return None;
+                    };
+                    if feet[2] - top.point[2] > limit {
+                        return None;
+                    }
+                    let mut below = filter.clone();
+                    below.exclude.push(fnv_phys::Key::Ref(form_id));
+                    let base = ray(start, &below)?;
+                    if feet[2] - base.point[2] <= down {
+                        return None;
+                    }
+                    // A long side of the same prop may still graze the capsule
+                    // at the first landing. Look farther along the same heading
+                    // only for this contact, rechecking the entire corridor.
+                    'landing: for extra in 0..=3 {
+                        let span = span + p.radius * extra as f32;
+                        let samples = (span / stride).ceil() as usize;
+                        let end = start + heading * span;
+                        for i in 1..=samples {
+                            let dist = span * i as f32 / samples as f32;
+                            let at = start + heading * dist;
+                            let mask = if dist <= span - 2. * p.radius { &below } else { &filter };
+                            let hit = ray(at, mask)?;
+                            if hit.owner == top.owner {
+                                continue 'landing;
+                            }
+                            if hit.owner != base.owner || (hit.point[2] - base.point[2]).abs() > p.skin
+                            {
+                                return None;
+                            }
+                        }
+                        let landing = [end.x, end.y, base.point[2] + p.skin * 2.];
+                        // The support exclusion is only for floor rays. Keep every
+                        // collider for the departure sweep and the descent.
+                        let mut departure = above(end);
+                        if let Some(hit) =
+                            q.sweep_capsule(above(start), departure, p.radius, p.height, &filter)
+                        {
+                            let normal = Vec2::new(hit.normal[0], hit.normal[1]);
+                            if hit.distance <= p.skin && normal.dot(heading) > 0. {
+                                // Leave a separating contact only if the reverse
+                                // sweep rules out any other obstacle.
+                                let back = q.sweep_capsule(
+                                    departure, above(start), p.radius, p.height, &filter,
+                                )?;
+                                if back.owner != hit.owner || back.distance < span - p.radius {
+                                    return None;
+                                }
+                            } else {
+                                // A low lip can deflect the rounded foot. Require
+                                // clearance for a full step up, across and down.
+                                if hit.point[2] > feet[2] + p.step_height {
+                                    return None;
+                                }
+                                let mut raised = above(start);
+                                raised[2] += p.step_height;
+                                departure[2] = raised[2];
+                                if let Some(up) = q.sweep_capsule(
+                                    above(start), raised, p.radius, p.height, &filter,
+                                ) {
+                                    // A rounded foot already touching the lip
+                                    // separates vertically as the step starts.
+                                    if up.distance > p.skin || up.normal[2] <= 0. || up.owner != hit.owner {
+                                        return None;
+                                    }
+                                    let back = q.sweep_capsule(
+                                        raised, above(start), p.radius, p.height, &filter,
+                                    )?;
+                                    if back.owner != up.owner || back.normal[2] <= 0.
+                                        || back.point[2] > feet[2] + p.step_height
+                                    {
+                                        return None;
+                                    }
+                                }
+                                if q.sweep_capsule(raised, departure, p.radius, p.height, &filter).is_some() {
+                                    return None;
+                                }
+                            }
+                        }
+                        match q.sweep_capsule(departure, landing, p.radius, p.height, &filter) {
+                            None => return Some(()),
+                            Some(hit) if hit.owner == top.owner => continue,
+                            Some(_) => return None,
+                        }
+                    }
+                    None
+                };
+                if safe_exit().is_some() {
+                    return;
+                }
+            }
+
+            // A grounded capsule can have support away from its center.
+            // When already above a lower floor, permit motion along it only
+            // with continuous support under the approach and wall tangent.
+            let floor = |xy: Vec2| {
+                q.ray([xy.x, xy.y, feet[2] + p.skin], [0., 0., -1.], RECOVERY_DEPTH, &filter)
+                    .filter(|h| floor_normal_ok(h.normal[2], max_slope_cos, false))
+                    .map(|h| h.point[2])
+            };
+            let mut xy = Vec2::new(feet[0], feet[1]);
+            if let Some(base) = floor(xy).filter(|z| feet[2] - z > limit) {
+                let safe = [approach, slide].into_iter().all(|segment| {
+                    let samples = (segment.length() / stride).ceil().max(1.) as usize;
+                    let ok = (1..=samples).all(|i| {
+                        floor(xy + segment * (i as f32 / samples as f32))
+                            .is_some_and(|z| z >= base - p.skin)
+                    });
+                    xy += segment;
+                    ok
+                });
+                if safe {
+                    return;
+                }
+            }
+        }
+        // When recovery explicitly requests a jump (`intent.jump == true`) or is rising during a
+        // jump arc (`!grounded && vel_z > 0`), permit horizontal motion across a low furniture
+        // or platform lip ONLY when a verified flat walkable landing floor (`normal.z >= cos(max_slope)`)
+        // lies directly ahead within `SAFE_JUMP_OFF_DROP` (96u, far below Oblivion's 250u
+        // fall-damage height), never over voids, overhangs, steep cliffs, or deep chasms.
+        let rising = !player.grounded && player.get_velocity()[2] > 1.0;
+        let jumping_or_rising = intent.jump || rising;
+        let jump_landing_ok = jumping_or_rising && {
+            let max_drop = if rising {
+                RECOVERY_DEPTH
+            } else {
+                SAFE_JUMP_OFF_DROP
+            };
+            let probe_dir = if last_dir.length_squared() > 1e-4 {
+                last_dir
+            } else {
+                step.normalize_or_zero()
+            };
+            let start_xy = Vec2::new(feet[0], feet[1]);
+            let reach = (approach.length() + slide.length()).max(p.radius);
+            let mut found_walkable = false;
+            let mut safe = probe_dir.length_squared() > 1e-4;
+            for mult in [0.0_f32, 0.5_f32] {
+                if !safe {
+                    break;
+                }
+                let at = start_xy + probe_dir * (reach + p.radius * mult);
+                let Some(h) =
+                    q.ray([at.x, at.y, feet[2] + limit], [0., 0., -1.], limit + max_drop, &filter)
+                else {
+                    safe = false;
+                    break;
+                };
+                if h.normal[2] < 0.0 || (feet[2] - h.point[2]) > max_drop {
+                    safe = false;
+                    break;
+                }
+                if floor_normal_ok(h.normal[2], max_slope_cos, false)
+                    && h.point[2] <= feet[2] + limit
+                {
+                    found_walkable = true;
+                }
+            }
+            safe && found_walkable
+        };
+        if !jump_landing_ok && (player.grounded || rising)
+            && crate::steering::rising_landing(&q, &filter, feet, heading.into(), p)
+        {
+            intent.jump = player.grounded;
+            return;
+        }
+        if !jump_landing_ok {
+            intent.forward = 0.;
+            intent.right = 0.;
+        }
+    }
+}
+
+// [design] A short final grid join may point through the partition next
+// to a doorway. Approach the opening squarely from a supported position
+// and keep a real activation stop. Never cross a blocked source by fiat.
+fn partition_approach(
+    world: &fnv_sim::World<'_>,
+    game: Option<&Game<'_>>,
+    phys: &mut nvf_play::phys::PhysState,
+    cell: u32,
+    feet: [f32; 3],
+    goal: [f32; 3],
+    refused: &[u32],
+) -> Option<(u32, [f32; 3], [f32; 3])> {
+    let p = phys.player.as_ref()?.params;
+    if distance(feet, goal) > 512. || (feet[2] - goal[2]).abs() > p.height {
+        return None;
+    }
+    let target = *world
+        .placed
+        .by_cell
+        .get(&FormId(cell))?
+        .iter()
+        .find(|&&id| {
+            world.placed.get(id).is_some_and(|r| {
+                world.peek(id).map_or(r.pos, |s| s.pos) == goal
+                    && world.forms.sig(r.base) == Some(*b"ACTI")
+                    && world.is_enabled(id) == Ok(true)
+            })
+        })?;
+    let mut filter = player_filter(phys);
+    let eye = [feet[0], feet[1], feet[2] + p.height * 0.8];
+    let delta = Vec3::from(goal) - Vec3::from(eye);
+    let hit = phys.world.queries_no_hitvol().ray(
+        eye,
+        delta.normalize_or_zero().to_array(),
+        delta.length(),
+        &filter,
+    )?;
+    if matches!(hit.owner,fnv_phys::Owner::Ref{form_id,..} if form_id==target.0)
+        || hit.distance + p.radius >= delta.length()
+    {
+        return None;
+    }
+    let mut candidates: Vec<_> = phys
+        .doors
+        .keys()
+        .copied()
+        .filter_map(|door| {
+            let id = FormId(door);
+            let r = world.placed.get(id)?;
+            if r.cell != Some(FormId(cell))
+                || r.teleport.is_some()
+                || refused.contains(&door)
+                || world.peek(id).is_some_and(|s| s.open)
+                || world.is_enabled(id) != Ok(true)
+                || game.map_or_else(
+                    || world.locked_against(FormId::PLAYER_REF, id),
+                    |g| g.door_locked_against_in(world, FormId::PLAYER_REF, id),
+                )
+                || world.forms.sig(r.base) != Some(*b"DOOR")
+                || world.forms.get(r.base)?.script.is_some()
+            {
+                return None;
+            }
+            let center = phys.world.ref_collision_middle(door)?;
+            let dist = distance(center, feet);
+            (dist < 384. && distance(center, goal) < 384. && (center[2] - feet[2]).abs() < p.height)
+                .then_some((door, center, dist))
+        })
+        .collect();
+    candidates.sort_by(|a, b| a.2.total_cmp(&b.2));
+    for (door, center, _) in candidates.into_iter().take(4) {
+        let dir = Vec3::from(center) - Vec3::from(eye);
+        let Some(face) = phys.world.queries_no_hitvol().ray(
+            eye,
+            dir.normalize_or_zero().to_array(),
+            dir.length() + p.radius,
+            &filter,
+        ) else {
+            continue;
+        };
+        if !matches!(face.owner,fnv_phys::Owner::Ref{form_id,..} if form_id==door) {
+            continue;
+        }
+        let normal = Vec3::new(face.normal[0], face.normal[1], 0.).normalize_or_zero();
+        if normal.dot(Vec3::from(goal) - Vec3::from(center)) > -p.radius {
+            continue;
+        }
+        filter.exclude.push(fnv_phys::Key::Ref(door));
+        let mut stand = |offset: f32| {
+            let pt = Vec3::from(center) + normal * offset;
+            let floor = phys.world.queries_no_hitvol().ray(
+                pt.to_array(),
+                [0., 0., -1.],
+                p.height,
+                &filter,
+            )?;
+            let at = [pt.x, pt.y, floor.point[2] + p.skin];
+            support_with_filter(phys, at, p.step_height, p.step_height, &filter)
+        };
+        let pair = stand(nvf_play::activate::pick::REACH * 0.75).zip(stand(-p.radius * 3.75));
+        filter.exclude.pop();
+        let Some((near, far)) = pair else { continue };
+        if !walk_clearance(phys, near, far, &[door]) {
+            continue;
+        }
+        // Require sight of the intended object beyond the partition. This
+        // is a planning check only; the live reach probe still owns arrival.
+        let eye = [far[0], far[1], far[2] + p.height * 0.85];
+        let aim = Vec3::from(goal) - Vec3::from(eye);
+        if !phys
+            .world
+            .queries_no_hitvol()
+            .ray(
+                eye,
+                aim.normalize_or_zero().to_array(),
+                aim.length() + p.skin,
+                &filter,
+            )
+            .is_some_and(
+                |h| matches!(h.owner,fnv_phys::Owner::Ref{form_id,..} if form_id==target.0),
+            )
+        {
+            continue;
+        }
+        // Dry-run movement on a copy, without applying pushes or moving the player.
+        let mut trial = phys.player.as_ref()?.clone();
+        trial.feet = feet;
+        for _ in 0..160 {
+            let d = Vec3::from(near) - Vec3::from(trial.feet);
+            if d.truncate().length() < p.radius && d.z.abs() < p.step_height && trial.grounded {
+                return Some((door, near, far));
+            }
+            if feet[2] - trial.feet[2] > 96. {
+                break;
+            }
+            phys.world.plan_move(
+                &mut trial,
+                fnv_phys::CharacterInput {
+                    velocity: (d.truncate().normalize_or_zero() * 160.).to_array(),
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    None
+}
+
+/// [design] Local pathgrid edges do not carry portal locks. Insert a stop
+/// on the approach side of the first physical hinged door. The game still
+/// decides whether activation, picking or a linked control can open it.
+pub fn add_hinge_stop(
+    path: &mut fnv_nav::Path,
+    world: &fnv_sim::World<'_>,
+    phys: &mut nvf_play::phys::PhysState,
+    refused: &[u32],
+) -> bool {
+    add_hinge_stop_with_game(path, world, None, phys, refused)
+}
+
+/// [`add_hinge_stop`] with live [`Game`] authorization so faction-authorized
+/// unkeyed TES4 hinged doors (which remain physically locked) pass candidate
+/// selection and geometry validation while locked/script-locked doors stay blocked.
+pub fn add_hinge_stop_with_game(
+    path: &mut fnv_nav::Path,
+    world: &fnv_sim::World<'_>,
+    game: Option<&Game<'_>>,
+    phys: &mut nvf_play::phys::PhysState,
+    refused: &[u32],
+) -> bool {
+    use fnv_phys::world::Owner;
+    let Some(leg) = path.legs.first_mut() else { return false };
+    if leg.door_stops.iter().any(|stop| refused.contains(&stop.door))
+        || crosses_refusal(phys, &leg.points, refused)
+    {
+        return false;
+    }
+    let Some(player) = phys.player.as_ref() else { return false };
+    let params = player.params;
+    let filter = player_filter(phys);
+    let door_locked = |id: FormId| {
+        game.map_or_else(
+            || world.locked_against(FormId::PLAYER_REF, id),
+            |g| g.door_locked_against_in(world, FormId::PLAYER_REF, id),
+        )
+    };
+    // A geometric gate candidate never grants permission to cross.
+    // Validate it against live ownership and reference state before walking.
+    if matches!(leg.space, Space::World(_)) && leg.door_stops.iter().any(|stop| {
+        let id = FormId(stop.door);
+        !world.present(id) || door_locked(id)
+            || world.placed.get(id).is_none_or(|r| r.teleport.is_some()
+                || r.parent_activate_only || world.forms.sig(r.base) != Some(*b"DOOR"))
+    }) {
+        return false;
+    }
+    if !leg.door_stops.is_empty() || !leg.hops.is_empty() {
+        return true;
+    }
+    if let (Space::Interior(cell), [feet, _, goal]) = (leg.space, leg.points.as_slice()) {
+        if let Some((door, near, far)) =
+            partition_approach(world, game, phys, cell, *feet, *goal, refused)
+        {
+            leg.points = vec![*feet, near, far, *goal];
+            leg.door_stops.push(fnv_nav::DoorStop { door, point: 1 });
+            path.length = leg
+                .points
+                .windows(2)
+                .map(|pair| Vec3::from(pair[0]).distance(pair[1].into()))
+                .sum();
+            return true;
+        }
+    }
+
+    // A single loaded exterior leg can cross multiple independent
+    // animated barriers. Keep their stops in follower order and leave
+    // each actual opening to the live activation/animation handshake.
+    for original in 1..leg.points.len() {
+        let i = original + leg.door_stops.len();
+        let from = Vec3::from_array(leg.points[i - 1]);
+        let to = Vec3::from_array(leg.points[i]);
+        let delta = to - from;
+        let len = delta.length();
+        if !len.is_finite() || len < params.skin {
+            continue;
+        }
+        let origin = from + Vec3::Z * (params.height * 0.5);
+        let dir = delta / len;
+        let Some(hit) = phys
+            .world
+            .queries_no_hitvol()
+            .ray(origin.to_array(), dir.to_array(), len, &filter)
+        else {
+            continue;
+        };
+        let Owner::Ref { form_id, .. } = hit.owner else {
+            continue;
+        };
+        let id = FormId(form_id);
+        let Some(reference) = world.placed.get(id) else {
+            continue;
+        };
+        if reference.teleport.is_some()
+            || world.forms.sig(reference.base) != Some(*b"DOOR")
+            || world.is_enabled(id) != Ok(true)
+            || world.peek(id).is_some_and(|s| s.open)
+        {
+            continue;
+        }
+        if refused.contains(&form_id) {
+            return false;
+        }
+        if leg.door_stops.iter().any(|s| s.door == form_id) {
+            continue;
+        }
+        if matches!(leg.space, Space::World(_)) &&
+            (reference.parent_activate_only || !world.present(id) || door_locked(id)) {
+            return false;
+        }
+        let near = from + dir * (hit.distance - params.radius - params.skin).max(0.);
+        leg.points.insert(i, near.to_array());
+        leg.door_stops.push(fnv_nav::DoorStop {
+            door: form_id,
+            point: i,
+        });
+        if !matches!(leg.space, Space::World(_)) {
+            return true;
+        }
+    }
+    true
+}
+
+/// [design] Local PGRD edges have no door metadata. Test every segment of
+/// the loaded leg, even when a different hinge would be discovered first.
+pub(crate) fn crosses_refusal(phys: &mut nvf_play::phys::PhysState, points: &[[f32; 3]], refused: &[u32]) -> bool {
+    if refused.is_empty() {
+        return false;
+    }
+    let p = phys.player.as_ref().map(|c| c.params).unwrap_or_default();
+    let filter = player_filter(phys);
+    let q = phys.world.queries_no_hitvol();
+    let denied = |owner| matches!(owner, fnv_phys::Owner::Ref { form_id, .. } if refused.contains(&form_id));
+    points.windows(2).any(|pair| {
+        let start = Vec3::from_array(pair[0]);
+        let delta = Vec3::from_array(pair[1]) - start;
+        let len = delta.length();
+        if !len.is_finite() {
+            return true;
+        }
+        if len <= f32::EPSILON {
+            return false;
+        }
+        let origin = start + Vec3::Z * (p.height * 0.5);
+        q.ray_all(origin.to_array(), (delta / len).to_array(), len, &filter)
+            .iter()
+            .any(|h| denied(h.owner))
+            || q.sweep_capsule(
+                (start + Vec3::Z * p.skin).to_array(),
+                (start + delta + Vec3::Z * p.skin).to_array(),
+                p.radius,
+                p.height,
+                &filter,
+            )
+            .is_some_and(|h| denied(h.owner))
+    })
+}
+
+/// Generic TES4 record-state check for a closed non-`XTEL` physical barrier (`ACTI`
+/// or closed non-teleport `DOOR`) that can block a PGRD edge until opened or bypassed.
+/// Uses purely winning record signature + `teleport.is_none()` + enabled/open state
+/// (zero FormID, EditorID, or English name shortcuts).
+pub fn is_physical_blocking_barrier(g: &Game<'_>, id: u32) -> bool {
+    if !g.is_oblivion() {
+        return false;
+    }
+    let fid = FormId(id);
+    let Some(r) = g.world.placed.get(fid) else {
+        return false;
+    };
+    if r.teleport.is_some() || g.world.is_enabled(fid) != Ok(true) {
+        return false;
+    }
+    matches!(g.world.forms.sig(r.base).as_ref(), Some(b"ACTI" | b"DOOR"))
+        && !g.world.peek(fid).is_some_and(|s| s.open)
+        && !g.anims.asked(fid).is_some_and(|(_, name)| passage_open(name) == Some(true))
+}
+
+/// [design] A ray hitting moving collision is evidence of an operable
+/// passage only for a reversible default activator. Scripted or controlled
+/// obstacles go through the verified-switch policy.
+pub fn default_grid_passage(g: &Game<'_>, id: u32, model: &fnv_collide::anim::ModelAnim) -> bool {
+    let fid = FormId(id);
+    if !is_physical_blocking_barrier(g, id)
+        || !g.world.placed.get(fid).is_some_and(|r| g.world.forms.sig(r.base) == Some(*b"ACTI"))
+        || g.ref_script(fid).is_some()
+        || g.parent_activate_only(fid)
+        || g.activation_refused(fid)
+        || !verified_barrier_switches(g, id).is_empty()
+    {
+        return false;
+    }
+    ["Open", "Close"].into_iter().all(|name| {
+        let clip = nvf_play::phys::object_group_name(g, fid, name, |n| model.sequence(n).is_some());
+        model.sequence(clip).is_some_and(|seq| seq.drives_nodes())
+    })
+}
+
+/// Decision when a TES4 walk stalls against a live physical non-`XTEL` barrier.
+/// Unrelated blocking `ACTI` references are NEVER blindly activated by collision;
+/// only verified linked/parent controls may be used before refusing the collider.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PhysicalBarrierAction {
+    /// Not a physical barrier (or explicitly targeted by the current walk step).
+    Ignore,
+    /// Barrier has one or more verified linked/enable/activate-parent switches in
+    /// the same cell. Only references in this exact allowlist may be selected.
+    TryVerifiedSwitch(Vec<FormId>),
+    /// Refuse the blocking collider and route around it without activating it.
+    RefuseAndDetour,
+}
+
+/// Returns the deterministic sorted list of enabled same-cell `ACTI` references
+/// with an explicit record link (`linked`, `enable_parent`, or `activate_parents`)
+/// to `barrier`.
+pub fn verified_barrier_switches(g: &Game<'_>, barrier: u32) -> Vec<FormId> {
+    if !g.is_oblivion() {
+        return Vec::new();
+    }
+    let Some(gate) = g.world.placed.get(FormId(barrier)) else {
+        return Vec::new();
+    };
+    let Some(cell) = gate.cell else {
+        return Vec::new();
+    };
+    let mut switches: Vec<FormId> = g
+        .world
+        .placed
+        .by_cell
+        .get(&cell)
+        .into_iter()
+        .flatten()
+        .copied()
+        .filter(|&cand| {
+            cand.0 != barrier
+                && g.world.is_enabled(cand) == Ok(true)
+                && secret_switch(g, cand, barrier)
+        })
+        .collect();
+    switches.sort_unstable_by_key(|f| f.0);
+    switches.dedup();
+    switches
+}
+
+/// Returns `true` when `candidate` is permitted by an optional verified-switch allowlist.
+pub fn switch_allowed_by_verified_list(
+    allowed_switches: Option<&[FormId]>,
+    candidate: FormId,
+) -> bool {
+    allowed_switches.is_none_or(|allowed| allowed.contains(&candidate))
+}
+
+/// Returns `true` when an enabled same-cell `ACTI` has an explicit record link
+/// (`linked`, `enable_parent`, or `activate_parents`) to `barrier`.
+pub fn has_verified_barrier_switch(g: &Game<'_>, barrier: u32) -> bool {
+    !verified_barrier_switches(g, barrier).is_empty()
+}
+
+/// Classifies how the pilot must respond when stalled against a live physical barrier.
+/// Never requests direct activation of an unrequested blocking `ACTI` reference.
+pub fn physical_barrier_action(
+    g: &Game<'_>,
+    blocker: u32,
+    walk_target: Option<FormId>,
+) -> PhysicalBarrierAction {
+    if !is_physical_blocking_barrier(g, blocker) || walk_target == Some(FormId(blocker)) {
+        return PhysicalBarrierAction::Ignore;
+    }
+    let switches = verified_barrier_switches(g, blocker);
+    if !switches.is_empty() {
+        PhysicalBarrierAction::TryVerifiedSwitch(switches)
+    } else {
+        PhysicalBarrierAction::RefuseAndDetour
+    }
+}
+
+/// [design] Maximum intermediate portal hops when bypassing a sealed same-space
+/// physical barrier (e.g., courtyard portcullis bypassed via chapel/undercroft/guardhouse).
+const MAX_BYPASS_HOPS: usize = 6;
+
+/// [design] Maximum load-door transitions allowed during an active portal-bypass
+/// detour before aborting so reciprocal-door oscillation cannot loop indefinitely.
+pub const MAX_PORTAL_TRANSITIONS: u8 = 8;
+
+/// One planned load-door crossing retained across space loads so multi-hop bypasses
+/// (`A -> B -> A`) keep heading toward their chosen far exit instead of replanning
+/// back through a nearer reciprocal door.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlannedPortalStep {
+    pub from_space: Space,
+    pub to_space: Space,
+    pub door: fnv_nav::graph::DoorEdge,
+}
+
+/// Persists remaining planned portal transitions across load boundaries and enforces
+/// an explicit transition cap scoped strictly to active portal-bypass detours.
+#[derive(Default, Debug, Clone)]
+pub struct PlannedPortalQueue {
+    regional: bool,
+    surface_frontier: Option<SurfaceStop>,
+    surface_windows: u8,
+    pending_frames: u8,
+    remaining: std::collections::VecDeque<PlannedPortalStep>,
+    bypass_active: bool,
+    bypass_transitions: u8,
+    waiting_link: Option<usize>,
+    link_generation: u64,
+    pending_dive: Option<Place>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum SurfaceStop { Road(Place), Shore(Place) }
+
+impl PlannedPortalQueue {
+    fn valid_suffix(
+        &self,
+        grid: &fnv_nav::PathGrids,
+        nav: &fnv_nav::NavGraph,
+        from: Place,
+        goal: Place,
+        params: &fnv_nav::PathParams,
+    ) -> bool {
+        let mut space = from.space;
+        self.remaining.iter().all(|link| {
+            let valid = link.from_space == space
+                && link.door.door_at.is_some()
+                && (params.open_locked || !crate::navmesh::portal_locked(nav, params, link.door))
+                && grid.outgoing(space, params, nav).any(|(dst, edge)| {
+                    // PathGrids::connect assigns the snapped node only to
+                    // the graph copy. Match all authored transition data.
+                    let mut expected = link.door;
+                    expected.to = edge.to;
+                    dst == link.to_space && edge == expected
+                });
+            space = link.to_space;
+            valid
+        }) && space == goal.space
+    }
+
+    /// Stores the remaining load-door crossings from `path`. `bypass` marks whether
+    /// this route is part of a same-space portal bypass detour (preserving cumulative
+    /// `bypass_transitions` while never capping ordinary non-bypass multi-door walks).
+    pub fn install_from_path(&mut self, path: &fnv_nav::Path, bypass: bool) {
+        self.clear();
+        if bypass {
+            self.bypass_active = true;
+        }
+        for (i, leg) in path.legs.iter().enumerate() {
+            if let (Some(door), Some(next_leg)) = (leg.door, path.legs.get(i + 1)) {
+                self.remaining.push_back(PlannedPortalStep {
+                    from_space: leg.space,
+                    to_space: next_leg.space,
+                    door,
+                });
+            }
+        }
+    }
+
+    pub fn next_step(&self) -> Option<PlannedPortalStep> {
+        self.remaining.front().copied()
+    }
+
+    /// A local hatch may change only height. Track the actual physics travel
+    /// confirmation for its activation instead of relying on horizontal motion.
+    pub fn local_transfer(&self, from: Space, door: u32, outcome: &fnv_sim::world::Outcome) -> bool {
+        self.next_step().is_some_and(|step| {
+            matches!(from, Space::Interior(_)) && step.from_space == from && step.to_space == from
+                && step.door.door == door
+                && matches!(outcome, fnv_sim::world::Outcome::Teleported { to_door, .. }
+                    if to_door.0 == step.door.to_door)
+        })
+    }
+
+    /// A frontier is an intermediate stop, never arrival at the requested goal.
+    fn terrain_prefix(&mut self, objective: Place) {
+        self.pending_dive = None;
+        self.waiting_link = None;
+        self.pending_frames = 0;
+        self.surface_frontier = Some(SurfaceStop::Road(objective));
+    }
+
+    pub fn surface_frontier(&self) -> Option<Place> {
+        self.surface_frontier.map(|stop| match stop { SurfaceStop::Road(p) | SurfaceStop::Shore(p) => p })
+    }
+
+    pub fn waiting_link(&self) -> Option<usize> {
+        self.waiting_link
+    }
+
+    /// The action radius applies only to the final destination. Both
+    /// intermediate stops require a fresh plan on arrival.
+    pub fn frontier_radius(&self) -> Option<f32> {
+        self.surface_frontier.map(|_| 16.).or_else(|| self.pending_dive.map(|_| 24.))
+    }
+
+    /// Precision belongs to an actual local stance, never to a target
+    /// type. A partial walk may even end at the same XY as the target.
+    pub fn walk_goal_radius(
+        &self,
+        follower: &fnv_nav::Follower,
+        stance: Option<Place>,
+        ordinary: f32,
+    ) -> f32 {
+        if let Some(radius) = self.frontier_radius() {
+            return radius;
+        }
+        // Bypass accounting survives the last crossing. Only a pending
+        // transition means this route is still approaching a portal.
+        if self.next_step().is_none()
+            && self.waiting_link().is_none()
+            && matches!(follower.path.legs.as_slice(), [leg] if leg.door.is_none())
+            && stance.is_some_and(|at| follower.destination() == Some(at))
+        {
+            return ordinary.min(4.);
+        }
+        ordinary
+    }
+
+    fn can_extend_swim(&self, params: &fnv_nav::PathParams) -> bool {
+        !self.is_tracking() && !params.open_locked && self.surface_windows < 32
+    }
+
+    pub fn pending_dive(&self) -> Option<Place> {
+        self.pending_dive
+    }
+
+    pub fn clear(&mut self) {
+        self.regional = false;
+        self.surface_frontier = None;
+        self.surface_windows = 0;
+        self.pending_frames = 0;
+        self.pending_dive = None;
+        self.waiting_link = None;
+        self.remaining.clear();
+    }
+
+    /// Resets queued steps and bypass accounting when a walk switches to a different
+    /// destination space.
+    pub fn reset_bypass(&mut self) {
+        self.clear();
+        self.bypass_active = false;
+        self.bypass_transitions = 0;
+    }
+
+    pub fn is_bypass_active(&self) -> bool {
+        self.bypass_active
+    }
+
+    pub fn is_tracking(&self) -> bool {
+        !self.remaining.is_empty() || self.bypass_active
+    }
+
+    pub fn bypass_transitions(&self) -> u8 {
+        self.bypass_transitions
+    }
+
+    /// Advances the queue after a confirmed load-door crossing and enforces
+    /// [`MAX_PORTAL_TRANSITIONS`] on active portal-bypass detours.
+    pub fn on_crossed(
+        &mut self,
+        crossed_door: Option<u32>,
+        landed_space: Space,
+    ) -> Result<(), &'static str> {
+        if self.bypass_active {
+            self.bypass_transitions = self.bypass_transitions.saturating_add(1);
+            if self.bypass_transitions > MAX_PORTAL_TRANSITIONS {
+                self.remaining.clear();
+                return Err("portal bypass transition limit exceeded");
+            }
+        }
+        let matches_front = self.remaining.front().is_some_and(|step| {
+            step.to_space == landed_space && crossed_door.is_none_or(|d| d == step.door.door)
+        });
+        if matches_front {
+            self.remaining.pop_front();
+        } else {
+            self.remaining.clear();
+        }
+        Ok(())
+    }
+}
+
+/// An enabled submerged container can occupy its own origin. Stop above
+/// its collision surface only if the sweep hits that reference first.
+/// The interaction still targets the live object, never this swim stance.
+pub fn submerged_container_approach(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    goal: Place,
+    id: FormId,
+    reach: f32,
+) -> Option<Place> {
+    if !matches!(goal.space, Space::World(_))
+        || !reach.is_finite()
+        || reach <= 0.
+        || !crate::navmesh::bridge::submerged(phys, goal, goal)
+    {
+        return None;
+    }
+    let body = phys.player.as_ref()?.params;
+    let mut above = goal;
+    above.pos[2] += reach;
+    let filter = player_filter(phys);
+    let hit = phys.world.queries_no_hitvol().sweep_capsule(
+        above.pos,
+        goal.pos,
+        body.radius,
+        body.height,
+        &filter,
+    )?;
+    if !matches!(hit.owner, fnv_phys::Owner::Ref{form_id,..} if form_id == id.0)
+        || hit.distance <= body.skin
+    {
+        return None;
+    }
+    above.pos[2] -= hit.distance - body.skin;
+    (crate::navmesh::bridge::submerged(phys, goal, above)
+        && grid.segment_respects_subspaces_places(above, goal)
+        && crate::steering::interaction_clear(phys, above.pos, goal.pos, Some(id)))
+    .then_some(above)
+}
+
+// Neither a surface window nor a bank approach grants access to a
+// locked or disabled load door at the real destination.
+fn frontier_accessible(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+) -> bool {
+    let all = fnv_nav::PathParams {
+        open_locked: true, through_disabled: true, ..Default::default()
+    };
+    !grid.outgoing(goal.space, &all, nav).any(|(_, d)| d.door_at == Some(goal.pos))
+        || grid.outgoing(goal.space, params, nav).any(|(_, d)| {
+            d.door_at == Some(goal.pos) && !crate::navmesh::portal_locked(nav, params, d)
+        })
+}
+
+/// A distant loaded dive can also need a bank. An unloaded cell supplies
+/// only a hint; live water and clearance are rechecked after the approach.
+/// Only return a verified graph leg. The caller retains the real destination.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bank_approach(
+    index: &fnv_world::WorldIndex,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    nav: &fnv_nav::NavGraph,
+    phys: &mut nvf_play::phys::PhysState,
+    exclude: &[u32],
+) -> Option<fnv_nav::Path> {
+    let Space::World(world) = goal.space else {
+        return None;
+    };
+    let loaded = phys.ready_at(goal.pos);
+    if !params.water
+        || from.space != goal.space
+        || phys.worldspace != world
+        || !matches!(phys.space, nvf_play::phys::cells::Space::Exterior)
+        || !phys.ready_at(from.pos)
+        || (loaded && (params.through_disabled
+            || !crate::navmesh::bridge::submerged(phys, from, goal)
+            || !phys.water_safe(goal.pos, goal.pos)
+            || distance(from.pos, goal.pos) <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE))
+        || !grid.same_subspace_places(from, goal)
+    {
+        return None;
+    }
+    let ws = index.worldspaces.get(&world)?;
+    let key = fnv_world::cell_of(goal.pos[0], goal.pos[1]);
+    let surface = index
+        .cells
+        .get(ws.grid.get(&key)?)?
+        .water_surface(ws.default_water_height)?;
+    let body = phys.player.as_ref()?.params;
+    if !surface.is_finite()
+        || !goal.pos.iter().all(|v| v.is_finite())
+        || goal.pos[2] > surface - body.swim_depth
+    {
+        return None;
+    }
+    let mut local = params.clone();
+    local.doors = false;
+    // A loaded shoreline must be low enough for the controller's water
+    // entry probe. Preserve the wider hint range for streamed-out cells.
+    let rise = if loaded { body.height } else { body.height * 3. };
+    let bank = grid.nearest_connected_in_space_matching(goal, fnv_world::CELL_SIZE, |p| {
+        p[2] > surface - body.swim_depth && p[2] <= surface + rise
+    })?;
+    if !grid.same_subspace_places(bank, goal) || separation(from, bank) <= 320.0 {
+        return None;
+    }
+    // A steep authored edge can already be obstructed in the loaded
+    // start cell. Reject it during search so a parallel road remains usable.
+    let subs = grid.subspaces_in(from.space);
+    let mut path = {
+        use fnv_nav::pathgrid::EdgePolicy;
+        let scene = std::cell::RefCell::new(&mut *phys);
+        grid.local_approach_with_policy(from, bank, &local, nav, |a, b| {
+            if crate::steering::verified_exterior_links(
+                Some(&mut scene.borrow_mut()),
+                a.pos,
+                &[],
+                b.pos,
+                exclude,
+                subs,
+                Some((grid, from.space)),
+            ) {
+                EdgePolicy::Allow
+            } else {
+                EdgePolicy::Block
+            }
+        })
+        .ok()?
+    };
+    (path.legs.len() == 1
+        && path.legs[0].door.is_none()
+        && path.end() == Some(bank.pos)
+        && valid_exterior_approach(grid, from, bank, &mut path, phys, exclude)
+        && !crosses_refusal(phys, &path.legs[0].points, &params.refused_doors))
+    .then_some(path)
+}
+
+/// Plans the next TES4 walk leg while preserving any active multi-hop portal bypass
+/// across load boundaries, revalidating each local leg against the newly loaded space,
+/// and reporting an unreachable planned exit door via `failed_door` so the caller can
+/// refuse it cleanly without cycling.
+#[allow(clippy::too_many_arguments)]
+pub fn route_with_portal_queue(
+    queue: &mut PlannedPortalQueue,
+    mode: crate::nav::OblivionNavMode,
+    index: &fnv_world::WorldIndex,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    nav: &fnv_nav::NavGraph,
+    phys: &mut nvf_play::phys::PhysState,
+    nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
+    exclude_refs: &[u32],
+    failed_door: &mut Option<u32>,
+) -> Result<(RouteProgress, &'static str), RouteFailure> {
+    let mut proposed = queue.clone();
+    let res = match nav_cache {
+        Some(cache) => route_for_mode_with_portal_queue(
+            &mut proposed,
+            mode,
+            grid,
+            from,
+            goal,
+            params,
+            nav,
+            phys,
+            Some(cache),
+            exclude_refs,
+            failed_door,
+        ),
+        None => crate::navmesh::with_shared_nav_cache(|cache| {
+            route_for_mode_with_portal_queue(
+                &mut proposed,
+                mode,
+                grid,
+                from,
+                goal,
+                params,
+                nav,
+                phys,
+                Some(cache),
+                exclude_refs,
+                failed_door,
+            )
+        }),
+    };
+    if crate::navmesh::bridge::deferred() {
+        return Err(RouteFailure::Pending("door surface work"));
+    }
+    let queue_state = queue;
+    let queue = &mut proposed;
+    let res = res.map_err(|err| if mode == crate::nav::OblivionNavMode::Hybrid {
+        err.classify(params.max_expanded.min(4999))
+    } else { err }).or_else(|err| {
+        if mode == crate::nav::OblivionNavMode::Hybrid
+            && matches!(err, RouteFailure::NoValidApproach { at, .. } if at == goal.pos)
+            && queue.can_extend_swim(params) && failed_door.is_none()
+        {
+            let open = routing::exclusions(exclude_refs, params);
+            let bank = bank_approach(index, grid, from, goal, params, nav, phys, &open);
+            let local = bank.is_none();
+            let Some(path) = bank.or_else(|| crate::navmesh::bridge::dive_prefix(phys, grid, from, goal, params)) else {
+                return Err(err);
+            };
+            if !frontier_accessible(grid, nav, goal, params) || !routing::admitted(phys, &path, params) {
+                return Err(err);
+            }
+            queue.surface_windows += 1;
+            queue.pending_dive = Some(goal);
+            if local {
+                queue.surface_frontier = Some(SurfaceStop::Shore(Place {
+                    pos: path.end().expect("verified swim prefix"),
+                    ..from
+                }));
+            }
+            return Ok((path, "swim_approach"));
+        }
+        Err(err)
+    });
+    if crate::navmesh::bridge::deferred() {
+        return Err(RouteFailure::Pending("door prefix work"));
+    }
+    let (path, source) = match res {
+        Err(RouteFailure::Pending(reason)) => {
+            queue_state.pending_frames = queue_state.pending_frames.saturating_add(1);
+            return Err(if queue_state.pending_frames <= 60 { RouteFailure::Pending(reason) }
+                else { RouteFailure::blocked("tile bake retry limit", &[]) });
+        }
+        Err(e) => {
+            if failed_door.is_some() { queue_state.clear(); }
+            return Err(e);
+        }
+        Ok(pair) => pair,
+    };
+    check_water(phys, &path)?;
+    let progress = if mode == crate::nav::OblivionNavMode::Hybrid
+        || (mode == crate::nav::OblivionNavMode::RuntimeNavMesh && matches!(from.space, Space::World(_))
+            && (path.legs.len() > 1 || distance(from.pos,goal.pos) > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE
+                || !grid.same_subspace_places(from, goal))) {
+        queue.surface_windows = queue.surface_windows.max(queue_state.surface_windows);
+        let mut effective = std::borrow::Cow::Borrowed(params);
+        if let Some(id) = *failed_door { effective.to_mut().refused_doors.push(id); }
+        if !routing::admitted(phys, &path, &effective) {
+            return Err(RouteFailure::blocked("refused crossing", &path.legs[0].points));
+        }
+        let progress = routing::executable(queue, path, from, goal, grid, &effective, phys, exclude_refs)?;
+        if matches!(progress, RouteProgress::Frontier { .. }) && !frontier_accessible(grid, nav, goal, &effective) {
+            return Err(RouteFailure::blocked("destination portal refused", &[]));
+        }
+        progress
+    } else { RouteProgress::Complete(path) };
+    check_water(phys, progress.path())?;
+    if matches!(progress, RouteProgress::Complete(_)) { proposed.surface_windows = 0; }
+    let (path, objective) = match &progress {
+        RouteProgress::Complete(path) => (path, None),
+        RouteProgress::Frontier { path, objective, .. } => (path, Some(objective)),
+    };
+    info!(expanded = path.expanded, refused = params.refused_doors.len(),
+        frontier = ?objective, windows = proposed.surface_windows,
+        legs = path.legs.len(), pts = path.legs.iter().map(|l| l.points.len()).sum::<usize>(),
+        dist = path.length, "oblivion nav: mode={} source={source} space={:?}", mode.cli_name(), from.space);
+    proposed.pending_frames = 0;
+    *queue_state = proposed;
+    Ok((progress, source))
+}
+
+/// Mode-explicit deterministic entry point for [`route_with_portal_queue`].
+#[allow(clippy::too_many_arguments)]
+pub fn route_for_mode_with_portal_queue(
+    queue: &mut PlannedPortalQueue,
+    mode: crate::nav::OblivionNavMode,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    nav: &fnv_nav::NavGraph,
+    phys: &mut nvf_play::phys::PhysState,
+    mut nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
+    exclude_refs: &[u32],
+    failed_door: &mut Option<u32>,
+) -> Result<(fnv_nav::Path, &'static str), RouteFailure> {
+    *failed_door = None;
+    queue.surface_frontier = None;
+    queue.pending_dive = None;
+    queue.waiting_link = None;
+    // A best-effort local approach appends the original goal even when
+    // a script has cut the graph. Walk only the enabled prefix instead.
+    if !queue.is_tracking() {
+        if let Some((near, link)) = grid.linked_frontier(from, goal, params.max_expanded.min(4999)) {
+            let mut local = params.clone();
+            local.doors = false;
+            let mut path = grid.route(from, near, &local, nav)?;
+            clear_interior_route(grid, nav, params, phys, &mut path);
+            check_water(phys, &path)?;
+            if !routing::admitted(phys, &path, params) {
+                return Err(RouteFailure::blocked("refused linked approach", &path.legs[0].points));
+            }
+            // A graph snap across floors is not an executable first step.
+            // Only the enabled prefix is under consideration here.
+            if mode != crate::nav::OblivionNavMode::ClassicPgrd {
+                if let Some(&seed) = path.legs.first().and_then(|l| l.points.get(1)) {
+                    let at = Place { pos: seed, ..from };
+                    if !grid.segment_respects_subspaces_places(from, at)
+                        || (!crate::navmesh::bridge::submerged(phys, from, from)
+                            && !crate::navmesh::bridge::submerged(phys, from, at)
+                            && !safe_walk(phys, from.pos, seed))
+                    {
+                        return Err(RouteFailure::obstruction("unsupported linked start", &[from.pos, seed]));
+                    }
+                }
+            }
+            path.goal_snap = separation(near, goal);
+            queue.link_generation = grid.toggle_generation();
+            queue.waiting_link = Some(link);
+            return Ok((path, "linked_approach"));
+        }
+    }
+    let mut fallback_params = std::borrow::Cow::Borrowed(params);
+    if queue.is_bypass_active() && queue.bypass_transitions() >= MAX_PORTAL_TRANSITIONS {
+        queue.clear();
+    }
+    if let Some(step) = queue.next_step() {
+        // A previously forced approach is not permission to cross. Recheck
+        // every link before assigning the goal coordinates to the final leg.
+        let step_usable = queue.valid_suffix(grid, nav, from, goal, params);
+        if step_usable {
+            let door_pos = step.door.door_at.expect("checked");
+            let door_target = Place { space: from.space, pos: door_pos };
+            // A portal pivot can be above the landing floor. Match the
+            // door's connected floor anchor when replanning after travel.
+            let target = if mode == crate::nav::OblivionNavMode::Hybrid
+                && matches!(from.space, Space::Interior(_)) && queue.is_bypass_active() {
+                grid.nearest_connected_in_space(door_target, 128.)
+                    .unwrap_or(door_target)
+            } else {
+                door_target
+            };
+            let local = route_local(
+                mode,
+                grid,
+                from,
+                target,
+                params,
+                nav,
+                phys,
+                nav_cache.as_deref_mut(),
+                exclude_refs,
+                queue.regional.then_some(step),
+            );
+            // Revalidate live local reachability to the planned exit door in the loaded space.
+            let local = match local {
+                Ok(result) => Some(result),
+                Err(err @ RouteFailure::Pending(_)) => return Err(err),
+                Err(err) if mode != crate::nav::OblivionNavMode::ClassicPgrd
+                    && matches!(from.space, Space::World(_)) && !params.open_locked && !params.through_disabled => {
+                    return Err(err.classify(params.max_expanded.min(4999)));
+                }
+                Err(err) if mode == crate::nav::OblivionNavMode::Hybrid => {
+                    let reason = err.classify(params.max_expanded.min(4999));
+                    if queue.regional || matches!(reason, RouteFailure::SearchLimited { .. } | RouteFailure::NoValidApproach { .. }) {
+                        return Err(reason);
+                    }
+                    None
+                }
+                Err(_) => None,
+            };
+            let local_ok = local.filter(|(p, _)| {
+                (p.legs.len() == 1 || (mode == crate::nav::OblivionNavMode::Hybrid
+                    && matches!(from.space, Space::World(_))
+                    && p.legs.last().is_some_and(|leg| leg.space == from.space)))
+                    && p.legs[0].space == from.space
+                    && !crosses_refusal(phys, &p.legs[0].points, &params.refused_doors)
+            });
+            if let Some((mut path, src)) = local_ok {
+                let tail: Vec<PlannedPortalStep> = queue.remaining.iter().copied().collect();
+                let next_pos = |idx: usize| -> [f32; 3] {
+                    tail.get(idx)
+                        .and_then(|s| s.door.door_at)
+                        .unwrap_or(goal.pos)
+                };
+                let prefix = path.legs.len() - 1;
+                if target != door_target {
+                    path.legs[prefix].points.push(door_pos);
+                    path.length += separation(target, door_target);
+                }
+                for (i, s) in tail.iter().enumerate() {
+                    path.legs[prefix + i].door = Some(s.door);
+                    let end = next_pos(i + 1);
+                    path.length += separation(
+                        Place {
+                            space: s.to_space,
+                            pos: s.door.arrival,
+                        },
+                        Place {
+                            space: s.to_space,
+                            pos: end,
+                        },
+                    );
+                    path.legs.push(fnv_nav::Leg {
+                        space: s.to_space,
+                        points: vec![s.door.arrival, end],
+                        door: None,
+                        corridor: vec![],
+                        door_stops: vec![],
+                        hops: vec![],
+                    });
+                }
+                if prefix != 0 {
+                    queue.install_from_path(&path, true);
+                }
+                return Ok((path, src));
+            }
+            if queue.regional {
+                return Err(RouteFailure::blocked("regional approach blocked", &[]));
+            }
+            // Planned exit door is unreachable or sealed in the newly loaded space:
+            // drop the stale queue, refuse this exit door, and replan cleanly.
+            queue.clear();
+            *failed_door = Some(step.door.door);
+            let fp = fallback_params.to_mut();
+            if !fp.refused_doors.contains(&step.door.door) {
+                fp.refused_doors.push(step.door.door);
+            }
+        } else if queue.regional {
+            return Err(RouteFailure::blocked("changed portal policy", &[]));
+        } else {
+            queue.clear();
+        }
+    }
+    let res = route_for_mode(
+        mode,
+        grid,
+        from,
+        goal,
+        fallback_params.as_ref(),
+        nav,
+        phys,
+        nav_cache,
+        exclude_refs,
+    ).or_else(|err| {
+        // Bound replanning even if successive streamed banks suggest opposite directions.
+        if mode == crate::nav::OblivionNavMode::Hybrid && queue.can_extend_swim(params)
+        {
+            if matches!(err, RouteFailure::Pending(_)) { return Err(err); }
+            let open = routing::exclusions(exclude_refs, &fallback_params);
+            if let Some(path) = road_prefix(grid, nav, from, goal, &fallback_params, phys, &open) {
+                queue.surface_windows += 1;
+                queue.surface_frontier = Some(SurfaceStop::Road(Place { space: from.space, pos: path.end().unwrap() }));
+                return Ok((path, "road_prefix"));
+            }
+            if let Some(path) = crate::navmesh::bridge::surface_prefix(
+                phys, grid, from, goal, fallback_params.as_ref(),
+            ) {
+                if !frontier_accessible(grid, nav, goal, &fallback_params) {
+                    return Err(err);
+                }
+                if !routing::admitted(phys, &path, &fallback_params) {
+                    return Err(err);
+                }
+                queue.surface_windows += 1;
+                queue.surface_frontier = Some(SurfaceStop::Shore(Place { space: from.space, pos: path.end().unwrap() }));
+                return Ok((path, "surface_prefix"));
+            }
+            if let Some(path) = routing::local_prefix(grid, nav, from, goal, &fallback_params, phys, &open) {
+                queue.surface_windows += 1;
+                queue.surface_frontier = Some(SurfaceStop::Road(Place { space: from.space, pos: path.end().unwrap() }));
+                return Ok((path, "local_prefix"));
+            }
+        }
+        Err(err)
+    })?;
+    if queue.surface_frontier.is_some() {
+        return Ok(res);
+    }
+    let needs_portal = res.0.legs.len() > 1;
+    let is_bypass = queue.is_bypass_active() || (needs_portal && from.space == goal.space);
+    if needs_portal && is_bypass && queue.bypass_transitions() >= MAX_PORTAL_TRANSITIONS {
+        queue.clear();
+        return Err(RouteFailure::blocked("portal transition limit", &[]));
+    }
+    if needs_portal {
+        queue.install_from_path(&res.0, is_bypass);
+    } else {
+        queue.clear();
+    }
+    Ok(res)
+}
+
+/// Validates whether an intermediate space `cur` connects `cur_pos` to `door_pos` via PGRD
+/// when `grid` has PGRD connectivity for `cur` (rejecting disconnected middle interiors).
+fn intermediate_space_connected(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    space: Space,
+    from_pos: [f32; 3],
+    to_pos: [f32; 3],
+) -> Option<f32> {
+    if distance(from_pos, to_pos) <= 1.0 && (from_pos[2] - to_pos[2]).abs() <= 1.0 {
+        return Some(0.0);
+    }
+    let from = Place { space, pos: from_pos };
+    let to = Place { space, pos: to_pos };
+    let mut no_doors = params.clone();
+    no_doors.doors = false;
+    no_doors.opens_doors = false;
+    match grid.route(from, to, &no_doors, nav) {
+        Ok(p) => Some(p.length),
+        Err(fnv_nav::PathError::NoTriangle { .. })
+            if !grid.enabled_points().any(|p| p.space == space) =>
+        {
+            // Space has no authored PGRD points at all; allow speculative traversal and validate on load.
+            Some(separation(from, to))
+        }
+        Err(_) => None,
+    }
+}
+
+/// Searches for a multi-space load-door bypass chain leaving `from.space` on the
+/// accessible side of `params.refused_doors` and re-entering `goal.space` on the
+/// goal side without crossing any refused physical collider. Uses deterministic
+/// priority-ordered search keyed by `(locked_count, dist, hops)` so longer unlocked
+/// alternatives are never shadowed by shorter locked paths, and checks intermediate
+/// PGRD connectivity to reject disconnected middle interiors.
+fn find_portal_bypass_route(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    from: Place,
+    goal: Place,
+    params: &fnv_nav::PathParams,
+    phys: &mut nvf_play::phys::PhysState,
+) -> Option<fnv_nav::Path> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap};
+
+    if from.space != goal.space || params.refused_doors.is_empty() {
+        return None;
+    }
+    let space = from.space;
+    let refused = &params.refused_doors;
+    let door_locked_rank = |edge| u32::from(crate::navmesh::portal_locked(nav, params, edge));
+    let usable = |edge| params.open_locked || door_locked_rank(edge) == 0;
+
+    // Deterministic work caps [design] preventing unbounded graph fan-out when an
+    // interior connects to a continent-scale exterior worldspace with 1,000+ load doors
+    // (while always prioritizing direct return doors back into `space` first).
+    const MAX_BYPASS_ENTRIES: usize = 16;
+    const MAX_BYPASS_EXPANSIONS: usize = 32;
+    const MAX_BYPASS_CONNECT_CHECKS: usize = 48;
+    const MAX_BYPASS_NON_RETURN_FANOUT: usize = 12;
+    const MAX_BYPASS_EXTERIOR_HOP_DIST: f32 = 12_000.0;
+
+    let mut entries: Vec<(Space, fnv_nav::graph::DoorEdge, fnv_nav::Path)> = Vec::new();
+    let mut outgoing_from: Vec<_> = grid
+        .outgoing(space, params, nav)
+        .filter(|&(dst, edge)| dst != space && edge.door_at.is_some() && usable(edge))
+        .collect();
+    outgoing_from.sort_by_key(|&(_, d)| {
+        let cost = d.door_at.map_or(f32::INFINITY, |p| distance(from.pos, p));
+        (door_locked_rank(d), cost.to_bits(), d.door)
+    });
+    for (mid_space, entry_edge) in outgoing_from.into_iter().take(MAX_BYPASS_ENTRIES) {
+        let Some(door_pos) = entry_edge.door_at else {
+            continue;
+        };
+        let entry_target = Place { space, pos: door_pos };
+        let Ok(entry_path) = approach(grid, from, entry_target, params, nav) else {
+            continue;
+        };
+        let Some(entry_leg) = entry_path.legs.first() else {
+            continue;
+        };
+        if crosses_refusal(phys, &entry_leg.points, refused) {
+            continue;
+        }
+        entries.push((mid_space, entry_edge, entry_path));
+    }
+    if entries.is_empty() {
+        return None;
+    }
+
+    #[derive(Clone)]
+    struct SearchNode {
+        space: Space,
+        pos: [f32; 3],
+        entry_idx: usize,
+        /// `(dst_space, edge, leg_dist_in_prev_space)` where index 0 stores
+        /// `entry_path.length` and index `i > 0` stores the exact `leg_dist`
+        /// returned by `intermediate_space_connected` in `chain[i - 1].0`.
+        chain: Vec<(Space, fnv_nav::graph::DoorEdge, f32)>,
+    }
+
+    type ArrivalKey = (Space, u32, [u32; 3]);
+    let arrival_key = |sp: Space, edge: fnv_nav::graph::DoorEdge| -> ArrivalKey {
+        (
+            sp,
+            edge.to_door,
+            [
+                edge.arrival[0].to_bits(),
+                edge.arrival[1].to_bits(),
+                edge.arrival[2].to_bits(),
+            ],
+        )
+    };
+
+    type BypassKey = (u32, u32, usize, u32, usize);
+    let mut nodes: Vec<SearchNode> = Vec::new();
+    let mut heap: BinaryHeap<Reverse<BypassKey>> = BinaryHeap::new();
+    // Track Pareto-optimal `(locked_count, dist, hops)` per arrival identity
+    // `(space, to_door, arrival_pos)` so distinct entrances into disconnected
+    // components of a split interior never prune each other, and shorter-hop
+    // states with more remaining hop budget are never shadowed.
+    let mut best_arrival: HashMap<ArrivalKey, Vec<(u32, f32, usize)>> = HashMap::new();
+    let is_dominated = |map: &HashMap<ArrivalKey, Vec<(u32, f32, usize)>>,
+                        key: &ArrivalKey,
+                        locked: u32,
+                        dist: f32,
+                        hops: usize| {
+        map.get(key)
+            .is_some_and(|v| v.iter().any(|&(bl, bd, bh)| bl <= locked && bd <= dist && bh <= hops))
+    };
+
+    for (entry_idx, (mid_space, entry_edge, entry_path)) in entries.iter().enumerate() {
+        let locked = door_locked_rank(*entry_edge);
+        let dist = entry_path.length;
+        let idx = nodes.len();
+        nodes.push(SearchNode {
+            space: *mid_space,
+            pos: entry_edge.arrival,
+            entry_idx,
+            chain: vec![(*mid_space, *entry_edge, dist)],
+        });
+        heap.push(Reverse((locked, dist.to_bits(), 1, entry_edge.door, idx)));
+    }
+
+    let mut best: Option<((u32, u32, u32), fnv_nav::Path)> = None;
+    let mut expansions = 0usize;
+    let mut connect_checks = 0usize;
+    while let Some(Reverse((locked, dist_bits, hops, _last_door, node_idx))) = heap.pop() {
+        if expansions >= MAX_BYPASS_EXPANSIONS || connect_checks >= MAX_BYPASS_CONNECT_CHECKS {
+            break;
+        }
+        let dist = f32::from_bits(dist_bits);
+        // Admissible lower bound: every subsequent intermediate PGRD leg and
+        // final tail leg is non-negative, and `path.length` accumulates the exact
+        // same sum (`entry_path.length + sum(leg_dist) + tail_path.length`).
+        if best.as_ref().is_some_and(|(bk, _)| (locked, dist_bits) > (bk.0, bk.1)) {
+            break;
+        }
+        let node = nodes[node_idx].clone();
+        let node_key = arrival_key(node.space, node.chain.last().expect("non-empty").1);
+        if is_dominated(&best_arrival, &node_key, locked, dist, hops) {
+            continue;
+        }
+        expansions += 1;
+        let frontier = best_arrival.entry(node_key).or_default();
+        frontier.retain(|&(bl, bd, bh)| !(locked <= bl && dist <= bd && hops <= bh));
+        frontier.push((locked, dist, hops));
+
+        let mut edges: Vec<_> = grid.outgoing(node.space, params, nav)
+            .filter(|&(_, edge)| usable(edge)).collect();
+        // Prioritize edges returning directly back into `space` ahead of deeper detours!
+        edges.sort_by_key(|&(dst, d)| {
+            let step_d = d.door_at.map_or(f32::INFINITY, |p| distance(node.pos, p))
+                + if dst == space {
+                    distance(d.arrival, goal.pos)
+                } else {
+                    0.0
+                };
+            (dst != space, door_locked_rank(d), step_d.to_bits(), d.door)
+        });
+        let mut non_return_tried = 0usize;
+        for (next_space, edge) in edges {
+            if connect_checks >= MAX_BYPASS_CONNECT_CHECKS {
+                break;
+            }
+            let Some(door_pos) = edge.door_at else {
+                continue;
+            };
+            let horiz_step = distance(node.pos, door_pos);
+            if next_space != space {
+                if non_return_tried >= MAX_BYPASS_NON_RETURN_FANOUT {
+                    break;
+                }
+                if matches!(node.space, Space::World(_)) && horiz_step > MAX_BYPASS_EXTERIOR_HOP_DIST
+                {
+                    continue;
+                }
+            }
+            let next_locked = locked.saturating_add(door_locked_rank(edge));
+            let optimistic_dist = dist + horiz_step;
+            if best
+                .as_ref()
+                .is_some_and(|(bk, _)| (next_locked, optimistic_dist.to_bits()) > (bk.0, bk.1))
+            {
+                continue;
+            }
+            connect_checks += 1;
+            if next_space != space {
+                non_return_tried += 1;
+            }
+            let Some(leg_dist) =
+                intermediate_space_connected(grid, nav, params, node.space, node.pos, door_pos)
+            else {
+                continue;
+            };
+            let next_dist = dist + leg_dist;
+
+            if next_space == space {
+                let landing = Place {
+                    space,
+                    pos: edge.arrival,
+                };
+                let Ok(tail_path) = approach(grid, landing, goal, params, nav) else {
+                    continue;
+                };
+                let Some(tail_leg) = tail_path.legs.first() else {
+                    continue;
+                };
+                if crosses_refusal(phys, &tail_leg.points, refused) {
+                    continue;
+                }
+                let mut full_chain = node.chain.clone();
+                full_chain.push((space, edge, leg_dist));
+                let entry_edge = entries[node.entry_idx].1;
+                let mut path = entries[node.entry_idx].2.clone();
+                let next_pos = |idx: usize| -> [f32; 3] {
+                    full_chain
+                        .get(idx)
+                        .and_then(|(_, d, _)| d.door_at)
+                        .unwrap_or(goal.pos)
+                };
+                for (i, &(dst_space, chain_edge, step_leg_dist)) in full_chain.iter().enumerate() {
+                    path.legs[i].door = Some(chain_edge);
+                    if i > 0 {
+                        path.length += step_leg_dist;
+                    }
+                    if i + 1 == full_chain.len() {
+                        path.length += tail_path.length;
+                        path.legs.push(tail_leg.clone());
+                    } else {
+                        let end = next_pos(i + 1);
+                        path.legs.push(fnv_nav::Leg {
+                            space: dst_space,
+                            points: vec![chain_edge.arrival, end],
+                            door: None,
+                            corridor: vec![],
+                            door_stops: vec![],
+                            hops: vec![],
+                        });
+                    }
+                }
+                let key = (next_locked, path.length.to_bits(), entry_edge.door);
+                if best.as_ref().is_none_or(|(k, _)| key < *k) {
+                    best = Some((key, path));
+                }
+                continue;
+            }
+
+            let next_key = arrival_key(next_space, edge);
+            if hops >= MAX_BYPASS_HOPS
+                || node
+                    .chain
+                    .iter()
+                    .any(|&(s, e, _)| arrival_key(s, e) == next_key)
+            {
+                continue;
+            }
+            if is_dominated(&best_arrival, &next_key, next_locked, next_dist, hops + 1) {
+                continue;
+            }
+            let mut next_chain = node.chain.clone();
+            next_chain.push((next_space, edge, leg_dist));
+            let next_idx = nodes.len();
+            nodes.push(SearchNode {
+                space: next_space,
+                pos: edge.arrival,
+                entry_idx: node.entry_idx,
+                chain: next_chain,
+            });
+            heap.push(Reverse((
+                next_locked,
+                next_dist.to_bits(),
+                hops + 1,
+                edge.door,
+                next_idx,
+            )));
+        }
+    }
+    best.map(|(_, path)| path)
+}
+
+/// [design] Search via other enabled authored points before a local physical
+/// detour (in `Hybrid`/`RuntimeNavMesh` only, reusing the caller's door-neutral
+/// cache rather than allocating a fresh cache or baking in `ClassicPgrd`), then
+/// bounded multi-space load-door bypass if the same-space corridor is sealed.
+/// Verify every join so a snap or shortcut cannot cross a denied barrier.
+#[allow(clippy::too_many_arguments)]
+fn check_refused_leg(
+    mode: crate::nav::OblivionNavMode,
+    path: &mut fnv_nav::Path,
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    mut nav_cache: Option<&mut crate::navmesh::OblivionRuntimeNavCache>,
+    openable: &[u32],
+) -> Result<(), RouteFailure> {
+    let refused = &params.refused_doors;
+    let is_single_leg = path.legs.len() == 1;
+    let (space, from, to, orig_points) = {
+        let Some(leg) = path.legs.first() else {
+            return Ok(());
+        };
+        if !crosses_refusal(phys, &leg.points, refused) {
+            return Ok(());
+        }
+        let blocked = || RouteFailure::blocked("empty leg", &[]);
+        let space = leg.space;
+        let from = Place {
+            space,
+            pos: *leg.points.first().ok_or_else(blocked)?,
+        };
+        let to = Place {
+            space,
+            pos: *leg.points.last().ok_or_else(blocked)?,
+        };
+        (space, from, to, leg.points.clone())
+    };
+    let valid = |phys: &mut nvf_play::phys::PhysState, points: &[[f32; 3]]| {
+        points.len() >= 2
+            && !crosses_refusal(phys, points, refused)
+            && points.windows(2).all(|w| walk_clearance(phys, w[0], w[1], openable))
+    };
+    let mut via: Vec<_> = grid
+        .enabled_points()
+        .filter(|v| {
+            v.space == space
+                && !orig_points.contains(&v.pos)
+                && separation(from, *v) <= 4096.0
+                && separation(*v, to) <= 4096.0
+        })
+        .collect();
+    let cost = |v: Place| separation(from, v) + separation(v, to);
+    via.sort_by(|a, b| {
+        cost(*a)
+            .total_cmp(&cost(*b))
+            .then_with(|| a.pos[0].total_cmp(&b.pos[0]))
+            .then_with(|| a.pos[1].total_cmp(&b.pos[1]))
+            .then_with(|| a.pos[2].total_cmp(&b.pos[2]))
+    });
+    let detour = via.into_iter().take(16).find_map(|pivot| {
+        let mut points = grid.local_approach(from, pivot, params, nav).ok()?.legs.pop()?.points;
+        points.extend(grid.local_approach(pivot, to, params, nav).ok()?.legs.pop()?.points);
+        points.dedup();
+        valid(phys, &points).then_some(points)
+    });
+    let local_points = if let Some(points) = detour {
+        Some(points)
+    } else if mode != crate::nav::OblivionNavMode::ClassicPgrd
+        && phys.world.fixed_bounds().is_some()
+        && (matches!(space, Space::Interior(_))
+            || distance(from.pos, to.pos) <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE)
+    {
+        // Reuse the door-neutral cache directly (`openable` already strips `refused_doors`),
+        // avoiding redundant throwaway bakes and never baking RuntimeNavMesh in `ClassicPgrd`.
+        let subs = grid.subspaces_in(space);
+        let nav_res = if let Some(cache) = nav_cache.as_deref_mut() {
+            cache.route_in_space_in_subspaces(space, from.pos, to.pos, phys, openable, 18_000, subs)
+        } else {
+            crate::navmesh::with_shared_nav_cache(|cache| {
+                cache.route_in_space_in_subspaces(
+                    space, from.pos, to.pos, phys, openable, 18_000, subs,
+                )
+            })
+        };
+        nav_res.ok().and_then(|route| {
+            let mut points = vec![from.pos];
+            points.extend(route.points);
+            points.push(to.pos);
+            points.dedup();
+            valid(phys, &points).then_some(points)
+        })
+    } else {
+        None
+    };
+    if let Some(points) = local_points {
+        let length = |pts: &[[f32; 3]]| {
+            pts.windows(2)
+                .map(|w| Vec3::from_array(w[0]).distance(w[1].into()))
+                .sum::<f32>()
+        };
+        let leg = &mut path.legs[0];
+        path.length = (path.length - length(&leg.points)).max(0.) + length(&points);
+        leg.points = points;
+        leg.door_stops.clear();
+        leg.hops.clear();
+        leg.corridor.clear();
+        return Ok(());
+    }
+    if is_single_leg && mode == crate::nav::OblivionNavMode::Hybrid
+        && matches!(space, Space::Interior(_)) && path.legs[0].door_stops.is_empty()
+        && path.legs[0].door.is_none()
+    {
+        if let Some(alternate) = crate::navmesh::bridge::reconnect(grid, nav, from, to, params, phys)
+            .filter(|p| !crosses_refusal(phys, &p.legs[0].points, refused))
+        {
+            *path = alternate;
+            return Ok(());
+        }
+    }
+    if is_single_leg {
+        if let Some(mut bypass) = find_portal_bypass_route(grid, nav, from, to, params, phys) {
+            // In Hybrid/RuntimeNavMesh, validate leg 0 of the portal bypass against live
+            // obstacles (e.g. rubble/walls beside a courtyard guardhouse door) so a coarse
+            // PGRD snap chord routes cleanly around rubble without crossing refused doors.
+            if mode != crate::nav::OblivionNavMode::ClassicPgrd && phys.world.fixed_bounds().is_some()
+            {
+                if let Some(leg0) = bypass.legs.first_mut() {
+                    if leg0.space == space && leg0.points.len() >= 2 {
+                        let subs = grid.subspaces_in(space);
+                        let orig_leg0 = leg0.points.clone();
+                        let mut spliced = orig_leg0.clone();
+                        if let Some(cache) = nav_cache {
+                            splice_blocked_pilot_leg0(
+                                space,
+                                from.pos,
+                                &mut spliced,
+                                phys,
+                                cache,
+                                openable,
+                                subs,
+                            );
+                        } else {
+                            crate::navmesh::with_shared_nav_cache(|cache| {
+                                splice_blocked_pilot_leg0(
+                                    space,
+                                    from.pos,
+                                    &mut spliced,
+                                    phys,
+                                    cache,
+                                    openable,
+                                    subs,
+                                );
+                            });
+                        }
+                        if spliced != orig_leg0 && !crosses_refusal(phys, &spliced, refused) {
+                            let seg_len = |pts: &[[f32; 3]]| {
+                                pts.windows(2)
+                                    .map(|w| Vec3::from_array(w[0]).distance(w[1].into()))
+                                    .sum::<f32>()
+                            };
+                            bypass.length =
+                                (bypass.length - seg_len(&orig_leg0)).max(0.0) + seg_len(&spliced);
+                            leg0.points = spliced;
+                        }
+                    }
+                }
+            }
+            *path = bypass;
+            return Ok(());
+        }
+    }
+    // Keep a collision veto distinguishable from an empty graph in live
+    // reports. Only inspect loaded doors on the final failed route.
+    for &id in refused {
+        let Some(pose) = phys.doors.get(&id).map(|d| d.shown) else { continue };
+        if crosses_refusal(phys, &orig_points, &[id]) {
+            info!("pilot: local route in {space:?} crosses refused door {id:08X}, physics pose {pose:?}");
+            break;
+        }
+    }
+    if mode == crate::nav::OblivionNavMode::Hybrid {
+        let crossing = orig_points.windows(2).find(|pair| crosses_refusal(phys, pair, refused));
+        Err(RouteFailure::blocked("refused crossing", crossing.unwrap_or_default()))
+    } else {
+        Err(RouteFailure::Native(fnv_nav::PathError::Unreachable { expanded: 0 }))
+    }
+}
+
+/// A refusal consumes at most one retry. Rediscovering the same door is
+/// evidence that the route has made no progress.
+pub fn retry_refused_door(
+    tried: &mut Vec<(u32, String)>,
+    door: u32,
+    reason: &str,
+    replans: &mut u8,
+    limit: u8,
+) -> bool {
+    if !blacklist_disabled_door(tried, door, reason) || *replans >= limit {
+        return false;
+    }
+    *replans = replans.saturating_add(1);
+    *replans < limit
+}
+
+#[test]
+fn t330_pilot_ops_parse() {
+    for json in [
+        r#"{"op":"take_all"}"#,
+        r#"{"op":"confirm_sleep"}"#,
+        r#"{"op":"buy_item","index":1}"#,
+        r#"{"op":"attack","target":"synthetic"}"#,
+    ] {
+        let action = serde_json::from_str::<fnv_game::runner::Action>(json).unwrap();
+        assert!(!fnv_game::runner::applies_now(&action));
+        if matches!(action, fnv_game::runner::Action::Attack { .. }) {
+            assert!(melee_available(Some(&Default::default())));
+            assert!(!melee_available(None));
+            let mut control = nvf_play::control::PlayerControl::default();
+            melee_input(&mut control, 0.);
+            assert!(control.trigger && control.weapon_out);
+            melee_input(&mut control, 0.2);
+            assert!(!control.trigger);
+        } else {
+            assert!(menu_input(&action));
+            let response = drive_menu(&mut World::new(), &action, &mut MenuProgress::default());
+            if matches!(action, fnv_game::runner::Action::BuyItem { .. }) {
+                assert!(matches!(response, Some(Err(_))));
+            } else {
+                assert!(response.is_none());
+            }
+        }
+    }
+}
+
+#[test]
+fn t330_distant_interior_uses_exterior_door_before_walking() {
+    use fnv_world::pathgrid::{PathGrid, PathGridPoint};
+    let line = PathGrid {
+        cell: 1, form_id: 2,
+        points: (0..=5600).map(|i| PathGridPoint {
+            pos: [i as f32 * 17.5, 0., 0.], connection_count: 1, enabled: true, auto_generated: false,
+        }).collect(),
+        adjacency: (0..=5600).map(|i| if i < 5600 { vec![i+1] } else { vec![] }).collect(),
+        inter_cell: vec![], ref_links: vec![],
+    };
+    let mut grid = fnv_nav::pathgrid::PathGrids::assemble([(1, line)].into(), |_| Some(Space::World(81)));
+    let nav = fnv_nav::NavGraph::default();
+    let here = Place { space: Space::World(81), pos: [0.; 3] };
+    let door = Place { pos: [98_000., 0., 0.], ..here };
+    let goal = Place { space: Space::Interior(78), pos: [1.; 3] };
+    let params = fnv_nav::PathParams::default();
+    assert!(outdoor_goal(&grid, &nav, here, goal, &params, &Default::default()).is_none());
+    // An isolated final subspace prevents the router bridging the missing tail.
+    grid.add_subspace(fnv_nav::pathgrid::SubSpaceVolume::axis_aligned(
+        8, here.space, door.pos, [500.; 3],
+    ));
+    grid.connect(door, goal, fnv_nav::graph::DoorEdge {
+        door: 12, to_door: 13, arrival: goal.pos, arrival_heading: 0., to: 0, door_at: Some(door.pos),
+    });
+    assert!(matches!(route(&grid, here, goal, &params, &nav), Err(fnv_nav::PathError::Unreachable { expanded: 4999 })));
+    assert_eq!(outdoor_goal(&grid, &nav, here, goal, &params, &Default::default()).unwrap().pos, door.pos);
+}
+
+#[test]
+fn t330_marker_winning_flags_and_names() {
+    let here = Place { space: Space::World(99), pos: [0.; 3] };
+    let dest = Place { pos: [100_000., 0., 0.], ..here };
+    let refs = fnv_sim::RefTable::default();
+    let map = DataState::default();
+    let pick = |markers: &[_]| nearest_marker(markers, &map, &refs, 99, here, dest, &[]).map(|v| v.1);
+    let mut candidate = nvf_play::pipboy::data::read::Marker {
+        name: "Haltestelle".into(), flags: 3, form: 17, world: 99, pos: [97_000., 0., 0.],
+        radius: 0., kind: 0, reputation: None,
+    };
+    assert_eq!(pick(&[]), None);
+    let mut other = candidate.clone();
+    other.form = 18;
+    other.pos[0] = 72_000.;
+    assert_eq!(pick(&[other.clone(), candidate.clone()]), Some(17));
+    candidate.name = "Estacion".into();
+    candidate.form = 33;
+    assert_eq!(pick(&[candidate.clone()]), Some(33));
+    for flags in 0..3 {
+        candidate.flags = flags;
+        assert_eq!(pick(&[candidate.clone(), other.clone()]), Some(18));
+    }
+    other.pos[0] = -35_000.;
+    assert_eq!(pick(&[other]), None);
+}
+
+/// Shared pilot run flags propagated from CLI arguments into single-chain and batch
+/// `Pilot` instances (`nvforever::pilot` and `nvforever::pilot::batch`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PilotRunFlags {
+    pub god: bool,
+    pub save_load: bool,
+    pub strict_target: bool,
+}
+
+impl PilotRunFlags {
+    pub fn from_cli(no_god: bool, save_load: bool, strict_target: bool) -> Self {
+        Self {
+            god: !no_god,
+            save_load,
+            strict_target,
+        }
+    }
+}
+
+/// Outcome of a completed pilot `Phase::Aim` step, shared by `nvforever::pilot`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AimResolution {
+    /// Non-`None` whenever the crosshair missed (`ok == false`) and must be recorded as a
+    /// `could_not_target` finding.
+    pub finding: Option<String>,
+    /// `Ok(target)` to dispatch the interaction, or `Err(reason)` when `strict_target`
+    /// (`--pilot-strict-target`) refuses to dispatch on a missed crosshair.
+    pub result: Result<FormId, String>,
+}
+
+use nvf_play::activate::aim::AimMiss;
+
+/// Per-action budget. Only observed movement after the initial approach
+/// can earn another walk. A new walk still needs a new first-hit pick.
+#[derive(Default)]
+pub struct ActorReapproach {
+    used: bool,
+}
+
+impl ActorReapproach {
+    pub fn retry(&mut self, from: Place, initial: Place, live: Place, approach: f32) -> bool {
+        let displacement = distance(initial.pos, live.pos);
+        let gap = distance(from.pos, live.pos);
+        if !displacement.is_finite()
+            || !gap.is_finite()
+            || self.used
+            || live.space != from.space
+            || initial.space != live.space
+            || displacement < 24.
+            || gap <= approach
+            || gap > 512.
+        {
+            return false;
+        }
+        self.used = true;
+        true
+    }
+}
+
+/// Resolves a completed pilot crosshair aim step.
+///
+/// Always produces a `could_not_target` finding message when `ok == false`. Under default
+/// diagnostic mode (`strict_target == false`), still returns `Ok(target)` to preserve
+/// existing diagnostic continuation; under opt-in `--pilot-strict-target`
+/// (`strict_target == true`), returns `Err(...)` before dispatching so no interaction or
+/// quest advancement can proceed on a missed crosshair.
+pub fn resolve_aim_outcome(
+    strict_target: bool,
+    target: FormId,
+    miss: Option<&AimMiss>,
+    feet: [f32; 3],
+    name: &str,
+    what: &str,
+    ok: bool,
+) -> AimResolution {
+    if ok {
+        return AimResolution {
+            finding: None,
+            result: Ok(target),
+        };
+    }
+    let had_desc = match miss {
+        None | Some(AimMiss::None) => "nothing".to_string(),
+        Some(AimMiss::DifferentRef { id, name, distance }) if *id != target.0 => {
+            format!("{name} {id:08X} at {distance:.0} units instead")
+        }
+        Some(AimMiss::MatchingOutOfEyeReach(len)) => {
+            format!("the target, out of eye reach at {len:.2} units")
+        }
+        Some(AimMiss::MatchingBlocked) => {
+            "the target, but the eye ray is blocked".to_string()
+        }
+        Some(AimMiss::DifferentRef { .. } | AimMiss::StaleView) => {
+            "no confirmed target (stale view)".to_string()
+        }
+    };
+    let msg = format!(
+        "standing at ({:.0}, {:.0}, {:.0}) and looking at {name}, the crosshair took {had_desc}: a player could not {what} it from here",
+        feet[0], feet[1], feet[2]
+    );
+    let result = if strict_target {
+        Err(format!("could not target {name}: {msg}"))
+    } else {
+        Ok(target)
+    };
+    AimResolution {
+        finding: Some(msg),
+        result,
+    }
+}
+
+#[cfg(test)]
+mod t141s_tests {
+    use super::{resolve_aim_outcome, ActorReapproach, AimMiss, PilotRunFlags, Place, Space};
+    use fnv_sim::FormId;
+
+    #[test]
+    fn t152b1_same_actor_is_never_an_alternative() {
+        let id = FormId(0x23510);
+        let miss = resolve_aim_outcome(
+            true,
+            id,
+            Some(&AimMiss::DifferentRef {
+                id: id.0,
+                name: "Modryn Oreyn".into(),
+                distance: 146.,
+            }),
+            [-226., 242., -112.],
+            "ModrynOreynRef",
+            "talk to",
+            false,
+        );
+        let error = miss.result.unwrap_err();
+        assert!(!error.contains("instead"), "{error}");
+    }
+
+    #[test]
+    fn t152b1_reapproach_budget_and_diagnostics() {
+        let at = |x| Place {
+            space: Space::Interior(81),
+            pos: [x, 34., -10.],
+        };
+        let mut retry = ActorReapproach::default();
+        assert!(!retry.retry(at(0.), at(146.), at(146.), 100.));
+        assert!(!retry.retry(at(0.), at(146.), at(700.), 100.));
+        assert!(!retry.retry(
+            at(0.),
+            at(146.),
+            Place {
+                space: Space::World(81),
+                ..at(280.)
+            },
+            100.
+        ));
+        assert!(retry.retry(at(0.), at(146.), at(280.), 100.));
+        assert!(!retry.retry(at(0.), at(280.), at(390.), 100.));
+        let other = AimMiss::DifferentRef {
+            id: 89,
+            name: "Sprecher".into(),
+            distance: 146.,
+        };
+        let different = resolve_aim_outcome(
+            true,
+            FormId(88),
+            Some(&other),
+            at(0.).pos,
+            "Sprecher",
+            "talk to",
+            false,
+        );
+        assert!(different
+            .result
+            .unwrap_err()
+            .contains("00000059 at 146 units instead"));
+        for (miss, part) in [
+            (AimMiss::None, "nothing"),
+            (AimMiss::MatchingBlocked, "blocked"),
+            (AimMiss::MatchingOutOfEyeReach(159.), "159.00"),
+            (AimMiss::StaleView, "stale view"),
+        ] {
+            let r = resolve_aim_outcome(
+                true,
+                FormId(88),
+                Some(&miss),
+                at(0.).pos,
+                "Sprecher",
+                "talk to",
+                false,
+            );
+            let e = r.result.unwrap_err();
+            assert!(e.contains(part) && !e.contains("instead"));
+        }
+    }
+
+    #[test]
+    fn t141s_resolve_aim_outcome_strict_vs_diagnostic() {
+        let target = FormId(0x0001_2345);
+
+        // 1. Default diagnostic mode (`strict_target == false`): records finding and still dispatches.
+        let diag = resolve_aim_outcome(
+            false,
+            target,
+            None,
+            [10.0, 20.0, 30.0],
+            "TargetNpc",
+            "talk to",
+            false,
+        );
+        assert_eq!(diag.result, Ok(target));
+        let diag_msg = diag.finding.expect("missed aim must record could_not_target");
+        assert!(diag_msg.contains("nothing"), "unexpected message: {diag_msg}");
+
+        // 2. Opt-in strict mode (`strict_target == true`) with obstructing target: records finding AND fails.
+        let strict_miss = resolve_aim_outcome(
+            true,
+            target,
+            Some(&AimMiss::DifferentRef {id:0x9999,name:"Crate".into(),distance:64.}),
+            [10.0, 20.0, 30.0],
+            "TargetNpc",
+            "activate",
+            false,
+        );
+        let strict_finding = strict_miss
+            .finding
+            .expect("strict missed aim must still record could_not_target");
+        assert!(strict_finding.contains("Crate 00009999 at 64 units instead"));
+        let err = strict_miss
+            .result
+            .expect_err("strict missed aim must return Err instead of Ok(target)");
+        assert!(err.contains("could not target TargetNpc"), "unexpected error: {err}");
+        assert!(err.contains("Crate 00009999"), "unexpected error: {err}");
+
+        // 3. Opt-in strict mode (`strict_target == true`) with empty crosshair (`had == None`): records finding AND fails.
+        let strict_empty = resolve_aim_outcome(
+            true,
+            target,
+            None,
+            [1.0, 2.0, 3.0],
+            "TestDoor",
+            "activate",
+            false,
+        );
+        assert!(strict_empty.finding.as_deref().is_some_and(|m| m.contains("nothing")));
+        let empty_err = strict_empty.result.unwrap_err();
+        assert!(empty_err.contains("could not target TestDoor"), "unexpected error: {empty_err}");
+
+        // 4. Opt-in strict mode (`strict_target == true`) with valid hit: dispatches cleanly with 0 findings.
+        let strict_hit = resolve_aim_outcome(
+            true,
+            target,
+            None,
+            [10.0, 20.0, 30.0],
+            "TargetNpc",
+            "talk to",
+            true,
+        );
+        assert_eq!(strict_hit.result, Ok(target));
+        assert!(strict_hit.finding.is_none());
+    }
+
+    #[test]
+    fn t141s_pilot_run_flags_propagate_strict_target_for_single_and_batch() {
+        let default_flags = PilotRunFlags::from_cli(false, false, false);
+        assert_eq!(
+            default_flags,
+            PilotRunFlags {
+                god: true,
+                save_load: false,
+                strict_target: false,
+            }
+        );
+
+        let strict_batch_flags = PilotRunFlags::from_cli(true, true, true);
+        assert_eq!(
+            strict_batch_flags,
+            PilotRunFlags {
+                god: false,
+                save_load: true,
+                strict_target: true,
+            }
+        );
+    }
+}
+
+#[cfg(test)]
+mod t116_tests;
+
+/// Pilot time spent defending does not belong to the interrupted walk.
+/// Keep the cumulative offset across opponents, including the position trail.
+#[derive(Default)]
+pub struct DefenseClock {
+    excluded: f64,
+    approach: f64,
+    attack: f64,
+    initial_health: Option<f64>,
+}
+
+impl DefenseClock {
+    pub fn begin(&mut self, health: Option<f64>) {
+        self.approach = 0.;
+        self.attack = 0.;
+        self.initial_health = health;
+    }
+
+    pub fn interrupt(&mut self, dt: f64, approaching: bool, trigger: bool) {
+        self.excluded += dt;
+        if approaching {
+            self.approach += dt;
+        }
+        if trigger {
+            self.attack += dt;
+        }
+    }
+
+    pub fn active_time(&self, now: f64) -> f64 {
+        now - self.excluded
+    }
+
+    pub fn report(&self, health: Option<f64>) -> String {
+        let change = self
+            .initial_health
+            .zip(health)
+            .map_or_else(|| "unknown".to_owned(), |(a, b)| format!("{:.1}", a - b));
+        format!(
+            "approaching {:.1}s, attack input {:.1}s, net target health loss {change}",
+            self.approach, self.attack
+        )
+    }
+}
+
+#[cfg(test)]
+mod t145b_tests;
+
+/// A modal may consume an interaction, but cannot count as physical progress.
+/// Bound the whole interruption even if the top menu or lock changes.
+#[derive(Default)]
+pub struct WalkMenuHold(Option<f64>);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum WalkMenuAction {
+    Proceed,
+    Yield,
+    Blocked,
+}
+
+impl WalkMenuHold {
+    pub fn poll(&mut self, held: bool, now: f64, limit: f64) -> WalkMenuAction {
+        if !held {
+            self.0 = None;
+            WalkMenuAction::Proceed
+        } else if now - *self.0.get_or_insert(now) >= limit {
+            WalkMenuAction::Blocked
+        } else {
+            WalkMenuAction::Yield
+        }
+    }
+}
+
+
+/// A small change of viewpoint for a missed object, never a reach grant.
+/// Only propose a supported corridor in the same compartment, with a visible
+/// surface from the prospective eye. The live picker still decides after motion.
+pub fn object_view_step(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    here: Place,
+    target: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+) -> Option<[f32; 3]> {
+    nvf_play::activate::aim::retry_stance(phys, target.0, eye, cross, |scene, at| {
+        object_view_clear(scene, grid, here, at)
+    })
+}
+
+pub fn object_view_clear(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    here: Place,
+    at: [f32; 3],
+) -> bool {
+    let dest = Place { pos: at, ..here };
+    if !phys.ready_at(here.pos)
+        || !phys.ready_at(at)
+        || !grid.segment_respects_subspaces_places(here, dest)
+    {
+        return false;
+    }
+    if phys.player.as_ref().is_some_and(|c| c.swimming) {
+        crate::navmesh::swim_arrival(phys, grid, here, dest, 64.) == Some(true)
+    } else {
+        safe_walk(phys, here.pos, at)
+    }
+}
+
+#[cfg(test)]
+#[path = "pilot/t151g_tests.rs"]
+mod t151g_tests;

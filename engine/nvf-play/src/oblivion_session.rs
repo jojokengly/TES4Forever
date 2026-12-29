@@ -42,18 +42,29 @@ fn discard_motion(mut events: ResMut<Messages<bevy::input::mouse::MouseMotion>>)
     events.clear();
 }
 
-fn eligible(rest: &RestEnded, player: &fnv_game::oblivion_rpg::OblivionCharacterState) -> bool {
-    rest.sleep && rest.hours > 0 && player.can_level_up()
+fn eligible(rest: &RestEnded, player: &fnv_game::oblivion_rpg::OblivionCharacterState, threshold: u32) -> bool {
+    rest.sleep && rest.hours > 0 && player.major_skill_ups_since_level >= threshold
 }
 
 pub(crate) fn after_sleep(
     mut ended: MessageReader<RestEnded>,
+    mut sim: Option<ResMut<crate::sim::SimState>>,
     mut script: Option<ResMut<ScriptState>>,
     mut next: Option<ResMut<NextState<PlayState>>>,
 ) {
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
         ended.clear();
         return;
+    };
+    if ended.is_empty() { return; }
+    if !rt.game.is_oblivion() {
+        ended.clear();
+        return;
+    }
+    let threshold = if let Some(sim) = sim.as_deref_mut() {
+        crate::script::with_world(rt, sim, |rt| fnv_game::oblivion_systems::major_skill_threshold(&rt.game))
+    } else {
+        fnv_game::oblivion_systems::major_skill_threshold(&rt.game)
     };
     let mut open = false;
     for rest in ended.read() {
@@ -62,7 +73,7 @@ pub(crate) fn after_sleep(
             .player
             .oblivion
             .as_ref()
-            .is_some_and(|p| eligible(rest, p));
+            .is_some_and(|p| eligible(rest, p, threshold));
     }
     if open {
         rt.game.open_menu(fnv_game::game::menus::LEVEL_UP);
@@ -86,23 +97,23 @@ mod tests {
             sleep: true,
             hours: 1,
         };
-        assert!(!eligible(&bed, &p));
+        assert!(!eligible(&bed, &p, 10));
         for gains in [10, 11] {
             p.major_skill_ups_since_level = gains;
-            assert!(eligible(&bed, &p));
+            assert!(eligible(&bed, &p, 10));
             assert!(!eligible(
                 &RestEnded {
                     sleep: false,
                     hours: 1
                 },
-                &p
+                &p, 10
             ));
             assert!(!eligible(
                 &RestEnded {
                     sleep: true,
                     hours: 0
                 },
-                &p
+                &p, 10
             ));
         }
     }
@@ -185,26 +196,4 @@ pub(crate) fn direct_intro(
         next.set(PlayState::Menu);
         films.write(crate::intro::PlayIntro { asked_frame: 0 });
     }
-}
-
-// [observed: installed Oblivion.esm QUST EDID records] Charactergen and
-// MQ01 are separate quests. Keep alternate-start mods in charge of their UI.
-fn tutorial_quest(q: fnv_sim::FormId) -> bool {
-    q.0 == 0x0002_466e || q == fnv_game::oblivion_chargen::QUEST_MQ01
-}
-
-pub(crate) fn start_tutorial(game: &mut fnv_game::Game<'_>, q: fnv_sim::FormId) {
-    use fnv_game::oblivion_chargen::{enqueue_oblivion_menu, OblivionMenuKind, QUEST_MQ01};
-    if tutorial_quest(q) {
-        game.start_quest(QUEST_MQ01);
-        enqueue_oblivion_menu(game, OblivionMenuKind::RaceMenu);
-    }
-}
-
-#[test]
-fn imperial_dungeon_recognizes_both_opening_quests() {
-    use fnv_sim::FormId;
-    assert!(tutorial_quest(FormId(0x2466e)));
-    assert!(tutorial_quest(FormId(0x1e723)));
-    assert!(!tutorial_quest(FormId(0x1000123)));
 }

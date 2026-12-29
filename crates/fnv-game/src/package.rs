@@ -414,13 +414,35 @@ impl Schedule {
         (self.hour >= 0).then(|| (hour - self.hour as f64).rem_euclid(24.0))
     }
 
+    /// Effective schedule window duration in hours for a package with an explicit starting
+    /// hour (`hour >= 0`). In TES4 Oblivion (`tes4 == true`), `PSDT.duration == 0` with an
+    /// explicit `hour` (`0..=23`) runs during that starting hour `[hour, hour + 1)`
+    /// [observed: 2006 GOG `Oblivion.esm` `v1.2.0416`, 273 explicit-hour `duration == 0`
+    /// packages]. In Fallout: New Vegas / TTW (`tes4 == false`), `duration == 0` keeps a
+    /// zero-hour window.
+    #[inline]
+    pub fn effective_duration(&self, tes4: bool) -> u32 {
+        if tes4 && (0..=23).contains(&self.hour) && self.duration == 0 {
+            1
+        } else {
+            self.duration
+        }
+    }
+
     /// Whether the time of day is inside the schedule's window: from the starting hour
     /// for `duration` hours, across midnight if need be; any time of day without a
     /// starting hour [observed: nine scheduled packages of Goodsprings ran only inside
     /// that window, 35,668 samples, apart from the minutes it takes an actor to switch;
     /// packages.md §4].
     pub fn in_window(&self, hour: f64) -> bool {
-        self.hours_in(hour).is_none_or(|h| h < self.duration as f64)
+        self.in_window_for(hour, false)
+    }
+
+    /// [`Schedule::in_window`] parameterized by game format (`tes4 == true` for TES4
+    /// Oblivion, where explicit-hour `duration == 0` spans `[hour, hour + 1)`).
+    pub fn in_window_for(&self, hour: f64, tes4: bool) -> bool {
+        let dur = self.effective_duration(tes4);
+        self.hours_in(hour).is_none_or(|h| h < dur as f64)
     }
 
     /// Whether the schedule lets the package run at `clock`: the window of the day and
@@ -431,10 +453,15 @@ impl Schedule {
     /// hypothesis: which months a season covers; no master package sets a month or a
     /// date]; date: the day of the month.
     pub fn allows(&self, clock: &Clock) -> bool {
+        self.allows_for(clock, false)
+    }
+
+    /// [`Schedule::allows`] parameterized by game format (`tes4 == true` for TES4 Oblivion).
+    pub fn allows_for(&self, clock: &Clock, tes4: bool) -> bool {
         let Some(h) = self.hours_in(clock.hour) else {
             return self.day_allows(&clock.today);
         };
-        if h >= self.duration as f64 {
+        if h >= self.effective_duration(tes4) as f64 {
             return false;
         }
         // The window started today when the clock has not passed midnight since.
@@ -976,5 +1003,54 @@ mod tests {
         assert!(!Schedule { month: 12, ..Default::default() }.allows(&at(1.0, 0)));
         assert!(Schedule { date: 19, ..Default::default() }.allows(&at(1.0, 0)));
         assert!(!Schedule { date: 20, ..Default::default() }.allows(&at(1.0, 0)));
+    }
+
+    #[test]
+    fn t137a_b295_tes4_zero_duration_schedule_and_fnv_isolation() {
+        for start in [0i8, 6, 12, 23] {
+            let s = Schedule { hour: start, duration: 0, ..Default::default() };
+            assert_eq!(s.effective_duration(true), 1);
+            assert_eq!(s.effective_duration(false), 0);
+            let h = start as f64;
+            let before = (h - 0.01).rem_euclid(24.0);
+            let after = (h + 1.0).rem_euclid(24.0);
+            // TES4 Oblivion: explicit hour with duration 0 selects across [start, start + 1).
+            assert!(!s.in_window_for(before, true), "before start={start}");
+            assert!(s.in_window_for(h, true), "at start={start}");
+            assert!(s.in_window_for(h + 0.5, true), "mid start={start}");
+            assert!(s.in_window_for(h + 0.99, true), "end start={start}");
+            assert!(!s.in_window_for(after, true), "after start={start}");
+            assert!(s.allows_for(&at(h + 0.2, 2), true));
+            assert!(!s.allows_for(&at(before, 2), true));
+            assert!(!s.allows_for(&at(after, 2), true));
+            // Fallout/TTW isolation: explicit hour with duration 0 stays closed.
+            assert!(!s.in_window(h));
+            assert!(!s.in_window_for(h, false));
+            assert!(!s.allows(&at(h + 0.2, 2)));
+        }
+        // Wildcard Any hour with duration 0 remains open at all hours in both games.
+        let any = Schedule::default();
+        assert_eq!(any.effective_duration(true), 0);
+        assert_eq!(any.effective_duration(false), 0);
+        for hour in [0.0, 6.5, 12.0, 23.99] {
+            assert!(any.allows_for(&at(hour, 3), true));
+            assert!(any.allows(&at(hour, 3)));
+        }
+        // Date/day-of-week/month filters still govern explicit-hour duration 0 in TES4.
+        let dated = Schedule { hour: 23, duration: 0, date: 19, day_of_week: 2, month: 9 };
+        assert!(dated.allows_for(&at(23.25, 2), true));
+        assert!(!dated.allows_for(&at(23.25, 3), true));
+        assert!(!dated.allows_for(&at(0.05, 2), true));
+        // Malformed out-of-range hour (e.g. 24) must not be treated as midnight in TES4.
+        let malformed = Schedule { hour: 24, duration: 0, ..Default::default() };
+        assert_eq!(malformed.effective_duration(true), 0);
+        assert!(!malformed.in_window_for(0.5, true));
+        assert!(!malformed.allows_for(&at(0.5, 2), true));
+        // Positive durations (including midnight wrap) are unchanged in both games.
+        let wrap = Schedule { hour: 22, duration: 6, ..Default::default() };
+        assert_eq!(wrap.effective_duration(true), 6);
+        assert!(wrap.allows_for(&at(23.5, 2), true));
+        assert!(wrap.allows_for(&at(3.5, 2), true));
+        assert!(!wrap.allows_for(&at(4.0, 2), true));
     }
 }

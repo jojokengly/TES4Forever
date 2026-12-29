@@ -211,17 +211,41 @@ pub enum Effect {
 /// The effects of activating `target` (whose name is `name`). `name_of` names other
 /// forms (items picked up, keys).
 pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name_of: impl Fn(FormId) -> String) -> Vec<Effect> {
+    effects_for_game(a, target, name, index, name_of, nvf_assets::data::oblivion_game())
+}
+
+pub(crate) fn effects_for_game(
+    a: &Activation,
+    target: u32,
+    name: &str,
+    index: &WorldIndex,
+    name_of: impl Fn(FormId) -> String,
+    oblivion: bool,
+) -> Vec<Effect> {
+    effects_for_game_dyn(a, target, name, index, &name_of, oblivion)
+}
+
+#[inline(never)]
+fn effects_for_game_dyn(
+    a: &Activation,
+    target: u32,
+    name: &str,
+    index: &WorldIndex,
+    name_of: &dyn Fn(FormId) -> String,
+    oblivion: bool,
+) -> Vec<Effect> {
     let mut out = Vec::new();
     if let Some(k) = a.unlocked_with {
         out.push(Effect::Message(format!("Unlocked with {}", name_of(k))));
     }
     let nothing = || Effect::Message(format!("{name}: nothing happens"));
     match &a.outcome {
-        Outcome::PickedUp { item, count, .. } => {
+        Outcome::PickedUp { item, count, .. } if *count > 0 => {
             out.push(Effect::RefChanged(target));
             let n = name_of(*item);
             out.push(Effect::Message(if *count > 1 { trf("{name} ({count}) added", &[("name", &n), ("count", count)]) } else { trf("{name} added", &[("name", &n)]) }));
         }
+        Outcome::PickedUp { .. } => {}
         Outcome::Disarmed { item, placed } => {
             out.push(Effect::RefChanged(target));
             out.extend(placed.map(|p| Effect::RefChanged(p.0)));
@@ -242,6 +266,9 @@ pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name
             };
             out.push(Effect::Travel { world, interior, feet: *pos, heading_deg: heading_deg(*rot) });
         }
+        // Oblivion never displays a synthetic "<Door> opened/closed" HUD toast for normal
+        // unlocked doors; FNV retains its existing message behavior.
+        Outcome::DoorToggled { .. } if oblivion => {}
         Outcome::DoorToggled { open } => out.push(Effect::Message(format!("{name} {}", if *open { "opened" } else { "closed" }))),
         // An actor with a greeting is talked to before this is reached (`script::by_hand`,
         // `crate::dialogue`); this is the actor that has none, or a game without scripts.
@@ -317,6 +344,14 @@ mod tests {
     }
 
     #[test]
+    fn t137a_c5_m2_zero_count_pickup_emits_no_effects() {
+        let e0 = run(&act(Outcome::PickedUp { item: FormId(0x15169), count: 0, owner: None }));
+        assert!(e0.is_empty(), "refused zero-count pickup must emit no RefChanged or added toast: {e0:?}");
+        let e1 = run(&act(Outcome::PickedUp { item: FormId(0x15169), count: 1, owner: None }));
+        assert_eq!(e1, vec![Effect::RefChanged(0x55), Effect::Message("form 15169 added".into())]);
+    }
+
+    #[test]
     fn container_opens_the_menu() {
         let mut a = act(Outcome::OpenedContainer { container: FormId(0x55) });
         assert_eq!(run(&a), vec![Effect::OpenContainer(0x55)]);
@@ -364,10 +399,34 @@ mod tests {
             Outcome::Disabled,
             Outcome::NoDefault { sig: "LVLI".into() },
         ] {
-            let e = run(&act(o.clone()));
+            let e = effects_for_game(&act(o.clone()), 1, "Thing", &index(), |id| format!("form {:x}", id.0), false);
             assert!(matches!(e.as_slice(), [Effect::Message(_)]), "{o:?}: {e:?}");
         }
         assert_eq!(run(&act(Outcome::Locked { level: 255 })), vec![Effect::Message("Thing is locked (Requires Key)".into())]);
+    }
+
+    #[test]
+    fn tes4_door_toggle_emits_no_hud_toast_while_locked_doors_still_notify() {
+        for open in [true, false] {
+            let e = effects_for_game(
+                &act(Outcome::DoorToggled { open }),
+                1,
+                "Wooden Door",
+                &index(),
+                |id| format!("form {:x}", id.0),
+                true,
+            );
+            assert!(e.is_empty(), "TES4 DoorToggled must not emit HUD toast: {e:?}");
+        }
+        let locked = effects_for_game(
+            &act(Outcome::Locked { level: 50 }),
+            1,
+            "Wooden Door",
+            &index(),
+            |id| format!("form {:x}", id.0),
+            true,
+        );
+        assert_eq!(locked, vec![Effect::Message("Wooden Door is locked (Average)".into())]);
     }
 
     #[test]

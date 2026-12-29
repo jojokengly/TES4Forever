@@ -123,7 +123,7 @@ pub(crate) fn s2_aids() -> S2Aids {
     *AIDS.get_or_init(|| {
         let var = crate::dev_aids::var;
         s2_aids_of(var(SCENE_AID).as_deref(), var(INSTANCES_AID).as_deref(), var(TLAS_AID).as_deref(), var(DOORS_AID).as_deref()).unwrap_or_else(|why| {
-            warn!("rt shadows: {why}; slice S2's aids off");
+            crate::__nvf_fast_log_warn!("rt shadows: {why}; slice S2's aids off");
             S2Aids::default()
         })
     })
@@ -181,7 +181,7 @@ pub(crate) fn arm() -> Arm {
     static ARM: OnceLock<Arm> = OnceLock::new();
     *ARM.get_or_init(|| match crate::dev_aids::var(AID) {
         Some(text) => arm_of(Some(&text)).unwrap_or_else(|why| {
-            warn!("rt shadows: {why}; off");
+            crate::__nvf_fast_log_warn!("rt shadows: {why}; off");
             Arm::Off
         }),
         None if crate::rt_settings::effects_wanted() && crate::rtgi_volume::entry::keeps_rooms() => Arm::Hard,
@@ -378,7 +378,7 @@ fn cycle(keys: Option<Res<ButtonInput<KeyCode>>>, mode: Res<RtMode>) {
     }
     let next = mode.get().next();
     mode.set(next);
-    info!("rt shadows: F6: {}", next.name());
+    crate::__nvf_fast_log_info!("rt shadows: F6: {}", next.name());
 }
 
 /// Main world: the slotted lamps ALC leaves alone, from the view's slots while the pass is available
@@ -418,7 +418,7 @@ fn open_doors(
         return;
     }
     w.2 = true;
-    let (Some(mut doors), Some(world)) = (doors, world) else { return info!("rt shadows: test aid {DOORS_AID}: no doors' clock or records; nothing opened") };
+    let (Some(mut doors), Some(world)) = (doors, world) else { return crate::__nvf_fast_log_info!("rt shadows: test aid {DOORS_AID}: no doors' clock or records; nothing opened") };
     let is_door = |r: u32| world.index.placement(world.lo, world.schema, r).and_then(|p| p.base).and_then(|b| fnv_world::placed::base_object(world.lo, world.schema, b)).is_some_and(|b| &b.sig == b"DOOR");
     let (mut ids, mut open, mut others) = (Vec::new(), 0, 0);
     for rig in &rigs {
@@ -434,7 +434,7 @@ fn open_doors(
     }
     let count = ids.len();
     *opened.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((p, ids));
-    info!("rt shadows: test aid {DOORS_AID}: {:08X} visit {}: {count} closed doors opened {after} s after the effects' structure was built ({open} already open; {others} containers' or terminals' rigs left alone)", p.cell, p.travels);
+    crate::__nvf_fast_log_info!("rt shadows: test aid {DOORS_AID}: {:08X} visit {}: {count} closed doors opened {after} s after the effects' structure was built ({open} already open; {others} containers' or terminals' rigs left alone)", p.cell, p.travels);
 }
 
 fn slotted(mode: Res<RtMode>, active: Res<RtActive>, cams: Query<&choose::RtSlots, crate::fly::WorldCamera>, mut lamps: ResMut<RtSlottedLamps>) {
@@ -459,7 +459,7 @@ pub(crate) fn add(app: &mut App) {
         return;
     }
     if matches!(arm, Arm::Plumb | Arm::Hard) && !crate::rtgi_volume::entry::keeps_rooms() {
-        return warn!("rt shadows: off: the plumbing traces the bounce light's room, kept only with the bounce light on (its row, or NVF_PLAY_DEBUG_RTGI_ENTRY=1) and live updates on");
+        return crate::__nvf_fast_log_warn!("rt shadows: off: the plumbing traces the bounce light's room, kept only with the bounce light on (its row, or NVF_PLAY_DEBUG_RTGI_ENTRY=1) and live updates on");
     }
     let refuse = refuse_of(crate::dev_aids::var(REFUSE_AID).as_deref());
     let refused = refuse.map_or(String::new(), |r| format!("; test aid {REFUSE_AID}: refused as {r:?}"));
@@ -467,11 +467,11 @@ pub(crate) fn add(app: &mut App) {
     // The developer key (F6) only in a build with the aids.
     let keys = if crate::dev_aids::ON { "; F6 cycles hard, the slots' debug view and off" } else { "" };
     match arm {
-        Arm::Hard if crate::dev_aids::var(AID).is_some() => info!("rt shadows: on ({AID}=hard), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
-        Arm::Hard if start == Mode::Hard => info!("rt shadows: on (the Ray-traced lamp shadows row), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
-        Arm::Hard => info!("rt shadows: on for the bounce light look's contact rays alone (the hard arm, its mode off: no lamp shadows){keys}{refused}; slice S2: {}", s2_line(&s2_aids())),
-        Arm::Spike => info!("rt shadows: on ({AID}=spike), slice S1a: the NIF main pass traces a one-triangle structure{refused}"),
-        _ => info!("rt shadows: on ({AID}=plumb), slice S1a: the room and the lamp slots bound, nothing traced{refused}"),
+        Arm::Hard if crate::dev_aids::var(AID).is_some() => crate::__nvf_fast_log_info!("rt shadows: on ({AID}=hard), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
+        Arm::Hard if start == Mode::Hard => crate::__nvf_fast_log_info!("rt shadows: on (the Ray-traced lamp shadows row), slice S1b: hard shadows of the view's {} slotted lamps{keys}{refused}; slice S2: {}", choose::K, s2_line(&s2_aids())),
+        Arm::Hard => crate::__nvf_fast_log_info!("rt shadows: on for the bounce light look's contact rays alone (the hard arm, its mode off: no lamp shadows){keys}{refused}; slice S2: {}", s2_line(&s2_aids())),
+        Arm::Spike => crate::__nvf_fast_log_info!("rt shadows: on ({AID}=spike), slice S1a: the NIF main pass traces a one-triangle structure{refused}"),
+        _ => crate::__nvf_fast_log_info!("rt shadows: on ({AID}=plumb), slice S1a: the room and the lamp slots bound, nothing traced{refused}"),
     }
     let shared = Shared { s2: if arm == Arm::Hard { s2_aids() } else { S2Aids::default() }, ..Shared::default() };
     shared.mode.set(start);

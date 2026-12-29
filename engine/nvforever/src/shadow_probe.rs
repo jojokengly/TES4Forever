@@ -135,7 +135,7 @@ impl Plugin for ShadowProbePlugin {
     fn build(&self, app: &mut App) {
         let findings = SlotFindings::default();
         app.insert_resource(findings.clone()).init_resource::<Probe>().add_systems(Last, probe);
-        info!("shadow probe: on (NVF_PLAY_DEBUG_SHADOWS)");
+        crate::__nvf_fast_log_info!("shadow probe: on (NVF_PLAY_DEBUG_SHADOWS)");
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };
         render_app
             .insert_resource(findings)
@@ -188,7 +188,7 @@ fn probe(
         let jump = casters.len() == state.casters.len() && casters.iter().zip(&state.casters).any(|(&a, &b)| a.abs_diff(b) * 5 > a.max(b));
         if (now != state.lod_casting || jump) && state.lod_lines < LOD_LINES {
             state.lod_lines += 1;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "shadow probe: frame {} ({:.1} ms): LOD terrain casting per cascade {:?} of casters {:?}; cells fading in {}, out {}; LOD terrain chunks spawned anew {}",
                 state.frame,
                 time.delta_secs() * 1e3,
@@ -217,7 +217,7 @@ fn probe(
             if missing + at_origin > 0 {
                 state.lost_joints += 1;
                 if state.reported.insert(e) {
-                    warn!("shadow probe: skin of {} has {missing} joints gone and {at_origin} at the world's origin (of {})", describe(e, &names), skin.joints.len());
+                    crate::__nvf_fast_log_warn!("shadow probe: skin of {} has {missing} joints gone and {at_origin} at the world's origin (of {})", describe(e, &names), skin.joints.len());
                 }
             }
             let Some(first) = points.first().copied() else { continue };
@@ -229,7 +229,7 @@ fn probe(
             if spread > SPREAD {
                 state.stretched += 1;
                 if state.reported.insert(e) {
-                    warn!("shadow probe: skin of {} has joints {spread:.0} units apart ({} joints)", describe(e, &names), points.len());
+                    crate::__nvf_fast_log_warn!("shadow probe: skin of {} has joints {spread:.0} units apart ({} joints)", describe(e, &names), points.len());
                 }
             }
         }
@@ -244,7 +244,7 @@ fn probe(
                             state.big += 1;
                             if state.reported.insert(e) {
                                 let d = g.transform_point(Vec3::from(aabb.center)).distance(cam_at.translation());
-                                warn!("shadow probe: cascade {ci} casts from skinned {} with bounds {size:.0} wide, centre {d:.0} from the camera", describe(e, &names));
+                                crate::__nvf_fast_log_warn!("shadow probe: cascade {ci} casts from skinned {} with bounds {size:.0} wide, centre {d:.0} from the camera", describe(e, &names));
                             }
                         }
                     }
@@ -262,24 +262,24 @@ fn probe(
         state.moved += 1;
         if state.reported.insert(e) {
             let skinned = skins.get(e).is_ok();
-            warn!("shadow probe: {} (skinned {skinned}) is drawn from vertex {had}, its mesh is now at vertex {now}", describe(e, &names));
+            crate::__nvf_fast_log_warn!("shadow probe: {} (skinned {skinned}) is drawn from vertex {had}, its mesh is now at vertex {now}", describe(e, &names));
         }
     }
     if shared > 1 {
         state.shared_views += 1;
         if state.shared_views == 1 {
-            warn!("shadow probe: {shared} views share one view key (a light's shadow views kept from before it was hidden?)");
+            crate::__nvf_fast_log_warn!("shadow probe: {shared} views share one view key (a light's shadow views kept from before it was hidden?)");
         }
     }
     for (e, had, now) in taken {
         state.slots += 1;
         if state.reported.insert(e) {
-            warn!("shadow probe: {} is drawn with skin slot {had}, its skin has slot {now} (u32::MAX: none)", describe(e, &names));
+            crate::__nvf_fast_log_warn!("shadow probe: {} is drawn with skin slot {had}, its skin has slot {now} (u32::MAX: none)", describe(e, &names));
         }
     }
     if state.since_summary >= 5.0 {
         state.since_summary = 0.0;
-        info!(
+        crate::__nvf_fast_log_info!(
             "shadow probe: {} skins; stretched {} big near casters {} wrong skin slots {} (of {} skinned instances checked); drawn from a mesh's old place {}; joints gone or at the origin {}; player body joints within {:.0}; checks with views sharing a key {}",
             skins.iter().count(),
             state.stretched,

@@ -1571,6 +1571,89 @@ impl PhysWorld {
         Some((lo.map(|v| v / k), hi.map(|v| v / k)))
     }
 
+    /// Per-collider world-space AABB `[level, centre, near]` aim points (game units)
+    /// for multi-collider / hollow references (`colliders.len() > 1`), ordered
+    /// deterministically by squared distance from `eye` (`f32::total_cmp`) with
+    /// bit-ordered geometric tie-breaking and capped at `max_colliders` (`#140`).
+    /// Returns an empty list for zero- or single-collider references or non-finite `eye`.
+    pub fn ref_collider_aim_points(
+        &self,
+        form_id: u32,
+        eye: [f32; 3],
+        max_colliders: usize,
+    ) -> Vec<[f32; 3]> {
+        if !eye.iter().all(|v| v.is_finite()) || max_colliders == 0 {
+            return Vec::new();
+        }
+        let Some(bodies) = self.refs.get(&form_id) else {
+            return Vec::new();
+        };
+        let k = self.k;
+        let mut items: Vec<(f32, [u32; 9], [f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+        let mut total = 0usize;
+        for &b in bodies {
+            let Some(body) = self.w.bodies.get(b) else {
+                continue;
+            };
+            for &ch in body.colliders() {
+                total += 1;
+                let Some(col) = self.w.colliders.get(ch) else {
+                    continue;
+                };
+                let a = col.compute_aabb();
+                let lo = [a.mins.x / k, a.mins.y / k, a.mins.z / k];
+                let hi = [a.maxs.x / k, a.maxs.y / k, a.maxs.z / k];
+                if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+                    continue;
+                }
+                let mid = [
+                    (lo[0] + hi[0]) * 0.5,
+                    (lo[1] + hi[1]) * 0.5,
+                    (lo[2] + hi[2]) * 0.5,
+                ];
+                if !mid.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let d2 = (mid[0] - eye[0]).powi(2)
+                    + (mid[1] - eye[1]).powi(2)
+                    + (mid[2] - eye[2]).powi(2);
+                if !d2.is_finite() {
+                    continue;
+                }
+                let tie = [
+                    mid[0].to_bits(),
+                    mid[1].to_bits(),
+                    mid[2].to_bits(),
+                    lo[0].to_bits(),
+                    lo[1].to_bits(),
+                    lo[2].to_bits(),
+                    hi[0].to_bits(),
+                    hi[1].to_bits(),
+                    hi[2].to_bits(),
+                ];
+                items.push((d2, tie, lo, hi, mid));
+            }
+        }
+        if total <= 1 || items.is_empty() {
+            return Vec::new();
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.truncate(max_colliders);
+        let mut out = Vec::with_capacity(items.len() * 3);
+        for (_, _, lo, hi, mid) in items {
+            let near = [
+                eye[0].clamp(lo[0], hi[0]),
+                eye[1].clamp(lo[1], hi[1]),
+                eye[2].clamp(lo[2], hi[2]),
+            ];
+            let level = [mid[0], mid[1], near[2]];
+            out.push(level);
+            out.push(mid);
+            out.push(near);
+        }
+        out
+    }
+
     /// The Havok material code of a reference's first collider that has one (a convex
     /// collider's, or a triangle mesh's first triangle's); `None` without one.
     pub fn ref_material(&self, form_id: u32) -> Option<u32> {
@@ -2600,6 +2683,12 @@ fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShape), Convert
         _ => Err(ConvertError::NotSingleShape),
     }
 }
+
+#[path = "settlement.rs"]
+pub mod settlement;
+
+#[path = "strict_toi.rs"]
+pub mod strict_toi;
 
 #[cfg(test)]
 #[path = "world_query_refresh_tests.rs"]

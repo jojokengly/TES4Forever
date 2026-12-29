@@ -84,7 +84,7 @@ pub(crate) fn trace(trace: Option<ResMut<PhysTrace>>, phys: Res<PhysState>) {
                 .filter(|(_, _, d)| *d < -OVERLAP_LOGGED)
                 .map(|(i, o, d)| format!("body {i} into {} by {:.1}", owner_name(*o), -d))
                 .collect();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "phys trace: {r:08X} first seen at step {}: {} bodies ({} dynamic); overlaps after step {step}: {}",
                 seen.first_step,
                 bodies.len(),
@@ -110,7 +110,7 @@ pub(crate) fn trace(trace: Option<ResMut<PhysTrace>>, phys: Res<PhysState>) {
             let d: Vec<f32> = (0..3).map(|k| b.translation[k] - p0[k]).collect();
             let speed = b.linvel.iter().map(|v| v * v).sum::<f32>().sqrt();
             let spin_speed = spin.iter().map(|v| v * v).sum::<f32>().sqrt().to_degrees();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "phys trace: {r:08X} body {i} at {since:.2} s: moved ({:.1}, {:.1}, {:.1}), turned {:.1}°, speed {speed:.1}, spin {spin_speed:.0}°/s{}",
                 d[0],
                 d[1],

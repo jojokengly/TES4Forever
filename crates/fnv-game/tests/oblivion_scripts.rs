@@ -338,14 +338,16 @@ fn oblivion_w2_3_all_14_collisions_and_p0_p1_state() {
     let mut gate_ctx = test_ctx(obl::OP_CLOSE_OBLIVION_GATE);
     gate_ctx.on = Some(gate);
     let _ = g.call_function(&gate_ctx, &[]);
-    assert!(g.oblivion_scripts.closed_gates.contains(&gate));
+    // This plugin contains only a header. Neither fabricated subject is
+    // a gate, and there is no active visit for CloseCurrent to consume.
+    assert!(!g.oblivion_scripts.closed_gates.contains(&gate));
     let _ = g.call_function(&test_ctx(obl::OP_CLOSE_CURRENT_OBLIVION_GATE), &[]);
-    assert_eq!(g.oblivion_scripts.current_gate_closed_count, 1);
+    assert_eq!(g.oblivion_scripts.current_gate_closed_count, 0);
     let gate2 = FormId(0x0003_C002);
     let mut gate2_ctx = test_ctx(obl::OP_FORCE_CLOSE_OBLIVION_GATE);
     gate2_ctx.on = Some(gate2);
     let _ = g.call_function(&gate2_ctx, &[]);
-    assert!(g.oblivion_scripts.closed_gates.contains(&gate2));
+    assert!(!g.oblivion_scripts.closed_gates.contains(&gate2));
 
     // Fame/Infamy mod + ModPCSkill + ModFactionReaction + Thieves Guild fencing + expulsion.
     let _ = g.call_function(&test_ctx(obl::OP_MOD_PC_FAME), &[ArgValue::Value(Value::Num(5.0))]);
@@ -576,4 +578,311 @@ fn fnv_mode_keeps_w3_3_collisions_unmodified() {
     let _ = g.call_function(&test_ctx(0x116D), &[]);
     let _ = g.call_function(&test_ctx(0x10F0), &[ArgValue::Value(Value::Ref(0x5678))]);
     assert!(g.oblivion_scripts.is_empty(), "FNV mode must not mutate OblivionScriptState!");
+}
+
+fn check_scripted_menu(opcode: u16, request: &str) {
+    let (data, forms, refs) = synthetic_game_data(true);
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = Game::new(&data, world, GameConfig::default());
+    g.call_function(&test_ctx(opcode), &[]);
+    assert!(g.in_menu(), "{request} did not pause GameMode");
+    assert_eq!(g.oblivion_scripts.menu_requests, [request]);
+    assert!(g.close_menu().is_some());
+    assert!(!g.in_menu());
+}
+
+#[test]
+fn scripted_chargen_race() {
+    check_scripted_menu(0x10da, "RaceMenu");
+}
+
+#[test]
+fn scripted_chargen_class() {
+    check_scripted_menu(obl::OP_SHOW_CLASS_MENU, "ClassMenu");
+}
+
+#[test]
+fn scripted_chargen_birthsign() {
+    check_scripted_menu(obl::OP_SHOW_BIRTHSIGN_MENU, "BirthsignMenu");
+}
+
+#[test]
+fn scripted_chargen_reply_is_optional_and_single_use() {
+    let (data, forms, refs) = synthetic_game_data(true);
+    let world = World::new(&forms, &refs, SimConfig::default());
+    let mut g = Game::new(&data, world, GameConfig::default());
+    let args = [
+        ArgValue::Str("Choose a prism".into()),
+        ArgValue::Vars(vec![]),
+        ArgValue::Str("Quartz".into()),
+        ArgValue::Str("Jade".into()),
+    ];
+    let poll = test_ctx(0x101f);
+    for answer in [None, Some(1)] {
+        g.call_function(&test_ctx(obl::OP_MESSAGE_BOX), &args);
+        assert!(g.front_box_state().is_some_and(|b| b.waiting()));
+        assert_eq!(g.call_function(&poll, &[]), Value::Num(-1.0));
+        if let Some(index) = answer {
+            g.set_front_box_button(index).unwrap();
+            let _ = g.set_front_box_button(0); // duplicate delivery must not replace the answer
+        }
+        g.close_menu();
+        assert_eq!(g.call_function(&poll, &[]), Value::Num(answer.unwrap_or(-1) as f64));
+        assert_eq!(g.call_function(&poll, &[]), Value::Num(-1.0));
+    }
+}
+
+mod pc_faction_crime_141 {
+    use super::*;
+    use fnv_game::oblivion_systems::{report_crime, report_crime_with_alarm_value, report_player_incident, CrimeKind};
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+
+    fn cstr(s: &str) -> Vec<u8> {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    }
+
+    fn tes4_rec(sig: &[u8; 4], fid: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn tes4_grup(label: [u8; 4], gtype: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&gtype.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn tes4_cell_children(cell_fid: u32, persistent: &[u8]) -> Vec<u8> {
+        tes4_grup(cell_fid.to_le_bytes(), 6, &tes4_grup(cell_fid.to_le_bytes(), 8, persistent))
+    }
+
+    fn snam(fact: u32, rank: i8) -> Vec<u8> {
+        let mut v = Vec::with_capacity(8);
+        v.extend_from_slice(&fact.to_le_bytes());
+        v.push(rank as u8);
+        v.extend_from_slice(&[0u8; 3]);
+        v
+    }
+
+    fn build_plugin(groups: Vec<Vec<u8>>, masters: &[&str]) -> Vec<u8> {
+        let mut payload = Vec::new();
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        payload.extend_from_slice(&sub(b"HEDR", &hedr));
+        for m in masters {
+            payload.extend_from_slice(&sub(b"MAST", &cstr(m)));
+            payload.extend_from_slice(&sub(b"DATA", &0u64.to_le_bytes()));
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"TES4");
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(if masters.is_empty() { 1u32 } else { 0u32 }).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&payload);
+        for g in groups {
+            out.extend_from_slice(&g);
+        }
+        out
+    }
+
+    fn load_plugins(defs: &[(&str, Vec<u8>)]) -> (GameData, FormStore, RefTable) {
+        let plugins: Vec<Plugin> = defs
+            .iter()
+            .map(|(name, bytes)| Plugin::parse(bytes, (*name).into()).expect("parse plugin"))
+            .collect();
+        let lo = LoadOrder::new(&plugins).expect("load order");
+        let schema = Schema::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion"))
+            .expect("oblivion schema");
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let table = FunctionTable::builtin().expect("builtin table");
+        let functions: serde_json::Value = serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+        let data = GameData::build(&lo, &schema, table, &functions, &refs);
+        (data, forms, refs)
+    }
+
+    fn build_fixture(fact_a: u32, fact_b: u32, fact_name: &str, npc_base: u32, npc_ref: u32, witness_ref: u32, override_plugin: bool) -> (GameData, FormStore, RefTable) {
+        let cell_id = 0x0001_5001;
+        let master = build_plugin(
+            vec![
+                tes4_grup(*b"FACT", 0, &[
+                    tes4_rec(b"FACT", fact_a, &[sub(b"EDID", &cstr(fact_name)), sub(b"FULL", &cstr(fact_name))].concat()),
+                    tes4_rec(b"FACT", fact_b, &[sub(b"EDID", &cstr("AltOrder")), sub(b"FULL", &cstr("Alt Order"))].concat()),
+                ].concat()),
+                tes4_grup(*b"NPC_", 0, &tes4_rec(b"NPC_", npc_base, &[
+                    sub(b"EDID", &cstr("OrderMember")),
+                    sub(b"FULL", &cstr("Order Member")),
+                    sub(b"SNAM", &snam(fact_a, 0)),
+                ].concat())),
+                tes4_grup(*b"CELL", 0, &[
+                    tes4_rec(b"CELL", cell_id, &sub(b"EDID", &cstr("OrderHall"))),
+                    tes4_cell_children(cell_id, &[
+                        tes4_rec(b"ACHR", npc_ref, &[sub(b"NAME", &npc_base.to_le_bytes()), sub(b"DATA", &[0u8; 24])].concat()),
+                        tes4_rec(b"ACHR", witness_ref, &[sub(b"NAME", &npc_base.to_le_bytes()), sub(b"DATA", &[0u8; 24])].concat()),
+                    ].concat()),
+                ].concat()),
+            ],
+            &[],
+        );
+        if override_plugin {
+            let patch = build_plugin(
+                vec![
+                    tes4_grup(*b"NPC_", 0, &tes4_rec(b"NPC_", npc_base, &[
+                        sub(b"EDID", &cstr("OrderMember")),
+                        sub(b"FULL", &cstr("Order Member")),
+                        sub(b"SNAM", &snam(fact_b, 0)),
+                    ].concat())),
+                ],
+                &["SyntheticOrder.esm"],
+            );
+            load_plugins(&[("SyntheticOrder.esm", master), ("SyntheticOverride.esp", patch)])
+        } else {
+            load_plugins(&[("SyntheticOrder.esm", master)])
+        }
+    }
+
+    #[test]
+    fn repeat_crime_keeps_flag_one_and_rejects_non_faction() {
+        let fact_a = 0x0001_1001;
+        let fact_b = 0x0001_1002;
+        let npc_base = 0x0001_2001;
+        let npc_ref = 0x0001_3001;
+        let witness = 0x0001_3002;
+        let (data, forms, refs) = build_fixture(fact_a, fact_b, "OrderAlpha", npc_base, npc_ref, witness, false);
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        g.new_game();
+
+        // Non-FACT form passed to report_crime must NOT pollute any faction_* map.
+        report_crime(&mut g, CrimeKind::Murder, 0, Some(FormId(npc_base)));
+        report_crime(&mut g, CrimeKind::Assault, 0, Some(FormId(npc_ref)));
+        report_crime(&mut g, CrimeKind::Theft, 40, Some(FormId(npc_base)));
+        assert!(g.oblivion_scripts.faction_murder.is_empty(), "non-FACT must not enter faction_murder");
+        assert!(g.oblivion_scripts.faction_attack.is_empty(), "non-FACT must not enter faction_attack");
+        assert!(g.oblivion_scripts.faction_steal.is_empty(), "non-FACT must not enter faction_steal");
+
+        // Repeat crimes via report_crime must stay 1 (matching `== 1` in TES4 scripts).
+        for _ in 0..2 {
+            report_crime(&mut g, CrimeKind::Murder, 0, Some(FormId(fact_a)));
+            report_crime(&mut g, CrimeKind::Assault, 0, Some(FormId(fact_a)));
+            report_crime(&mut g, CrimeKind::Theft, 40, Some(FormId(fact_a)));
+            report_crime(&mut g, CrimeKind::HorseTheft, 0, Some(FormId(fact_a)));
+        }
+        assert_eq!(g.oblivion_scripts.faction_murder.get(&FormId(fact_a)), Some(&1));
+        assert_eq!(g.oblivion_scripts.faction_attack.get(&FormId(fact_a)), Some(&1));
+        assert_eq!(g.oblivion_scripts.faction_steal.get(&FormId(fact_a)), Some(&1));
+
+        // Repeat crimes via report_crime_with_alarm_value must also stay 1.
+        for _ in 0..2 {
+            report_crime_with_alarm_value(&mut g, CrimeKind::Murder, FormId::PLAYER_REF, 1000, Some(FormId(fact_b)), &[FormId(witness)]);
+            report_crime_with_alarm_value(&mut g, CrimeKind::Assault, FormId::PLAYER_REF, 40, Some(FormId(fact_b)), &[FormId(witness)]);
+            report_crime_with_alarm_value(&mut g, CrimeKind::Theft, FormId::PLAYER_REF, 20, Some(FormId(fact_b)), &[FormId(witness)]);
+        }
+        assert_eq!(g.oblivion_scripts.faction_murder.get(&FormId(fact_b)), Some(&1));
+        assert_eq!(g.oblivion_scripts.faction_attack.get(&FormId(fact_b)), Some(&1));
+        assert_eq!(g.oblivion_scripts.faction_steal.get(&FormId(fact_b)), Some(&1));
+
+        // Non-FACT passed to report_crime_with_alarm_value must stay rejected.
+        report_crime_with_alarm_value(&mut g, CrimeKind::Murder, FormId::PLAYER_REF, 100, Some(FormId(npc_base)), &[FormId(witness)]);
+        assert!(!g.oblivion_scripts.faction_murder.contains_key(&FormId(npc_base)));
+    }
+
+    #[test]
+    fn ctda_199_obscript_10c7_and_set_zero_cleanup() {
+        let fact = FormId(0x0001_4001);
+        let (data, forms, refs) = build_fixture(fact.0, 0x0001_4002, "SynthCircle", 0x0001_4101, 0x0001_4201, 0x0001_4202, false);
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        g.new_game();
+
+        report_crime(&mut g, CrimeKind::Assault, 0, Some(fact));
+        report_crime(&mut g, CrimeKind::Assault, 0, Some(fact));
+        assert_eq!(g.call_function(&test_ctx(obl::OP_GET_PC_FACTION_ATTACK), &[ArgValue::Value(Value::Ref(fact.0))]), Value::Num(1.0));
+        assert!(eval_one(
+            &mut g,
+            Condition { cmp: Cmp::Eq, or: false, run_on: RunOn::Subject, function: obl::CTDA_GET_PC_FACTION_ATTACK, params: vec![ArgValue::Value(Value::Ref(fact.0))], rhs: Operand::Value(1.0) },
+            "ctda199_eq_1",
+        ));
+
+        // SetPCFaction* 0 clears flags; raw i32 storage (e.g. 2) stays preserved until calibrated.
+        g.call_function(&test_ctx(obl::OP_SET_PC_FACTION_ATTACK), &[ArgValue::Value(Value::Ref(fact.0)), ArgValue::Value(Value::Num(0.0))]);
+        assert_eq!(g.call_function(&test_ctx(obl::OP_GET_PC_FACTION_ATTACK), &[ArgValue::Value(Value::Ref(fact.0))]), Value::Num(0.0));
+        assert!(!eval_one(
+            &mut g,
+            Condition { cmp: Cmp::Eq, or: false, run_on: RunOn::Subject, function: obl::CTDA_GET_PC_FACTION_ATTACK, params: vec![ArgValue::Value(Value::Ref(fact.0))], rhs: Operand::Value(1.0) },
+            "ctda199_cleared",
+        ));
+        g.call_function(&test_ctx(obl::OP_SET_PC_FACTION_STEAL), &[ArgValue::Value(Value::Ref(fact.0)), ArgValue::Value(Value::Num(2.0))]);
+        assert_eq!(g.oblivion_scripts.faction_steal[&fact], 2);
+    }
+
+    fn set_player_rank(g: &mut Game, faction: FormId, rank: i32) {
+        let mut ctx = test_ctx(0x1089);
+        ctx.on = Some(FormId::PLAYER_REF);
+        let _ = g.call_function(&ctx, &[ArgValue::Value(Value::Ref(faction.0)), ArgValue::Value(Value::Num(f64::from(rank)))]);
+    }
+
+    #[test]
+    fn faction_crime_controls_translate_remap_override_negative_and_saveload() {
+        // Controls 2 & 3 (renamed/translated + remapped IDs) and 4 (winning override swaps SNAM to fact_b).
+        for (fact_a, fact_b, label, use_override) in [
+            (0x0002_1001, 0x0002_1002, "RenamedOrder_DE", false),
+            (0x0005_9001, 0x0005_9002, "RemappedOrder", false),
+            (0x0006_1001, 0x0006_1002, "BaseOrder", true),
+        ] {
+            let (data, forms, refs) = build_fixture(fact_a, fact_b, label, 0x0006_2001, 0x0006_3001, 0x0006_3002, use_override);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+            g.new_game();
+            let active = FormId(if use_override { fact_b } else { fact_a });
+            let inactive = FormId(if use_override { fact_a } else { fact_b });
+
+            // Control 5: unwitnessed crime and non-member (rank < 0) set no flag.
+            set_player_rank(&mut g, active, 0);
+            report_player_incident(&mut g, CrimeKind::Murder, 0, Some(FormId(0x0006_3001)), &[]);
+            assert!(g.oblivion_scripts.faction_murder.is_empty(), "unwitnessed must not flag");
+            set_player_rank(&mut g, active, -1);
+            report_player_incident(&mut g, CrimeKind::Murder, 0, Some(FormId(0x0006_3001)), &[FormId(0x0006_3002)]);
+            assert!(g.oblivion_scripts.faction_murder.is_empty(), "rank < 0 must not flag");
+
+            // Join active faction and repeat witnessed murder twice -> flag stays 1, inactive untouched.
+            set_player_rank(&mut g, active, 0);
+            set_player_rank(&mut g, inactive, 0);
+            report_player_incident(&mut g, CrimeKind::Murder, 0, Some(FormId(0x0006_3001)), &[FormId(0x0006_3002)]);
+            report_player_incident(&mut g, CrimeKind::Murder, 0, Some(FormId(0x0006_3001)), &[FormId(0x0006_3002)]);
+            assert_eq!(g.oblivion_scripts.faction_murder.get(&active), Some(&1));
+            assert_eq!(g.oblivion_scripts.faction_murder.get(&inactive), None);
+
+            // Script-shaped expulsion check + Control 7 (cold JSON GameSnapshot round-trip).
+            if g.call_function(&test_ctx(obl::OP_GET_PC_FACTION_MURDER), &[ArgValue::Value(Value::Ref(active.0))]) == Value::Num(1.0) {
+                g.call_function(&test_ctx(obl::OP_SET_PC_EXPELLED), &[ArgValue::Value(Value::Ref(active.0)), ArgValue::Value(Value::Num(1.0))]);
+            }
+            let json = serde_json::to_vec(&g.checked_snapshot().expect("snapshot")).expect("serialize");
+            let snap: fnv_game::game::GameSnapshot = serde_json::from_slice(&json).expect("deserialize");
+            let g2 = Game::restore(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default(), &snap).expect("restore");
+            assert_eq!(g2.oblivion_scripts.faction_murder.get(&active), Some(&1));
+            assert!(g2.oblivion_scripts.expelled_factions.contains(&active));
+            assert_eq!(g2.oblivion_scripts.expelled_factions.len(), 1);
+        }
+    }
 }

@@ -328,9 +328,9 @@ fn track_worldspace(
     let now = resettle.step(world.as_deref().map(|w| w.world), covered, time.delta_secs());
     if now != was {
         if now {
-            info!("eye adaptation: worldspace {:08X}: adapts at once until {RESETTLE_SECS} s after the loading screen", resettle.world.unwrap_or(0));
+            crate::__nvf_fast_log_info!("eye adaptation: worldspace {:08X}: adapts at once until {RESETTLE_SECS} s after the loading screen", resettle.world.unwrap_or(0));
         } else {
-            info!("eye adaptation: settled in worldspace {:08X}", resettle.world.unwrap_or(0));
+            crate::__nvf_fast_log_info!("eye adaptation: settled in worldspace {:08X}", resettle.world.unwrap_or(0));
         }
     }
 }
@@ -389,9 +389,9 @@ fn follow_target_lum(
         let preset_changed = preset_step != told.preset_step || preset_active != told.preset_active;
         if (eye.target - target).abs() > 1e-3 || !told.logged || base_step != told.base_step || preset_changed {
             if !preset_active {
-                info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
+                crate::__nvf_fast_log_info!("eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV", reference_ev(target));
             } else {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "eye adaptation: Target LUM {target:.2}, brightens pictures averaging under {:.1} EV, modifiers {base_step:+.2} EV, preset {:+.2} EV",
                     reference_ev(target),
                     adapt_preset.ev_bias
@@ -433,7 +433,7 @@ fn follow_target_lum(
         || (told.speed == told.base_speed) != (speed == base_speed)
         || (told.speed >= INSTANT_ADAPT_SPEED) != (speed >= INSTANT_ADAPT_SPEED);
     if speed_logged {
-        info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
+        crate::__nvf_fast_log_info!("eye adaptation: speed {speed:.2} EV/s (Eye Adapt Speed {eye_speed:.2})");
         told.speed = speed;
         told.base_speed = base_speed;
     }

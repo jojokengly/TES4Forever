@@ -90,13 +90,13 @@ impl Calibration {
             (Step::Paper, Act::Back) => self.step = Step::Peak,
             (Step::Peak, Act::Back) => {}
             (Step::Paper, Act::Next) => {
-                info!("hdr: calibrated: peak {} nits, brightness (paper white) {} nits", self.peak, crate::hdr::paper_nits());
+                crate::__nvf_fast_log_info!("hdr: calibrated: peak {} nits, brightness (paper white) {} nits", self.peak, crate::hdr::paper_nits());
                 self.close();
             }
             (_, Act::Cancel) => {
                 crate::hdr::set_peak_nits(self.before.0);
                 crate::hdr::set_paper_nits(self.before.1);
-                info!("hdr: calibration cancelled, values put back");
+                crate::__nvf_fast_log_info!("hdr: calibration cancelled, values put back");
                 self.close();
                 return;
             }
@@ -175,7 +175,7 @@ fn open(
     let hdr = bevy::render::view::window::NVF_HDR_SURFACE_ACTIVE.load(Relaxed);
     if !hdr && aid.is_none() {
         let text = "HDR calibration needs HDR output on, on a screen that shows HDR (Windows HDR on)".to_string();
-        info!("hdr: {text}");
+        crate::__nvf_fast_log_info!("hdr: {text}");
         if let Some(mut m) = messages {
             m.push(nvf_play::script_events::Note { text, seconds: Some(4.0), ..Default::default() });
         }
@@ -188,7 +188,7 @@ fn open(
     c.peak = crate::hdr::peak_nits();
     c.step = aid.map_or(Step::Peak, |a| a.0);
     c.dirty = true;
-    info!("hdr: calibration opened (peak {} nits, brightness {} nits)", c.peak, crate::hdr::paper_nits());
+    crate::__nvf_fast_log_info!("hdr: calibration opened (peak {} nits, brightness {} nits)", c.peak, crate::hdr::paper_nits());
     over.set_if_neq(FormOver(true));
 }
 

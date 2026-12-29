@@ -271,6 +271,7 @@ pub struct OblivionTumblerState {
     pub luck: u8,
     pub selected: usize,
     pub pins: [OblivionTumblerKinematics; 5],
+    auto_gmsts: fnv_game::oblivion_gmst::OblivionGmstTable,
     rng_state: u64,
 }
 
@@ -317,6 +318,7 @@ impl OblivionTumblerState {
             luck,
             selected: 0,
             pins,
+            auto_gmsts: fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults(),
             rng_state: seed.wrapping_add(0x9E37_79B9_7F4A_7C15),
         }
     }
@@ -506,7 +508,7 @@ impl OblivionTumblerState {
     /// Execute an Oblivion Auto-Attempt roll using canonical `LockpickSession::auto_attempt`.
     pub fn auto_attempt(&mut self) -> fnv_game::oblivion_systems::AutoAttemptResult {
         let roll = self.next_unit() * 100.0;
-        let res = self.session.auto_attempt(self.security, self.luck, roll);
+        let res = self.session.auto_attempt_with_gmst(self.security, self.luck, roll, &self.auto_gmsts);
         if matches!(res, fnv_game::oblivion_systems::AutoAttemptResult::Unlocked { .. }) {
             for p in &mut self.pins {
                 p.height = 1.0;
@@ -517,11 +519,12 @@ impl OblivionTumblerState {
     }
 
     pub fn auto_chance(&self) -> f32 {
-        fnv_game::oblivion_systems::LockpickSession::auto_attempt_chance(
+        fnv_game::oblivion_systems::LockpickSession::auto_attempt_chance_with_gmst(
             self.security,
             self.session.tier,
             self.session.has_skeleton_key,
             self.luck,
+            &self.auto_gmsts,
         )
     }
 }
@@ -570,7 +573,7 @@ impl Session {
 
     fn begin_leaving(&mut self, now: f32, why: &'static str) {
         if self.leaving.is_none() {
-            info!("lockpick: leaving ({why})");
+            crate::__nvf_fast_log_info!("lockpick: leaving ({why})");
             self.leaving = Some((now, why));
             self.help = None;
         }
@@ -634,6 +637,13 @@ struct LockpickStats {
     left: u32,
 }
 
+/// Read-only counters for the live menu integration tests.
+#[doc(hidden)]
+pub fn picked_and_broken(world: &World) -> (u32, u32) {
+    let stats = world.resource::<LockpickStats>();
+    (stats.picked, stats.pins_broken)
+}
+
 /// `NVF_PLAY_TEST_LOCKPICK`.
 #[derive(Resource, Default)]
 struct LockpickAid {
@@ -681,14 +691,14 @@ impl Plugin for LockpickPlugin {
         let steps = match std::env::var("NVF_PLAY_TEST_LOCKPICK").map(|v| parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_LOCKPICK: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_LOCKPICK: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
         };
         let debug = crate::dialogue::debug_switch(std::env::var("NVF_PLAY_DEBUG_LOCKPICK").ok().as_deref());
         if debug {
-            info!("debug switch NVF_PLAY_DEBUG_LOCKPICK: the lockpicking menu shows its debug meter");
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_LOCKPICK: the lockpicking menu shows its debug meter");
         }
         app.init_resource::<LockpickScreen>()
             .init_resource::<PracticeLock>()
@@ -746,7 +756,7 @@ fn run_aid(time: AidTime, mut aid: ResMut<LockpickAid>, mut open: MessageWriter<
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     aid.steps.retain(|(t, _)| *t > now);
     for (_, step) in due {
-        info!("test aid NVF_PLAY_TEST_LOCKPICK: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_LOCKPICK: {step:?}");
         match step {
             AidStep::Open(r) => {
                 open.write(OpenLockpick { reference: r });
@@ -771,6 +781,10 @@ fn unit(rng: &mut ChaCha8Rng) -> f32 {
     (rng.next_u32() >> 8) as f32 / (1u32 << 24) as f32
 }
 
+/// Optional game-specific resolver, called while the live simulation is bound.
+#[derive(Resource)]
+pub struct NoPicksText(pub fn(&fnv_game::Game<'_>) -> Option<String>);
+
 /// The line shown when the menu does not open [hypothesis: the original's words are its
 /// own settings, not in the plugins; these are NVForever's], in the chosen language
 /// (`lang/*.toml`, #3146).
@@ -789,6 +803,7 @@ fn open(
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
     mut screen: ResMut<LockpickScreen>,
+    no_picks: Option<Res<NoPicksText>>,
     paused: Res<Paused>,
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
@@ -808,11 +823,11 @@ fn open(
     };
     stats.asked += 1;
     if !in_world {
-        info!("lockpick: request for {:08X} ignored, the player is not in the world", asked.reference);
+        crate::__nvf_fast_log_info!("lockpick: request for {:08X} ignored, the player is not in the world", asked.reference);
         return;
     }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else {
-        warn!("lockpick: scripts are not running; lockpicking needs the game's rules");
+        crate::__nvf_fast_log_warn!("lockpick: scripts are not running; lockpicking needs the game's rules");
         return;
     };
     let reference = FormId(asked.reference);
@@ -833,10 +848,20 @@ fn open(
         (opening, skill)
     });
     match opening {
-        Opening::NotLocked => info!("lockpick: {reference} {name} is not locked"),
+        Opening::NotLocked => crate::__nvf_fast_log_info!("lockpick: {reference} {name} is not locked"),
         Opening::Refused(r) => {
             stats.refused += 1;
-            let line = refusal_line(r);
+            let line = if r == Refusal::NoPins && nvf_assets::data::oblivion_game() {
+                let text = with_world(rt, &mut sim, |rt| no_picks.as_ref().and_then(|f| (f.0)(&rt.game)));
+                let Some(line) = text else {
+                    crate::__nvf_fast_log_warn!("lockpick: {reference} refused: {r:?}, no localized message");
+                    sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Refused });
+                    return;
+                };
+                line
+            } else {
+                refusal_line(r)
+            };
             // The player's tweak names the key a lock needs [design: docs/design/tweaks.md].
             let key = matches!(r, Refusal::RequiresKey).then(|| rt.game.tweaks.lock_needs_key_name).unwrap_or(false).then(|| rt.game.world.peek(reference).and_then(|s| s.lock).and_then(|l| l.key)).flatten();
             // The player's tweak says the player's own skill [design: docs/design/tweaks.md].
@@ -845,7 +870,7 @@ fn open(
                 Some(k) => format!("{}: {k}.", line.trim_end_matches('.')),
                 None => line,
             };
-            info!("lockpick: {reference} {name} refused (Lockpick {skill:.0}): on screen: {line:?}");
+            crate::__nvf_fast_log_info!("lockpick: {reference} {name} refused (Lockpick {skill:.0}): on screen: {line:?}");
             // A top-left corner message (owner, list 5 item 45).
             if let Some(c) = corner.as_deref_mut() {
                 c.push(line.into());
@@ -865,7 +890,7 @@ fn open(
                     game.health = h;
                 }
             }
-            info!(
+            crate::__nvf_fast_log_info!(
                 "lockpick: open {reference} {name}: {} lock (Lockpick {skill:.0}, {pins} bobby pins): sweet spot {:.1}° ± {:.1}°, Force Lock {:.0}%",
                 level.name(),
                 game.sweet,
@@ -877,7 +902,7 @@ fn open(
                 .then(|| rules::first_help(&mut rt.game)).flatten()
                 .map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
             if let Some(h) = &help {
-                info!("lockpick: help message {} {:?} shown (first use): {:?}", rules::HELP_MESSAGE, h.title, h.text.lines().next().unwrap_or(""));
+                crate::__nvf_fast_log_info!("lockpick: help message {} {:?} shown (first use): {:?}", rules::HELP_MESSAGE, h.title, h.text.lines().next().unwrap_or(""));
             }
             let oblivion = if nvf_assets::data::oblivion_game() {
                 let sec = rt
@@ -901,14 +926,29 @@ fn open(
                     .item_count(FormId::PLAYER_REF, OBLIVION_SKELETON_KEY)
                     .unwrap_or(0)
                     > 0;
-                Some(OblivionTumblerState::new(
+                let mut tumblers = OblivionTumblerState::new(
                     level,
                     sec,
                     luck,
                     pins.max(0) as u32,
                     has_skel,
                     seed(reference, now),
-                ))
+                );
+                // Snapshot only the live inputs to auto_attempt_probability at
+                // menu open. Both the displayed percentage and roll use them.
+                use fnv_game::oblivion_gmst::GmstValue;
+                for key in [
+                    "fLockPickAutoBase",
+                    "fLockPickAutoOffset",
+                    "fLockPickAutoDifficulty",
+                    "iActorLuckSkillBase",
+                    "fActorLuckSkillMult",
+                ] {
+                    if let Some(value) = sim.world.setting_value(key).and_then(GmstValue::from_sim_setting) {
+                        tumblers.auto_gmsts.set_override(key, value);
+                    }
+                }
+                Some(tumblers)
             } else {
                 None
             };
@@ -1070,7 +1110,7 @@ fn pointer(screen: Res<LockpickScreen>, windows: Query<&Window, With<PrimaryWind
 
 /// Close the menu: back to the world.
 fn leave(next: &mut NextState<PlayState>, why: &str) {
-    info!("lockpick: closed ({why})");
+    crate::__nvf_fast_log_info!("lockpick: closed ({why})");
     next.set(PlayState::Playing);
 }
 
@@ -1096,7 +1136,7 @@ fn apply(
         match cmd {
             LockpickInput::CloseHelp => {
                 if s.help.take().is_some() {
-                    info!("lockpick: help message closed");
+                    crate::__nvf_fast_log_info!("lockpick: help message closed");
                 }
             }
             _ if s.leaving.is_some() => {}
@@ -1116,18 +1156,18 @@ fn apply(
             LockpickInput::Turn(d) => turn_pin(g, &mut s.moved, d),
             LockpickInput::Pin(a) => {
                 g.set_pin(a);
-                info!("lockpick: pin at {:.1}° (sweet spot {:.1}° ± {:.1}°): the lock turns {:.0}°", g.pin, g.sweet, g.half, g.max_turn());
+                crate::__nvf_fast_log_info!("lockpick: pin at {:.1}° (sweet spot {:.1}° ± {:.1}°): the lock turns {:.0}°", g.pin, g.sweet, g.half, g.max_turn());
             }
             LockpickInput::Spot => {
                 g.set_pin(g.sweet);
-                info!("lockpick: pin at {:.1}°, in the sweet spot: the lock turns {:.0}°", g.pin, g.max_turn());
+                crate::__nvf_fast_log_info!("lockpick: pin at {:.1}°, in the sweet spot: the lock turns {:.0}°", g.pin, g.max_turn());
             }
             LockpickInput::Off(d) => {
                 // To the side with room for it.
                 let right = g.sweet + g.half + d;
                 let a = if right <= PIN_RANGE { right } else { g.sweet - g.half - d };
                 g.set_pin(a);
-                info!("lockpick: pin at {:.1}°, {d:.1}° off the sweet spot ({:.1}° ± {:.1}°): the lock turns {:.0}°", g.pin, g.sweet, g.half, g.max_turn());
+                crate::__nvf_fast_log_info!("lockpick: pin at {:.1}°, {d:.1}° off the sweet spot ({:.1}° ± {:.1}°): the lock turns {:.0}°", g.pin, g.sweet, g.half, g.max_turn());
             }
             LockpickInput::Torque(secs) => s.aid_torque_until = Some(now + secs),
             LockpickInput::OblivionMove(delta) => {
@@ -1340,7 +1380,7 @@ fn apply(
                     Some(true) => {
                         stats.forced += 1;
                         let level = g.level;
-                        info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): {reference} forced open");
+                        crate::__nvf_fast_log_info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): {reference} forced open");
                         if !s.practice {
                             let owner = with_world(rt, &mut sim, |rt| rules::opened(&mut rt.game, reference, level, false));
                             crime_hook(&mut opened, reference, owner, true);
@@ -1359,7 +1399,7 @@ fn apply(
                         if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Lockpick)) {
                             q.push(crate::codemod_p2b::Phase2bEvent::Lockpick { reference, owner: None, forced: true, success: false, pin_broke: true });
                         }
-                        info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): failed, the pin broke and the lock holds ({} left, tweak)", g.pins);
+                        crate::__nvf_fast_log_info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): failed, the pin broke and the lock holds ({} left, tweak)", g.pins);
                         s.status = Some(if g.pins > 0 { tr("The bobby pin broke").into() } else { tr("You have no bobby pins left").into() });
                         if g.pins == 0 {
                             s.ended = Some(now);
@@ -1375,7 +1415,7 @@ fn apply(
                                 q.push(crate::codemod_p2b::Phase2bEvent::Lockpick { reference, owner: None, forced: true, success: false, pin_broke: true });
                             }
                         }
-                        info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): {reference} broken for good, the pin with it ({} left)", g.pins);
+                        crate::__nvf_fast_log_info!("lockpick: Force Lock ({chance:.0}%, roll {roll:.1}): {reference} broken for good, the pin with it ({} left)", g.pins);
                         s.status = Some(tr("The lock is broken").into());
                         s.ended = Some(now);
                         s.pin(PinClip::Break, now);
@@ -1390,8 +1430,8 @@ fn apply(
 
 fn crime_hook(out: &mut MessageWriter<LockOpened>, reference: FormId, owner: Option<FormId>, forced: bool) {
     match owner {
-        Some(o) => info!("lockpick: crime hook: {reference} is owned by {o} ({}; judged by `crate::crime`)", if forced { "forced" } else { "picked" }),
-        None => info!("lockpick: crime hook: {reference} has no owner"),
+        Some(o) => crate::__nvf_fast_log_info!("lockpick: crime hook: {reference} is owned by {o} ({}; judged by `crate::crime`)", if forced { "forced" } else { "picked" }),
+        None => crate::__nvf_fast_log_info!("lockpick: crime hook: {reference} has no owner"),
     }
     out.write(LockOpened { reference: reference.0, owner: owner.map(|o| o.0), how: if forced { OpenedBy::Forced } else { OpenedBy::Picked } });
 }
@@ -1477,11 +1517,11 @@ fn step(
         match e {
             rules::Event::Turning => {
                 stats.tries += 1;
-                info!("lockpick: torque on, pin at {:.1}° (the lock can turn {:.0}°)", s.game.pin, s.game.max_turn());
+                crate::__nvf_fast_log_info!("lockpick: torque on, pin at {:.1}° (the lock can turn {:.0}°)", s.game.pin, s.game.max_turn());
                 ui(UiEvent::Turning);
             }
             rules::Event::Stopped { at } => {
-                info!("lockpick: the lock stopped at {at:.0}°: the pin is under strain");
+                crate::__nvf_fast_log_info!("lockpick: the lock stopped at {at:.0}°: the pin is under strain");
                 ui(UiEvent::Stopped);
                 ui(UiEvent::Strain { on: true });
             }
@@ -1490,7 +1530,7 @@ fn step(
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     with_world(rt, &mut sim, |rt| rules::pin_broke(&mut rt.game));
                 }
-                info!("lockpick: the bobby pin broke, {left} left");
+                crate::__nvf_fast_log_info!("lockpick: the bobby pin broke, {left} left");
                 ui(UiEvent::Strain { on: false });
                 ui(UiEvent::PinBroke);
                 s.pin(PinClip::Break, now);
@@ -1503,7 +1543,7 @@ fn step(
                 }
             }
             rules::Event::NewPin => {
-                info!("lockpick: a new bobby pin is in");
+                crate::__nvf_fast_log_info!("lockpick: a new bobby pin is in");
                 s.pin(PinClip::In, now);
                 s.status = None;
             }
@@ -1512,11 +1552,11 @@ fn step(
                 let level = s.game.level;
                 let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 if s.practice {
-                    info!("lockpick: the lock turned all the way: practice lock picked open ({} lock)", level.name());
+                    crate::__nvf_fast_log_info!("lockpick: the lock turned all the way: practice lock picked open ({} lock)", level.name());
                 } else {
                     let xp_before = rt.game.player.xp;
                     let owner = with_world(rt, &mut sim, |rt| rules::opened(&mut rt.game, reference, level, true));
-                    info!("lockpick: the lock turned all the way: {reference} picked open ({} lock, {:.0} XP)", level.name(), rt.game.player.xp - xp_before);
+                    crate::__nvf_fast_log_info!("lockpick: the lock turned all the way: {reference} picked open ({} lock, {:.0} XP)", level.name(), rt.game.player.xp - xp_before);
                     crime_hook(&mut opened, reference, owner, false);
                     if let Some(q) = p2b_hooks.as_deref_mut().filter(|q| q.wants(crate::codemod_p2b::Phase2bHook::Lockpick)) {
                         q.push(crate::codemod_p2b::Phase2bEvent::Lockpick { reference, owner, forced: false, success: true, pin_broke: false });
@@ -1552,7 +1592,7 @@ fn close(
     let base = sim.as_ref().and_then(|sim| sim.base_of(s.reference.0).and_then(|b| sim.forms.get(b)).map(|b| (matches!(b.data, fnv_sim::forms::BaseData::Door(_)), matches!(b.data, fnv_sim::forms::BaseData::Container(_)))));
     let held = matches!((tw, base), (Some((true, _)), Some((true, _))) | (Some((_, true)), Some((_, true))));
     if held {
-        info!("lockpick: {} stays shut after the pick (tweak)", s.reference);
+        crate::__nvf_fast_log_info!("lockpick: {} stays shut after the pick (tweak)", s.reference);
     }
     if s.game.phase == Phase::Open && !s.practice && !held {
         if let Some(mut n) = next {
@@ -1575,7 +1615,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<LockpickStats>) {
         return;
     }
     let s = &*stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "lockpick summary: {} asked, {} opened ({} refused); {} picked, {} forced, {} broken by forcing; {} torque tries, {} pins broken, {} times out of pins; {} left before the end",
         s.asked, s.opened, s.refused, s.picked, s.forced, s.broken, s.tries, s.pins_broken, s.out_of_pins, s.left
     );
@@ -1659,4 +1699,16 @@ mod tests {
     }
     include!("lockpick/input_union_tests.rs");
     include!("lockpick/stick_tests.rs");
+}
+
+/// Exercise the actual opening system without the rendering and input systems.
+#[cfg(feature = "test-support")]
+pub fn run_open_for_test(world: &mut World) -> u32 {
+    use bevy::ecs::system::RunSystemOnce;
+    world.init_resource::<LockpickStats>();
+    world.init_resource::<LockpickAid>();
+    world.init_resource::<PracticeLock>();
+    world.init_resource::<LockpickScreen>();
+    world.run_system_once(open).unwrap();
+    world.resource::<LockpickStats>().refused
 }

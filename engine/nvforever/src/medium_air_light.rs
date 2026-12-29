@@ -186,13 +186,13 @@ fn followed_tune(state: &mut LightState, row: f32, now: f64) -> AirTune {
     let start = aids.start.with_strength(start_strength(aids.aid_strength, row));
     let follower = state.follower.get_or_insert_with(|| TuneFollower::new(start));
     for line in follower.restart(start) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
     // The tune file, at most every TUNE_POLL_SECONDS of real time.
     if let Some(path) = aids.path.as_deref().filter(|_| medium_air::poll_due(state.looked, now)) {
         let read = std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
         for line in follower.feed(read.as_deref().map_err(String::as_str)) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         state.looked = Some(now);
     }
@@ -205,7 +205,7 @@ fn followed_tune(state: &mut LightState, row: f32, now: f64) -> AirTune {
 fn slider_tune(state: &mut LightState, row: f32) -> AirTune {
     let tune = AirTune::default().with_strength(row);
     if state.strength.replace(tune.strength).is_some_and(|was| was != tune.strength) {
-        info!("volumetric medium: light in the air tune: STRENGTH={}", tune.strength);
+        crate::__nvf_fast_log_info!("volumetric medium: light in the air tune: STRENGTH={}", tune.strength);
     }
     tune
 }
@@ -288,7 +288,7 @@ fn follow_light(
     let fog = cam.fog;
     let bounds_of = |phase: &NormedPhase| medium_air::on_bounds(&grid, phase, s, &tune, fog, corner);
     let tell = |phase: &NormedPhase, bounds: ViewBounds| {
-        info!("{}", medium_air::on_line_with(&grid, phase, s, &tune, source, &bounds));
+        crate::__nvf_fast_log_info!("{}", medium_air::on_line_with(&grid, phase, s, &tune, source, &bounds));
         Some(Told { tune, bounds, looked: now })
     };
     match state.log.step(answer, now) {
@@ -297,7 +297,7 @@ fn follow_light(
             state.told = tell(&phase, bounds_of(&phase));
         }
         Some(Err(off)) => {
-            info!("volumetric medium: light in the air off: {}", off.reason());
+            crate::__nvf_fast_log_info!("volumetric medium: light in the air off: {}", off.reason());
             state.told = None;
         }
         // The light still on: the line again when the tune changed what it states, or when its

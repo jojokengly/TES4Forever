@@ -7,7 +7,7 @@ use super::list::{self, BarPiece, Drag, RowTile, Wanted};
 use super::menus::{SizesWritten, Tiled};
 use super::trait_menu::{BACKGROUND_ALPHA, FAINT_ALPHA, ROW_ID};
 use crate::chargen::TileAct;
-use bevy::prelude::{info, warn, Res, ResMut, Resource};
+use bevy::prelude::{Res, ResMut, Resource};
 use fnv_sim::FormId;
 use fnv_ui::{TileId, Ui, Value};
 use std::collections::HashSet;
@@ -872,15 +872,15 @@ pub fn follow_click<const CODE: u16>(
     }
     match what {
         SelectionTile::Row(key) => {
-            info!("tiles: {TRAIT_MENU} row {key} clicked on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {TRAIT_MENU} row {key} clicked on its tiles");
             st.act(TileAct::Click(key));
         }
         SelectionTile::Reset => {
-            info!("tiles: {TRAIT_MENU} Reset on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {TRAIT_MENU} Reset on its tiles");
             st.act(TileAct::Reset);
         }
         SelectionTile::Done => {
-            info!("tiles: {TRAIT_MENU} Done on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {TRAIT_MENU} Done on its tiles");
             st.act(TileAct::Done);
         }
         SelectionTile::Bar(which, BarPiece::Marker) => {
@@ -896,7 +896,7 @@ pub fn follow_click<const CODE: u16>(
             let value = st.value(which);
             // The description's page areas do nothing: the file's `_jump_size` is 0 [observed].
             if let Some(v) = list::after_piece_on(ui, bar, piece, value) {
-                info!("tiles: {TRAIT_MENU} {which:?} {piece:?} on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {TRAIT_MENU} {which:?} {piece:?} on its tiles");
                 st.scroll_to(which, v);
             }
         }
@@ -969,7 +969,7 @@ pub fn follow_pointer<const CODE: u16>(
     match what {
         Some(SelectionTile::Row(key)) if st.is_selected(key) => st.list.highlight = true,
         Some(SelectionTile::Row(key)) if moved => {
-            info!("tiles: {TRAIT_MENU} row {key} chosen by the pointer on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {TRAIT_MENU} row {key} chosen by the pointer on its tiles");
             st.list.highlight = true;
             st.act(TileAct::Hover(key));
         }
@@ -1120,12 +1120,12 @@ impl<const CODE: u16> SelectionAid<CODE> {
             }
             match step {
                 AidStep::Missing => {
-                    info!("test aid: {TRAIT_MENU} file taken as missing");
+                    crate::__nvf_fast_log_info!("test aid: {TRAIT_MENU} file taken as missing");
                     self.missing = true;
                     false
                 }
                 AidStep::Long => {
-                    info!("test aid: {TRAIT_MENU} descriptions long");
+                    crate::__nvf_fast_log_info!("test aid: {TRAIT_MENU} descriptions long");
                     self.long = true;
                     false
                 }
@@ -1133,7 +1133,7 @@ impl<const CODE: u16> SelectionAid<CODE> {
                     // Waits for the menu's tree.
                     let Some(menu) = menu else { return true };
                     if let Some(tile) = tile_named(ui, menu, name) {
-                        info!("test aid: {TRAIT_MENU} {name} cut from its tree");
+                        crate::__nvf_fast_log_info!("test aid: {TRAIT_MENU} {name} cut from its tree");
                         ui.unload_tile(tile);
                     }
                     false
@@ -1148,7 +1148,7 @@ pub(super) fn aid_from_env<const CODE: u16>() -> SelectionAid<CODE> {
     let AID = if CODE == fnv_game::game::menus::TAG_SKILLS { super::tag_menu::AID } else { super::trait_menu::AID };
     let due = match std::env::var(AID) {
         Ok(v) => parse_aid(&v).unwrap_or_else(|e| {
-            warn!("{AID}: {e}");
+            crate::__nvf_fast_log_warn!("{AID}: {e}");
             Vec::new()
         }),
         Err(_) => Vec::new(),
@@ -1200,7 +1200,7 @@ pub(super) fn write_system<const CODE: u16>(
     };
     if let Tiled::No(reason) = status {
         if st.warned.insert(reason.clone()) {
-            warn!("{TRAIT_MENU} drawn by hand: {reason}");
+            crate::__nvf_fast_log_warn!("{TRAIT_MENU} drawn by hand: {reason}");
         }
         st.fail(&mut rt.game.ui_tree);
         return;
@@ -1238,7 +1238,7 @@ pub(super) fn write_system<const CODE: u16>(
     let status = prepare(ui, new, &mut st, &mut write_sizes);
     if let Tiled::No(reason) = status {
         if st.warned.insert(reason.clone()) {
-            warn!("{TRAIT_MENU} drawn by hand: {reason}");
+            crate::__nvf_fast_log_warn!("{TRAIT_MENU} drawn by hand: {reason}");
         }
         return;
     }
@@ -1246,10 +1246,10 @@ pub(super) fn write_system<const CODE: u16>(
     if !st.told {
         st.told = true;
         if let Some(s) = st.shown.as_ref() {
-            info!("{}", describe(ui, s, &st));
+            crate::__nvf_fast_log_info!("{}", describe(ui, s, &st));
             if CODE == fnv_game::game::menus::TAG_SKILLS {
                 let p = paths::<CODE>();
-                info!("tiles: {} Done target {}, only add {}", p.TRAIT_MENU, num(ui, p.DONE, "target"), num(ui, p.TRAIT_MENU, "_OnlyAdd"));
+                crate::__nvf_fast_log_info!("tiles: {} Done target {}, only add {}", p.TRAIT_MENU, num(ui, p.DONE, "target"), num(ui, p.TRAIT_MENU, "_OnlyAdd"));
             }
         }
     }

@@ -243,7 +243,7 @@ pub fn wanted_turn(velocity: [f32; 2], cur: Move, prev: Option<Move>, w: f32) ->
 /// moving clips' angles mixed by their weights; `None` while no clip moves.
 pub fn shown_off(velocity: [f32; 2], cur: Move, prev: Option<Move>, w: f32) -> Option<f32> {
     let (sum, weight) = mixed(velocity, cur, prev, w, |off| off);
-    (weight > 1e-3).then(|| sum / weight)
+    (weight > 1e-3).then_some(sum / weight)
 }
 
 /// `turn` one frame of `dt` game seconds on toward `target`, exponentially at
@@ -332,7 +332,7 @@ fn attach(mut commands: Commands, world: Option<Res<ActorWorld>>, mut stats: Res
         };
         let skeleton = fnv_vfs::normalize(&rig.skeleton);
         if stats.described.insert(format!("{skeleton}|{said}")) {
-            debug!("npc diagonal movement: {skeleton}: {said}");
+            crate::__nvf_fast_log_debug!("npc diagonal movement: {skeleton}: {said}");
         }
         stats.actors += 1;
         stats.rigged += usize::from(made.is_ok());
@@ -379,7 +379,7 @@ pub(crate) fn turn(time: Res<Time>, settings: Res<NpcDiagonalSettings>, mut stat
     let (dt, now, on) = (time.delta_secs(), time.elapsed_secs(), settings.on);
     if *said != Some(on) {
         *said = Some(on);
-        info!("npc diagonal movement: {} (--npc-diagonal-movement)", if on { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("npc diagonal movement: {} (--npc-diagonal-movement)", if on { "on" } else { "off" });
     }
     let side = |a: f32| if a > 0.0 { "right" } else { "left" };
     let mut turning = 0;
@@ -411,11 +411,11 @@ pub(crate) fn turn(time: Res<Time>, settings: Res<NpcDiagonalSettings>, mut stat
                 stats.diagonal(on, off, st.turn, dt);
                 if st.said_at.is_none_or(|t| now - t >= SAY_EVERY) {
                     st.said_at = Some(now);
-                    debug!("npc diagonal movement: {who} at {now:.2} s goes {:.0}° to the {} of its {} clip's way, its legs turned {:.0}°", off.abs().to_degrees(), side(off), cur.group(), st.turn.to_degrees());
+                    crate::__nvf_fast_log_debug!("npc diagonal movement: {who} at {now:.2} s goes {:.0}° to the {} of its {} clip's way, its legs turned {:.0}°", off.abs().to_degrees(), side(off), cur.group(), st.turn.to_degrees());
                 }
                 if !on && !st.told[0] && off.abs() <= CHOICE {
                     st.told[0] = true;
-                    debug!("npc diagonal movement: {who} goes {:.0}° to the {} of its {} clip's way: its feet slide (the row is off)", off.abs().to_degrees(), side(off), cur.group());
+                    crate::__nvf_fast_log_debug!("npc diagonal movement: {who} goes {:.0}° to the {} of its {} clip's way: its feet slide (the row is off)", off.abs().to_degrees(), side(off), cur.group());
                 }
             }
             None => st.said_at = None,
@@ -423,7 +423,7 @@ pub(crate) fn turn(time: Res<Time>, settings: Res<NpcDiagonalSettings>, mut stat
         if on && st.turn.abs() > DIAGONAL && !st.told[1] {
             st.told[1] = true;
             stats.turned += 1;
-            debug!("npc diagonal movement: {who} turns its legs toward its way, {:.0}° to the {} ({} clip, {:.0}° off it)", target.abs().to_degrees(), side(target), cur.group(), off.map_or(0.0, f32::abs).to_degrees());
+            crate::__nvf_fast_log_debug!("npc diagonal movement: {who} turns its legs toward its way, {:.0}° to the {} ({} clip, {:.0}° off it)", target.abs().to_degrees(), side(target), cur.group(), off.map_or(0.0, f32::abs).to_degrees());
         }
         stats.most_turn = stats.most_turn.max(st.turn.abs());
         if target == 0.0 && st.turn.abs() < REST {
@@ -482,7 +482,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<NpcDiagonalStats>, settin
     };
     let slide = |k: usize| if stats.slide_secs[k] > 0.0 { stats.slide[k] / stats.slide_secs[k] } else { 0.0 };
     let per_frame = stats.total.as_secs_f64() * 1e6 / f64::from(stats.frames.max(1));
-    debug!(
+    crate::__nvf_fast_log_debug!(
         "npc diagonal movement summary: {}; {} of {} actors turn their legs; while off {:.1} s at an angle (10° to 45° off the clip's way), {}; while on {:.1} s, {}; {:.1} s further off while a clip caught up with a change of way; the standing foot slid {:.0} units/s going straight along the clip's way, {:.0} at an angle with the row off, {:.0} with it on ({:.1}, {:.1} and {:.1} s measured); legs turned in {} actors, at most {:.1}°; {per_frame:.1} µs a frame, at most {} actors turned at once",
         if settings.on { "on" } else { "off" },
         stats.rigged,

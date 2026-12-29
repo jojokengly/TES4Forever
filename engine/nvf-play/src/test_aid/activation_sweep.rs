@@ -82,7 +82,7 @@ pub(super) fn setup(app: &mut App) {
                 .add_systems(Update, prepare.in_set(PlaySet::Input).after(crate::control::read_controls).run_if(in_state(PlayState::Playing)))
                 .add_systems(Update, sample.in_set(PlaySet::Ui).after(Draw).run_if(in_state(PlayState::Playing)));
         }
-        Err(e) => warn!("{ENV}: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("{ENV}: {e}"),
     }
 }
 
@@ -107,9 +107,9 @@ fn prepare(time: AidTime, mut sweep: ResMut<ActivationSweep>, mut player: ResMut
             player.heading = view.heading;
             player.pitch = view.pitch;
             auto.test_press_at(now + 1.0);
-            info!("activation sweep: complete looks={} replay=first-success press=E", sweep.views.len());
+            crate::__nvf_fast_log_info!("activation sweep: complete looks={} replay=first-success press=E", sweep.views.len());
         } else {
-            info!("activation sweep: complete looks={} replay=none press=none", sweep.views.len());
+            crate::__nvf_fast_log_info!("activation sweep: complete looks={} replay=none press=none", sweep.views.len());
         }
     }
 }
@@ -150,7 +150,7 @@ fn sample(time: AidTime, mut sweep: ResMut<ActivationSweep>, player: Res<Player>
     let target_door = hit_door(&sim, center, selected);
     let far_door = hit_door(&sim, center, far);
     let prompt = sweep.drawn.as_ref().map(|p| (p.action.as_str(), p.name.as_str()));
-    info!(
+    crate::__nvf_fast_log_info!(
         "activation sweep: look={:02} spot={} feet=({:.1},{:.1},{:.1}) yaw={:.1} pitch={:.1} GetCrosshairRef=0x{:08X} base=0x{:08X} type={} target=0x{:08X} target_base=0x{:08X} target_type={} prompt={:?} nearby_DOOR_collision={} nearby_DOOR_target={} nearby_DOOR_far={}",
         index + 1, index / (YAWS.len() * PITCHES.len()) + 1,
         player.feet[0], player.feet[1], player.feet[2], player.heading.to_degrees().rem_euclid(360.0), player.pitch.to_degrees(),

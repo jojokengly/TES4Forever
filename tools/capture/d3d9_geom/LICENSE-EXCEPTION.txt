@@ -1,0 +1,17 @@
+d3d9_geom: additional permission under GNU GPL version 3 section 7
+
+d3d9_geom is free software: you can redistribute it and/or modify it under the terms
+of the GNU General Public License as published by the Free Software Foundation, either
+version 3 of the License, or (at your option) any later version (LICENSE at the
+repository root), with the following additional permission.
+
+If you modify this Program, or any covered work, by linking or combining it with
+The Elder Scrolls IV: Oblivion (its executable Oblivion.exe and the libraries it loads),
+containing parts covered by the terms of their own licences, the licensors of this
+Program grant you additional permission to convey the resulting work.
+
+This permission covers only d3d9_geom (tools/capture/d3d9_geom in the TES4Forever
+repository) and is subject to repository maintainer confirmation in LEGAL.md and
+CONTRIBUTING.md. It grants no rights in The Elder Scrolls IV: Oblivion or SpeedTree.
+You may remove it from your own modified copies; if you do, the GNU General Public
+License applies without it.

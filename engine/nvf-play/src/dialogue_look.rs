@@ -294,13 +294,13 @@ impl Plugin for DialogueLookPlugin {
             .add_systems(Update, (crate::dialogue_zoom::track, face_speaker).chain().in_set(PlaySet::Physics).before(crate::player::BodySet))
             .add_systems(Update, crate::dialogue_zoom::apply.in_set(PlaySet::Sync).after(crate::aim_zoom::zoom));
         if !app.world().resource::<ZoomSettings>().enabled {
-            info!("dialogue zoom is off (--no-dialogue-zoom)");
+            crate::__nvf_fast_log_info!("dialogue zoom is off (--no-dialogue-zoom)");
         }
         let s = app.world().resource::<LookSettings>();
         if !s.enabled {
-            info!("dialogue look is off (--no-dialogue-look)");
+            crate::__nvf_fast_log_info!("dialogue look is off (--no-dialogue-look)");
         } else if s.recentre_on_choices {
-            info!("dialogue look: the view comes back onto the actor when choices appear (--dialogue-recentre)");
+            crate::__nvf_fast_log_info!("dialogue look: the view comes back onto the actor when choices appear (--dialogue-recentre)");
         }
         use crate::settings::{add_setting, Setting};
         add_setting(
@@ -369,9 +369,9 @@ fn face_speaker(
     let Some((game, conv)) = game.and_then(|g| g.dialogue.as_ref().map(|c| (g, c))) else {
         if let Some(t) = view.talk.take().filter(|t| t.opened) {
             if let Some((error, locked)) = t.framing.filter(|_| t.elapsed >= FRAMING_LOG_SECONDS) {
-                info!("dialogue look: framing after {:.1} s: {} offset {:.3} degrees (locked={locked})", t.elapsed, t.name, error);
+                crate::__nvf_fast_log_info!("dialogue look: framing after {:.1} s: {} offset {:.3} degrees (locked={locked})", t.elapsed, t.name, error);
             }
-            info!("dialogue look: the conversation with {} is over: the view is the player's own again", t.name);
+            crate::__nvf_fast_log_info!("dialogue look: the conversation with {} is over: the view is the player's own again", t.name);
         }
         return;
     };
@@ -409,7 +409,7 @@ fn face_speaker(
     let Some((point, from)) = found else {
         if !talk.opened {
             talk.opened = true;
-            info!("dialogue look: {} is nowhere to be found: the view stays", talk.name);
+            crate::__nvf_fast_log_info!("dialogue look: {} is nowhere to be found: the view stays", talk.name);
         }
         talk.choosing = choosing;
         return;
@@ -421,7 +421,7 @@ fn face_speaker(
     if !talk.opened {
         talk.opened = true;
         talk.ease = Some(Ease::new(now, OPEN_SECONDS));
-        info!(
+        crate::__nvf_fast_log_info!(
             "dialogue look: the view turns to {} ({}): heading {:.1}° to {:.1}°, pitch {:.1}° to {:.1}°, over {OPEN_SECONDS:.2} s",
             talk.name,
             match from {
@@ -438,7 +438,7 @@ fn face_speaker(
     } else if talk.ease.is_none() && locked {
         // A zoom that came after the opening turn: the locked view comes onto the face.
         talk.ease = Some(Ease::new(now, RECENTRE_SECONDS));
-        info!(
+        crate::__nvf_fast_log_info!(
             "dialogue look: the zoom locks the view on {}: heading {:.1}° to {:.1}°, pitch {:.1}° to {:.1}°, over {RECENTRE_SECONDS:.2} s",
             talk.name,
             deg(now.0),
@@ -448,7 +448,7 @@ fn face_speaker(
         );
     } else if talk.ease.is_none() && choosing && !talk.choosing && settings.recentre_on_choices && apart(now, target) > ON_TARGET {
         talk.ease = Some(Ease::new(now, RECENTRE_SECONDS));
-        info!(
+        crate::__nvf_fast_log_info!(
             "dialogue look: choices: the view comes back onto {}: heading {:.1}° to {:.1}°, pitch {:.1}° to {:.1}°, over {RECENTRE_SECONDS:.2} s",
             talk.name,
             deg(now.0),
@@ -465,11 +465,11 @@ fn face_speaker(
             Step::Turn(v) => (player.heading, player.pitch) = v,
             Step::Done(v) => {
                 (player.heading, player.pitch) = v;
-                debug!("dialogue look: the view is on {}: heading {:.1}°, pitch {:.1}°", talk.name, deg(v.0), deg(v.1));
+                crate::__nvf_fast_log_debug!("dialogue look: the view is on {}: heading {:.1}°, pitch {:.1}°", talk.name, deg(v.0), deg(v.1));
                 talk.ease = None;
             }
             Step::Dropped => {
-                info!("dialogue look: the view was moved (the mouse, or a test aid): it is left where the player put it");
+                crate::__nvf_fast_log_info!("dialogue look: the view was moved (the mouse, or a test aid): it is left where the player put it");
                 talk.ease = None;
             }
         }

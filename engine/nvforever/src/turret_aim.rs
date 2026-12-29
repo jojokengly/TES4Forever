@@ -112,7 +112,7 @@ fn attach(mut commands: Commands, sim: Option<Res<SimState>>, new: Query<(Entity
         // stands as it was first drawn.
         let placed = sim.as_ref().and_then(|s| s.refs.get(FormId(rig.reference))).map_or(t.rotation, |p| Quat::from_rotation_z(-p.rot[2]));
         if said.insert(fnv_vfs::normalize(&rig.skeleton)) {
-            info!("turret aim: {}: the base stays as placed, {YAW_BONE} turns", fnv_vfs::normalize(&rig.skeleton));
+            crate::__nvf_fast_log_info!("turret aim: {}: the base stays as placed, {YAW_BONE} turns", fnv_vfs::normalize(&rig.skeleton));
         }
         commands.entity(e).insert(YawBase { top, yaw, placed, written: [None; 2], reference: rig.reference, unturned: None, turned_frames: Some(0) });
     }
@@ -142,7 +142,7 @@ fn aim(mut actors: Query<(Entity, &mut YawBase), Without<Corpse>>, parents: Quer
             if turned < SAY_TURN {
                 y.turned_frames = Some(0);
             } else if frames + 1 >= SAY_FRAMES {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "turret aim: {:08X}: turned {:.0}° from where it was placed: its base {:.0}°, its {YAW_BONE} {:.0}°",
                     y.reference,
                     turned.to_degrees(),

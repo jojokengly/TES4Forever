@@ -191,7 +191,7 @@ fn report(mut exit: MessageReader<AppExit>, frame: Option<Res<MotionFrame>>) {
         return;
     }
     for line in frame.map(|f| f.summary()).unwrap_or_default() {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 
@@ -218,11 +218,11 @@ fn write_capture(frame: Option<ResMut<MotionFrame>>) {
         Ok(path)
     })();
     match written {
-        Ok(path) => info!(
+        Ok(path) => crate::__nvf_fast_log_info!(
             "codemod motion capture: {calls} calls written to {}",
             path.display()
         ),
-        Err(e) => warn!("codemod motion capture: {calls} calls not written: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("codemod motion capture: {calls} calls not written: {e}"),
     }
 }
 
@@ -629,7 +629,7 @@ fn pose_finalize(
                     ) {
                         frame.forget_mod(&mod_id);
                     }
-                    debug!("codemod[{mod_id}]: pose finalize: {e}");
+                    crate::__nvf_fast_log_debug!("codemod[{mod_id}]: pose finalize: {e}");
                 }
             }
         }

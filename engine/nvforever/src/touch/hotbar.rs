@@ -94,7 +94,7 @@ impl Placement {
         let path = std::path::PathBuf::from(home).join("touch-hotbar.json");
         let result = self.save_to(&path);
         if result.is_err() {
-            warn!("touch hotbar placement could not be saved");
+            crate::__nvf_fast_log_warn!("touch hotbar placement could not be saved");
         }
     }
     fn save_to(&self,path:&std::path::Path)->Result<(),String> {

@@ -151,7 +151,7 @@ impl Plugin for PipBoyArmPlugin {
         if std::env::var_os("NVF_PLAY_TEST_NO_PIPBOY_WARM").is_none() {
             app.add_systems(Update, warm_up.in_set(nvf_play::pipboy::WarmSet).before(measure_raise));
         } else {
-            info!("test aid NVF_PLAY_TEST_NO_PIPBOY_WARM: hidden warm-up disabled");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_NO_PIPBOY_WARM: hidden warm-up disabled");
         }
     }
 }
@@ -231,7 +231,7 @@ fn warm_up(params: WarmUp) {
             if teardown_ready(true, state.teardown_frames, cfg!(target_os = "android")) {
                 state.teardown = false;
                 state.teardown_frames = 0;
-                info!("pipboy: warm-up teardown complete (screen camera off)");
+                crate::__nvf_fast_log_info!("pipboy: warm-up teardown complete (screen camera off)");
             }
         } else if pip.phase != Phase::Down && !loading.starting() {
             // [design: this file] A new real opening owns the camera after cancellation.
@@ -258,14 +258,14 @@ fn warm_up(params: WarmUp) {
             let w = pip.warming.take().expect("warming");
             let asked = gate.asked().saturating_sub(w.asked_at);
             let ms = elapsed * 1000.0;
-            info!("pipboy: warm-up asked {asked} pipelines, ready after {ms:.0} ms (covered={}, capped={}, cancelled={cancelled})", w.covered, !ready && !cancelled);
-            info!("pipboy: own rig pipelines {:?}; submitted={}, prepared={}, bound={}, shapes={}", own.pipelines, own.queued, own.prepared, own.bound, own.shapes);
+            crate::__nvf_fast_log_info!("pipboy: warm-up asked {asked} pipelines, ready after {ms:.0} ms (covered={}, capped={}, cancelled={cancelled})", w.covered, !ready && !cancelled);
+            crate::__nvf_fast_log_info!("pipboy: own rig pipelines {:?}; submitted={}, prepared={}, bound={}, shapes={}", own.pipelines, own.queued, own.prepared, own.bound, own.shapes);
             if !w.covered {
                 state.raise_released = !cancelled;
                 if capped && !ready && !cancelled {
-                    warn!("pipboy: first raise cap reached after {ms:.0} ms; raising with incomplete readiness");
+                    crate::__nvf_fast_log_warn!("pipboy: first raise cap reached after {ms:.0} ms; raising with incomplete readiness");
                 }
-                info!("pipboy: first raise held {ms:.0} ms for {asked} pipelines");
+                crate::__nvf_fast_log_info!("pipboy: first raise held {ms:.0} ms for {asked} pipelines");
             }
             if !cancelled {
                 pip.warmed |= w.device && own.submitted();
@@ -320,7 +320,7 @@ fn warm_up(params: WarmUp) {
     }
     pip.warming = Some(Warming { since: std::time::Instant::now(), frames: gate.frames(), asked_at: gate.asked(), covered, device, saved_frame, saved_page, drawn: false });
     loading.pipboy_warming = covered;
-    info!("pipboy: warm-up start (covered={covered}, device={device}, asked={}, frame={})", gate.asked(), gate.frames());
+    crate::__nvf_fast_log_info!("pipboy: warm-up start (covered={covered}, device={device}, asked={}, frame={})", gate.asked(), gate.frames());
 }
 
 /// [design: #1803, #2862] A ready PSO is not a retained phase entry. Showing the rig
@@ -360,7 +360,7 @@ fn measure_raise(pip: Res<PipBoy>, gate: Res<crate::pipeline_gate::PipelineGate>
         *began = Some(gate.asked());
     } else if pip.phase == Phase::Up {
         if let Some(n) = began.take() {
-            info!("pipboy: up: {} pipelines asked since the raise began", gate.asked().saturating_sub(n));
+            crate::__nvf_fast_log_info!("pipboy: up: {} pipelines asked since the raise began", gate.asked().saturating_sub(n));
         }
     } else if pip.phase == Phase::Down {
         *began = None;
@@ -513,7 +513,7 @@ fn wear_materials((on, eligible, projected): (bool, impl Fn(Entity, PipBoyPart) 
         // material back, so neither the menus nor the screen afterwards refract.
         if let Some(original) = field.take_original(e, &own, materials) {
             own = original;
-            if announce { info!("pipboy: the menus are on the screen drawn plain under the Stealth Boy"); }
+            if announce { crate::__nvf_fast_log_info!("pipboy: the menus are on the screen drawn plain under the Stealth Boy"); }
         }
         if let Some(source) = projected.and_then(|surfaces| surfaces.underlying_material(e, &own)) {
             own = source;
@@ -536,7 +536,7 @@ fn wear_materials((on, eligible, projected): (bool, impl Fn(Entity, PipBoyPart) 
     if let (None, Some((e, mut own))) = (&swapped.glare, model_glare) {
         if let Some(original) = field.take_original(e, &own, materials) {
             own = original;
-            if announce { info!("pipboy: the glare is drawn plain under the Stealth Boy"); }
+            if announce { crate::__nvf_fast_log_info!("pipboy: the glare is drawn plain under the Stealth Boy"); }
         }
         let glass = copy_of(&mut swapped.glass, &own, None, materials, glare_material);
         if let Ok((_, _, mut m)) = parts.get_mut(e) {
@@ -545,8 +545,8 @@ fn wear_materials((on, eligible, projected): (bool, impl Fn(Entity, PipBoyPart) 
         swapped.glare = Some((e, own));
     }
     if announce && !swapped.reported {
-        if swapped.screen.is_some() { info!("pipboy: the menus are on the model's screen"); }
-        if swapped.glare.is_some() { info!("pipboy: the glare is over the menus"); }
+        if swapped.screen.is_some() { crate::__nvf_fast_log_info!("pipboy: the menus are on the model's screen"); }
+        if swapped.glare.is_some() { crate::__nvf_fast_log_info!("pipboy: the glare is over the menus"); }
         swapped.reported = true;
     }
     let after = [&swapped.menus, &swapped.glass].map(|c| c.as_ref().map(|c| c.source.id()));
@@ -671,7 +671,7 @@ pub(crate) fn show_screen(
             None
         };
         if let Some(why) = why {
-            warn!("pipboy: up, but the menus are not on the arm: {why}");
+            crate::__nvf_fast_log_warn!("pipboy: up, but the menus are not on the arm: {why}");
             swapped.warned = true;
         }
     }
@@ -771,7 +771,7 @@ pub(crate) fn show_screen(
     if pip.warming.is_none() && lit.contains(&true) {
         let names = Page::ALL.into_iter().filter(|p| lit[p.index()]).map(|p| p.title()).collect::<Vec<_>>().join(", ");
         if swapped.lit.as_deref() != Some(names.as_str()) {
-            info!("pipboy: buttons lit: {names}");
+            crate::__nvf_fast_log_info!("pipboy: buttons lit: {names}");
             swapped.lit = Some(names);
         }
     }
@@ -950,7 +950,7 @@ impl FaceSettle {
     pub(crate) fn admit(&mut self, entity: Option<Entity>, posed: bool) -> bool {
         if entity != self.screen {
             if self.screen.is_some() && entity.is_some() {
-                info!("pipboy glance: the arm was built again; its turn is kept until the new screen is posed");
+                crate::__nvf_fast_log_info!("pipboy glance: the arm was built again; its turn is kept until the new screen is posed");
             }
             self.screen = entity;
             self.wait = Self::FRAMES;
@@ -1084,7 +1084,7 @@ fn face_eye(
             }
             static FRAMES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
             if up && FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(90) {
-                info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch; the view looks {:.0} degrees up; the screen's middle {:.0} right, {:.0} ahead, {:.0} up)", face.yaw.to_degrees(), face.pitch.to_degrees(), (at.rotation() * Vec3::NEG_Z).y.clamp(-1.0, 1.0).asin().to_degrees(), next.centre[0], next.centre[1], next.centre[2]);
+                crate::__nvf_fast_log_info!("pipboy glance: the screen's normal is {angle:.1} degrees off the ray to the eye (the arm turned {:.0} degrees yaw, {:.0} pitch; the view looks {:.0} degrees up; the screen's middle {:.0} right, {:.0} ahead, {:.0} up)", face.yaw.to_degrees(), face.pitch.to_degrees(), (at.rotation() * Vec3::NEG_Z).y.clamp(-1.0, 1.0).asin().to_degrees(), next.centre[0], next.centre[1], next.centre[2]);
             }
         }
         _ if !turning && *face != nvf_play::pipboy::glance::GlanceFace::default() => *face = default(),
@@ -1225,7 +1225,7 @@ fn follow_pointer(
         cam.world_to_viewport(at, world).ok()
     });
     if aid.target.is_some() && target.is_none() {
-        warn!("test aid: pipboy target {:?} is not in view", aid.target);
+        crate::__nvf_fast_log_warn!("test aid: pipboy target {:?} is not in view", aid.target);
     }
     if let Some(touch) = touch.as_deref_mut() {
         touch.project(|position|touch_canvas(cam,at,&posed,position));
@@ -1244,12 +1244,12 @@ fn follow_pointer(
             if aid.target.is_some() {
                 // What the hover-only smoke step needs said: the pointer did reach it.
                 if was_over != Some(page) {
-                    info!("test aid: the pointer on the {} button", page.title());
+                    crate::__nvf_fast_log_info!("test aid: the pointer on the {} button", page.title());
                 }
                 *aid_over = Some(page);
             }
             if clicked {
-                info!("pipboy: the {} button pressed", page.title());
+                crate::__nvf_fast_log_info!("pipboy: the {} button pressed", page.title());
                 out.write(PipBoyInput::Page(page));
                 if aid.click == 3 {
                     aid.click = 0;

@@ -201,7 +201,7 @@ impl CodemodAssetPrepPool {
                 pair.1.notify_all();
             })
         {
-            warn!("world-builder: failed to spawn shell prep worker for {mod_id}/{shell_asset}: {spawn_err}");
+            crate::__nvf_fast_log_warn!("world-builder: failed to spawn shell prep worker for {mod_id}/{shell_asset}: {spawn_err}");
             let mut guard = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.active_workers_global = guard.active_workers_global.saturating_sub(1);
             if let Some(cnt) = guard.active_workers_by_mod.get_mut(&mod_id) {
@@ -331,7 +331,7 @@ impl CodemodAssetPrepPool {
                 });
             })
         {
-            warn!("assets: failed to spawn prep worker for ticket {ticket_outer}: {spawn_err}");
+            crate::__nvf_fast_log_warn!("assets: failed to spawn prep worker for ticket {ticket_outer}: {spawn_err}");
             let mut guard = self.inner.0.lock().unwrap_or_else(|e| e.into_inner());
             guard.active_workers_global = guard.active_workers_global.saturating_sub(1);
             if let Some(cnt) = guard.active_workers_by_mod.get_mut(&mod_id_outer) {
@@ -591,7 +591,7 @@ fn drive_asset_prep_pool(
                         if let Err(reason) = insert_parsed_into_cache(
                             cache, key, est_bytes, parsed, meshes, materials, pbr_mats, images, ibps,
                         ) {
-                            warn!("assets: {reason}");
+                            crate::__nvf_fast_log_warn!("assets: {reason}");
                             bridge.mark_failed(done.ticket, FailureReason::Budget);
                             continue;
                         }

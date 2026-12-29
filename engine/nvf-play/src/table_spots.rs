@@ -269,13 +269,13 @@ pub fn row(phys: &mut PhysState, load_order: &[String], r: u32, f: Frame, kind: 
     let over = live(load_order, r);
     if let Some(o) = over {
         let p = o.over(Pick { a: if kind == Kind::Pool { 0.0 } else { std::f32::consts::PI }, ..Pick::BASE });
-        info!("table spots: {r:08X} from the live file: {}", show(Some(p)));
+        crate::__nvf_fast_log_info!("table spots: {r:08X} from the live file: {}", show(Some(p)));
         return Some(p);
     }
     let found = find(phys, f, kind, floor);
     match found {
-        Some(p) => info!("table spots: {r:08X} not in the live file; the finder's row a {:.0} deg d {:.0} for {}", p.a.to_degrees(), p.d, p.max),
-        None => info!("table spots: {r:08X} not in the live file and no row fits"),
+        Some(p) => crate::__nvf_fast_log_info!("table spots: {r:08X} not in the live file; the finder's row a {:.0} deg d {:.0} for {}", p.a.to_degrees(), p.d, p.max),
+        None => crate::__nvf_fast_log_info!("table spots: {r:08X} not in the live file and no row fits"),
     }
     found
 }
@@ -341,11 +341,11 @@ pub fn live(load_order: &[String], r: u32) -> Option<Over> {
         let path = std::env::var_os(LIVE_FILE)?;
         let rows = match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| parse_live(&t)) {
             Ok(rows) => {
-                info!("table spots: live file read ({} rows)", rows.len());
+                crate::__nvf_fast_log_info!("table spots: live file read ({} rows)", rows.len());
                 rows
             }
             Err(e) => {
-                warn!("table spots: live file {}: {e}; the last good rows kept", std::path::Path::new(&path).display());
+                crate::__nvf_fast_log_warn!("table spots: live file {}: {e}; the last good rows kept", std::path::Path::new(&path).display());
                 guard.as_ref().map(|c| c.1.clone()).unwrap_or_default()
             }
         };
@@ -465,7 +465,7 @@ impl Plugin for TableSpotsPlugin {
         let only = std::env::var("NVF_PLAY_TEST_SPOTS_ONLY").ok().and_then(|x| u32::from_str_radix(x.trim().trim_start_matches("0x"), 16).ok()).map(|x| x & 0x00FF_FFFF);
         let shot_dir = std::env::var_os("NVF_PLAY_TEST_SHOT_DIR").map_or_else(|| std::path::PathBuf::from("."), std::path::PathBuf::from);
         if hold && std::env::var_os(LIVE_FILE).is_none() {
-            warn!("NVF_PLAY_TEST_SPOTS hold: {LIVE_FILE} is not set; the finder's rows only");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_SPOTS hold: {LIVE_FILE} is not set; the finder's rows only");
         }
         app.insert_resource(SpotsAid { start, step, hold, only, shot_dir, ..default() }).add_systems(Update, spots_aid.in_set(crate::PlaySet::Ui));
     }
@@ -496,7 +496,7 @@ fn list_tables(sim: &crate::sim::SimState, phys: &mut PhysState, lo: &[String], 
         }
         let Some(f) = frame_of(sim, id.0) else { continue };
         let Some(floor) = floor_near(phys, f, kind) else {
-            info!("table spots: {:08X} {kind:?}: no floor found near it", id.0);
+            crate::__nvf_fast_log_info!("table spots: {:08X} {kind:?}: no floor found near it", id.0);
             continue;
         };
         let file = lo.get((id.0 >> 24) as usize).cloned().unwrap_or_default();
@@ -512,9 +512,9 @@ fn list_tables(sim: &crate::sim::SimState, phys: &mut PhysState, lo: &[String], 
                     Err((o, b)) => format!("{:.0}:{o:.0}:{b:?}", a.to_degrees()),
                 })
                 .collect();
-            info!("table spots: {:08X} d {dd:.0}: {}", id.0, why.join(" "));
+            crate::__nvf_fast_log_info!("table spots: {:08X} d {dd:.0}: {}", id.0, why.join(" "));
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "table spots: {:08X} ({file} {:06X}) {kind:?} at ({:.0}, {:.0}, {:.0}) turned {:.0} deg, floor {floor:.0}: finder {} (live key \"{}\")",
             id.0,
             id.0 & 0xFF_FFFF,
@@ -550,7 +550,7 @@ fn spots_aid(
     let aid = &mut *aid;
     if aid.tables.is_none() {
         let list = list_tables(&sim, phys, &rt.game.data.load_order, player.feet, aid.only, aid.hold && aid.only.is_none());
-        info!("table spots: {} boards and tables near", list.len());
+        crate::__nvf_fast_log_info!("table spots: {} boards and tables near", list.len());
         aid.tables = Some(list);
     }
     let tables = aid.tables.as_ref().expect("listed");
@@ -573,7 +573,7 @@ fn spots_aid(
         if is_shot {
             let Some(&(r, ..)) = tables.get(table) else { return };
             let path = aid.shot_dir.join(format!("spots-{:06X}-{:02}-seat{}.png", r & 0x00FF_FFFF, aid.edit, if seat_last { 3 } else { 0 }));
-            info!("table spots: screenshot {}", path.display());
+            crate::__nvf_fast_log_info!("table spots: screenshot {}", path.display());
             commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(path));
             return;
         }
@@ -588,7 +588,7 @@ fn spots_aid(
     };
     let Some(&(r, kind, f, floor, base)) = tables.get(table) else {
         if table == tables.len() && !seat_last {
-            info!("table spots: all shown");
+            crate::__nvf_fast_log_info!("table spots: all shown");
         }
         return;
     };
@@ -597,7 +597,7 @@ fn spots_aid(
         (Some(p), o) => o.map_or(p, |o| o.over(p)),
         (None, Some(o)) => o.over(Pick { a: if kind == Kind::Pool { 0.0 } else { std::f32::consts::PI }, ..Pick::BASE }),
         (None, None) => {
-            info!("table spots: {r:08X}: no row to show");
+            crate::__nvf_fast_log_info!("table spots: {r:08X}: no row to show");
             return;
         }
     };
@@ -614,13 +614,13 @@ fn spots_aid(
                     let Some(item) = sim.world.forms.by_edid(edid) else { continue };
                     let worn = sim.world.add_item(x, item, 1).and_then(|_| sim.world.equip(x, item));
                     if let Err(e) = worn {
-                        warn!("table spots: stand-in {base} does not wear {edid}: {e}");
+                        crate::__nvf_fast_log_warn!("table spots: stand-in {base} does not wear {edid}: {e}");
                     }
                 }
                 aid.stand_ins.push(x)
             }
             Err(e) => {
-                warn!("table spots: stand-in {base} not made: {e}");
+                crate::__nvf_fast_log_warn!("table spots: stand-in {base} not made: {e}");
                 break;
             }
         }
@@ -640,7 +640,7 @@ fn spots_aid(
     if let Some(c) = control.as_deref_mut() {
         c.portrait = Some(portrait(pick));
     }
-    info!("table spots: showing {r:08X} {kind:?} seat {me} at {now:.1} (row {}, feet {:?})", show(Some(pick)), player.feet);
+    crate::__nvf_fast_log_info!("table spots: showing {r:08X} {kind:?} seat {me} at {now:.1} (row {}, feet {:?})", show(Some(pick)), player.feet);
 }
 
 #[cfg(test)]

@@ -386,7 +386,7 @@ impl LockTier {
             8..=20 => Self::Easy,
             21..=40 => Self::Average,
             41..=80 => Self::Hard,
-            81..=100 => Self::VeryHard,
+            81..=99 => Self::VeryHard,
             _ => Self::NeedsKey,
         }
     }
@@ -498,13 +498,30 @@ impl LockpickSession {
 
     /// Probability (`0.0..=100.0`) of an Auto-Attempt succeeding.
     pub fn auto_attempt_chance(security: u8, tier: LockTier, has_skeleton_key: bool, luck: u8) -> f32 {
-        if tier == LockTier::NeedsKey {
-            return 0.0;
-        }
-        let eff = f32::from(Self::effective_security(security, has_skeleton_key));
-        let luck_bonus = (f32::from(luck.min(100)) - 50.0) * 0.25;
-        let raw = (eff * 1.15 + luck_bonus) / tier.difficulty_factor();
-        raw.clamp(5.0, 95.0)
+        Self::auto_attempt_chance_with_gmst(
+            security, tier, has_skeleton_key, luck, &crate::gmst::OblivionGmstTable::canonical_defaults(),
+        )
+    }
+
+    /// Convert the shared TES4 probability to the menu's percentage scale.
+    pub fn auto_attempt_chance_with_gmst(
+        security: u8,
+        tier: LockTier,
+        has_skeleton_key: bool,
+        luck: u8,
+        gmst: &crate::gmst::OblivionGmstTable,
+    ) -> f32 {
+        use crate::economy_social::{auto_attempt_probability, OblivionLockTier as Tier};
+        let difficulty = match tier {
+            LockTier::VeryEasy => Tier::VeryEasy,
+            LockTier::Easy => Tier::Easy,
+            LockTier::Average => Tier::Average,
+            LockTier::Hard => Tier::Hard,
+            LockTier::VeryHard => Tier::VeryHard,
+            LockTier::NeedsKey => Tier::NeedsKey,
+        };
+        let skill = Self::effective_security(security, has_skeleton_key);
+        100.0 * auto_attempt_probability(difficulty, skill, 0, f32::from(luck), gmst)
     }
 
     pub fn is_unlocked(&self) -> bool {
@@ -586,13 +603,27 @@ impl LockpickSession {
         luck: u8,
         rng_roll: f32,
     ) -> AutoAttemptResult {
+        self.auto_attempt_with_gmst(
+            security, luck, rng_roll, &crate::gmst::OblivionGmstTable::canonical_defaults(),
+        )
+    }
+
+    pub fn auto_attempt_with_gmst(
+        &mut self,
+        security: u8,
+        luck: u8,
+        rng_roll: f32,
+        gmst: &crate::gmst::OblivionGmstTable,
+    ) -> AutoAttemptResult {
         if self.tier == LockTier::NeedsKey {
             return AutoAttemptResult::NeedsKey;
         }
         if !self.has_skeleton_key && self.picks_remaining == 0 {
             return AutoAttemptResult::NoPicksLeft;
         }
-        let chance_pct = Self::auto_attempt_chance(security, self.tier, self.has_skeleton_key, luck);
+        let chance_pct = Self::auto_attempt_chance_with_gmst(
+            security, self.tier, self.has_skeleton_key, luck, gmst,
+        );
         if rng_roll < chance_pct {
             self.tumblers_set.fill(true);
             AutoAttemptResult::Unlocked {
@@ -828,4 +859,32 @@ pub const fn can_fast_travel(check: &FastTravelCheck) -> Result<(), FastTravelBl
         return Err(FastTravelBlockReason::Airborne);
     }
     Ok(())
+}
+
+#[test]
+fn t41_auto_attempt_matches_the_shared_probability_and_fails_honestly() {
+    use crate::economy_social::{auto_attempt_probability, OblivionLockTier};
+    use crate::gmst::{GmstValue, OblivionGmstTable};
+
+    assert_eq!(LockTier::from_xloc_level(99), LockTier::VeryHard);
+    assert_eq!(LockTier::from_xloc_level(100), LockTier::NeedsKey);
+    let defaults = OblivionGmstTable::canonical_defaults();
+    let tier = LockTier::VeryEasy;
+    let chance = LockpickSession::auto_attempt_chance(9, tier, false, 50);
+    assert_eq!(chance, 100.0 * auto_attempt_probability(OblivionLockTier::VeryEasy, 9, 0, 50., &defaults));
+    let mut lock = LockpickSession::new(tier, 1, false);
+    assert!(matches!(lock.auto_attempt(9, 50, chance), AutoAttemptResult::Failed {
+        pick_broke: true, picks_remaining: 0, ..
+    }));
+    assert_eq!(lock.auto_attempt(9, 50, 0.), AutoAttemptResult::NoPicksLeft);
+
+    let modified = OblivionGmstTable::from_esm_overrides([
+        ("fLockPickAutoOffset".into(), GmstValue::Float(12.)),
+        ("fLockPickAutoDifficulty".into(), GmstValue::Float(-0.25)),
+    ]);
+    let mut other = LockpickSession::new(tier, 1, false);
+    assert!(matches!(
+        other.auto_attempt_with_gmst(9, 50, chance, &modified),
+        AutoAttemptResult::Unlocked { chance_pct, .. } if chance_pct > chance
+    ));
 }

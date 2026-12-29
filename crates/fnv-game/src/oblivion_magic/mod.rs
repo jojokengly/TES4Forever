@@ -5,7 +5,22 @@
 use crate::game::Game;
 use fnv_sim::FormId;
 
+pub mod purchase;
 pub use fnv_oblivion::magic::*;
+
+mod actor_impact;
+mod charm;
+mod command;
+
+/// A contact consumed by the authoritative simulation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActorImpact {
+    Script { started: bool, listener: bool },
+    Fatigue(f32),
+    Charm(u8),
+    /// Zero-duration TES4 `DRHE` impact: no permanent HP edit or synthetic hit/crime (#127B1).
+    DrainHealthZero,
+}
 
 // ---- `Game::is_oblivion()`-Gated Integration Hooks ---------------------------
 

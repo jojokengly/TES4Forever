@@ -172,6 +172,16 @@ pub fn clip_candidates_for(folder: &str, body: Body, prefix: &str, m: Move, obli
                 push_unique(&mut v, format!("{folder}\\runforward.kf"));
             }
         }
+    } else if prefix == "swim" {
+        if m == Move::Idle {
+            push_unique(&mut v, format!("{folder}\\swimidle.kf"));
+            push_unique(&mut v, format!("{folder}\\swimmtidle.kf"));
+        } else {
+            push_unique(&mut v, format!("{folder}\\swim{group_lc}.kf"));
+            if m == Move::FastForward {
+                push_unique(&mut v, format!("{folder}\\swimfastforward.kf"));
+            }
+        }
     } else if prefix == "sneakmt" {
         push_unique(&mut v, format!("{folder}\\sneak{group_lc}.kf"));
     } else if let Some(obl) = crate::weapon::oblivion_stance_prefix(prefix) {
@@ -1163,5 +1173,23 @@ mod tests {
         assert_eq!(dmt.clips.get(&Move::Idle).map(String::as_str), Some(r"meshes\creatures\dog\idle.kf"));
         assert_eq!(dmt.clips.get(&Move::Forward).map(String::as_str), Some(r"meshes\creatures\dog\forward.kf"));
         assert_eq!(dmt.clips.get(&Move::FastForward).map(String::as_str), Some(r"meshes\creatures\dog\runforward.kf"));
+    }
+
+    #[test]
+    fn b115_tes4_swim_clips_found_independently_of_land_mt_clips() {
+        let aquatic = |p: &str| {
+            p.eq_ignore_ascii_case("meshes\\creatures\\synthfish\\swimforward.kf")
+                || p.eq_ignore_ascii_case("meshes\\creatures\\synthfish\\swimidle.kf")
+        };
+        let mt = LocomotionSet::find_for("meshes\\creatures\\synthfish", Body::Male, "mt", true, aquatic);
+        assert!(!mt.clips.contains_key(&Move::Forward));
+        assert!(!mt.clips.contains_key(&Move::FastForward));
+        let swim = LocomotionSet::find_for("meshes\\creatures\\synthfish", Body::Male, "swim", true, aquatic);
+        assert!(swim.clips.contains_key(&Move::Forward));
+        assert!(swim.clips.contains_key(&Move::Idle));
+
+        let static_prop = |_: &str| false;
+        let none_swim = LocomotionSet::find_for("meshes\\creatures\\rock", Body::Male, "swim", true, static_prop);
+        assert!(none_swim.clips.is_empty());
     }
 }

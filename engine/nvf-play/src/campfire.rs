@@ -66,7 +66,7 @@ fn sync(campfires: Res<Campfires>, script: Option<ResMut<ScriptState>>) {
     }
     if let Some(rt) = script.rt.as_mut() {
         rt.game.light_campfires = campfires.on;
-        info!("campfire: lighting cold campfires {}", if campfires.on { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("campfire: lighting cold campfires {}", if campfires.on { "on" } else { "off" });
     }
 }
 
@@ -109,17 +109,17 @@ fn light(
     // movement off.
     if locks.is_some_and(|l| l.movement) {
         let by = crate::seamless::fade::lock_holder(crossing.as_deref(), crate::control::group::MOVEMENT);
-        info!("campfire: 0x{id:08X} not lit: {} (movement)", by.why());
+        crate::__nvf_fast_log_info!("campfire: 0x{id:08X} not lit: {} (movement)", by.why());
         return;
     }
     let Some(mut script) = script else { return };
     let Some(rt) = script.rt.as_mut() else { return };
     match with_world(rt, &mut sim, |rt| rt.game.light_campfire(FormId(id))) {
         Some(placed) => match &placed[..] {
-            [fire, lamp] => info!("campfire: 0x{id:08X} lit (fire 0x{:08X}, light 0x{:08X})", fire.0, lamp.0),
-            _ => warn!("campfire: 0x{id:08X} lit only in part ({} of 2 placed)", placed.len()),
+            [fire, lamp] => crate::__nvf_fast_log_info!("campfire: 0x{id:08X} lit (fire 0x{:08X}, light 0x{:08X})", fire.0, lamp.0),
+            _ => crate::__nvf_fast_log_warn!("campfire: 0x{id:08X} lit only in part ({} of 2 placed)", placed.len()),
         },
-        None => warn!("campfire: 0x{id:08X} not lit: no fire or light form in the load order, or it burns already"),
+        None => crate::__nvf_fast_log_warn!("campfire: 0x{id:08X} not lit: no fire or light form in the load order, or it burns already"),
     }
 }
 

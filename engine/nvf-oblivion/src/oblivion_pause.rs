@@ -26,6 +26,7 @@ use nvf_play::ui_sounds::PlayOblivionUiSfx;
 use nvf_play::{PlaySet, PlayState};
 use fnv_voice::oblivion_sound_catalog::OblivionUiSfx;
 use bevy::app::AppExit;
+use bevy::diagnostic::FrameCount;
 use bevy::image::CompressedImageFormatSupport;
 use bevy::input::mouse::AccumulatedMouseScroll;
 use bevy::prelude::*;
@@ -120,9 +121,50 @@ pub struct OblivionPauseState {
     pub revision: u64,
     pub drawn_revision: Option<u64>,
     pub bsa_logged: bool,
+    /// `true` when the Oblivion Load Game parchment screen was opened from the Main Menu
+    /// so Back / Esc returns cleanly to `Page::Main` on the Oblivion title screen.
+    pub from_main_menu: bool,
+    /// Optional save index awaiting delete confirmation (`"Delete (Del)"`).
+    pub delete_confirm: Option<usize>,
+    title: TitleReturn,
+    title_input_frame: Option<u32>,
+}
+
+/// [design] Replace the Quit choices while pending. Latch the request until pause closes.
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum TitleReturn {
+    #[default]
+    Idle,
+    Confirming,
+    Sent,
 }
 
 impl OblivionPauseState {
+    fn title_action(&mut self, action: PauseBtn, frame: u32) -> Option<MainMenuRequest> {
+        if self.page != OblivionPausePage::Quit || self.title_input_frame == Some(frame) {
+            return None;
+        }
+        let (next, selected) = match (self.title, action) {
+            (TitleReturn::Idle, PauseBtn::QuitMainMenu) => (TitleReturn::Confirming, 1),
+            (TitleReturn::Confirming, PauseBtn::ReturnChoice(true)) => (TitleReturn::Sent, 0),
+            (TitleReturn::Confirming, PauseBtn::ReturnChoice(false)) => (TitleReturn::Idle, 0),
+            _ => return None,
+        };
+        self.title_input_frame = Some(frame);
+        self.title = next;
+        self.selected = selected;
+        self.bump();
+        (next == TitleReturn::Sent).then_some(MainMenuRequest)
+    }
+
+    fn accepts_click(&self, btn: PauseBtn, frame: u32) -> bool {
+        self.title_input_frame != Some(frame) && match self.title {
+            TitleReturn::Idle => !matches!(btn, PauseBtn::ReturnChoice(_)),
+            TitleReturn::Confirming => matches!(btn, PauseBtn::ReturnChoice(_)),
+            TitleReturn::Sent => false,
+        }
+    }
+
     fn bump(&mut self) {
         self.revision = self.revision.wrapping_add(1);
     }
@@ -131,6 +173,9 @@ impl OblivionPauseState {
         self.page = page;
         self.selected = 0;
         self.load_scroll = 0;
+        self.delete_confirm = None;
+        self.title = TitleReturn::Idle;
+        self.title_input_frame = None;
         self.bump();
     }
 
@@ -141,10 +186,17 @@ impl OblivionPauseState {
         self.saves.clear();
         self.save_thumbs.clear();
         self.drawn_revision = None;
+        self.from_main_menu = false;
+        self.delete_confirm = None;
+        self.title = TitleReturn::Idle;
+        self.title_input_frame = None;
         self.bump();
     }
 
     pub(crate) fn clamp_load_scroll(&mut self) {
+        if self.page != OblivionPausePage::Load {
+            return;
+        }
         let len = self.saves.len();
         if len == 0 {
             self.selected = 0;
@@ -169,12 +221,17 @@ pub struct OblivionPauseRoot;
 enum PauseBtn {
     Main(MainAction),
     LoadRow(usize),
+    LoadSelected,
     LoadScroll(i32),
+    DeleteArm,
+    DeleteConfirm,
+    DeleteCancel,
     DiffStep(i8),
     DiffTrack,
     ToggleLayout,
     BackToMain,
     QuitMainMenu,
+    ReturnChoice(bool),
     QuitExit,
 }
 
@@ -195,8 +252,90 @@ fn settings_page() -> nvf_play::pause::Page {
 
 pub use nvf_play::pause::{oblivion_owns_page as owns_page, oblivion_shared_page as shared_page};
 
-fn parchment(page: Res<nvf_play::pause::Page>, menu: Option<Res<nvf_play::main_menu::MainMenu>>, intro: Option<Res<nvf_play::intro::Intro>>) -> bool {
-    *page == nvf_play::pause::Page::Main && !menu.is_some_and(|m| m.open) && !intro.is_some_and(|i| i.holds_game())
+/// [design] Returns `true` when Oblivion's carved-wood parchment UI owns the active menu screen:
+/// either the in-game Pause System menu (`Page::Main` with `MainMenu` closed) or the
+/// Oblivion Load Game screen (`Page::Load`, from BOTH Main Menu and Pause menu).
+pub fn oblivion_parchment_active(
+    page: nvf_play::pause::Page,
+    main_open: bool,
+    intro_holds: bool,
+) -> bool {
+    if intro_holds {
+        return false;
+    }
+    matches!(page, nvf_play::pause::Page::Load { .. })
+        || (page == nvf_play::pause::Page::Main && !main_open)
+}
+
+fn parchment(
+    page: Res<nvf_play::pause::Page>,
+    menu: Option<Res<nvf_play::main_menu::MainMenu>>,
+    intro: Option<Res<nvf_play::intro::Intro>>,
+) -> bool {
+    oblivion_parchment_active(
+        *page,
+        menu.is_some_and(|m| m.open),
+        intro.is_some_and(|i| i.holds_game()),
+    )
+}
+
+/// Consumes `PageRequest(Some(Page::Load { .. }))` (e.g., clicking `Load` on the Oblivion
+/// Main Menu) and opens Oblivion's carved-wood parchment Load Game screen directly,
+/// never falling through to FNV's right-side sidebar or translucent FNV load list.
+pub(crate) fn sync_title_load_page(
+    mut state: ResMut<OblivionPauseState>,
+    mut page: ResMut<nvf_play::pause::Page>,
+    mut request: Option<ResMut<nvf_play::pause::PageRequest>>,
+    main: Option<Res<nvf_play::main_menu::MainMenu>>,
+    cfg: Res<SaveConfig>,
+) {
+    let main_open = main.as_deref().is_some_and(|m| m.open);
+    if let Some(req) = request.as_deref_mut() {
+        if matches!(req.0, Some(nvf_play::pause::Page::Load { .. })) {
+            req.0 = None;
+            *page = nvf_play::pause::Page::Load { selected: 0 };
+            refresh_saves(&mut state, &cfg);
+            state.from_main_menu = main_open;
+            state.set_page(OblivionPausePage::Load);
+            return;
+        }
+    }
+    if matches!(*page, nvf_play::pause::Page::Load { .. }) && state.page != OblivionPausePage::Load {
+        refresh_saves(&mut state, &cfg);
+        state.from_main_menu = main_open;
+        state.set_page(OblivionPausePage::Load);
+    }
+}
+
+/// Label for the Load Game delete button (fixes `"Delete Del)"` -> `"Delete (Del)"`).
+pub const LOAD_DELETE_BUTTON_LABEL: &str = "Delete (Del)";
+
+/// Only explicit confirmation consumes an armed index for deletion.
+#[derive(Clone, Copy)]
+pub(crate) enum DeleteAction {
+    Arm(usize),
+    Cancel,
+    Confirm,
+}
+
+pub(crate) fn delete_transition(pending: &mut Option<usize>, action: DeleteAction) -> Option<usize> {
+    match action {
+        DeleteAction::Arm(index) => *pending = Some(index),
+        DeleteAction::Cancel => *pending = None,
+        DeleteAction::Confirm => return pending.take(),
+    }
+    None
+}
+
+fn delete_selected_save(state: &mut OblivionPauseState, cfg: &SaveConfig) {
+    let Some(idx) = delete_transition(&mut state.delete_confirm, DeleteAction::Confirm) else { return };
+    if let Some((path, _)) = state.saves.get(idx).cloned() {
+        let _ = std::fs::remove_file(&path);
+        state.save_thumbs.remove(&path);
+        refresh_saves(state, cfg);
+        state.clamp_load_scroll();
+        state.bump();
+    }
 }
 
 /// Pure helper: clamp and step difficulty within `0..=100`.
@@ -228,7 +367,12 @@ pub(crate) fn install(app: &mut App) {
         .init_resource::<OblivionUiSettings>()
         .add_systems(
             Update,
-            (handle_keys.run_if(parchment).before(nvf_play::pause::PauseChooseSet), draw_pause, sync_status_text)
+            (
+                sync_title_load_page.before(nvf_play::pause::PauseChooseSet),
+                handle_keys.run_if(parchment).before(nvf_play::pause::PauseChooseSet),
+                draw_pause,
+                sync_status_text,
+            )
                 .chain()
                 .in_set(PlaySet::Ui)
                 .run_if(in_state(PlayState::Menu))
@@ -291,23 +435,46 @@ pub(crate) fn handle_keys(
     scroll: Res<AccumulatedMouseScroll>,
     paused: Res<Paused>,
     mut state: ResMut<OblivionPauseState>,
+    mut shared_page: ResMut<nvf_play::pause::Page>,
     mut commands: Commands,
     mut menu: SaveMenu,
     mut photo_ask: Option<ResMut<nvf_play::photo_mode::PhotoRequest>>,
     mut ui_settings: Option<ResMut<OblivionUiSettings>>,
+    frame: Res<FrameCount>,
     mut to_main: MessageWriter<MainMenuRequest>,
     mut exit: MessageWriter<AppExit>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
 ) {
-    if !paused.0 {
+    if !paused.0 && !matches!(*shared_page, nvf_play::pause::Page::Load { .. }) {
         return;
     }
 
+    if state.title == TitleReturn::Sent || state.title_input_frame == Some(frame.0) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) && state.title == TitleReturn::Confirming {
+        state.title_action(PauseBtn::ReturnChoice(false), frame.0);
+        ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
+        return;
+    }
     if keys.just_pressed(KeyCode::Escape) {
         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
         match state.page {
             OblivionPausePage::Main => commands.queue(request_resume),
-            OblivionPausePage::Load | OblivionPausePage::Options | OblivionPausePage::Quit => {
+            OblivionPausePage::Load => {
+                if state.delete_confirm.is_some() {
+                    delete_transition(&mut state.delete_confirm, DeleteAction::Cancel);
+                    state.bump();
+                } else if state.from_main_menu
+                    || matches!(*shared_page, nvf_play::pause::Page::Load { .. })
+                {
+                    *shared_page = nvf_play::pause::Page::Main;
+                    state.reset();
+                } else {
+                    state.set_page(OblivionPausePage::Main);
+                }
+            }
+            OblivionPausePage::Options | OblivionPausePage::Quit => {
                 state.set_page(OblivionPausePage::Main);
             }
         }
@@ -321,6 +488,21 @@ pub(crate) fn handle_keys(
     let pick = keys.just_pressed(KeyCode::Enter)
         || keys.just_pressed(KeyCode::NumpadEnter)
         || keys.just_pressed(KeyCode::Space);
+
+    if state.title == TitleReturn::Confirming {
+        if up || down || left || right {
+            state.selected ^= 1;
+            state.bump();
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuFocus));
+        } else if pick {
+            let yes = state.selected == 0;
+            if let Some(request) = state.title_action(PauseBtn::ReturnChoice(yes), frame.0) {
+                to_main.write(request);
+            }
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+        }
+        return;
+    }
 
     match state.page {
         OblivionPausePage::Main => {
@@ -340,8 +522,26 @@ pub(crate) fn handle_keys(
             }
         }
         OblivionPausePage::Load => {
+            if state.delete_confirm.is_some() {
+                if keys.just_pressed(KeyCode::KeyY) || pick {
+                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+                    delete_selected_save(&mut state, &menu.cfg);
+                } else if keys.just_pressed(KeyCode::KeyN) {
+                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
+                    delete_transition(&mut state.delete_confirm, DeleteAction::Cancel);
+                    state.bump();
+                }
+                return;
+            }
             let len = state.saves.len();
             if len > 0 {
+                if keys.just_pressed(KeyCode::Delete) {
+                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+                    let idx = state.selected;
+                    delete_transition(&mut state.delete_confirm, DeleteAction::Arm(idx));
+                    state.bump();
+                    return;
+                }
                 if scroll.delta.y.abs() > 0.01 {
                     let max_scroll = len.saturating_sub(LOAD_VISIBLE_ROWS) as i32;
                     let step = if scroll.delta.y > 0.0 { -1 } else { 1 };
@@ -409,7 +609,7 @@ pub(crate) fn handle_keys(
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
                 match state.selected {
                     0 => {
-                        to_main.write(MainMenuRequest);
+                        state.title_action(PauseBtn::QuitMainMenu, frame.0);
                     }
                     1 => {
                         exit.write(AppExit::Success);
@@ -454,7 +654,7 @@ fn run_main_action(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_pause(
+pub(crate) fn draw_pause(
     mut commands: Commands,
     paused: Res<Paused>,
     mut state: ResMut<OblivionPauseState>,
@@ -468,7 +668,12 @@ fn draw_pause(
     main: Option<Res<nvf_play::main_menu::MainMenu>>,
     intro: Option<Res<nvf_play::intro::Intro>>,
 ) {
-    if !paused.0 || !parchment(page, main, intro) {
+    if (!paused.0 && !matches!(*page, nvf_play::pause::Page::Load { .. }))
+        || !parchment(page, main, intro)
+    {
+        if state.title != TitleReturn::Idle {
+            state.reset();
+        }
         for e in &roots { commands.entity(e).try_despawn(); }
         return;
     }
@@ -517,6 +722,8 @@ fn draw_pause(
     }
     let saves = state.saves.clone();
     let save_thumbs = state.save_thumbs.clone();
+    let delete_confirm = state.delete_confirm;
+    let confirming = state.title != TitleReturn::Idle;
     let status_line = status.line.clone();
     let difficulty = current_difficulty();
     let layout = current_ui_layout();
@@ -541,7 +748,7 @@ fn draw_pause(
                 ..default()
             },
             BackgroundColor(BACKDROP_SCRIM),
-            GlobalZIndex(110),
+            GlobalZIndex(125),
         ))
         .with_children(|root| {
             spawn_bsa_nine_slice(
@@ -646,10 +853,27 @@ fn draw_pause(
                                     ));
                                 }
                                 OblivionPausePage::Load => {
-                                    draw_load_page(body, &bsa, &saves, &save_thumbs, selected, load_scroll);
+                                    draw_load_page(
+                                        body,
+                                        &bsa,
+                                        &saves,
+                                        &save_thumbs,
+                                        selected,
+                                        load_scroll,
+                                        delete_confirm,
+                                    );
                                 }
                                 OblivionPausePage::Options => {
                                     draw_options_page(body, &bsa, difficulty, layout, selected);
+                                }
+                                OblivionPausePage::Quit if confirming => {
+                                    body.spawn(body_text("Return to the Main Menu?", 16.0, INK_DARK));
+                                    for (index, (label, yes)) in [("Yes", true), ("No", false)].into_iter().enumerate() {
+                                        spawn_menu_button(
+                                            body, &bsa, label, selected == index, true, 240.0, 44.0,
+                                            PauseBtn::ReturnChoice(yes),
+                                        );
+                                    }
                                 }
                                 OblivionPausePage::Quit => {
                                     body.spawn(Node {
@@ -760,6 +984,7 @@ fn draw_load_page(
     save_thumbs: &HashMap<PathBuf, Option<Handle<Image>>>,
     selected: usize,
     scroll: usize,
+    delete_confirm: Option<usize>,
 ) {
     let total = saves.len();
     let max_scroll = total.saturating_sub(LOAD_VISIBLE_ROWS);
@@ -908,16 +1133,60 @@ fn draw_load_page(
         } else {
             foot.spawn(Node::default());
         }
-        spawn_menu_button(
-            foot,
-            bsa,
-            "Back",
-            false,
-            false,
-            160.0,
-            40.0,
-            PauseBtn::BackToMain,
-        );
+        if let Some(_del_idx) = delete_confirm {
+            foot.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(8.0),
+                ..default()
+            })
+            .with_children(|confirm| {
+                confirm.spawn(body_text("Delete this save?", 13.0, STATUS_INK));
+                spawn_menu_button(confirm, bsa, "Yes", true, false, 84.0, 36.0, PauseBtn::DeleteConfirm);
+                spawn_menu_button(confirm, bsa, "Cancel", false, false, 100.0, 36.0, PauseBtn::DeleteCancel);
+            });
+        } else {
+            foot.spawn(Node {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                column_gap: Val::Px(10.0),
+                ..default()
+            })
+            .with_children(|actions| {
+                if !saves.is_empty() {
+                    spawn_menu_button(
+                        actions,
+                        bsa,
+                        "Load",
+                        true,
+                        false,
+                        116.0,
+                        40.0,
+                        PauseBtn::LoadSelected,
+                    );
+                    spawn_menu_button(
+                        actions,
+                        bsa,
+                        LOAD_DELETE_BUTTON_LABEL,
+                        false,
+                        false,
+                        150.0,
+                        40.0,
+                        PauseBtn::DeleteArm,
+                    );
+                }
+                spawn_menu_button(
+                    actions,
+                    bsa,
+                    "Back",
+                    false,
+                    false,
+                    120.0,
+                    40.0,
+                    PauseBtn::BackToMain,
+                );
+            });
+        }
     });
 }
 
@@ -1073,10 +1342,12 @@ fn on_pause_btn_click(
     click: On<PointerClick>,
     btns: Query<(&PauseBtn, Option<&RelativeCursorPosition>)>,
     mut state: ResMut<OblivionPauseState>,
+    mut shared_page: ResMut<nvf_play::pause::Page>,
     mut commands: Commands,
     mut menu: SaveMenu,
     mut photo_ask: Option<ResMut<nvf_play::photo_mode::PhotoRequest>>,
     mut ui_settings: Option<ResMut<OblivionUiSettings>>,
+    frame: Res<FrameCount>,
     mut to_main: MessageWriter<MainMenuRequest>,
     mut exit: MessageWriter<AppExit>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
@@ -1084,6 +1355,12 @@ fn on_pause_btn_click(
     let Ok((btn, rel)) = btns.get(click.entity) else {
         return;
     };
+    if !state.accepts_click(*btn, frame.0) {
+        return;
+    }
+    if state.delete_confirm.is_some() && !matches!(*btn, PauseBtn::DeleteConfirm | PauseBtn::DeleteCancel) {
+        return;
+    }
     match *btn {
         PauseBtn::Main(action) => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
@@ -1092,8 +1369,37 @@ fn on_pause_btn_click(
         PauseBtn::LoadRow(idx) => {
             if let Some((path, _)) = state.saves.get(idx) {
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+                if state.selected == idx {
+                    menu.loads.write(LoadRequest { path: path.clone() });
+                } else {
+                    state.selected = idx;
+                    state.delete_confirm = None;
+                    state.bump();
+                }
+            }
+        }
+        PauseBtn::LoadSelected => {
+            if let Some((path, _)) = state.saves.get(state.selected) {
+                ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
                 menu.loads.write(LoadRequest { path: path.clone() });
             }
+        }
+        PauseBtn::DeleteArm => {
+            if !state.saves.is_empty() {
+                ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+                let idx = state.selected;
+                delete_transition(&mut state.delete_confirm, DeleteAction::Arm(idx));
+                state.bump();
+            }
+        }
+        PauseBtn::DeleteConfirm => {
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+            delete_selected_save(&mut state, &menu.cfg);
+        }
+        PauseBtn::DeleteCancel => {
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
+            delete_transition(&mut state.delete_confirm, DeleteAction::Cancel);
+            state.bump();
         }
         PauseBtn::LoadScroll(delta) => {
             let max_scroll = state.saves.len().saturating_sub(LOAD_VISIBLE_ROWS) as i32;
@@ -1133,11 +1439,21 @@ fn on_pause_btn_click(
         }
         PauseBtn::BackToMain => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-            state.set_page(OblivionPausePage::Main);
+            if state.page == OblivionPausePage::Load
+                && (state.from_main_menu
+                    || matches!(*shared_page, nvf_play::pause::Page::Load { .. }))
+            {
+                *shared_page = nvf_play::pause::Page::Main;
+                state.reset();
+            } else {
+                state.set_page(OblivionPausePage::Main);
+            }
         }
-        PauseBtn::QuitMainMenu => {
+        PauseBtn::QuitMainMenu | PauseBtn::ReturnChoice(_) => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
-            to_main.write(MainMenuRequest);
+            if let Some(request) = state.title_action(*btn, frame.0) {
+                to_main.write(request);
+            }
         }
         PauseBtn::QuitExit => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
@@ -1200,5 +1516,142 @@ mod tests {
         assert_eq!(wrap_selection(4, 1, 5), 0);
         assert_eq!(wrap_selection(2, 1, 5), 3);
         assert_eq!(wrap_selection(0, 1, 0), 0);
+    }
+}
+
+#[cfg(test)]
+mod return_tests {
+    use super::*;
+    use bevy::ecs::system::RunSystemOnce;
+
+    fn quit_menu() -> App {
+        let mut app = App::new();
+        app.add_plugins(nvf_play::pause::PausePlugin)
+            .init_resource::<Assets<Image>>()
+            .init_resource::<SaveConfig>()
+            .init_resource::<FrameCount>()
+            .init_resource::<AccumulatedMouseScroll>()
+            .init_resource::<ButtonInput<KeyCode>>()
+            .add_message::<nvf_play::save::SaveRequest>()
+            .add_message::<LoadRequest>()
+            .add_message::<PlayOblivionUiSfx>()
+            .add_message::<MainMenuRequest>()
+            .insert_resource(Paused(true))
+            .init_resource::<OblivionPauseState>();
+        app.world_mut().resource_mut::<OblivionPauseState>().set_page(OblivionPausePage::Quit);
+        app
+    }
+
+    fn press(app: &mut App, key: KeyCode) {
+        let world = app.world_mut();
+        let mut keys = ButtonInput::default();
+        keys.press(key);
+        world.insert_resource(keys);
+        world.resource_mut::<FrameCount>().0 += 1;
+        world.run_system_once(handle_keys).unwrap();
+    }
+
+    fn requests(app: &App) -> usize {
+        app.world().resource::<Messages<MainMenuRequest>>().len()
+    }
+
+    #[test]
+    fn return_requires_a_separate_confirmation() {
+        let mut app = quit_menu();
+        app.world_mut().resource_mut::<OblivionPauseState>().reset();
+        press(&mut app, KeyCode::ArrowUp);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.world().resource::<OblivionPauseState>().page, OblivionPausePage::Quit);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(requests(&app), 0);
+        assert_eq!(app.world().resource::<OblivionPauseState>().selected, 1);
+    }
+
+    #[test]
+    fn empty_save_list_preserves_quit_focus() {
+        let mut app = quit_menu();
+        let mut state = app.world_mut().resource_mut::<OblivionPauseState>();
+        state.selected = 1;
+        state.clamp_load_scroll();
+        assert_eq!(state.selected, 1);
+    }
+
+    #[test]
+    fn no_and_escape_restore_quit_without_travel() {
+        for key in [KeyCode::Enter, KeyCode::Escape] {
+            let mut app = quit_menu();
+            press(&mut app, KeyCode::Space);
+            press(&mut app, key);
+            let state = app.world().resource::<OblivionPauseState>();
+            assert!(state.title == TitleReturn::Idle);
+            assert_eq!((state.page, state.selected), (OblivionPausePage::Quit, 0));
+            assert_eq!(requests(&app), 0);
+        }
+    }
+
+    #[test]
+    fn keyboard_yes_is_latched_until_close() {
+        let mut app = quit_menu();
+        for key in [KeyCode::Enter, KeyCode::ArrowUp, KeyCode::Enter, KeyCode::Enter] {
+            press(&mut app, key);
+        }
+        assert_eq!(requests(&app), 1);
+        assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+    }
+
+    #[test]
+    fn closing_pause_discards_pending_choice() {
+        let mut app = quit_menu();
+        press(&mut app, KeyCode::Enter);
+        app.world_mut().run_system_once(close_pause).unwrap();
+        let mut state = app.world_mut().resource_mut::<OblivionPauseState>();
+        assert_eq!(state.page, OblivionPausePage::Main);
+        assert!(state.title == TitleReturn::Idle);
+        state.set_page(OblivionPausePage::Quit);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(requests(&app), 0);
+    }
+
+    fn click(world: &mut World, entity: Entity) {
+        use bevy::camera::NormalizedRenderTarget;
+        use bevy::picking::{backend::HitData, events::Pointer, pointer::{Location, PointerId}};
+        world.trigger(PointerClick {
+            entity,
+            pointer: Pointer::new(PointerId::Mouse, Location {
+                target: NormalizedRenderTarget::None { width: 800, height: 600 },
+                position: Vec2::ZERO,
+            }),
+            button: PointerButton::Primary,
+            hit: HitData::new(entity, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+    }
+
+    #[test]
+    fn translated_pointer_actions_ignore_stale_and_same_frame_clicks() {
+        let mut app = quit_menu();
+        let world = app.world_mut();
+        let mut button = |label, action| world.spawn((body_text(label, 14.0, INK_DARK), action))
+            .observe(on_pause_btn_click).id();
+        let open = button("Menú principal", PauseBtn::QuitMainMenu);
+        let exit = button("Quitter", PauseBtn::QuitExit);
+        let yes = button("はい", PauseBtn::ReturnChoice(true));
+        let no = button("いいえ", PauseBtn::ReturnChoice(false));
+        world.flush();
+        click(world, open);
+        click(world, yes);
+        world.resource_mut::<FrameCount>().0 += 1;
+        click(world, exit);
+        click(world, no);
+        assert!(world.resource::<Messages<AppExit>>().is_empty());
+        assert!(world.resource::<Messages<MainMenuRequest>>().is_empty());
+        assert!(world.resource::<OblivionPauseState>().title == TitleReturn::Idle);
+        world.resource_mut::<FrameCount>().0 += 1;
+        click(world, open);
+        world.resource_mut::<FrameCount>().0 += 1;
+        click(world, yes);
+        click(world, yes);
+        assert_eq!(requests(&app), 1);
     }
 }

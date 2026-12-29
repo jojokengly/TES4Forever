@@ -173,22 +173,22 @@ pub fn play(
     for name in want {
         // Hover sounds within the menus' gap of the last one are dropped (#8383).
         if is_hover(name) && gap.as_deref_mut().is_some_and(|g| !g.allow(time.elapsed())) {
-            debug!("pipboy sound: {name} dropped (within the hover gap)");
+            crate::__nvf_fast_log_debug!("pipboy sound: {name} dropped (within the hover gap)");
             continue;
         }
         match sounds.get(name) {
             Some(&sound) => {
                 if name == "UIMenuFocus" {
-                    debug!("pipboy sound: {name}");
+                    crate::__nvf_fast_log_debug!("pipboy sound: {name}");
                 } else {
-                    info!("pipboy sound: {name}");
+                    crate::__nvf_fast_log_info!("pipboy sound: {name}");
                 }
                 out.write(PlaySound { sound, at: None });
             }
             None if nvf_assets::data::oblivion_game() && name == "UIPipBoyStatic" => {
-                debug!("pipboy sound: {name} absent on Oblivion");
+                crate::__nvf_fast_log_debug!("pipboy sound: {name} absent on Oblivion");
             }
-            None => warn!("pipboy sound: no SOUN {name}"),
+            None => crate::__nvf_fast_log_warn!("pipboy sound: no SOUN {name}"),
         }
     }
 }

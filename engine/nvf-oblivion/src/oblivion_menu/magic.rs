@@ -9,7 +9,7 @@
 use super::assets::{magic_effect_icon_path, paths, spawn_bsa_bg_layer, spawn_bsa_image, OblivionBsaAssets};
 use super::style::{
     body_text, spawn_bsa_popup_card, spawn_bsa_popup_divider, spawn_bsa_scrollbar,
-    spawn_bsa_tab_icon_tile, spawn_bsa_title_banner, OblivionUiKit, CRIMSON, INK_BODY, INK_DARK,
+    spawn_bsa_tab_icon_tile, spawn_bsa_title_banner, OblivionUiKit, CRIMSON, INK_DARK,
     INK_MUTED, INK_ROYAL_BLUE, MAGICKA_BLUE, ROW_ALT, ROW_SELECTED,
 };
 use super::OblivionMenuCache;
@@ -236,6 +236,9 @@ pub fn read_snapshot(
 
     for id in ids {
         if let Some(sp) = cache.magic.spells.get(&id) {
+            if !sp.spell_type.is_player_castable() {
+                continue;
+            }
             let (school, base_cost) = spell_dominant_school_and_base_cost(sp, &cache.magic);
             let skill_val = ch_ref.skill(school.as_skill());
             let cost = scaled_spell_cost(base_cost, skill_val).round() as u32;
@@ -415,6 +418,9 @@ pub fn draw_bsa(
         filtered.len()
     };
     const VISIBLE: usize = 8;
+    if filter != MagicFilter::ActiveEffects {
+        p.spawn((super::list_window::Spells(snap.clone()), Node { display: Display::None, ..default() }));
+    }
     let clamped_sel = selected.min(total.saturating_sub(1));
     let max_start = total.saturating_sub(VISIBLE);
     let start = if clamped_sel >= VISIBLE {
@@ -422,17 +428,6 @@ pub fn draw_bsa(
     } else {
         0
     };
-    let scroll_frac = if max_start == 0 {
-        0.0
-    } else {
-        start as f32 / max_start as f32
-    };
-    let vis_frac = if total == 0 {
-        1.0
-    } else {
-        (VISIBLE as f32 / total as f32).min(1.0)
-    };
-
     p.spawn(Node {
         width: Val::Percent(100.0),
         flex_grow: 1.0,
@@ -470,10 +465,12 @@ pub fn draw_bsa(
                         ));
                     });
                 } else {
-                    for (i, eff) in snap.active_effects.iter().enumerate().skip(start).take(VISIBLE)
+                    for (i, eff) in snap.active_effects.iter().enumerate()
                     {
                         list.spawn((
+                            super::list_window::ListRow(i),
                             Node {
+                                display: if (start..start + VISIBLE).contains(&i) { Display::Flex } else { Display::None },
                                 width: Val::Percent(100.0),
                                 height: Val::Px(40.0),
                                 flex_direction: FlexDirection::Row,
@@ -537,7 +534,7 @@ pub fn draw_bsa(
                     empty.spawn(body_text("No known spells in this category.", 15.5, INK_MUTED));
                 });
             } else {
-                for (idx, sp) in filtered.iter().enumerate().skip(start).take(VISIBLE) {
+                for (idx, sp) in filtered.iter().enumerate() {
                     let is_sel = idx == clamped_sel;
                     let is_active = active_spell == Some(sp.id);
                     let eq_bg = if is_active {
@@ -548,7 +545,9 @@ pub fn draw_bsa(
                     let has_eq_tex = eq_bg.is_some();
 
                     list.spawn((
+                        super::list_window::ListRow(idx),
                         Node {
+                            display: if (start..start + VISIBLE).contains(&idx) { Display::Flex } else { Display::None },
                             width: Val::Percent(100.0),
                             height: Val::Px(42.0),
                             position_type: PositionType::Relative,
@@ -616,7 +615,7 @@ pub fn draw_bsa(
             }
         });
 
-        spawn_bsa_scrollbar(area, bsa, scroll_frac, vis_frac);
+        spawn_bsa_scrollbar(area, bsa, total, VISIBLE, start);
     });
 
     // 3. Footer line matching `ref_16` & `ref_17`.
@@ -663,74 +662,55 @@ pub fn draw_bsa(
     });
 }
 
+/// Width in logical pixels of the Classic floating spell tooltip card.
+pub const SPELL_POPUP_WIDTH_PX: f32 = 290.0;
+
 /// Floating right-side spell tooltip popup (`MAGIC_POPUP_BG`) anchored close to the
-/// selected spell row (`ref_16.jpg` / `D125`).
+/// measured right edge of the parchment book (`ref_16.jpg` / `D125`).
 pub fn draw_spell_popup(
     root: &mut ChildSpawnerCommands,
     bsa: &OblivionBsaAssets,
     snap: &MagicSnapshot,
     spell: &SpellRow,
     is_active: bool,
+    left: Val,
 ) {
-    spawn_bsa_popup_card(root, bsa, 290.0, Val::Percent(46.0), Val::Percent(18.0), |pop| {
-        if spell.effect_lines.is_empty() {
-            pop.spawn(body_text(&spell.summary, 14.5, INK_BODY));
-        } else {
-            for eff in spell.effect_lines.iter().take(6) {
-                pop.spawn(Node {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::Center,
-                    column_gap: Val::Px(8.0),
-                    ..default()
-                })
-                .with_children(|row| {
-                    if let Some(h) = bsa.peek(eff.icon_path) {
-                        spawn_bsa_image(row, h, Val::Px(28.0), Val::Px(28.0), Color::WHITE);
-                    }
-                    row.spawn(body_text(&eff.text, 14.5, INK_DARK));
-                });
-            }
-        }
-
-        spawn_bsa_popup_divider(pop, bsa);
-
-        pop.spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::SpaceBetween,
-            align_items: AlignItems::Center,
-            ..default()
-        })
-        .with_children(|meta| {
-            meta.spawn(body_text(
-                format!("{} | {}", spell.school.name(), spell.mastery.name()),
-                12.0,
-                MAGICKA_BLUE,
-            ));
-            meta.spawn(body_text(
-                format!("{} MP | {}", spell.cost, spell.range_label()),
-                12.0,
-                INK_ROYAL_BLUE,
-            ));
-        });
-
-        if !snap.can_afford(spell.cost) {
-            pop.spawn(Node {
-                width: Val::Percent(100.0),
-                justify_content: JustifyContent::Center,
-                padding: UiRect::top(Val::Px(4.0)),
-                ..default()
-            })
-            .with_children(|warn| {
-                warn.spawn(body_text("You don't have enough Magicka", 13.0, CRIMSON));
+    spawn_bsa_popup_card(root, bsa, SPELL_POPUP_WIDTH_PX, left, Val::Percent(18.0), |pop| {
+        use super::list_window::{EffectSlot, SpellInfo, Warning};
+        let field = |key: SpellInfo, size, color| {
+            let text = key.text(spell, is_active);
+            (key, body_text(text, size, color))
+        };
+        for i in 0..6 {
+            let line = spell.effect_lines.get(i);
+            pop.spawn((EffectSlot(i), Node {
+                display: if i == 0 || line.is_some() { Display::Flex } else { Display::None },
+                align_items: AlignItems::Center, column_gap: px(8), ..default()
+            })).with_children(|row| {
+                let h = line.and_then(|l| bsa.peek(l.icon_path));
+                row.spawn((EffectSlot(i), Node {
+                    display: if h.is_some() { Display::Flex } else { Display::None },
+                    width: px(28), height: px(28), ..default()
+                }, ImageNode::new(h.unwrap_or_default()), Pickable::IGNORE));
+                row.spawn(field(SpellInfo::Effect(i), 14.5, INK_DARK));
             });
         }
-
-        let status = if is_active {
-            "Active Spell  |  H:\u{00A0}Hotkeys"
-        } else {
-            "Enter / Click:\u{00A0}Set Active  |  H:\u{00A0}Hotkeys"
-        };
-        pop.spawn(body_text(status, 10.5, INK_MUTED));
+        spawn_bsa_popup_divider(pop, bsa);
+        pop.spawn(Node {
+            width: percent(100), justify_content: JustifyContent::SpaceBetween,
+            align_items: AlignItems::Center, ..default()
+        }).with_children(|meta| {
+            meta.spawn(field(SpellInfo::School, 12., MAGICKA_BLUE));
+            meta.spawn(field(SpellInfo::Cost, 12., INK_ROYAL_BLUE));
+        });
+        pop.spawn((Warning, Node {
+            display: if snap.can_afford(spell.cost) { Display::None } else { Display::Flex },
+            width: percent(100), justify_content: JustifyContent::Center,
+            padding: UiRect::top(px(4)), ..default()
+        })).with_children(|warn| {
+            warn.spawn(body_text("You don't have enough Magicka", 13., CRIMSON));
+        });
+        pop.spawn(field(SpellInfo::Status, 10.5, INK_MUTED));
     });
 }
 

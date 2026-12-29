@@ -252,7 +252,7 @@ impl Session {
 
     fn begin_leaving(&mut self, now: f32, why: &'static str) {
         if self.leaving.is_none() {
-            info!("blackjack: leaving ({why})");
+            crate::__nvf_fast_log_info!("blackjack: leaving ({why})");
             self.leaving = Some((now, why));
             self.help = None;
         }
@@ -449,7 +449,7 @@ impl Plugin for BlackjackPlugin {
         let steps = match std::env::var("NVF_PLAY_TEST_BLACKJACK").map(|v| parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_BLACKJACK: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_BLACKJACK: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
@@ -492,13 +492,13 @@ fn run_aid(
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     aid.steps.retain(|(t, _)| *t > now);
     for (_, step) in due {
-        info!("test aid NVF_PLAY_TEST_BLACKJACK: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_BLACKJACK: {step:?}");
         match step {
             AidStep::Seed(s) => aid.seed = Some(s),
             AidStep::Chips(casino, n) => {
                 let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { continue };
                 let Some(chip) = fnv_game::casino::chip(&rt.game, FormId(casino)) else {
-                    warn!("blackjack: {casino:08X} is not a casino with a chip");
+                    crate::__nvf_fast_log_warn!("blackjack: {casino:08X} is not a casino with a chip");
                     continue;
                 };
                 with_world(rt, &mut sim, |rt| {
@@ -510,7 +510,7 @@ fn run_aid(
                         let _ = rt.game.world.remove_item(FormId::PLAYER_REF, chip, have - n);
                     }
                 });
-                info!("blackjack: the player carries {n} of {chip}");
+                crate::__nvf_fast_log_info!("blackjack: the player carries {n} of {chip}");
             }
             AidStep::Earnings(casino, n) => {
                 let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { continue };
@@ -551,7 +551,7 @@ fn scripts_open(script: Option<ResMut<ScriptState>>, state: Res<State<PlayState>
     if let Some(r) = rt.game.blackjack_requests.pop() {
         match r.table.zip(sim.as_deref()).and_then(|(t, sim)| crate::poker_tables::casino_of(sim, t)) {
             Some(casino) => {
-                info!("blackjack: {:?} is a poker table: poker at {}", r.table, casino.title());
+                crate::__nvf_fast_log_info!("blackjack: {:?} is a poker table: poker at {}", r.table, casino.title());
                 poker.write(crate::poker::OpenPoker { casino, table: r.table });
             }
             None => {
@@ -596,11 +596,11 @@ fn open(
     let Some(OpenBlackjack(r)) = requests.read().last().copied() else { return };
     stats.asked += 1;
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
-        info!("blackjack: request for {} ignored, the player is not in the world", r.casino);
+        crate::__nvf_fast_log_info!("blackjack: request for {} ignored, the player is not in the world", r.casino);
         return;
     }
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else {
-        warn!("blackjack: scripts are not running; the table needs the game's rules");
+        crate::__nvf_fast_log_warn!("blackjack: scripts are not running; the table needs the game's rules");
         return;
     };
     let def = rt.game.data.casinos.get(&r.casino).cloned();
@@ -613,7 +613,7 @@ fn open(
         (rules::opening(&rt.game, r.casino, chips, max_winnings), chips)
     });
     let (Some(def), Some(chip)) = (def, chip) else {
-        warn!("blackjack: {} is not a casino with a chip", r.casino);
+        crate::__nvf_fast_log_warn!("blackjack: {} is not a casino with a chip", r.casino);
         return;
     };
     // At a shared table a player without chips may still watch (joining needs them).
@@ -625,7 +625,7 @@ fn open(
     if let Err(why) = opening {
         stats.refused += 1;
         let line = refusal_line(why, &def.name, &chip_name);
-        info!("blackjack: {} refused ({why:?}, {chips} chips): on screen: {line:?}", def.name);
+        crate::__nvf_fast_log_info!("blackjack: {} refused ({why:?}, {chips} chips): on screen: {line:?}", def.name);
         if let Some(c) = corner.as_deref_mut() {
             c.push(line.into());
         }
@@ -642,10 +642,10 @@ fn open(
     if !shared {
         table.luck_tilt = with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
     }
-    info!("blackjack: Luck tilt {:+.2} (casino-luck.md)", table.luck_tilt);
+    crate::__nvf_fast_log_info!("blackjack: Luck tilt {:+.2} (casino-luck.md)", table.luck_tilt);
     table.stack(&std::mem::take(&mut aid.stack));
     let earnings = rt.game.player.casino_earnings.get(&r.casino).copied().unwrap_or(0);
-    info!(
+    crate::__nvf_fast_log_info!(
         "blackjack: open at {} ({}): bets {} to {}, {} decks shuffled at {:.0}%, blackjack pays {}, dealer {} soft 17; {chips} {chip_name}s, earnings {earnings} of {max_winnings}",
         def.name,
         r.casino,
@@ -659,21 +659,21 @@ fn open(
     rt.game.open_menu(MENU_BLACKJACK);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
     if let Some(h) = &help {
-        info!("blackjack: help message {} {:?} shown (first use)", rules::HELP_MESSAGE, h.title);
+        crate::__nvf_fast_log_info!("blackjack: help message {} {:?} shown (first use)", rules::HELP_MESSAGE, h.title);
     }
     let bet = table.clamp_bet(r.min_bet, chips);
     let table_ref = crate::roulette::world_table(&sim, play.as_deref(), r.table, def.table_model.as_deref(), "blackjack");
     let coop = shared.then(|| {
         let id = r.table.map_or(r.casino.0, |t| t.0);
         net.arrive(id, r.casino.0, r.min_bet, r.max_bet, chips);
-        info!("blackjack: at the shared table {id:08X}: watching until joined or dealt in");
+        crate::__nvf_fast_log_info!("blackjack: at the shared table {id:08X}: watching until joined or dealt in");
         let mut c = Coop::new(id, tables.as_deref().and_then(|t| t.me).unwrap_or(0));
         c.names = tables.as_deref().map(|t| t.names.keys().map(|&p| (p, t.name(p))).collect()).unwrap_or_default();
         c
     });
     match table_ref {
-        Some(t) => info!("blackjack: at the table {t} in the world (asked by {:?})", r.table),
-        None => info!("blackjack: no blackjack table near in the world; the menu draws its table alone"),
+        Some(t) => crate::__nvf_fast_log_info!("blackjack: at the table {t} in the world (asked by {:?})", r.table),
+        None => crate::__nvf_fast_log_info!("blackjack: no blackjack table near in the world; the menu draws its table alone"),
     }
     let watch_line = (shared && chips == 0).then(|| refusal_line(Closed::NoChips, &def.name, &chip_name));
     screen.0 = Some(Session {
@@ -828,7 +828,7 @@ fn apply(
         match cmd {
             BlackjackInput::CloseHelp => {
                 if s.help.take().is_some() {
-                    info!("blackjack: help message closed");
+                    crate::__nvf_fast_log_info!("blackjack: help message closed");
                 }
                 continue;
             }
@@ -876,7 +876,7 @@ fn apply(
                 match s.table.deal(bet, chips) {
                     Ok(events) => dealt(s, events, bet, chips, now, &mut stats, rt, &mut sim),
                     Err(Refusal::Chips) => s.status = Some(trf("You don't have enough {chip}s.", &[("chip", &s.chip_name)])),
-                    Err(e) => info!("blackjack: deal refused ({e:?})"),
+                    Err(e) => crate::__nvf_fast_log_info!("blackjack: deal refused ({e:?})"),
                 }
             }
             BlackjackInput::Play(a) if !s.betting() => {
@@ -888,11 +888,11 @@ fn apply(
                             take_chips(rt, &mut sim, s, bet);
                         }
                         let hand = s.table.active;
-                        info!("blackjack: {} (hand {})", a.name(), hand + 1);
+                        crate::__nvf_fast_log_info!("blackjack: {} (hand {})", a.name(), hand + 1);
                         let t = now.max(s.busy_until);
                         schedule(s, events, t, &mut stats, rt, &mut sim);
                     }
-                    Err(e) => info!("blackjack: {} refused ({e:?})", a.name()),
+                    Err(e) => crate::__nvf_fast_log_info!("blackjack: {} refused ({e:?})", a.name()),
                 }
             }
             _ => {}
@@ -917,7 +917,7 @@ fn dealt(s: &mut Session, events: Vec<Event>, bet: u32, chips: u32, now: f32, st
     take_chips(rt, sim, s, bet);
     rt.game.count_stat(fnv_game::misc_stats::BLACKJACK_GAMES_PLAYED, 1.0);
     stats.rounds += 1;
-    info!("blackjack: round {}: bet {bet} of {chips} chips", s.table.rounds);
+    crate::__nvf_fast_log_info!("blackjack: round {}: bet {bet} of {chips} chips", s.table.rounds);
     schedule(s, events, t, stats, rt, sim);
 }
 
@@ -1007,13 +1007,13 @@ fn follow(
     if !Tables::in_session(tables.as_deref()) {
         // The session is over: a bet taken for a hand not settled is given back.
         let back = refund(rt, &mut sim, s);
-        info!("blackjack: the co-op session ended at the table: {back} chips given back");
+        crate::__nvf_fast_log_info!("blackjack: the co-op session ended at the table: {back} chips given back");
         s.status = Some(tr("The connection to the table was lost.").into());
         s.begin_leaving(now, "the co-op session ended");
         return;
     }
     if let Some(why) = net.refused.take() {
-        info!("blackjack: the host turned this player away from the table ({why:?})");
+        crate::__nvf_fast_log_info!("blackjack: the host turned this player away from the table ({why:?})");
         s.status = Some(match why {
             Why::Closed => tr("This table is closed.").into(),
             Why::Full => tr("The table is full.").into(),
@@ -1061,7 +1061,7 @@ fn follow_view(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSt
     // stake back, so the menu is not stuck in it.
     if new_round && s.table.phase == Phase::Playing {
         let back = refund(rt, sim, s);
-        warn!("blackjack: a new hand came before this seat's last was settled: {back} chips given back");
+        crate::__nvf_fast_log_warn!("blackjack: a new hand came before this seat's last was settled: {back} chips given back");
     }
     s.table.rules = view.rules;
     let steps: Vec<Step> = view.seat(me).map(|v| v.steps.clone()).unwrap_or_default();
@@ -1087,7 +1087,7 @@ fn follow_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSt
                 let chips = s.chips;
                 dealt(s, events, *bet, chips, now, stats, rt, sim);
             }
-            Err(e) => warn!("blackjack: a deal told for this seat was refused ({e:?})"),
+            Err(e) => crate::__nvf_fast_log_warn!("blackjack: a deal told for this seat was refused ({e:?})"),
         },
         Step::Act { action, .. } => {
             let bet = s.table.hands.get(s.table.active).map_or(0, |h| h.bet);
@@ -1096,11 +1096,11 @@ fn follow_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSt
                     if matches!(action, Action::Double | Action::Split) {
                         take_chips(rt, sim, s, bet);
                     }
-                    info!("blackjack: {} (hand {})", action.name(), s.table.active + 1);
+                    crate::__nvf_fast_log_info!("blackjack: {} (hand {})", action.name(), s.table.active + 1);
                     let t = now.max(s.busy_until);
                     schedule(s, events, t, stats, rt, sim);
                 }
-                Err(e) => warn!("blackjack: a choice told for this seat ({}) was refused ({e:?})", action.name()),
+                Err(e) => crate::__nvf_fast_log_warn!("blackjack: a choice told for this seat ({}) was refused ({e:?})", action.name()),
             }
         }
         Step::Settle { .. } => match apply_step(&mut s.table, step) {
@@ -1108,7 +1108,7 @@ fn follow_step(s: &mut Session, rt: &mut crate::script::Runtime, sim: &mut SimSt
                 let t = now.max(s.busy_until);
                 schedule(s, events, t, stats, rt, sim);
             }
-            Err(e) => warn!("blackjack: the dealer's turn told for this seat was refused ({e:?})"),
+            Err(e) => crate::__nvf_fast_log_warn!("blackjack: the dealer's turn told for this seat was refused ({e:?})"),
         },
     }
     // The hands are done: the others are awaited.
@@ -1152,18 +1152,18 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
     for e in events {
         match e {
             Event::Shuffled => {
-                info!("blackjack: the shoe is shuffled ({} cards)", s.table.shoe.len());
+                crate::__nvf_fast_log_info!("blackjack: the shoe is shuffled ({} cards)", s.table.shoe.len());
                 s.sounds.push((t, UiEvent::Shuffled));
                 t += SHUFFLE_SECONDS;
             }
             Event::Card { seat, index, card, up } => {
-                info!("blackjack: {} {} card {}: {}", seat_name(seat), ordinal(index), if up { "up" } else { "down" }, card.short());
+                crate::__nvf_fast_log_info!("blackjack: {} {} card {}: {}", seat_name(seat), ordinal(index), if up { "up" } else { "down" }, card.short());
                 s.shown.push(Shown { seat, index, card, since: t });
                 s.sounds.push((t, UiEvent::CardDealt));
                 t += DEAL_GAP;
             }
             Event::Split => {
-                info!("blackjack: split");
+                crate::__nvf_fast_log_info!("blackjack: split");
                 if let Some(c) = s.shown.iter_mut().find(|c| c.seat == Seat::Hand(0) && c.index == 1) {
                     c.seat = Seat::Hand(1);
                     c.index = 0;
@@ -1173,13 +1173,13 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                 t += DEAL_GAP;
             }
             Event::Reveal(card) => {
-                info!("blackjack: the dealer turns over {}", card.short());
+                crate::__nvf_fast_log_info!("blackjack: the dealer turns over {}", card.short());
                 s.reveal = Some(t);
                 s.sounds.push((t, UiEvent::CardFlipped));
                 t += REVEAL_SECONDS + REVEAL_PAUSE;
             }
-            Event::Active(h) => info!("blackjack: playing hand {}", h + 1),
-            Event::HandOver { hand, outcome } => info!("blackjack: hand {} {}", hand + 1, outcome.name()),
+            Event::Active(h) => crate::__nvf_fast_log_info!("blackjack: playing hand {}", h + 1),
+            Event::HandOver { hand, outcome } => crate::__nvf_fast_log_info!("blackjack: hand {} {}", hand + 1, outcome.name()),
             Event::Settled { outcomes, dealer, net } => {
                 if let Some(natural) = won(&outcomes) {
                     s.wins.push((t, natural));
@@ -1196,7 +1196,7 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                 let level = rules::winnings_level(s.earnings, s.max_winnings);
                 let line = result_line(&outcomes, dealer, net);
                 let names: Vec<&str> = outcomes.iter().map(|(o, _)| o.name()).collect();
-                info!("blackjack: round {} over: {} (dealer {dealer}); paid {paid}, net {net}; {} chips, earnings {} (level {level}); on screen: {line:?}", s.table.rounds, names.join(", "), s.chips, s.earnings);
+                crate::__nvf_fast_log_info!("blackjack: round {} over: {} (dealer {dealer}); paid {paid}, net {net}; {} chips, earnings {} (level {level}); on screen: {line:?}", s.table.rounds, names.join(", "), s.chips, s.earnings);
                 stats.net += net;
                 match net.cmp(&0) {
                     std::cmp::Ordering::Greater => stats.won += 1,
@@ -1214,7 +1214,7 @@ fn schedule(s: &mut Session, events: Vec<Event>, mut t: f32, stats: &mut Blackja
                 // No Casino Bans: never banned at the max winnings [design: docs/design/tweaks.md].
                 if rules::bans_at_max(&rt.game.tweaks, s.earnings, s.max_winnings) {
                     stats.banned += 1;
-                    info!("blackjack: the earnings reached {} at {}: banned", s.max_winnings, s.def.name);
+                    crate::__nvf_fast_log_info!("blackjack: the earnings reached {} at {}: banned", s.max_winnings, s.def.name);
                     s.banned_at = Some(t);
                 }
             }
@@ -1296,7 +1296,7 @@ fn step(time: AidTime, mut screen: ResMut<BlackjackScreen>, mut next: ResMut<Nex
     }
     if let Some((since, why)) = s.leaving {
         if now - since >= LEAVE_SECONDS {
-            info!("blackjack: closed ({why})");
+            crate::__nvf_fast_log_info!("blackjack: closed ({why})");
             next.set(PlayState::Playing);
         }
     }
@@ -1309,7 +1309,7 @@ fn close(mut screen: ResMut<BlackjackScreen>, mut script: Option<ResMut<ScriptSt
         if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
             let back = refund(rt, &mut sim, &mut s);
             if back > 0 {
-                info!("blackjack: the menu closed in a hand: {back} chips given back");
+                crate::__nvf_fast_log_info!("blackjack: the menu closed in a hand: {back} chips given back");
             }
         }
         net.leave();
@@ -1320,7 +1320,7 @@ fn close(mut screen: ResMut<BlackjackScreen>, mut script: Option<ResMut<ScriptSt
             c.push(refusal_line(Closed::Banned, &s.def.name, &s.chip_name).into());
         }
     }
-    info!("blackjack: closed at {}: {} rounds, {} chips, earnings {}", s.def.name, s.table.rounds, s.chips, s.earnings);
+    crate::__nvf_fast_log_info!("blackjack: closed at {}: {} rounds, {} chips, earnings {}", s.def.name, s.table.rounds, s.chips, s.earnings);
     if let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) {
         if rt.game.menu == Some(MENU_BLACKJACK) {
             rt.game.close_menu();
@@ -1333,7 +1333,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<BlackjackStats>) {
         return;
     }
     let s = &*stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "blackjack summary: {} asked, {} opened ({} refused); {} rounds: {} won, {} lost, {} pushed, {} naturals; net {}; {} bans",
         s.asked, s.opened, s.refused, s.rounds, s.won, s.lost, s.pushed, s.naturals, s.net, s.banned
     );

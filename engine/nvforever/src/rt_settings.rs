@@ -259,7 +259,7 @@ pub(crate) fn room_scales() -> (f32, f32) {
     *SCALES.get_or_init(|| {
         let scales = room_scales_with(crate::dev_aids::var);
         if let Some(words) = room_scales_words(scales, crate::dev_aids::var) {
-            info!("{words}");
+            crate::__nvf_fast_log_info!("{words}");
         }
         scales
     })
@@ -329,7 +329,7 @@ static CHOICE: OnceLock<Choice> = OnceLock::new();
 /// another choice is said and ignored: the rows take effect at the next start.
 pub(crate) fn set(choice: Choice) {
     if CHOICE.set(choice).is_err() && CHOICE.get() != Some(&choice) {
-        warn!("ray-traced lighting: already fixed for this run; the setting takes effect at the next start");
+        crate::__nvf_fast_log_warn!("ray-traced lighting: already fixed for this run; the setting takes effect at the next start");
     }
 }
 
@@ -396,7 +396,7 @@ pub(crate) fn contact_ao(var: impl FnOnce(&str) -> Option<String>) -> nvf_assets
         Some("replace") => ContactAo::Replace,
         Some("stack") => ContactAo::Stack,
         Some(value) => {
-            warn!("{CONTACT_AO_AID}={value:?} is unknown, using darker");
+            crate::__nvf_fast_log_warn!("{CONTACT_AO_AID}={value:?} is unknown, using darker");
             ContactAo::Darker
         }
     }
@@ -551,7 +551,7 @@ fn hear_known_crash(info: Option<Res<RenderAdapterInfo>>, device: Option<Res<Ren
     let (Some(info), Some(device)) = (info, device) else { return };
     *done = true;
     if let Some(line) = hear_at_start(crate::rtgi_volume::driver_rule(&info), has_ray_queries(device.wgpu_device())) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 

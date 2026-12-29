@@ -31,17 +31,7 @@ use crate::locomotion::{simulate, walk_test_at, walk_test_period, ClipSet, Locom
 use crate::weapons::{Stance, WeaponHold, WeaponMode};
 use fnv_actor::weapon::AnimType;
 
-/// How placed actors are posed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
-pub enum ActorPose {
-    /// The skeleton's bind pose, frozen (`--actor-pose bind`).
-    Bind,
-    /// The skeleton's locomotion clips (`locomotion.rs`): the idle in a loop while an
-    /// actor stands; the default since 2026-10-09 (owner decision,
-    /// docs/design/static-actors.md).
-    #[default]
-    Idle,
-}
+pub use nvf_cli::ActorPose;
 
 /// `--actor-walk-test`: speed (units/s) and how far from the start position (game units;
 /// 0 = any distance) actors take part.
@@ -212,7 +202,7 @@ impl ActorWorld {
                     copy.height = app.height;
                     app = copy;
                 }
-                Err(e) => warn!("appearance: BaseCopyFaceGenFrom source {src:08X} of {base:08X}: {e}"),
+                Err(e) => crate::__nvf_fast_log_warn!("appearance: BaseCopyFaceGenFrom source {src:08X} of {base:08X}: {e}"),
             }
         }
         let morphs = self.faces.lock().ok().and_then(|f| f.get(&reference).cloned());
@@ -234,7 +224,7 @@ impl ActorWorld {
             match at.ok().and_then(|a| a.facegen) {
                 Some(f) => (f.fggs, f.fgga),
                 None => {
-                    warn!("appearance: MatchFaceGeometry source {r} has no face to match");
+                    crate::__nvf_fast_log_warn!("appearance: MatchFaceGeometry source {r} has no face to match");
                     return;
                 }
             }
@@ -270,7 +260,7 @@ impl Anims {
     pub fn clip_set_stance(&self, ctx: &mut impl ClipSource, skeleton: &str, skel: &PreparedSkeleton, body: Body, stance: &'static str) -> Option<Arc<ClipSet>> {
         self.set_or_load((fnv_vfs::normalize(skeleton), body, stance), || {
             let (set, line) = ClipSet::load_stance(ctx, skeleton, skel, body, stance);
-            info!("actor locomotion: {line}");
+            crate::__nvf_fast_log_info!("actor locomotion: {line}");
             set.clips.contains_key(&Move::Idle).then(|| Arc::new(set))
         })
     }
@@ -282,7 +272,7 @@ impl Anims {
         let stances: &[&str] = if alert { &[crate::locomotion::STANCE, crate::locomotion::ALERT_STANCE] } else { &[crate::locomotion::STANCE] };
         self.set_or_load((fnv_vfs::normalize(skeleton), body, if alert { "hurt-alert" } else { "hurt" }), || {
             let (set, line) = ClipSet::load_hurt(ctx, skeleton, skel, base, stances)?;
-            info!("actor locomotion: {line}");
+            crate::__nvf_fast_log_info!("actor locomotion: {line}");
             Some(Arc::new(set))
         })
     }
@@ -305,7 +295,7 @@ impl Anims {
                 .collect();
             let set = ClipSet::swim_from(stances, calm);
             if set.is_some() {
-                info!("actor locomotion (swimming): {}", lines.join(" | "));
+                crate::__nvf_fast_log_info!("actor locomotion (swimming): {}", lines.join(" | "));
             }
             set.map(Arc::new)
         })
@@ -322,7 +312,7 @@ impl Anims {
             let (stance, line) = ClipSet::load_stance(ctx, skeleton, skel, Body::Male, crate::locomotion::ALERT_STANCE);
             let set = ClipSet::alert_from(stance, calm);
             if set.is_some() {
-                info!("actor locomotion (alert stance): {line}");
+                crate::__nvf_fast_log_info!("actor locomotion (alert stance): {line}");
             }
             set.map(Arc::new)
         })
@@ -336,11 +326,11 @@ impl Anims {
         }
         let s = match Stance::load(ctx, skeleton, skel, prefix) {
             Ok((s, line)) => {
-                info!("actor weapons: {line}");
+                crate::__nvf_fast_log_info!("actor weapons: {line}");
                 Some(Arc::new(s))
             }
             Err(e) => {
-                warn!("actor weapons: {prefix}: {e}");
+                crate::__nvf_fast_log_warn!("actor weapons: {prefix}: {e}");
                 None
             }
         };
@@ -533,39 +523,48 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         // B34 Layer #2: In Oblivion, choose the sex + FaceGen-age face diffuse & normal map
         // (`head<race><f|m><10..60>.dds` + `_n.dds`) when present in VFS, falling back cleanly
         // to the race's base head diffuse when a race has no age variants (Khajiit/Dremora).
-        let tes4_face_tex = if world.actors.tes4 && p.role == "head:head" {
+        let (tes4_face_tex, tes4_face_norm) = if world.actors.tes4 && p.role == "head:head" {
             let base_face = p
                 .texture
                 .as_deref()
                 .or_else(|| part.shapes.iter().find(|s| !s.cap && s.is_skin()).and_then(|s| s.base_texture()));
-            base_face.map(|base| {
-                let combined_fg = shape.as_ref().map(|sh| fnv_actor::records::FaceGen {
-                    fggs: sh.fggs.clone(),
-                    fgga: sh.fgga.clone(),
-                    fgts: fgts.map_or_else(Vec::new, |s| s.to_vec()),
-                });
-                let age = {
-                    let mut cache = world.facegen.lock().expect("facegen cache");
-                    let ctl_age = cache.oblivion_age_control(&ctx.models.data);
-                    fnv_actor::oblivion_facegen::estimate_oblivion_face_age(
-                        combined_fg.as_ref().or(a.facegen.as_ref()),
-                        ctl_age,
-                    )
-                };
-                fnv_actor::oblivion_facegen::resolve_oblivion_face_texture(
-                    base,
-                    a.female,
-                    age,
-                    |v| ctx.models.data.vfs.exists(v),
-                )
-                .0
-            })
+            match base_face {
+                Some(base) => {
+                    let combined_fg = shape.as_ref().map(|sh| fnv_actor::records::FaceGen {
+                        fggs: sh.fggs.clone(),
+                        fgga: sh.fgga.clone(),
+                        fgts: fgts.map_or_else(Vec::new, |s| s.to_vec()),
+                    });
+                    let age = {
+                        let mut cache = world.facegen.lock().expect("facegen cache");
+                        let ctl_age = cache.oblivion_age_control(&ctx.models.data);
+                        fnv_actor::oblivion_facegen::estimate_oblivion_face_age(
+                            combined_fg.as_ref().or(a.facegen.as_ref()),
+                            ctl_age,
+                        )
+                    };
+                    let (diff, norm) = fnv_actor::oblivion_facegen::resolve_oblivion_face_texture(
+                        base,
+                        a.female,
+                        age,
+                        |v| ctx.models.data.vfs.exists(v),
+                    );
+                    (Some(diff), norm)
+                }
+                None => (None, None),
+            }
         } else {
-            None
+            (None, None)
         };
         if let Some(t) = tes4_face_tex.as_deref().or(p.texture.as_deref()) {
             for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
-                materials[i] = ctx.material_with_texture(&p.model, &part, i, t);
+                materials[i] = ctx.material_with_texture_and_normal(
+                    &p.model,
+                    &part,
+                    i,
+                    t,
+                    tes4_face_norm.as_deref(),
+                );
             }
         }
         let (worn_skin, skin_lookup) = skin_textures(&part, p.texture.as_deref(), p.role == "armor", |t| a.worn_skin_texture(t));
@@ -595,10 +594,8 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                 }
             }
         }
-        // The head's mesh is open at the eyes and the mouth, and the parts behind cast no
-        // shadow (`is_internal_head_part`): its inside closes the openings in the shadow
-        // maps (#5423). Before the tint, whose copy keeps it.
-        if p.role == "head:head" {
+        // [design] Keep backface culling for TES4 head shadows under point lights.
+        if p.role == "head:head" && !world.actors.tes4 {
             let mut cache = world.facegen.lock().expect("facegen cache");
             for (i, _) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
                 materials[i] = cache.shadow_closed(&mut ctx.models.materials, &materials[i]);
@@ -620,6 +617,12 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                         }
                     }
                 }
+            }
+        }
+        if world.actors.tes4 && p.role == "hair" {
+            if let Some(len) = a.hair_length.filter(|&v| v > 1e-4) {
+                let mut cache = world.facegen.lock().expect("facegen cache");
+                cache.apply_hair_length(ctx, &part, &p.model, &mut meshes, len);
             }
         }
         // Skin: every shape whose diffuse is one of the race's skin textures (the race
@@ -744,7 +747,7 @@ pub fn spawn_body(
         Ok(a) => a,
         Err(e) => {
             stats.unresolved += 1;
-            debug!("actor {reference:08X}: {e}");
+            crate::__nvf_fast_log_debug!("actor {reference:08X}: {e}");
             return None;
         }
     };
@@ -888,7 +891,7 @@ pub fn spawn_creature_body(
         Ok(c) => c,
         Err(e) => {
             stats.creatures_unresolved += 1;
-            debug!("creature {reference:08X}: {e}");
+            crate::__nvf_fast_log_debug!("creature {reference:08X}: {e}");
             return None;
         }
     };
@@ -942,12 +945,12 @@ pub fn spawn_creature_body(
         }
         if first_creature_report(base, path) {
             let on = skel.names.get(bone).cloned().flatten().unwrap_or_default();
-            info!("creature parts: {} ({base:08X}): {path} plays its own controllers on {on}", c.edid.as_deref().unwrap_or(""));
+            crate::__nvf_fast_log_info!("creature parts: {} ({base:08X}): {path} plays its own controllers on {on}", c.edid.as_deref().unwrap_or(""));
         }
     }
     if !spawned.part_nodes.is_empty() && first_creature_report(base, "") {
         let names: Vec<&str> = spawned.part_nodes.iter().map(|(n, ..)| n.as_str()).collect();
-        info!("creature parts: {} ({base:08X}): part node(s) {} for its clips to drive", c.edid.as_deref().unwrap_or(""), names.join(", "));
+        crate::__nvf_fast_log_info!("creature parts: {} ({base:08X}): part node(s) {} for its clips to drive", c.edid.as_deref().unwrap_or(""), names.join(", "));
     }
     commands.entity(spawned.root).insert((
         Name::new(format!("Creature {reference:08X} {}", c.edid.as_deref().unwrap_or(""))),
@@ -1130,7 +1133,7 @@ pub(crate) fn arm_weapon(
             stats.weapon_missing += 1;
             return None;
         };
-        info!("actor weapons: {reference:08X} {path}: not drawn, its model is one of its own addons the body wears");
+        crate::__nvf_fast_log_info!("actor weapons: {reference:08X} {path}: not drawn, its model is one of its own addons the body wears");
         let skel_parent = skel.parents[stance.weapon_node].unwrap_or(0);
         return Some(finish_hold(WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn, skel_parent), world, reference, player, stats));
     }
@@ -1149,22 +1152,40 @@ pub(crate) fn arm_weapon(
         }
     }
     // Where its shots leave (`npc_combat`): the part's `ProjectileNode`.
-    crate::weapons::spawn_muzzle(commands, spawned, stance.weapon_node, &part, reference);
-    let skel_parent = skel.parents[stance.weapon_node].unwrap_or(0);
+    if let Some(holder) = shapes.mount_holder {
+        commands.entity(holder).insert(crate::weapons::OblivionWeaponMount { reference });
+        if crate::weapons::oblivion_weapon_kind_for_prefix(prefix) == Some(fnv_combat::oblivion::OblivionWeaponKind::Bow) {
+            if let Some(pose) = ctx.models.model(&path).and_then(|model|
+                nvf_oblivion::equipment_pose::ActorBow::new(skel, &model.nodes, part.root))
+            {
+                commands.entity(holder).insert(pose);
+            }
+        }
+        crate::weapons::spawn_muzzle_on(commands, holder, &part, reference);
+    } else {
+        crate::weapons::spawn_muzzle(commands, spawned, stance.weapon_node, &part, reference);
+    }
+    let skel_parent = if shapes.mount_holder.is_some() {
+        stance.weapon_node
+    } else {
+        skel.parents[stance.weapon_node].unwrap_or(0)
+    };
     let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn, skel_parent);
+    hold.mount_holder = shapes.mount_holder;
+    hold.scabbards = shapes.scabbards;
     if !shapes.back.is_empty() || !shapes.gun.is_empty() {
-        info!("actor weapons: {reference:08X} {path}: {} shape(s) on the back, {} gun shape(s) the clips show and hide", shapes.back.len(), shapes.gun.len());
+        crate::__nvf_fast_log_info!("actor weapons: {reference:08X} {path}: {} shape(s) on the back, {} gun shape(s) the clips show and hide", shapes.back.len(), shapes.gun.len());
     }
     // The weapon's own hand models (WEAP BIPL: the power fist's metal hand), drawn as
     // worn parts in place of the bare hand (`fnv_actor::Resolver::resolve_wearing`).
     if !w.addons.is_empty() {
         let models: Vec<&str> = w.addons.iter().filter_map(|a| world.actors.armors.get(a)).filter_map(|a| a.worn[0].as_deref()).collect();
-        info!("actor weapons: {reference:08X} {path}: worn with its hand model(s) {models:?} in place of the bare hand");
+        crate::__nvf_fast_log_info!("actor weapons: {reference:08X} {path}: worn with its hand model(s) {models:?} in place of the bare hand");
     }
     hold.visibility = shapes.visibility;
     hold.back = shapes.back;
     if !shapes.posed.is_empty() {
-        info!("actor weapons: {reference:08X} {path}: {} shape(s) under parts the aim or draw clip moves", shapes.posed.len());
+        crate::__nvf_fast_log_info!("actor weapons: {reference:08X} {path}: {} shape(s) under parts the aim or draw clip moves", shapes.posed.len());
     }
     hold.parts = shapes.posed;
     Some(finish_hold(hold, world, reference, player, stats))

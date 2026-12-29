@@ -24,6 +24,40 @@ macro_rules! eprintln {
     };
 }
 
+#[doc(hidden)]
+#[inline(never)]
+pub(crate) fn __nvf_log(level: bevy::log::Level, args: std::fmt::Arguments<'_>) {
+    match level {
+        bevy::log::Level::ERROR => bevy::log::error!("{args}"),
+        bevy::log::Level::WARN => bevy::log::warn!("{args}"),
+        bevy::log::Level::INFO => bevy::log::info!("{args}"),
+        bevy::log::Level::DEBUG => bevy::log::debug!("{args}"),
+        bevy::log::Level::TRACE => bevy::log::trace!("{args}"),
+    }
+}
+
+macro_rules! __nvf_fast_log_info {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::INFO, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_warn {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::WARN, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_debug {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::DEBUG, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_error {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::ERROR, ::core::format_args!($($arg)+))
+    };
+}
+pub(crate) use {__nvf_fast_log_info, __nvf_fast_log_warn, __nvf_fast_log_debug, __nvf_fast_log_error};
+
 mod activators;
 #[cfg(target_os = "android")]
 mod android;
@@ -45,7 +79,7 @@ mod texture_size;
 // What macOS and iPadOS share (MetalFX) and iPad's UIKit input (apple/).
 #[cfg(apple_metal)]
 mod apple;
-mod fos_start;
+pub use nvf_render_core::fos_start;
 mod reports;
 mod native_crash;
 mod exit_watch;
@@ -73,7 +107,7 @@ mod codemod_gltf_pbr;
 mod codemod_gltf_prep;
 mod codemod_content;
 mod codemod_hud;
-mod codemod_probe;
+pub use nvf_render_core::codemod_probe;
 mod codemod_projectiles;
 mod codemod_vfx;
 mod codemod_vehicles;
@@ -101,10 +135,10 @@ mod actor_groups;
 mod actor_scale;
 mod actors;
 mod attack_anims;
-mod authored_pose;
+pub use nvf_render_core::authored_pose;
 mod cell_buffer;
 mod cell_resets;
-mod cloud_noise;
+pub use nvf_render_core::cloud_noise;
 mod cloud_ground_carve;
 mod cloud_shadows;
 mod medium;
@@ -112,7 +146,7 @@ mod medium_air;
 mod medium_air_compose;
 mod medium_air_grid;
 mod medium_air_local;
-mod mesh_asset_sync;
+pub use nvf_render_core::mesh_asset_sync;
 mod medium_air_light;
 mod volumetric_clouds;
 mod volumetric_clouds_light;
@@ -156,10 +190,10 @@ mod draw_distance;
 mod doors;
 mod emittance;
 mod fade;
-mod face_morphs;
-mod facegen;
+pub use nvf_render_core::face_morphs;
+pub use nvf_render_core::facegen;
 mod flashlight;
-mod flashlight_ini;
+pub use nvf_render_core::flashlight_ini;
 mod eye_adapt;
 mod fog;
 mod haze;
@@ -178,7 +212,7 @@ mod nv_low_latency;
 mod frame_pace;
 mod menu_pace;
 mod frame_telemetry;
-mod blit_warm;
+pub use nvf_render_core::blit_warm;
 mod benchmark;
 mod handoff;
 mod distant_objects;
@@ -192,8 +226,8 @@ mod head_look;
 mod rigid_head_probe;
 mod idles;
 mod light_shadow_casters;
-mod anim_probe;
-mod lamp_probe;
+pub use nvf_render_core::anim_probe;
+pub use nvf_render_core::lamp_probe;
 mod light_shadow_detail;
 mod light_shadows;
 mod lights;
@@ -202,7 +236,7 @@ mod atmo_luts;
 mod cloud_archetypes;
 mod cloud_height;
 mod physical_aerial;
-mod physical_aerial_hook;
+pub use nvf_render_core::physical_aerial_hook;
 mod physical_ibl;
 mod lut;
 mod tone_presets;
@@ -217,7 +251,7 @@ mod pilot;
 mod pilot_frame;
 mod pipeline_gate;
 // Why the renderer is not on Vulkan, said once at start (#7294).
-mod backend_note;
+pub use nvf_render_core::backend_note;
 mod pipeline_disk_cache;
 mod pipeline_prewarm;
 mod lockpick_view;
@@ -228,13 +262,13 @@ mod body_watch;
 #[cfg(feature = "dialogue-model-capture")]
 pub mod dialogue_capture;
 mod terminal_view;
-mod scope_lens;
+pub use nvf_render_core::scope_lens;
 mod scope_view;
 mod poker_view;
 mod slots_view;
 mod caravan_pot;
 mod caravan_view;
-mod card_shape;
+pub use nvf_render_core::card_shape;
 mod fillet_stage;
 mod darts_arm;
 mod darts_world;
@@ -249,14 +283,14 @@ mod drink_stage;
 mod lod;
 mod locomotion;
 mod combat_face;
-mod combat_stance;
+pub use nvf_render_core::combat_stance;
 mod combat_tactics;
 mod console_toggles;
 #[cfg(windows)]
 mod launch_console;
 mod npc_combat;
 mod destroyed;
-mod npc_grenades;
+pub use nvf_render_core::npc_grenades;
 mod npc_stimpaks;
 mod use_weapon;
 mod ui_attach;
@@ -294,7 +328,7 @@ mod rtgi_window;
 mod rt_settings;
 mod rt_shadows;
 mod minimap_render;
-mod refraction;
+pub use nvf_render_core::refraction;
 mod residents;
 mod resurrect;
 mod appearance;
@@ -302,12 +336,12 @@ mod script_look;
 mod script_sequences;
 mod ripples;
 mod settings;
-mod iron_sights;
+pub use nvf_render_core::iron_sights;
 mod head_bob;
 mod view_sway;
 mod weapon_lower;
 mod sprint_view;
-mod third_motion;
+pub use nvf_render_core::third_motion;
 mod setup;
 mod shadow_anchor;
 mod shadow_probe;
@@ -340,7 +374,7 @@ mod surface_buffer;
 mod taa;
 mod fg_presenter;
 mod ffx_api;
-mod fg_ui_layer;
+pub use nvf_render_core::fg_ui_layer;
 mod frame_gen;
 mod fsr;
 mod upscaler;
@@ -376,7 +410,7 @@ mod vats_highlight;
 mod tree;
 mod treelod;
 mod ui_project;
-mod river_flow;
+pub use nvf_render_core::river_flow;
 mod underwater;
 mod underwater_caustics;
 mod vigor_view;
@@ -402,983 +436,7 @@ use std::path::PathBuf;
 use terrain::{TerrainCache, TerrainSettings};
 use world::{game_to_bevy, Streamer, WorldData};
 
-const MASTERS: [&str; 10] = [
-    "FalloutNV.esm",
-    "DeadMoney.esm",
-    "HonestHearts.esm",
-    "OldWorldBlues.esm",
-    "LonesomeRoad.esm",
-    "GunRunnersArsenal.esm",
-    "ClassicPack.esm",
-    "MercenaryPack.esm",
-    "TribalPack.esm",
-    "CaravanPack.esm",
-];
-
-/// NVForever: Fallout: New Vegas on your own game data.
-///
-/// With no argument that chooses a world or a mode it opens on the main menu (as
-/// `--play --menu`). The free-camera explorer needs `--explore`, or `--cell`, `--pos` or
-/// another world argument without `--play`. Without the schema options the schemas are
-/// read from `schemas/` beside the program when it is there (the release archive).
-#[derive(Parser, Clone, Resource)]
-#[command(name = "tes4forever", version, group(clap::ArgGroup::new("pilot_mode").args(["pilot", "pilot_batch", "pilot_follow"])))]
-// What --benchmark-out goes with: a benchmark or a settings sweep.
-#[command(group(clap::ArgGroup::new("benchmark_runs").args(["benchmark", "benchmark_sweep"]).multiple(true)))]
-struct Args {
-    /// On Windows, use the parent terminal or open a console for this game run.
-    #[cfg(windows)]
-    #[arg(long)]
-    console: bool,
-    /// Carries the Android launcher's renderer defaults across an in-app restart.
-    #[cfg(any(target_os = "android", test))]
-    #[arg(id = "android_player_start", long = "android-player-start", hide = true)]
-    _android_player_start: bool,
-    /// The game's folder or its Data folder (read-only). Defaults to $TES4FOREVER_DATA, else
-    /// the folder stored in TES4Forever.ini, else it is asked for (setup.rs). After start-up
-    /// it is always the Data folder.
-    #[arg(long, env = "TES4FOREVER_DATA")]
-    data: Option<PathBuf>,
-    /// Plugins in load order (default: those turned on in NVForever's own plugins.txt in
-    /// its home; with --data, the base game and the DLC masters present).
-    #[arg(long, num_args = 1.., default_values_t = MASTERS.map(String::from))]
-    plugins: Vec<String>,
-    /// A Mod Organizer 2 instance folder: its profile's mods are merged over Data and its
-    /// plugins load, with MO2 closed (issue #1526).
-    #[arg(long, value_name = "INSTANCE")]
-    mo2: Option<PathBuf>,
-    /// The profile in that instance (default: the instance's selected_profile).
-    #[arg(long, value_name = "NAME")]
-    profile: Option<String>,
-    /// An enabled mod folder, lowest priority first. Repeat for each folder. The launcher
-    /// passes these. The game does not read `mod-order.txt`. With neither this nor
-    /// `--no-mod-layers`, every mod folder is a layer in name order, and folder on/off is
-    /// not applied.
-    #[arg(long = "mod-layer")]
-    mod_layers: Vec<PathBuf>,
-    /// Layer none of the launcher's mod folders (used when the launcher has all folders off).
-    #[arg(long)]
-    no_mod_layers: bool,
-    /// Disable all code mods for this run.
-    #[arg(long)]
-    no_codemods: bool,
-    /// Load an extra code-mod folder and allow reloading that folder from the console.
-    #[arg(long, value_name = "FOLDER")]
-    codemod: Option<PathBuf>,
-    /// Enable Code Mods 0.3 live dev mode (file-watcher hot-reload & sandboxed REPL).
-    #[arg(long)]
-    codemod_dev: bool,
-    /// Open Code Mod DevTools on boot when developer mode is enabled (test aid).
-    #[arg(long)]
-    codemod_dev_open: bool,
-    /// Record schema directory.
-    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/fnv"))]
-    esm_schema: PathBuf,
-    /// NIF schema directory.
-    #[arg(long, default_value = concat!(env!("CARGO_MANIFEST_DIR"), "/../../schemas/nif"))]
-    nif_schema: PathBuf,
-    /// Worldspace Editor ID or FormID.
-    #[arg(long, default_value = "WastelandNV")]
-    world: String,
-    /// Start in this exterior cell: Editor ID (e.g. Goodsprings) or "x,y".
-    #[arg(long, default_value = "Goodsprings", allow_hyphen_values = true)]
-    cell: String,
-    /// Start at this game position "x,y,z" instead of above the cell's centre.
-    #[arg(long, allow_hyphen_values = true)]
-    pos: Option<String>,
-    /// Compass heading in degrees (0 north, 90 east).
-    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
-    heading: f32,
-    /// Pitch in degrees (negative looks down).
-    #[arg(long, default_value_t = -10.0, allow_hyphen_values = true)]
-    pitch: f32,
-    /// Cells loaded around the camera's cell in each direction (2: the 5 x 5 cells of
-    /// the game's uGridsToLoad=5, its default and the owner's INI value).
-    #[arg(long, default_value_t = 2)]
-    radius: i32,
-    /// Time of day in hours (0-24). Direct starts default to noon.
-    #[arg(long)]
-    hour: Option<f32>,
-    /// Weather Editor ID or load-order FormID, kept for the whole run (default: the
-    /// weather system's rolls, docs/spec-notes/world.md §6; the parity lab's frames pin it).
-    #[arg(long)]
-    weather: Option<String>,
-    /// During play, fade to this weather Editor ID, hold it briefly, then fade back to --weather
-    /// (a developer aid, dev_aids.rs: a release build does not know the option).
-    #[cfg(any(test, debug_assertions, feature = "dev-aids"))]
-    #[arg(long, requires_all = ["play", "weather"], conflicts_with = "still_sky")]
-    preview_weather: Option<String>,
-    /// Seed of the weather rolls (default: a fixed one, so every run rolls the same).
-    #[arg(long)]
-    weather_seed: Option<u64>,
-    /// A loaded game's weather: shown at the start and kept while the weather system
-    /// lists it (not a pin, unlike --weather).
-    #[arg(skip)]
-    start_weather: Option<String>,
-    /// A loaded game's GameDaysPassed, for the sky alone ([`start_days`]).
-    #[arg(skip)]
-    sky_day: Option<f32>,
-    /// Override the weather's fog distances: "near,far" in game units.
-    #[arg(long)]
-    fog: Option<String>,
-    /// Distant object LOD blocks out to this distance in game units (the game's
-    /// fBlockLoadDistance; default the owner's INI value) [hypothesis: lod.rs]; the
-    /// terrain reaches at least as far. 0 drops only the object blocks: --no-lod turns
-    /// off all distant LOD (terrain, water, objects and trees).
-    #[arg(long, default_value_t = 125_000.0)]
-    lod_distance: f32,
-    /// Distant terrain LOD chunks (and the distant water on them) out to this distance in
-    /// game units, or to --lod-distance when that is larger (default calibrated at one
-    /// pose above Goodsprings, #3055) [observed + hypothesis: lod.rs].
-    #[arg(long, default_value_t = 250_000.0)]
-    lod_terrain_distance: f32,
-    /// Finest terrain LOD (level 4) within this distance (fBlockLoadDistanceLow).
-    #[arg(long, default_value_t = 50_000.0)]
-    lod_near_distance: f32,
-    /// Coarser terrain LOD splits while the camera is nearer than this x its side
-    /// (fSplitDistanceMult).
-    #[arg(long, default_value_t = 1.5)]
-    lod_split: f32,
-    /// Distant trees drawn as billboards out to this distance (fTreeLoadDistance), at most
-    /// --lod-distance: the Tree distance slider's start (a kept or moved slider wins); 0:
-    /// none, whatever the slider.
-    #[arg(long, default_value_t = 40_000.0)]
-    tree_distance: f32,
-    /// Do not draw distant LOD.
-    #[arg(long)]
-    no_lod: bool,
-    /// Draw every room of an interior: no room and portal culling (rooms.rs).
-    #[arg(long)]
-    no_room_culling: bool,
-    /// Occlusion planes hide nothing (rooms.rs, occlusion.rs).
-    #[arg(long)]
-    no_occlusion_planes: bool,
-    /// Use the occlusion planes of exterior cells too (off by default: some poke out of
-    /// their walls and would hide what is seen over them; occlusion.rs).
-    #[arg(long)]
-    occlusion_planes_outdoors: bool,
-    /// Seconds a streamed cell takes to fade in or out against the distant LOD; 0 swaps
-    /// at once (fade.rs).
-    #[arg(long, default_value_t = 1.0)]
-    cell_fade: f32,
-    /// Do not generate distant terrain from the landscape records; draw only the game's
-    /// LOD chunks (docs/design/generated-lod.md).
-    #[arg(long)]
-    no_lodgen: bool,
-    /// Generated terrain replaces the game's level-4 LOD within this many 4-cell chunks.
-    #[arg(long, default_value_t = 4)]
-    lodgen_radius: i32,
-    /// Generated terrain: diffuse texels per chunk side (power of two; normals get half).
-    #[arg(long, default_value_t = 1024)]
-    lodgen_res: usize,
-    /// Generated terrain: mesh vertex step in landscape grid vertices (1, 2, 4, 8, 16 or 32).
-    #[arg(long, default_value_t = 2)]
-    lodgen_step: usize,
-    /// Game days passed at the start of a new game, whole days (default: the GameDaysPassed
-    /// global). A loaded save keeps its own game day; only the sky of a save made before
-    /// saves held the day starts on this, until it follows the game.
-    #[arg(long)]
-    day: Option<f32>,
-    /// Do not apply the image-space grade (the worldspace's image space and the weather's
-    /// adapters, an interior cell's own image space), for comparisons.
-    #[arg(long)]
-    no_grade: bool,
-    /// Put an image space modifier on the screen, by Editor ID or 0xFormID, for looking
-    /// at one outside the scripts that play it: an animated one plays again and again, a
-    /// second apart; with `@<seconds>` it is held at that time after its start
-    /// (docs/spec-notes/image-modifiers.md §6). Repeatable.
-    #[arg(long, value_name = "MODIFIER[@SECONDS]")]
-    imod: Vec<String>,
-    /// Play this image space modifier (Editor ID or 0xFormID) when the player dies, on
-    /// top of the death camera's own blur (`death_cam.rs`).
-    #[arg(long, value_name = "MODIFIER")]
-    death_imod: Option<String>,
-    /// The sun casts shadows; with --play it does unless --no-sun-shadows is given (owner
-    /// 2026-10-26, once the first-person flicker was fixed; off from 2026-10-13 for their
-    /// frame cost and that flicker). Runs without --play (screenshots, the parity lab)
-    /// keep them off: the original game casts no sun shadows from the world
-    /// (docs/spec-notes/world.md §6, "Sun path and shadows").
-    /// `--sun-shadows=performance` chooses the cheaper mode (shadow_rate.rs); a bare
-    /// `--sun-shadows` or `=quality` the default one.
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "quality", require_equals = true)]
-    sun_shadows: Option<shadow_rate::SunShadowMode>,
-    /// With --play: the sun casts no shadows (the settings page turns them on and off too).
-    #[arg(long, conflicts_with = "sun_shadows")]
-    no_sun_shadows: bool,
-    /// Sun shadows reach this far from the camera (game units), with --sun-shadows or when
-    /// turned on from the settings page; 0 keeps them off.
-    #[arg(long, default_value_t = sky::DEFAULT_SHADOW_DISTANCE)]
-    shadow_distance: f32,
-    /// Test aid: beyond 1,000 units of the camera a placed object casts no shadow when its
-    /// bounding radius is under this part of its distance (its angular size in radians;
-    /// shadow_thin.rs); 0, the default, lets everything cast as far as the shadows reach.
-    #[arg(long, default_value_t = shadow_thin::DEFAULT_RATIO)]
-    shadow_thin: f32,
-    /// ALC shadows (All Lights Cast): placed lights (lamps, fires, spot lights), muzzle
-    /// flashes and explosions cast shadows within the shadow distance
-    /// (light_shadows.rs): `--light-shadows=performance` draws their maps less often, a
-    /// bare `--light-shadows` or `=quality` the default one, `=off` none (the default).
-    /// Once any setting is saved, TES4Forever.ini's ALC shadows row wins over this flag.
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "quality", require_equals = true)]
-    light_shadows: Option<light_shadows::LightShadowMode>,
-    /// Samples per pixel for anti-aliasing: 1 (off), 2, 4 or 8. The cut-out edges of
-    /// alpha-tested shapes (plants, fences, hair, grass) are smoothed with it too, like
-    /// the game's transparency multisampling; with 1 they are tested per pixel.
-    #[arg(long, default_value_t = 4)]
-    #[cfg_attr(any(target_os = "android", test), arg(default_value_if("android_player_start", "true", "1")))]
-    msaa: u32,
-    /// Do not grow grass on the landscape (docs/spec-notes/grass.md).
-    #[arg(long)]
-    no_grass: bool,
-    /// Grass is drawn in full up to this distance in game units (the game's
-    /// fGrassStartFadeDistance; default the owner's INI value).
-    #[arg(long, default_value_t = 7000.0)]
-    grass_distance: f32,
-    /// Grass goes over this distance beyond --grass-distance (the game's fGrassFadeRange).
-    #[arg(long, default_value_t = 1000.0)]
-    grass_fade_range: f32,
-    /// Multiplier on every grass type's density (1: as the records say).
-    #[arg(long, default_value_t = 1.0)]
-    grass_density: f32,
-    /// Factors on the ambient light and on the sun's light for grass, "ambient,sun"
-    /// (docs/spec-notes/grass.md §5).
-    #[arg(long, default_value = "1.3,0.25")]
-    grass_light: String,
-    /// Edge of the squares that each get one candidate plant per grass type, in game units
-    /// (the game's iMinGrassSize; larger: sparser grass).
-    #[arg(long, default_value_t = 80.0)]
-    grass_min_size: f32,
-    /// World units per terrain texture repeat (the game's is 256 [observed;
-    /// docs/spec-notes/world.md §3 "Texture repeat"]).
-    #[arg(long, default_value_t = 256.0)]
-    terrain_tile: f32,
-    /// Draw and collide the landscape on its stored triangles, not smoothed (#2149,
-    /// `nvf_play::smooth_terrain`; the settings page's Smooth terrain row); the same as
-    /// `--smooth-terrain off`, and wins over it.
-    #[arg(long)]
-    no_smooth_terrain: bool,
-    /// How the landscape is smoothed: `off`, `2x2`, `4x4` (the default) or `4x4-near` (4 x 4
-    /// near the camera, 2 x 2 further; #2676, `nvf_play::smooth_terrain`). Once any setting is
-    /// saved, TES4Forever.ini's Smooth terrain row wins over this flag, as for every row.
-    #[arg(long, value_name = "off|2x2|4x4|4x4-near", value_parser = parse_smoothing)]
-    smooth_terrain: Option<nvf_play::smooth_terrain::Smoothing>,
-    /// Do not draw models whose path contains any of these texts (diagnostics).
-    #[arg(long, value_delimiter = ',')]
-    hide: Vec<String>,
-    /// Render, save a PNG here once the cells around the start are loaded, and exit.
-    #[arg(long)]
-    screenshot: Option<PathBuf>,
-    /// Window size "WxH" (also the screenshot size).
-    #[arg(long, default_value = "1280x800")]
-    size: String,
-    /// The window: `windowed` (of --size) or `borderless` (borderless full screen on the
-    /// display chosen in Display settings, the primary display until one is chosen). With
-    /// --play the settings page's Display group switches it too.
-    #[arg(long, value_enum, default_value_t = window_mode::WindowChoice::Windowed)]
-    #[cfg_attr(any(target_os = "android", test), arg(default_value_if("android_player_start", "true", "borderless")))]
-    window: window_mode::WindowChoice,
-    /// The game's field-of-view setting in degrees (fDefaultFOV, default 75): the horizontal
-    /// angle at 4:3; other aspects keep its vertical angle, so 16:9 is wider (75 → 91.3°
-    /// horizontal) [hypothesis; docs/spec-notes/camera.md].
-    #[arg(long, default_value_t = 75.0)]
-    fov: f32,
-    /// The field of view the first-person arms and weapon are drawn with, degrees as --fov
-    /// counts them (fDefault1stPersonFOV, default 55; `player_body::FIRST_PERSON_FOV`):
-    /// smaller draws them bigger and closer, larger smaller and further off. The world's
-    /// view stays as --fov sets it.
-    #[arg(long, default_value_t = player_body::FIRST_PERSON_FOV)]
-    viewmodel_fov: f32,
-    /// Added to the z of --pos (e.g. the eye height above a captured player position).
-    #[arg(long, default_value_t = 0.0, allow_hyphen_values = true)]
-    eye_height: f32,
-    /// With --screenshot: seconds to wait after the start's cells are loaded (shaders
-    /// compile meanwhile; longer to catch something moving, e.g. an --npc-travel NPC).
-    #[arg(long, default_value_t = 4.0, requires = "screenshot")]
-    screenshot_delay: f32,
-    /// With --screenshot: also write the lab's frame document (fnv.frame/1) here.
-    #[arg(long, requires = "screenshot")]
-    frame_json: Option<PathBuf>,
-    /// Multiplier on every light's brightness (LIGH colour × fade; 1 = as stored).
-    #[arg(long, default_value_t = 1.0)]
-    light_scale: f32,
-    /// Test aid: fly forward at this speed (game units per second).
-    #[arg(long, default_value_t = 0.0)]
-    auto_fly: f32,
-    /// Test aid: game time passes at this many game hours per real second (0: it stands
-    /// still). Logs a "time-lapse" sample of the sun and light colours at every whole hour.
-    #[arg(long, default_value_t = 0.0)]
-    time_scale: f32,
-    /// Test aid with --time-scale: also save a screenshot in this folder at every whole hour.
-    #[arg(long, requires = "time_scale")]
-    timelapse: Option<PathBuf>,
-    /// Test aid with --timelapse: game minutes between saved frames (60: one per hour; a
-    /// few minutes give frames for a video).
-    #[arg(long, default_value_t = 60.0, requires = "timelapse")]
-    timelapse_step: f32,
-    /// Test aid: exit with success after this many seconds (smoke tests).
-    #[arg(long)]
-    run_seconds: Option<f32>,
-    /// Do not draw the text overlay (implied by --frame-json, and by --play unless
-    /// --overlay is given).
-    #[arg(long)]
-    no_overlay: bool,
-    /// Where the game's threads run on a processor whose L3 cache is split into domains
-    /// of different sizes (dual-CCD X3D Ryzens): `auto` puts them on the largest L3,
-    /// `off` leaves them on every processor (cpu_placement.rs). Wins over TES4Forever.ini's
-    /// `[Settings] cpu-cache-placement` for this run; without either, `auto`.
-    #[arg(long, value_enum)]
-    cpu_cache_placement: Option<cpu_placement::Mode>,
-    /// Show the frame rate counter, the performance overlay (perf_overlay/; a switch on the
-    /// settings page too, its rows as the settings give them). Once any setting is saved, TES4Forever.ini's Frame rate counter
-    /// switch wins over this flag, as for every switch.
-    #[arg(long)]
-    fps: bool,
-    /// Latency reduction: AMD Anti-Lag or NVIDIA low latency through Vulkan, whichever the
-    /// GPU's driver has, the driver keeping the CPU from preparing frames ahead of the GPU
-    /// (anti_lag.rs, nv_low_latency.rs). Once any setting is saved,
-    /// TES4Forever.ini's Latency reduction switch wins over this flag, as for every switch.
-    #[arg(long)]
-    latency_reduction: bool,
-    /// Frame generation: `fsr` (the default with no value) for FSR 3.1's, a frame made between
-    /// each two real frames from optical flow and the motion FSR gets (frame_gen.rs; needs --fsr,
-    /// any mode, and vsync), or `dlss` for NVIDIA's DLSS Frame Generation through Streamline
-    /// (dlss/frame_gen.rs; needs DLSS's frame generation files, an upscaler and vsync off), or
-    /// `off`. Turns latency reduction on with it. Once any setting is saved, TES4Forever.ini's Frame
-    /// generation row wins over this flag, as for every row.
-    #[arg(long, num_args = 0..=1, default_missing_value = "fsr", value_parser = parse_frame_generation)]
-    frame_generation: Option<frame_gen::FrameGenKind>,
-    /// With --play: draw the text overlay (the developer's position, loading counts and
-    /// key help), which the game leaves off (owner, list 5 item 68); the settings page's
-    /// Developer group turns it on and off too.
-    #[arg(long, conflicts_with = "no_overlay")]
-    overlay: bool,
-    /// The look: `vanilla` (the picture the parity and picture checks compare) or
-    /// `enhanced` (ambient occlusion, finer and longer sun shadows, bloom, sharpening,
-    /// 16x anisotropic filtering, sun shafts, screen-space water reflections; each also on
-    /// the settings page, which also offers FXAA, SMAA or temporal anti-aliasing instead of --msaa;
-    /// docs/design/graphics-enhanced.md). Default: vanilla (`graphics::PLAY_DEFAULT`); test
-    /// runs (--screenshot, --timelapse, --frame-json, --run-seconds) always default to it.
-    #[arg(long, value_enum)]
-    graphics: Option<graphics::Preset>,
-    /// FSR 3.1 upscaling (frame generation: --frame-generation). Replaces other anti-aliasing while on.
-    /// Saved Graphics settings take precedence in normal play, as for other switches. The older
-    /// form of `--upscaler fsr --upscaler-quality <mode>` (`off`: no upscaler); given with
-    /// --upscaler, both must say the same. Off when neither is given.
-    #[arg(long, value_enum)]
-    fsr: Option<graphics::FsrMode>,
-    /// The upscaler: off, fsr (FSR 3.1), sgsr2 (SGSR 2), dlss (NVIDIA DLSS through Streamline, with
-    /// NVIDIA's files in the dlss folder beside the program; upscaler.rs, dlss/), bilinear (the
-    /// scene drawn smaller and stretched, any GPU; upscaler/scale.rs) or metalfx, at
-    /// --upscaler-quality. Saved Graphics settings take precedence in normal play, as for other
-    /// switches. Streamline is loaded when the start chooses DLSS or the files are in the dlss
-    /// folder; then every switch takes effect at once.
-    #[arg(long, value_enum)]
-    upscaler: Option<upscaler::Upscaler>,
-    /// The quality of --upscaler fsr or dlss (default: quality). Native AA reconstructs at
-    /// full resolution (DLSS: DLAA).
-    #[arg(long, value_enum)]
-    upscaler_quality: Option<upscaler::UpscaleQuality>,
-    /// The DLSS model: default (NVIDIA's pick for each mode) or NVIDIA's preset k, l, m or j
-    /// (upscaler.rs `DlssModel`, docs/dlss.md). Used while DLSS draws. Saved Graphics settings
-    /// take precedence in normal play, as for other switches. Default: default.
-    #[arg(long, value_enum)]
-    dlss_model: Option<upscaler::DlssModel>,
-    /// Instead of --graphics: exactly these improvements on, by the settings page's keys
-    /// (ambient-occlusion, fine-shadows, bloom, sharpen, anisotropic, light-shafts,
-    /// water-reflections, water-effects, terrain-height-blend, terrain-anti-tiling, terrain-parallax, cloud-shadows, terrain-shadows, heat-haze, desert-haze, volumetric-clouds, volumetric-light, aerial-perspective, night-sky-detail, distant-lights, physical-pbr,
-    /// subsurface-scattering, ssgi, screen-space-reflections, rt-bounce-light, rt-bounce-light-outdoors, rt-lamp-shadows, and mesh-terrain-blend, which no look turns on) and choices (fxaa, smaa or taa instead of --msaa;
-    /// shadow-filter-hardware or shadow-filter-temporal; full-detail-7x7 or full-detail-9x9;
-    /// distant-objects-8 or distant-objects-12; volumetric-clouds-performance or
-    /// volumetric-clouds-high instead of volumetric-clouds, which is Normal; authored-reflections-scene,
-    /// the Reflections on authored materials row's Scene, instead of its Sky and room; rt-bounce-look-softer or
-    /// rt-bounce-look-pronounced instead of the bounce light's Faithful look), for comparing them one at a time.
-    /// The switches on in vanilla are left on unless named off: no-glow, no-eye-adaptation,
-    /// no-neon-glow, no-water-mirror, no-authored-materials, no-authored-reflections. The bounce
-    /// light's outdoor part is off unless named (rt-bounce-light-outdoors, with rt-bounce-light);
-    /// no-rt-bounce-light-outdoors is still taken and changes nothing.
-    #[arg(long, value_delimiter = ',', conflicts_with = "graphics")]
-    graphics_only: Option<Vec<String>>,
-    /// Ambient occlusion on at this level whatever the look (--graphics, --graphics-only)
-    /// says: `performance` (one slice direction a pixel instead of two, ssao.rs `AoLevel`) or
-    /// `quality` (also a bare `--ambient-occlusion`). The settings page's Ambient occlusion row
-    /// chooses Off, Performance or Quality too.
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "quality", require_equals = true)]
-    ambient_occlusion: Option<ssao::AoLevel>,
-    /// Test aid: log the mean and the slowest frame time every this many seconds (real
-    /// time), for measuring what a graphics switch costs; the picture is then not held to
-    /// the display's refresh (no vsync).
-    #[arg(long)]
-    log_frame_times: Option<f32>,
-    /// Test aid with --log-frame-times: frames a second at most for this run (0: none), the
-    /// settings page's Frame rate limit, which --log-frame-times otherwise leaves off with
-    /// the page's row (frame_pace.rs). For checking a cap on purpose, e.g. DLSS Frame
-    /// Generation's Reflex limit (#2731, #2732: set before the window's swapchain exists).
-    #[arg(long, requires = "log_frame_times")]
-    frame_cap: Option<u32>,
-    /// Test aid with --log-frame-times: after each logged period switch to the next of
-    /// these sets of improvements, in a loop, starting with the first: `;`-separated,
-    /// each `vanilla`, `enhanced` or keys as for --graphics-only; `no-sun-shadows` among
-    /// a set's keys switches the sun's shadows off for it (e.g. `vanilla;no-sun-shadows`);
-    /// `shadow-distance=<units>`, `cascades=<n>` (n cascades spaced as before #2843, not the
-    /// modes' layouts) and `shadow-thin=<ratio>` change them.
-    #[arg(long, requires = "log_frame_times", allow_hyphen_values = true)]
-    graphics_cycle: Option<String>,
-    /// Run a benchmark suite, a named stock scene, or a camera-path TOML/JSON file; `custom`
-    /// runs every scene file in <engine home>/benchmark-scenes, and a scene of that folder
-    /// runs alone by its id.
-    #[arg(long, value_name = "SUITE|SCENE|FILE", conflicts_with_all = [
-        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
-        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
-        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
-        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale",
-    ])]
-    benchmark: Option<String>,
-    /// Benchmark these graphics presets in order, separated by commas.
-    #[arg(long, value_enum, value_delimiter = ',', requires = "benchmark", conflicts_with = "graphics")]
-    benchmark_presets: Vec<graphics::Preset>,
-    /// Benchmark with placed actors and their NPC packages active.
-    #[arg(long, requires = "benchmark")]
-    benchmark_actors: bool,
-    /// Write benchmark reports (or a settings sweep's) to this new directory.
-    #[arg(long, requires = "benchmark_runs")]
-    benchmark_out: Option<PathBuf>,
-    /// Save one screenshot per scene and preset after the measured path.
-    #[arg(long, requires = "benchmark")]
-    benchmark_screenshots: bool,
-    /// fresh (default): one engine process per scene. shared: one per preset, which runs
-    /// the preset's world routes in order behind a black cover between scenes (torture
-    /// scenes and --benchmark-actors keep one process per scene).
-    #[arg(long, value_enum, requires = "benchmark")]
-    benchmark_process: Option<benchmark::Process>,
-    /// After the run, send the result to NVForever's report server (#5090): written first to
-    /// the reports folder in the engine home, sent once. Needs reports turned on (Settings >
-    /// Gameplay > Bug Reports); without them nothing is written or sent.
-    #[arg(long, requires = "benchmark")]
-    benchmark_upload: bool,
-    /// flags (default): the look is the presets' and the command line's alone. stored: the
-    /// Graphics and Display rows of TES4Forever.ini apply over them as in the game (the file is
-    /// only read, and switches given here still win); the report lists the rows.
-    #[arg(long, value_enum, requires = "benchmark")]
-    benchmark_settings: Option<benchmark::SettingsSource>,
-    /// on (default): every scene process draws the performance overlay's frame rate row and
-    /// frame-time graph from its first frame, whatever --fps and the settings say. off: drawn
-    /// without it, for measuring what it costs; the report records which, and a comparison
-    /// refuses to mix the two.
-    #[arg(long, value_enum, requires = "benchmark")]
-    benchmark_overlay: Option<benchmark::Overlay>,
-    /// Apply the game folder's quality preset (low.ini to VeryHigh.ini; steam-deck: High's
-    /// without sun shadows or smooth terrain) over each look in every scene process, as the
-    /// settings' Quality row sets it (no INI is read or written); a switch given here for a
-    /// row the preset sets keeps its value. Not with --benchmark-settings stored or torture
-    /// scenes; the report records the preset and its rows. The look's anti-aliasing stays (a
-    /// Deck's first start also takes SMAA, which no switch here sets; --msaa sets multisampling).
-    #[arg(long, value_enum, requires = "benchmark")]
-    benchmark_quality: Option<benchmark::QualityArg>,
-    /// A settings sweep: a baseline, then each Graphics row (and Display's upscaling and
-    /// anti-aliasing rows) changed alone. short (the default): the list and slider ends at
-    /// one scene, measured, writing sweep.json and sweep.md (a stated ceiling of ten minutes);
-    /// long: every choice, restart rows in processes of their own, planned only so far
-    /// (--benchmark-sweep-plan).
-    /// It refuses what --benchmark refuses (its engine process is a benchmark job).
-    #[arg(long, value_enum, num_args = 0..=1, default_missing_value = "short", value_name = "short|long", conflicts_with_all = [
-        "play", "explore", "screenshot", "timelapse", "frame_json", "run_seconds", "auto_fly",
-        "graphics_cycle", "log_frame_times", "graphics_only", "frame_generation", "npc_packages",
-        "npc_travel", "npc_sit", "follow_npc", "no_actors", "cell", "world", "pos", "heading",
-        "pitch", "eye_height", "hour", "weather", "weather_seed", "day", "time_scale", "benchmark_compare",
-    ])]
-    benchmark_sweep: Option<benchmark::SweepMode>,
-    /// With --benchmark-sweep: print the sweep's plan (the variants in order, the rows left
-    /// out and why, the number of measurements) and exit without measuring.
-    #[arg(long, requires = "benchmark_sweep")]
-    benchmark_sweep_plan: bool,
-    /// With --benchmark-sweep: the rows' values the variants change from. defaults (the
-    /// default): a fresh install's, comparable across machines; stored: TES4Forever.ini's
-    /// Graphics and Display rows (only read), as --benchmark-settings stored reads them.
-    #[arg(long, value_enum, requires = "benchmark_sweep")]
-    benchmark_sweep_baseline: Option<benchmark::SweepBaseline>,
-    /// With --benchmark-sweep: only these rows (settings keys, comma-separated), each with the
-    /// rows it needs; the others are listed as left out. For a quick check (the smoke test).
-    #[arg(long, value_delimiter = ',', value_name = "KEY,...", requires = "benchmark_sweep")]
-    benchmark_sweep_rows: Vec<String>,
-    /// Compare two JSON benchmark reports without starting the renderer.
-    #[arg(long, value_names = ["BEFORE", "AFTER"], num_args = 2, conflicts_with = "benchmark")]
-    benchmark_compare: Vec<PathBuf>,
-    #[arg(long, hide = true, requires = "benchmark")]
-    benchmark_job: bool,
-    /// Play: the camera is the player, walking with collision, activating with E
-    /// (Layer 4, nvf-play) instead of the free-fly camera.
-    #[arg(long)]
-    play: bool,
-    /// With --play: the physics rate for this run, over the settings page's Physics rate:
-    /// fixed steps a second, a whole number from 60 to 160, or `fps` for Match FPS: the
-    /// game's frame rate, up to what the display's pace allows (`display`, its old name, is
-    /// read as it too; nvf_play::phys_rate). For quick tests; not kept.
-    #[arg(long, value_name = "HZ|fps", value_parser = nvf_play::phys_rate::parse_arg)]
-    physics_hz: Option<nvf_play::phys_rate::RateChoice>,
-    /// The free-camera explorer (a developer's view, no player) even when no other
-    /// argument chooses a world; with no such argument the game opens on its main menu.
-    #[arg(long, conflicts_with = "play")]
-    explore: bool,
-    /// Do not draw NPCs (workstream 5, docs/design/static-actors.md).
-    #[arg(long)]
-    no_actors: bool,
-    /// Test aid: open every door that opens in place as soon as it is drawn (doors.rs).
-    #[arg(long)]
-    open_doors: bool,
-    /// Draw NPCs with the race's base face (no FaceGen morphs or face textures).
-    #[arg(long)]
-    no_facegen: bool,
-    /// Tint NPCs' skin and shape their faces from their own FaceGen values alone, without
-    /// adding their race's, for comparisons (docs/spec-notes/actors.md §4.2, §4.3).
-    #[arg(long)]
-    no_race_facegen: bool,
-    /// Test aid: draw the actors that are not enabled at the start of a game (they are
-    /// spawned hidden until a script enables them; docs/spec-notes/actors.md §11), e.g.
-    /// to look at Joe Cobb in the saloon.
-    #[arg(long)]
-    show_disabled_actors: bool,
-    /// How NPCs are posed: the skeleton's idle clip in a loop (the default), or the
-    /// frozen bind pose (docs/spec-notes/actors.md §7).
-    #[arg(long, value_enum, default_value_t = actors::ActorPose::Idle)]
-    actor_pose: actors::ActorPose,
-    /// Test aid with --actor-pose idle: hold every NPC at this clip time (seconds); with
-    /// --actor-walk-test, at this time of the walk script (run from its start, repeatable).
-    #[arg(long)]
-    actor_pose_time: Option<f32>,
-    /// Test aid: NPCs walk a fixed script along their forward axis at this speed (units
-    /// per second): out, stop, turn, back, and a backward leg (docs/spec-notes/actors.md
-    /// §8.4). Needs --actor-pose idle.
-    #[arg(long)]
-    actor_walk_test: Option<f32>,
-    /// How NPCs' weapons are shown: holstered (the default), drawn, or not at all
-    /// (docs/spec-notes/actors.md §9). Needs --actor-pose idle.
-    #[arg(long, value_enum, default_value_t = weapons::WeaponMode::Holstered)]
-    actor_weapons: weapons::WeaponMode,
-    /// Test aid: armed NPCs draw and holster their weapon, each state held this many
-    /// seconds (docs/spec-notes/actors.md §9.4).
-    #[arg(long)]
-    actor_weapon_test: Option<f32>,
-    /// Test aid: standing NPCs within this distance of the camera (game units) turn on
-    /// the spot to face it, playing their turn clips (docs/spec-notes/actors.md §8.9).
-    /// Needs --actor-pose idle; not for --npc-travel travellers.
-    #[arg(long, conflicts_with = "actor_walk_test")]
-    actor_turn_test: Option<f32>,
-    /// With --actor-walk-test: only NPCs within this distance of the start position
-    /// (game units; 0 = all).
-    #[arg(long, default_value_t = 0.0, requires = "actor_walk_test")]
-    actor_walk_test_radius: f32,
-    /// Test aid with --play: walk forward at this speed (game units per second).
-    #[arg(long, default_value_t = 0.0, requires = "play")]
-    auto_walk: f32,
-    /// An NPC walks to a target over the navmesh: "ACTOR=TARGET", each a placed
-    /// reference (Editor ID or FormID) or the target as "x,y,z" (repeatable;
-    /// docs/design/navmesh.md §5); "ACTOR@x,y,z=TARGET" sets the actor off from x,y,z
-    /// in its own space.
-    #[arg(long)]
-    npc_travel: Vec<String>,
-    /// The --npc-travel paths may go over the navmesh's ledge links: the NPC drops off
-    /// or jumps up the ledge (docs/spec-notes/actor-jumps.md).
-    #[arg(long, requires = "npc_travel")]
-    npc_ledges: bool,
-    /// With --play: the quest pilot (pilot.rs, issue #2365) plays this headless
-    /// walkthrough chain (`fnv.script.actions/1`) with the player character, then exits.
-    /// Given several times: the chains are played one after the other in the one game.
-    #[arg(long, requires = "play")]
-    pilot: Vec<PathBuf>,
-    /// Play independent chains from the same save in one process (JSON manifest).
-    #[arg(long, requires = "play", conflicts_with_all = [
-        "load", "new_game", "menu", "handoff", "run_seconds",
-        "pilot_expect", "pilot_campaign", "pilot_given", "pilot_minutes", "pilot_from", "pilot_out"
-    ])]
-    pilot_batch: Option<PathBuf>,
-    /// The headless trace of the chain at the same place in the list (`fnvtool script
-    /// run --actions`): the pilot's labelled reads are compared with it.
-    #[arg(long, requires = "pilot")]
-    pilot_expect: Vec<PathBuf>,
-    /// The pilot's chains go on from the game's own state (use with --new-game): their
-    /// given states are checked as preconditions, not set.
-    #[arg(long, requires = "pilot")]
-    pilot_campaign: bool,
-    /// With --pilot-campaign: each chain's given state is set as the headless run sets
-    /// it, instead of being checked (a chain no campaign has reached yet).
-    #[arg(long, requires = "pilot_campaign")]
-    pilot_given: bool,
-    /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
-    /// the pilot otherwise).
-    #[arg(long, requires = "pilot_mode")]
-    pilot_no_god: bool,
-    /// Differences from the headless runs known not to be bugs (a JSON list of
-    /// `{chain, label, reason}`): reported apart, not as divergences.
-    #[arg(long, requires = "pilot_mode")]
-    pilot_known: Option<PathBuf>,
-    /// The game's state goes through a save and a load before each milestone is read.
-    #[arg(long, requires = "pilot_mode")]
-    pilot_save_load: bool,
-    /// End the run and write the report after this many minutes on the pilot clock.
-    /// This is real time by default and fixed-step time with `--pilot-speed`.
-    #[arg(long)]
-    pilot_minutes: Option<f64>,
-    /// The first chain begins at this step (0-based), from the game's state as loaded: a
-    /// stall replayed from a save near it (with --load).
-    #[arg(long, requires = "pilot")]
-    pilot_from: Option<usize>,
-    /// Where the pilot writes its report (`fnv.pilot.report/1`).
-    #[arg(long)]
-    pilot_out: Option<PathBuf>,
-    /// Shorten spoken responses to 50 ms under the silent quest pilot.
-    #[arg(long, requires_all = ["pilot_mode", "no_voice"])]
-    pilot_fast_voice: bool,
-    /// Draw at most 15 frames per second between loading covers. Simulation stays active.
-    #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
-    pilot_low_render: bool,
-    /// Draw once a second outside loading and suppress cosmetic work.
-    #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
-    pilot_turbo: bool,
-    /// Use discovered Tamriel settlements on long pilot walks.
-    #[arg(long, requires = "pilot_mode")]
-    pilot_fast_travel: bool,
-    /// Oblivion navigation backend override (`classic`, `hybrid`, or `navmesh`; Oblivion only).
-    #[arg(long, value_name = "MODE", value_parser = nvf_oblivion::nav::parse_cli_nav_mode)]
-    oblivion_nav_mode: Option<nvf_oblivion::nav::OblivionNavMode>,
-    /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 24).
-    #[arg(long, requires = "pilot_mode", value_parser = pilot_frame::parse_speed)]
-    pilot_speed: Option<f64>,
-    /// With --play and --join: the quest pilot follows the co-op host's player instead of
-    /// playing a chain (pilot.rs, co-op follower): through doors, fighting what attacks it,
-    /// and records where it falls behind. It ends when the host leaves. Both games log
-    /// their quests' states (`coop-story:`) for `tools/smoke/pilot/coop_pair.py` to compare.
-    #[arg(long, requires = "join", conflicts_with = "pilot")]
-    pilot_follow: bool,
-    /// Walking speed of --npc-travel NPCs, game units per second.
-    #[arg(long, default_value_t = nav::WALK_SPEED)]
-    npc_speed: f32,
-    /// An NPC walks to a piece of furniture and uses it: "ACTOR=FURNITURE[:SECONDS]",
-    /// the actor a placed reference (Editor ID or FormID), the furniture a reference
-    /// FormID; with SECONDS it gets up again after that long on it (repeatable;
-    /// docs/spec-notes/furniture.md).
-    #[arg(long)]
-    npc_sit: Vec<String>,
-    /// The free camera follows the first --npc-travel or --npc-sit NPC, else the first
-    /// --npc-packages NPC (through doors too).
-    #[arg(long, conflicts_with = "play")]
-    follow_npc: bool,
-    /// With --play: the sky keeps the hour of --hour instead of following the game's
-    /// clock (GameHour, which runs at the TimeScale global, 30).
-    #[arg(long, requires = "play")]
-    still_sky: bool,
-    /// NPCs that live by their AI packages: placed actors (Editor ID or FormID, comma
-    /// separated or repeated), or `all` for every actor and creature of the cells
-    /// loaded around the camera, choose their package by the hour and walk to where it
-    /// sends them (docs/design/actor-behaviour.md §5.4). Their clock starts at --hour
-    /// and runs at --time-scale, or at --npc-timescale when the sky stands still. With
-    /// --play the choice uses the game's own state (quests, scripts), and `all` is the
-    /// default (see --no-npc-packages).
-    #[arg(long, value_delimiter = ',')]
-    npc_packages: Vec<String>,
-    /// With --play: NPCs do not live by their AI packages; they stand where they are
-    /// placed, as without --play.
-    #[arg(long, requires = "play", conflicts_with = "npc_packages")]
-    no_npc_packages: bool,
-    /// Game seconds per second for --npc-packages when --time-scale is 0 (the game's
-    /// TimeScale is 30).
-    #[arg(long, default_value_t = 30.0, requires = "npc_packages")]
-    npc_timescale: f32,
-    /// NPCs and creatures may stand and walk inside each other (by default two that
-    /// overlap are moved apart; fnv_ai::apart).
-    #[arg(long)]
-    actors_pass_through: bool,
-    /// Draw the navmesh near the camera and the travellers' paths.
-    #[arg(long)]
-    show_navmesh: bool,
-    /// Draw the loaded landscape's triangle edges over it (terrain_wireframe.rs; the
-    /// settings page's Debug row Terrain wireframe).
-    #[arg(long)]
-    terrain_wireframe: bool,
-    /// With --play: draw the developer markers of shots: a cross at each impact and a
-    /// line from the muzzle along each hitscan shot (settings page: Developer).
-    #[arg(long)]
-    hit_markers: bool,
-    /// With --play: god mode, the player takes no damage from hits and cannot be killed
-    /// by them (settings page: Developer).
-    #[arg(long)]
-    god: bool,
-    /// With --play: start a new game: in Doc Mitchell's house at the opening's start
-    /// marker, with the opening quest VCG00 started (docs/design/layer5-play.md); --cell,
-    /// --pos and --heading are ignored.
-    #[arg(long, requires = "play")]
-    new_game: bool,
-    /// With --play: load a save (a name in NVForever's saves folder, or a path to a
-    /// .nvfsave): start at its place and put its state back (nvf_play::save,
-    /// docs/design/save-load.md); --cell, --pos, --heading, --pitch, --hour, --day, --weather
-    /// and --world are taken from the save.
-    #[arg(long, requires = "play", conflicts_with = "new_game")]
-    load: Option<String>,
-    /// With --play: open on the main menu (nvf_play::main_menu): Continue, New Game, Load
-    /// Game, Settings, Quit over the plugins' loading screens. The game behind it is a new
-    /// game, held until New Game.
-    #[arg(long, requires = "play", conflicts_with_all = ["new_game", "load"])]
-    menu: bool,
-    /// With --menu: why the run before could not restore the save it was given, for the
-    /// message box (a run that fails so starts this one, handoff.rs).
-    #[arg(long, requires = "menu")]
-    load_refused: Option<String>,
-    /// Open the window with its outer top-left corner here on the desktop, "X,Y" in
-    /// pixels (a new run taking over a load keeps the old window's place, handoff.rs).
-    #[arg(long, value_parser = |s: &str| handoff::parse_at(s).ok_or("expected X,Y"))]
-    window_at: Option<IVec2>,
-    /// With --play: host a network Co-op lobby on this UDP port.
-    #[arg(long, requires = "play", conflicts_with_all = ["join", "split", "split_p2"], value_parser = clap::value_parser!(u16).range(1..))]
-    host: Option<u16>,
-    /// With --play: join a Co-op lobby by code or address.
-    #[arg(long, requires = "play", conflicts_with_all = ["split", "split_p2"])]
-    join: Option<String>,
-    /// Split screen (split.rs): once in the world, host a lobby for this PC only, take the
-    /// top half of the screen and start player 2's game on the bottom half. A load restarts
-    /// it with the same (handoff). Needs the Co-op switch, which this turns on for the run.
-    #[arg(long, requires = "play", conflicts_with = "split_p2")]
-    split: bool,
-    /// Split screen: this game is player 2's, started by player 1's (`--split`); the
-    /// session folder in player 1's home.
-    #[arg(long, requires = "play")]
-    split_p2: Option<std::path::PathBuf>,
-    /// Maximise the window once it is shown.
-    #[arg(long)]
-    window_maximized: bool,
-    /// With --play: a run taking over from one that loads a save or goes back to the main
-    /// menu (handoff.rs): the window stays hidden until its loading screen is up, then
-    /// this file is written for the old run to end.
-    #[arg(long, requires = "play", hide = true)]
-    handoff: Option<PathBuf>,
-    /// With --handoff: the old run's window, `<windowed|borderless|exclusive>,X,Y,WxH`,
-    /// the area it covers on the desktop in physical pixels (its display's in full
-    /// screen), for the cover over the change of program and this run's window's place
-    /// before the cover goes (handoff.rs, #8040).
-    #[arg(long, requires = "handoff", hide = true, value_parser = |s: &str| handoff::OldWindow::parse(s).ok_or("expected <windowed|borderless|exclusive>,X,Y,WxH"))]
-    handoff_window: Option<handoff::OldWindow>,
-    /// With --play: close message boxes that ask nothing (an OK button only, such as the
-    /// add-on packs' start-up boxes) as soon as a script shows them; boxes with a choice
-    /// stay open. For testing; the box's text is still logged.
-    #[arg(long, requires = "play")]
-    no_messages: bool,
-    /// With --play: do not play dialogue voice (lines still last as long as their sound;
-    /// the log still names each file).
-    #[arg(long)]
-    no_voice: bool,
-    /// With --play: no talk subtitles: the dialogue menu leaves out the response being
-    /// said (the settings page's row `dialogue-subtitles`, #7519).
-    #[arg(long)]
-    no_dialogue_subtitles: bool,
-    /// With --play: no overheard subtitles: lines said outside the player's conversation
-    /// are heard, not drawn (the row `general-subtitles`, on by default, #7519, #7527).
-    #[arg(long)]
-    no_general_subtitles: bool,
-    /// With --play: do not play sound effects (weapons, impacts, explosions, placed
-    /// sounds and the cells' background loops).
-    #[arg(long)]
-    no_sound: bool,
-    /// With --play: play world sounds dry, without the acoustic space's reverb (the
-    /// settings page's Sound tab switch `reverb`, kept in the INI, wins).
-    #[arg(long)]
-    no_reverb: bool,
-    /// With --play: muffle placed sounds behind walls, floors and closed doors (the
-    /// settings page's Sound tab switch `sound-occlusion`, kept in the INI, wins).
-    #[arg(long)]
-    sound_occlusion: bool,
-    /// With --play: dialogue voice volume, 1 = as recorded.
-    #[arg(long, default_value_t = 1.0)]
-    voice_volume: f32,
-    /// With --play: do not play music (the log still names what would play).
-    #[arg(long)]
-    no_music: bool,
-    /// With --play: music volume, 1 = as recorded less the records' decibels.
-    #[arg(long, default_value_t = 1.0)]
-    music_volume: f32,
-    /// With --play: do not move a speaker's face from the line's `.lip` file
-    /// (docs/spec-notes/lipsync.md).
-    #[arg(long)]
-    no_lip: bool,
-    /// With --play: no blinking or eye movement on faces between lines
-    /// (docs/spec-notes/lipsync.md §5.3).
-    #[arg(long)]
-    no_face_idle: bool,
-    /// With --play: what an open menu holds (the dialogue screen, inventory, container,
-    /// message boxes and the menus scripts open). "living": game logic only (scripts'
-    /// game time, the game clock, physics, travelling NPCs, the player's movement), while
-    /// animations, wind, water and sky go on. "original": the picture stands still too.
-    /// The Esc pause menu always holds everything. --dialogue-pause is the old name.
-    /// docs/design/dialogue.md, Pausing.
-    #[arg(long, alias = "dialogue-pause", default_value = "living", value_parser = ["living", "original"], requires = "play")]
-    menu_pause: String,
-    /// Optional opt-in read-only JSONL telemetry output path (`NVF_OBL_TELEMETRY_LOG` / `NVF_TELEMETRY_JSONL`).
-    #[arg(long)]
-    telemetry_jsonl: Option<PathBuf>,
-    /// In first person draw the player's own body too (seen looking down), not the arms
-    /// alone as the original does; a switch of the settings page (player_body.rs).
-    #[arg(long, requires = "play")]
-    first_person_body: bool,
-    /// Weapon Inertia: the first-person arms and weapon lag behind turns and steps, bob,
-    /// breathe and recoil (view_sway.rs); on by default (the owner, 2026-11-30: the bob
-    /// where the clips leave the arms still, #4682 and #4940, is this row's); given, a test
-    /// run keeps it on over a saved choice (nvf_play::settings); a switch of the settings
-    /// page.
-    #[arg(long, requires = "play", conflicts_with = "no_weapon_sway")]
-    weapon_sway: bool,
-    /// Keep the first-person arms and weapon still while turning and moving: no sway or
-    /// bob (view_sway.rs); a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_weapon_sway: bool,
-    /// Camera Motion: in first person the view bobs with each step, breathes and jolts when
-    /// hit (head_bob.rs); off unless given; a switch of the settings page.
-    #[arg(long, requires = "play", conflicts_with = "no_head_bob")]
-    head_bob: bool,
-    /// No head bob in first person: the camera stays still while walking and running
-    /// (head_bob.rs), the default; a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_head_bob: bool,
-    /// Third-person body motion: in third person the body leans into its movement, trails
-    /// it, turns its hips into a diagonal run and sways on quick turns, the camera trails a
-    /// rise or a fall, bobs with the steps and sits lower indoors, and the head follows the
-    /// view (third_motion.rs); off unless given (owner 2026-12-07, #6536); a switch of the settings
-    /// page.
-    #[arg(long, requires = "play", conflicts_with = "no_third_person_motion")]
-    third_person_motion: bool,
-    /// No third-person body motion: the body plays its clips alone and the camera follows
-    /// the head (third_motion.rs), the default; a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_third_person_motion: bool,
-    /// No advanced movement: none of the settings page's Advanced movement switches acts
-    /// (inertia, eased crouch, smooth weapon animations, weapon sway, head bob, the breath,
-    /// soft recoil, landing weight, hit jolt; nvf_play::inertia::MovementInertia::advanced),
-    /// as in the original; the main switch of that section.
-    #[arg(long, requires = "play")]
-    no_advanced_movement: bool,
-    /// Movement Inertia: speeding up, gliding to a stop, an eased crouch, landings that dip
-    /// (nvf_play::inertia); off unless given; a switch of the settings page.
-    #[arg(long, requires = "play", conflicts_with = "no_movement_inertia")]
-    movement_inertia: bool,
-    /// No movement inertia: full speed at once and an instant stop (nvf_play::inertia), the
-    /// default; a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_movement_inertia: bool,
-    /// Weapon Handling: drawing, putting away and aiming take longer by the weapon's weight
-    /// and the attributes (nvf_play::inertia); off unless given; a switch of the settings page.
-    #[arg(long, requires = "play", conflicts_with = "no_weapon_handling")]
-    weapon_handling: bool,
-    /// No Weapon Handling: drawing, putting away and aiming keep the game's own timing,
-    /// whatever the weapon weighs (nvf_play::inertia), the default; a switch of the settings
-    /// page.
-    #[arg(long, requires = "play")]
-    no_weapon_handling: bool,
-    /// Animation Smoothing: the first-person clips ease in and settle softly
-    /// (nvf_play::inertia); off unless given; a switch of the settings page.
-    #[arg(long, requires = "play", conflicts_with = "no_animation_smoothing")]
-    animation_smoothing: bool,
-    /// No Animation Smoothing: the original's clips (nvf_play::inertia), the default; a
-    /// switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_animation_smoothing: bool,
-    /// No Advanced Recoil: the whole kick of a shot stays, as in the original
-    /// (nvf_play::inertia); a switch of the settings page (on by default).
-    #[arg(long, requires = "play")]
-    no_advanced_recoil: bool,
-    /// Sprint: the Sprint control (a key the player binds; none by default) runs faster for AP
-    /// (nvf_play::stance); off unless given; a switch of the settings page.
-    #[arg(long, requires = "play", conflicts_with = "no_sprint")]
-    sprint: bool,
-    /// No Sprint: the Sprint control does nothing (nvf_play::stance), the default; a switch of
-    /// the settings page.
-    #[arg(long, requires = "play")]
-    no_sprint: bool,
-    /// Keep the first-person weapon up against walls and friendly actors close ahead
-    /// (weapon_lower.rs); a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_weapon_lower: bool,
-    /// Aim down the sights as the original does: the gun is not lined up with the eye
-    /// (iron_sights.rs); a switch of the settings page.
-    #[arg(long, requires = "play")]
-    no_true_iron_sights: bool,
-    /// 3D scopes: a scoped gun shows the zoomed world in its scope's lens instead of the
-    /// full-screen picture (scope_view.rs, a test version); a switch of the settings page.
-    #[arg(long, requires = "play")]
-    scope_3d: bool,
-    /// Do not turn actors' heads to the player and to NPCs near them (head_look.rs,
-    /// docs/spec-notes/actors.md §12).
-    #[arg(long)]
-    no_head_tracking: bool,
-    /// Do not put actors' feet on the ground under them (slopes, steps): the legs play
-    /// the animation as it is (foot_ik.rs, docs/spec-notes/actors.md §13).
-    #[arg(long)]
-    no_foot_ik: bool,
-    /// NPC diagonal movement: an NPC going at an angle while it faces its target turns its
-    /// legs toward where it goes, the upper body staying on the target (npc_diagonal.rs);
-    /// off unless given (owner 2026-12-08, #6536); a switch of the settings page.
-    #[arg(long, conflicts_with = "no_npc_diagonal_movement")]
-    npc_diagonal_movement: bool,
-    /// No NPC diagonal movement (npc_diagonal.rs), the default; a switch of the settings
-    /// page.
-    #[arg(long)]
-    no_npc_diagonal_movement: bool,
-    /// Test aid without --play: the free camera stands in for the player, so actors near
-    /// it look at it.
-    #[arg(long, conflicts_with_all = ["play", "no_head_tracking"])]
-    head_track_camera: bool,
-    /// Test aid: every actor near the camera is told to look at this game position
-    /// "x,y,z", the way a conversation or a script forces a head's target.
-    #[arg(long, allow_hyphen_values = true, conflicts_with = "no_head_tracking")]
-    head_track_point: Option<String>,
-    /// With --play: in a conversation, do not turn the actor to the player nor the
-    /// player's view to the actor (docs/design/dialogue-play.md §8).
-    #[arg(long)]
-    no_dialogue_look: bool,
-    /// With --play: in a conversation, bring the view back onto the actor each time the
-    /// choices appear (without the dialogue zoom, which keeps the view on the speaker).
-    /// Off by default (owner decision 2026-10-10): only the opening turn happens and the
-    /// view is the player's own for the rest of the conversation.
-    #[arg(long)]
-    dialogue_recentre: bool,
-    /// Accepted for older command lines; not coming back is the default now.
-    #[arg(long, hide = true)]
-    no_dialogue_recentre: bool,
-    /// With --play: in a conversation, do not narrow the view onto the speaker nor blur
-    /// what is behind them (docs/design/dialogue-play.md §8.8).
-    #[arg(long)]
-    no_dialogue_zoom: bool,
-    /// With --play: in a conversation's close-up the player may circle the speaker and pull
-    /// back (the right mouse button with the mouse and the wheel, the right stick, Page Up /
-    /// Page Down); the camera comes back onto the close-up when it ends. Off by default
-    /// (#6623, docs/design/dialogue-play.md §8.9).
-    #[arg(long)]
-    dialogue_free_camera: bool,
-}
-
-impl Args {
-    fn dialogue_look_settings(&self) -> nvf_play::dialogue_look::LookSettings {
-        nvf_play::dialogue_look::LookSettings {
-            enabled: !self.no_dialogue_look,
-            recentre_on_choices: self.dialogue_recentre && !self.no_dialogue_recentre,
-        }
-    }
-
-    /// The game's Data folder, settled at the start of `main` (setup.rs).
-    fn data(&self) -> &std::path::Path {
-        self.data.as_deref().expect("the game folder is settled before anything reads it")
-    }
-
-    fn opening_clock(&self, start_day: f32) -> Option<nvf_play::script::NewGameClock> {
-        self.new_game.then_some(nvf_play::script::NewGameClock {
-            hour: self.hour,
-            days_passed: self.day.map(|_| start_day),
-        })
-    }
-
-    fn start_clock(&self, hour: f32, days_passed: f32, rate: f64) -> residents::Clock {
-        residents::Clock {
-            hour: (!self.new_game).then_some(hour),
-            days_passed: (!self.new_game).then_some(days_passed),
-            rate,
-        }
-    }
-}
+pub use nvf_cli::{Args, MASTERS};
 
 #[derive(Component)]
 struct Overlay;
@@ -1530,11 +588,11 @@ fn lodgen_job(args: &Args, world: &WorldData, game: &GameData) -> Result<lodgen:
     let cache = fnv_install::EngineHome::user().map(|home| {
         let (key, manifest) = lodgen::cache_key(&params, &world_name, args.data(), &args.plugins);
         let dir = home.cache().join("lod").join(world_name.to_ascii_lowercase()).join(key);
-        info!("generated LOD cache: {}", dir.display());
+        crate::__nvf_fast_log_info!("generated LOD cache: {}", dir.display());
         lodgen::GenCache { dir, manifest, game: fnv_install::GameInstall::open(args.data()).ok() }
     });
     if cache.is_none() {
-        warn!("no TES4Forever home folder: generated LOD is not cached");
+        crate::__nvf_fast_log_warn!("no TES4Forever home folder: generated LOD is not cached");
     }
     Ok(lodgen::GenJob {
         lo: world.lo,
@@ -1616,24 +674,24 @@ fn damaged_archives(broken: &[(String, String)]) -> Option<(String, String)> {
 fn forget_missing_mod_models(data: Res<GameData>, world: Option<ResMut<actors::ActorWorld>>) {
     let Some(mut world) = world else { return };
     for (id, go, held) in world.actors.hold_ground_object_mod_models(|p| data.vfs.exists(p)) {
-        info!("weapon {id}: its mods' model {go} is a ground object; held as {held} (#6040)");
+        crate::__nvf_fast_log_info!("weapon {id}: its mods' model {go} is a ground object; held as {held} (#6040)");
     }
     for (id, path) in world.actors.forget_missing_mod_models(|p| data.vfs.exists(p)) {
-        warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
+        crate::__nvf_fast_log_warn!("weapon {id}: its mods' model {path} is in no archive or folder; that combination draws the plain model (#6087)");
     }
 }
 
 fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
-    info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
+    crate::__nvf_fast_log_info!("archives: {}", data.vfs.archives().collect::<Vec<_>>().join(", "));
     // How many files each base archive lists, so a log shows a rewritten one (#7951).
     let counts: Vec<String> = fnv_vfs::archive_list().iter().filter_map(|n| Some(format!("{n} {}", data.vfs.archive_file_count(n)?))).collect();
-    info!("base archive files: {}", counts.join(", "));
+    crate::__nvf_fast_log_info!("base archive files: {}", counts.join(", "));
     // Read before the log was up: said now. A broken mod's files are skipped, not fatal.
     for (name, why) in data.vfs.skipped() {
-        warn!("skipped {name}: cannot be read: {why}");
+        crate::__nvf_fast_log_warn!("skipped {name}: cannot be read: {why}");
     }
     for d in &world.dropped_plugins {
-        warn!("{d}");
+        crate::__nvf_fast_log_warn!("{d}");
     }
 }
 
@@ -1715,6 +773,17 @@ fn with_schemas_beside(mut args: Vec<String>, dir: &std::path::Path) -> Vec<Stri
     args
 }
 
+/// Resolve the TES4 ESM schema directory beside `current` when `--esm-schema` was not
+/// explicitly specified by the caller.
+fn resolve_oblivion_esm_schema(current: &std::path::Path, explicit_esm_schema: bool) -> Option<std::path::PathBuf> {
+    if explicit_esm_schema {
+        return None;
+    }
+    let schemas_root = current.parent()?;
+    let obl_schema = fnv_esm::schema_dir_for(schemas_root, fnv_esm::raw::HeaderFormat::Tes4);
+    obl_schema.is_dir().then_some(obl_schema)
+}
+
 /// The commit the `nvforever` executable was built from, as its stamp says (#7894); unset
 /// when another entry point (Android) starts the engine.
 static BUILT_FROM: std::sync::OnceLock<Option<&'static str>> = std::sync::OnceLock::new();
@@ -1762,19 +831,13 @@ fn task_pools(placed: Option<usize>) -> TaskPoolPlugin {
     if let Some(n) = std::env::var("NVF_PLAY_TEST_ASYNC_THREADS").ok().and_then(|v| v.parse::<usize>().ok()) {
         task_pool_options.async_compute.min_threads = n;
         task_pool_options.async_compute.max_threads = n;
-        info!("test aid NVF_PLAY_TEST_ASYNC_THREADS: {n}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_ASYNC_THREADS: {n}");
     }
     TaskPoolPlugin { task_pool_options }
 }
 
 /// `--frame-generation`'s value (`frame_gen::FrameGenKind::parse`).
-fn parse_frame_generation(value: &str) -> Result<frame_gen::FrameGenKind, String> {
-    frame_gen::FrameGenKind::parse(value).ok_or_else(|| format!("{value:?} is none of fsr, dlss, off"))
-}
-
-fn parse_smoothing(value: &str) -> Result<nvf_play::smooth_terrain::Smoothing, String> {
-    nvf_play::smooth_terrain::Smoothing::parse(value).ok_or_else(|| format!("{value:?} is none of off, 2x2, 4x4, 4x4-near"))
-}
+pub use nvf_cli::{parse_frame_generation, parse_smoothing};
 
 /// Every allocation goes through crash.rs's allocator, which logs a failed one (#2755).
 #[global_allocator]
@@ -1868,16 +931,23 @@ fn register_codemod_devtools(app: &mut App, dev_cfg: codemod_devtools::CodemodDe
 
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
-    let mut line = with_default_mode(line);
+    let line = with_default_mode(line);
     let explicit_esm_schema = line.iter().any(|a| a == "--esm-schema" || a.starts_with("--esm-schema="));
     let explicit_world = line.iter().any(|a| a == "--world" || a.starts_with("--world="));
     let explicit_cell = line.iter().any(|a| a == "--cell" || a.starts_with("--cell="));
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
-        // The function catalogue is built into the program (fnv_script::table::FUNCTIONS_JSON):
-        // a `schemas/script/functions.json` beside it is not taken, as it may be another
-        // build's (#7897); NVF_PLAY_SCRIPT_FUNCTIONS still names one explicitly.
-        line = with_schemas_beside(line, &dir);
-    }
+    // Keep auto-discovered `--esm-schema` / `--nif-schema` out of `COMMAND_LINE` so a
+    // save-load restart re-runs schema discovery and Oblivion (`schemas/oblivion`)
+    // selection cleanly instead of treating `schemas/fnv` as a user-explicit override.
+    let restart_line = line.clone();
+    let line = match std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+        Some(dir) => {
+            // The function catalogue is built into the program (fnv_script::table::FUNCTIONS_JSON):
+            // a `schemas/script/functions.json` beside it is not taken, as it may be another
+            // build's (#7897); NVF_PLAY_SCRIPT_FUNCTIONS still names one explicitly.
+            with_schemas_beside(line, &dir)
+        }
+        None => line,
+    };
     let parsed = Args::try_parse_from(&line);
     // Even help, version and parse errors need their standard streams before printing.
     #[cfg(windows)]
@@ -1925,7 +995,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         _ => None,
     };
     let benchmarking = benchmark.is_some();
-    let stock_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::builtin);
+    let tes4_benchmark = benchmarking && args.benchmark.as_deref().is_some_and(benchmark::is_tes4);
+    let stock_benchmark = tes4_benchmark || benchmark.as_ref().is_some_and(benchmark::Job::builtin);
     let ttw_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::ttw);
     let synthetic_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::synthetic);
     // `--benchmark-settings stored`: the renderer's settings rows and their stored values, as in
@@ -1937,7 +1008,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Whether those rows take the INI's values: not for a settings sweep from a fresh
     // install's (`--benchmark-sweep-baseline defaults`), which registers them only.
     let benchmark_reads_ini = benchmark.as_ref().is_some_and(benchmark::Job::reads_ini);
-    let _ = COMMAND_LINE.set(line);
+    let _ = COMMAND_LINE.set(restart_line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
     // On a processor with L3 domains of different sizes, the game's threads on the largest
@@ -1982,18 +1053,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let is_oblivion = install.is_oblivion();
     nvf_assets::data::set_oblivion_game(is_oblivion);
     if is_oblivion {
-        if !explicit_esm_schema {
-            if let Some(schemas_root) = args.esm_schema.parent() {
-                let obl_schema = fnv_esm::schema_dir_for(schemas_root, fnv_esm::raw::HeaderFormat::Tes4);
-                if obl_schema.is_dir() {
-                    args.esm_schema = obl_schema;
-                }
-            }
+        if let Some(obl_schema) = resolve_oblivion_esm_schema(&args.esm_schema, explicit_esm_schema) {
+            args.esm_schema = obl_schema;
         }
-        if !explicit_world {
+        if !explicit_world && !benchmarking {
             args.world = "Tamriel".into();
         }
-        if !explicit_cell {
+        if !explicit_cell && !benchmarking {
             args.cell = nvf_play::game_start::OBLIVION_NEW_GAME_CELL.into();
         }
         eprintln!(
@@ -2416,7 +1482,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if args.new_game {
         match nvf_play::script::new_game_start(world.lo, world.schema, world.index) {
             Ok(s) => {
-                info!("new game: interior {:08X}, feet {:?}, heading {:.0}", s.interior, s.feet, s.heading_deg);
+                crate::__nvf_fast_log_info!("new game: interior {:08X}, feet {:?}, heading {:.0}", s.interior, s.feet, s.heading_deg);
                 args.cell = format!("0x{:08X}", s.interior);
                 args.pos = Some(format!("{},{},{}", s.feet[0], s.feet[1], s.feet[2] + nvf_play::player::EYE_HEIGHT));
                 args.heading = s.heading_deg;
@@ -2629,7 +1695,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         a.weapon_mode = args.actor_weapons;
         a.weapon_test = args.actor_weapon_test;
         if a.walk_test.is_some() && a.pose == actors::ActorPose::Bind {
-            warn!("--actor-walk-test needs --actor-pose idle; actors stay in the bind pose");
+            crate::__nvf_fast_log_warn!("--actor-walk-test needs --actor-pose idle; actors stay in the bind pose");
         }
         a
     });
@@ -2769,6 +1835,9 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         cap: args.frame_cap.unwrap_or(if pace_pilot { pilot_frame::FRAME_CAP } else { 0 }),
     };
     let mut app = App::new();
+    if is_oblivion && args.play && !benchmarking {
+        benchmark::live::install(&mut app);
+    }
     nvf_play::oblivion_session::install_capture_guard(&mut app);
     if reuse_pilot {
         app.insert_resource(pilot::batch::StartSky::new(sky_state.clone()));
@@ -2790,7 +1859,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // bias"). A diagnostic, not a setting.
     if let Some(ms) = std::env::var("NVF_FIXED_FRAME_TIME_MS").ok().and_then(|v| v.trim().parse::<f64>().ok()).filter(|ms| ms.is_finite() && *ms > 0.0) {
         app.insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(std::time::Duration::from_secs_f64(ms / 1000.0)));
-        app.add_systems(Startup, move || info!("fixed frame time: every frame {ms} ms (NVF_FIXED_FRAME_TIME_MS)"));
+        app.add_systems(Startup, move || crate::__nvf_fast_log_info!("fixed frame time: every frame {ms} ms (NVF_FIXED_FRAME_TIME_MS)"));
     }
     // Asks for VK_AMD_anti_lag or VK_NV_low_latency2 when Bevy creates the device: before
     // DefaultPlugins (anti_lag.rs, nv_low_latency.rs).
@@ -2837,7 +1906,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // The Texture size row (#3780), before any texture is loaded: read once at the start.
     let mip_skip = texture_size::wanted(start_given.is_some());
     nvf_assets::texture::set_mip_skip(mip_skip);
-    app.add_systems(Startup, move || info!("texture size: {}", texture_size::describe(mip_skip)));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("texture size: {}", texture_size::describe(mip_skip)));
     // The screen-space skin pass's developer aid (`NVF_SSSS=0`, only in a build with the aids).
     nvf_assets::authored::set_screen_sss_off(nvf_assets::authored::screen_sss_env_off(dev_aids::var(nvf_assets::authored::SCREEN_SSS_ENV).as_deref()));
     // The additive shapes' check of the frame copy they read (`NVF_ADD_DISPLAY=copy|linear`,
@@ -2845,17 +1914,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let add_display_aid = nvf_assets::nif_material::AddDisplayAid::parse(dev_aids::var(nvf_assets::nif_material::ADD_DISPLAY_ENV).as_deref());
     nvf_assets::nif_material::set_add_display_aid(add_display_aid);
     if add_display_aid != nvf_assets::nif_material::AddDisplayAid::Off {
-        app.add_systems(Startup, move || info!("additive shapes: developer aid {}={add_display_aid:?}", nvf_assets::nif_material::ADD_DISPLAY_ENV));
+        app.add_systems(Startup, move || crate::__nvf_fast_log_info!("additive shapes: developer aid {}={add_display_aid:?}", nvf_assets::nif_material::ADD_DISPLAY_ENV));
     }
-    app.add_systems(Startup, move || info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
-    app.add_systems(Startup, move || info!("physical PBR: {physical_words}"));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("subsurface scattering: {}", if !sss { "off" } else if nvf_assets::authored::sss_enabled() { "on" } else { "off (needs Physical lighting)" }));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("physical PBR: {physical_words}"));
     // The ray-traced lighting rows (rt_settings.rs, #3009): the run's choice by the same rule,
     // fixed before the bounce light and the RT effects are added (in play only) and
     // before the lighting hooks are installed; the page's rows change the next start's.
     let rt = rt_settings::decide(&graphics, play.is_some().then(|| settings::given_switches(&args, &command_line())).as_ref());
     rt_settings::set(rt);
-    app.add_systems(Startup, move || info!("ray-traced lighting: {}", rt.words()));
-    app.add_systems(Startup, move || info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("ray-traced lighting: {}", rt.words()));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("authored materials: {}", if authored { "on (sets under textures\\pbr\\ are used where a pack has them)" } else { "off (setting)" }));
     // Reflections on authored materials (#2981): the run's state by the same rule, fixed
     // before the first NIF pipeline (the opt-in def and the metallic factor); the world
     // camera's cube is made later, only where the mount has authored sets
@@ -2882,15 +1951,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     let ssr_row = settings::screen_space_reflections_after_ini(graphics.screen_space_reflections, start_given.as_ref());
     let ssr_cube = ssr_row && reflection_run && nvf_assets::authored::mount_has_reflecting_sets(&game);
     surface_buffer::reflect::set_run(ssr_row, ssr_cube);
-    app.add_systems(Startup, move || info!("{}", surface_buffer::reflect::start_line(ssr_row, ssr_cube)));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("{}", surface_buffer::reflect::start_line(ssr_row, ssr_cube)));
     if let Some(line) = index_line {
-        app.add_systems(Startup, move || info!("{line}"));
+        app.add_systems(Startup, move || crate::__nvf_fast_log_info!("{line}"));
     }
     // Under Physical lighting the line says which of the two has the environment map: the cube
     // only once the reflection gate goes in (lights.rs logs it; physical_ibl.rs logs the
     // sky's light when it reaches a camera).
     app.add_systems(Startup, move || {
-        info!(
+        crate::__nvf_fast_log_info!(
             "authored reflections: {}",
             match (reflections, authored) {
                 (true, true) if physical_pbr && reflection_run => "on (authored materials reflect the world camera's cube; under Physical lighting every surface keeps the sky's diffuse image-based light and the rest reflect the sky's diffuse cube)",
@@ -2919,7 +1988,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         |v| format!("{}={v} over the {} choice of Reflections on authored materials", scene_cube::ENV, reflection_choice.name()),
     );
     if let Some(why) = scene_cube::off_reason(scene_row, reflections, authored, physical_pbr, scene_aid.as_deref()) {
-        app.add_systems(Startup, move || info!("scene cube: off ({why})"));
+        app.add_systems(Startup, move || crate::__nvf_fast_log_info!("scene cube: off ({why})"));
     }
     scene_cube::install(&mut app, scene_mode, &scene_source);
     // The developer aid NVF_PLAY_DEBUG_ENV_LIGHT_LOG=1 (env_light_log.rs, #6467): one line per
@@ -2933,10 +2002,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     };
     let startup = upscaler::UpscalerStartup::new(start_upscaler, std::env::var_os(upscaler::PRELOAD_ENV).as_deref(), upscaler::platform_supports_dlss(), dlss::bundle_present);
     app.insert_resource(startup);
-    app.add_systems(Startup, move || info!("upscaler: {}", startup.describe()));
+    app.add_systems(Startup, move || crate::__nvf_fast_log_info!("upscaler: {}", startup.describe()));
     // A Windows build under Wine or Proton says so (#3493).
     if let Some(v) = wine::version() {
-        app.add_systems(Startup, move || info!("{}", wine::describe(&v)));
+        app.add_systems(Startup, move || crate::__nvf_fast_log_info!("{}", wine::describe(&v)));
     }
     // The Frame generation choice this run starts with, by the row's rule (command line, then the
     // INI): DLSS Frame Generation stays loaded from the start only for a DLSS choice (dlss/). A
@@ -3109,11 +2178,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // to frame (bevy#25869 and bevy#26588 backported, engine/vendor/README.md).
     .add_systems(Startup, |mut clusters: ResMut<bevy::light::cluster::GlobalClusterSettings>| {
         if std::env::var("NVF_GPU_CLUSTERING").is_ok_and(|v| v == "1") && clusters.gpu_clustering.is_some() {
-            info!("lights: clustered on the GPU (NVF_GPU_CLUSTERING=1)");
+            crate::__nvf_fast_log_info!("lights: clustered on the GPU (NVF_GPU_CLUSTERING=1)");
             return;
         }
         clusters.gpu_clustering = None;
-        info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
+        crate::__nvf_fast_log_info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
     .add_plugins(grass::GrassPlugin(grass::GrassConfig {
         enabled: !args.no_grass && !args.pilot_turbo,
@@ -3313,7 +2382,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_systems(Startup, move || cpu_placed.report())
     .add_systems(Startup, move || {
         if let Some(w) = &known_crash_warning {
-            warn!("{w}");
+            crate::__nvf_fast_log_warn!("{w}");
         }
     })
     .add_plugins(start_times::StartTimesPlugin);
@@ -3406,6 +2475,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             nvf_oblivion::nav::apply_startup_nav_mode(args.oblivion_nav_mode);
         }
         app.add_plugins(nvf_play::PlayPlugin(data))
+            .add_plugins(nvf_coop_voice::CoopVoicePlugin)
             .add_plugins(nvf_oblivion::OblivionPlayPlugin)
             .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
@@ -3490,7 +2560,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion, suppress_gaze: args.no_third_person_motion || args.no_head_tracking }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on under
             // the Global Toggle [design: the owner, 2026-11-16, "make sure all advanced
@@ -3671,7 +2741,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Last, furniture::report);
     }
     if !args.pilot.is_empty() || args.pilot_follow {
-        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
+        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, strict_target: args.pilot_strict_target, fail_fast: args.pilot_fail_fast, minutes: args.pilot_minutes, from: args.pilot_from });
     }
     if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
         if args.pilot_fast_travel && is_oblivion {
@@ -3789,18 +2859,18 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             let held = clocks.2.as_deref().map_or(0.0, |w| w.held_secs());
             if t.0 >= secs + held {
                 if held > 0.0 {
-                    info!("--run-seconds {secs}: run {held:.1} s longer, as long as the world test aids were held back");
+                    crate::__nvf_fast_log_info!("--run-seconds {secs}: run {held:.1} s longer, as long as the world test aids were held back");
                 }
                 let (baked, cached) = lod.gen.as_ref().map_or((0, 0), |g| (g.baked, g.cached));
-                info!(
+                crate::__nvf_fast_log_info!(
                     "run finished after {:.1}s: {} cells loaded in total, {} loaded now, {} frames ({:.1} per second), generated LOD chunks {} baked, {} from the cache, actors {:?}",
                     t.0, streamer.stats.cells_loaded, streamer.loaded.len(), t.1, t.1 as f32 / t.0, baked, cached, streamer.stats.actors
                 );
-                info!("distant LOD at the end: {}", lod.describe());
-                info!("distant LOD blocks over the run: {}", lod.block_stats.describe());
-                info!("distant LOD terrain surfaces: {}", lod.surfaces.describe());
-                info!("grass at the end: {}, {} generated in total in {:.0} ms", grass.describe(), grass.plants_generated, grass.build_ms);
-                info!(
+                crate::__nvf_fast_log_info!("distant LOD at the end: {}", lod.describe());
+                crate::__nvf_fast_log_info!("distant LOD blocks over the run: {}", lod.block_stats.describe());
+                crate::__nvf_fast_log_info!("distant LOD terrain surfaces: {}", lod.surfaces.describe());
+                crate::__nvf_fast_log_info!("grass at the end: {}, {} generated in total in {:.0} ms", grass.describe(), grass.plants_generated, grass.build_ms);
+                crate::__nvf_fast_log_info!(
                     "animation: up to {} clips playing at once, {:.3} ms per frame on average, {:.2} us per clip and frame, {} switches of nodes shown and hidden by visibility tracks",
                     anim.peak,
                     anim.total.as_secs_f64() * 1e3 / f64::from(anim.frames.max(1)),
@@ -3809,12 +2879,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 );
                 let c = &*actor_anim;
                 if c.actor_frames == 0 {
-                    info!("actor animation: no actors posed");
+                    crate::__nvf_fast_log_info!("actor animation: no actors posed");
                 } else {
                     // The us per actor figure is approximate: `total` less `held_time` still holds
                     // the loop's cost on held actors, divided by sampled actor frames only, so
                     // many held corpses can raise it.
-                    info!(
+                    crate::__nvf_fast_log_info!(
                     "actor animation: up to {} actors posed at once, {:.3} ms per frame on average, {:.2} us per actor and frame, {:.2} clips per actor and frame ({:.1}% of actor frames with more than one clip), {:.1} tracks per actor and frame",
                     c.peak,
                     c.total.as_secs_f64() * 1e3 / f64::from(c.frames.max(1)),
@@ -3823,12 +2893,12 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     100.0 * c.blend_frames as f64 / c.actor_frames.max(1) as f64,
                     c.tracks as f64 / c.actor_frames as f64
                     );
-                    info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
-                    info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
-                    info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);
+                    crate::__nvf_fast_log_info!("actor turns: {} actor frames playing a turn-on-the-spot clip", c.turn_frames);
+                    crate::__nvf_fast_log_info!("actor idle under movement: {} actor frames with the idle laid under another clip", c.under_frames);
+                    crate::__nvf_fast_log_info!("actor moves without a clip: {} actor frames moving with no movement clip showing; {} actor frames of a creature's blow on its head and neck over its run", c.clipless_frames, c.head_blow_frames);
                 }
                 if c.held_frames + c.dead_tracks > 0 {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "death poses: {} actor frames held without sampling ({} at the clip's end), {} more at the clip's end sampled ({:.2} finished poses per frame), {} tracks sampled on dead actors ({:.1} per frame), {:.2} us per held pose (in the actor animation line's ms, not its per actor figures)",
                         c.held_frames,
                         c.finished_held_frames,
@@ -3841,7 +2911,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 }
                 if let Some(a) = actors {
                     let fg = a.facegen.lock().expect("facegen cache");
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "FaceGen: {} shapes morphed, {} faces textured, {} skins textured ({} offsets made ahead on a worker thread, {} of them drawn), {} shapes tinted in the shader ({:.1} ms making offsets, {:.1} ms reading .egt files), {} EGMs not matching their shape",
                         fg.morphed_shapes,
                         fg.faces_tinted,
@@ -3862,7 +2932,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // A stored or quality benchmark says it once its rows are set (`fix_smooth_terrain`).
     // A battle scene's play mode (#5421) does not fix it through the play mode's settings.
     if (play.is_none() || benchmarking) && !stored_benchmark && !quality_benchmark {
-        app.add_systems(Startup, || info!("{}", nvf_play::smooth_terrain::describe()));
+        app.add_systems(Startup, || crate::__nvf_fast_log_info!("{}", nvf_play::smooth_terrain::describe()));
     }
     if stored_benchmark {
         settings::register_for_benchmark(&mut app, benchmark_reads_ini);
@@ -3900,8 +2970,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 app.insert_resource(old);
             }
             match &handoff_marked {
-                Some(Err(e)) => warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
-                _ => info!("handoff: started as the new run (ready file {})", file.display()),
+                Some(Err(e)) => crate::__nvf_fast_log_warn!("handoff: started as the new run, but cannot tell the old run so ({}: {e}); it ends after {} s", handoff::started_marker(&file).display(), handoff::JOIN_WAIT_SECS),
+                _ => crate::__nvf_fast_log_info!("handoff: started as the new run (ready file {})", file.display()),
             }
             app.insert_resource(handoff::Hidden::new(file, args.window_maximized).with_old(args.handoff_window)).add_systems(First, handoff::watch_old_run);
             // The save waits from the first frame, not only once `hold_restore` has run:
@@ -3953,7 +3023,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if cfg!(target_os = "android") {
         if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
             render_app.insert_resource(android_mesh_allocator_settings());
-            info!(
+            crate::__nvf_fast_log_info!(
                 "mesh allocator: Android slab cap {} MiB (large threshold {} MiB)",
                 ANDROID_MAX_MESH_SLAB_BYTES >> 20,
                 ANDROID_LARGE_MESH_THRESHOLD_BYTES >> 20,
@@ -4000,8 +3070,8 @@ impl ScheduleExecutorMode {
         let val = std::env::var(VAR).ok();
         let mode = Self::from_env_val(val.as_deref());
         match val.as_deref() {
-            Some(v) if Self::parse(v).is_some() => info!("{VAR}={v}: schedule executors {mode:?}"),
-            Some(v) => warn!("{VAR}={v} is not one of all, update-only, multi: using all"),
+            Some(v) if Self::parse(v).is_some() => crate::__nvf_fast_log_info!("{VAR}={v}: schedule executors {mode:?}"),
+            Some(v) => crate::__nvf_fast_log_warn!("{VAR}={v} is not one of all, update-only, multi: using all"),
             None => {}
         }
         mode
@@ -4543,7 +3613,7 @@ fn keys(
         let shift = input.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
         match ready {
             Ok(()) => {
-                info!("screenshot: {}", path.display());
+                crate::__nvf_fast_log_info!("screenshot: {}", path.display());
                 match hidden.as_mut().filter(|_| shift && tweaks.as_ref().is_some_and(|t| t.shift_screenshot_hides)) {
                     Some(h) => {
                         *held = Some((0, h.0, path));
@@ -4555,7 +3625,7 @@ fn keys(
                     }
                 }
             }
-            Err(e) => warn!("screenshot not taken: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("screenshot not taken: {e}"),
         }
     }
 }
@@ -4610,7 +3680,7 @@ fn script_weather(mut script: Option<ResMut<nvf_play::script::ScriptState>>, wor
                 let adapters = fnv_world::imagespace::weather_adapters(w.lo, w.schema, &wt).map(|id| id.and_then(|id| fnv_world::imagespace::adapter(w.lo, w.schema, id)));
                 sky.script_weather(wt, adapters, r.instant, r.hold);
             }
-            None => warn!("weather: a script asked for {}, which is not a weather", g.data.name(r.weather)),
+            None => crate::__nvf_fast_log_warn!("weather: a script asked for {}, which is not a weather", g.data.name(r.weather)),
         }
     }
     if g.take_weather_release() {
@@ -4688,7 +3758,7 @@ pub(crate) fn sky_follows_game(
     if set_by_hand {
         if let Some((id, _)) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
             if let Err(e) = sim.world.set_global(id, sky.hour) {
-                warn!("game clock: {e}");
+                crate::__nvf_fast_log_warn!("game clock: {e}");
             }
         }
     }
@@ -4744,7 +3814,7 @@ fn timelapse(
         let side = (2 * streamer.radius + 1) as usize;
         if streamer.loaded.len() >= side * side {
             sky.clock_running = true;
-            info!("time-lapse starts: {}", sky.sample());
+            crate::__nvf_fast_log_info!("time-lapse starts: {}", sky.sample());
         }
         return;
     }
@@ -4773,7 +3843,7 @@ fn timelapse(
         return; // Wait for the first whole hour.
     }
     *seen += 1;
-    info!("time-lapse {}  ({} hours passed)", sky.sample(), *seen);
+    crate::__nvf_fast_log_info!("time-lapse {}  ({} hours passed)", sky.sample(), *seen);
 }
 
 /// The `--run-seconds` limit's clocks: the virtual and the real one, and how long the
@@ -4834,10 +3904,10 @@ fn screenshot_and_exit(
     if ready_at.is_none() && streamer.loaded.len() >= want && lod_ready {
         *ready_at = Some(*elapsed);
         if lod.gen_pending() > 0 {
-            info!("lod: proceeding with {} chunk(s) still baking in background", lod.gen_pending());
+            crate::__nvf_fast_log_info!("lod: proceeding with {} chunk(s) still baking in background", lod.gen_pending());
         }
         let s = &streamer.stats;
-        info!(
+        crate::__nvf_fast_log_info!(
             "cells loaded in {:.2}s ({:.0} ms loading): refs drawn {} (animated {}, doors {}, with named sequences {}, posed {}), disabled {}, not drawn {} {:?}, no model {} (error markers {}), shapes {}",
             *elapsed, s.load_ms, s.refs_drawn, s.refs_animated, s.refs_doors, s.refs_group_rigs, s.refs_posed, s.refs_skipped_disabled, s.refs_skipped_type, s.skipped_types, s.refs_no_model, s.refs_error_marker, s.shapes
         );
@@ -4847,16 +3917,16 @@ fn screenshot_and_exit(
     if *frames < 10_000 && *elapsed >= r + args.screenshot_delay.max(0.0) {
         if let Some(path) = &args.screenshot {
             for f in models.failures.iter().take(20) {
-                warn!("model: {f}");
+                crate::__nvf_fast_log_warn!("model: {f}");
             }
             for f in textures.failures.iter().take(20) {
-                warn!("texture: {f}");
+                crate::__nvf_fast_log_warn!("texture: {f}");
             }
-            info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
+            crate::__nvf_fast_log_info!("models failed {}, textures failed {}", models.failures.len(), textures.failures.len());
             commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path.clone()));
             if let Some(fj) = &args.frame_json {
                 if let Err(e) = write_frame_json(fj, path, &args, &sky) {
-                    error!("frame json {}: {e}", fj.display());
+                    crate::__nvf_fast_log_error!("frame json {}: {e}", fj.display());
                 }
             }
         }
@@ -5327,6 +4397,59 @@ End)"#, Default::default()).unwrap();
         assert!(s.slab_allocator_settings.max_slab_size <= 64 * 1024 * 1024);
         assert_eq!(s.slab_allocator_settings.max_slab_size, 64 * 1024 * 1024);
         assert!(s.slab_allocator_settings.large_threshold <= s.slab_allocator_settings.max_slab_size);
+    }
+
+    #[test]
+    fn oblivion_save_reload_preserves_tes4_schema_auto_detection() {
+        let root = std::env::temp_dir().join(format!(
+            "nvf_oblivion_schema_reload_test_{}",
+            std::process::id()
+        ));
+        let fnv_dir = root.join("schemas").join("fnv");
+        let obl_dir = root.join("schemas").join("oblivion");
+        let nif_dir = root.join("schemas").join("nif");
+        std::fs::create_dir_all(&fnv_dir).unwrap();
+        std::fs::create_dir_all(&obl_dir).unwrap();
+        std::fs::create_dir_all(&nif_dir).unwrap();
+
+        // First launch without explicit `--esm-schema`: `restart_line` keeps only user args.
+        let user_line = vec!["tes4forever".into(), "--play".into(), "--data".into(), "Oblivion".into()];
+        let restart_line = super::with_default_mode(user_line);
+        let parsed_line = super::with_schemas_beside(restart_line.clone(), &root);
+        assert!(parsed_line.iter().any(|a| a == "--esm-schema"));
+
+        // Save-load handoff restarts from `restart_line` (not `parsed_line`).
+        let child_args = super::restart_args(&restart_line[1..]);
+        assert!(
+            !child_args.iter().any(|a| a == "--esm-schema" || a.starts_with("--esm-schema=")),
+            "auto-discovered schemas/fnv must not leak into save-load restart args: {child_args:?}"
+        );
+        let child_explicit = child_args.iter().any(|a| a == "--esm-schema" || a.starts_with("--esm-schema="));
+        assert!(!child_explicit);
+        let mut child_full = vec!["tes4forever".into()];
+        child_full.extend(child_args);
+        let child_with_beside = super::with_schemas_beside(child_full, &root);
+        let esm_idx = child_with_beside.iter().position(|a| a == "--esm-schema").unwrap();
+        let resolved = super::resolve_oblivion_esm_schema(
+            std::path::Path::new(&child_with_beside[esm_idx + 1]),
+            child_explicit,
+        );
+        assert_eq!(resolved.as_deref(), Some(obl_dir.as_path()));
+
+        // Explicit user `--esm-schema` override is preserved across restarts and respected.
+        let custom_dir = root.join("custom_schema");
+        std::fs::create_dir_all(&custom_dir).unwrap();
+        let explicit_line = vec![
+            "tes4forever".into(),
+            "--play".into(),
+            "--esm-schema".into(),
+            custom_dir.display().to_string(),
+        ];
+        let explicit_restart = super::restart_args(&explicit_line[1..]);
+        assert!(explicit_restart.iter().any(|a| a == "--esm-schema"));
+        assert_eq!(super::resolve_oblivion_esm_schema(&custom_dir, true), None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

@@ -196,7 +196,7 @@ impl Plugin for SurfaceBufferPlugin {
         let forced = match asked(crate::dev_aids::var(AID).as_deref()) {
             Ok(on) => on,
             Err(warning) => {
-                warn!("{warning}");
+                crate::__nvf_fast_log_warn!("{warning}");
                 false
             }
         };
@@ -204,14 +204,14 @@ impl Plugin for SurfaceBufferPlugin {
         let shown = match view::asked(crate::dev_aids::var(view::AID).as_deref()) {
             Ok(shown) => shown,
             Err(warning) => {
-                warn!("{warning}");
+                crate::__nvf_fast_log_warn!("{warning}");
                 None
             }
         };
         let reflections = reflect::running();
         if !asked_at_start(reflections, forced, shown.is_some()) {
             // Off: the line and nothing else.
-            app.add_systems(Startup, || info!("{}", line(Decision::Off(Why::NoReader), None, 1, "")));
+            app.add_systems(Startup, || crate::__nvf_fast_log_info!("{}", line(Decision::Off(Why::NoReader), None, 1, "")));
             return;
         }
         let readers = readers(reflections, shown.is_some());
@@ -270,7 +270,7 @@ fn extract(
         let decision = decide(true, samples, supported, hdr, matches!(projection, Projection::Perspective(_)));
         // Said again when the sample count changes too: the case and the size are in the line.
         if *said != Some((decision, samples)) {
-            info!("{}", line(decision, camera.physical_target_size(), samples, &readers.0));
+            crate::__nvf_fast_log_info!("{}", line(decision, camera.physical_target_size(), samples, &readers.0));
             *said = Some((decision, samples));
         }
         if decision == Decision::On {
@@ -333,7 +333,7 @@ fn prepare(
 ) {
     for (target, mut buffer, camera) in &mut views {
         if let Some(change) = held_change(!buffer.textures.is_empty(), *released, camera) {
-            info!("{}", change.line("surface buffer"));
+            crate::__nvf_fast_log_info!("{}", change.line("surface buffer"));
             *released = change == Held::Released;
         }
         if !camera {

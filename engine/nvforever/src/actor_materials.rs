@@ -161,7 +161,7 @@ impl Posing<'_, '_> {
                 if !am.slots.iter().any(|s| s.entity == entity) {
                     am.slots.push(Slot { shape: shape.clone(), entity, mine: None, last: None, posed_on: None });
                     let r = self.refs.get(actor).map_or(0, |r| r.0);
-                    info!("actor materials: reference {r:08X} shape {shape} driven by its clips");
+                    crate::__nvf_fast_log_info!("actor materials: reference {r:08X} shape {shape} driven by its clips");
                 }
             }
         }

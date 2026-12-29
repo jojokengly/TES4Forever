@@ -113,8 +113,8 @@ fn model(fx: &mut FlameFx, models: &mut ModelCtx, path: &'static str) -> Option<
             let full = fnv_actor::resolve::mesh_path(path);
             let pm = models.model(&full);
             match &pm {
-                Some(pm) => info!("grass fire fx: model {full}: {} shapes, {} nodes", pm.shapes.len(), pm.nodes.len()),
-                None => warn!("grass fire fx: model {full} not loaded; fires show without it"),
+                Some(pm) => crate::__nvf_fast_log_info!("grass fire fx: model {full}: {} shapes, {} nodes", pm.shapes.len(), pm.nodes.len()),
+                None => crate::__nvf_fast_log_warn!("grass fire fx: model {full} not loaded; fires show without it"),
             }
             pm
         })
@@ -341,7 +341,7 @@ fn hash(k: Key) -> u32 {
 
 fn report(mut exit: MessageReader<AppExit>, fx: Res<FlameFx>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "grass fire fx summary: {} flames drawn ({} past the cap of {MAX_EFFECTS} not drawn), {} smoke, {} lights, {} burn map uploads, {} cells forgotten (their grass grows back)",
             fx.spawned, fx.skipped, fx.smoke, fx.lit, fx.uploads, fx.cells_forgotten
         );

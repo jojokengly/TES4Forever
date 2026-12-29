@@ -1,6 +1,7 @@
 use super::{Decoded, NifMaterial, Props, TextureSource};
 use bevy::math::Affine3A;
 use bevy::prelude::*;
+pub use fnv_nif::flip::FlipClock;
 use fnv_nif::flip::FlipController;
 
 #[derive(Default, Clone, Debug)]
@@ -8,6 +9,7 @@ pub(super) struct Surface {
     diffuse: Option<[f32; 3]>,
     specular_color: Option<[f32; 3]>,
     flips: Vec<FlipController>,
+    explicit_glow: bool,
 }
 
 /// Returns the root `NiNode` rotation to bake into TES4 Oblivion static shapes when a
@@ -79,17 +81,56 @@ pub(super) fn specular_override(
     Some((refl, true, rough))
 }
 
-#[derive(Component, Debug)]
+#[derive(Component, Clone, Debug)]
 pub struct OblivionFlipAnim(Vec<Track>);
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Track {
     controller: FlipController,
     images: Vec<Option<Handle<Image>>>,
 }
 
 impl OblivionFlipAnim {
-    pub fn changes(&self, base: &StandardMaterial, seconds: f32) -> [Option<Handle<Image>>; 2] {
+    /// Builds a flip animation directly from decoded `(FlipController, frame_handles)` tracks.
+    pub fn from_tracks(tracks: Vec<(FlipController, Vec<Option<Handle<Image>>>)>) -> Self {
+        Self(
+            tracks
+                .into_iter()
+                .map(|(controller, images)| Track { controller, images })
+                .collect(),
+        )
+    }
+
+    /// Selects a named `NiControllerSequence` on all tracks carrying it.
+    pub fn set_sequence(&mut self, name: &str) -> bool {
+        let mut switched = false;
+        for track in &mut self.0 {
+            if track.controller.set_sequence(name) {
+                switched = true;
+            }
+        }
+        switched
+    }
+
+    /// Returns `true` when at least one track has an unambiguous default animation without
+    /// requiring an external live sequence binding.
+    pub fn has_unambiguous_default(&self) -> bool {
+        self.0
+            .iter()
+            .any(|track| track.controller.has_unambiguous_default())
+    }
+
+    /// Evaluates texture changes using an explicit [`fnv_nif::flip::FlipClock`] for
+    /// sequence-driven tracks and `wall_seconds` for direct non-sequenced controllers
+    /// (ensuring direct tracks keep advancing even under an unrelated `Playing` ancestor,
+    /// while `Playing`-driven sequences never apply `frequency` twice).
+    pub fn changes_with_clock(
+        &self,
+        base: &StandardMaterial,
+        sequence: Option<&str>,
+        clock: fnv_nif::flip::FlipClock,
+        wall_seconds: f32,
+    ) -> [Option<Handle<Image>>; 2] {
         let mut changes = [None, None];
         for track in &self.0 {
             let glow = track.controller.slot == 4;
@@ -98,7 +139,17 @@ impl OblivionFlipAnim {
             } else {
                 &base.base_color_texture
             };
-            let Some(Some(image)) = track.images.get(track.controller.frame(seconds)) else {
+            let frame_idx = if track.controller.has_sequences() {
+                track.controller.frame_with_clock(sequence, clock)
+            } else {
+                track
+                    .controller
+                    .frame_with_clock(None, fnv_nif::flip::FlipClock::WallSeconds(wall_seconds))
+            };
+            let Some(frame_idx) = frame_idx else {
+                continue;
+            };
+            let Some(Some(image)) = track.images.get(frame_idx) else {
                 continue;
             };
             if current.as_ref() != Some(image) {
@@ -106,6 +157,27 @@ impl OblivionFlipAnim {
             }
         }
         changes
+    }
+
+    /// Evaluates texture changes for a specific live `sequence` name (or unambiguous default
+    /// when `None`) at wall-clock `seconds`. Abstains cleanly (`None`) on ambiguous
+    /// multi-sequence tracks without a sequence binding.
+    pub fn changes_for(
+        &self,
+        base: &StandardMaterial,
+        sequence: Option<&str>,
+        seconds: f32,
+    ) -> [Option<Handle<Image>>; 2] {
+        self.changes_with_clock(
+            base,
+            sequence,
+            fnv_nif::flip::FlipClock::WallSeconds(seconds),
+            seconds,
+        )
+    }
+
+    pub fn changes(&self, base: &StandardMaterial, seconds: f32) -> [Option<Handle<Image>>; 2] {
+        self.changes_for(base, None, seconds)
     }
 }
 
@@ -147,6 +219,7 @@ pub(super) fn apply(p: &mut Props, dec: &Decoded, chain: &[usize]) {
                         .and_then(|src| src.text("file_name"))
                         .filter(|v| !v.is_empty())
                         .map(str::to_owned);
+                    surface.explicit_glow = p.glow.is_some();
                     surface.flips.clear();
                     let mut next = s.block_ref("controller");
                     for _ in 0..64 {
@@ -191,6 +264,11 @@ pub(super) fn apply(p: &mut Props, dec: &Decoded, chain: &[usize]) {
     p.tes4 = Some(Box::new(surface));
 }
 
+/// [design] Emissive bloom gain for lit TES4 `NiTexturingProperty` shapes carrying both an
+/// authored non-black `NiMaterialProperty.emissive_color` and a bound `_g.dds` glow map,
+/// restoring Gamebryo display-space self-illumination strength under linear HDR shading.
+pub const TES4_GLOW_EMISSIVE_GAIN: f32 = 2.5;
+
 impl Surface {
     pub(super) fn bind(&self, m: &mut NifMaterial, textures: &mut impl TextureSource) {
         let base = &mut m.base;
@@ -202,10 +280,11 @@ impl Surface {
                 .flips
                 .iter()
                 .map(|controller| {
+                    let srgb = controller.slot != 4;
                     let images = controller
                         .sources
                         .iter()
-                        .map(|path| textures.texture(path.as_deref()?, true))
+                        .map(|path| textures.texture(path.as_deref()?, srgb))
                         .collect();
                     Track {
                         controller: controller.clone(),
@@ -223,8 +302,32 @@ impl Surface {
             }
             m.extension.oblivion_flip = Some(anim.into());
         }
-        if base.emissive_texture.is_some() && base.emissive == LinearRgba::BLACK {
-            base.emissive = LinearRgba::WHITE;
+        // Additive TES4 effect shapes (`NiAlphaProperty` dst=One, e.g. portal vortices,
+        // flame layers, tendrils) radiate light independently of scene sun incidence even
+        // when the NIF omits a `NiVertexColorProperty` with `lighting_mode == 0`.
+        if matches!(base.alpha_mode, AlphaMode::Add)
+            && (base.emissive != LinearRgba::BLACK || !self.flips.is_empty())
+        {
+            base.unlit = true;
+            if base.emissive == LinearRgba::BLACK {
+                base.emissive = LinearRgba::WHITE;
+            }
+        }
+        if base.emissive_texture.is_some() {
+            if base.emissive == LinearRgba::BLACK {
+                // Only promote black emissive to white when the NIF explicitly declares
+                // a `NiTexturingProperty.glow_texture` slot — never from an implicit
+                // sibling `_g.dds` probe (`B125`).
+                if self.explicit_glow {
+                    base.emissive = LinearRgba::WHITE;
+                }
+            } else if !base.unlit {
+                base.emissive = LinearRgba::rgb(
+                    base.emissive.red * TES4_GLOW_EMISSIVE_GAIN,
+                    base.emissive.green * TES4_GLOW_EMISSIVE_GAIN,
+                    base.emissive.blue * TES4_GLOW_EMISSIVE_GAIN,
+                );
+            }
         }
     }
 }

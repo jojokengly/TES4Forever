@@ -487,7 +487,7 @@ pub fn poll_tune(graphics: Option<Res<crate::graphics::Graphics>>, real: Option<
     }
     let Some(real) = real else { return };
     for line in tune.poll(real.elapsed(), &DiskFiles) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 

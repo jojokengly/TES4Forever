@@ -214,7 +214,7 @@ impl CarveInputs {
                 wf += wk;
             }
         }
-        (wf > 0.0).then(|| pf / wf)
+        (wf > 0.0).then_some(pf / wf)
     }
 
     /// The fair and broken layers' extinction at `pos` (Bevy world, game units) for a camera at
@@ -795,7 +795,7 @@ pub fn ground_mode() -> GroundMode {
     *MODE.get_or_init(|| {
         let mode = parse_ground_mode(crate::dev_aids::var("NVF_PLAY_DEBUG_CLOUD_GROUND").as_deref());
         if mode == GroundMode::Envelope {
-            info!("cloud shadows: the archetype ground map is the envelope alone (NVF_PLAY_DEBUG_CLOUD_GROUND=envelope)");
+            crate::__nvf_fast_log_info!("cloud shadows: the archetype ground map is the envelope alone (NVF_PLAY_DEBUG_CLOUD_GROUND=envelope)");
         }
         mode
     })
@@ -814,7 +814,7 @@ pub fn archetype_strength() -> f32 {
     let aid = *AID.get_or_init(|| {
         let v = parse_ground_strength(crate::dev_aids::var("NVF_PLAY_DEBUG_CLOUD_GROUND_STRENGTH").as_deref());
         if let Some(v) = v {
-            info!("cloud shadows: the archetype ground map's strength {v:.2} (NVF_PLAY_DEBUG_CLOUD_GROUND_STRENGTH; the flat layers keep theirs)");
+            crate::__nvf_fast_log_info!("cloud shadows: the archetype ground map's strength {v:.2} (NVF_PLAY_DEBUG_CLOUD_GROUND_STRENGTH; the flat layers keep theirs)");
         }
         v
     });
@@ -836,7 +836,7 @@ pub fn depth_scale() -> f32 {
     let aid = *AID.get_or_init(|| {
         let v = parse_ground_depth(crate::dev_aids::var("NVF_PLAY_DEBUG_CLOUD_GROUND_DEPTH").as_deref());
         if let Some(v) = v {
-            info!("cloud shadows: the carved ground map's depth scale {v:.2} (NVF_PLAY_DEBUG_CLOUD_GROUND_DEPTH; 1 the march's own)");
+            crate::__nvf_fast_log_info!("cloud shadows: the carved ground map's depth scale {v:.2} (NVF_PLAY_DEBUG_CLOUD_GROUND_DEPTH; 1 the march's own)");
         }
         v
     });
@@ -901,7 +901,7 @@ pub fn summary_line(s: &GroundComposeStats, run_secs: f64) -> Option<String> {
 pub fn report_ground_compose(mut exit: MessageReader<AppExit>, stats: Res<GroundComposeStats>, real: Res<Time<Real>>) {
     if exit.read().next().is_some() {
         if let Some(line) = summary_line(&stats, real.elapsed_secs_f64()) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
     }
 }

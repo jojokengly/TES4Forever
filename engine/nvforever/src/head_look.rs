@@ -225,12 +225,12 @@ pub struct HeadLookPlugin {
 impl Plugin for HeadLookPlugin {
     fn build(&self, app: &mut App) {
         if self.enabled {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "head tracking: on{} (switch off with --no-head-tracking)",
                 if self.camera_is_player { ", the camera stands in for the player (--head-track-camera)" } else { "" }
             );
         } else {
-            info!("head tracking: off (--no-head-tracking)");
+            crate::__nvf_fast_log_info!("head tracking: off (--no-head-tracking)");
         }
         // After the frame's animation has posed the skeletons (and, with --play, after the
         // player's body gave this frame's eye); transforms are propagated in PostUpdate.
@@ -445,14 +445,14 @@ fn attach(
         if stats.described.insert(format!("{key}|{}", made.is_ok())) {
             let name = |i: &usize| rig.skel.names[*i].clone().unwrap_or_default();
             match &made {
-                Ok((h, note)) => info!(
+                Ok((h, note)) => crate::__nvf_fast_log_info!(
                     "head tracking: {key}: turns {:?} (shares {:?}) against {}, up to {:.0}° to either side ({note})",
                     h.chain.iter().map(name).collect::<Vec<_>>(),
                     h.shares,
                     h.spine.last().map_or("the root".to_string(), name),
                     h.yaw_limit.to_degrees()
                 ),
-                Err(why) => debug!("head tracking: {key}: no head tracking: {why}"),
+                Err(why) => crate::__nvf_fast_log_debug!("head tracking: {key}: no head tracking: {why}"),
             }
         }
         let npc = world.as_ref().is_some_and(|w| matches!(w.actors.sigs.get(&FormId(rig.base)), Some(b"NPC_") | Some(b"LVLN")));
@@ -521,6 +521,7 @@ pub(crate) fn track(
     mut seen: Local<Vec<Seen>>,
     bridge: Option<Res<nvf_play::codemod_p4a::Phase4aBridge>>,
     mut frame: Option<ResMut<nvf_play::codemod_p4a::MotionFrame>>,
+    ai: Option<Res<nvf_oblivion::ai::OblivionAiSystemState>>,
 ) {
     let t0 = std::time::Instant::now();
     let dt = time.delta_secs();
@@ -585,7 +586,11 @@ pub(crate) fn track(
             // and dismemberment (#7380).
             rt.game.runtime_minor_flags(FormId(rig.base), seed, at).no_head_track
         }));
-        let active = settings.enabled && !off && !package_off && (forced.is_some() || near(g.translation(), ACTIVE_RADIUS));
+        let following_travel = forced.is_none() && nvf_assets::data::oblivion_game()
+            && ai.as_deref().and_then(|state| state.npcs.get(&FormId(rig.reference)))
+                .is_some_and(nvf_oblivion::ai::faces_travel);
+        let active = settings.enabled && !off && !package_off && !following_travel
+            && (forced.is_some() || near(g.translation(), ACTIVE_RADIUS));
         if !active && look.ease.at_rest() && !look.holds_bones() {
             (look.target, look.chosen, look.side) = (None, None, None);
             continue;
@@ -686,7 +691,7 @@ pub(crate) fn track(
                 let narrowed = leaning_yaw_limit(h.yaw_limit, lean);
                 if narrowed < h.yaw_limit.abs() - 1e-3 && lean.abs() >= look.lean_noted + 10f32.to_radians() {
                     look.lean_noted = lean.abs();
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "head tracking: {:08X} leans {:.0}° from upright: its head turns at most {:.0}° to the side (of {:.0}°)",
                         rig.reference,
                         lean.abs().to_degrees(),
@@ -704,7 +709,7 @@ pub(crate) fn track(
         let target = chosen.map(|c| c.0);
         if target != look.target {
             if let Some((at, s)) = &chosen {
-                debug!(
+                crate::__nvf_fast_log_debug!(
                     "head tracking: {} looks at {} ({:.0} units away, {:.0}° to its right, {:.0}° up)",
                     name.map_or("an actor", |n| n.as_str()),
                     describe(*at),
@@ -766,7 +771,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<HeadLookStats>, settings:
     if exit.read().next().is_none() || (!settings.enabled && stats.actors == 0) {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "head tracking summary: {} of {} actors with a head to turn looked at something ({} at the player, {} at another actor, {} at a target forced on them), up to {} at once, {} at the end; largest turn on top of the animation {:.0}°; {:.1} us per frame on average",
         stats.looked.len(),
         stats.rigged,
@@ -787,7 +792,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<HeadLookStats>, settings:
             LookAt::Actor(a) => name(a).unwrap_or_else(|| describe(t)),
             _ => describe(t),
         };
-        info!(
+        crate::__nvf_fast_log_info!(
             "head tracking at the end: {} at {:.0},{:.0},{:.0} looks at {whom}, {:.0} units away: head {:.0}° to its right and {:.0}° up, {:.0}° and {:.0}° of that on top of its animation",
             n.map_or_else(|| format!("actor {r:08X}"), |n| n.as_str().to_string()),
             at[0],

@@ -78,7 +78,7 @@ fn draw(
         // (before anyone is posed).
         if !*told && lines > 0 && lines < frame.debug.len() {
             *told = true;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "codemod motion-debug: first drawing: {lines} lines and {} labels from {}",
                 frame.debug.len() - lines,
                 frame.debug[0].0

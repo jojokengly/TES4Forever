@@ -2220,7 +2220,7 @@ impl Loader {
                 }
             });
             if let Err(e) = spawned {
-                warn!("sun heightfield: cannot start a loader thread: {e}");
+                crate::__nvf_fast_log_warn!("sun heightfield: cannot start a loader thread: {e}");
             }
         }
         Loader { shared }
@@ -2862,7 +2862,7 @@ impl Plugin for SunHeightfieldPlugin {
 pub(crate) fn stop_heightfield(mut work: ResMut<HeightWork>, mut field: ResMut<SunHeightfield>) {
     if work.0.take().is_some() || !field.is_empty() {
         field.clear();
-        info!("sun heightfield: off");
+        crate::__nvf_fast_log_info!("sun heightfield: off");
     }
 }
 
@@ -2870,7 +2870,7 @@ pub(crate) fn stop_heightfield(mut work: ResMut<HeightWork>, mut field: ResMut<S
 pub(crate) fn stop_far_heightfield(mut work: ResMut<FarHeightWork>, mut field: ResMut<FarSunHeightfield>) {
     if work.0.take().is_some() || !field.0.is_empty() {
         field.0.clear();
-        info!("sun heightfield (far): off");
+        crate::__nvf_fast_log_info!("sun heightfield (far): off");
     }
 }
 
@@ -2978,12 +2978,12 @@ fn drive(
         // Its heights are other heights now: start over, as for another worldspace.
         *slot = None;
         field.clear();
-        info!("{tag}: placed statics {}, starting over", if statics { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("{tag}: placed statics {}, starting over", if statics { "on" } else { "off" });
     }
     if f.interior {
         if slot.take().is_some() || !field.is_empty() {
             field.clear();
-            info!("{tag}: interior, nothing kept");
+            crate::__nvf_fast_log_info!("{tag}: interior, nothing kept");
         }
         return false;
     }
@@ -3002,7 +3002,7 @@ fn drive(
         // producer that whatever it holds or computes was of another worldspace, and this
         // same update can publish the new world's first heights before it runs.
         field.clear();
-        info!("{tag}: worldspace {:08X}, generation {}", f.world.world, w.tracker.generation());
+        crate::__nvf_fast_log_info!("{tag}: worldspace {:08X}, generation {}", f.world.world, w.tracker.generation());
     }
     // The object occluders stay out of the cells the sun's cascades reach (#6482): the
     // last cascade's far bound, while the sun casts shadow maps. The far map keeps them only
@@ -3118,11 +3118,11 @@ fn publish(
         rule.reach.map_or(String::new(), |r| format!("; object occluders only within {} cells", r.rings))
     );
     if !w.spec.far {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
         // The placed statics: one line once per build (§9 of docs/design/far-shadows.md).
         if let Some(stats) = w.stats.as_ref().filter(|_| pending == 0 && !w.built_told) {
             w.built_told = true;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "{tag}: statics: {} references rasterised ({} visible when distant) from {} models in {:.0} ms of the loader threads, {:.0} ms since the footprint was placed{}",
                 stats.casters.swap(0, Ordering::Relaxed),
                 stats.distant.swap(0, Ordering::Relaxed),
@@ -3136,10 +3136,10 @@ fn publish(
     }
     // The far map: every publication at debug level, and one line once per build (the
     // footprint placed or moved and every cell in) [design: docs/design/far-shadows.md §4].
-    debug!("{line}");
+    crate::__nvf_fast_log_debug!("{line}");
     if pending == 0 && !w.built_told {
         w.built_told = true;
-        info!(
+        crate::__nvf_fast_log_info!(
             "{tag}: built: span {:.0} units ({} cells), texel {}, side {}, valid {:.1}%, {:.0} ms since placed",
             field.texel * field.side as f32,
             cells,

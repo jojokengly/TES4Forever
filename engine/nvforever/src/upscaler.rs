@@ -44,120 +44,12 @@ use bevy::core_pipeline::prepass::{DepthPrepass, MotionVectorPrepass};
 use bevy::prelude::*;
 use bevy::render::camera::{MipBias, TemporalJitter};
 
-/// The backend kind (`--upscaler off|fsr|dlss|sgsr2|bilinear|metalfx`). MetalFX (Apple's `MTLFXTemporalScaler`,
-/// `apple/metalfx.rs`) runs on macOS and iPadOS; every platform knows the kind (a Mac's INI loads anywhere) and
-/// lists it with the reason it cannot run. It shares FSR's preparation and pass (`fsr.rs`), with
-/// Apple's scaler in place of FSR's reconstruction. Bilinear (#2414, `scale.rs`) is no temporal
-/// upscaler: the scene drawn smaller and stretched, with no jitter, motion vectors or history,
-/// on every GPU.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
-pub enum Upscaler {
-    #[default]
-    Off,
-    Fsr,
-    Dlss,
-    Sgsr2,
-    Bilinear,
-    #[value(name = "metalfx")]
-    MetalFx,
-}
+pub use nvf_cli::{DlssModel, UpscaleQuality, Upscaler};
 
-impl Upscaler {
-    // The tests' list of every kind.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [Upscaler; 6] = [Upscaler::Off, Upscaler::Fsr, Upscaler::Dlss, Upscaler::Sgsr2, Upscaler::Bilinear, Upscaler::MetalFx];
 
-    /// The name for log lines (not a settings label: those come from the language files).
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Off => "Off",
-            Self::Fsr => "FSR 3.1",
-            Self::Dlss => "DLSS",
-            Self::Sgsr2 => "SGSR 2",
-            Self::Bilinear => "Bilinear",
-            Self::MetalFx => "MetalFX",
-        }
-    }
-}
 
-/// The qualities the upscalers offer, in the settings' order. Native AA reconstructs at 1:1
-/// (DLSS: DLAA). The `clap` names (`native-aa`, `quality`, `balanced`, `performance`,
-/// `ultra-performance`) are the ones `FsrQuality` had.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
-pub enum UpscaleQuality {
-    NativeAa,
-    #[default]
-    Quality,
-    Balanced,
-    Performance,
-    UltraPerformance,
-}
 
-impl UpscaleQuality {
-    // The tests' list of every quality.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub const ALL: [UpscaleQuality; 5] =
-        [UpscaleQuality::NativeAa, UpscaleQuality::Quality, UpscaleQuality::Balanced, UpscaleQuality::Performance, UpscaleQuality::UltraPerformance];
 
-    /// The name the Upscaling mode row saves, and the older `fsr-upscaling` row saved for FSR at
-    /// this quality (`graphics::FSR_CHOICES`).
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::NativeAa => "Native AA",
-            Self::Quality => "Quality",
-            Self::Balanced => "Balanced",
-            Self::Performance => "Performance",
-            Self::UltraPerformance => "Ultra Performance",
-        }
-    }
-}
-
-/// Which DLSS Super Resolution model DLSS uses (the DLSS model row, `--dlss-model`,
-/// `Graphics::dlss_model`): NVIDIA's own pick for each mode, or one of the four presets
-/// offered, K, L, M and J, by the letters Streamline's header names them with (`ePresetJ` …)
-/// [design: docs/design/dlss-upscaling.md, "The DLSS model"]. The others are left out: A to D
-/// are removed, E and F deprecated, G, H, I, N and O "revert to default, not recommended"
-/// [documented: Streamline 2.14.16 `include/sl_dlss.h:46-65`]. The number each sends is
-/// `dlss::sizing::preset`'s. The `clap` names are `default`, `k`, `l`, `m`, `j`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, clap::ValueEnum)]
-pub enum DlssModel {
-    #[default]
-    Default,
-    K,
-    L,
-    M,
-    J,
-}
-
-impl DlssModel {
-    /// Every model, in the row's order: Default, K, L, M, J [design: the user's order,
-    /// 2026-11-12]. K, L and M first as the defaults of the modes [documented: `sl_dlss.h:60-63`].
-    pub const ALL: [DlssModel; 5] = [DlssModel::Default, DlssModel::K, DlssModel::L, DlssModel::M, DlssModel::J];
-
-    /// The name the DLSS model row saves, shows and the log says: `Default` or the preset's
-    /// letter (the row's label says they are DLSS models, so no "Preset" before it).
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::K => "K",
-            Self::L => "L",
-            Self::M => "M",
-            Self::J => "J",
-        }
-    }
-
-    /// The model of this name (any case, spaces around it ignored), also by the names the row
-    /// saved before (`Preset K` …, kept INIs load); `None`: not one of the five.
-    pub fn named(name: &str) -> Option<Self> {
-        let name = name.trim();
-        let by_name = |n: &str| Self::ALL.into_iter().find(|m| m.name().eq_ignore_ascii_case(n));
-        match name.get(..7).filter(|p| p.eq_ignore_ascii_case("preset ")) {
-            // `Preset ` and a preset's letter; never `Preset Default`.
-            Some(_) => by_name(name[7..].trim()).filter(|m| *m != Self::Default),
-            None => by_name(name),
-        }
-    }
-}
 
 /// What the player asks for: the one requested upscaler setting (`Graphics::upscaler`). One
 /// value, so FSR and DLSS can never both be asked for.
@@ -795,7 +687,7 @@ pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Gra
         None => {
             let mut made = UpscalerStatus::new(session);
             made.update(requested);
-            info!("upscaler: {}", made.describe(requested));
+            crate::__nvf_fast_log_info!("upscaler: {}", made.describe(requested));
             commands.insert_resource(made);
         }
         Some(mut status) => {
@@ -803,7 +695,7 @@ pub fn follow_request(mut commands: Commands, graphics: Res<crate::graphics::Gra
             next.session = session;
             let changed = next.update(requested);
             if changed {
-                info!("upscaler: {}", next.describe(requested));
+                crate::__nvf_fast_log_info!("upscaler: {}", next.describe(requested));
             }
             if next != *status {
                 *status = next;

@@ -210,7 +210,7 @@ pub fn list_model_sources(lo: &'static fnv_esm::LoadOrder<'static>) {
     let spawned = std::thread::Builder::new().name("nvf-report-sources".into()).spawn(move || {
         let t = Instant::now();
         let sources = super::asset_sources::Sources::of(lo);
-        bevy::log::info!("reports: {} model files named by the load order's records, listed in {:.0} ms", sources.len(), t.elapsed().as_secs_f64() * 1000.0);
+        crate::__nvf_fast_log_info!("reports: {} model files named by the load order's records, listed in {:.0} ms", sources.len(), t.elapsed().as_secs_f64() * 1000.0);
         let _ = MODEL_SOURCES.set(sources);
     });
     if spawned.is_err() {
@@ -398,7 +398,7 @@ impl Detectors {
         if let (Some(o), Value::Object(d)) = (e.as_object_mut(), detail) {
             o.extend(d);
         }
-        bevy::log::info!("reports: anomaly {kind} at {}{}", here.place, here.cell.as_deref().map(|c| format!(" ({c})")).unwrap_or_default());
+        crate::__nvf_fast_log_info!("reports: anomaly {kind} at {}{}", here.place, here.cell.as_deref().map(|c| format!(" ({c})")).unwrap_or_default());
         s.events.push(e);
         true
     }
@@ -411,7 +411,7 @@ impl Detectors {
         for (since, kind, mut detail) in waiting.into_iter().chain(found.into_iter().map(|(kind, detail)| (t_s, kind, detail))) {
             match sourced(kind, &detail, MODEL_SOURCES.get(), listing, t_s.saturating_sub(since)) {
                 Sourced::Wait => self.waiting.push((since, kind, detail)),
-                Sourced::GamesOwn(plugin) => bevy::log::debug!("reports: {} is named by {plugin} and in no archive: the game's own, not reported", detail["file"]),
+                Sourced::GamesOwn(plugin) => crate::__nvf_fast_log_debug!("reports: {} is named by {plugin} and in no archive: the game's own, not reported", detail["file"]),
                 Sourced::Plugin(plugin) => {
                     detail["plugin"] = json!(plugin);
                     self.fire(s, here, t_s, kind, detail);

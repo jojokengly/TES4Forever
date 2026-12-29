@@ -179,7 +179,7 @@ pub(crate) fn attach_form_models(
                 commands.entity(root).insert(FormModelDrawn { form: p.form, path });
             }
             None => {
-                warn!("codemod: projectile form {:08X}: model {path} not loaded; drawn as the default orb", p.form);
+                crate::__nvf_fast_log_warn!("codemod: projectile form {:08X}: model {path} not loaded; drawn as the default orb", p.form);
                 let orb = spawn_default_orb(&mut commands, &mut models.meshes, &mut materials, Transform::IDENTITY, p.color);
                 commands.entity(orb).insert(ChildOf(root));
             }
@@ -254,7 +254,7 @@ fn spawn_projectile_visual(
                 ) {
                     Ok((root, _)) => root,
                     Err(e) => {
-                        warn!("codemod[{mod_id}]: projectile glTF load failed ({asset:?}): {e}");
+                        crate::__nvf_fast_log_warn!("codemod[{mod_id}]: projectile glTF load failed ({asset:?}): {e}");
                         spawn_default_orb(commands, meshes, materials, tf, color)
                     }
                 }

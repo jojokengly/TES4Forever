@@ -10,7 +10,7 @@ fn faction(g: &Game<'_>, value: Option<&XVal>) -> Option<FormId> {
     }
 }
 
-fn modifier(g: &Game<'_>, from: FormId, to: FormId) -> i64 {
+pub(crate) fn modifier(g: &Game<'_>, from: FormId, to: FormId) -> i64 {
     g.forms
         .faction_modifiers
         .get(&from)

@@ -116,7 +116,7 @@ pub(crate) fn install(app: &mut App) {
                 sync_title,
                 animate_title_backdrop,
                 credits_and_nav.before(nvf_play::PlaySet::Ui),
-                spawn_loading_hints,
+                (spawn_loading_hints, update_loading_bar).chain(),
             )
                 .run_if(nvf_assets::data::oblivion_game),
         )
@@ -384,9 +384,22 @@ fn on_credits_close_click(
 fn spawn_loading_hints(
     mut commands: Commands,
     added: Query<(Entity, &OblivionLoadingHint), Added<OblivionLoadingHint>>,
+    data: Option<Res<GameData>>,
+    mut images: Option<ResMut<Assets<Image>>>,
+    formats: Option<Res<CompressedImageFormatSupport>>,
 ) {
     for (root, h) in &added {
-        hint(&mut commands, root, &h.0);
+        let art = data
+            .as_deref()
+            .zip(images.as_deref_mut())
+            .and_then(|(data, images)| {
+                loading_art(
+                    data,
+                    images,
+                    nvf_play::interface::bc_supported(formats.as_deref()),
+                )
+            });
+        hint(&mut commands, root, &h.0, art);
     }
 }
 
@@ -782,10 +795,10 @@ pub(crate) fn spawn(
 fn band() -> Node {
     Node {
         position_type: PositionType::Absolute,
-        left: percent(18.0),
-        width: percent(64.0),
-        top: percent(73.0),
-        height: percent(15.0),
+        left: percent(23.0),
+        width: percent(54.0),
+        top: percent(60.0),
+        height: percent(10.0),
         align_items: AlignItems::Center,
         justify_content: JustifyContent::Center,
         overflow: Overflow::clip(),
@@ -793,10 +806,211 @@ fn band() -> Node {
     }
 }
 
-pub(crate) fn hint(commands: &mut Commands, root: Entity, text: &str) {
-    commands.spawn((band(), ChildOf(root))).with_children(|p| {
-        p.spawn(body_text(text, 18.0, INK));
+// [observed] Original 1.2.0416 loading_menu.xml uses a centred ribbon
+// on a 960-unit canvas. The DDS files include transparent power-of-two
+// padding. Use the authored rectangles and clip the fill, never scale it.
+struct Ribbon {
+    track: Handle<Image>,
+    fill: Handle<Image>,
+    slider: Handle<Image>,
+    span: f32,
+}
+
+fn loading_art(data: &GameData, images: &mut Assets<Image>, bc: bool) -> Option<Ribbon> {
+    let xml = data.read(r"menus\loading_menu.xml");
+    let xml = String::from_utf8_lossy(xml.as_deref().unwrap_or_default());
+    let pieces: Vec<_> = xml
+        .split("<filename>")
+        .skip(1)
+        .filter_map(|field| field.split_once("</filename>"))
+        .collect();
+    // The fill is the image whose width is driven by a progress multiplier.
+    let ribbon = pieces.windows(3).rev().find(|group| {
+        group[1]
+            .1
+            .split("</width>")
+            .next()
+            .is_some_and(|width| width.contains("<mul>"))
     });
+    let span = ribbon
+        .and_then(|group| group[1].1.split_once("<mul>"))
+        .and_then(|(_, tail)| tail.split_once("</mul>"))
+        .and_then(|(v, _)| v.trim().parse::<f32>().ok())
+        .filter(|v| (1.0..=218.0).contains(v))
+        .unwrap_or(180.);
+    let mut load = |i: usize, fallback: &str| {
+        let path = ribbon.map(|group| format!(r"textures\{}", group[i].0.trim()));
+        let path = path
+            .unwrap_or_else(|| fallback.to_owned())
+            .to_ascii_lowercase();
+        nvf_play::interface::texture(&path, data, images, bc).map(|v| v.0)
+    };
+    Some(Ribbon {
+        track: load(0, paths::STAT_SKILL_RIBBON_EMPTY)?,
+        fill: load(1, paths::STAT_SKILL_RIBBON_FULL)?,
+        slider: load(2, paths::STAT_SKILL_RIBBON_SLIDER)?,
+        span,
+    })
+}
+
+fn ribbon(commands: &mut Commands, root: Entity, art: Ribbon) {
+    let vh = |v: f32| Val::Vh(v * 100. / 960.);
+    let sprite = |h, w, height| ImageNode {
+        rect: Some(Rect::new(0., 0., w, height)),
+        image_mode: NodeImageMode::Stretch,
+        ..ImageNode::new(h)
+    };
+    commands
+        .spawn((
+            ChildOf(root),
+            LoadingTrack,
+            Pickable::IGNORE,
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(50.),
+                margin: UiRect::left(vh(-109.)),
+                top: vh(772.),
+                width: vh(218.),
+                height: vh(43.),
+                ..default()
+            },
+            sprite(art.track, 218., 43.),
+        ))
+        .with_children(|track| {
+            track
+                .spawn((
+                    Node {
+                        position_type: PositionType::Absolute,
+                        left: vh(26.),
+                        top: vh(7.),
+                        width: vh(art.span),
+                        height: vh(20.),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|lane| {
+                    lane.spawn((
+                        LoadingFill,
+                        Node {
+                            width: percent(5.),
+                            height: percent(100.),
+                            ..default()
+                        },
+                        Pickable::IGNORE,
+                    ))
+                    .with_children(|value| {
+                        value
+                            .spawn((
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    width: percent(100.),
+                                    height: percent(100.),
+                                    overflow: Overflow::clip(),
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|clip| {
+                                clip.spawn((
+                                    Node {
+                                        width: vh(art.span),
+                                        height: vh(20.),
+                                        flex_shrink: 0.,
+                                        ..default()
+                                    },
+                                    sprite(art.fill, art.span, 20.),
+                                    Pickable::IGNORE,
+                                ));
+                            });
+                        value.spawn((
+                            Node {
+                                position_type: PositionType::Absolute,
+                                right: vh(-6.),
+                                top: vh(-1.),
+                                width: vh(12.),
+                                height: vh(23.),
+                                ..default()
+                            },
+                            sprite(art.slider, 12., 23.),
+                            Pickable::IGNORE,
+                        ));
+                    });
+                });
+        });
+}
+
+fn hint(commands: &mut Commands, root: Entity, text: &str, art: Option<Ribbon>) {
+    if !text.is_empty() {
+        commands.spawn((band(), ChildOf(root))).with_children(|p| {
+            p.spawn((body_text(text, 16.0, INK).centered(), Node { width: percent(100.), min_width: px(0), justify_content: JustifyContent::Center, ..default() }));
+        });
+    }
+    if let Some(art) = art {
+        return ribbon(commands, root, art);
+    }
+    commands
+        .spawn((
+            ChildOf(root),
+            LoadingTrack,
+            Node {
+                position_type: PositionType::Absolute,
+                left: percent(25.),
+                width: percent(50.),
+                top: percent(84.),
+                height: Val::Px(14.),
+                border: UiRect::all(Val::Px(2.)),
+                padding: UiRect::all(Val::Px(1.)),
+                ..default()
+            },
+            BorderColor::all(Color::srgb(0.86, 0.67, 0.33)),
+            BackgroundColor(Color::srgb(0.17, 0.09, 0.04)),
+            Pickable::IGNORE,
+        ))
+        .with_children(|p| {
+            p.spawn((
+                LoadingFill,
+                Node {
+                    width: percent(5.),
+                    height: percent(100.),
+                    ..default()
+                },
+                BackgroundColor(Color::srgb(0.93, 0.69, 0.25)),
+                Pickable::IGNORE,
+            ));
+        });
+}
+
+#[derive(Component)]
+struct LoadingTrack;
+
+#[derive(Component)]
+struct LoadingFill;
+
+// Phase progress, not a timer. A new batch of pipelines must not move
+// the meter backwards. Only actual settling may fill it completely.
+fn update_loading_bar(loading: Option<Res<nvf_play::loading::Loading>>, mut fills: Query<&mut Node, With<LoadingFill>>) {
+    let Some(load) = loading else { return };
+    for mut node in &mut fills {
+        let progress = if load.settling() {
+            100.
+        } else if load.world_held() {
+            5.
+        } else if load.render_busy {
+            25.
+        } else if let Some(a) = load.start_actors.filter(|a| a.under_screen && a.left > 0) {
+            45. + 30. * a.placed as f32 / (a.placed + a.left) as f32
+        } else if load.actors_busy {
+            55.
+        } else if load.pipelines_busy || load.lamp_shadows_busy || load.rtgi_busy {
+            80.
+        } else {
+            90.
+        };
+        if matches!(node.width, Val::Percent(old) if old < progress) {
+            node.width = percent(progress);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -806,9 +1020,27 @@ mod tests {
 
     #[test]
     fn parchment_hint_inside_lower_frame() {
-        assert_eq!(band().top, percent(73.0));
-        assert_eq!(band().height, percent(15.0));
+        assert_eq!(band().top, percent(60.0));
+        assert_eq!(band().height, percent(10.0));
         assert_eq!(INK, Color::srgb(0.24, 0.12, 0.05));
+    }
+
+    #[test]
+    fn t100_loading_track_survives_hidden_tips_and_fills_at_settle() {
+        for text in ["Indice", ""] {
+            let mut app = App::new();
+            app.insert_resource(nvf_play::loading::Loading::starting_for_test(true))
+                .add_systems(Update, (spawn_loading_hints, update_loading_bar).chain());
+            app.world_mut().spawn(OblivionLoadingHint(text.into()));
+            app.update();
+            let w = app.world_mut();
+            let track = w.query_filtered::<&Node, With<LoadingTrack>>().single(w).unwrap();
+            assert_eq!(track.top, percent(84.));
+            assert_eq!((track.left, track.width), (percent(25.),percent(50.)));
+            let fill = w.query_filtered::<&Node, With<LoadingFill>>().single(w).unwrap();
+            assert_eq!(fill.width, percent(100.));
+            assert_eq!(w.query::<&SerifLabel>().iter(w).count(), usize::from(!text.is_empty()));
+        }
     }
 
     #[test]
@@ -887,6 +1119,8 @@ mod tests {
         open_menu.selected = 0;
         app.insert_resource(open_menu);
         app.add_systems(Update, credits_and_nav);
+        app.add_systems(Last, cursor);
+        crate::oblivion_menu::style::identity_tests::bitmap(&mut app);
 
         // Spawn full Oblivion title tree.
         {
@@ -901,6 +1135,14 @@ mod tests {
             world.flush();
             world.insert_resource(images);
         }
+
+        app.update();
+        app.update();
+        let before = crate::oblivion_menu::style::identity_tests::glyphs(app.world_mut());
+        app.world_mut().resource_mut::<MainMenu>().selected = 1;
+        app.update();
+        app.update();
+        assert_eq!(before, crate::oblivion_menu::style::identity_tests::glyphs(app.world_mut()));
 
         // Verify all 5 standard EntryNodes (Continue, New, Load, Options, Exit) + CreditsBtn exist
         // with FocusPolicy::Block and every label child has FocusPolicy::Pass so clicks never drop!
@@ -993,4 +1235,68 @@ mod tests {
         assert!(!app.world().resource::<CreditsFocus>().0);
         assert_eq!(app.world().resource::<MainMenu>().selected, quit_idx, "Right from Credits should focus Exit");
     }
+}
+
+#[test]
+fn t106_installed_loading_art_and_progress() {
+    let Some(root) = std::env::var_os("NVF_OBLIVION_DATA") else {
+        return;
+    };
+    nvf_assets::data::set_oblivion_game(true);
+    let game = GameData::open_for_plugins(
+        &std::path::Path::new(&root).join("Data"),
+        &["Oblivion.esm"],
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif"),
+    )
+    .unwrap();
+    let mut images = Assets::<Image>::default();
+    for path in [
+        paths::STAT_SKILL_RIBBON_EMPTY,
+        paths::STAT_SKILL_RIBBON_FULL,
+        paths::STAT_SKILL_RIBBON_SLIDER,
+        paths::SCROLL_UP,
+        paths::SCROLL_DOWN,
+        paths::SCROLL_VERT,
+        paths::SCROLL_MARKER,
+    ] {
+        assert!(game.read(path).is_some(), "VFS {path}");
+        assert!(
+            nvf_play::interface::texture(path, &game, &mut images, false).is_some(),
+            "decode {path}"
+        );
+    }
+    let art = loading_art(&game, &mut images, false).unwrap();
+    assert_eq!(art.span, 180.);
+    assert_eq!(images.get(&art.track).unwrap().size(), UVec2::new(256, 64));
+    assert_eq!(images.get(&art.fill).unwrap().size(), UVec2::new(256, 32));
+    assert_eq!(images.get(&art.slider).unwrap().size(), UVec2::new(16, 32));
+    let mut app = App::new();
+    app.insert_resource(game)
+        .insert_resource(images)
+        .insert_resource(nvf_play::loading::Loading::starting_for_test(true))
+        .add_systems(Update, (spawn_loading_hints, update_loading_bar).chain());
+    app.world_mut().spawn(OblivionLoadingHint(String::new()));
+    app.update();
+    let w = app.world_mut();
+    assert_eq!(w.query::<&ImageNode>().iter(w).count(), 3);
+    assert_eq!(
+        w.query_filtered::<&Node, With<LoadingFill>>()
+            .single(w)
+            .unwrap()
+            .width,
+        percent(100.)
+    );
+}
+
+#[test]
+fn t130_loading_band_reserves_parchment_margins() {
+    let node = band();
+    let (Val::Percent(left), Val::Percent(width)) = (node.left, node.width) else {
+        panic!()
+    };
+    for w in [800., 1024., 1920.] {
+        assert!(left * w / 100. >= 0.22 * w);
+        assert!((left + width) * w / 100. <= 0.78 * w);
+    }
+    assert_eq!(node.overflow, Overflow::clip());
 }

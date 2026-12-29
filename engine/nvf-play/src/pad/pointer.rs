@@ -118,7 +118,7 @@ pub fn follow(
     let mouse_used = wheeled || mouse.get_just_pressed().next().is_some();
     let next = step(*pointer, Frame { controller, became_controller, pad, travel, mouse_used });
     if next.asleep != pointer.asleep {
-        info!("pointer: {}", if next.asleep { "asleep (the controller has the controls)" } else { "awake (the mouse was used)" });
+        crate::__nvf_fast_log_info!("pointer: {}", if next.asleep { "asleep (the controller has the controls)" } else { "awake (the mouse was used)" });
     }
     if next != *pointer {
         *pointer = next;

@@ -408,7 +408,7 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
         let jump = hop.up && grounded && feet[2] < landing[2] - fnv_phys::CharacterParams::default().step_height;
         if grounded && hopped.insert(id, (f.leg, hop.point)) != Some((f.leg, hop.point)) {
             stats[if hop.up { 3 } else { 4 }] += 1;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "actor jumps: {id:08X} {} a ledge at ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0})",
                 if hop.up { "jumps up" } else { "drops off" },
                 feet[0],
@@ -448,7 +448,7 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
         let step = fnv_phys::CharacterParams::default().step_height;
         if fnv_nav::jump::obstacle_lands_on_top(top, feet[2], way, step) {
             if hopped.insert(id, (usize::MAX, 0)) != Some((usize::MAX, 0)) {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "actor jumps: {id:08X} does not jump an obstacle {:.0} ahead at ({:.0}, {:.0}, {:.0}): it would stand on top at z {:.0}, its way goes on at z {:.0}",
                     low.unwrap_or(0.0),
                     feet[0],
@@ -461,7 +461,7 @@ fn hop_or_obstacle(phys: &mut PhysState, id: u32, f: &fnv_nav::Follower, walker:
             return (want, false);
         }
         stats[5] += 1;
-        info!("actor jumps: {id:08X} jumps an obstacle {:.0} ahead at ({:.0}, {:.0}, {:.0})", low.unwrap_or(0.0), feet[0], feet[1], feet[2]);
+        crate::__nvf_fast_log_info!("actor jumps: {id:08X} jumps an obstacle {:.0} ahead at ({:.0}, {:.0}, {:.0})", low.unwrap_or(0.0), feet[0], feet[1], feet[2]);
         return (want, true);
     }
     (want, false)
@@ -661,7 +661,7 @@ impl Mover for PhysMover<'_> {
             // in a smoke run, 2026-10-25].
             let was = stop_body(self.phys.as_deref_mut(), id);
             if was > 0.0 {
-                info!("actor {id:08X} held (staggering, seated or talking): its character stops (was walking at {was:.0} units/s)");
+                crate::__nvf_fast_log_info!("actor {id:08X} held (staggering, seated or talking): its character stops (was walking at {was:.0} units/s)");
             }
             walker.moving = false;
             return Some(WalkEvent::Moved);
@@ -670,7 +670,7 @@ impl Mover for PhysMover<'_> {
         let here = in_loaded_space(walker, phys);
         let fighting = self.fighting.contains_key(&actor) || self.creatures_fighting.contains(&id);
         if let Some(s) = self.skip_until.get(&id).copied().filter(|s| self.now < s.until && fighting && s.last_stretch) {
-            info!("actor {id:08X} fights: back to the character controller from the walker's last stretch ({:.1} s of it left)", s.until - self.now);
+            crate::__nvf_fast_log_info!("actor {id:08X} fights: back to the character controller from the walker's last stretch ({:.1} s of it left)", s.until - self.now);
             self.skip_until.remove(&id);
         }
         let skipped = self.skip_until.get(&id).is_some_and(|s| s.holds(self.now, fighting));
@@ -729,12 +729,12 @@ impl Mover for PhysMover<'_> {
                 // Through a door into another space: the walker's from here (the
                 // collision there is not the one loaded).
                 match d.door_at {
-                    Some(at) => info!(
+                    Some(at) => crate::__nvf_fast_log_info!(
                         "actor {id:08X} goes through load door {:08X} facing it ({:.0} degrees off)",
                         d.door,
                         heading_delta(walker.heading, heading_of([at[0] - feet[0], at[1] - feet[1]])).abs().to_degrees()
                     ),
-                    None => info!("actor {id:08X} goes through load door {:08X} (where the door stands is not known)", d.door),
+                    None => crate::__nvf_fast_log_info!("actor {id:08X} goes through load door {:08X} (where the door stands is not known)", d.door),
                 }
                 f.door_used();
                 walker.space = f.space().unwrap_or(walker.space);
@@ -753,7 +753,7 @@ impl Mover for PhysMover<'_> {
             // takes off from the ground).
             Steer::Walk { .. } if walker.moving_speed().is_nan() || walker.moving_speed() <= 0.0 => {
                 if self.unstuck.get(&id).is_none_or(|u| u.speed > 0.0) {
-                    info!("actor {id:08X} stands on its walk at ({:.0}, {:.0}, {:.0}): its speed is 0, not stuck", feet[0], feet[1], feet[2]);
+                    crate::__nvf_fast_log_info!("actor {id:08X} stands on its walk at ({:.0}, {:.0}, {:.0}): its speed is 0, not stuck", feet[0], feet[1], feet[2]);
                 }
                 let _ = stuck_rule(self.unstuck, id, 0.0);
                 walker.turning = false;
@@ -825,9 +825,9 @@ impl Mover for PhysMover<'_> {
                 {
                     if self.barred.insert(id, gate) != Some(gate) {
                         if gate == 0 {
-                            info!("actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}) while it searches: held, not moved past what blocks it", feet[0], feet[1], feet[2]);
+                            crate::__nvf_fast_log_info!("actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}) while it searches: held, not moved past what blocks it", feet[0], feet[1], feet[2]);
                         } else {
-                            info!("actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}): held at {gate:08X}'s moving collision, not moved past it", feet[0], feet[1], feet[2]);
+                            crate::__nvf_fast_log_info!("actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}): held at {gate:08X}'s moving collision, not moved past it", feet[0], feet[1], feet[2]);
                         }
                     }
                     if let Some(u) = self.unstuck.get_mut(&id) {
@@ -837,7 +837,7 @@ impl Mover for PhysMover<'_> {
                 }
                 Advice::Skip if f.skip_candidate(feet, SKIP_AHEAD).is_some() => match skip_spot(phys, nav, &f, id, walker.space, feet) {
                     Ok((c, to)) => {
-                        info!(
+                        crate::__nvf_fast_log_info!(
                             "actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}): moved on along its path to ({:.0}, {:.0}, {:.0})",
                             feet[0], feet[1], feet[2], to[0], to[1], to[2]
                         );
@@ -866,7 +866,7 @@ impl Mover for PhysMover<'_> {
                     Err(why) => {
                         let rounds = self.refusals.note(id, self.now);
                         if rounds == 1 {
-                            info!(
+                            crate::__nvf_fast_log_info!(
                                 "actor {id:08X} stuck at ({:.0}, {:.0}, {:.0}): nowhere to move it on to ({} places with no navmesh, {} not loaded, {} with nothing to stand on, {} with no room)",
                                 feet[0], feet[1], feet[2], why[0], why[1], why[2], why[3]
                             );
@@ -882,11 +882,11 @@ impl Mover for PhysMover<'_> {
                             self.refusals.forget(id);
                             let blocked: Vec<[f32; 3]> = f.skip_candidates(feet, &SKIP_LADDER).into_iter().filter(|c| c.along > 0.0).map(|c| c.pos).collect();
                             if let Some(new) = way_around(nav, walker, feet, &blocked, &f) {
-                                info!("actor {id:08X} has no room for its body on the way ahead after {rounds} tries: a way around it, {:.0} units", new.path.length);
+                                crate::__nvf_fast_log_info!("actor {id:08X} has no room for its body on the way ahead after {rounds} tries: a way around it, {:.0} units", new.path.length);
                                 self.unstuck.insert(id, unstuck(walker.moving_speed()));
                                 f = new;
                             } else {
-                                info!(
+                                crate::__nvf_fast_log_info!(
                                     "actor {id:08X} has no room for its body on the way ahead after {rounds} tries and no way around: its walk ends at ({:.0}, {:.0}, {:.0}), not carried through",
                                     feet[0], feet[1], feet[2]
                                 );
@@ -901,7 +901,7 @@ impl Mover for PhysMover<'_> {
                                 return Some(WalkEvent::Arrived);
                             }
                         } else if rounds >= SKIP_REFUSED_ROUNDS {
-                            info!("actor {id:08X} still has nowhere to be moved on to after {rounds} tries: on the navmesh surface for a while");
+                            crate::__nvf_fast_log_info!("actor {id:08X} still has nowhere to be moved on to after {rounds} tries: on the navmesh surface for a while");
                             self.refusals.forget(id);
                             self.skip_until.insert(id, Skip::retry(self.now + PHYSICS_RETRY));
                             self.unstuck.remove(&id);
@@ -973,7 +973,7 @@ impl Mover for PhysMover<'_> {
         walker.tri = fnv_nav::graph::NONE;
         walker.turning = false;
         let c = self.coasting.entry(id).or_insert_with(|| {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "actor {id:08X} AI off: walks on at heading {:.0} deg, {speed:.0} units/s, from ({:.0}, {:.0}, {:.0})",
                 walker.heading.to_degrees().rem_euclid(360.0),
                 feet[0],
@@ -987,16 +987,7 @@ impl Mover for PhysMover<'_> {
     }
 }
 
-/// Where the residents' clock starts and how fast it runs. A game restored from a save
-/// keeps its own hour and day; after the start, everyone reads the game's calendar.
-#[derive(Clone, Copy)]
-pub struct Clock {
-    /// Launch overrides. An omitted value comes from the game's calendar.
-    pub hour: Option<f32>,
-    pub days_passed: Option<f32>,
-    /// Game hours per second.
-    pub rate: f64,
-}
+pub use nvf_cli::ResidentClock as Clock;
 
 /// A resident's frames drawn standing while on its way, for the walk summary. A stop is
 /// standing between two frames drawn walking; the frames before a walk's first step are
@@ -1391,8 +1382,21 @@ fn cannot_walk(world: &WorldData, data: &nvf_assets::GameData, actors: Option<&A
     }
     let s = fnv_vfs::normalize(&skeleton);
     let folder = s.rfind('\\').map_or("", |i| &s[..i]);
-    let set = LocomotionSet::find_for(folder, Body::Male, crate::locomotion::STANCE, nvf_assets::data::oblivion_game(), |p| data.vfs.exists(p));
-    !set.clips.contains_key(&Move::Forward) && !set.clips.contains_key(&Move::FastForward)
+    let exists = |p: &str| data.vfs.exists(p);
+    let oblivion = nvf_assets::data::oblivion_game();
+    let set = LocomotionSet::find_for(folder, Body::Male, crate::locomotion::STANCE, oblivion, exists);
+    if set.clips.contains_key(&Move::Forward) || set.clips.contains_key(&Move::FastForward) {
+        return false;
+    }
+    // Aquatic creatures may carry only `swim` locomotion clips without land `mt` clips (B115).
+    // Strictly gated to TES4 so Fallout keeps its original `mt`-only rooted decision.
+    if oblivion {
+        let swim = LocomotionSet::find_for(folder, Body::Male, "swim", true, exists);
+        if swim.clips.contains_key(&Move::Forward) || swim.clips.contains_key(&Move::FastForward) {
+            return false;
+        }
+    }
+    true
 }
 
 /// A resident standing with nothing else to do ([`Residents::standing`]).
@@ -1448,6 +1452,9 @@ struct Core {
     clock_text: String,
     /// Trips, arrivals, unreachable places, packages chosen.
     counts: [usize; 4],
+    /// Accepted small Oblivion actor push deltas queued for one-shot handoff into
+    /// `OblivionAiSystemState` so standing-NPC nudges are never snapped back on the next tick.
+    oblivion_pushes: Vec<(FormId, [f32; 3])>,
     /// The character controller's stuck detection per actor, and who is left to the
     /// walker until when.
     unstuck: HashMap<u32, Unstuck>,
@@ -1483,6 +1490,7 @@ struct Core {
     pushing: HashMap<u32, Pushed>,
     /// Hours passed in the Wait menu, and the walks made in them.
     waited: [usize; 2],
+    schedule: nvf_oblivion::resident_schedule::Schedule,
     /// The fastest turn of a drawn resident between two frames (radians per second, who),
     /// and the frames in which one turned faster than [`SNAP_TURN`].
     fastest_turn: (f32, String),
@@ -1761,6 +1769,11 @@ impl Residents {
             self.core.ai.set_codemod_directive(FormId(actor), directive);
         }
     }
+    /// Drains accepted Oblivion standing-NPC push poses for one-shot handoff to `tick_oblivion_ai`.
+    pub(crate) fn take_oblivion_pushes(&mut self) -> Vec<(FormId, [f32; 3])> {
+        std::mem::take(&mut self.core.oblivion_pushes)
+    }
+
     /// A game places actor `id` itself from now on, here: its AI does not walk it until
     /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
@@ -1894,32 +1907,33 @@ fn hour_text(h: f32) -> String {
 }
 
 /// The cells a package's locations lie in: near a placed reference (that reference's cell)
-/// or in a cell ([`Core::take_bound_here`]).
+/// or in a cell ([`Core::take_bound_here`]). Preserves original stored-cell behavior for
+/// Fallout/TTW; TES4 Oblivion callers use `package_location_cells(..., true)` for
+/// exterior grid-cell resolution.
+#[cfg(test)]
 fn package_cells(def: &fnv_game::package::PackageDef, refs: &RefTable) -> Vec<FormId> {
-    [def.location, def.location2]
-        .into_iter()
-        .flatten()
-        .filter_map(|l| match l.kind {
-            fnv_game::package::LocationKind::NearReference(Some(r)) => refs.get(r).and_then(|p| p.cell),
-            fnv_game::package::LocationKind::InCell(Some(c)) => Some(c),
-            _ => None,
-        })
-        .collect()
+    nvf_oblivion::resident_schedule::package_location_cells(def, refs, false)
 }
 
 /// Every persistent placed actor by the cells its package list's locations lie in
 /// ([`Core::take_bound_here`]).
 fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
     let refs = game.world.placed;
+    let is_oblivion = game.is_oblivion();
     let mut out: HashMap<FormId, Vec<FormId>> = HashMap::new();
     for (id, r) in &refs.refs {
         if !matches!(&r.sig, b"ACHR" | b"ACRE") || r.flags & fnv_sim::refs::FLAG_PERSISTENT == 0 {
             continue;
         }
-        let mut cells: Vec<FormId> = game.package_list(*id).iter().filter_map(|p| game.package_def(p)).flat_map(|d| package_cells(d, refs)).collect();
+        let mut cells: Vec<FormId> = game
+            .package_list(*id)
+            .iter()
+            .filter_map(|p| game.package_def(p))
+            .flat_map(|d| nvf_oblivion::resident_schedule::package_location_cells(d, refs, is_oblivion))
+            .collect();
         cells.sort();
         cells.dedup();
-        for c in cells.into_iter().filter(|c| Some(*c) != r.cell) {
+        for c in cells.into_iter().filter(|c| is_oblivion || Some(*c) != r.cell) {
             out.entry(c).or_default().push(*id);
         }
     }
@@ -2063,6 +2077,7 @@ impl Residents {
             saved_seats: HashMap::new(),
             clock_text: String::new(),
             counts: [0; 4],
+            oblivion_pushes: Vec::new(),
             unstuck: HashMap::new(),
             skip_until: HashMap::new(),
             hopped: HashMap::new(),
@@ -2080,6 +2095,7 @@ impl Residents {
             pushed_units: 0.0,
             pushing: HashMap::new(),
             waited: [0; 2],
+            schedule: Default::default(),
             fastest_turn: (0.0, String::new()),
             snaps: 0,
             fight_moves: [0.0; 3],
@@ -2174,6 +2190,13 @@ impl Residents {
         Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start })
     }
 
+    /// The explorer's own-game path, sharing only immutable tables with play.
+    pub(crate) fn benchmark(world: &WorldData, sim: &nvf_play::sim::SimState, data: &'static GameData, clock: Clock, walk_speed: f32) -> Result<Self, String> {
+        let mut residents = Self::build_with_refs(world, &["all".into()], clock, walk_speed, true, sim.refs)?;
+        residents.own = Some(Box::new(nvf_play::live_benchmark::disposable_game(sim, data)));
+        Ok(residents)
+    }
+
     pub(crate) fn clear_pilot_draws(&mut self, world: &mut bevy::prelude::World) {
         for actor in &mut self.core.list {
             if let Some(entity) = actor.root.take() {
@@ -2229,7 +2252,7 @@ impl Residents {
             commands.entity(e).despawn();
         } else if r.spawned {
             // Diagnostic for #2461: a body spawned and not yet found is not taken away.
-            warn!("ai: {} drawn anew before its body spawned earlier was found: that body is not taken away", r.label);
+            crate::__nvf_fast_log_warn!("ai: {} drawn anew before its body spawned earlier was found: that body is not taken away", r.label);
         }
         r.spawned = false;
         r.last_drawn = None;
@@ -2305,7 +2328,7 @@ fn brought_onto_navmesh(game: &mut Game, nav: &NavGraph) {
         let found = around.map(|d| [player.pos[0] + d[0], player.pos[1] + d[1], player.pos[2]]).find_map(|p| stands(p, &taken));
         let name = game.world.placed.get(id).and_then(|p| p.edid.clone()).unwrap_or_default();
         let Some(q) = found else {
-            info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
+            crate::__nvf_fast_log_info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player, and no place around the player on it: left there", at[0], at[1], at[2]);
             continue;
         };
         taken.push(q);
@@ -2314,7 +2337,7 @@ fn brought_onto_navmesh(game: &mut Game, nav: &NavGraph) {
         if let Ok(s) = game.world.get(id) {
             (s.cell, s.pos) = (cell, q);
         }
-        info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player: put at ({:.0}, {:.0}, {:.0}) instead", at[0], at[1], at[2], q[0], q[1], q[2]);
+        crate::__nvf_fast_log_info!("followers: {name} {id} brought along to ({:.0}, {:.0}, {:.0}), off the navmesh beside the player: put at ({:.0}, {:.0}, {:.0}) instead", at[0], at[1], at[2], q[0], q[1], q[2]);
     }
 }
 
@@ -2335,15 +2358,15 @@ fn set_rooted(r: &mut Resident, game: &Game) {
 /// turns.
 fn root_in_ai(ai: &mut Ai, game: &Game, r: &Resident) {
     ai.root(game, r.actor);
-    info!("ai: {} cannot move (no movement animations, or flagged Immobile): it stays where it is{}", r.label, if r.perched { "; it flies, so it is in nobody's way" } else { "" });
+    crate::__nvf_fast_log_info!("ai: {} cannot move (no movement animations, or flagged Immobile): it stays where it is{}", r.label, if r.perched { "; it flies, so it is in nobody's way" } else { "" });
     if never_turns(r.immobile, game.creature_turning_speed(FormId(r.base), r.actor)) {
         ai.fix_heading(r.actor);
-        info!("ai: {} never turns (flagged Immobile, Turning Speed 0): it keeps its heading", r.label);
+        crate::__nvf_fast_log_info!("ai: {} never turns (flagged Immobile, Turning Speed 0): it keeps its heading", r.label);
     } else if game.is_fixture(r.actor) {
         // A fixture that never fights (`fnv_game::Game::is_fixture`): Mr. House's
         // chamber, Turning Speed 30, never turns either (#2431).
         ai.fix_heading(r.actor);
-        info!("ai: {} never turns (a fixture: Immobile, Unaggressive, Helps Nobody, unarmed): it keeps its heading", r.label);
+        crate::__nvf_fast_log_info!("ai: {} never turns (a fixture: Immobile, Unaggressive, Helps Nobody, unarmed): it keeps its heading", r.label);
     }
 }
 
@@ -2401,7 +2424,7 @@ impl Core {
             if r.rooted == Some(true) {
                 root_in_ai(&mut self.ai, game, r);
             } else {
-                info!("ai: {} can move again (no longer flagged Immobile)", r.label);
+                crate::__nvf_fast_log_info!("ai: {} can move again (no longer flagged Immobile)", r.label);
             }
         }
     }
@@ -2441,7 +2464,7 @@ impl Core {
             let (base, pos) = (s.base, s.pos);
             let creature = matches!(game.world.forms.sig(base), Some(sig) if &sig == b"CREA" || &sig == b"LVLC");
             let label = format!("{} {id}", game.data.name(base));
-            info!("ai [{}] {label}: created by a script (PlaceAtMe) at ({:.0}, {:.0}, {:.0}): a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
+            crate::__nvf_fast_log_info!("ai [{}] {label}: created by a script (PlaceAtMe) at ({:.0}, {:.0}, {:.0}): a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
             let draw_base = game.data.runtime_template_base(base).unwrap_or(base.0);
             self.add_resident(id, draw_base, creature, 1.0, pos, label, true);
             if let Some(r) = self.list.last_mut().filter(|r| r.actor == id) {
@@ -2460,7 +2483,7 @@ impl Core {
         for (id, how) in nvf_play::created_spots::place(&mut game.world, refs, phys, &new) {
             match how {
                 nvf_play::created_spots::Placement::Kept => {}
-                nvf_play::created_spots::Placement::Moved { from, to } => info!(
+                nvf_play::created_spots::Placement::Moved { from, to } => crate::__nvf_fast_log_info!(
                     "ai [{}] {} {id}: created at ({:.0}, {:.0}, {:.0}), stands at ({:.0}, {:.0}, {:.0}), {:.0} units away (the nearest free spot)",
                     self.clock_text,
                     game.data.name(game.world.peek(id).map_or(id, |s| s.base)),
@@ -2473,7 +2496,7 @@ impl Core {
                     (from[0] - to[0]).hypot(from[1] - to[1])
                 ),
                 nvf_play::created_spots::Placement::NoSpot => {
-                    info!("ai [{}] {id}: created where no free spot is near: left where it was put", self.clock_text)
+                    crate::__nvf_fast_log_info!("ai [{}] {id}: created where no free spot is near: left where it was put", self.clock_text)
                 }
             }
         }
@@ -2557,7 +2580,7 @@ impl Core {
             }
         }
         if self.list.len() > had {
-            info!("ai: {} actors of the cells around co-op guests away from the host join ({} in all)", self.list.len() - had, self.list.len());
+            crate::__nvf_fast_log_info!("ai: {} actors of the cells around co-op guests away from the host join ({} in all)", self.list.len() - had, self.list.len());
         }
     }
 
@@ -2645,7 +2668,7 @@ impl Core {
                 }
                 if self.list.len() > had {
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
-                    info!("ai: {} behind a door from the loaded cells, in {}: {}", names.len(), c.edid.as_deref().unwrap_or("an interior"), names.join(", "));
+                    crate::__nvf_fast_log_info!("ai: {} behind a door from the loaded cells, in {}: {}", names.len(), c.edid.as_deref().unwrap_or("an interior"), names.join(", "));
                 }
             }
             for dest_world in behind_worlds {
@@ -2661,7 +2684,7 @@ impl Core {
                     }
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
                     let wname = world.index.worldspaces.get(&dest_world.0).and_then(|ws| ws.edid.as_deref()).unwrap_or("a worldspace");
-                    info!("ai: {} persistent behind a door into {wname}: {}", names.len(), names.join(", "));
+                    crate::__nvf_fast_log_info!("ai: {} persistent behind a door into {wname}: {}", names.len(), names.join(", "));
                 }
             }
         }
@@ -2669,9 +2692,9 @@ impl Core {
         // walking down a street): slow hand-overs are logged.
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         if ms > SLOW_TAKE_MS {
-            info!("ai: the residents of {cells} newly loaded cell(s) taken in {ms:.1} ms ({} more, {} in all)", self.list.len() - before, self.list.len());
+            crate::__nvf_fast_log_info!("ai: the residents of {cells} newly loaded cell(s) taken in {ms:.1} ms ({} more, {} in all)", self.list.len() - before, self.list.len());
         } else if self.list.len() > before {
-            debug!("ai: {} more residents ({} in all)", self.list.len() - before, self.list.len());
+            crate::__nvf_fast_log_debug!("ai: {} more residents ({} in all)", self.list.len() - before, self.list.len());
         }
     }
 
@@ -2716,12 +2739,12 @@ impl Core {
                 self.skip_refusals.forget(id.0);
                 if let Some(r) = self.list.iter_mut().find(|r| r.actor == id) {
                     r.moved = true;
-                    info!("ai [{}] {}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: goes on from there", self.clock_text, r.label, pos[0], pos[1], pos[2]);
+                    crate::__nvf_fast_log_info!("ai [{}] {}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: goes on from there", self.clock_text, r.label, pos[0], pos[1], pos[2]);
                 }
             } else if all && !self.known.contains(&id.0) {
                 self.add(refs, id, None);
                 let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
-                info!("ai [{}] {label}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
+                crate::__nvf_fast_log_info!("ai [{}] {label}: put at ({:.0}, {:.0}, {:.0}) in {cell} {why}: a resident from there", self.clock_text, pos[0], pos[1], pos[2]);
             }
         }
     }
@@ -2756,7 +2779,7 @@ impl Core {
             let Some(s) = game.world.peek(id) else { continue };
             let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
             let cell = s.cell.map_or_else(|| "no cell".to_string(), |c| game.data.name(c));
-            info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}) in {cell}, away from the cell it was placed in: a resident from there", self.clock_text, s.pos[0], s.pos[1], s.pos[2]);
+            crate::__nvf_fast_log_info!("ai [{}] {label}: at ({:.0}, {:.0}, {:.0}) in {cell}, away from the cell it was placed in: a resident from there", self.clock_text, s.pos[0], s.pos[1], s.pos[2]);
         }
     }
 
@@ -2780,22 +2803,138 @@ impl Core {
         let new: Vec<FormId> = game.loaded_cells.difference(&self.bound_seen).copied().collect();
         self.bound_seen = game.loaded_cells.clone();
         let refs = game.world.placed;
+        let is_oblivion = nvf_assets::data::oblivion_game();
         let index = self.bound_index.get_or_insert_with(|| bound_index(game));
-        let mut found: Vec<FormId> = new.iter().filter_map(|c| index.get(c)).flatten().copied().filter(|a| !self.known.contains(&a.0)).collect();
+        let mut found: Vec<FormId> = new
+            .iter()
+            .filter_map(|c| index.get(c))
+            .flatten()
+            .copied()
+            .filter(|a| {
+                !self.known.contains(&a.0)
+                    || (is_oblivion
+                        && !self.bound_pending.contains(a)
+                        && game.cell_of(*a).is_some_and(|c| !game.loaded_cells.contains(&c)))
+            })
+            .collect();
         found.sort();
         found.dedup();
         for id in found {
-            if !game.world.is_enabled(id).unwrap_or(false) || game.is_dead(id) {
+            if !game.present(id) || game.is_dead(id) {
                 continue;
             }
             let Some(package) = game.select_package(id) else { continue };
             let Some(def) = game.package_def(&package) else { continue };
-            let Some(cell) = package_cells(def, refs).into_iter().find(|c| game.loaded_cells.contains(c)) else { continue };
-            self.add(refs, id, None);
-            self.bound_pending.push(id);
-            let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
-            info!("ai [{}] {label}: placed elsewhere, its package {} leads into {}, loaded now: a resident from where it was placed", self.clock_text, game.data.name(package), game.data.name(cell));
+            let Some(cell) = nvf_oblivion::resident_schedule::package_location_cells(
+                def,
+                refs,
+                game.is_oblivion(),
+            )
+            .into_iter()
+            .find(|c| game.loaded_cells.contains(c)) else {
+                continue;
+            };
+            let already_known = self.known.contains(&id.0);
+            if !already_known {
+                self.add(refs, id, None);
+            }
+            if !self.bound_pending.contains(&id) {
+                self.bound_pending.push(id);
+            }
+            let label = self
+                .list
+                .iter()
+                .rev()
+                .find(|r| r.actor == id)
+                .map_or_else(|| id.to_string(), |r| r.label.clone());
+            crate::__nvf_fast_log_info!("ai [{}] {label}: placed elsewhere, its package {} leads into {}, loaded now: a resident from where it was placed", self.clock_text, game.data.name(package), game.data.name(cell));
         }
+    }
+
+    /// Oblivion counterpart to [`Self::place_bound`]: once loaded cells settle, packages
+    /// are enabled (`runs_packages`), and `PathGrids` are ready, migrate unloaded,
+    /// out-of-sight persistent residents in `bound_pending` whose active package leads into
+    /// a currently loaded cell through a verified authorized portal chain [design].
+    fn place_bound_oblivion(
+        &mut self,
+        game: &mut Game,
+        nav: &NavState,
+        world: &WorldData,
+        streamer: &Streamer,
+        staged: Option<&Streamer>,
+        mut phys: Option<&mut PhysState>,
+    ) {
+        if self.bound_pending.is_empty() || !streamer.settled || !game.runs_packages() {
+            return;
+        }
+        let Some(grid) = nav.pathgrids.as_ref() else {
+            return;
+        };
+        self.join(game, Some((world, streamer, staged)));
+        let mut wait = Vec::new();
+        let mut world_changed = false;
+        let started = std::time::Instant::now();
+        let mut processed = 0usize;
+        let pending = std::mem::take(&mut self.bound_pending);
+        let mut pending_iter = pending.into_iter();
+        while let Some(id) = pending_iter.next() {
+            if processed > 0 && started.elapsed() >= std::time::Duration::from_millis(4) {
+                wait.push(id);
+                wait.extend(pending_iter);
+                break;
+            }
+            let Some(r) = self.list.iter_mut().find(|r| r.actor == id && !r.failed) else {
+                continue;
+            };
+            if !r.joined || !self.ai.agents.contains_key(&id) {
+                wait.push(id);
+                continue;
+            }
+            if r.moved || r.rooted == Some(true) || self.ai.agents.get(&id).is_some_and(|a| a.rooted) {
+                continue;
+            }
+            processed += 1;
+            let (settled_moved, placed) = self
+                .schedule
+                .place_bound_resident_after_settling(game, grid, &nav.graph, id);
+            world_changed |= settled_moved;
+            let Some(placed) = placed else {
+                continue;
+            };
+            world_changed = true;
+            self.arrivals[0] += 1;
+            r.present = game.present(id);
+            r.jumped = true;
+            r.wants = None;
+            r.seat = Seat::None;
+            if let Some(p) = phys.as_deref_mut() {
+                p.remove_npc(id.0);
+            }
+            self.unstuck.remove(&id.0);
+            self.skip_until.remove(&id.0);
+            self.skip_refusals.forget(id.0);
+            let to_space = fnv_ai::goal::space_of_cell(game.world.placed, placed.to_cell);
+            let from_space = fnv_ai::goal::space_of_cell(game.world.placed, placed.from_cell);
+            crate::__nvf_fast_log_info!(
+                "ai [{}] {}: put at its package's place ({}), bound here from elsewhere: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}, {} portal hop(s)",
+                self.clock_text,
+                r.label,
+                game.data.name(placed.package),
+                placed.to_pos[0],
+                placed.to_pos[1],
+                placed.to_pos[2],
+                nav::space_name(world, to_space),
+                placed.from_pos[0],
+                placed.from_pos[1],
+                placed.from_pos[2],
+                nav::space_name(world, from_space),
+                placed.hops
+            );
+        }
+        if world_changed {
+            self.sync_oblivion_world(game);
+        }
+        self.bound_pending = wait;
     }
 
     /// The actors [`Self::take_bound_here`] took in, once joined and the loaded cells
@@ -2827,7 +2966,7 @@ impl Core {
                 r.wants = Some(f.0);
                 r.seat = Seat::Wanted(f.0, true);
             }
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ai [{}] {}: put at its package's place ({}), bound here from elsewhere: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}, {} walk(s) skipped",
                 self.clock_text,
                 r.label,
@@ -2939,9 +3078,9 @@ impl Core {
                     nav::space_name(world, space)
                 );
                 if r.named {
-                    info!("{line}");
+                    crate::__nvf_fast_log_info!("{line}");
                 } else {
-                    debug!("{line}");
+                    crate::__nvf_fast_log_debug!("{line}");
                 }
             }
         }
@@ -2957,7 +3096,7 @@ impl Core {
             r.joined = true;
             if let Err(e) = self.ai.add(game, r.actor) {
                 if r.named {
-                    warn!("ai: {} cannot be handed to the AI: {e}", r.label);
+                    crate::__nvf_fast_log_warn!("ai: {} cannot be handed to the AI: {e}", r.label);
                 }
                 r.failed = true;
             } else if r.rooted == Some(true) {
@@ -2994,7 +3133,7 @@ impl Core {
     /// the place left are not kept.
     fn begin_trip(&mut self) {
         let before = recently_loaded(&self.loaded_at, self.clock_hours);
-        info!("ai [{}] trip behind a loading screen: {} residents in the loaded area in the last {RECENTLY_LOADED_HOURS} game hour(s) stay where they are", self.clock_text, before.len());
+        crate::__nvf_fast_log_info!("ai [{}] trip behind a loading screen: {} residents in the loaded area in the last {RECENTLY_LOADED_HOURS} game hour(s) stay where they are", self.clock_text, before.len());
         self.arrivals[2] += before.len();
         self.trip = Some(Trip { before, seen: HashSet::new(), settled: 0, put: [0; 2], doors: None, ms: [0.0; 2], frames: 0 });
     }
@@ -3034,7 +3173,7 @@ impl Core {
             trip.settled += 1;
         }
         if trip.settled >= TRIP_SETTLE_FRAMES {
-            info!("ai [{}] trip over: {} residents put at their package's place, {} seated at once", self.clock_text, trip.put[0], trip.put[1]);
+            crate::__nvf_fast_log_info!("ai [{}] trip over: {} residents put at their package's place, {} seated at once", self.clock_text, trip.put[0], trip.put[1]);
         } else {
             self.trip = Some(trip);
         }
@@ -3061,7 +3200,7 @@ impl Core {
             // The game's clock: the AI's own text is set further on in the frame (`think`),
             // empty on the first frames, when the place the session starts beside is staged.
             self.clock_text = clock_text(game);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ai [{}] {} staged behind a door: {} residents in the loaded area in the last {RECENTLY_LOADED_HOURS} game hour(s) stay where they are",
                 self.clock_text,
                 nav::space_name(world, space),
@@ -3086,7 +3225,7 @@ impl Core {
         let ms = t0.elapsed().as_secs_f64() * 1e3;
         (trip.ms, trip.frames) = ([trip.ms[0] + ms, trip.ms[1].max(ms)], trip.frames + 1);
         if trip.settled >= TRIP_SETTLE_FRAMES {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ai [{}] staging over: {} residents put at their package's place, {} seated at once, in {:.1} ms over {} frames (slowest {:.1} ms)",
                 self.clock_text, trip.put[0], trip.put[1], trip.ms[0], trip.frames, trip.ms[1]
             );
@@ -3149,9 +3288,9 @@ impl Core {
                     trip.put[1] += 1;
                     let line = format!("ai [{}] {}: already on {} at its package's place {how}: seated at once", self.clock_text, r.label, game.data.name(f));
                     if r.named {
-                        info!("{line}");
+                        crate::__nvf_fast_log_info!("{line}");
                     } else {
-                        debug!("{line}");
+                        crate::__nvf_fast_log_debug!("{line}");
                     }
                 }
                 continue;
@@ -3189,7 +3328,7 @@ impl Core {
                 arr.furniture.map_or_else(String::new, |f| format!(", seated on {}", game.data.name(f)))
             );
             // Every one: a trip puts few, and the smoke tests read where they came from.
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         true
     }
@@ -3211,7 +3350,7 @@ impl Core {
         let unseen = |p: fnv_nav::Place| drawn_in(world, streamer, staged, p.space, p.pos).is_none() && (streamer.buffer.holds(p.space, p.pos) || matches!(p.space, Space::Interior(c) if doors.contains(&c)));
         let arrivals = self.ai.hour_jumped(game, &nav.graph, &unseen);
         self.clock_text = clock_text(game);
-        info!(
+        crate::__nvf_fast_log_info!(
             "ai [{}] the clock was set from {} to {} by a script: packages chosen again; {} of {} residents out of sight put at their package's place",
             self.clock_text,
             hour_text(jump.from),
@@ -3235,7 +3374,7 @@ impl Core {
             // an old wish would sit it back on its old furniture once drawn.
             (r.wants, r.seat) = seat_after_jump(r.seat, arr.furniture.map(|f| f.0));
             // Every one: a jump puts few, and the smoke tests read where they came from.
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ai [{}] {}: put at its package's place after the clock was set ({}): ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}, {} walk(s) skipped{}",
                 self.clock_text,
                 r.label,
@@ -3267,6 +3406,8 @@ impl Core {
         mut phys: Option<&mut PhysState>,
     ) {
         if nvf_assets::data::oblivion_game() {
+            let _span = info_span!("ai::arrive_oblivion").entered();
+            self.place_bound_oblivion(game, nav, world, streamer, staged, phys);
             return;
         }
         {
@@ -3300,7 +3441,7 @@ impl Core {
             ai_count(AiCount::SwitchesChanged, 1);
             let off: Vec<String> = game.nav_switches.navmeshes.iter().filter(|(_, on)| !**on).map(|(m, _)| format!("{:08X}", m.0)).collect();
             let on = game.nav_switches.navmeshes.len() - off.len();
-            info!("nav: navmeshes switched by scripts: {on} enabled, disabled [{}]; {} actors plan their way again", off.join(", "), replanned.len());
+            crate::__nvf_fast_log_info!("nav: navmeshes switched by scripts: {on} enabled, disabled [{}]; {} actors plan their way again", off.join(", "), replanned.len());
         }
         // Doors locked and unlocked since (scripts, keys, picked locks) reach the paths
         // (`fnv_ai::Ai::apply_door_locks`).
@@ -3311,7 +3452,7 @@ impl Core {
         if let Some(again) = locks {
             ai_count(AiCount::LocksChanged, 1);
             let who: Vec<String> = again.iter().map(|a| format!("{:08X}", a.0)).collect();
-            info!("nav: door locks changed; {} actors choose their package again [{}]", again.len(), who.join(", "));
+            crate::__nvf_fast_log_info!("nav: door locks changed; {} actors choose their package again [{}]", again.len(), who.join(", "));
         }
         // Doors enabled or disabled since open or close their ways: load doors (issue
         // #2566) and doors that open in place (#2405) (`fnv_ai::Ai::apply_door_presence`).
@@ -3320,18 +3461,18 @@ impl Core {
         drop(span);
         if let Some(again) = doors {
             let who: Vec<String> = again.iter().map(|a| format!("{:08X}", a.0)).collect();
-            info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", graph.disabled_doors.len(), again.len(), who.join(", "));
+            crate::__nvf_fast_log_info!("nav: doors enabled or disabled; {} not in the world now; {} actors choose their package again [{}]", graph.disabled_doors.len(), again.len(), who.join(", "));
         }
         // A script's SetMinimalUse reaches the paths planned from now on
         // (`fnv_ai::Ai::apply_minimal_use`, #7377).
         if self.ai.apply_minimal_use(game, graph) {
-            info!("nav: SetMinimalUse changed doors; {} Minimal Use doors now", graph.minimal_use_doors.len());
+            crate::__nvf_fast_log_info!("nav: SetMinimalUse changed doors; {} Minimal Use doors now", graph.minimal_use_doors.len());
         }
         // A door that opens in place that closed someone's way has opened (#2405,
         // `fnv_ai::Ai::apply_doors_opened`): the packages set aside come back.
         if let Some(again) = self.ai.apply_doors_opened(game) {
             let who: Vec<String> = again.iter().map(|a| format!("{:08X}", a.0)).collect();
-            info!("nav: a door that closed a way is open; {} actors choose their package again [{}]", again.len(), who.join(", "));
+            crate::__nvf_fast_log_info!("nav: a door that closed a way is open; {} actors choose their package again [{}]", again.len(), who.join(", "));
         }
         // Obstacles enabled or disabled since cut or free the navmesh under them
         // (`fnv_ai::Ai::apply_obstacles`, docs/spec-notes/navmesh.md §7).
@@ -3342,7 +3483,7 @@ impl Core {
         if let Some((changed, again)) = obstacles {
             ai_count(AiCount::ObstaclesChanged, 1);
             let which: Vec<String> = changed.iter().map(|r| format!("{r:08X} {}", if graph.obstacles.get(r).is_some_and(|o| o.enabled) { "on" } else { "off" })).collect();
-            info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), graph.cut_triangles(), again.len());
+            crate::__nvf_fast_log_info!("nav: obstacles switched [{}]; {} triangles cut now; {} actors plan their way again", which.join(", "), graph.cut_triangles(), again.len());
         }
     }
 
@@ -3355,7 +3496,7 @@ impl Core {
         let alive = |id: u32| !game.extra.get(&FormId(id)).is_some_and(|e| e.dead || e.out_cold());
         let steps = phys.map_or(0, |p| p.world.steps());
         for (run, to) in std::mem::take(&mut self.knocks_over) {
-            info!("{}", run.report(to, alive(run.k.form_id), steps));
+            crate::__nvf_fast_log_info!("{}", run.report(to, alive(run.k.form_id), steps));
         }
         let mut over = Vec::new();
         for (&id, run) in self.knocks.iter_mut() {
@@ -3363,7 +3504,7 @@ impl Core {
             let feet = phys.and_then(|p| p.npcs.get(&id)).map(|b| b.ch.feet).or_else(|| agent.map(|a| a.walker.feet)).unwrap_or(run.from);
             if run.over() {
                 if self.knock_trace {
-                    info!("{}", run.trace_line(feet, 0.0, 0.0, steps));
+                    crate::__nvf_fast_log_info!("{}", run.trace_line(feet, 0.0, 0.0, steps));
                 }
                 over.push((id, feet));
                 continue;
@@ -3371,7 +3512,7 @@ impl Core {
             let walked = agent.is_some_and(|a| a.walker.moving) || self.travel.contains_key(&id);
             let d = run.advance(dt, walked);
             if self.knock_trace {
-                info!("{}", run.trace_line(feet, dt, d, steps));
+                crate::__nvf_fast_log_info!("{}", run.trace_line(feet, dt, d, steps));
             }
             let t = self.knock_travel.entry(id).or_default();
             t[0] += run.k.dir[0] * d;
@@ -3379,7 +3520,7 @@ impl Core {
         }
         for (id, to) in over {
             let Some(run) = self.knocks.remove(&id) else { continue };
-            info!("{}", run.report(to, alive(id), steps));
+            crate::__nvf_fast_log_info!("{}", run.report(to, alive(id), steps));
         }
     }
 
@@ -3394,12 +3535,12 @@ impl Core {
             if old.over() {
                 self.knocks_over.push((old, feet));
             } else {
-                info!("{}", old.interrupted(&k, feet));
+                crate::__nvf_fast_log_info!("{}", old.interrupted(&k, feet));
             }
         }
         self.knocked.0 += 1;
         self.knocked.1 += k.distance();
-        info!("knockback: {} knocked back at {:.0} units/s for {:.2} s ({:.3} units)", knock_run::KnockRun::tag(&k), k.speed, k.secs, k.distance());
+        crate::__nvf_fast_log_info!("knockback: {} knocked back at {:.0} units/s for {:.2} s ({:.3} units)", knock_run::KnockRun::tag(&k), k.speed, k.secs, k.distance());
     }
 
     /// Attack clips that travel carry their actors (docs/spec-notes/actors.md §8.13):
@@ -3429,7 +3570,7 @@ impl Core {
             }
             if !travel.contains_key(&id) {
                 let _ = stop_body(Some(&mut *phys), id);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "ai [{}] {} {id:08X}: {} carried it {:.0} units of {asked:.0}, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0})",
                     self.clock_text,
                     game.data.name(FormId(id)),
@@ -3455,7 +3596,7 @@ impl Core {
                 if !pushes.contains_key(&id) {
                     let _ = stop_body(Some(&mut *phys), id);
                 }
-                info!("ai [{}] {} {id:08X}: a hit reaction ends its attack clip's carry", self.clock_text, game.data.name(FormId(id)));
+                crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: a hit reaction ends its attack clip's carry", self.clock_text, game.data.name(FormId(id)));
             }
             self.carries[1] += 1;
         }
@@ -3531,7 +3672,7 @@ impl Core {
             let _ = game.set_actor_place(FormId(id), cell, feet, a.walker.heading);
             if landed || gone(game, id) || now - since > FALL_MAX {
                 self.falls[1] += usize::from(landed);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "ai [{}] {} {id:08X}: fell {:.0} units in {:.1} s, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}){}",
                     self.clock_text,
                     game.data.name(FormId(id)),
@@ -3583,7 +3724,7 @@ impl Core {
             self.unsupported.remove(&id);
             self.stood_on.remove(&id);
             if phys.add_npc_in_air(id, feet) {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "ai [{}] {} {id:08X}: no collision within {FALL_GAP:.0} units under it at ({:.0}, {:.0}, {:.0}) ({}): it falls",
                     self.clock_text,
                     r.label,
@@ -3601,7 +3742,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, trip_hours: Option<f64>, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -3625,6 +3766,7 @@ impl Core {
             })
             .map(|r| r.actor.0)
             .collect();
+        held.extend(nvf_play::activate::mounted_oblivion_horse_id(game));
         // One whose legs an idle poses (idles.md §15) stands while it shows; when its AI
         // has somewhere to go (nothing else holds it and it travels: its package walks on,
         // a patrol wait ended, it follows or flees, a conversation that moves) it breaks
@@ -3671,14 +3813,39 @@ impl Core {
             // The game being played advances its own calendar (`nvf_play::sim`) and
             // ticks itself; this module's game state is moved on here.
             if let Err(e) = game.world.advance_hours(self.clock.rate * dt as f64) {
-                warn!("ai: the clock cannot advance: {e}");
+                crate::__nvf_fast_log_warn!("ai: the clock cannot advance: {e}");
             }
             game.cfg.frame_seconds = dt as f64;
             game.tick();
         }
         self.clock_text = clock_text(game);
         if nvf_assets::data::oblivion_game() {
+            let residents = self.list.iter().filter_map(|r| {
+                let agent = self.ai.agents.get(&r.actor)?;
+                Some(nvf_oblivion::resident_schedule::Resident {
+                    actor: r.actor,
+                    speed: self.ai.calm_speeds(r.actor).walk,
+                    drawn: r.spawned,
+                    held: agent.rooted || held.contains(&r.actor.0),
+                })
+            });
+            self.schedule.tick(game, nav.pathgrids.as_ref(), &nav.graph, residents, dt, trip_hours);
             self.sync_oblivion_world(game);
+            for (id, by) in pushed.into_iter().flatten() {
+                let fid = FormId(id);
+                if held.contains(&id) || !self.ai.agents.get(&fid).is_some_and(|a| !a.walker.moving) {
+                    continue;
+                }
+                let from = self.ai.agents.get(&fid).map_or([0.0; 3], |a| a.walker.feet);
+                let cap = nvf_play::phys::npc_params(phys.as_deref().and_then(|p| p.actor_heights.get(&id).copied()));
+                let radius = phys.as_deref().and_then(|p| p.actor_block_radii.get(&id).copied()).unwrap_or(cap.radius);
+                let (next, moved) = nvf_oblivion::locomotion::nudge_pushed_oblivion_npc(phys.as_deref_mut(), from, by, radius, cap.height.max(radius * 2.0));
+                if moved > 0.05 {
+                    if let Ok(st) = game.world.get(fid) { st.pos = next; }
+                    if let Some(a) = self.ai.agents.get_mut(&fid) { a.walker.feet = next; }
+                    self.oblivion_pushes.push((fid, next));
+                }
+            }
             self.knock(game, phys.as_deref(), dt);
             self.carry(game, phys.as_deref_mut(), dt);
             if let Some(b) = blocks.as_deref_mut().filter(|b| b.carried.len() != self.carried.len() || !b.carried.iter().all(|id| self.carried.contains_key(id))) {
@@ -3713,7 +3880,7 @@ impl Core {
             let p = self.pushing.remove(&id).expect("listed");
             let (Some(r), Some(a)) = (self.list.iter().find(|r| r.actor.0 == id), self.ai.agents.get(&FormId(id))) else { continue };
             let to = a.walker.feet;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ai [{}] {}: was pushed aside {:.0} units, from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}){}",
                 self.clock_text,
                 r.label,
@@ -3763,7 +3930,7 @@ impl Core {
             let Some(a) = self.ai.agents.get(&FormId(id)) else { continue };
             let to = a.walker.feet;
             let why = if game.ai_off(FormId(id)) { "stopped" } else { "AI back on" };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "actor {id:08X} AI off walk ended ({why}): {:.0} units straight from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}), heading {:.0} deg kept, {:.0} units/s",
                 (to[0] - c.from[0]).hypot(to[1] - c.from[1]),
                 c.from[0],
@@ -3815,7 +3982,7 @@ impl Core {
             let held = |id: FormId| game.extra.get(&id).is_some_and(|e| e.dead || e.restrained || e.out_cold());
             for (&id, b) in p.npcs.iter().filter(|(id, _)| held(FormId(**id)) && !self.falling.contains_key(*id)) {
                 let f = b.ch.feet;
-                info!("ai [{}] {} {id:08X}: its character stops (dead, restrained or out cold) at ({:.0}, {:.0}, {:.0}), walking at {:.0} units/s", self.clock_text, game.data.name(FormId(id)), f[0], f[1], f[2], b.velocity[0].hypot(b.velocity[1]));
+                crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: its character stops (dead, restrained or out cold) at ({:.0}, {:.0}, {:.0}), walking at {:.0} units/s", self.clock_text, game.data.name(FormId(id)), f[0], f[1], f[2], b.velocity[0].hypot(b.velocity[1]));
             }
             // (One falling keeps its character until it lands: `Core::fall` lets go of it.)
             let idle: Vec<u32> = p
@@ -3836,28 +4003,28 @@ impl Core {
             for &id in self.staggering.iter().filter(|id| !self.carried.contains_key(id)) {
                 let was = stop_body(Some(&mut *p), id);
                 if was > 0.0 {
-                    info!("ai [{}] {} {id:08X}: its character stops while it staggers (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
+                    crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: its character stops while it staggers (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
                 }
             }
             // Nor a creature while it draws its stance (the ghoul's roar, #2686).
             for &id in self.drawing.iter().filter(|id| !self.carried.contains_key(id)) {
                 let was = stop_body(Some(&mut *p), id);
                 if was > 0.0 {
-                    info!("ai [{}] {} {id:08X}: its character stops while it draws its stance (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
+                    crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: its character stops while it draws its stance (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
                 }
             }
             // Nor while an idle holds it in place (idles.md §15).
             for &id in self.posed.iter().filter(|id| !self.carried.contains_key(id)) {
                 let was = stop_body(Some(&mut *p), id);
                 if was > 0.0 {
-                    info!("ai [{}] {} {id:08X}: its character stops while an idle holds it (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
+                    crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: its character stops while an idle holds it (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
                 }
             }
             // Nor one panicking with a live explosive in its pocket.
             for &id in panicking.iter().filter(|id| !self.carried.contains_key(id)) {
                 let was = stop_body(Some(&mut *p), id);
                 if was > 0.0 {
-                    info!("ai [{}] {} {id:08X}: its character stops: a live explosive in its pocket (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
+                    crate::__nvf_fast_log_info!("ai [{}] {} {id:08X}: its character stops: a live explosive in its pocket (was walking at {was:.0} units/s)", self.clock_text, game.data.name(FormId(id)));
                 }
             }
         }
@@ -3866,7 +4033,7 @@ impl Core {
         }
         // Packages' door flags (`fnv_game::ai`).
         for (actor, package, locked, n) in std::mem::take(&mut game.package_door_notes) {
-            info!("ai [{}] {}: {} {n} doors of its cell ({})", self.clock_text, game.data.name(actor), if locked { "locks" } else { "unlocks" }, game.data.name(package));
+            crate::__nvf_fast_log_info!("ai [{}] {}: {} {n} doors of its cell ({})", self.clock_text, game.data.name(actor), if locked { "locks" } else { "unlocks" }, game.data.name(package));
         }
         // The events told, the fighters' aims, and the notes (to the end).
         let _tell_span = info_span!("ai::tell_note").entered();
@@ -3954,7 +4121,7 @@ impl Core {
         // they join (`Core::add_resident`).
         self.saved_seats = game.take_saved_seats().into_iter().map(|(a, f)| (a.0, f.0)).collect();
         if !self.saved_seats.is_empty() {
-            info!("ai: {} NPC(s) the save had seated go back on their furniture at once", self.saved_seats.len());
+            crate::__nvf_fast_log_info!("ai: {} NPC(s) the save had seated go back on their furniture at once", self.saved_seats.len());
         }
         for r in &mut self.list {
             if let Some(f) = self.saved_seats.remove(&r.actor.0) {
@@ -3966,7 +4133,7 @@ impl Core {
             let start = [(clock::GAME_HOUR, hour), (clock::GAME_DAYS_PASSED, self.clock.days_passed)];
             for (edid, v) in start.into_iter().filter_map(|(edid, v)| v.map(|v| (edid, v))) {
                 if let Err(e) = set_global(game, edid, v) {
-                    warn!("ai: {e}");
+                    crate::__nvf_fast_log_warn!("ai: {e}");
                 }
             }
         }
@@ -3978,7 +4145,7 @@ impl Core {
             } else {
                 "the opening game's"
             };
-            info!("ai: the game's clock is {whose}: GameHour {:.3}, GameDaysPassed {:.3}", c.hour, c.days_passed);
+            crate::__nvf_fast_log_info!("ai: the game's clock is {whose}: GameHour {:.3}, GameDaysPassed {:.3}", c.hour, c.days_passed);
         }
     }
 
@@ -3992,10 +4159,22 @@ impl Core {
         let scale = game.world.forms.global_by_edid(clock::TIME_SCALE).map(|(id, authored)| game.world.global(id).unwrap_or(authored)).filter(|s| *s > 0.0).unwrap_or(30.0);
         for _ in 0..hours {
             game.choose_packages_now();
-            let walked = self.ai.pass_time(game, &nav.graph, 3600.0 / scale, WAITED_STEP);
+            let walked = if nvf_assets::data::oblivion_game() {
+                self.ai.events.clear();
+                let residents = self.ai.agents.iter().map(|(&id, agent)| {
+                    (id, self.ai.calm_speeds(id).walk, !self.ai.is_high(id), agent.rooted || held.contains(&id.0))
+                });
+                let count = nvf_oblivion::resident_schedule::pass_hour(
+                    game, nav.pathgrids.as_ref(), &nav.graph, residents, 3600.0 / scale,
+                );
+                self.sync_oblivion_world(game);
+                count
+            } else {
+                self.ai.pass_time(game, &nav.graph, 3600.0 / scale, WAITED_STEP)
+            };
             self.waited[0] += 1;
             self.waited[1] += walked;
-            info!("ai [{}] an hour passed in the wait menu: {walked} of {} residents walked", clock_text(game), self.ai.agents.len());
+            crate::__nvf_fast_log_info!("ai [{}] an hour passed in the wait menu: {walked} of {} residents walked", clock_text(game), self.ai.agents.len());
             self.tell(game, world);
         }
         if let Some(p) = phys {
@@ -4017,7 +4196,7 @@ impl Core {
         for e in &self.ai.events {
             // For anyone, not only those told in full; once per actor and piece.
             if let AiEvent::FurnitureEligibility { furniture, decision, reason } = e.event {
-                info!("ai furniture eligibility: actor={:08X} furniture={:08X} decision={decision} reason={reason}", e.actor.0, furniture.0);
+                crate::__nvf_fast_log_info!("ai furniture eligibility: actor={:08X} furniture={:08X} decision={decision} reason={reason}", e.actor.0, furniture.0);
                 continue;
             }
             match e.event {
@@ -4128,9 +4307,9 @@ impl Core {
                 )
                 || matches!(e.event, AiEvent::Post { post, .. } if post != fnv_game::combat_group::PostKind::Sidestep);
             if is_info {
-                info!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
+                crate::__nvf_fast_log_info!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
             } else {
-                debug!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
+                crate::__nvf_fast_log_debug!("ai [{hour}] {}: {}", r.label, describe(game.data, world, &e.event));
             }
         }
         self.ai.events.clear();
@@ -4163,7 +4342,7 @@ impl Core {
             if pose.space != 0 {
                 let space = if game.world.placed.world_grid.contains_key(&FormId(pose.space)) { Space::World(pose.space) } else { Space::Interior(pose.space) };
                 if a.walker.space != space {
-                    info!("ai [{}] {id:#010X}: in {:#010X} in the host's world: drawn there only", clock_text(game), pose.space);
+                    crate::__nvf_fast_log_info!("ai [{}] {id:#010X}: in {:#010X} in the host's world: drawn there only", clock_text(game), pose.space);
                     a.walker.space = space;
                 }
             }
@@ -4264,11 +4443,11 @@ impl Core {
             // Doors that open in place: when it starts waiting and when it walks on.
             match (agent.waiting_at, r.waiting) {
                 (Some(d), w) if w.is_none_or(|w| w.0 != d) => {
-                    info!("ai [{hour}] {}: opens door {d:08X} and waits", r.label);
+                    crate::__nvf_fast_log_info!("ai [{hour}] {}: opens door {d:08X} and waits", r.label);
                     r.waiting = Some((d, now));
                 }
                 (None, Some((d, since))) => {
-                    info!("ai [{hour}] {}: walks through door {d:08X} after waiting {:.2}s", r.label, now - since);
+                    crate::__nvf_fast_log_info!("ai [{hour}] {}: walks through door {d:08X} after waiting {:.2}s", r.label, now - since);
                     r.doors_opened += 1;
                     r.waiting = None;
                 }
@@ -4288,10 +4467,10 @@ pub const SAVE_HOOK: nvf_play::save::SaveHook = nvf_play::save::SaveHook {
         let Some(mut r) = w.get_resource_mut::<Residents>() else { return };
         match serde_json::from_value::<Vec<fnv_ai::progress::Progress>>(v.clone()) {
             Ok(p) => {
-                info!("load: package progress of {} residents kept", p.len());
+                crate::__nvf_fast_log_info!("load: package progress of {} residents kept", p.len());
                 r.core.ai.restore(p);
             }
-            Err(e) => warn!("load: the residents' package progress could not be read: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("load: the residents' package progress could not be read: {e}"),
         }
     },
     // Actors and packages by FormID (hex text): moved to the current load order, an entry
@@ -4311,9 +4490,9 @@ pub const SAVE_HOOK: nvf_play::save::SaveHook = nvf_play::save::SaveHook {
 pub fn log_startup(mut res: ResMut<Residents>) {
     for (ok, line) in std::mem::take(&mut res.startup) {
         if ok {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         } else {
-            warn!("{line}");
+            crate::__nvf_fast_log_warn!("{line}");
         }
     }
 }
@@ -4664,9 +4843,11 @@ type Moves<'w, 's> = (
     Option<MessageReader<'w, 's, nvf_play::Travel>>,
     Option<ResMut<'w, nvf_play::loading::Loading>>,
     Option<MessageReader<'w, 's, nvf_play::loading::TravelRequest>>,
+    Option<ResMut<'w, nvf_play::pipboy::data::travel::Pending>>,
 );
 
 type Held<'w, 's> = (
+    Option<Res<'w, nvf_oblivion::ai::OblivionAiSystemState>>,
     Query<'w, 's, &'static RefVisual, With<OnFurniture>>,
     Option<MessageReader<'w, 's, nvf_play::wait::HourPassed>>,
     Query<'w, 's, (&'static RefVisual, &'static crate::locomotion::Flinch)>,
@@ -4697,6 +4878,8 @@ type ResidentStreaming<'w> = (
 );
 
 type DriveTime<'w> = (
+    Res<'w, Time<Real>>,
+    Option<Res<'w, nvf_oblivion::oblivion_options::benchmark::Session>>,
     Res<'w, Time>,
     Res<'w, Time<Virtual>>,
     Option<Res<'w, nvf_play::pause::MenuPause>>,
@@ -4717,7 +4900,7 @@ type Roots<'w, 's> = (
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     mut commands: Commands,
-    (time, virtual_time, menu_pause, dialogue_look): DriveTime,
+    (real, benchmark, time, virtual_time, menu_pause, dialogue_look): DriveTime,
     mut res: ResMut<Residents>,
     mut nav: ResMut<NavState>,
     world: Res<WorldData>,
@@ -4730,8 +4913,8 @@ pub fn drive(
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
     (script, mut sim, mut phys, mut blocks): PlayState,
-    (seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
-    (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked): Moves,
+    (tes4_ai, seated, hours, flinches, fighters, idle_holds, mut refusals, stances): Held,
+    (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked, mut pending): Moves,
 ) {
     // Hours passed in the Wait menu since the last frame (`--play` only: without it
     // there is no menu and no such message).
@@ -4751,8 +4934,12 @@ pub fn drive(
     // `nvf_play::phys::play_params`). It was capped at 0.1 s: below 10 frames a second the
     // actors walked and turned slower than the game's clock passed (Goodsprings at 6
     // frames a second: the settler of detection.md §5 came into view after the shot).
-    let dt = time.delta_secs().min(nvf_play::phys::MAX_FRAME_SECONDS);
-    let now = time.elapsed_secs();
+    let (delta, now) = if res.own.is_some() && benchmark.is_some_and(|b| b.active) {
+        (real.delta_secs(), real.elapsed_secs())
+    } else {
+        (time.delta_secs(), time.elapsed_secs())
+    };
+    let dt = delta.min(nvf_play::phys::MAX_FRAME_SECONDS);
     let picture = (
         &*virtual_time,
         menu_pause.as_deref().copied().unwrap_or_default(),
@@ -4801,10 +4988,10 @@ pub fn drive(
     // So does a creature drawing its stance (#2686), from the frame before.
     let drawing: HashSet<u32> = stances.iter().filter(|(_, s)| s.holds_in_place()).map(|(v, _)| v.0).collect();
     for id in drawing.difference(&res.core.drawing) {
-        info!("actor {id:08X} holds still while it draws its stance");
+        crate::__nvf_fast_log_info!("actor {id:08X} holds still while it draws its stance");
     }
     for id in res.core.drawing.difference(&drawing) {
-        info!("actor {id:08X} drew its stance: free to move");
+        crate::__nvf_fast_log_info!("actor {id:08X} drew its stance: free to move");
     }
     res.core.drawing = drawing;
     // How far attack clips carry actors (`attack_anims.rs`), from the frame before.
@@ -4840,6 +5027,7 @@ pub fn drive(
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.
     res.core.instant_speaker = None;
+    let ridden = nvf_oblivion::riding::mounted(script.as_deref());
     let start_bodies = match (res.own.as_deref_mut(), script, sim.as_deref_mut()) {
         (Some(game), _, _) => {
             if all {
@@ -4855,7 +5043,7 @@ pub fn drive(
             res.core.process_levels(game, &world, &streamer, staged);
             res.core.process_arrivals(game, &mut nav, &world, &streamer, staged, staged_render, None);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0, picture);
+            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0, None, picture);
             // Without `--play` there is no start's screen.
             None
         }
@@ -4863,7 +5051,7 @@ pub fn drive(
             let script = &mut *script;
             let Some(rt) = script.rt.as_mut() else {
                 if let (Some(why), false) = (&script.off, res.warned) {
-                    warn!("ai: no package choice: the game's scripts are not running ({why})");
+                    crate::__nvf_fast_log_warn!("ai: no package choice: the game's scripts are not running ({why})");
                     res.warned = true;
                 }
                 return;
@@ -4883,6 +5071,11 @@ pub fn drive(
                 core.check_rooted(&rt.game, world_ref, assets, actors_ref);
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
+                if !rt.game.oblivion_scripts.companion_arrivals.is_empty() {
+                    if let (Some(p), Some(grid)) = (phys.as_deref_mut(), nav.pathgrids.as_ref()) {
+                        nvf_oblivion::ai::companion_arrival::settle(&mut rt.game, p, grid);
+                    }
+                }
                 core.take_moved(&mut rt.game, all, &nav.graph, phys.as_deref_mut());
                 drop(span);
                 let follow = follows_host(rt.game.world_logic_off, remote.is_some());
@@ -4911,7 +5104,15 @@ pub fn drive(
                 core.process_arrivals(&mut rt.game, &mut nav, world_ref, streamer_ref, staged, staged_render, phys.as_deref_mut());
                 let span = info_span!("ai::think").entered();
                 let restored = rt.restored_from_save;
-                core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, picture);
+                // The departure and loading frames return before residents can
+                // join. Consume travel only once, with the destination roster.
+                let hours = pending.as_deref_mut().and_then(|p| {
+                    if !rt.game.is_oblivion() || rt.game.loading || rt.game.time_held() || nav.pathgrids.is_none() {
+                        return None;
+                    }
+                    p.take_resident_hours(rt.session_epoch())
+                });
+                core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, hours, picture);
                 core.place_scripted(phys);
                 drop(span);
                 starting.then(|| core.start_bodies(&rt.game))
@@ -4948,7 +5149,7 @@ pub fn drive(
             door_fades.outs += 1;
         } else if was_spawned {
             // Diagnostic for #2461: a body spawned and not yet found is not taken away.
-            warn!("ai: {} went through a door before its body spawned earlier was found: that body is not taken away", r.label);
+            crate::__nvf_fast_log_warn!("ai: {} went through a door before its body spawned earlier was found: that body is not taken away", r.label);
         }
         r.last_drawn = None;
         door_fades.fade_in.insert(actor.0);
@@ -4964,10 +5165,22 @@ pub fn drive(
         p.begin_standing_drawn();
     }
     for r in core.list.iter_mut().filter(|r| r.joined && !r.failed) {
+        // Keep the resident and its package, but leave the ridden rig's pose
+        // and locomotion to the player until the first unmounted frame.
+        if ridden == Some(r.actor) && r.spawned && r.root.is_some_and(|e| roots.get(e).is_ok()) {
+            if let Some(agent) = core.ai.agents.get(&r.actor) {
+                r.last_feet = agent.walker.feet;
+                r.drawn_feet = agent.walker.feet;
+            }
+            continue;
+        }
         // Furniture: sit once drawn; get up before leaving.
         let on = core.on_furniture.contains(&r.actor.0);
         let entity = r.root.filter(|_| r.spawned);
-        let wants = r.wants;
+        let wants = r.wants.or_else(|| {
+            let ai = tes4_ai.as_deref().filter(|_| nvf_assets::data::oblivion_game())?;
+            ai.npcs.get(&r.actor)?.wander.seat().map(|id| id.0)
+        });
         let restart = std::mem::take(&mut r.restart);
         // Hours passed in the Wait menu, or a script moved it (MoveTo), and its package
         // has it elsewhere: it is off its furniture at once (the AI has walked or put it
@@ -5062,9 +5275,10 @@ pub fn drive(
             } else {
                 w.feet
             }
-        } else if drawn_at == Some(Root::Staged) {
+        } else if drawn_at == Some(Root::Staged) || (nvf_assets::data::oblivion_game() && !on && w.moving) {
             // [design, #5771] The staged place's collision is not the current physics
             // world's: no character moves the resident, drawn at its walker's feet.
+            // Moving Oblivion NPCs are already grounded via `nvf_oblivion::locomotion`.
             w.feet
         } else {
             phys.as_deref_mut().map_or(w.feet, |p| {
@@ -5163,7 +5377,7 @@ pub fn drive(
         let stage = (&mut r.spawned, &mut r.root);
         if let Err(e) = nav::show_actor(&mut commands, place_root, visible, actor_world.as_deref(), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, nav::Who { reference: r.actor.0, base: r.base, creature: r.creature, scale: r.scale, strafe, air: agent.walker.air.is_some(), jumped: moved, at_once: r.at_once }, stage, (feet, heading), moving, dt) {
             if r.named {
-                warn!("ai: {} could not be drawn ({e})", r.label);
+                crate::__nvf_fast_log_warn!("ai: {} could not be drawn ({e})", r.label);
             }
             r.failed = true;
         }
@@ -5189,7 +5403,7 @@ pub fn drive(
             }
             if fs.left <= 0.0 {
                 if fs.walk + fs.run > 0 {
-                    info!("ai [{}] {}: first second drawn after {}: {} walk frames, {} run frames (walker at {:.0} units/s, drawn up to {:.0})", core.clock_text, r.label, fs.why, fs.walk, fs.run, fs.speed, fs.drawn);
+                    crate::__nvf_fast_log_info!("ai [{}] {}: first second drawn after {}: {} walk frames, {} run frames (walker at {:.0} units/s, drawn up to {:.0})", core.clock_text, r.label, fs.why, fs.walk, fs.run, fs.speed, fs.drawn);
                 }
                 r.first_steps = None;
             }
@@ -5219,7 +5433,7 @@ pub fn drive(
         }
         if may && !start.told && !want.is_empty() {
             start.told = true;
-            info!("ai: the start's screen waits for {} residents in view to be drawn under it", want.len());
+            crate::__nvf_fast_log_info!("ai: the start's screen waits for {} residents in view to be drawn under it", want.len());
         }
         let _span = info_span!("ai::draw_under_start").entered();
         let t0 = std::time::Instant::now();
@@ -5237,7 +5451,7 @@ pub fn drive(
             match nav::show_actor(&mut commands, root, true, Some(aw), equipment_world, &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, who, (&mut r.spawned, &mut r.root), (feet, b.heading), false, 0.0) {
                 Err(e) => {
                     if r.named {
-                        warn!("ai: {} could not be drawn ({e})", r.label);
+                        crate::__nvf_fast_log_warn!("ai: {} could not be drawn ({e})", r.label);
                     }
                     r.failed = true;
                     Placed::Never
@@ -5281,7 +5495,7 @@ pub fn report(
     }
     let game: Option<&Game> = res.own.as_deref().or_else(|| script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game));
     let Some(game) = game else {
-        info!("ai summary: the package choice never started");
+        crate::__nvf_fast_log_info!("ai summary: the package choice never started");
         return;
     };
     let core = &res.core;
@@ -5294,9 +5508,9 @@ pub fn report(
         let label = r.map_or_else(|| data.name(game.world.placed.get(FormId(*reference)).map_or(FormId(*reference), |p| p.base)), |r| r.label.clone());
         let tracked = r.and_then(|r| r.root.filter(|_| r.spawned));
         let each: Vec<String> = places.iter().map(|(e, p)| format!("({:.0}, {:.0}, {:.0}){}", p[0], p[1], p[2], if Some(*e) == tracked { " driven" } else { "" })).collect();
-        info!("actor bodies: {label} ({reference:08X}) is drawn by {} bodies: {}", places.len(), each.join(", "));
+        crate::__nvf_fast_log_info!("actor bodies: {label} ({reference:08X}) is drawn by {} bodies: {}", places.len(), each.join(", "));
     }
-    info!("actor bodies summary: {} references drawn by more than one body ({} bodies in all)", twice.len(), twice.iter().map(|(_, p)| p.len()).sum::<usize>());
+    crate::__nvf_fast_log_info!("actor bodies summary: {} references drawn by more than one body ({} bodies in all)", twice.len(), twice.iter().map(|(_, p)| p.len()).sum::<usize>());
     let one = |r: &Resident| -> Option<String> {
         let a = core.ai.agents.get(&r.actor)?;
         let package = game.extra.get(&r.actor).and_then(|e| e.current_package).map(|p| data.name(p)).unwrap_or_else(|| "no package".into());
@@ -5312,7 +5526,7 @@ pub fn report(
     // the smoke test sandbox-no-seat-meals reads them).
     for r in core.list.iter().filter(|r| r.named) {
         if let Some(sb) = core.ai.agents.get(&r.actor).and_then(|a| a.sandbox.as_ref()) {
-            info!("ai sandbox meals: {}: {} choices in a meal window with no free seat", r.label, sb.seatless_meal_choices());
+            crate::__nvf_fast_log_info!("ai sandbox meals: {}: {} choices in a meal window with no free seat", r.label, sb.seatless_meal_choices());
         }
     }
     // The named ones, then those of the crowd that walked the most.
@@ -5321,24 +5535,24 @@ pub fn report(
     crowd.sort_by(|a, b| core.ai.agents[&b.actor].walker.travelled.total_cmp(&core.ai.agents[&a.actor].walker.travelled));
     each.extend(crowd.into_iter().take(6).filter_map(one));
     let by = |a: Activity| core.ai.agents.values().filter(|x| x.activity == a).count();
-    info!(
+    crate::__nvf_fast_log_info!(
         "turn summary: the fastest turn of a drawn resident was {:.0}°/s{}; {} frames with a turn faster than {:.0}°/s",
         core.fastest_turn.0.to_degrees(),
         if core.fastest_turn.1.is_empty() { String::new() } else { format!(" ({})", core.fastest_turn.1) },
         core.snaps,
         SNAP_TURN.to_degrees()
     );
-    info!(
+    crate::__nvf_fast_log_info!(
         "fight move summary: drawn fighters facing their target moved {:.1} s forward, {:.1} s sideways (strafing), {:.1} s back; {:.1} s of it on the way to new cover, {:.1} s of that facing the way to it",
         core.fight_moves[0], core.fight_moves[1], core.fight_moves[2], core.cover_moves[0], core.cover_moves[1]
     );
     // Flights over ledges of actors on the navmesh surface (no physics), and landings.
     let (flights, landings) = core.ai.agents.values().fold((0, 0), |(f, l), a| (f + a.walker.flights, l + a.walker.landings));
-    info!(
+    crate::__nvf_fast_log_info!(
         "actor jumps summary (residents): walked by physics, {} jumps up a ledge, {} drops off one, {} jumps over an obstacle; on the navmesh surface, {flights} flights over a ledge, {landings} landings",
         core.jumps[0], core.jumps[1], core.jumps[2]
     );
-    info!(
+    crate::__nvf_fast_log_info!(
         "walk summary: {} frames of drawn residents on their way (the game not held); their character had not moved in {} of them (no physics step that frame), drawn standing in {} ({:.1}%: {} with a physics character, {} turning on the spot, {} other walkers); {} stops of 1-3 frames, {} longer; {} walks set off after standing first (turning on the spot, or waiting for their character's first physics step)",
         core.walk_frames[0],
         core.walk_frames[1],
@@ -5351,7 +5565,7 @@ pub fn report(
         core.standing_by[4],
         core.standing_by[5]
     );
-    info!(
+    crate::__nvf_fast_log_info!(
         "ai summary at {}: {} residents, {} packages chosen, {} trips, {} arrivals, {} unreachable; {} there, {} on their way, {} staying, {} drawn; {} told to use furniture, {} to get up, {} on furniture now; sandbox: {} wanders, {} seats, {} idle markers, {} sleeps, {} meals, {} times nothing to do; {} talks started by dialogue packages; physics moved actors in {} updates (at most {} at once), gave up {} times, moved {} stuck actors on, {} times nowhere to move one to; standing actors pushed aside {} times ({:.0} units in all, {} times no room); {} hours passed in the wait menu ({} walks in them); {}",
         core.clock_text,
         core.list.len(),
@@ -5385,18 +5599,18 @@ pub fn report(
         core.waited[1],
         each.join("; ")
     );
-    info!("ai: attack clips carried actors in {} actor updates, {} times there was no character to carry one", core.carries[0], core.carries[1]);
-    info!("ai: {} standing actors fell when nothing was under them, {} landed", core.falls[0], core.falls[1]);
-    info!("knockback summary: {} knockbacks on actors, {:.0} units asked in all", core.knocked.0, core.knocked.1);
+    crate::__nvf_fast_log_info!("ai: attack clips carried actors in {} actor updates, {} times there was no character to carry one", core.carries[0], core.carries[1]);
+    crate::__nvf_fast_log_info!("ai: {} standing actors fell when nothing was under them, {} landed", core.falls[0], core.falls[1]);
+    crate::__nvf_fast_log_info!("knockback summary: {} knockbacks on actors, {:.0} units asked in all", core.knocked.0, core.knocked.1);
     let st = core.ai.social_stats();
-    info!(
+    crate::__nvf_fast_log_info!(
         "social summary: {} hellos said to the player, {} random conversations started, {} walks up to a partner ({} given up); {} tries next to the player, {} chances won; {:.0} actor-seconds next to the player",
         core.social[0], core.social[1], core.social[2], core.social[3], st.tries, st.chances_won, st.near_player_seconds
     );
     let p = &core.ai.process_stats;
     let (high, low) = core.ai.process_counts();
     let far = core.ai.far_count();
-    info!(
+    crate::__nvf_fast_log_info!(
         "process summary: {high} residents in the loaded area (high process) and {low} out of it at the end ({far} of them beyond the cell buffer), at most {}, {} and {}; {} left the loaded area, {} came back; {} fell out of the cell buffer; {} low-process updates every {:.0} s and {} every {:.0} s ({} walking steps); {} conversations or searches ended by leaving; {} set off into the loaded area from out of it ({} updates every frame); {} far walks stopped at the edge of the loaded area",
         p.most_high,
         p.most_low,
@@ -5414,8 +5628,8 @@ pub fn report(
         p.coming_updates,
         p.reached_loaded
     );
-    info!("far script summary: {} GameMode runs of residents out of the loaded cells (at their low-process updates and in waited hours)", p.far_scripts);
-    info!(
+    crate::__nvf_fast_log_info!("far script summary: {} GameMode runs of residents out of the loaded cells (at their low-process updates and in waited hours)", p.far_scripts);
+    crate::__nvf_fast_log_info!(
         "arrival summary: {} residents put at their package's place behind a loading screen, {} seated at once on their furniture; {} left where they were (in the loaded area before the trip)",
         core.arrivals[0], core.arrivals[1], core.arrivals[2]
     );

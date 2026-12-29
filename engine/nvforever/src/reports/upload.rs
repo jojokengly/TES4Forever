@@ -343,11 +343,11 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
     let waiting = uploads.len() + results.len();
     let config = http::get(&format!("{}/v1/config", active.endpoint)).and_then(|(s, b)| (s == 200).then(|| parse_config(&b)).flatten());
     let Some(config) = config else {
-        bevy::log::info!("reports: the server could not be reached; {waiting} report(s) wait for a later start");
+        crate::__nvf_fast_log_info!("reports: the server could not be reached; {waiting} report(s) wait for a later start");
         return;
     };
     if config.kill {
-        bevy::log::info!("reports: the server is not taking reports now; {waiting} wait");
+        crate::__nvf_fast_log_info!("reports: the server is not taking reports now; {waiting} wait");
         return;
     }
     let mut stopped = false;
@@ -397,7 +397,7 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         let name = p.summary.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // A part over its cap: the summary alone still says how the session went (#8617).
         if retry_summary_only(status, parts.len()) {
-            bevy::log::warn!("reports: the server found {name} too large (413); sending its summary alone");
+            crate::__nvf_fast_log_warn!("reports: the server found {name} too large (413); sending its summary alone");
             let (body, ctype) = multipart(&parts[..1]);
             status = http::post(&url, &body, &ctype, &token);
         }
@@ -409,19 +409,19 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
                     }
                 }
                 sent_n += 1;
-                bevy::log::info!("reports: sent {name} ({end})");
+                crate::__nvf_fast_log_info!("reports: sent {name} ({end})");
             }
             Outcome::Drop => {
                 p.files().for_each(|f| _ = std::fs::remove_file(f));
-                bevy::log::warn!("reports: the server refused {name} ({}); it is deleted", status.unwrap_or(0));
+                crate::__nvf_fast_log_warn!("reports: the server refused {name} ({}); it is deleted", status.unwrap_or(0));
             }
             Outcome::Keep => {
-                bevy::log::info!("reports: {name} not sent ({}); kept for a later start", status.map_or("no answer".to_string(), |s| s.to_string()));
+                crate::__nvf_fast_log_info!("reports: {name} not sent ({}); kept for a later start", status.map_or("no answer".to_string(), |s| s.to_string()));
                 stopped = true;
                 break;
             }
             Outcome::Stop => {
-                bevy::log::info!("reports: the server is not taking reports now");
+                crate::__nvf_fast_log_info!("reports: the server is not taking reports now");
                 stopped = true;
                 break;
             }
@@ -432,7 +432,7 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
             let (_, token) = super::identity(active);
             sent_n += super::bench_upload::resend(&active.endpoint, &token, &results, sent, MAX_PER_START.saturating_sub(session_posts), http::post_for);
         } else {
-            bevy::log::info!("reports: {} benchmark result(s) wait for a later start", results.len());
+            crate::__nvf_fast_log_info!("reports: {} benchmark result(s) wait for a later start", results.len());
         }
     }
     let sent_names = names_in(sent);
@@ -440,7 +440,7 @@ fn send_all(active: &super::Active, pending: &Path, sent: &Path, pid: u32) {
         let _ = std::fs::remove_file(f);
     }
     if sent_n > 0 {
-        bevy::log::info!("reports: {sent_n} report(s) sent");
+        crate::__nvf_fast_log_info!("reports: {sent_n} report(s) sent");
     }
 }
 

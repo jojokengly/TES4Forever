@@ -120,12 +120,12 @@ pub fn register_horse_on_game(game: &mut Game<'_>, horse: HorseState) -> bool {
 
 /// Mounts `horse` inside an Oblivion game session, reusing `oblivion_systems::mount_horse`
 /// and keeping canonical `game.oblivion_world.horses` in sync.
+///
+/// Does not promote the horse into `owned_horses`: temporary authorization (public or
+/// faction-rank access) must never mask a later live ownership change.
 pub fn try_mount_horse(game: &mut Game<'_>, horse: &mut HorseState) -> bool {
     if !game.is_oblivion() {
         return false;
-    }
-    if horse.owned {
-        own_horse(game, horse.form_id);
     }
     if mount_horse(game, horse.form_id) {
         horse.mounted = true;
@@ -265,40 +265,6 @@ pub fn pray_at_chapel_altar_on_game(game: &mut Game<'_>) -> Option<ChapelPrayerO
 /// Phase B single-call dispatch alias for Chapel Altar activation (strictly `is_oblivion()`-gated).
 pub fn dispatch_chapel_altar_activation(game: &mut Game<'_>) -> Option<ChapelPrayerOutcome> {
     pray_at_chapel_altar_on_game(game)
-}
-
-impl From<crate::oblivion_dlc::WayshrineDeity> for NineDivine {
-    fn from(d: crate::oblivion_dlc::WayshrineDeity) -> Self {
-        use crate::oblivion_dlc::WayshrineDeity as W;
-        match d {
-            W::Akatosh => Self::Akatosh,
-            W::Arkay => Self::Arkay,
-            W::Dibella => Self::Dibella,
-            W::Julianos => Self::Julianos,
-            W::Kynareth => Self::Kynareth,
-            W::Mara => Self::Mara,
-            W::Stendarr => Self::Stendarr,
-            W::TiberSeptim => Self::Talos,
-            W::Zenithar => Self::Zenithar,
-        }
-    }
-}
-
-impl From<NineDivine> for crate::oblivion_dlc::WayshrineDeity {
-    fn from(d: NineDivine) -> Self {
-        use crate::oblivion_dlc::WayshrineDeity as W;
-        match d {
-            NineDivine::Akatosh => W::Akatosh,
-            NineDivine::Arkay => W::Arkay,
-            NineDivine::Dibella => W::Dibella,
-            NineDivine::Julianos => W::Julianos,
-            NineDivine::Kynareth => W::Kynareth,
-            NineDivine::Mara => W::Mara,
-            NineDivine::Stendarr => W::Stendarr,
-            NineDivine::Talos => W::TiberSeptim,
-            NineDivine::Zenithar => W::Zenithar,
-        }
-    }
 }
 
 #[cfg(test)]
@@ -474,21 +440,20 @@ mod tests {
     }
 
     #[test]
-    fn dlc_dispatch_consumption_and_tick_are_tes4_only() {
+    fn dlc_dispatch_consumption_and_tick_are_retired_no_ops() {
         use crate::oblivion_dlc::*;
         for tes4 in [false, true] {
             let (data, forms, refs) = synthetic_game_env(tes4);
             let world = World::new(&forms, &refs, SimConfig::default());
             let mut game = Game::new(&data, world, crate::GameConfig::default());
-            assert!(!dispatch_isles_event(&mut game, IslesEvent::Killed(INGR_SE04_FELLDEW)));
-            assert_eq!(dispatch_isles_event(&mut game, IslesEvent::Used(INGR_SE04_FELLDEW)), tes4);
-            tick_live_dlc(&mut game, FELLDEW_EUPHORIA_DURATION_SECS, 1., 1.);
+            assert!(!dispatch_isles_event(&mut game, IslesEvent::Killed(FormId(0x0000_7001))));
+            assert!(!dispatch_isles_event(&mut game, IslesEvent::Used(FormId(0x0000_7001))));
+            tick_live_dlc(&mut game, 120.0, 1., 1.);
             let dlc = &game.oblivion_world.dlc;
-            assert_eq!(dlc.shivering_isles.felldew_phase == FelldewPhase::Withdrawal, tes4);
-            assert_eq!(dlc.battlehorn.forge_buff_active, tes4);
-            assert_eq!(dlc.frostcrag.alchemy_buff_active, tes4);
-            tick_live_dlc(&mut game, 1., 5000., 5000.);
-            assert!(!game.oblivion_world.dlc.battlehorn.forge_buff_active);
+            assert_eq!(dlc.shivering_isles.felldew_phase, FelldewPhase::None);
+            assert!(!dlc.battlehorn.forge_buff_active);
+            assert!(!dlc.frostcrag.alchemy_buff_active);
+            assert!(game.quests.is_empty());
         }
     }
 
@@ -544,11 +509,15 @@ mod tests {
     fn cell_respawn_73_hours() {
         let mut tracker = CellRespawnTracker::new();
         let cell = FormId(0x0000_1234);
+        assert_eq!(DEFAULT_HOURS_TO_RESPAWN_CELL, 72);
         assert!(!tracker.should_respawn(cell, 100.0, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
         tracker.mark_cleared(cell, 10.0);
         assert!(tracker.is_cleared(cell));
-        assert!(!tracker.should_respawn(cell, 82.9, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
-        assert!(tracker.should_respawn(cell, 83.0, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
+        assert!(!tracker.should_respawn(cell, 81.9, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
+        assert!(tracker.should_respawn(cell, 82.0, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
+        // Next-whole-hour anchoring adds 1 hour when departing on an exact hour (73h total).
+        assert!(!tracker.should_respawn_after_departure(cell, 82.0, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
+        assert!(tracker.should_respawn_after_departure(cell, 83.0, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL)));
         tracker.mark_respawned(cell, 83.0);
         assert!(!tracker.is_cleared(cell));
     }

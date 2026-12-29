@@ -90,14 +90,14 @@ fn watch(mut tips: ResMut<Tips>, actors: Query<Watched, Excluded>, globals: Quer
                 Some(p) => format!(", group {:?}", p.group),
                 None => String::new(),
             };
-            info!("upright: 0x{r:08X} {} leans {deg:.0}° from upright while standing: {} playing{idle}", name.map_or("actor", |n| n.as_str()), lo.blend.cur.mv.group());
+            crate::__nvf_fast_log_info!("upright: 0x{r:08X} {} leans {deg:.0}° from upright while standing: {} playing{idle}", name.map_or("actor", |n| n.as_str()), lo.blend.cur.mv.group());
         }
     }
 }
 
 fn report(mut exit: MessageReader<AppExit>, tips: Res<Tips>) {
     if exit.read().next().is_some() {
-        info!("upright: {} tips of standing actors seen", tips.seen);
+        crate::__nvf_fast_log_info!("upright: {} tips of standing actors seen", tips.seen);
     }
 }
 

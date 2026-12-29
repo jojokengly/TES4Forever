@@ -374,12 +374,12 @@ impl NvLowLatency {
                     }
                     if (switch || streamline) && !std::mem::replace(&mut pacing.said_set, true) {
                         if streamline {
-                            info!(
+                            crate::__nvf_fast_log_info!(
                                 "latency reduction: NVIDIA Reflex through Streamline (sl.reflex, {}) on the window's swapchain; its sleep and markers every frame, whatever the switch",
                                 if switch { "eLowLatency" } else { "eOff" }
                             );
                         } else {
-                            info!("latency reduction: NVIDIA low latency mode is set on the window's swapchain (boost off); the driver now times each frame's start");
+                            crate::__nvf_fast_log_info!("latency reduction: NVIDIA low latency mode is set on the window's swapchain (boost off); the driver now times each frame's start");
                         }
                     }
                 }
@@ -402,7 +402,7 @@ impl NvLowLatency {
             if pacing.pace_line_since.is_none_or(|since| now.duration_since(since) >= Duration::from_secs(10)) {
                 pacing.pace_line_since = Some(now);
                 if let Some(line) = shared.calls.pace_line() {
-                    info!("{line}");
+                    crate::__nvf_fast_log_info!("{line}");
                 }
             }
         }
@@ -434,9 +434,9 @@ impl NvLowLatency {
     fn refused(&self, call: &str, error: vk::Result) {
         if !self.0.said_refused.swap(true, Ordering::Relaxed) {
             if self.0.calls.through_streamline() {
-                warn!("latency reduction: Streamline's Reflex refused {call} (its result is in the DLSS-G lines); frames are not paced by it");
+                crate::__nvf_fast_log_warn!("latency reduction: Streamline's Reflex refused {call} (its result is in the DLSS-G lines); frames are not paced by it");
             } else {
-                warn!("latency reduction: the driver refused NVIDIA low latency ({call}: {error:?}); frames are not paced by it");
+                crate::__nvf_fast_log_warn!("latency reduction: the driver refused NVIDIA low latency ({call}: {error:?}); frames are not paced by it");
             }
         }
     }
@@ -451,11 +451,11 @@ impl Waits {
         self.longest = self.longest.max(waited);
         self.timed_out += u32::from(!signalled);
         if !signalled && self.timed_out == 1 {
-            warn!("latency reduction: the driver did not end an NVIDIA low latency sleep within {} ms; the frame went on without it", SLEEP_LIMIT.as_millis());
+            crate::__nvf_fast_log_warn!("latency reduction: the driver did not end an NVIDIA low latency sleep within {} ms; the frame went on without it", SLEEP_LIMIT.as_millis());
         }
         if now - since >= Duration::from_secs(10) {
             if *PACE_LOG {
-                info!("{}", self.line(now - since));
+                crate::__nvf_fast_log_info!("{}", self.line(now - since));
             }
             *self = Self { since: Some(now), ..default() };
         }

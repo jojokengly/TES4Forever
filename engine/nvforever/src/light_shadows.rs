@@ -211,13 +211,7 @@ use bevy::transform::TransformSystems;
 use crate::lights::{MovingLight, SessionLight};
 use crate::place_layers::{PlaceLayered, Slot};
 
-/// `--light-shadows=<mode>`: the mode lamp shadows start in.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LightShadowMode {
-    Off,
-    Performance,
-    Quality,
-}
+pub use nvf_cli::LightShadowMode;
 
 /// The row's choices, in the order the page and the INI keep them (the Sun shadows row's).
 /// An Ultra choice (the near lamps' maps at the Shadow resolution row's full side, 2048 or
@@ -482,7 +476,7 @@ fn static_cache_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_STATIC_CACHE").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_STATIC_CACHE=0, no static shadow cache: every caster drawn into every face");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_STATIC_CACHE=0, no static shadow cache: every caster drawn into every face");
         }
         !off
     })
@@ -638,7 +632,7 @@ fn predraw_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_PREDRAW").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_PREDRAW=0, no pre-draw under loading screens");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_PREDRAW=0, no pre-draw under loading screens");
         }
         !off
     })
@@ -970,7 +964,7 @@ fn distance_fade_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_DISTANCE_FADE").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_DISTANCE_FADE=0, no fade by distance");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_DISTANCE_FADE=0, no fade by distance");
         }
         !off
     })
@@ -1609,7 +1603,7 @@ fn cutoff_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_CUTOFF").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_CUTOFF=0, no small-caster cut-off");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_CUTOFF=0, no small-caster cut-off");
         }
         !off
     })
@@ -1650,7 +1644,7 @@ fn face_cull_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_FACE_CULL").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_FACE_CULL=0, faces out of view drawn too");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_FACE_CULL=0, faces out of view drawn too");
         }
         !off
     })
@@ -1749,7 +1743,7 @@ fn refresh_override() -> Option<u64> {
     static REFRESH: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
     *REFRESH.get_or_init(|| {
         let v = std::env::var("NVF_LIGHT_SHADOW_REFRESH").ok()?.trim().parse::<u64>().ok().filter(|v| *v > 0)?;
-        info!("light shadows: NVF_LIGHT_SHADOW_REFRESH={v}");
+        crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_REFRESH={v}");
         Some(v)
     })
 }
@@ -1760,7 +1754,7 @@ fn draws_override() -> Option<usize> {
     static DRAWS: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     *DRAWS.get_or_init(|| {
         let v = std::env::var("NVF_LIGHT_SHADOW_DRAWS").ok()?.trim().parse::<usize>().ok()?;
-        info!("light shadows: NVF_LIGHT_SHADOW_DRAWS={v}");
+        crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_DRAWS={v}");
         Some(v)
     })
 }
@@ -1770,7 +1764,7 @@ fn near_z() -> f32 {
     static NEAR_PLANE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *NEAR_PLANE.get_or_init(|| match std::env::var("NVF_LIGHT_SHADOW_NEAR").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0) {
         Some(v) => {
-            info!("light shadows: NVF_LIGHT_SHADOW_NEAR={v}");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_NEAR={v}");
             v
         }
         None => NEAR_Z,
@@ -1787,7 +1781,7 @@ fn biases() -> (f32, f32) {
             Some((d.trim().parse().ok()?, n.trim().parse().ok()?))
         });
         if let Some((d, n)) = aid {
-            info!("light shadows: NVF_LIGHT_SHADOW_BIAS depth {d} normal {n}");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_BIAS depth {d} normal {n}");
         }
         aid.unwrap_or((DEPTH_BIAS, NORMAL_BIAS))
     })
@@ -1800,7 +1794,7 @@ fn holding() -> bool {
     *HOLD.get_or_init(|| {
         let off = std::env::var("NVF_PLAY_TEST_LIGHT_SHADOW_HOLD").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: test aid NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0, every map drawn every frame");
+            crate::__nvf_fast_log_info!("light shadows: test aid NVF_PLAY_TEST_LIGHT_SHADOW_HOLD=0, every map drawn every frame");
         }
         !off
     })
@@ -1946,9 +1940,9 @@ fn watch_body_casting(locks: Option<Res<nvf_play::control::ControlLocks>>, mut s
     }
     let n = state.lamps.len();
     if now {
-        info!("light shadows: the player's body casts the lights' shadows again ({n} lights drawn again)");
+        crate::__nvf_fast_log_info!("light shadows: the player's body casts the lights' shadows again ({n} lights drawn again)");
     } else {
-        info!("light shadows: the player's body casts no light's shadow while scripts hold the view (POV control off; {n} lights drawn again)");
+        crate::__nvf_fast_log_info!("light shadows: the player's body casts no light's shadow while scripts hold the view (POV control off; {n} lights drawn again)");
     }
 }
 
@@ -2109,9 +2103,9 @@ fn shadow_lights(
         if state.budget_logged != Some(cap) && (cap < t.lights || state.budget_logged.is_some()) {
             let (used, b) = state.budget_seen.unwrap_or_default();
             if cap < t.lights {
-                info!("light shadows: the GPU budget is tight ({used} of {b} MB): at most {cap} lights cast, not {}", t.lights);
+                crate::__nvf_fast_log_info!("light shadows: the GPU budget is tight ({used} of {b} MB): at most {cap} lights cast, not {}", t.lights);
             } else {
-                info!("light shadows: the GPU budget has room again ({used} of {b} MB): up to {} lights cast", t.lights);
+                crate::__nvf_fast_log_info!("light shadows: the GPU budget has room again ({used} of {b} MB): up to {} lights cast", t.lights);
             }
             state.budget_logged = (cap < t.lights).then_some(cap);
         }
@@ -2615,14 +2609,14 @@ fn shadow_lights(
             }
             let shared = by_first.values().filter(|n| **n > 1).count();
             let unwatched: u32 = by_first.values().map(|n| n - 1).sum();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "light shadows: trace: {} lists of joints under {} first joints; {shared} first joints head more than one list, {unwatched} lists that a key of the first joint alone would leave unwatched",
                 trace.len(),
                 by_first.len()
             );
             for (_, row) in trace.drain() {
                 let name = row.mesh.and_then(|m| names.get(m).ok()).map_or("-", |n| n.as_str());
-                info!(
+                crate::__nvf_fast_log_info!(
                     "light shadows: trace: skeleton of {name}: over {TRACE_FRAMES} frames its shapes were looked at {} times, {} out of every lamp's reach by their own place ({:.0}, {:.0}, {:.0}; first joint at {:.0}, {:.0}, {:.0}); it moved {} times and marked {}",
                     row.shapes, row.out_of_reach, row.root.x, row.root.y, row.root.z, row.joint.x, row.joint.y, row.joint.z, row.moved, row.marked
                 );
@@ -2893,7 +2887,7 @@ fn shadow_lights(
         let p = std::mem::take(&mut state.predraw);
         if p.began.is_some() {
             let casting: Vec<&LampState> = state.lamps.values().filter(|s| !s.transient && !s.leaving).collect();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "light shadows: {} lights pre-drawn under the loading screen ({} faces, {} into the static cache); {} casting, {} of them not drawn yet; {} of those pre-drawn out of view",
                 p.lights.len(),
                 p.faces,
@@ -2983,8 +2977,8 @@ fn shadow_lights(
     if *logged != Some(now) {
         *logged = Some(now);
         match tune {
-            None => info!("light shadows: off"),
-            Some(t) => info!(
+            None => crate::__nvf_fast_log_info!("light shadows: off"),
+            Some(t) => crate::__nvf_fast_log_info!(
                 "light shadows: {} cast ({points} point, {spots} spot lights) within {reach:.0} units, {} at most; cubes {}x{}, room for {}; far cubes {far_side}x{far_side}, room for {}; spot maps room for {}; transients (muzzle flashes, explosions) within {:.0} units, {} at most; static shadow cache {}",
                 points + spots,
                 t.lights,
@@ -3014,7 +3008,7 @@ fn shadow_lights(
         state.since += time.delta_secs();
         if state.since >= 10.0 {
             let per = |n: u64| n as f32 / state.frames as f32;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "light shadows: {:.2} point lights switched on and {:.1} faces drawn a frame over {} frames ({} lights casting); marked a frame by shapes {:.2}, skeletons {:.2}, removals {:.2}, lights {:.2}; shapes such as {}; transients {} cast, {} switched on, {} faces drawn",
                 per(state.switched),
                 per(state.drawn),
@@ -3030,10 +3024,10 @@ fn shadow_lights(
                 state.transients_drawn
             );
             let (ns, max) = take_system_times();
-            info!("{}; {}", renderer_summary(&bevy::pbr::nvf_take_light_view_counts()), systems_summary(&ns, &max, state.frames));
+            crate::__nvf_fast_log_info!("{}; {}", renderer_summary(&bevy::pbr::nvf_take_light_view_counts()), systems_summary(&ns, &max, state.frames));
             let (served, candidates, filed, everywhere) = crate::light_shadow_casters::take_grid_counts();
             state.pass.grid = [served, candidates, filed, everywhere];
-            info!("{}", pass_summary(&state.pass, state.frames));
+            crate::__nvf_fast_log_info!("{}", pass_summary(&state.pass, state.frames));
             state.pass = Pass::default();
             (state.switched, state.drawn, state.frames, state.since, state.causes) = (0, 0, 0, 0.0, [0; 4]);
             (state.transients_cast, state.transients_switched, state.transients_drawn) = (0, 0, 0);
@@ -3219,7 +3213,7 @@ fn skip_fixtures(
                     .collect();
                 if all.is_empty() { "none".to_string() } else { all.join(", ") }
             };
-            info!("light shadows: light {light} at {:.0} {:.0} {:.0} skips {}; small shapes near it kept: {}", at.x, -at.z, at.y, shown(&skipped), shown(&kept));
+            crate::__nvf_fast_log_info!("light shadows: light {light} at {:.0} {:.0} {:.0} skips {}; small shapes near it kept: {}", at.x, -at.z, at.y, shown(&skipped), shown(&kept));
         }
     }
 }

@@ -284,7 +284,7 @@ fn rig_limbs(mut commands: Commands, combat: Res<Combat>, data: Option<Res<nvf_a
         let found = combat.forms.body_parts_for(FormId(rig.body), &rig.skeleton).and_then(|d| match combat.forms.body_parts.get(&d) {
             Some(b) => Some((d, b)),
             None => {
-                warn!("actor {:08X}: body part data {d} not found; no limbs", rig.reference);
+                crate::__nvf_fast_log_warn!("actor {:08X}: body part data {d} not found; no limbs", rig.reference);
                 None
             }
         });
@@ -306,7 +306,7 @@ fn rig_limbs(mut commands: Commands, combat: Res<Combat>, data: Option<Res<nvf_a
                 limb.chains.push((k as u8, kind, ents, tip));
                 limb.radii.push(width);
             }
-            debug!("actor {:08X}: body parts {data} on {} chains", rig.reference, limb.chains.len());
+            crate::__nvf_fast_log_debug!("actor {:08X}: body parts {data} on {} chains", rig.reference, limb.chains.len());
         }
         commands.entity(e).insert(limb);
     }
@@ -362,7 +362,7 @@ impl BoneRadii {
                 *e = e.max(w);
             }
         }
-        debug!("limbs: {key}: ragdoll widths {out:?}");
+        crate::__nvf_fast_log_debug!("limbs: {key}: ragdoll widths {out:?}");
         out
     }
 }

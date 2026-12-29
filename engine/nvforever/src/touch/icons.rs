@@ -67,7 +67,7 @@ pub(super) fn semantic_index(id: &str) -> Option<usize> {
 }
 
 pub(super) fn install(app: &mut App) {
-    debug!("Owned touch SVG source {SVG_SOURCE_SHA256}");
+    crate::__nvf_fast_log_debug!("Owned touch SVG source {SVG_SOURCE_SHA256}");
     app.init_resource::<FamilyChoice>();
     if cfg!(target_os = "android") {
         register_family(app);
@@ -271,7 +271,7 @@ fn update(
         if cache.entries.len() >= MAX_ENTRIES && !cache.entries.contains_key(&entity) {
             node.image = ImageNode::default().image;
             if !cache.warned_capacity {
-                warn!("Touch SVG cache is full ({MAX_ENTRIES} live nodes); extra icons are transparent");
+                crate::__nvf_fast_log_warn!("Touch SVG cache is full ({MAX_ENTRIES} live nodes); extra icons are transparent");
                 cache.warned_capacity = true;
             }
             continue;
@@ -341,7 +341,7 @@ fn update(
                     .get(family.0)
                     .and_then(|f| f.icons.get(icon.0))
                     .map_or(("unknown", "unknown"), |s| (s.id, s.label));
-                warn!("Touch SVG {id} ({label}) refused: {reason}");
+                crate::__nvf_fast_log_warn!("Touch SVG {id} ({label}) refused: {reason}");
                 release(&mut entry, &mut images, &mut cache.bytes);
                 entry.rejected = Some((request, cache.bytes));
                 node.image = ImageNode::default().image;

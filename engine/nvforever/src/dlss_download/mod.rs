@@ -75,7 +75,7 @@ fn test_aid_for_run(value: Option<String>, developer_data: bool) -> Option<Strin
     let value = value.filter(|v| !v.trim().is_empty())?;
     if !developer_data {
         static WARNED: std::sync::Once = std::sync::Once::new();
-        WARNED.call_once(|| warn!("DLSS download: NVF_PLAY_TEST_DLSS_DOWNLOAD and NVF_DLSS_DOWNLOAD_URL ignored without --data / TES4FOREVER_DATA"));
+        WARNED.call_once(|| crate::__nvf_fast_log_warn!("DLSS download: NVF_PLAY_TEST_DLSS_DOWNLOAD and NVF_DLSS_DOWNLOAD_URL ignored without --data / TES4FOREVER_DATA"));
         return None;
     }
     Some(value)
@@ -187,7 +187,7 @@ pub(crate) struct Asked;
 
 /// Picking the choice: ask for the dialog.
 pub(crate) fn ask(world: &mut World) {
-    info!("DLSS download: {CHOICE} chosen on the settings page");
+    crate::__nvf_fast_log_info!("DLSS download: {CHOICE} chosen on the settings page");
     world.insert_resource(Asked);
 }
 
@@ -214,14 +214,14 @@ pub(crate) fn licence_for_display() -> String {
 /// Opens `target` (a web address or a folder) the way Explorer would, on a thread of its own so
 /// the frame does not wait; the outcome goes to the log.
 pub(crate) fn open_in_shell(target: std::ffi::OsString) {
-    info!("DLSS download: opening {}", target.to_string_lossy());
+    crate::__nvf_fast_log_info!("DLSS download: opening {}", target.to_string_lossy());
     let spawned = std::thread::Builder::new().name("nvf-dlss-open".into()).spawn(move || {
         if let Err(why) = shell_open(&target) {
-            warn!("DLSS download: could not open {}: {why}", target.to_string_lossy());
+            crate::__nvf_fast_log_warn!("DLSS download: could not open {}: {why}", target.to_string_lossy());
         }
     });
     if let Err(e) = spawned {
-        warn!("DLSS download: could not open it: {e}");
+        crate::__nvf_fast_log_warn!("DLSS download: could not open it: {e}");
     }
 }
 
@@ -262,9 +262,9 @@ pub(crate) fn open_dlss_folder() {
     match download::target_folder() {
         Ok(folder) => match create_dlss_folder(&folder) {
             Ok(()) => open_in_shell(folder.into_os_string()),
-            Err(e) => warn!("DLSS download: could not make {}: {e}", folder.display()),
+            Err(e) => crate::__nvf_fast_log_warn!("DLSS download: could not make {}: {e}", folder.display()),
         },
-        Err(why) => warn!("DLSS download: no DLSS folder: {why}"),
+        Err(why) => crate::__nvf_fast_log_warn!("DLSS download: no DLSS folder: {why}"),
     }
 }
 
@@ -306,7 +306,7 @@ impl AidPlan {
         let value = test_aid_value(AID)?;
         let (plan, unknown) = Self::parse(&value);
         for item in unknown {
-            warn!("test aid {AID}: {item:?} is not clear, accept, cancel or cancel-at:<seconds>");
+            crate::__nvf_fast_log_warn!("test aid {AID}: {item:?} is not clear, accept, cancel or cancel-at:<seconds>");
         }
         Some(plan)
     }
@@ -338,12 +338,12 @@ fn aid_clear(plan: Option<Res<dialog::Aid>>, mut check: ResMut<FilesCheck>) {
     }
     // Only a folder NVF_DLSS_DIR names: never the one beside the program.
     let Some(dir) = std::env::var_os("NVF_DLSS_DIR").filter(|v| !v.is_empty()) else {
-        warn!("test aid {AID}: clear needs NVF_DLSS_DIR; nothing deleted");
+        crate::__nvf_fast_log_warn!("test aid {AID}: clear needs NVF_DLSS_DIR; nothing deleted");
         return;
     };
     match clear_folder(std::path::Path::new(&dir)) {
-        Ok(n) => info!("test aid {AID}: clear: {n} of the listed files deleted from {}", std::path::Path::new(&dir).display()),
-        Err(why) => warn!("test aid {AID}: clear: {why}"),
+        Ok(n) => crate::__nvf_fast_log_info!("test aid {AID}: clear: {n} of the listed files deleted from {}", std::path::Path::new(&dir).display()),
+        Err(why) => crate::__nvf_fast_log_warn!("test aid {AID}: clear: {why}"),
     }
     // Files went: the credits' check looks again.
     check.request();
@@ -480,7 +480,7 @@ fn attribution(
     }
     if let Some(want) = check.lines(fnv_util::words::generation()) {
         if extra.0 != want {
-            info!("DLSS download: NVIDIA's attribution {} the credits", if want.is_empty() { "left out of" } else { "added to" });
+            crate::__nvf_fast_log_info!("DLSS download: NVIDIA's attribution {} the credits", if want.is_empty() { "left out of" } else { "added to" });
             extra.0 = want;
         }
     }

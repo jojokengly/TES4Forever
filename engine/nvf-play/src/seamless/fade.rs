@@ -245,7 +245,7 @@ pub fn run(
                             c.most = (c.most.0.max(pipelines), c.most.1.max(cells));
                             if c.late.is_none() && c.mode == SwapMode::Cut {
                                 c.late = Some(now);
-                                info!("seamless: the cut through 0x{:08X} shows {:?} not drawn yet: black until it is ({})", l.door, l.dest, waits_text((pipelines, cells)));
+                                crate::__nvf_fast_log_info!("seamless: the cut through 0x{:08X} shows {:?} not drawn yet: black until it is ({})", l.door, l.dest, waits_text((pipelines, cells)));
                             }
                             Some(waits_text((pipelines, cells)))
                         }
@@ -253,13 +253,13 @@ pub fn run(
                     match waits {
                         None => {
                             c.drawn = Some(now);
-                            info!("{}", arrival_line(c, now));
+                            crate::__nvf_fast_log_info!("{}", arrival_line(c, now));
                             if c.black() { Frame::Black(1.0) } else { Frame::Over }
                         }
                         Some(what) if c.black() => {
                             if watchdog_due(t, c.told) {
                                 c.told = t;
-                                info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {what}", l.door);
+                                crate::__nvf_fast_log_info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {what}", l.door);
                             }
                             Frame::Black(1.0)
                         }
@@ -280,7 +280,7 @@ pub fn run(
                                 Some(_) => not_ready(&l, &render, arrivals.as_deref().and_then(|a| a.0), physics).collect(),
                                 None => vec!["its staging to begin"],
                             };
-                            info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {}", l.door, waits.join(" and "));
+                            crate::__nvf_fast_log_info!("seamless: still black for door 0x{:08X} after {t:.0} s, waiting for {}", l.door, waits.join(" and "));
                         }
                         Frame::Black(black_before(t))
                     }

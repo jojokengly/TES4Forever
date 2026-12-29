@@ -72,8 +72,8 @@ pub fn adapter_choice() -> AdapterChoice {
         let choice = RUN.get().cloned().unwrap_or_default();
         let (pick, line) = decide(&choice, &listed);
         match pick {
-            None if choice != Choice::Auto => warn!("{line}"),
-            _ => info!("{line}"),
+            None if choice != Choice::Auto => crate::__nvf_fast_log_warn!("{line}"),
+            _ => crate::__nvf_fast_log_info!("{line}"),
         }
         pick
     })

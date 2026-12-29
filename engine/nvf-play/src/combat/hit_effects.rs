@@ -55,15 +55,15 @@ pub fn hit_items(forms: &CombatForms, game: &Game, attacker: Option<FormId>, wea
             if applies(needs, anim) {
                 out.push(e);
             } else {
-                debug!("hit effect: {} needs the attack {}; this blow is {}", game.data.name(e), needs.unwrap_or("?"), anim.unwrap_or("an ordinary one"));
+                crate::__nvf_fast_log_debug!("hit effect: {} needs the attack {}; this blow is {}", game.data.name(e), needs.unwrap_or("?"), anim.unwrap_or("an ordinary one"));
             }
             // An ordinary attack group (AttackLeft …) is not told apart (module notes).
             if needs.is_some_and(|n| !n.eq_ignore_ascii_case("Any") && !is_power(n)) && !fx.told.contains(&e) {
                 fx.told.push(e);
-                info!("hit effect: {} names the attack {} for its blows; every ordinary blow applies it here", game.data.name(e), needs.unwrap_or("?"));
+                crate::__nvf_fast_log_info!("hit effect: {} names the attack {} for its blows; every ordinary blow applies it here", game.data.name(e), needs.unwrap_or("?"));
             }
         } else {
-            debug!("hit effect: a blow by {} has no unarmed attack effect", attacker.map_or("?".to_string(), |a| who(game, a)));
+            crate::__nvf_fast_log_debug!("hit effect: a blow by {} has no unarmed attack effect", attacker.map_or("?".to_string(), |a| who(game, a)));
         }
     }
     out
@@ -91,7 +91,7 @@ pub fn apply(game: &mut Game, fx: &mut HitEffects, target: FormId, items: &[Form
     for &item in items {
         let applied = game.apply_hit_effect(target, item, attacker);
         if applied.is_empty() {
-            debug!("hit effect: {} on {}: nothing applied (dead, unharmable, resisted or its conditions)", game.data.name(item), who(game, target));
+            crate::__nvf_fast_log_debug!("hit effect: {} on {}: nothing applied (dead, unharmable, resisted or its conditions)", game.data.name(item), who(game, target));
             continue;
         }
         let name = game.data.name(item).to_string();
@@ -120,7 +120,7 @@ pub fn apply(game: &mut Game, fx: &mut HitEffects, target: FormId, items: &[Form
             })
             .collect();
         let by = attacker.map_or("?".to_string(), |a| who(game, a));
-        info!("hit effect: {name} on {} by {by}: {}", who(game, target), parts.join(", "));
+        crate::__nvf_fast_log_info!("hit effect: {name} on {} by {by}: {}", who(game, target), parts.join(", "));
     }
 }
 
@@ -169,7 +169,7 @@ pub fn watch(game: &Game, fx: &mut HitEffects) {
         ids.retain(|id| game.effects.iter().any(|e| e.id == *id));
         if ids.is_empty() {
             let why = if game.is_dead(target) { "its time is up or the target died" } else { "its time is up" };
-            info!("hit effect: {name} on {} ends ({why})", who(game, target));
+            crate::__nvf_fast_log_info!("hit effect: {name} on {} ends ({why})", who(game, target));
             done.push((target, item));
         }
     }

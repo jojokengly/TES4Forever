@@ -31,7 +31,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use ash::vk::{self, Handle};
-use bevy::log::{error, info, warn};
+use bevy::log::info;
 
 /// A library looked for, and how its upscale context is asked for.
 #[cfg_attr(not(windows), allow(dead_code))] // read only by the Windows loader
@@ -378,14 +378,14 @@ pub(crate) struct Library {
 
 static LIBRARY: std::sync::LazyLock<Option<Library>> = std::sync::LazyLock::new(|| {
     if !*ALLOWED {
-        info!("FSR: the FidelityFX API path is off (NVF_FFX_API=0); the built-in FSR 3.1 runs");
+        crate::__nvf_fast_log_info!("FSR: the FidelityFX API path is off (NVF_FFX_API=0); the built-in FSR 3.1 runs");
         return None;
     }
     let library = prefer_manual(
         |candidate| report_load(candidate.name, sys::load(candidate)),
         || report_load("downloaded SDK", sys::load_downloaded()),
     )?;
-    info!("FSR: {} loaded from {}; the upscale goes through the FidelityFX API", library.name, library.path);
+    crate::__nvf_fast_log_info!("FSR: {} loaded from {}; the upscale goes through the FidelityFX API", library.name, library.path);
     Some(library)
 });
 
@@ -398,7 +398,7 @@ fn report_load(name: &str, result: Result<Library, LoadError>) -> Option<Library
         Ok(library) => Some(library),
         Err(LoadError::NotThere) => None,
         Err(LoadError::Failed(why)) => {
-            warn!("FSR: {name} did not load ({why})");
+            crate::__nvf_fast_log_warn!("FSR: {name} did not load ({why})");
             None
         }
     }
@@ -416,7 +416,7 @@ pub(crate) fn library() -> Option<&'static Library> {
 /// The library failed in play: the built-in upscaler runs for the rest of the session.
 pub(crate) fn give_up(why: &str) {
     if !GAVE_UP.swap(true, Ordering::Relaxed) {
-        warn!("FSR: the FidelityFX API library is not used any more this session ({why}); the built-in FSR 3.1 runs");
+        crate::__nvf_fast_log_warn!("FSR: the FidelityFX API library is not used any more this session ({why}); the built-in FSR 3.1 runs");
     }
 }
 
@@ -620,9 +620,9 @@ unsafe extern "C" fn message(kind: u32, text: *const u16) {
         String::from_utf16_lossy(std::slice::from_raw_parts(text, length))
     };
     if kind == 0 {
-        error!("FidelityFX API: {text}");
+        crate::__nvf_fast_log_error!("FidelityFX API: {text}");
     } else {
-        warn!("FidelityFX API: {text}");
+        crate::__nvf_fast_log_warn!("FidelityFX API: {text}");
     }
 }
 
@@ -731,7 +731,7 @@ fn log_downloaded_provider(query: QueryFn, context: &mut *mut c_void) {
     if result == RETURN_OK && !version.version_name.is_null() {
         // SAFETY: the SDK returns a NUL-terminated provider name on success.
         let name = unsafe { std::ffi::CStr::from_ptr(version.version_name) };
-        info!("FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider {}", name.to_string_lossy());
+        crate::__nvf_fast_log_info!("FSR: downloaded AMD FidelityFX SDK 2.4.0 initialized provider {}", name.to_string_lossy());
     }
 }
 
@@ -792,7 +792,7 @@ impl Upscaler {
         }
         let missing = missing_names();
         if !missing.is_empty() {
-            info!("FSR: the FidelityFX API library asked for Vulkan functions this device does not have and did not call them: {missing}");
+            crate::__nvf_fast_log_info!("FSR: the FidelityFX API library asked for Vulkan functions this device does not have and did not call them: {missing}");
         }
         #[cfg(windows)]
         if let Some(query) = library.query {
@@ -861,13 +861,13 @@ impl Drop for Upscaler {
         // If the GPU does not get there, the context is left as it is: freeing what the GPU
         // may still be using is worse than the memory it keeps.
         if let Err(error) = self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(2)) }) {
-            warn!("FidelityFX API: the GPU was not idle before the context went ({error}); the context is left undestroyed");
+            crate::__nvf_fast_log_warn!("FidelityFX API: the GPU was not idle before the context went ({error}); the context is left undestroyed");
             return;
         }
         // SAFETY: the context this library created, destroyed once.
         let code = unsafe { (self.library.destroy_context)(&mut self.context, std::ptr::null()) };
         if code != RETURN_OK {
-            warn!("FidelityFX API: ffxDestroyContext returned {code} ({})", return_code_name(code));
+            crate::__nvf_fast_log_warn!("FidelityFX API: ffxDestroyContext returned {code} ({})", return_code_name(code));
         }
     }
 }

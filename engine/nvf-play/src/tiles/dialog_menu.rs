@@ -470,7 +470,7 @@ impl Written {
     fn warn(&mut self, status: &Tiled) {
         if let Tiled::No(reason) = status {
             if self.warned.insert(reason.clone()) && !nvf_assets::data::oblivion_game() {
-                warn!("{DIALOG_MENU} drawn by hand: {reason}");
+                crate::__nvf_fast_log_warn!("{DIALOG_MENU} drawn by hand: {reason}");
             }
         }
     }
@@ -928,7 +928,7 @@ pub fn follow(ui: &Ui, report: &Report, physical: &[&str], menu: TileId, list: O
     for c in report.clicks.iter().filter(|c| mine(c.tile)) {
         // Stamped when it was made: a click queued on a screen that has gone acts on nothing.
         if list.is_none_or(|l| l.stamp() != c.stamp) {
-            info!("tiles: {DIALOG_MENU} click from an earlier screen ignored: {}", ui.path_of(c.tile));
+            crate::__nvf_fast_log_info!("tiles: {DIALOG_MENU} click from an earlier screen ignored: {}", ui.path_of(c.tile));
             continue;
         }
         if let By::Key(k) = &c.by {
@@ -939,15 +939,15 @@ pub fn follow(ui: &Ui, report: &Report, physical: &[&str], menu: TileId, list: O
         match dialog_tile(ui, c.tile) {
             // The first in a frame, as one act a frame is what `crate::dialogue` takes.
             Some(DialogTile::Choice(i)) if asked.pick.is_none() => {
-                info!("tiles: {DIALOG_MENU} choice {i} picked on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {DIALOG_MENU} choice {i} picked on its tiles");
                 asked.pick = Some(i);
             }
             Some(DialogTile::Skip) if !asked.skip => {
-                info!("tiles: {DIALOG_MENU} line skipped on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {DIALOG_MENU} line skipped on its tiles");
                 asked.skip = true;
             }
             Some(DialogTile::Scroll(n)) => {
-                info!("tiles: {DIALOG_MENU} list scrolled {n} on its tiles");
+                crate::__nvf_fast_log_info!("tiles: {DIALOG_MENU} list scrolled {n} on its tiles");
                 *scroll_asked = scroll_asked.saturating_add(n);
             }
             _ => {}
@@ -1114,8 +1114,8 @@ pub(crate) fn boundary(game: &mut fnv_game::Game<'_>, written: &mut Written) {
         written.build_asked = true;
         // Scripts run: the pause and main menus are not up.
         let report = fnv_game::ui_loading::sync(game, false, false);
-        report.changes.iter().for_each(|line| info!("ui: {line}"));
-        report.warnings.iter().for_each(|line| warn!("ui: {line}"));
+        report.changes.iter().for_each(|line| crate::__nvf_fast_log_info!("ui: {line}"));
+        report.warnings.iter().for_each(|line| crate::__nvf_fast_log_warn!("ui: {line}"));
         game.ui_tree.update();
     }
     if !prepare(&mut game.ui_tree, written).yes() {
@@ -1268,7 +1268,7 @@ pub(crate) fn write_system(
         Ok(()) => {
             if written.moved {
                 ui.update();
-                info!("{}", describe(ui, &now));
+                crate::__nvf_fast_log_info!("{}", describe(ui, &now));
             }
             let (hits, hit_screen) = (std::mem::take(&mut state.hits), state.hit_screen);
             state.set_if_neq(DialogTiles { menu: Some(menu), shown: true, list: Some(list), hits, hit_screen });

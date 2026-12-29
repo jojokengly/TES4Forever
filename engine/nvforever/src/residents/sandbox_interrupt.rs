@@ -65,7 +65,7 @@ impl Probe {
         let value = std::env::var(ENV).ok()?;
         let parsed = Self::parse(&value, refs);
         if parsed.is_none() {
-            warn!("sandbox interruption: invalid {ENV}; expected actor:pending|seated:target:stop|control (control needs pending)");
+            crate::__nvf_fast_log_warn!("sandbox interruption: invalid {ENV}; expected actor:pending|seated:target:stop|control (control needs pending)");
         }
         parsed
     }
@@ -93,7 +93,7 @@ impl Probe {
     fn snapshot(&self, core: &Core, game: &Game, label: &str) {
         let a = core.ai.agents.get(&self.actor);
         let furniture = game.extra.get(&self.actor).and_then(|e| e.furniture);
-        info!(
+        crate::__nvf_fast_log_info!(
             "sandbox interruption: {label} actor={} package={:?} time={:.3} awareness={:?} phase={:?} activity={:?} follower={} search={:?} using={:?} physical={:?} on_furniture={} feet={:?}",
             self.actor,
             game.extra.get(&self.actor).and_then(|e| e.current_package),
@@ -112,7 +112,7 @@ impl Probe {
 
     fn fail(&mut self, core: &Core, game: &Game, why: &str) {
         self.snapshot(core, game, "failure state");
-        warn!("sandbox interruption: FAIL actor={} reason={why}", self.actor);
+        crate::__nvf_fast_log_warn!("sandbox interruption: FAIL actor={} reason={why}", self.actor);
         self.stage = Stage::Finished;
     }
 
@@ -123,7 +123,7 @@ impl Probe {
             return;
         }
         let begun = *self.begun.get_or_insert_with(|| {
-            info!("sandbox interruption: armed actor={} start={:?} target={} end={:?}", self.actor, self.start, self.target, self.end);
+            crate::__nvf_fast_log_info!("sandbox interruption: armed actor={} start={:?} target={} end={:?}", self.actor, self.start, self.target, self.end);
             game.time
         });
         if self.package.is_some() && game.extra.get(&self.actor).and_then(|e| e.current_package) != self.package {
@@ -186,15 +186,15 @@ impl Probe {
                     return;
                 }
                 self.snapshot(core, game, "precondition");
-                info!("sandbox interruption: selected actor={} doing={selected:?}", self.actor);
+                crate::__nvf_fast_log_info!("sandbox interruption: selected actor={} doing={selected:?}", self.actor);
                 if self.end == End::Control {
-                    info!("sandbox interruption: control continues without combat actor={}", self.actor);
+                    crate::__nvf_fast_log_info!("sandbox interruption: control continues without combat actor={}", self.actor);
                     self.stage = Stage::Recovery { since: game.time, choice: selected };
                 } else if game.is_dead(self.target) || !game.present(self.target) {
                     self.fail(core, game, "combat target is dead or absent");
                 } else {
                     game.start_combat(self.actor, self.target);
-                    info!("sandbox interruption: StartCombat actor={} target={}", self.actor, self.target);
+                    crate::__nvf_fast_log_info!("sandbox interruption: StartCombat actor={} target={}", self.actor, self.target);
                     self.stage = Stage::Combat { since: game.time, saw_movement: false, released: self.start != Start::Seated };
                 }
             }
@@ -230,7 +230,7 @@ impl Probe {
                 match self.end {
                     End::Stop => {
                         game.stop_combat(self.actor);
-                        info!("sandbox interruption: StopCombat actor={}", self.actor);
+                        crate::__nvf_fast_log_info!("sandbox interruption: StopCombat actor={}", self.actor);
                     }
                     End::Control => unreachable!("control never starts combat"),
                 }
@@ -275,7 +275,7 @@ impl Probe {
                 };
                 if complete {
                     self.snapshot(core, game, "recovered");
-                    info!("sandbox interruption: PASS actor={} mode={:?} completed={:?} seconds={:.3}", self.actor, self.end, sandbox.doing, game.time - since);
+                    crate::__nvf_fast_log_info!("sandbox interruption: PASS actor={} mode={:?} completed={:?} seconds={:.3}", self.actor, self.end, sandbox.doing, game.time - since);
                     self.stage = Stage::Finished;
                 }
             }

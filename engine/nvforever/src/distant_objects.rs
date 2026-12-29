@@ -1115,7 +1115,7 @@ pub fn stream(
     if reach != st.reach {
         st.reach = reach;
         if reach > 0 {
-            info!("distant objects: reach {reach} cells (ratio {SIZE_RATIO})");
+            crate::__nvf_fast_log_info!("distant objects: reach {reach} cells (ratio {SIZE_RATIO})");
             st.used = Some(reach);
             st.fade_reach = reach;
             st.off_logged = false;
@@ -1159,7 +1159,7 @@ pub fn stream(
         // Off: the cells fade out through the frames above; one line once the last is gone.
         if st.cells.is_empty() && st.spawning.is_empty() && st.used.is_some() && !st.off_logged {
             st.off_logged = true;
-            info!("distant objects: off, 0 cells left");
+            crate::__nvf_fast_log_info!("distant objects: off, 0 cells left");
         }
         st.stats.ms += started.elapsed().as_secs_f64() * 1000.0;
         return;
@@ -1592,7 +1592,7 @@ fn take_fit(st: &mut DistantState, ratios: Vec<f32>, raised: bool, centre: Grid)
         st.budget_logged = Some(centre);
         let from = ratios.iter().position(|&r| r > SIZE_RATIO).unwrap_or(0);
         let most = ratios.iter().copied().fold(SIZE_RATIO, f32::max);
-        info!("distant objects: full models past {FULL_TRIANGLE_BUDGET} triangles; size ratio raised from {from} cells out (up to {most:.3})");
+        crate::__nvf_fast_log_info!("distant objects: full models past {FULL_TRIANGLE_BUDGET} triangles; size ratio raised from {from} cells out (up to {most:.3})");
     }
     st.ratios = ratios;
 }
@@ -2030,7 +2030,7 @@ pub fn report(mut exit: MessageReader<AppExit>, state: Res<DistantState>) {
         return;
     }
     let s = &state.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "distant objects summary: {} cells, {} drawn ({} lod, {} full), {} held by blocks, {} block unknown, {} too small, {} past the triangle budget, {:.0} ms on the main thread",
         s.cells,
         s.lod + s.full,

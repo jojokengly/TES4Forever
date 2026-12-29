@@ -273,9 +273,9 @@ pub struct Info {
     pub file_side: u32,
 }
 
-impl From<&StreamedTexture> for Info {
-    fn from(t: &StreamedTexture) -> Self {
-        Info { path: t.path.clone(), usage: t.usage, top_level: t.top_level, floor: t.floor, file_levels: t.file_levels, file_side: t.file_side }
+impl From<StreamedTexture> for Info {
+    fn from(t: StreamedTexture) -> Self {
+        Info { path: t.path, usage: t.usage, top_level: t.top_level, floor: t.floor, file_levels: t.file_levels, file_side: t.file_side }
     }
 }
 
@@ -566,7 +566,7 @@ impl Plugin for TextureStreamingPlugin {
     fn build(&self, app: &mut App) {
         if let Ok(v) = std::env::var(ENV) {
             if aid_value(&v).is_none() {
-                warn!("{ENV}={v}: expected 1 (on) or 0 (off); the Texture streaming setting decides");
+                crate::__nvf_fast_log_warn!("{ENV}={v}: expected 1 (on) or 0 (off); the Texture streaming setting decides");
             }
         }
         nvf_play::settings::set_disabled_status(app, KEY, |w| w.contains_resource::<NoBindless>().then_some(NO_BINDLESS));
@@ -585,23 +585,23 @@ impl Plugin for TextureStreamingPlugin {
             app.insert_resource(NoBindless);
         }
         if !on {
-            app.add_systems(Startup, move || info!("texture streaming: off ({from})"));
+            app.add_systems(Startup, move || crate::__nvf_fast_log_info!("texture streaming: off ({from})"));
             return;
         }
         if bindless != Some(true) {
             let why = if bindless.is_none() { "no render device" } else { "this GPU draws the world's materials without bindless textures, which a reloaded texture needs to reach them" };
-            app.add_systems(Startup, move || warn!("texture streaming: off: asked on ({from}), but {why}"));
+            app.add_systems(Startup, move || crate::__nvf_fast_log_warn!("texture streaming: off: asked on ({from}), but {why}"));
             return;
         }
         if std::env::var(SWAP_AID_ENV).is_ok() {
-            warn!("texture streaming on ({from}) with {SWAP_AID_ENV} set: both take the cache's finished reloads; texture streaming stays off");
+            crate::__nvf_fast_log_warn!("texture streaming on ({from}) with {SWAP_AID_ENV} set: both take the cache's finished reloads; texture streaming stays off");
             return;
         }
         // Before any texture loads (startup systems run after the plugins finish).
         nvf_assets::texture::set_streaming(true);
         app.init_resource::<Streaming>()
             .add_systems(Startup, move || {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "texture streaming: on ({from}): world textures first load at file level min(floor + {}, levels - 3), the floor being the Texture size setting's, and reload sharper where seen big",
                     nvf_assets::texture::STREAM_START_EXTRA_LEVELS
                 );
@@ -683,8 +683,10 @@ fn stream(
         state.swept_at = now;
         state.tracker.end_sweep(now);
         let census = cache.stream_census(&images);
-        let pairs = |list: &[StreamedTexture]| list.iter().map(|t| (t.id, Info::from(t))).collect::<Vec<_>>();
-        state.tracker.refresh(pairs(&census.streamed), pairs(&census.restore), now);
+        // The census is consumed here. Transfer its owned paths directly
+        // instead of allocating a second pair of vectors and cloning each path.
+        let pair = |t: StreamedTexture| (t.id, Info::from(t));
+        state.tracker.refresh(census.streamed.into_iter().map(pair), census.restore.into_iter().map(pair), now);
         state.list = swept.iter().collect();
         state.cursor = 0;
     }
@@ -713,7 +715,7 @@ fn stream(
     for r in cache.take_reloaded() {
         let result = r.result.as_ref().map(|_| r.level).map_err(String::as_str);
         if let (Some(kind), Err(why)) = (state.tracker.landed(r.id, result, now), &r.result) {
-            debug!("texture streaming: {} not reloaded ({kind:?}): {why}", r.path);
+            crate::__nvf_fast_log_debug!("texture streaming: {} not reloaded ({kind:?}): {why}", r.path);
         }
     }
 
@@ -726,7 +728,7 @@ fn stream(
         match cache.reload_at(&path, usage, pick.level, &data, &images, formats.as_deref()) {
             Ok(_) => state.tracker.started(&pick, now),
             Err(why) => {
-                debug!("texture streaming: {path} not asked at level {} ({:?}): {why}", pick.level, pick.kind);
+                crate::__nvf_fast_log_debug!("texture streaming: {path} not asked at level {} ({:?}): {why}", pick.level, pick.kind);
                 state.tracker.refused(pick.key, now);
             }
         }
@@ -736,7 +738,7 @@ fn stream(
         state.last_debug = now;
         let (followed, flying, below) = state.tracker.tally();
         let c = state.tracker.counters;
-        debug!(
+        crate::__nvf_fast_log_debug!(
             "texture streaming: {followed} textures followed, {below} below target, {flying} reloads in flight; {} promoted, {} demoted, {} restored, {} failed; memory tight: {}",
             c.promoted,
             c.demoted,
@@ -752,7 +754,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<Streaming>) {
     if exit.read().next().is_some() {
         let c = state.tracker.counters;
         let (_, _, below) = state.tracker.tally();
-        info!(
+        crate::__nvf_fast_log_info!(
             "texture streaming: {} promoted, {} demoted, {} failed, {below} still below target, mean wait from wanted to drawn {:.0} ms",
             c.promoted,
             c.demoted,
@@ -760,7 +762,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<Streaming>) {
             state.tracker.mean_wait_ms()
         );
         if c.restored > 0 {
-            info!("texture streaming: {} textures put back at their floor after something other than a world model asked for them", c.restored);
+            crate::__nvf_fast_log_info!("texture streaming: {} textures put back at their floor after something other than a world model asked for them", c.restored);
         }
     }
 }

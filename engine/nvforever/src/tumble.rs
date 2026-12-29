@@ -124,7 +124,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<WindStats>, phys: Option<
         .filter_map(|(id, a)| now.get(id).map(|b| (*id, (b[0] - a[0]).hypot(b[1] - a[1]), (b[0] - a[0]).atan2(b[1] - a[1]).to_degrees().rem_euclid(360.0))))
         .max_by(|a, b| a.1.total_cmp(&b.1));
     let far = far.map_or("none".into(), |(id, d, h)| format!("{id:08X} {d:.0} units heading {h:.0}° (clockwise from north)"));
-    info!(
+    crate::__nvf_fast_log_info!(
         "wind summary: {} bodies respond to the wind, {} blown at most in a frame; the farthest went {far}; {} µs a frame at most",
         stats.first.len(),
         stats.most,

@@ -54,7 +54,7 @@ fn follow(mut commands: Commands, sim: Option<Res<SimState>>, mut actors: Query<
                 let own = t.scale / placed;
                 t.scale = scaled(own, s);
                 commands.entity(e).insert(Unscaled { own, applied: s });
-                info!("actor scale: {:08X} drawn at script scale {s}", rig.reference);
+                crate::__nvf_fast_log_info!("actor scale: {:08X} drawn at script scale {s}", rig.reference);
             }
         }
     }

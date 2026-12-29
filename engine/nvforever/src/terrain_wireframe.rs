@@ -268,7 +268,7 @@ fn sync(
             drop_cell(c, &mut commands, &mut assets);
         }
         if w.was_on {
-            info!("terrain wireframe: off; {removed} cell outlines let go, 0 line assets kept");
+            crate::__nvf_fast_log_info!("terrain wireframe: off; {removed} cell outlines let go, 0 line assets kept");
         }
         w.was_on = false;
         w.logged = None;
@@ -277,7 +277,7 @@ fn sync(
     }
     let spec = nvf_play::smooth_terrain::spec();
     if !w.was_on {
-        info!("terrain wireframe: on ({})", spec.describe());
+        crate::__nvf_fast_log_info!("terrain wireframe: on ({})", spec.describe());
         w.was_on = true;
     }
     let shown: HashMap<Entity, (u32, i32, i32)> = cells
@@ -363,14 +363,14 @@ fn sync(
         // Under 4 x 4 near, how many quadrants the lines show at 4 x 4 (the smoke scenario
         // `terrain-wireframe-near` reads it).
         let fine = if lod.is_some() { format!("; {} quadrants outlined 4 x 4", counts.fine) } else { String::new() };
-        info!("terrain wireframe: {} cells outlined, {} edges, {} without landscape, {} line assets{fine}", counts.drawn, counts.edges, counts.empty, counts.drawn);
+        crate::__nvf_fast_log_info!("terrain wireframe: {} cells outlined, {} edges, {} without landscape, {} line assets{fine}", counts.drawn, counts.edges, counts.empty, counts.drawn);
         w.logged = Some(counts);
     }
     // Every outline is of the quadrants as drawn now (a redrawn cell is pending until its
     // new lines are in), and the levels are settled at this revision: said once.
     let settled = lod.and_then(|l| l.settled_revision());
     if let Some(r) = settled.filter(|r| counts.pending == 0 && w.outlined != Some(*r)) {
-        info!("terrain wireframe: settled terrain revision {r} outlined: {} quadrants 4 x 4, {} cells, {} edges", counts.fine, counts.drawn, counts.edges);
+        crate::__nvf_fast_log_info!("terrain wireframe: settled terrain revision {r} outlined: {} quadrants 4 x 4, {} cells, {} edges", counts.fine, counts.drawn, counts.edges);
         w.outlined = Some(r);
     }
 }

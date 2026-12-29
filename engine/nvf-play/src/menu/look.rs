@@ -861,7 +861,7 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
     let i = item_figures(m, r, info);
     let tiles = tiles_in(&i, Vec2::new(3.0 * TILE.x, 3.0 * TILE.y));
     let shown: Vec<String> = tiles.iter().map(|t| if t.value.is_empty() { t.title.clone() } else { format!("{} {}", t.title, t.value) }).collect();
-    info!("menu: figures of {}: {}", r.name, shown.join(", "));
+    crate::__nvf_fast_log_info!("menu: figures of {}: {}", r.name, shown.join(", "));
     // Sharp: the cards set by the sharp letters' measures ([`sharp_cards`]).
     if vector_menu::on() {
         sharp_cards(p, c, x0, tiles);
@@ -877,7 +877,7 @@ fn item_data(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, r: &Row, 
             let (mx, my) = (x + inset, y + 15.0);
             let title_end = crate::pipboy::frame::CARD_TEXT_X + c.kit.body.font.width(&t.title);
             let clear = if inset >= title_end { "clear of" } else { "over" };
-            info!("menu: meter of {} {} at {inset:.0} in, {mw:.0} wide: {clear} its title, which ends {title_end:.0} in (#6099)", r.name, t.title);
+            crate::__nvf_fast_log_info!("menu: meter of {} {} at {inset:.0} in, {mw:.0} wide: {clear} its title, which ends {title_end:.0} in (#6099)", r.name, t.title);
             p.spawn((at(mx, my, mw, 20.0), BackgroundColor(amber(255.0).with_alpha(0.15))));
             p.spawn((at(mx, my, mw * fill, 20.0), BackgroundColor(bright)));
         }

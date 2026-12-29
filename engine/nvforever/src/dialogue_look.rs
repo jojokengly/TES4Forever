@@ -509,7 +509,7 @@ impl Plugin for DialogueLookPlugin {
         // from the skeleton as posed here must be the one drawn (#7007).
         let head_only = nvf_play::dialogue::debug_switch(std::env::var("NVF_PLAY_TEST_TALK_HEAD_ONLY").ok().as_deref());
         if head_only {
-            info!("test aid NVF_PLAY_TEST_TALK_HEAD_ONLY: no actor turns its body to the player");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK_HEAD_ONLY: no actor turns its body to the player");
         }
         app.insert_resource(Looks { head_only, ..default() })
             .add_systems(Update, turn_speaker.after(crate::locomotion::drive).after(PlaySet::Ui).after(crate::foot_ik::place))
@@ -537,7 +537,7 @@ fn measure_face(face: Res<SpeakerFace>, sim: Res<SimState>, script: Option<Res<S
     let now = face.0.filter(|(r, _)| sim.refs.get(FormId(*r)).is_some_and(|p| &p.sig == b"ACHR"));
     if gap.reference.is_some() && gap.reference != now.map(|n| n.0) {
         if gap.frames > 0 {
-            info!("dialogue look: the face point given to the view for {} was at most {:.1} units from the face as drawn ({} frames)", gap.name, gap.worst, gap.frames);
+            crate::__nvf_fast_log_info!("dialogue look: the face point given to the view for {} was at most {:.1} units from the face as drawn ({} frames)", gap.name, gap.worst, gap.frames);
         }
         *gap = FaceGap::default();
     }
@@ -698,7 +698,7 @@ pub(crate) fn turn_speaker(
                 // Not drawn (or no actor at all): the view finds it by other means.
                 looks.by_ref.remove(&r);
                 if looks.missing.replace(r) != Some(r) {
-                    info!("dialogue look: {name} is not drawn as an actor: nobody turns to the player");
+                    crate::__nvf_fast_log_info!("dialogue look: {name} is not drawn as an actor: nobody turns to the player");
                 }
             }
             Some((entity, rig, child_of, dying, corpse, walk_test, held)) => {
@@ -768,21 +768,21 @@ pub(crate) fn turn_speaker(
                 };
                 let off_deg = off.map_or(f32::NAN, f32::to_degrees);
                 match (&turns, &body) {
-                    (Turns::Nobody(why), _) => info!("dialogue look: {name} does not turn to the player: {why}"),
-                    (Turns::Lying(tilt), _) => info!(
+                    (Turns::Nobody(why), _) => crate::__nvf_fast_log_info!("dialogue look: {name} does not turn to the player: {why}"),
+                    (Turns::Lying(tilt), _) => crate::__nvf_fast_log_info!(
                         "dialogue look: {name} lies down (its chest {:.0}° from upright): it does not turn to the player, its head stays where it rests and only its lips and eyes move; the player is {off_deg:+.0}° off its front",
                         tilt.to_degrees()
                     ),
                     (Turns::HeadOnly(why), _) => {
-                        info!("dialogue look: {name} faces the player with its head only ({why}): the player is {off_deg:+.0}° off its front; {reach}")
+                        crate::__nvf_fast_log_info!("dialogue look: {name} faces the player with its head only ({why}): the player is {off_deg:+.0}° off its front; {reach}")
                     }
-                    (Turns::HeadAndBody, Some(b)) => info!(
+                    (Turns::HeadAndBody, Some(b)) => crate::__nvf_fast_log_info!(
                         "dialogue look: {name} faces the player with head and body (standing in its idle): the player is {off_deg:+.0}° off its front, the body turns {:+.0}° in {:.2} s from heading {:.0}°; {reach}",
                         b.total.to_degrees(),
                         b.seconds,
                         root.map_or(f32::NAN, |t| heading_deg(t.rotation)),
                     ),
-                    (Turns::HeadAndBody, None) => info!(
+                    (Turns::HeadAndBody, None) => crate::__nvf_fast_log_info!(
                         "dialogue look: {name} faces the player with its head (standing in its idle; the body stays: the player is {off_deg:+.0}° off its front, within {:.0}°); {reach}",
                         BODY_TURN_FROM.to_degrees()
                     ),
@@ -826,7 +826,7 @@ pub(crate) fn turn_speaker(
                     yaw_pitch(to_actor.transform_point3(space::to_bevy(player.feet))).0
                 });
                 let chest = off.and_then(|off| chest_off(rig, h, off, &transforms)).map_or_else(String::new, |c| format!("; its chest is {c:+.0}° off the player"));
-                info!(
+                crate::__nvf_fast_log_info!(
                     "dialogue look: {} stops facing the player: the head (yaw {:+.0}°, pitch {:+.0}°; {:+.0}° from its chest) eases back over {HEAD_OUT_SECONDS:.2} s, the body keeps its heading {heading:.0}°{chest}; the head was upside down in {} frames",
                     look.name,
                     look.shown.0.to_degrees(),
@@ -865,7 +865,7 @@ pub(crate) fn turn_speaker(
                 lo.turn = if done { 0.0 } else { rate };
             }
             if done {
-                debug!("dialogue look: {} has turned its body to heading {:.0}°", look.name, heading_deg(rot));
+                crate::__nvf_fast_log_debug!("dialogue look: {} has turned its body to heading {:.0}°", look.name, heading_deg(rot));
                 look.body = None;
             }
         }
@@ -893,7 +893,7 @@ pub(crate) fn turn_speaker(
         let posture = posture(frame, held);
         if look.posture != Some(posture) {
             if look.posture.is_some() {
-                info!("dialogue look: {} is {} now: its head turns by that rule", look.name, posture.word());
+                crate::__nvf_fast_log_info!("dialogue look: {} is {} now: its head turns by that rule", look.name, posture.word());
             }
             (look.posture, look.wanted_yaw, look.rest) = (Some(posture), None, None);
         }

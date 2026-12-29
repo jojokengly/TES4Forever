@@ -2371,6 +2371,7 @@ fn codemod_dialogue_draw(
                 label: c.label.clone(),
                 darkened: false,
                 short: c.has_check && !c.check_passed,
+                source_index: None,
             })
             .collect()
     };

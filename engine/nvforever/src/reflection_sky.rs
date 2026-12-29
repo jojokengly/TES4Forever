@@ -1372,7 +1372,7 @@ fn log_interior(state: &mut ReflectionSky, cell: Option<u32>, room: Option<&Room
     match room {
         Some(r) if state.mark_room_fill_for_log(cell, !r.lamps.is_empty()) => {
             let size = r.room.size();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "reflection sky: room fill in interior {name}: box from {} ({:.0} x {:.0} x {:.0} game units, x y height), {} lamps, level 0 toward the nearest lamp {:.4?}, filled in {ms:.2} ms on a worker (main thread: gather {gather_ms:.2} ms, apply {apply_ms:.2} ms)",
                 r.source,
                 size.x,
@@ -1384,7 +1384,7 @@ fn log_interior(state: &mut ReflectionSky, cell: Option<u32>, room: Option<&Room
         }
         None if state.logged_plain_cell != Some(cell) => {
             state.logged_plain_cell = Some(cell);
-            info!("reflection sky: interior {name}: no lamp in reach and no room box, so stage 1's interior content");
+            crate::__nvf_fast_log_info!("reflection sky: interior {name}: no lamp in reach and no room box, so stage 1's interior content");
         }
         _ => {}
     }
@@ -1498,7 +1498,7 @@ pub fn produce(
             Decision::Wait => return,
             Decision::Off(reason) => {
                 state.phase = Phase::Off(reason);
-                info!("reflection sky: off ({reason}); no reflection cube is made");
+                crate::__nvf_fast_log_info!("reflection sky: off ({reason}); no reflection cube is made");
                 return;
             }
             Decision::Allocate => {}
@@ -1653,7 +1653,7 @@ fn apply_fill(
     if first {
         let (above, below) = samples.means.unwrap_or_default();
         let where_ = if inputs.indoors() { "indoors" } else { "outdoors" };
-        info!(
+        crate::__nvf_fast_log_info!(
             "reflection sky: first fill of the world camera's cube ({where_}; level 0 zenith {:.4?}, horizon {:.4?}, nadir {:.4?}; mean above {:.4?}, below {:.4?}), attached once on the GPU",
             samples.zenith.to_array(),
             samples.horizon.to_array(),
@@ -1670,7 +1670,7 @@ pub fn report(mut exit: MessageReader<AppExit>, state: Res<ReflectionSky>) {
     if exit.read().last().is_none() {
         return;
     }
-    info!("reflection sky summary: {}", state.line());
+    crate::__nvf_fast_log_info!("reflection sky summary: {}", state.line());
 }
 
 /// The producer and its summary; `row` and `authored` are the run's two rows, fixed at the

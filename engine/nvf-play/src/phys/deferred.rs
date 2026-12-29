@@ -173,7 +173,7 @@ fn step_thread() -> Option<&'static Mutex<Sender<Job>>> {
             match spawned {
                 Ok(_) => Some(Mutex::new(tx)),
                 Err(e) => {
-                    warn!("physics: the step thread did not start ({e}): steps stay on the frame's chain");
+                    crate::__nvf_fast_log_warn!("physics: the step thread did not start ({e}): steps stay on the frame's chain");
                     None
                 }
             }
@@ -275,7 +275,7 @@ impl DeferredWorld {
         // The window's report, from the steps waited for so far.
         let dt = self.params.dt;
         if let Some(line) = self.gate.stats.lock().unwrap_or_else(PoisonError::into_inner).report(dt) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         let Some(thread) = step_thread() else {
             self.step();
@@ -294,7 +294,7 @@ impl DeferredWorld {
             // The step thread is gone: nothing holds the world; step it here.
             self.gate.lock().busy = false;
             self.gate.pending.store(false, Ordering::Release);
-            warn!("physics: the step thread stopped: this step runs on the frame's chain");
+            crate::__nvf_fast_log_warn!("physics: the step thread stopped: this step runs on the frame's chain");
             self.step();
         }
     }

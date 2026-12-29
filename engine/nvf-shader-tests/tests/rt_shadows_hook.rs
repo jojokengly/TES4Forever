@@ -7,7 +7,7 @@
 //! 0, bindings 59-61); without it, its composed items are those of a `pbr_functions` without the hook
 //! (the hook is made only in a run with the aid's hard arm; even then, without the def, nothing).
 
-mod support;
+use crate::support;
 use support::{Compiled, Compiler};
 
 const NIF: &str = "nvf_assets/nif_material.wesl";

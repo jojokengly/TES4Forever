@@ -52,7 +52,7 @@ pub fn handler(error: BevyError, ctx: ErrorContext) {
         }
     }
     if n <= WARN_MAX {
-        warn!("stray entity command #{n} (ignored; the entity is gone): {what}{}", crate::crash::place_text_suffix());
+        crate::__nvf_fast_log_warn!("stray entity command #{n} (ignored; the entity is gone): {what}{}", crate::crash::place_text_suffix());
     }
 }
 
@@ -71,7 +71,7 @@ pub fn report(mut exit: MessageReader<AppExit>) {
         return;
     }
     let first = FIRST.lock().map(|f| f.join(" | ")).unwrap_or_default();
-    info!("stray entity commands: {n} ignored; first of each: {first}");
+    crate::__nvf_fast_log_info!("stray entity commands: {n} ignored; first of each: {first}");
 }
 
 #[cfg(test)]

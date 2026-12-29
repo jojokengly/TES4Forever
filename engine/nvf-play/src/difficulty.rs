@@ -225,16 +225,16 @@ fn sync(mut script: Option<ResMut<ScriptState>>, lobby: Option<Res<crate::lobby_
     let (asked, line) = hand_over(&mut rt.game, lock);
     // The level the game starts playing at, once (a change is logged below).
     if !std::mem::replace(&mut *told, true) {
-        info!("difficulty: playing at {} ({})", rt.game.difficulty.name(), rt.game.difficulty.code());
+        crate::__nvf_fast_log_info!("difficulty: playing at {} ({})", rt.game.difficulty.name(), rt.game.difficulty.code());
     }
     if let Some(d) = asked {
-        info!("difficulty: a script chose {} ({}); kept as the chosen level", d.name(), d.code());
+        crate::__nvf_fast_log_info!("difficulty: a script chose {} ({}); kept as the chosen level", d.name(), d.code());
     }
     if let Some(line) = line {
         if lock.is_some() {
-            info!("difficulty: locked by the lobby ({})", rt.game.difficulty.name());
+            crate::__nvf_fast_log_info!("difficulty: locked by the lobby ({})", rt.game.difficulty.name());
         }
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 

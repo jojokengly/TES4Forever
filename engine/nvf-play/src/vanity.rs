@@ -273,13 +273,13 @@ fn idle(
             vanity.on = Some(control.pov == Pov::First);
             control.orbit.held = true;
             control.orbit.moved = true;
-            info!("vanity camera: on after {delay:.0} s idle");
+            crate::__nvf_fast_log_info!("vanity camera: on after {delay:.0} s idle");
         }
         Some(false) => {
             control.orbit = control.orbit.released();
             let back = tweaks.is_some_and(|t| t.vanity_returns_first);
             control.pov = end_view(was_first.unwrap_or(false), back);
-            info!("vanity camera: off ({}), the view {:?}", if input { "input" } else { "not allowed now" }, control.pov);
+            crate::__nvf_fast_log_info!("vanity camera: off ({}), the view {:?}", if input { "input" } else { "not allowed now" }, control.pov);
         }
         None => {}
     }
@@ -330,19 +330,19 @@ fn key(input: ControlInput, state: Res<State<PlayState>>, rows: Res<VanityKey>, 
                 if release {
                     control.orbit = control.orbit.released();
                 }
-                info!("vanity: off ({why})");
+                crate::__nvf_fast_log_info!("vanity: off ({why})");
             }
             None => vanity.key = Some(rows_now),
         }
     } else if vanity.armed && input.just_pressed(Control::VanityCamera) {
         if moving {
-            info!("vanity: not on (key): moving");
+            crate::__nvf_fast_log_info!("vanity: not on (key): moving");
             return;
         }
         let o = &mut control.orbit;
         (o.held, o.moved, o.look_after) = (true, true, None);
         vanity.key = Some(rows_now);
-        info!(
+        crate::__nvf_fast_log_info!(
             "vanity: on (key): no farther than {:.0} units (the zoom at {:.0}), the mouse swinging it {:.1} x across and {:.1} x up and down",
             rows.distance, control.distance, rows.swing.x, rows.swing.y
         );

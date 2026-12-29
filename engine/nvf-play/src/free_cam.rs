@@ -172,13 +172,13 @@ fn take_requests(
             free.shared = Some((free.pos, free.yaw, free.pitch));
             let at = space::to_game(t.translation);
             let what = if free.holds_world() { "the world stands still" } else { "the world goes on" };
-            info!("free camera: on (mode {mode}, {what}) at ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
+            crate::__nvf_fast_log_info!("free camera: on (mode {mode}, {what}) at ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
         } else {
             free.on = false;
             free.active = false;
             control.pov = free.pov;
             let moved = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "free camera: off, {:.0} units from where it left the player (the player moved {:.0}); the camera is back on the player",
                 free.pos.distance(free.start),
                 moved(feet, free.feet)
@@ -192,7 +192,7 @@ fn take_requests(
             (free.pos, free.yaw, free.pitch) = (pos, yaw, pitch);
             free.shared = Some((pos, yaw, pitch));
             let t = &asked.tfc;
-            info!("free camera: a script put it at ({:.0}, {:.0}, {:.0}), angle X {:.1}°, heading {:.1}°", t.pos[0], t.pos[1], t.pos[2], t.angle_x, t.angle_z);
+            crate::__nvf_fast_log_info!("free camera: a script put it at ({:.0}, {:.0}, {:.0}), angle X {:.1}°, heading {:.1}°", t.pos[0], t.pos[1], t.pos[2], t.angle_x, t.angle_z);
         } else if free.shared != Some((free.pos, free.yaw, free.pitch)) {
             asked.tfc = to_tfc(free.pos, free.yaw, free.pitch);
             free.shared = Some((free.pos, free.yaw, free.pitch));
@@ -212,7 +212,7 @@ fn take_requests(
             p.fov = world.map_or(fallback, vertical_fov);
             first.0 = first_deg;
             let deg = |v: Option<f32>| v.map_or("the default".to_string(), |v| format!("{v:.0}°"));
-            info!("camera: field of view {} (vertical {:.1}°), first person {}", deg(world), p.fov.to_degrees(), deg(first_deg));
+            crate::__nvf_fast_log_info!("camera: field of view {} (vertical {:.1}°), first person {}", deg(world), p.fov.to_degrees(), deg(first_deg));
         }
     }
 }
@@ -272,7 +272,7 @@ pub(crate) fn fly(
         if better {
             if keys.just_pressed(KeyCode::KeyQ) {
                 f.auto = !f.auto;
-                info!("free camera: flies forward by itself {} (tweak)", if f.auto { "on" } else { "off" });
+                crate::__nvf_fast_log_info!("free camera: flies forward by itself {} (tweak)", if f.auto { "on" } else { "off" });
             }
             if keys.pressed(KeyCode::KeyS) {
                 f.auto = false;

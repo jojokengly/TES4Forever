@@ -64,7 +64,7 @@ impl ContainerOpening {
         doors.set_open(container, true);
         self.swings(container);
         if self.pending.is_none_or(|(c, _)| c != container) {
-            info!("container 0x{container:08X} plays Open before its menu");
+            crate::__nvf_fast_log_info!("container 0x{container:08X} plays Open before its menu");
             self.pending = Some((container, 0.0));
         }
         true
@@ -123,7 +123,7 @@ fn follow(time: Res<Time>, mut op: ResMut<ContainerOpening>, doors: Option<ResMu
         } else if *seen || *since > MENU_GRACE {
             let c = *c;
             if doors.set_open(c, false) {
-                info!("container 0x{c:08X} closes (menu closed)");
+                crate::__nvf_fast_log_info!("container 0x{c:08X} closes (menu closed)");
                 op.swings(c);
             }
             op.shown = None;

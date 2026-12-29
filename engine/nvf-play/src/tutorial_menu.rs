@@ -223,6 +223,7 @@ pub(crate) fn pages_with(g: &fnv_game::Game<'_>, text: fn(&str) -> String, keys:
                 message: m,
                 title: def.and_then(|d| d.title.clone()).unwrap_or_default(),
                 text: match keys {
+                    _ if g.is_oblivion() => crate::lockpick::help::expand_oblivion_text(&body, keys, Some(&g.world)),
                     Some(k) => crate::lockpick::help::expand_keys(&body, k),
                     None => body,
                 },
@@ -449,7 +450,7 @@ pub fn keys(
     } else if keys.any_just_pressed([KeyE, Escape, Enter, NumpadEnter]) || clicked == Some(TmButton::Close) {
         let how = if clicked.is_some() { "click" } else { "key" };
         if script.answer(None, how) {
-            info!("tutorial menu: closed ({how})");
+            crate::__nvf_fast_log_info!("tutorial menu: closed ({how})");
         }
         tiles.clear();
         return;
@@ -461,7 +462,7 @@ pub fn keys(
         }
         if view.apply(n, command) {
             if script.answer(None, "click") {
-                info!("tutorial menu: closed (click)");
+                crate::__nvf_fast_log_info!("tutorial menu: closed (click)");
             }
             return;
         }
@@ -536,13 +537,13 @@ fn draw(
     }
     if now.0 != shown.0 || now.1 != shown.1 {
         if let Some(p) = pages.get(page) {
-            info!("tutorial menu: page {}/{} {:?} ({})", page + 1, pages.len(), p.title, p.message);
+            crate::__nvf_fast_log_info!("tutorial menu: page {}/{} {:?} ({})", page + 1, pages.len(), p.title, p.message);
         }
     }
     if !tiled && !pages.is_empty() && (now.6 != shown.6 || shown.0.is_empty()) {
         let [next, previous, close] = &words.hints;
         let [n, pr, cl] = &words.buttons;
-        info!("tutorial menu: hints {n} {next}, {pr} {previous}, {cl} {close}");
+        crate::__nvf_fast_log_info!("tutorial menu: hints {n} {next}, {pr} {previous}, {cl} {close}");
     }
     let scroll_moved = now.2 != shown.2;
     *shown = now;
@@ -571,7 +572,7 @@ fn draw(
     view.max_scroll = max_scroll(text_h + TEXT_Y, l.column[3]);
     view.scroll = view.scroll.min(view.max_scroll);
     if scroll_moved {
-        info!("tutorial menu: scroll {} of {}", view.scroll, view.max_scroll);
+        crate::__nvf_fast_log_info!("tutorial menu: scroll {} of {}", view.scroll, view.max_scroll);
     }
     let root = Node {
         position_type: PositionType::Absolute,

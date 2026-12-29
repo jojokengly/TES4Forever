@@ -24,10 +24,14 @@ use std::collections::HashMap;
 
 /// [design] The placed rig root owns the REFR transform. TES4 door clips
 /// can name that root as well as the moving leaves (CGprisonCellGate01).
-/// Exclude it from both closed-pose restoration and clip playback.
+/// Exclude the root from closed-pose restoration and clip playback only when
+/// at least one non-root child node exists; preserve root-only animated doors
+/// so single-node wooden doors still swing open.
 pub fn retain_door_parts(nodes: &mut HashMap<String, Entity>, root: Option<&str>, tes4: bool) {
     if let Some(name) = root.filter(|_| tes4) {
-        nodes.remove(name);
+        if nodes.keys().any(|k| k != name) {
+            nodes.remove(name);
+        }
     }
 }
 
@@ -47,6 +51,14 @@ fn prison_gate_preserves_placement_and_both_leaf_targets() {
     for leaf in ["gate01", "gate02"] {
         assert_eq!(targets.get(leaf), original.get(leaf));
     }
+}
+
+#[test]
+fn root_only_tes4_door_keeps_its_only_animated_node() {
+    let root = "WoodenDoorRoot";
+    let mut targets = HashMap::from([(root.to_owned(), Entity::from_bits(7))]);
+    retain_door_parts(&mut targets, Some(root), true);
+    assert_eq!(targets.get(root), Some(&Entity::from_bits(7)));
 }
 
 /// The timing of a door model's two sequences.
@@ -120,7 +132,7 @@ impl Doors {
         let started = d.motion.set_open(open);
         if started {
             d.to_sim = Some(open);
-            info!("door 0x{id:08X} {}", if open { "opening" } else { "closing" });
+            crate::__nvf_fast_log_info!("door 0x{id:08X} {}", if open { "opening" } else { "closing" });
         }
         started
     }
@@ -153,7 +165,7 @@ impl Doors {
                 None => d.motion = DoorMotion::new(open, d.timing.open_end, d.timing.close_end),
                 Some(seen) if seen != open => {
                     d.motion.set_open(open);
-                    info!("door 0x{id:08X} {}", if open { "opening" } else { "closing" });
+                    crate::__nvf_fast_log_info!("door 0x{id:08X} {}", if open { "opening" } else { "closing" });
                 }
                 _ => {}
             }
@@ -197,7 +209,7 @@ impl Doors {
                 sounds.push(DoorSound { door: id, opening, key: None });
             }
             if !matches!(d.motion.phase, fnv_collide::anim::DoorPhase::Opening | fnv_collide::anim::DoorPhase::Closing) {
-                debug!("door 0x{id:08X} {:?}", d.motion.phase);
+                crate::__nvf_fast_log_debug!("door 0x{id:08X} {:?}", d.motion.phase);
             }
         }
         sounds.sort();
@@ -258,7 +270,7 @@ fn tell_scripts(doors: Res<Doors>, script: Option<ResMut<crate::script::ScriptSt
 
 fn advance(time: Res<Time>, mut doors: ResMut<Doors>, mut out: MessageWriter<DoorSound>) {
     for s in doors.advance(time.delta_secs()) {
-        debug!("door 0x{:08X} sound {:?}", s.door, s.key);
+        crate::__nvf_fast_log_debug!("door 0x{:08X} sound {:?}", s.door, s.key);
         out.write(s);
     }
 }

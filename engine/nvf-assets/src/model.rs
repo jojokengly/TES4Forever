@@ -491,6 +491,30 @@ impl Rig {
         &self, commands: &mut Commands, parent: Entity, transform: Transform,
         source: &str, phase: f32, clip: Option<&Clip>,
     ) -> (Entity, Vec<Entity>, HashMap<String, Entity>, Vec<Entity>) {
+        self.spawn_indexed_for_game(
+            commands,
+            parent,
+            transform,
+            source,
+            phase,
+            clip,
+            crate::data::oblivion_game(),
+        )
+    }
+
+    /// Like [`Self::spawn_indexed`], with an explicit edition flag so callers and tests
+    /// can gate TES4 root `NiBillboardNode` attachment without mutating global state.
+    #[allow(clippy::too_many_arguments)]
+    pub fn spawn_indexed_for_game(
+        &self,
+        commands: &mut Commands,
+        parent: Entity,
+        transform: Transform,
+        source: &str,
+        phase: f32,
+        clip: Option<&Clip>,
+        is_oblivion: bool,
+    ) -> (Entity, Vec<Entity>, HashMap<String, Entity>, Vec<Entity>) {
         let entities: Vec<Entity> = self
             .nodes
             .iter()
@@ -499,7 +523,9 @@ impl Rig {
                 let local = if i == 0 { transform } else { n.local };
                 let vis = if n.hidden { Visibility::Hidden } else { Visibility::Inherited };
                 let mut e = commands.spawn((local, vis));
-                if let Some(mode) = n.billboard.filter(|_| i > 0) {
+                // Include root node `i == 0` only for TES4 when the NIF root itself is a
+                // `NiBillboardNode` (`B126`), leaving Fallout root nodes unchanged.
+                if let Some(mode) = n.billboard.filter(|_| i > 0 || is_oblivion) {
                     e.insert(Billboard { mode, bind: local.rotation });
                 }
                 e.id()
@@ -530,7 +556,17 @@ impl Rig {
             }
         }
         if let Some(idle) = clip {
-            let playing = Playing::new(source, idle, |n| by_name.get(n).copied()).at_phase(phase);
+            // [design] The placed reference owns its world transform. An embedded
+            // TES4 idle clip may animate children but must not move that root.
+            let root_entity = entities[0];
+            let preserve_root = crate::data::oblivion_game() && idle.name.eq_ignore_ascii_case("Idle");
+            let playing = Playing::new(source, idle, |n| {
+                by_name
+                    .get(n)
+                    .copied()
+                    .filter(|&e| !preserve_root || e != root_entity)
+            })
+            .at_phase(phase);
             commands.entity(entities[0]).insert(playing);
         }
         let slots: Vec<MaterialSlot> = self.shapes.iter().filter(|s| s.animated).map(|s| s.slot(entities[s.node])).collect();
@@ -3275,5 +3311,76 @@ mod bc5_model_tests {
         assert_eq!(deferred.pbr_set(&aligned), Some(expected));
         assert!(deferred.pbr_set(&off_grid).is_none(), "the cached size still rejects off-grid BC4");
         assert_eq!(deferred.workers.entries_len(), 0, "snapshot hits decode nothing");
+    }
+
+    #[test]
+    fn spawn_indexed_gates_root_billboard_strictly_to_tes4() {
+        let rig = Rig {
+            nodes: vec![
+                RigNode {
+                    name: Some("RootBillboard".into()),
+                    parent: None,
+                    block: 0,
+                    local: Transform::IDENTITY,
+                    billboard: Some(1),
+                    hidden: false,
+                },
+                RigNode {
+                    name: Some("ChildBillboard".into()),
+                    parent: Some(0),
+                    block: 1,
+                    local: Transform::IDENTITY,
+                    billboard: Some(2),
+                    hidden: false,
+                },
+            ],
+            shapes: Vec::new(),
+            idle: None,
+            door: None,
+            groups: Vec::new(),
+            effect: None,
+        };
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+
+        let (tes4_root, _, _, tes4_nodes) = rig.spawn_indexed_for_game(
+            &mut world.commands(),
+            parent,
+            Transform::IDENTITY,
+            "synth_tes4.nif",
+            0.0,
+            None,
+            true,
+        );
+        let (fnv_root, _, _, fnv_nodes) = rig.spawn_indexed_for_game(
+            &mut world.commands(),
+            parent,
+            Transform::IDENTITY,
+            "synth_fnv.nif",
+            0.0,
+            None,
+            false,
+        );
+        world.flush();
+
+        let tes4_root_bb = world
+            .get::<Billboard>(tes4_root)
+            .expect("TES4 root NiBillboardNode must carry Billboard (B126)");
+        assert_eq!(tes4_root_bb.mode, 1);
+        assert_eq!(
+            world.get::<Billboard>(tes4_nodes[1]).map(|b| b.mode),
+            Some(2),
+            "TES4 child NiBillboardNode must carry Billboard"
+        );
+
+        assert!(
+            world.get::<Billboard>(fnv_root).is_none(),
+            "Fallout root NiBillboardNode must NOT carry Billboard"
+        );
+        assert_eq!(
+            world.get::<Billboard>(fnv_nodes[1]).map(|b| b.mode),
+            Some(2),
+            "Fallout child NiBillboardNode must still carry Billboard"
+        );
     }
 }

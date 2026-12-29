@@ -130,9 +130,10 @@ pub const I_CRIME_GOLD_JAIL_BREAK: i32 = 50;
 /// Bounty added for stealing a horse [observed: `Oblivion.esm` GMST `iCrimeGoldStealHorse = 250`].
 pub const I_CRIME_GOLD_STEAL_HORSE: i32 = 250;
 
-/// Default hours before an unvisited cell respawns leveled actors and loot
-/// [documented: UESP Oblivion:Respawning — `iHoursToRespawnCell` default is 73 hours].
-pub const DEFAULT_HOURS_TO_RESPAWN_CELL: u32 = 73;
+/// Default `iHoursToRespawnCell` value before an unvisited cell respawns leveled actors and
+/// loot [documented: UESP Oblivion:Respawning — `iHoursToRespawnCell` default is 72; with
+/// next-whole-hour anchoring (`floor(depart_hour) + 1.0 + 72.0`), absence reaches up to 73h].
+pub const DEFAULT_HOURS_TO_RESPAWN_CELL: u32 = 72;
 
 /// `NirnrootPlant` `FLOR` record [observed: `Oblivion.esm` `0x00066538`].
 pub const FORM_NIRNROOT_PLANT: FormId = FormId(0x0006_6538);
@@ -444,7 +445,7 @@ impl CellRespawnTracker {
         self.cleared_cells.contains(&cell_id)
     }
 
-    /// Returns `true` when at least `respawn_hours` (default [`DEFAULT_HOURS_TO_RESPAWN_CELL`] = 73)
+    /// Returns `true` when at least `respawn_hours` (default [`DEFAULT_HOURS_TO_RESPAWN_CELL`] = 72)
     /// have elapsed since `cell_id` was last visited.
     pub fn should_respawn(&self, cell_id: FormId, current_hour: f64, respawn_hours: f64) -> bool {
         let Some(&last) = self.last_visited_hour.get(&cell_id) else {
@@ -1272,32 +1273,34 @@ pub fn compute_oblivion_walk_run_speeds(
     (walk, run)
 }
 
-/// Authentic Oblivion level-up reflection quotes for levels `2..=20` and `21+`
-/// [documented: UESP Oblivion:Leveling].
-pub const fn level_up_lore_quote(new_level: u32) -> &'static str {
-    match new_level {
-        0 | 1 => "Your journey in Cyrodiil begins.",
-        2 => "You realize that all your life you have been coasting along as if you were in a dream. Suddenly, facing the trials of the last few days, you have come alive.",
-        3 => "You realize that you are catching on to the secret of success. It's just a matter of concentration.",
-        4 => "It's all suddenly obvious to you. You just have to concentrate. All the energy and time you've wasted -- it's a sin. But without the experience you've gained, taking risks, taking responsibility for failure, how could you have understood?",
-        5 => "Everything you do is just a bit easier, more instinctive, more satisfying. It is as though you had suddenly developed keen senses and instincts.",
-        6 => "You sense yourself more aware, more open to new ideas. You've learned a lot about Cyrodiil. It's hard to believe how ignorant you were -- but now you have so much more to learn.",
-        7 => "You resolve to continue pushing yourself. Perhaps there's more to you than you thought.",
-        8 => "The secret does seem to be hard work, yes, but it's also a kind of blind passion, an inspiration.",
-        9 => "So that's how it works. You plod along, putting one foot before the other, look up, and suddenly, there you are. Right where you wanted to be all along.",
-        10 => "You woke today with a new sense of purpose. You're no longer afraid of failure. Failure is just an opportunity to learn something new.",
-        11 => "Being smart doesn't hurt. And a little luck now and then is nice. But the key is patience and hard work. And when it pays off, it's SWEET!",
-        12 => "You can't believe how easy it is. You just have to go -- a little crazy. And then, suddenly, it all makes sense, and everything you do turns to gold.",
-        13 => "It's the most amazing thing. Yesterday it was hard, and today it is easy. Just a good night's sleep, and yesterday's mysteries are today's masteries.",
-        14 => "Today you wake up, full of energy and ideas, and you know, somehow, that overnight everything has changed. What a difference a day makes.",
-        15 => "Today you suddenly realized the life you've been living, the punishment your body has taken -- there are limits to what the body can do, and perhaps you have reached them. You've wondered if it's time to slow down, take it easy. But you're not ready to give up yet.",
-        16 => "You've been trying too hard, thinking too much. Relax. Trust your instincts. Just be yourself. Do the little things, and the big things take care of themselves.",
-        17 => "Life isn't over. You can still get smarter, or cleverer, or more experienced, or meaner -- but your body and soul just aren't going to get any younger.",
-        18 => "The challenge now is to stay at the peak as long as you can. You may be as strong today as any mortal who has ever walked the earth, but there's always someone younger, a new challenger.",
-        19 => "You're really good. Maybe the best. And that's why it's so hard to get better. But you just keep trying, because that's the way you are.",
-        20 => "You'll never be better than you are today. If you are lucky, by superhuman effort, you can avoid slipping backwards for a while. But sooner or later, you're going to lose a step, or drop a beat, or miss a detail -- and you'll be gone forever.",
-        _ => "The results of hard work and dedication always look like luck to saps. But you know you've earned every ounce of your success.",
+/// Single parameterized fallback level-up notification (`[design]`).
+/// Prefers winning loaded `GMST` record text when supplied via [`resolve_level_up_message`].
+pub fn level_up_lore_quote(new_level: u32) -> String {
+    format!("Level {new_level} reached.")
+}
+
+/// Resolves the level-up notification from winning loaded `GMST` records (`sLevelUp{n}`
+/// then `sLevelDefault`), falling back to [`level_up_lore_quote`] when absent.
+pub fn resolve_level_up_message(
+    new_level: u32,
+    gmst: Option<&crate::gmst::OblivionGmstTable>,
+) -> String {
+    if let Some(table) = gmst {
+        let level_key = format!("sLevelUp{new_level}");
+        if let Some(txt) = table
+            .get_loaded_str(&level_key)
+            .filter(|s| !s.trim().is_empty())
+        {
+            return txt.to_string();
+        }
+        if let Some(txt) = table
+            .get_loaded_str("sLevelDefault")
+            .filter(|s| !s.trim().is_empty())
+        {
+            return txt.to_string();
+        }
     }
+    level_up_lore_quote(new_level)
 }
 
 /// Errors produced by [`SleepLevelUpSession`].
@@ -1316,8 +1319,8 @@ pub struct SleepLevelUpSession {
     pub hours_slept: u32,
     pub ready_to_level_up: bool,
     pub pending_new_level: u32,
-    #[serde(skip_deserializing, default)]
-    pub quote: &'static str,
+    #[serde(default)]
+    pub quote: String,
     pub attribute_multipliers: [u8; 8],
 }
 
@@ -1328,6 +1331,18 @@ impl SleepLevelUpSession {
         is_bed: bool,
         enemies_nearby: bool,
         hours: u32,
+    ) -> Result<Self, SleepLevelUpError> {
+        Self::begin_sleep_with_gmst(state, is_bed, enemies_nearby, hours, None)
+    }
+
+    /// Begins a sleep attempt at a bed, resolving any level-up notification from loaded
+    /// winning `GMST` records when `gmst` is supplied.
+    pub fn begin_sleep_with_gmst(
+        state: &mut OblivionCharacterState,
+        is_bed: bool,
+        enemies_nearby: bool,
+        hours: u32,
+        gmst: Option<&crate::gmst::OblivionGmstTable>,
     ) -> Result<Self, SleepLevelUpError> {
         if !is_bed {
             return Err(SleepLevelUpError::NotABed);
@@ -1350,9 +1365,9 @@ impl SleepLevelUpSession {
             state.level
         };
         let quote = if ready {
-            level_up_lore_quote(pending_new_level)
+            resolve_level_up_message(pending_new_level, gmst)
         } else {
-            ""
+            String::new()
         };
         Ok(Self {
             hours_slept: hours,

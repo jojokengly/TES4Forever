@@ -374,21 +374,21 @@ fn show(
         let loaded = (models.model(&path), models.model(POINTS_MODEL), models.model(BET_MODEL), models.model(CHIP_MODEL));
         let (Some(table), Some(points), Some(bet), Some(chip)) = loaded else {
             if !drawn.warned {
-                warn!("roulette view: {path}, {POINTS_MODEL}, {BET_MODEL} or {CHIP_MODEL} not loaded; the menu is drawn without the table");
+                crate::__nvf_fast_log_warn!("roulette view: {path}, {POINTS_MODEL}, {BET_MODEL} or {CHIP_MODEL} not loaded; the menu is drawn without the table");
                 drawn.warned = true;
             }
             return;
         };
         let (Some(rig), Some(point_rig)) = (table.rig.clone(), points.rig.clone()) else {
             if !drawn.warned {
-                warn!("roulette view: the table's or the points' model has no sequences");
+                crate::__nvf_fast_log_warn!("roulette view: the table's or the points' model has no sequences");
                 drawn.warned = true;
             }
             return;
         };
         let names = ["Roulette_Wheel", "Ball", "Camera01", "Camera01.Target"].map(|n| node_index(&rig, n));
         let [Some(wheel), Some(ball), Some(camera_node), Some(target)] = names else {
-            warn!("roulette view: {path} lacks the wheel, the ball or the camera");
+            crate::__nvf_fast_log_warn!("roulette view: {path} lacks the wheel, the ball or the camera");
             drawn.warned = true;
             return;
         };
@@ -404,7 +404,7 @@ fn show(
             let eye = crate::lockpick_view::model_space(&rig, None, 0.0).get(camera_node).map(|a| Vec3::from(a.translation))?;
             let player = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| Vec3::from(p.pos))?;
             let f = fit(table.bounds?, world_model.bounds?, eye, place.inverse().transform_point3(player));
-            info!("roulette view: the menu's table fitted onto {world_path} ({t}): scale {:.3}, turned {:.0}°", f.matrix3.x_axis.length(), f.matrix3.x_axis.y.atan2(f.matrix3.x_axis.x).to_degrees());
+            crate::__nvf_fast_log_info!("roulette view: the menu's table fitted onto {world_path} ({t}): scale {:.3}, turned {:.0}°", f.matrix3.x_axis.length(), f.matrix3.x_axis.y.atan2(f.matrix3.x_axis.x).to_degrees());
             Some(place * f)
         });
         let layer = drawn.layer();
@@ -469,7 +469,7 @@ fn show(
             own_camera = Some((camera, key, image));
         } else if let (Some(t), Some(a)) = (s.table_ref, drawn.world) {
             let staff = sim.as_deref().zip(play.as_deref()).map(|(sim, play)| in_the_way(sim, play, &mut models, t)).unwrap_or_default();
-            info!("roulette view: {} things at the table hidden: {staff:?}", staff.len());
+            crate::__nvf_fast_log_info!("roulette view: {} things at the table hidden: {staff:?}", staff.len());
             for r in sim.as_deref().map_or_else(|| vec![t], |sim| nvf_play::roulette::table_twins(sim, play.as_deref(), t, "roulette")).into_iter().chain(staff) {
                 let more = hide_ref(r.0, &refs, &mut visibility);
                 drawn.hidden.extend(more);
@@ -486,7 +486,7 @@ fn show(
             let local = end[wheel].inverse().transform_point3(end[ball].translation.into());
             t.ball_end[n as usize - 1] = Some(local.y.atan2(local.x).to_degrees());
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "roulette view: {path} drawn ({} shapes){}, {} bet points, chip model {} shapes (bounds {:?}), ball at the spins' ends: {}",
             table_drawn.len(),
             match (s.table_ref, drawn.world) {

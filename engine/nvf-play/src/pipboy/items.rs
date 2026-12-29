@@ -375,7 +375,7 @@ pub fn info_of(r: &Row, combat: Option<&crate::combat::Combat>, sim: &mut SimSta
     let unit = |w: f32| match r.kind {
         Some(kind) => {
             let world = &sim.world;
-            world.weight_rules(FormId::PLAYER_REF).counted_unit(w, kind, r.equipped, world.effective_power_armor(r.item), world.config().hardcore)
+            world.weight_rules(FormId::PLAYER_REF).counted_unit(w, kind, r.equipped, world.effective_power_armor(r.item), world.ammo_counts_weight_default())
         }
         None => w,
     };
@@ -768,7 +768,7 @@ pub fn draw(
         let mut c = Ctx::new(&mut kit, data.as_deref(), &mut images, formats.as_deref(), &glyphs);
         let line = format!("mod menu: {}", frame::hints_line(&super::item_mod::menu_hints(s)));
         if *logged != line {
-            info!("pipboy hints: {line}");
+            crate::__nvf_fast_log_info!("pipboy hints: {line}");
             *logged = line;
         }
         commands.entity(body).despawn_children().with_children(|p| super::item_mod::draw_list(p, &mut c, s, combat.as_deref(), desc.as_deref()));
@@ -788,7 +788,7 @@ pub fn draw(
     // No DPS on this page: the skill badge stands over DAM (`item_info`).
     let info = selected.map(|r| (r.icon.clone(), Info { dps: None, ..info_of(r, combat.as_deref(), sim, forms.as_mut(), script.as_deref_mut()) }));
     if let (Some(r), Some((_, i))) = (selected, &info) {
-        info!("pipboy items: {} selected: {:?}", r.name, i);
+        crate::__nvf_fast_log_info!("pipboy items: {} selected: {:?}", r.name, i);
     }
     let (hp, dt) = now.unwrap_or_else(|| heading(sim, script.as_deref_mut(), combat.as_deref()));
     drawn.heading = Some((hp.clone(), dt.clone()));
@@ -803,7 +803,7 @@ pub fn draw(
     if !panel {
         let line = format!("items {tab:?}: {}", frame::hints_line(&hints));
         if *logged != line {
-            info!("pipboy hints: {line}");
+            crate::__nvf_fast_log_info!("pipboy hints: {line}");
             *logged = line;
         }
     }
@@ -815,7 +815,7 @@ pub fn draw(
         if m.pointer_pick { m.scroll[Side::Player as usize].min(heights.len()) } else { first_shown(&heights, m.scroll[Side::Player as usize], m.selected[Side::Player as usize], LIST.height()) }
     });
     if active.is_changed() || refigured {
-        info!("pipboy items: heading HP {hp}, DT {dt}; rows {first}.. of {} drawn", heights.len());
+        crate::__nvf_fast_log_info!("pipboy items: heading HP {hp}, DT {dt}; rows {first}.. of {} drawn", heights.len());
     }
     commands.entity(body).despawn_children().with_children(|p| {
         let obl = nvf_assets::data::oblivion_game();
@@ -829,16 +829,16 @@ pub fn draw(
         list(p, &mut c, m, first, &heights, pip.tab());
         // The hotkey panel hides the picture, the badge and the hints (`IM_ButtonRect`).
         if let (true, Some(k)) = (panel, hold.slot) {
-            info!("pipboy hotkeys: panel drawn, key {} chosen{}", k + 1, hold.said.as_ref().map_or_else(String::new, |s| format!(", says {s:?}")));
+            crate::__nvf_fast_log_info!("pipboy hotkeys: panel drawn, key {} chosen{}", k + 1, hold.said.as_ref().map_or_else(String::new, |s| format!(", says {s:?}")));
             super::hotkey_panel::draw(p, &mut c, &hotkeys, &hold, selected, sim, combat.as_deref(), script.as_deref());
         } else {
             // The selected item's own lines for its Repair and Mod hints.
             let (repair_row, mod_row) = hint_rows(labels);
             if let (Some(o), Some(h)) = (offer.as_ref(), hints.get(repair_row)) {
-                info!("pipboy items: {} {}{}", o.name, h.text(), if h.dim { " (dim)" } else { "" });
+                crate::__nvf_fast_log_info!("pipboy items: {} {}{}", o.name, h.text(), if h.dim { " (dim)" } else { "" });
             }
             if let (Some(r), Some(h)) = (selected, hints.get(mod_row).filter(|h| tab == Category::Weapons && !h.dim)) {
-                info!("pipboy items: {} {}", r.name, h.text());
+                crate::__nvf_fast_log_info!("pipboy items: {} {}", r.name, h.text());
             }
         }
         if let Some((icon, i)) = &info {
@@ -1072,7 +1072,11 @@ fn list(p: &mut ChildSpawnerCommands, c: &mut Ctx, m: &MenuModel, first: usize, 
 /// Where the scroll bar's line starts and how much of the track it takes, when the rows
 /// from `first`, `fit` of them, are not all of `len`.
 pub fn scroll_part(first: usize, fit: usize, len: usize) -> Option<(f32, f32)> {
-    (len > 0 && (first > 0 || first + fit < len)).then(|| (first as f32 / len as f32, fit as f32 / len as f32))
+    if len > 0 && (first > 0 || first + fit < len) {
+        Some((first as f32 / len as f32, fit as f32 / len as f32))
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]

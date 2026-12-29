@@ -372,13 +372,13 @@ fn read_pictures(data: &GameData, images: &mut Assets<Image>) -> Result<Pictures
                     Some(images.add(img))
                 }
                 Err(e) => {
-                    warn!("screen splatter: {FLARE_DOT}: {e}; no flares are drawn");
+                    crate::__nvf_fast_log_warn!("screen splatter: {FLARE_DOT}: {e}; no flares are drawn");
                     None
                 }
             }
         }
         Err(e) => {
-            warn!("screen splatter: {e}; no flares are drawn");
+            crate::__nvf_fast_log_warn!("screen splatter: {e}; no flares are drawn");
             None
         }
     };
@@ -415,7 +415,7 @@ fn take_hurts(mut splatter: ResMut<ScreenSplatter>, feedback: Option<ResMut<crat
             continue;
         }
         add_splats(&mut sp.splats, new, MAX_SPLATS);
-        info!("screen splatter: {} splats on the screen (hurt: {lost:.1} of {max:.0} health)", sp.splats.len());
+        crate::__nvf_fast_log_info!("screen splatter: {} splats on the screen (hurt: {lost:.1} of {max:.0} health)", sp.splats.len());
     }
 }
 
@@ -436,7 +436,7 @@ fn take_requests(mut splatter: ResMut<ScreenSplatter>, script: Option<ResMut<cra
     if asked.clears != sp.clears_seen {
         sp.clears_seen = asked.clears;
         if !sp.splats.is_empty() {
-            info!("screen splatter: cleared");
+            crate::__nvf_fast_log_info!("screen splatter: cleared");
         }
         sp.splats.clear();
     }
@@ -448,7 +448,7 @@ fn take_requests(mut splatter: ResMut<ScreenSplatter>, script: Option<ResMut<cra
     for t in std::mem::take(&mut asked.triggers) {
         let new = splats_for(&t, &settings, &mut sp.rng);
         add_splats(&mut sp.splats, new, MAX_SPLATS);
-        info!(
+        crate::__nvf_fast_log_info!(
             "screen splatter: {} splats on the screen (TriggerScreenSplatter {} {} {} {})",
             sp.splats.len(),
             t.count,
@@ -470,7 +470,7 @@ fn age(time: Res<Time>, paused: Res<crate::pause::Paused>, loading: Res<crate::l
     }
     splatter.splats.retain(|s| s.age < s.duration);
     if splatter.splats.is_empty() {
-        info!("screen splatter: the last splat has faded");
+        crate::__nvf_fast_log_info!("screen splatter: the last splat has faded");
     }
 }
 
@@ -502,7 +502,7 @@ fn draw(
     let pics = match sp.pictures.get_or_insert_with(|| read_pictures(&data, &mut images)) {
         Ok(p) => p,
         Err(e) => {
-            warn!("screen splatter: {e}; nothing is drawn");
+            crate::__nvf_fast_log_warn!("screen splatter: {e}; nothing is drawn");
             sp.splats.clear();
             return;
         }

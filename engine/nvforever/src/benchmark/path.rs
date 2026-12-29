@@ -222,6 +222,16 @@ impl Suite {
                 let suite = Self::read_file(file)?;
                 return Ok(Some((suite.scenes, false)));
             }
+            _ if super::is_tes4(selection) => {
+                builtin = false;
+                let mut suite: Suite =
+                    serde_json::from_str(nvf_oblivion::oblivion_options::benchmark::CATALOG)
+                        .map_err(|e| e.to_string())?;
+                if selection != "oblivion" {
+                    suite.scenes.retain(|scene| scene.id == selection);
+                }
+                suite
+            }
             _ if super::is_ttw(selection) => {
                 builtin = false;
                 let mut suite: Suite =
@@ -262,6 +272,7 @@ impl Suite {
     /// never taken from the scene folder, so a built-in id always means the built-in.
     pub fn reserved(id: &str) -> bool {
         matches!(id, "default" | "all" | "torture" | "ttw" | CUSTOM)
+            || super::is_tes4(id)
             || super::is_ttw(id)
             || super::torture::selection(id)
             || Self::vanilla().is_ok_and(|v| v.scenes.iter().any(|s| s.id == id))

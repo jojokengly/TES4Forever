@@ -235,10 +235,10 @@ fn place(script: Option<ResMut<ScriptState>>, cameras: Query<(&Camera, &Projecti
     for c in changed {
         let head = format!("ui: attached {} on {:08X} node {:?}", c.rect, c.reference.0, c.node);
         match c.at {
-            Some((x, y)) => info!("{head} shown at ({x:.0}, {y:.0})"),
+            Some((x, y)) => crate::__nvf_fast_log_info!("{head} shown at ({x:.0}, {y:.0})"),
             None => {
                 let reason = why.iter().find(|w| w.0 == c.reference && w.1 == c.node).map_or("hidden", |w| w.2.words());
-                info!("{head} hidden ({reason})");
+                crate::__nvf_fast_log_info!("{head} hidden ({reason})");
             }
         }
     }

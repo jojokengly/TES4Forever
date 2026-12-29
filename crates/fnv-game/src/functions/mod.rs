@@ -15,7 +15,7 @@
 //! our wording of the GECK wiki) unless tagged otherwise. docs/spec-notes/scripts.md §7
 //! lists every function with its evidence.
 
-pub(crate) mod actor;
+pub mod actor;
 pub(crate) mod ai_state;
 pub mod camera;
 pub mod console;
@@ -352,8 +352,8 @@ pub fn registry() -> &'static [(u16, &'static str, Kind)] {
             (0x11BB, "MarkForDelete", Impl(refs::mark_for_delete)),
             (0x10CC, "SetDestroyed", Impl(refs::set_destroyed)),
             (0x10CB, "GetDestroyed", Impl(refs::get_destroyed)),
-            (0x1072, "Lock", Impl(refs::lock)),
-            (0x1073, "Unlock", Impl(refs::unlock)),
+            (0x1072, "Lock", Impl(script_lock)),
+            (0x1073, "Unlock", Impl(script_unlock)),
             (0x1005, "GetLocked", Impl(refs::get_locked)),
             (0x100D, "Activate", Impl(refs::activate)),
             (0x10CD, "GetActionRef", Impl(refs::get_action_ref)),
@@ -994,6 +994,34 @@ pub fn base_of(g: &Game, r: FormId) -> Option<FormId> {
         // A created reference deleted before the last load keeps its base (#1002).
         None => g.world.placed.get(r).map(|p| p.base).or_else(|| g.world.deleted_base(r)).or_else(|| (g.data.sig(r) == Some(*b"WEAP")).then_some(r)),
     }
+}
+
+fn script_lock(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let out = refs::lock(g, ctx, a)?;
+    if g.is_oblivion() {
+        if let Ok(r) = ctx.subject() {
+            if !refs::is_terminal(g, r) {
+                let src = g.world.lock_source(r);
+                g.oblivion_scripts.script_locked_refs.insert(r);
+                g.oblivion_scripts.script_locked_refs.insert(src);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn script_unlock(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    let out = refs::unlock(g, ctx, a)?;
+    if g.is_oblivion() {
+        if let Ok(r) = ctx.subject() {
+            if !refs::is_terminal(g, r) {
+                let src = g.world.lock_source(r);
+                g.oblivion_scripts.script_locked_refs.remove(&r);
+                g.oblivion_scripts.script_locked_refs.remove(&src);
+            }
+        }
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

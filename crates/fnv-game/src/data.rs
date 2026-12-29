@@ -20,6 +20,8 @@ use std::sync::{Arc, OnceLock};
 /// A unit with its decoded program.
 #[derive(Debug, Clone)]
 pub struct Compiled {
+    /// Only plugin SCDA uses the TES4 wire enumeration. Runtime compilation uses game codes.
+    pub(crate) tes4_wire_av: bool,
     pub unit: ScriptUnit,
     pub program: Program,
     /// Undecodable pieces (none in the shipped masters).
@@ -31,6 +33,17 @@ pub struct Compiled {
     /// synthetic fixtures and runtime-compiled units; [`GameData::build`] sets it from
     /// `SCHR.flags & 1 != 0` for loaded `SCPT` records.
     enabled: bool,
+    /// Cached variable index of case-insensitive `fQuestDelayTime` (TES4 Oblivion
+    /// quest-script local delay variable), avoiding a per-frame linear variable scan
+    /// over every running quest.
+    quest_delay_var: Option<u16>,
+}
+
+fn find_quest_delay_var(unit: &ScriptUnit) -> Option<u16> {
+    unit.variables
+        .iter()
+        .find(|v| v.name.eq_ignore_ascii_case("fQuestDelayTime"))
+        .and_then(|v| u16::try_from(v.index).ok())
 }
 
 impl Compiled {
@@ -44,7 +57,18 @@ impl Compiled {
     /// for #1389]. Such a change would have to build a new `Compiled`.
     pub fn new(unit: ScriptUnit, program: Program, raw: usize) -> Self {
         let key: Arc<str> = Arc::from(unit.key());
-        Compiled { unit, program, raw, key, enabled: true }
+        let quest_delay_var = find_quest_delay_var(&unit);
+        Compiled { unit, program, raw, key, enabled: true, tes4_wire_av: false, quest_delay_var }
+    }
+
+    /// Recomputes the cached `fQuestDelayTime` variable index after replacing `unit.variables`.
+    pub(crate) fn refresh_quest_delay_var(&mut self) {
+        self.quest_delay_var = find_quest_delay_var(&self.unit);
+    }
+
+    /// Cached variable index of `fQuestDelayTime` if declared on this script.
+    pub fn quest_delay_var(&self) -> Option<u16> {
+        self.quest_delay_var
     }
 
     /// `<plugin>|<owner label>` ([`ScriptUnit::key`]).
@@ -85,22 +109,38 @@ impl Compiled {
     /// (`Game::run_far_frame`'s rule). Such a branch can only do anything while the
     /// actor is somewhere the player is not, so the script was written to run then.
     pub fn tests_away_from_player(&self) -> bool {
+        self.negative_game_test(&|call| call.opcode == 0x1020)
+    }
+
+    /// [observed: TES4 1.2.0416] Static player receiver and a specific
+    /// departure CELL. Only the original VM evaluates the actual branch.
+    pub(crate) fn tests_player_outside(&self, data: &GameData, cell: FormId) -> bool {
+        use fnv_script::{ir::Arg, unit::RefSlot};
+        data.sig(cell) == Some(*b"CELL")
+            && data.form_flags.get(&cell).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED == 0
+            && self.negative_game_test(&|call| {
+                call.opcode == 0x1043
+                    && call.on.and_then(|r| self.unit.slot(r)) == Some(RefSlot::Form(FormId::PLAYER_REF.0))
+                    && matches!(call.args.as_slice(), [Arg::Ref(r)] if self.unit.slot(*r) == Some(RefSlot::Form(cell.0)))
+            })
+    }
+
+    fn negative_game_test(&self, eligible: &impl Fn(&fnv_script::ir::Call) -> bool) -> bool {
         use fnv_script::ir::{Op, Stmt, Token};
-        const GET_IN_SAME_CELL: u16 = 0x1020;
-        fn away(tokens: &[Token]) -> bool {
-            tokens.windows(3).any(|w| match w {
-                [Token::Call { call }, Token::Num { value, .. }, Token::Op { op }] if call.opcode == GET_IN_SAME_CELL => (*value == 0.0 && *op == Op::Eq) || (*value == 1.0 && *op == Op::Ne),
-                _ => false,
-            })
-        }
-        fn rec(body: &[Stmt]) -> bool {
+        fn rec(body: &[Stmt], eligible: &impl Fn(&fnv_script::ir::Call) -> bool) -> bool {
             body.iter().any(|st| match st {
-                Stmt::If { arms, otherwise } => arms.iter().any(|a| away(&a.cond.0) || rec(&a.body)) || otherwise.as_deref().is_some_and(rec),
-                Stmt::While { body, .. } | Stmt::ForEach { body, .. } => rec(body),
+                Stmt::If { arms, otherwise } => arms.iter().any(|a| {
+                    a.cond.0.windows(3).any(|w| match w {
+                        [Token::Call { call }, Token::Num { value, .. }, Token::Op { op }] if eligible(call) =>
+                            (*value == 0.0 && *op == Op::Eq) || (*value == 1.0 && *op == Op::Ne),
+                        _ => false,
+                    }) || rec(&a.body, eligible)
+                }) || otherwise.as_deref().is_some_and(|b| rec(b, eligible)),
+                Stmt::While { body, .. } | Stmt::ForEach { body, .. } => rec(body, eligible),
                 _ => false,
             })
         }
-        self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body))
+        self.program.blocks.iter().filter(|b| b.event == crate::game::event::GAME_MODE).any(|b| rec(&b.body, eligible))
     }
 
     /// Whether a GameMode block of the script finishes a panel's work by activating the
@@ -319,6 +359,8 @@ pub struct TopicDef {
     pub name: Option<String>,
     /// DATA type code ([`topic_type`]).
     pub topic_type: u8,
+    /// Whether the winning record supplied a decoded type rather than the legacy default.
+    pub topic_type_known: bool,
     /// DATA flags: 1 Rumors, 2 Top-level.
     pub flags: u8,
     /// PNAM: priority, 50 when absent [documented: xEdit default].
@@ -353,6 +395,7 @@ impl Default for TopicDef {
             edid: None,
             name: None,
             topic_type: 0,
+            topic_type_known: false,
             flags: 0,
             priority: 50.0,
             quests: Vec::new(),
@@ -491,8 +534,58 @@ pub struct TerminalItem {
     pub unit: Option<UnitId>,
 }
 
+/// [documented: TES4 NPC_.DATA and ACBS, schemas/oblivion/gameplay.json]
+/// [Observed: 2006 GOG GOTY Deluxe 1.2.0416, external GetBaseAV probes]
+/// The stored pool is authoritative only for actors without AutoCalc.
+#[derive(Debug, Clone)]
+pub struct Tes4NpcStats {
+    /// TES4 NPC_ ACBS barter gold. This is a per-sale cap, not carried gold.
+    pub(crate) barter_gold: Option<u16>,
+    pub attributes: [u8; 8],
+    pub skills: [u8; 21],
+    pub health: u16,
+    pub fatigue: Option<u16>,
+    pub(crate) magicka: Option<Tes4NpcMagicka>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Tes4NpcMagicka {
+    pub base_spell: u16,
+    pub auto_calc: bool,
+    pub pc_level_offset: bool,
+}
+
+impl Tes4NpcStats {
+    fn read(subs: &[fnv_esm::Subrecord]) -> Option<Self> {
+        let data = &subs.iter().find(|s| &s.sig == b"DATA")?.data;
+        if data.len() != 33 {
+            return None;
+        }
+        let acbs = subs.iter().find(|s| &s.sig == b"ACBS");
+        Some(Self {
+            barter_gold: acbs.and_then(|s| <&[u8; 16]>::try_from(s.data.as_slice()).ok())
+                .map(|bytes| u16::from_le_bytes([bytes[8], bytes[9]])),
+            attributes: data.get(25..33)?.try_into().ok()?,
+            skills: data.get(..21)?.try_into().ok()?,
+            health: u16::from_le_bytes(data.get(21..23)?.try_into().ok()?),
+            // TES4 ACBS is exactly 16 bytes. Missing flags cannot establish
+            // an authored pool, even when the first six bytes are present.
+            magicka: acbs.and_then(|s| <&[u8; 16]>::try_from(s.data.as_slice()).ok()).map(|bytes| {
+                let flags = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+                Tes4NpcMagicka {
+                    base_spell: u16::from_le_bytes([bytes[4], bytes[5]]),
+                    auto_calc: flags & 0x10 != 0,
+                    pc_level_offset: flags & 0x80 != 0,
+                }
+            }),
+            fatigue: acbs.and_then(|s| Some(u16::from_le_bytes(s.data.get(6..8)?.try_into().ok()?))),
+        })
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct ActorDef {
+    pub tes4_stats: Option<Tes4NpcStats>,
     pub sig: [u8; 4],
     /// SNAM entries: faction and rank. The record's own list: with
     /// [`ActorDef::template_factions`] the actor's factions are its template's
@@ -696,6 +789,11 @@ pub struct LeveledActorDef {
     /// LVLF as bits: 1 all levels, 2 each item in count, 4 use all [documented: xEdit
     /// LVLF] (GetLeveledListFlags).
     pub flags: u8,
+    /// TES4 Oblivion `LVLC.TNAM` Creature Template (`CREA` or `NPC_` FormID supplying
+    /// `SCRI`, `SNAM`, `AIDT`, and `PKID` for instances spawned from this list; `None`
+    /// for Fallout/FO3 or lists without `TNAM`) [documented: UESP TES4 Mod Format LVLC
+    /// TNAM; observed: 2006 GOG GOTY Oblivion.esm v1.2.0416, 176/682 LVLC carry TNAM].
+    pub template: Option<FormId>,
 }
 
 /// A region's areas (REGN WNAM, RPLI/RPLD): each area a polygon of worldspace x, y
@@ -1075,7 +1173,13 @@ struct GameDataRuntimeOverlay {
 }
 
 pub struct GameData {
+    /// Optional world queries supplied by a headless host. Never serialized.
+    pub headless_navigation: Option<std::sync::Arc<dyn crate::ai::headless::Navigation>>,
+    /// Opt-in player casting data from the same winning TES4 load order.
+    /// Ordinary builds and the live renderer leave this absent.
+    pub headless_magic: Option<std::sync::Arc<crate::oblivion_magic::OblivionMagicData>>,
     pub header_format: fnv_esm::raw::HeaderFormat,
+    pub chargen_records: crate::oblivion_chargen::ChargenRecords,
     pub table: FunctionTable,
     pub param_types: ParamTypes,
     pub(crate) itr_cover_source: crate::itr_cover::CoverMeshSource,
@@ -1185,6 +1289,7 @@ pub struct GameData {
     /// The decoded subrecords of the record types JIP's trait getters read
     /// ([`FIELD_SIGS`]; jip-records.md), enums as their numbers, decoded on first use.
     pub record_fields: RecordFields,
+    pub(crate) random_portals: crate::oblivion_gates::RandomPortals,
     /// The game's INI text the extender's INI functions read (GetNumericINISetting …),
     /// later files overriding earlier ones; empty unless the host gives it
     /// (`crate::nvse_settings`).
@@ -1232,6 +1337,8 @@ pub struct GameData {
     pub voices_without_default: std::collections::HashSet<FormId>,
     /// ARMO EITM: the object effect (ENCH) an armour piece carries.
     pub armor_enchantments: HashMap<FormId, FormId>,
+    /// TES4 BOOK.ENAM resolved in the winning plugin's master order.
+    pub book_enchantments: HashMap<FormId, FormId>,
     /// ENCH ENIT type: 2 Weapon (applied by a hit), 3 Apparel (applied while worn).
     pub enchantment_types: HashMap<FormId, u32>,
     /// Races with the Child flag (RACE DATA).
@@ -1243,6 +1350,8 @@ pub struct GameData {
     /// Precomputed winning & load-order-merged `RACE` `HNAM`/`ENAM` lists and playable
     /// `HAIR`/`EYES` pools (`fnv_sim::race_merge`), shared with `fnv-actor`.
     pub race_hair_eye: fnv_sim::race_merge::RaceHairEyeData,
+    /// Winning TES4 RACE.XNAM modifier keyed by (source race, target race).
+    pub race_reactions: HashMap<(FormId, FormId), i32>,
     /// FACT XNAM: (other faction, group combat reaction 0 neutral, 1 enemy, 2 ally,
     /// 3 friend).
     pub faction_reactions: HashMap<FormId, Vec<(FormId, i64)>>,
@@ -1289,10 +1398,13 @@ pub struct GameData {
     /// furniture to sit on, bit 31 to sleep on [observed: docs/spec-notes/furniture.md
     /// §1].
     pub furniture: HashMap<FormId, u32>,
+    /// TES4 FLOR: winning PFIG and seasonal PFPC in spring-first order.
+    pub flora: HashMap<FormId, (FormId, [u8; 4])>,
     /// IDLM: the idle collection of each idle marker base.
     pub idle_markers: HashMap<FormId, crate::package::IdleCollection>,
     /// IDLE: what playing an idle animation needs (`crate::idles`).
     pub idles: HashMap<FormId, IdleDef>,
+    pub(crate) idle_metadata: Option<HashMap<FormId, crate::idle_trace::Metadata>>,
     /// The idle tree: each IDLE's children (the roots under `None`), siblings in the
     /// order their `previous` links chain them (animation.md §2.1).
     pub idle_children: HashMap<Option<FormId>, Vec<FormId>>,
@@ -1745,6 +1857,7 @@ struct Read {
     combat_style: Option<CombatStyleDef>,
     leveled_actor: Option<LeveledActorDef>,
     package: Option<PackageDef>,
+    package_deleted: bool,
     reputation: Option<f32>,
     reputation_name: Option<String>,
     /// CHAL DATA, SNAM, XNAM, FULL and DESC.
@@ -1766,6 +1879,7 @@ struct Read {
     child_race: bool,
     race_older: Option<FormId>,
     race_younger: Option<FormId>,
+    race_reactions: Vec<(FormId, i32)>,
     faction: Option<Vec<(FormId, i64)>>,
     faction_modifiers: Option<Vec<(FormId, i64)>>,
     faction_flags: Option<u16>,
@@ -1777,6 +1891,7 @@ struct Read {
     weapon_anim_type: Option<i64>,
     weapon_crit_effect: Option<FormId>,
     furniture: Option<u32>,
+    flora: Option<(FormId, [u8; 4])>,
     idle_marker: Option<crate::package::IdleCollection>,
     idle: Option<IdleDef>,
     image_modifier: Option<ImageModifierDef>,
@@ -2055,6 +2170,26 @@ impl GameData {
         None
     }
 
+    /// Winning `FACT.FULL` display name (honoring runtime renames and plugin overrides).
+    /// Returns `None` when the winning `FACT` record genuinely has no non-empty `FULL`.
+    pub fn faction_full_name(&self, faction: FormId) -> Option<String> {
+        if self.has_runtime_overlay.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(ov) = self.runtime_overlay.read() {
+                if let Some(n) = ov.full_names.get(&faction).filter(|s| !s.trim().is_empty()) {
+                    return Some(n.clone());
+                }
+            }
+        }
+        for (sig, v) in self.record_fields.get(&faction).into_iter().flatten() {
+            if sig == b"FULL" {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+        }
+        None
+    }
+
     /// A faction's ranks (FACT RNAM, then its MNAM / FNAM titles), in record order.
     pub fn faction_ranks(&self, faction: FormId) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
@@ -2281,7 +2416,14 @@ impl GameData {
         clock.lap("radiation markers");
         let race_hair_eye = fnv_sim::race_merge::RaceHairEyeData::build(lo, schema);
         let mut d = GameData {
+            headless_navigation: None,
+            headless_magic: None,
             header_format,
+            chargen_records: if is_oblivion {
+                crate::oblivion_chargen::ChargenRecords::load(lo, schema)
+            } else {
+                Default::default()
+            },
             table,
             param_types: param_types.clone(),
             itr_cover_source: crate::itr_cover::CoverMeshSource::default(),
@@ -2331,6 +2473,11 @@ impl GameData {
             runtime_overlay: std::sync::RwLock::new(GameDataRuntimeOverlay::default()),
             ini_texts: Vec::new(),
             record_fields,
+            random_portals: if is_oblivion {
+                crate::oblivion_gates::RandomPortals::build(lo, &winners, refs)
+            } else {
+                Default::default()
+            },
             scripted_by_cell: BTreeMap::new(),
             template_scripted_by_cell: BTreeMap::new(),
             reputations: HashMap::new(),
@@ -2349,11 +2496,13 @@ impl GameData {
             race_spells: HashMap::new(),
             voices_without_default: Default::default(),
             armor_enchantments: HashMap::new(),
+            book_enchantments: HashMap::new(),
             enchantment_types: HashMap::new(),
             child_races: HashSet::new(),
             race_older: HashMap::new(),
             race_younger: HashMap::new(),
             race_hair_eye,
+            race_reactions: HashMap::new(),
             faction_reactions: HashMap::new(),
             faction_modifiers: HashMap::new(),
             faction_flags: HashMap::new(),
@@ -2367,8 +2516,10 @@ impl GameData {
             weapon_anim_types: HashMap::new(),
             weapon_crit_effects: HashMap::new(),
             furniture: HashMap::new(),
+            flora: HashMap::new(),
             idle_markers: HashMap::new(),
             idles: HashMap::new(),
+            idle_metadata: None,
             idle_children: HashMap::new(),
             image_modifiers: HashMap::new(),
             station_flags,
@@ -2414,7 +2565,9 @@ impl GameData {
             .map(|unit| {
                 let dec = decode_unit_with_dialect(&unit, &d.table, dialect);
                 let raw = dec.report.raw_total();
-                Compiled::new(unit, dec.program, raw)
+                let mut compiled = Compiled::new(unit, dec.program, raw);
+                compiled.tes4_wire_av = is_oblivion;
+                compiled
             })
             .collect();
         clock.lap(&format!("{unit_count} units decoded"));
@@ -2570,6 +2723,8 @@ impl GameData {
                 }
                 if let Some(p) = r.package {
                     d.package_defs.insert(id, p);
+                } else if r.package_deleted {
+                    d.package_defs.remove(&id);
                 }
                 if let Some(v) = r.reputation {
                     d.reputations.insert(id, v);
@@ -2611,7 +2766,11 @@ impl GameData {
                     d.voices_without_default.insert(id);
                 }
                 if let Some(v) = r.object_effect {
-                    d.armor_enchantments.insert(id, v);
+                    if &sig == b"BOOK" {
+                        d.book_enchantments.insert(id, v);
+                    } else {
+                        d.armor_enchantments.insert(id, v);
+                    }
                 }
                 if let Some(v) = r.repair_list {
                     d.repair_lists.insert(id, v);
@@ -2627,6 +2786,9 @@ impl GameData {
                 }
                 if let Some(v) = r.race_younger {
                     d.race_younger.insert(id, v);
+                }
+                for (target, modifier) in r.race_reactions {
+                    d.race_reactions.insert((id, target), modifier);
                 }
                 if let Some(v) = r.faction {
                     d.faction_reactions.insert(id, v);
@@ -2645,6 +2807,9 @@ impl GameData {
                 }
                 if let Some(v) = r.weapon_crit_effect {
                     d.weapon_crit_effects.insert(id, v);
+                }
+                if let Some(v) = r.flora {
+                    d.flora.insert(id, v);
                 }
                 if let Some(v) = r.furniture {
                     d.furniture.insert(id, v);
@@ -2758,6 +2923,11 @@ impl GameData {
             recompiled
         });
         if d.is_oblivion() {
+            // A target can be defined later in the winning record walk.
+            d.race_reactions.retain(|&(_, target), _| {
+                d.sigs.get(&target) == Some(b"RACE")
+                    && d.form_flags.get(&target).copied().unwrap_or(0) & fnv_esm::raw::record_flags::DELETED == 0
+            });
             for (&mgef_id, &sig) in &d.sigs {
                 if &sig == b"MGEF" {
                     if let Some(edid) = d.edid_of.get(&mgef_id) {
@@ -2786,6 +2956,13 @@ impl GameData {
                         ];
                         if let Some(&mgef_id) = d.mgef_by_fourcc.get(&key) {
                             item.effect = mgef_id;
+                            if let Ok(fourcc) = std::str::from_utf8(&key) {
+                                if matches!(tes4_mgef_value_meta(fourcc), Some((_, Some(_)))) {
+                                    // Fixed-target TES4 effects (FOHE/FOSP/FOFA, etc.) ignore
+                                    // any irrelevant EFIT selector; the MGEF's fixed AV wins.
+                                    item.actor_value = None;
+                                }
+                            }
                         }
                     }
                 }
@@ -2857,7 +3034,9 @@ impl GameData {
         let mut through_template: HashMap<FormId, bool> = HashMap::new();
         for (id, p) in &refs.refs {
             let Some(cell) = p.cell else { continue };
-            if d.script_of_base(p.base).is_some() {
+            if d.script_of_base(p.base).is_some()
+                || (d.is_oblivion() && *through_template.entry(p.base).or_insert_with(|| d.script_through_template(p.base)))
+            {
                 d.scripted_by_cell.entry(cell).or_default().push(*id);
             } else if *through_template.entry(p.base).or_insert_with(|| d.script_through_template(p.base)) {
                 d.template_scripted_by_cell.entry(cell).or_default().push(*id);
@@ -3605,8 +3784,36 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         }
     };
     let map = |l: u32| lo.to_global(pi, l);
+    let is_tes4_plugin = lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4;
+    let parse_condition = |value: &Json| {
+        let mut c = cond::parse(value, types, &map)?;
+        if is_tes4_plugin
+            && crate::oblivion_systems::wire_av_operation(c.function.wrapping_add(0x1000))
+        {
+            if let Some(fnv_script::vm::ArgValue::Enum(raw)) = c.params.first_mut() {
+                // Keep unsupported conditions in the list, so a missing operand
+                // cannot turn a gated record into an unconditional one.
+                *raw = crate::oblivion_systems::wire_av_code_for_op(c.function.wrapping_add(0x1000), *raw)
+                    .unwrap_or(u16::MAX);
+            }
+        }
+        Ok::<_, String>(c)
+    };
     let mut ctx = DecodeCtx { schema, on_formid: None };
-    let mut val = |s: &fnv_esm::Subrecord| decode_sub(&sig, s, &mut ctx).value;
+    // [observed] Stock TES4 1.2.0416 SayTo, four synthetic INFOs:
+    // switching the 24-byte CTDA tail between 0 and 1 did not change
+    // the receiver. Only type bit 0x02 switched speaker to listener.
+    // [design] Omit the inherited Fallout field from the gameplay view
+    // of that wire layout. Keep the original bytes for tools and traces.
+    let gameplay_value = |s: &fnv_esm::Subrecord, mut value: Option<Json>| {
+        if is_tes4_plugin && s.sig == *b"CTDA" && s.data.len() == 24 {
+            if let Some(Json::Object(fields)) = &mut value {
+                fields.remove("run_on");
+            }
+        }
+        value
+    };
+    let mut val = |s: &fnv_esm::Subrecord| gameplay_value(s, decode_sub(&sig, s, &mut ctx).value);
     let wanted = matches!(
         &sig,
         b"QUST"
@@ -3639,18 +3846,39 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
             | b"AVIF"
             | b"CSTY"
             | b"VTYP"
-    ) || subs.iter().any(|s| &s.sig == b"DEST");
+    ) || (is_tes4_plugin && &sig == b"SGST")
+        || subs.iter().any(|s| &s.sig == b"DEST");
     // Abilities and worn enchantments (docs/spec-notes/aid-items.md §13), read raw: the
     // schema has no ARMO EITM or RACE SPLO. ENCH ENIT's first u32 is the type, 2 Weapon,
     // 3 Apparel [documented: schema `combat.json` EnchantmentData]; ARMO EITM names the
     // armour's object effect [documented: GECK wiki ActorValue, "object effects found on
     // armor"; observed: 186 ARMO of FalloutNV.esm carry a 4-byte EITM naming an ENCH of
-    // type Apparel]; RACE SPLO is read as NPC_'s [hypothesis: FalloutNV.esm's races carry
+    // type Apparel]; TES4 Oblivion stores enchantments in `ENAM` on `ARMO`, `CLOT`, and
+    // `WEAP` (`B134`). RACE SPLO is read as NPC_'s [hypothesis: FalloutNV.esm's races carry
     // none, observed].
     let word = |b: &[u8]| <[u8; 4]>::try_from(b.get(..4)?).ok().map(u32::from_le_bytes);
     match &sig {
         b"RACE" => out.race_spells = Some(subs.iter().filter(|s| &s.sig == b"SPLO").filter_map(|s| word(&s.data).and_then(map)).map(FormId).collect()),
-        b"ARMO" => out.object_effect = subs.iter().find(|s| &s.sig == b"EITM").and_then(|s| word(&s.data)).filter(|&l| l != 0).and_then(map).map(FormId),
+        b"ARMO" => {
+            let enam = is_tes4_plugin
+                .then(|| subs.iter().find(|s| &s.sig == b"ENAM"))
+                .flatten();
+            out.object_effect = enam
+                .or_else(|| subs.iter().find(|s| &s.sig == b"EITM"))
+                .and_then(|s| word(&s.data))
+                .filter(|&l| l != 0)
+                .and_then(map)
+                .map(FormId);
+        }
+        b"CLOT" | b"WEAP" | b"BOOK" if is_tes4_plugin => {
+            out.object_effect = subs
+                .iter()
+                .find(|s| &s.sig == b"ENAM")
+                .and_then(|s| word(&s.data))
+                .filter(|&l| l != 0)
+                .and_then(map)
+                .map(FormId);
+        }
         b"ENCH" => out.enchantment_type = subs.iter().find(|s| &s.sig == b"ENIT").and_then(|s| word(&s.data)),
         // VTYP DNAM flags: bit 0 Allow Default Dialog, bit 1 Female [documented: xEdit
         // VTYP; observed: FalloutNV.esm's adult voices have bit 0, its unique and super
@@ -3660,6 +3888,13 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
     }
     if matches!(&sig, b"WEAP" | b"ARMO") {
         out.repair_list = subs.iter().find(|s| &s.sig == b"REPL").and_then(|s| word(&s.data)).filter(|&l| l != 0).and_then(map).map(FormId);
+    }
+    if &sig == b"FLOR" && lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4 {
+        let ingredient = subs.iter().find(|s| &s.sig == b"PFIG")
+            .and_then(|s| word(&s.data)).filter(|&id| id != 0).and_then(map).map(FormId);
+        let production = subs.iter().find(|s| &s.sig == b"PFPC")
+            .map_or(Some([100; 4]), |s| s.data.as_slice().try_into().ok());
+        out.flora = ingredient.zip(production);
     }
     if &sig == b"FURN" {
         let flags = subs.iter().find(|s| &s.sig == b"MNAM").and_then(|s| <[u8; 4]>::try_from(s.data.as_slice()).ok()).map(u32::from_le_bytes);
@@ -3713,8 +3948,9 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         let mut ctx = DecodeCtx { schema, on_formid: None };
         let issues = &mut out.issues;
         let mut cond = |s: &fnv_esm::Subrecord| {
-            let v = decode_sub(&sig, s, &mut ctx).value.or_else(|| decode_sub(b"PACK", s, &mut ctx).value)?;
-            match cond::parse(&v, types, &map) {
+            let value = decode_sub(&sig, s, &mut ctx).value.or_else(|| decode_sub(b"PACK", s, &mut ctx).value);
+            let v = gameplay_value(s, value)?;
+            match parse_condition(&v) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     issues.note("condition unreadable", || format!("0x{g:08X}: {e}"));
@@ -3731,8 +3967,9 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         let mut ctx = DecodeCtx { schema, on_formid: None };
         let issues = &mut out.issues;
         let mut cond = |s: &fnv_esm::Subrecord| {
-            let v = decode_sub(&sig, s, &mut ctx).value.or_else(|| decode_sub(b"PACK", s, &mut ctx).value)?;
-            match cond::parse(&v, types, &map) {
+            let value = decode_sub(&sig, s, &mut ctx).value.or_else(|| decode_sub(b"PACK", s, &mut ctx).value);
+            let v = gameplay_value(s, value)?;
+            match parse_condition(&v) {
                 Ok(c) => Some(c),
                 Err(e) => {
                     issues.note("condition unreadable", || format!("0x{g:08X}: {e}"));
@@ -3852,7 +4089,7 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
     }
     let fid = |v: &Option<Json>| v.as_ref().and_then(hexid).and_then(map).map(FormId);
     let cond = |v: &Option<Json>, issues: &mut Issues| -> Option<Condition> {
-        match v.as_ref().map(|v| cond::parse(v, types, &map)) {
+        match v.as_ref().map(parse_condition) {
             Some(Ok(c)) => Some(c),
             Some(Err(e)) => {
                 issues.note("condition unreadable", || format!("0x{g:08X}: {e}"));
@@ -4055,6 +4292,24 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                     _ => {}
                 }
             }
+            // FORK-ONLY ONE-TIME USER EXCEPTION (2026-12-29): DO NOT UPSTREAM TO LootJunkieAzza/TES4Forever (PR #34 rule 10).
+            // Vanilla Oblivion.esm INFO 0x0002A98E (Emfrid post-quest line) has CTDA EmfridBittneld < 3.0 instead of >= 3.0,
+            // permanently shadowing INFO 0x0002A990. Applied only to Oblivion.esm's unmodified typo so UOP/mod overrides still win cleanly.
+            if lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4
+                && lo.plugins[pi].name.eq_ignore_ascii_case("Oblivion.esm")
+                && g == 0x0002_A98E
+            {
+                for c in &mut info.conditions {
+                    if c.function == 74
+                        && c.cmp == crate::cond::Cmp::Lt
+                        && c.rhs == crate::cond::Operand::Value(3.0)
+                        && !c.or
+                        && c.params.first() == Some(&fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(0x0002_A38E)))
+                    {
+                        c.cmp = crate::cond::Cmp::Ge;
+                    }
+                }
+            }
             out.info = Some(info);
         }
         b"DIAL" => {
@@ -4067,7 +4322,9 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                     b"TDUM" => t.dumb_response = v.as_ref().and_then(|v| v.as_str().map(str::to_string)),
                     b"DATA" => {
                         if let Some(v) = v {
-                            t.topic_type = v.get("type").and_then(|x| field_code(schema, &sig, b"DATA", Some("type"), x)).unwrap_or(0) as u8;
+                            let kind = v.get("type").and_then(|x| field_code(schema, &sig, b"DATA", Some("type"), x));
+                            t.topic_type = kind.unwrap_or(0) as u8;
+                            t.topic_type_known = kind.is_some();
                             t.flags = flag_bits(v.get("flags")) as u8;
                         }
                     }
@@ -4086,6 +4343,13 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                     }
                     _ => {}
                 }
+            }
+            if lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4 {
+                // [observed: original 2006 TES4 DIAL.DATA, schemas/oblivion/gameplay.json]
+                // Exactly one type byte. Do not accept Fallout flags or a duplicate DATA.
+                let mut fields = subs.iter().filter(|s| &s.sig == b"DATA");
+                t.topic_type_known &= fields.next().is_some_and(|s| s.data.as_slice() == [t.topic_type])
+                    && fields.next().is_none() && t.topic_type <= topic_type::RADIO;
             }
             out.topic = Some(t);
         }
@@ -4277,8 +4541,16 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                     b"RNAM" if &sig == b"CREA" => a.attack_reach = v.as_ref().and_then(Json::as_u64).map(|n| n.min(255) as u8),
                     b"CNAM" if &sig == b"NPC_" => a.class = fid(v),
                     b"DATA" if &sig == b"CREA" => {
-                        a.creature_type =
-                            v.as_ref().and_then(|v| v.get("type")).and_then(|t| field_code(schema, &sig, b"DATA", Some("type"), t));
+                        a.creature_type = v
+                            .as_ref()
+                            .and_then(|v| v.get("type"))
+                            .and_then(|t| field_code(schema, &sig, b"DATA", Some("type"), t))
+                            .or_else(|| {
+                                is_tes4_actor
+                                    .then(|| subs.iter().find(|s| &s.sig == b"DATA")?.data.first().copied())
+                                    .flatten()
+                                    .map(i64::from)
+                            });
                         a.base_health = v.as_ref().and_then(|v| v.get("health")).and_then(Json::as_i64).unwrap_or(0);
                         a.zero_health = v.as_ref().and_then(|v| v.get("health")).and_then(Json::as_i64) == Some(0);
                         a.attributes = v.as_ref().and_then(|v| v.get("attributes")).and_then(attributes);
@@ -4291,6 +4563,7 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                         a.zero_health = v.as_ref().and_then(|v| v.get("base_health")).and_then(Json::as_i64) == Some(0);
                         a.attributes = v.as_ref().and_then(|v| v.get("attributes")).and_then(attributes);
                         if is_tes4_actor {
+                            a.tes4_stats = Tes4NpcStats::read(&subs);
                             tes4_personality = v
                                 .as_ref()
                                 .and_then(|v| v.get("attributes"))
@@ -4349,6 +4622,32 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                         a.no_blood_spray = has_flag(f, "No Blood Spray");
                         a.no_blood_decal = has_flag(f, "No Blood Decal");
                         a.allow_pc_dialogue = &sig == b"CREA" && has_flag(f, "Allow PC Dialogue");
+                        if is_tes4_actor && &sig == b"CREA" {
+                            // Documented TES4 `CREA.ACBS` flag bits [xEdit/UESP] (`B135`):
+                            // 1 Essential, 3 Respawn, 4 Swims, 5 Flies, 6 Walks, 7 PC Level Mult,
+                            // 9 No Low Level Processing, 11 No Blood Spray, 12 No Blood Decal,
+                            // 15 No Head, 16 No Right Arm, 17 No Left Arm, 18 No Combat in Water.
+                            // Unverified bits (including bit 20) are intentionally left untouched.
+                            if let Some(raw_flags) = subs
+                                .iter()
+                                .find(|s| &s.sig == b"ACBS")
+                                .and_then(|s| word(&s.data))
+                            {
+                                a.essential = raw_flags & (1 << 1) != 0;
+                                a.respawn = raw_flags & (1 << 3) != 0;
+                                a.swims = raw_flags & (1 << 4) != 0;
+                                a.flies = raw_flags & (1 << 5) != 0;
+                                a.walks = raw_flags & (1 << 6) != 0;
+                                a.pc_level_mult = raw_flags & (1 << 7) != 0;
+                                a.no_low_level = raw_flags & (1 << 9) != 0;
+                                a.no_blood_spray = raw_flags & (1 << 11) != 0;
+                                a.no_blood_decal = raw_flags & (1 << 12) != 0;
+                                a.no_head = raw_flags & (1 << 15) != 0;
+                                a.no_right_arm = raw_flags & (1 << 16) != 0;
+                                a.no_left_arm = raw_flags & (1 << 17) != 0;
+                                a.no_combat_in_water = raw_flags & (1 << 18) != 0;
+                            }
+                        }
                         let n = |k: &str| v.as_ref().and_then(|v| v.get(k)).and_then(Json::as_i64).unwrap_or(0);
                         (a.level_raw, a.calc_min, a.calc_max) = (n("level_or_level_mult_raw"), n("calc_min"), n("calc_max"));
                         (a.fatigue, a.speed_mult) = (n("fatigue"), n("speed_multiplier"));
@@ -4370,11 +4669,15 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                 }
             }
             if is_tes4_actor {
-                // TES4 auto-calc NPCs store placeholder low personality (10..30) in NPC_.DATA
-                // while real Personality is derived from Race+Class (~40..55). Avoid making
-                // auto-calc townsfolk and guards hostile-curt (< 35) by default.
+                // `disposition_base` takes the winning record's authored `NPC_.DATA`
+                // Personality byte [documented: UESP Tes4Mod:Mod File Format/NPC_ DATA
+                // subrecord layout] as-is, for auto-calc and hand-set NPCs alike; race,
+                // faction, fame and player modifiers are applied later by their own consumers
+                // [hypothesis: authored personality seeds base disposition directly, from
+                // external observation of 2006 GOG GOTY Deluxe v1.2.0416 dialogue; re-verify].
+                // A missing `DATA` subrecord or zero byte falls back to the neutral midpoint
+                // `50` [design].
                 a.disposition_base = match tes4_personality {
-                    Some(p) if a.autocalc && p < 35 => 50,
                     Some(p) if p > 0 => p,
                     _ => 50,
                 };
@@ -4401,12 +4704,33 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                             l.counts.push(v.as_ref().and_then(|v| v.get("count")).and_then(Json::as_u64).unwrap_or(1).min(u64::from(u16::MAX)) as u16);
                         }
                     }
+                    b"TNAM" if &sig == b"LVLC" && lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4 => {
+                        l.template = v.as_ref().and_then(hexid).and_then(map).map(FormId).filter(|f| f.0 != 0);
+                    }
                     _ => {}
+                }
+            }
+            if &sig == b"LVLC" && lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4 && l.template.is_none() {
+                if let Some(raw_tnam) = subs.iter().find(|s| &s.sig == b"TNAM") {
+                    if raw_tnam.data.len() == 4 {
+                        let raw_id = u32::from_le_bytes([raw_tnam.data[0], raw_tnam.data[1], raw_tnam.data[2], raw_tnam.data[3]]);
+                        l.template = map(raw_id).map(FormId).filter(|f| f.0 != 0);
+                    }
                 }
             }
             out.leveled_actor = Some(l);
         }
         b"PACK" => {
+            // Honor `DELETED` record flag (0x0000_0020) on TES4 plugins so a deleting
+            // override removes the package instead of reviving or executing a deleted
+            // definition (`B134`). Leave Fallout `PACK` handling unchanged.
+            if lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4
+                && r.header.flags & fnv_esm::raw::record_flags::DELETED != 0
+            {
+                out.package = None;
+                out.package_deleted = true;
+                return out;
+            }
             let code = |sub: &[u8; 4], field: &str, v: &Json| field_code(schema, &sig, sub, Some(field), v);
             let ctx = crate::package::ReadCtx { code: &code, map: &map, format: lo.plugins[pi].format };
             let mut issues = Issues::default();
@@ -4504,9 +4828,25 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
         b"MGEF" => {
             if let Some((_, Some(v))) = decoded.iter().find(|(s, _)| *s == b"DATA") {
                 let is_tes4 = lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4;
-                let archetype = v.get("archetype").and_then(|t| field_code(schema, &sig, b"DATA", Some("archetype"), t)).unwrap_or(-1);
+                let mut archetype = v.get("archetype").and_then(|t| field_code(schema, &sig, b"DATA", Some("archetype"), t)).unwrap_or(-1);
                 let item = v.get("associated_item").and_then(hexid).filter(|&x| x != 0).and_then(map).map(FormId);
-                let actor_value = v.get("actor_value").and_then(|t| field_code(schema, &sig, b"DATA", Some("actor_value"), t));
+                let mut actor_value = v
+                    .get("actor_value")
+                    .and_then(|t| field_code(schema, &sig, b"DATA", Some("actor_value"), t))
+                    .and_then(|c| u16::try_from(c).ok());
+                if is_tes4 && archetype == -1 {
+                    let edid = decoded
+                        .iter()
+                        .find(|(s, _)| *s == b"EDID")
+                        .and_then(|(_, j)| j.as_ref()?.as_str())
+                        .unwrap_or_default();
+                    if let Some((arch, fixed_av)) = tes4_mgef_value_meta(edid) {
+                        archetype = arch;
+                        if actor_value.is_none() {
+                            actor_value = fixed_av;
+                        }
+                    }
+                }
                 let resistance = v
                     .get("resistance_type")
                     .or_else(|| is_tes4.then(|| v.get("resist_value")).flatten())
@@ -4521,7 +4861,7 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                     flags: flag_bits(v.get("flags")),
                     archetype,
                     script: item.filter(|_| archetype == ARCHETYPE_SCRIPT),
-                    actor_value: actor_value.and_then(|c| u16::try_from(c).ok()),
+                    actor_value,
                     shader: v.get("effect_shader").and_then(hexid).filter(|&x| x != 0).and_then(map).map(FormId),
                     resistance: resistance.and_then(|c| u16::try_from(c).ok()),
                     effect_sound: eff_sound.and_then(hexid).filter(|&x| x != 0).and_then(map).map(FormId),
@@ -4556,10 +4896,27 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                             e.magnitude = n("magnitude");
                             e.area = n("area");
                             e.duration = n("duration");
-                            e.actor_value = v
-                                .get("actor_value")
-                                .and_then(|t| field_code(schema, &sig, b"EFIT", Some("actor_value"), t))
-                                .and_then(|c| u16::try_from(c).ok());
+                            let fixed_target_tes4 = is_tes4
+                                && std::str::from_utf8(&e.effect.0.to_le_bytes())
+                                    .ok()
+                                    .and_then(tes4_mgef_value_meta)
+                                    .is_some_and(|(_, fixed_av)| fixed_av.is_some());
+                            e.actor_value = if fixed_target_tes4 {
+                                // Fixed-target TES4 effects (FOHE/FOSP/FOFA, etc.) ignore
+                                // irrelevant EFIT selectors and always use the MGEF target AV.
+                                None
+                            } else {
+                                v.get("actor_value")
+                                    .and_then(|t| field_code(schema, &sig, b"EFIT", Some("actor_value"), t))
+                                    .and_then(|c| u16::try_from(c).ok())
+                                    .and_then(|c| {
+                                        if is_tes4 {
+                                            crate::oblivion_systems::wire_av_code(c)
+                                        } else {
+                                            Some(c)
+                                        }
+                                    })
+                            };
                         }
                     }
                     b"SCIT" if is_tes4 => {
@@ -4608,6 +4965,20 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
             out.effects = Some(list);
         }
         b"RACE" => {
+            // [documented: schemas/oblivion/gameplay.json, RACE.XNAM uses FactionRelation]
+            // [observed: original GOG GOTY Deluxe 1.2.0416 Oblivion.esm, generic record walk]
+            // All 34 eight-byte pairs resolve to RACE. The shared schema calls
+            // the first field "faction" even here. The second is a signed i32.
+            if lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4
+                && r.header.flags & fnv_esm::raw::record_flags::DELETED == 0
+            {
+                out.race_reactions = decoded.iter().filter(|(tag, _)| *tag == b"XNAM").filter_map(|(_, value)| {
+                    let relation = value.as_ref()?;
+                    let target = relation.get("faction").and_then(hexid).filter(|&id| id != 0).and_then(map)?;
+                    let modifier = i32::try_from(relation.get("modifier")?.as_i64()?).ok()?;
+                    Some((FormId(target), modifier))
+                }).collect();
+            }
             out.child_race = decoded
                 .iter()
                 .find(|(s, _)| *s == b"DATA")
@@ -4746,8 +5117,19 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
             let field = |sub: &[u8; 4]| decoded.iter().find(|(s, _)| *s == sub).and_then(|(_, v)| v.as_ref());
             let mut i = IdleDef::from_fields(field(b"MODL").and_then(Json::as_str), field(b"DATA"));
             i.conditions = conds.into_iter().collect();
-            // ANAM: parent and previous IDLE, file-local FormIDs (null: none).
-            let link = |k: &str| field(b"ANAM").and_then(|a| a.get(k)).and_then(hexid).filter(|l| *l != 0).and_then(map).map(FormId);
+            // TES4 IDLE (schemas/oblivion/gameplay.json): DATA is the pair
+            // of links, ANAM the section byte. Orphaned leaves bypass the
+            // parent CTDA (e.g. recovery poses require a knockdown).
+            let links = if is_tes4_plugin {
+                let section = field(b"ANAM").and_then(Json::as_u64).unwrap_or_default() as u8;
+                i.section = section & 0x3f;
+                i.loose = section & 0x40 != 0;
+                i.no_file_stops = section & 0x80 != 0;
+                field(b"DATA")
+            } else {
+                field(b"ANAM")
+            };
+            let link = |k: &str| links.and_then(|a| a.get(k)).and_then(hexid).filter(|l| *l != 0).and_then(map).map(FormId);
             i.parent = link("parent");
             i.previous = link("previous");
             out.idle = Some(i);
@@ -4816,6 +5198,38 @@ fn skills(v: &Json) -> Option<[u8; 14]> {
         *o = v.get(name)?.as_u64()?.min(255) as u8;
     }
     Some(out)
+}
+
+fn tes4_mgef_value_meta(edid: &str) -> Option<(i64, Option<u16>)> {
+    let b = edid.as_bytes();
+    if b.len() != 4 {
+        return None;
+    }
+    let key = [
+        b[0].to_ascii_uppercase(),
+        b[1].to_ascii_uppercase(),
+        b[2].to_ascii_uppercase(),
+        b[3].to_ascii_uppercase(),
+    ];
+    match &key {
+        // Attribute and skill modifiers take their actor value from `EFIT.actor_value`.
+        b"FOAT" | b"DRAT" | b"DGAT" | b"REAT" | b"ABAT"
+        | b"FOSK" | b"DRSK" | b"ABSK" => Some((ARCHETYPE_VALUE_MODIFIER, None)),
+        // Vital modifiers carry an implicit TES4 actor value (`8`=Health, `9`=Magicka, `10`=Fatigue).
+        b"FOHE" | b"DRHE" | b"DGHE" | b"REHE" | b"ABHE" => {
+            Some((ARCHETYPE_VALUE_MODIFIER, crate::oblivion_systems::wire_av_code(8)))
+        }
+        b"FOSP" | b"DRSP" | b"DGSP" | b"RESP" | b"ABSP" => {
+            Some((ARCHETYPE_VALUE_MODIFIER, crate::oblivion_systems::wire_av_code(9)))
+        }
+        b"FOFA" | b"DRFA" | b"DGFA" | b"REFA" | b"ABFA" => {
+            Some((ARCHETYPE_VALUE_MODIFIER, crate::oblivion_systems::wire_av_code(10)))
+        }
+        // [observed: 2006 GOG 1.2.0416 P2_117_AV69_VAMPIRISM] VAMP drives TES4 AV69
+        // regardless of EFIT.actor_value (8 on stage spells, 70 on 0x262C5).
+        b"VAMP" => Some((ARCHETYPE_VALUE_MODIFIER, Some(crate::oblivion_systems::TES4_AV_VAMPIRISM))),
+        _ => None,
+    }
 }
 
 pub(crate) fn field_code(schema: &Schema, sig: &[u8; 4], sub: &[u8; 4], field: Option<&str>, v: &Json) -> Option<i64> {
@@ -4992,5 +5406,117 @@ mod reads_nothing_tests {
         ];
         let labels: HashSet<String> = owners.iter().map(UnitOwner::label).collect();
         assert_eq!(labels.len(), owners.len());
+    }
+
+    fn tes4_info_plugin(name: &str, master: Option<&str>, infos: &[(u32, u8, f32, u32)]) -> Plugin {
+        let mut hedr = Vec::with_capacity(12);
+        hedr.extend_from_slice(&0.8f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut tes4_subs = vec![sub(*b"HEDR", &hedr)];
+        if let Some(m) = master {
+            let mut mb = m.as_bytes().to_vec();
+            mb.push(0);
+            tes4_subs.push(sub(*b"MAST", &mb));
+            tes4_subs.push(sub(*b"DATA", &0u64.to_le_bytes()));
+        }
+        let mut raw = tes4_rec_20(b"TES4", 0, &write_subrecords(&tes4_subs));
+        let mut dial_grp = Vec::new();
+        for &(info_id, cmp_op, val, glob_id) in infos {
+            let mut ctda = [0u8; 24];
+            ctda[0] = cmp_op << 5;
+            ctda[4..8].copy_from_slice(&val.to_le_bytes());
+            ctda[8..10].copy_from_slice(&74u16.to_le_bytes()); // GetGlobalValue
+            ctda[12..16].copy_from_slice(&glob_id.to_le_bytes());
+            let info_subs = [sub(*b"CTDA", &ctda)];
+            dial_grp.extend_from_slice(&tes4_rec_20(b"INFO", info_id, &write_subrecords(&info_subs)));
+        }
+        raw.extend_from_slice(&tes4_grup_20(b"DIAL", 0, &dial_grp));
+        Plugin::parse(&raw, name.into()).unwrap()
+    }
+
+    fn tes4_rec_20(tag: &[u8; 4], id: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + payload.len());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn tes4_grup_20(label: &[u8; 4], kind: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + payload.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + payload.len()) as u32).to_le_bytes());
+        out.extend_from_slice(label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    fn build_tes4_data(plugins: Vec<Plugin>) -> GameData {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("oblivion")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalogue: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = fnv_script::FunctionTable::load(&path).unwrap();
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let refs = RefTable::build(&lo, &schema);
+        GameData::build(&lo, &schema, table, &catalogue, &refs)
+    }
+
+    #[test]
+    fn vanilla_info_2a98e_153_patches_only_unmodified_oblivion_esm() {
+        use crate::cond::{Cmp, Operand};
+        let glob = 0x0002_A38Eu32;
+        let info_98e = 0x0002_A98Eu32;
+        let info_990 = 0x0002_A990u32;
+
+        // 1. Unmodified Oblivion.esm: 0x2A98E (< 3.0) patched to >= 3.0; 0x2A990 stays < 3.0.
+        let base = tes4_info_plugin(
+            "Oblivion.esm",
+            None,
+            &[(info_98e, 4, 3.0, glob), (info_990, 4, 3.0, glob)],
+        );
+        let data = build_tes4_data(vec![base]);
+        let c98e = &data.infos[&FormId(info_98e)].conditions[0];
+        assert_eq!(c98e.cmp, Cmp::Ge, "0x2A98E must become >= 3.0");
+        assert!(!c98e.cmp.test(1.0, 3.0), "must not shadow 0x2A990 at 1.0");
+        assert!(c98e.cmp.test(3.0, 3.0), "must match at 3.0");
+        let c990 = &data.infos[&FormId(info_990)].conditions[0];
+        assert_eq!(c990.cmp, Cmp::Lt, "0x2A990 must remain < 3.0");
+        assert!(c990.cmp.test(1.0, 3.0), "0x2A990 must match at 1.0");
+        assert_eq!(c98e.rhs, Operand::Value(3.0));
+
+        // 2. Mod override safety (2E): later .esp overriding 0x2A98E wins untouched even with < 3.0.
+        let base2 = tes4_info_plugin("Oblivion.esm", None, &[(info_98e, 4, 3.0, glob)]);
+        let patch = tes4_info_plugin("CustomOverride.esp", Some("Oblivion.esm"), &[(info_98e, 4, 3.0, glob)]);
+        let ov_data = build_tes4_data(vec![base2, patch]);
+        assert_eq!(
+            ov_data.infos[&FormId(info_98e)].conditions[0].cmp,
+            Cmp::Lt,
+            "mod override of 0x2A98E must win untouched"
+        );
+
+        // 3. Isolation: non-Oblivion.esm plugin with same FormID/condition stays untouched.
+        let other = tes4_info_plugin("OtherMod.esm", None, &[(info_98e, 4, 3.0, glob)]);
+        let other_data = build_tes4_data(vec![other]);
+        assert_eq!(
+            other_data.infos[&FormId(info_98e)].conditions[0].cmp,
+            Cmp::Lt,
+            "non-Oblivion.esm plugin must stay untouched"
+        );
+
+        // 4. Isolation: Oblivion.esm 0x2A98E with non-matching value (< 5.0) stays untouched.
+        let diff_val = tes4_info_plugin("Oblivion.esm", None, &[(info_98e, 4, 5.0, glob)]);
+        let diff_data = build_tes4_data(vec![diff_val]);
+        assert_eq!(
+            diff_data.infos[&FormId(info_98e)].conditions[0].cmp,
+            Cmp::Lt,
+            "modified rhs value on 0x2A98E must stay untouched"
+        );
     }
 }

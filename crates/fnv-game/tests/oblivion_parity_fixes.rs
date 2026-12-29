@@ -16,15 +16,14 @@
 use fnv_esm::{HeaderFormat, LoadOrder, Plugin, Schema};
 use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
 use fnv_game::data::GameData;
-use fnv_game::ess_convert::{ess_to_game_snapshot, EssConvertOptions};
+use fnv_save_convert::ess_convert::{ess_to_game_snapshot, EssConvertOptions};
 use fnv_game::functions::Ctx;
 use fnv_game::game::{Game, GameConfig, GameSnapshot, OblivionWorldState};
 use fnv_game::oblivion_dlc::{
-    feed_on_vampire_cattle, pray_wayshrine_on_game, use_font_of_renewal, WayshrineDeity,
-    WayshrineOutcome, WRLD_SE_WORLD,
+    use_font_of_renewal, WRLD_SE_WORLD,
 };
 use fnv_game::oblivion_gates::{
-    enter_oblivion_gate_on_game, ArenaRank, PlayerHouseId, WRLD_OBLIVION_RD001,
+    enter_oblivion_gate_on_game, ArenaRank, PlayerHouseId,
 };
 use fnv_game::oblivion_living_world::{
     advance_disease_hours, equip_horse_armor, pray_at_chapel_altar_on_game,
@@ -122,6 +121,10 @@ fn build_plugin(tes4: bool, groups: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn build_game_data(tes4: bool, groups: &[Vec<u8>]) -> (GameData, FormStore, RefTable) {
+    build_layers(tes4, groups, &[])
+}
+
+fn build_layers(tes4: bool, groups: &[Vec<u8>], patch: &[Vec<u8>]) -> (GameData, FormStore, RefTable) {
     let mut all_groups = Vec::with_capacity(groups.len() + 2);
     // Always include Player base NPC_ (0x07) + persistent PLAYER_REF (0x14) so
     // World::add_item / item_count / inventory operations work on FormId::PLAYER_REF.
@@ -153,7 +156,16 @@ fn build_game_data(tes4: bool, groups: &[Vec<u8>]) -> (GameData, FormStore, RefT
     let name = if tes4 { "Oblivion.esm" } else { "FalloutNV.esm" };
     let bytes = build_plugin(tes4, &all_groups);
     let plugin = Plugin::parse(&bytes, name.into()).expect("parse synthetic plugin");
-    let plugins = [plugin];
+    let mut plugins = vec![plugin];
+    if !patch.is_empty() {
+        let mut bytes = build_plugin(tes4, &[]);
+        bytes.extend(sub(b"MAST", b"Oblivion.esm\0"));
+        bytes.extend(sub(b"DATA", &[0; 8]));
+        let size = (bytes.len() - 20) as u32;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        bytes.extend(patch.concat());
+        plugins.push(Plugin::parse(&bytes, "Prism.esp".into()).unwrap());
+    }
     let lo = LoadOrder::new(&plugins).expect("load order");
     let schema_dir = fnv_esm::schema::schema_dir_for(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas"),
@@ -300,7 +312,10 @@ fn oblivion_qust_qsta_without_qobj_and_ctdt_conditions_expose_targets() {
     assert_eq!(qdef.targets[1].conditions.len(), 1, "target B legacy CTDT decoded");
 
     let world = World::new(&forms, &refs, SimConfig::default());
-    let mut g = Game::new(&data, world, GameConfig::default());
+    let mut g = Game::new(&data, world, GameConfig {
+        modal_message_boxes: false,
+        ..Default::default()
+    });
 
     // Stopped quest exposes 0 targets.
     assert!(g.check_quest_targets(FormId(quest_id)).is_empty());
@@ -591,12 +606,22 @@ fn oblivion_goto_jail_yielding_and_on_alarm_dispatch() {
     ]
     .concat();
 
+    // The reserved marker base identifies a jail destination. The placed
+    // reference supplies the actual destination and landing pose.
+    let marker = [sub(b"NAME", &4u32.to_le_bytes()), sub(b"DATA", &[0; 24])].concat();
+    let prison = [
+        rec(b"CELL", prison_cell, 0, &sub(b"DATA", &[1]), true),
+        grup_children(prison_cell, 6, &grup_children(
+            prison_cell, 8, &rec(b"REFR", 0x1406, 0, &marker, true), true,
+        ), true),
+    ].concat();
     let groups = [
         grup_top(b"QUST", &rec(b"QUST", quest_id, 0, &qust, true), true),
         grup_top(b"SCPT", &scpt_rec(guard_script, "ICGuardAlarmScript", &scda, &[quest_id], true), true),
         grup_top(b"NPC_", &rec(b"NPC_", guard_base, 0, &npc, true), true),
         grup_top(b"MISC", &rec(b"MISC", stolen_gem.0, 0, &sub(b"EDID", b"StolenGem\0"), true), true),
-        grup_top(b"CELL", &market_group, true),
+        grup_top(b"DOOR", &rec(b"DOOR", 4, 0, &sub(b"EDID", b"SyntheticMarker\0"), true), true),
+        grup_top(b"CELL", &[market_group, prison].concat(), true),
     ];
 
     let (data, forms, refs) = build_game_data(true, &groups);
@@ -793,16 +818,35 @@ fn oblivion_world_state_persists_through_snapshot_with_zero_fnv_footprint() {
 #[test]
 fn consolidated_canonical_apis_sync_vampirism_wayshrines_chapel_and_gates() {
     let salts = FormId(0x0000_1372);
+    let cyrodiil_cell = FormId(0x0000_9001);
+    let plane_cell = FormId(0x0000_9002);
+    let gate_ref = FormId(0x0000_9003);
+    let gate_door = FormId(0x0000_9004);
+    let plane_world = FormId(0x0000_9005);
+    let mut gate_door_body = sub(b"EDID", b"TestGateDoor\0");
+    gate_door_body.extend_from_slice(&sub(b"FNAM", &[0x01u8]));
+    let mut plane_wrld_body = sub(b"EDID", b"TestPlaneWorld\0");
+    plane_wrld_body.extend_from_slice(&sub(b"DATA", &[0x07u8]));
+    let mut ref_body = sub(b"NAME", &gate_door.0.to_le_bytes());
+    ref_body.extend_from_slice(&sub(b"DATA", &[0u8; 24]));
+    let mut cell_group = rec(b"CELL", cyrodiil_cell.0, 0, &sub(b"DATA", &[1u8]), true);
+    let persist = grup_children(cyrodiil_cell.0, 8, &rec(b"REFR", gate_ref.0, 0, &ref_body, true), true);
+    cell_group.extend_from_slice(&grup_children(cyrodiil_cell.0, 6, &persist, true));
     let (data, forms, refs) = build_game_data(
         true,
-        &[grup_top(b"MISC", &rec(b"MISC", salts.0, 0, &sub(b"EDID", b"PurgebloodSalts\0"), true), true)],
+        &[
+            grup_top(b"MISC", &rec(b"MISC", salts.0, 0, &sub(b"EDID", b"PurgebloodSalts\0"), true), true),
+            grup_top(b"DOOR", &rec(b"DOOR", gate_door.0, 0, &gate_door_body, true), true),
+            grup_top(b"WRLD", &rec(b"WRLD", plane_world.0, 0, &plane_wrld_body, true), true),
+            grup_top(b"CELL", &cell_group, true),
+        ],
     );
     let mut world = World::new(&forms, &refs, SimConfig::default());
     let _ = world.add_item(FormId::PLAYER_REF, salts, 1);
     let mut g = Game::new(&data, world, GameConfig::default());
     g.player.oblivion = Some(OblivionCharacterState::default());
 
-    // 1. OP_VAMPIRE_FEED and feed_on_vampire_cattle both reset canonical VampirismStage -> Stage1_25.
+    // 1. OP_VAMPIRE_FEED resets the vampirism stage.
     g.oblivion_scripts.is_vampire = true;
     g.oblivion_world.vampirism.stage = VampirismStage::Stage4_100;
     g.oblivion_world.vampirism.hours_since_feed = 80.0;
@@ -811,16 +855,14 @@ fn consolidated_canonical_apis_sync_vampirism_wayshrines_chapel_and_gates() {
     assert_eq!(g.oblivion_world.vampirism.hours_since_feed, 0.0);
     assert_eq!(g.oblivion_scripts.vampire_feed_count, 1);
 
-    g.oblivion_world.vampirism.stage = VampirismStage::Stage3_75;
-    g.oblivion_world.vampirism.hours_since_feed = 60.0;
+    // Retired DLC font shortcut no longer mutates canonical state; only scripts feed/cure.
     let mut vl = std::mem::take(&mut g.oblivion_world.dlc.vile_lair);
-    assert!(feed_on_vampire_cattle(&mut g, &mut vl));
-    assert_eq!(g.oblivion_world.vampirism.stage, VampirismStage::Stage1_25);
-    assert_eq!(g.oblivion_scripts.vampire_feed_count, 2);
-
-    // Font of Renewal cures vampirism permanently (blocks re-infection).
-    assert!(use_font_of_renewal(&mut g, &mut vl, salts));
+    assert!(!use_font_of_renewal(&mut g, &mut vl, salts));
     g.oblivion_world.dlc.vile_lair = vl;
+    assert_eq!(g.oblivion_scripts.vampire_feed_count, 1);
+
+    // Generic vampirism cure still cures permanently (blocks re-infection).
+    assert!(fnv_game::oblivion_living_world::cure_vampirism_on_game(&mut g));
     assert!(!g.oblivion_scripts.is_vampire);
     assert_eq!(g.oblivion_world.vampirism.stage, VampirismStage::None);
     assert!(g.oblivion_world.vampirism.permanently_cured);
@@ -833,14 +875,6 @@ fn consolidated_canonical_apis_sync_vampirism_wayshrines_chapel_and_gates() {
     advance_disease_hours(&mut g.oblivion_world.vampirism, 10.0, true);
     assert_eq!(g.oblivion_world.vampirism.stage, VampirismStage::None, "permanently cured blocks re-infection");
 
-    // 2. Canonical Wayshrine prayer syncs both KnightsOfTheNineState and WayshrineTracker.
-    assert!(matches!(
-        pray_wayshrine_on_game(&mut g, WayshrineDeity::TiberSeptim),
-        WayshrineOutcome::Prayed { deity: WayshrineDeity::TiberSeptim, total_prayed: 1, pilgrimage_completed: false }
-    ));
-    assert!(g.oblivion_world.wayshrines.has_visited(NineDivine::Talos));
-    assert!(g.oblivion_world.dlc.knights.prayed_wayshrines.contains(&WayshrineDeity::TiberSeptim));
-
     // 3. Canonical Chapel Altar blocks on crime_gold > 0 (UESP Oblivion:Chapels).
     report_crime(&mut g, CrimeKind::Assault, 0, None);
     assert!(matches!(
@@ -849,12 +883,9 @@ fn consolidated_canonical_apis_sync_vampirism_wayshrines_chapel_and_gates() {
     ));
 
     // 4. OP_CLOSE_CURRENT_OBLIVION_GATE disables gate and returns player to Cyrodiil anchor.
-    let cyrodiil_cell = FormId(0x0000_9001);
-    let plane_cell = FormId(0x0000_9002);
-    let gate_ref = FormId(0x0000_9003);
     g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(cyrodiil_cell);
     g.world.get(FormId::PLAYER_REF).unwrap().pos = [123.0, 456.0, 78.0];
-    assert!(enter_oblivion_gate_on_game(&mut g, gate_ref, WRLD_OBLIVION_RD001, Some(plane_cell), [0.0, 0.0, 0.0]));
+    assert!(enter_oblivion_gate_on_game(&mut g, gate_ref, plane_world, Some(plane_cell), [0.0, 0.0, 0.0]));
     assert_eq!(g.world.peek(FormId::PLAYER_REF).unwrap().cell, Some(plane_cell));
 
     g.call_function(&make_ctx(obl::OP_CLOSE_CURRENT_OBLIVION_GATE, None), &[]);
@@ -1073,7 +1104,10 @@ fn ess_save_listed_by_fnv_save_and_converted_to_restorable_game_snapshot() {
 
     assert!(conv.thumbnail_png.starts_with(b"\x89PNG\r\n\x1a\n"));
     assert_eq!(conv.report.quests_applied, 1);
-    assert_eq!(conv.report.quest_vars_applied, 1);
+    // Raw .ess CHANGE_QUST_SCRIPT_VARS segments lack verified declared slot identity,
+    // and this fixture attaches no declaring quest script, so locals stay unresolved (B131).
+    assert_eq!(conv.report.quest_vars_applied, 0);
+    assert_eq!(conv.report.quest_vars_unresolved, 1);
     assert_eq!(conv.report.player_items_applied, 1);
     assert_eq!(conv.report.player_factions_applied, 1);
     assert_eq!(conv.report.player_spells_applied, 1);
@@ -1215,3 +1249,39 @@ fn real_oblivion_esm_decodes_all_1228_qsta_targets_ctdt_and_pkdt_cast_magic() {
     assert!(targets20[0].shown, "MQ02 target (Jauffre) must be shown at stage 20");
     assert!(!g.oblivion_scripts.quest_updates.is_empty(), "MQ02 stage 20 must emit Quest Updated banner");
 }
+
+#[test]
+fn translated_chargen_quest_uses_configured_modal_policy() {
+    let id = FormId(0x7312);
+    for modal in [false, true] {
+        let mut quest = sub(b"EDID", b"PrismRoute\0");
+        quest.extend(sub(b"FULL", b"Le prisme vert\0"));
+        quest.extend(sub(b"DATA", &[0, 23]));
+        quest.extend(sub(b"INDX", &17i16.to_le_bytes()));
+        quest.extend(sub(b"QSDT", &[0]));
+        quest.extend(sub(b"CNAM", b"La lampe brille.\0"));
+        let group = grup_top(b"QUST", &rec(b"QUST", id.0, 0, &quest, true), true);
+        let (data, forms, refs) = build_game_data(true, &[group]);
+        let world = World::new(&forms, &refs, SimConfig::default());
+        let cfg = GameConfig {
+            modal_message_boxes: modal,
+            answer_ok_boxes: false,
+            ..Default::default()
+        };
+        let mut g = Game::new(&data, world, cfg);
+        assert!(g.start_chargen_quest(id));
+        assert!(g.oblivion_scripts.menu_requests.is_empty());
+        assert!(!g.in_menu());
+        assert!(g.set_stage(id, 17));
+        let update = g.oblivion_scripts.messages.last().expect("quest update");
+        assert!(update.text.contains("Le prisme vert"));
+        assert_eq!(update.is_box, modal);
+        assert_eq!(g.in_menu(), modal);
+    }
+}
+
+#[path = "oblivion_parity_fixes/generic_chargen_exit.rs"]
+mod generic_chargen_exit;
+
+#[path = "oblivion_parity_fixes/t147b_tests.rs"]
+mod t147b_tests;

@@ -21,14 +21,48 @@ macro_rules! eprintln {
     }};
 }
 
+#[doc(hidden)]
+#[inline(never)]
+pub(crate) fn __nvf_log(level: bevy::log::Level, args: std::fmt::Arguments<'_>) {
+    match level {
+        bevy::log::Level::ERROR => bevy::log::error!("{args}"),
+        bevy::log::Level::WARN => bevy::log::warn!("{args}"),
+        bevy::log::Level::INFO => bevy::log::info!("{args}"),
+        bevy::log::Level::DEBUG => bevy::log::debug!("{args}"),
+        bevy::log::Level::TRACE => bevy::log::trace!("{args}"),
+    }
+}
+
+macro_rules! __nvf_fast_log_info {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::INFO, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_warn {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::WARN, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_debug {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::DEBUG, ::core::format_args!($($arg)+))
+    };
+}
+macro_rules! __nvf_fast_log_error {
+    ($($arg:tt)+) => {
+        $crate::__nvf_log(::bevy::log::Level::ERROR, ::core::format_args!($($arg)+))
+    };
+}
+pub(crate) use {__nvf_fast_log_info, __nvf_fast_log_warn, __nvf_fast_log_debug, __nvf_fast_log_error};
+
 pub mod after_combat;
 pub mod armwrestle;
 pub mod armwrestle_coop;
 pub mod drink_coop;
 pub mod drink_contest;
 pub mod drink_world;
-pub mod mem_status;
-pub mod game_files;
+pub use nvf_play_core::mem_status;
+pub use nvf_play_core::game_files;
 pub mod activate;
 pub mod visual_root_cache;
 pub mod aid;
@@ -37,7 +71,7 @@ pub mod touch_action_presentation;
 pub mod touch_movement;
 pub mod ambient;
 pub mod audio_decide;
-pub mod audio_probe;
+pub use nvf_play_core::audio_probe;
 pub mod audio_out;
 pub mod bindings;
 pub mod blocking;
@@ -51,21 +85,21 @@ pub mod combat;
 pub mod remote_shot;
 pub mod compass;
 pub mod compass_strip;
-pub mod clipboard;
+pub use nvf_play_core::clipboard;
 pub mod codemod_p2a;
 pub mod codemods;
 pub mod codemod_p2b;
-pub mod codemod_p2b1;
+pub use nvf_play_core::codemod_p2b1;
 pub mod codemod_p2c;
 pub mod codemod_p2c1;
 pub mod codemod_p2d;
-pub mod codemod_p3a;
-pub mod codemod_p3_1_assets;
+pub use nvf_play_core::codemod_p3a;
+pub use nvf_play_core::codemod_p3_1_assets;
 pub mod codemod_p3b;
-pub mod codemod_p3c;
-pub mod codemod_p3e;
-pub mod codemod_p3f;
-pub mod codemod_p3g;
+pub use nvf_play_core::codemod_p3c;
+pub use nvf_play_core::codemod_p3e;
+pub use nvf_play_core::codemod_p3f;
+pub use nvf_play_core::codemod_p3g;
 pub mod codemod_p3h;
 pub mod codemod_audio_live;
 pub mod codemod_p4a;
@@ -107,8 +141,8 @@ pub mod dialogue_menu;
 pub mod dialogue_device;
 pub mod dialogue_touch;
 pub mod dialogue_split;
-pub mod touch_safe_area;
-pub mod touch_ui_options;
+pub use nvf_play_core::touch_safe_area;
+pub use nvf_play_core::touch_ui_options;
 pub mod difficulty;
 pub mod hardcore;
 pub mod dismember;
@@ -122,7 +156,7 @@ pub mod emotes;
 pub mod fade;
 pub mod drowning;
 pub mod falls;
-pub mod file_bytes;
+pub use nvf_play_core::file_bytes;
 pub mod key_repeat;
 pub mod observe_job;
 pub mod query_job;
@@ -130,14 +164,13 @@ pub mod swing_traps;
 pub mod flashlight;
 pub mod free_cam;
 pub mod script_camera;
-pub mod camera_path;
+pub use nvf_play_core::camera_path;
 pub mod photo_folder;
 pub mod photo_lights;
 pub mod photo_path;
 pub mod photo_path_tab;
 pub mod photo_mode;
 pub mod live_tool;
-pub mod tool_kit;
 pub mod shake;
 pub mod sprint;
 pub mod game_start;
@@ -161,7 +194,7 @@ pub mod marker_added;
 pub mod vanity;
 pub mod grenade_indicator;
 pub mod hud_needs;
-pub mod hud_probe;
+pub use nvf_play_core::hud_probe;
 pub mod hud_target;
 pub mod aim_assist;
 pub mod knockouts;
@@ -190,7 +223,7 @@ pub mod casino_hud;
 pub mod poker_tables;
 pub mod menu;
 pub mod menu_shapes;
-pub mod mod_log;
+pub use nvf_play_core::mod_log;
 pub mod gas_traps;
 pub mod grass_fire;
 pub mod mines;
@@ -201,7 +234,7 @@ pub mod moved;
 pub mod music;
 pub mod occlusion;
 pub mod oblivion_audio;
-pub mod os_key_layout;
+pub use nvf_play_core::os_key_layout;
 pub mod pad;
 pub mod full_screen_key;
 pub mod pause;
@@ -209,7 +242,7 @@ pub mod vector_font;
 pub mod vector_hud;
 pub mod vector_menu;
 pub mod graphics_resume;
-pub mod perf_probe;
+pub use nvf_play_core::perf_probe;
 pub mod phys;
 pub mod phys_load;
 pub mod phys_rate;
@@ -251,7 +284,7 @@ pub mod settings_menu;
 pub mod settings_view;
 pub mod start_menu;
 pub mod sim;
-pub mod space;
+pub use nvf_play_core::space;
 pub mod stance;
 pub mod terminal;
 pub mod tiles;
@@ -264,7 +297,7 @@ pub mod test_aid;
 pub use test_aid::melee_knockback::MeleeKnockbackAid;
 pub use test_aid::{drives_run, AidPad, MEASURING_AIDS};
 pub mod sfx;
-pub mod start_read;
+pub use nvf_play_core::start_read;
 pub mod sneak_gauges;
 pub mod sound_cover;
 pub mod sound_grid;
@@ -272,6 +305,7 @@ pub mod ui_colour;
 pub mod language;
 pub mod ui_sounds;
 pub mod stress;
+pub mod live_benchmark;
 pub mod vats_classic;
 pub mod vats_mode;
 pub mod kill_cam;
@@ -668,7 +702,6 @@ impl Plugin for PlayPlugin {
             .add_plugins((sim::SimPlugin, phys::PhysPlugin, player::PlayerPlugin, activate::ActivatePlugin, menu::MenuPlugin, dropped::DroppedPlugin, moved::MovedPlugin, pause::PausePlugin, wait::WaitPlugin, flashlight::FlashlightPlugin))
             .add_plugins((script::ScriptPlugin, codemod_p2a::CodemodPhase2aPlugin, codemod_audio_live::CodemodAudioLivePlugin, hitvol::HitVolumePlugin, combat::CombatPlugin, oblivion_audio::OblivionAudioPlugin, bullet_snap::BulletSnapPlugin, sfx::SfxPlugin, music::MusicPlugin, ambient::AmbientPlugin))
             .add_plugins((radio::RadioPlugin, voice::VoicePlugin, holotape::HolotapePlugin, loading::LoadingPlugin, dialogue_look::DialogueLookPlugin, hud::HudPlugin, compass::CompassPlugin))
-            .add_plugins(coop_voice::CoopVoicePlugin)
             .add_plugins((world_sounds::WorldSoundsPlugin, effect_sounds::EffectSoundsPlugin, reticle::ReticlePlugin, quick_loot::QuickLootPlugin, xp_meter::XpMeterPlugin, radiation::RadiationPlugin, borders::BordersPlugin))
             .add_plugins((ui_sounds::UiSoundsPlugin, pad::PadPlugin, key_repeat::KeyRepeatPlugin, rumble::RumblePlugin, shake::ShakePlugin, script_input::ScriptInputPlugin, aim_assist::AimAssistPlugin))
             .add_plugins(script_switches::ScriptSwitchesPlugin)

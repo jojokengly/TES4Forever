@@ -357,18 +357,18 @@ pub struct ProfilePlugin;
 impl Plugin for ProfilePlugin {
     fn build(&self, app: &mut App) {
         if std::env::var("NVF_PLAY_TEST_ACTOR_NO_SHADOWS").is_ok_and(|v| v == "1") {
-            info!("test aid NVF_PLAY_TEST_ACTOR_NO_SHADOWS: actors cast no shadows");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_ACTOR_NO_SHADOWS: actors cast no shadows");
             app.add_systems(Last, actors_cast_no_shadows);
         }
         if counts_on() {
-            info!("test aid NVF_PLAY_TEST_PROFILE_COUNTS: physics refresh and AI counts every {} s", interval().unwrap_or(COUNTS_SECONDS));
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PROFILE_COUNTS: physics refresh and AI counts every {} s", interval().unwrap_or(COUNTS_SECONDS));
             // The library counters count only from here, like `ai_count`.
             fnv_nav::path::probe::enable();
             fnv_ai::apart::probe::enable();
             app.add_systems(Last, report_counts);
         }
         let Some(every) = interval() else { return };
-        info!("test aid NVF_PLAY_TEST_PROFILE: a span profile every {every} s");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PROFILE: a span profile every {every} s");
         // GPU time per render pass (timestamp queries, Vulkan and DX12): `profile gpu:`.
         crate::graphics::ensure_render_diagnostics(app);
         app.insert_resource(ProfileWindow { every, ..default() }).init_resource::<AssetChanges>().init_resource::<ChangedAssets>().add_systems(
@@ -419,7 +419,7 @@ impl Plugin for ProfilePlugin {
                     return;
                 }
                 *last = Some(now);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "profile batches: {}; {}; {}; {}; {}; transparent {} views, {} sorted draws",
                     batches("shadow", &shadow),
                     batches("opaque", &opaque),
@@ -578,7 +578,7 @@ fn report_particles(time: Res<Time<Real>>, mut c: ResMut<ParticleCull>) {
     if c.since < c.every {
         return;
     }
-    info!("{}", particles_line(c.frames, c.published, c.culled));
+    crate::__nvf_fast_log_info!("{}", particles_line(c.frames, c.published, c.culled));
     *c = ParticleCull { every: c.every, ..default() };
 }
 
@@ -604,7 +604,7 @@ fn report_streaming(time: Res<Time<Real>>, mut w: ResMut<StreamingWindow>) {
     }
     let c = nvf_play::perf_probe::take();
     let per = |n: u64| n as f64 / f64::from(w.frames.max(1));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile streaming: {} frames; per frame: terrain {:.2} plans ({:.2} empty), {:.4} ms, {:.1} quadrants, {:.2} jobs; model cache {:.2} lookups, {:.2} keys, {:.3} new, {:.2} us locked; ground {:.2} queries, {:.1} triangles, {:.1} in window, {:.2} hits; physics plans {:.2} ({:.3} non-empty); draw distance {:.3} passes ({:.3} full), {:.1} meshes, {:.2} inserts; wireframe {:.2} syncs, {:.1} cells, {:.2} redrawn",
         w.frames,
         per(c[0]),
@@ -651,7 +651,7 @@ fn report_audio(time: Res<Time<Real>>, mut w: ResMut<AudioWindow>) {
     }
     let c = nvf_play::audio_probe::take();
     let p = |i: usize| c[i] as f64 / f64::from(w.frames.max(1));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile audio: {} frames; per frame: ambient {:.3} passes, {:.2} loops, {:.2} sounding, {:.2} compares, {:.5} ms, {:.4} stops; grid {:.3} queries, {:.2} buckets, {:.2} out, sort {:.5} ms; split {:.3} merges, {:.2} theirs, {:.5} ms; cover {:.3} scans, {:.2} notes, {:.3} expired, {:.5} ms, {:.3} noted; queue {:.3} drains, {:.3} requests, {:.4} full, most {}",
         w.frames,
         p(0), p(1), p(2), p(3), p(4) / 1e6, p(5),
@@ -685,7 +685,7 @@ fn report_hud(time: Res<Time<Real>>, mut w: ResMut<HudWindow>) {
     let f = f64::from(w.frames.max(1));
     let p = |i: usize| c[i] as f64 / f;
     let q = |i: usize| r[i] as f64 / f;
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile hud: {} frames; per frame: subtitles {:.3} builds ({:.3} redraw check, {:.3} tiles), {:.2} lines, {:.2} heard, {:.2} strings, {:.1} bytes, {:.5} ms, {:.4} changed; needs {:.3} passes, {:.2} strings, {:.1} bytes, {:.5} ms, {:.4} changed; choices {:.3} passes, {:.2} labels, {:.1} bytes, {:.5} ms, {:.4} changed; ui cache {:.4} ranges, {:.2} scanned, {:.2} own, {:.2} out, {:.5} ms, most {}",
         w.frames,
         p(0), p(1), p(2), p(3), p(4), p(5), p(6), p(7) / 1e6, p(8),
@@ -717,7 +717,7 @@ fn report_lamps(time: Res<Time<Real>>, mut w: ResMut<LampWindow>) {
     }
     let c = crate::lamp_probe::take();
     let per = |n: u64| n as f64 / f64::from(w.frames.max(1));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile lamps: {} frames; per frame: fixtures {:.3} runs ({:.3} after new fixtures), {:.2} lamps, {:.3} searches, {:.1} visits, {:.3} matched, {:.1} present, {:.4} ms; room probes {:.3} passes, {:.3} refills, {:.3} discarded, {:.1} lamps, reach {:.5} ms, inputs {:.5} ms; split {:.4} classes, {:.1} runs in, {:.1} out, {:.5} ms; slots {:.2} rebuilds, {:.4} changes, {:.2} lamps",
         w.frames,
         per(c[0]),
@@ -763,7 +763,7 @@ fn report_anims(time: Res<Time<Real>>, mut w: ResMut<AnimWindow>) {
     }
     let c = crate::anim_probe::take();
     let p = |i: usize| c[i] as f64 / f64::from(w.frames.max(1));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile anims: {} frames; per frame: materials {:.2} poses, {:.2} names ({:.1} bytes), {:.2} searches, {:.1} nodes, {:.2} misses, {:.3} look-again; jumps {:.2} updates, {:.1} tracked, {:.4} events; paths {:.3} runs, {:.1} actors, {:.2} overridden, {:.1} bytes copied, {:.4} changed; state {:.1} paths ({:.0} bytes), {:.1} hits; poses {:.2} publishes, {:.1} rigs, {:.0} bytes, {:.5} ms; groups {:.3} asked, {:.3} named ({:.1} bytes), {:.3} repeats, {:.3} keys ({:.1} bytes), {:.3} hits, {:.3} already",
         w.frames,
         p(0), p(1), p(2), p(3), p(4), p(5), p(6),
@@ -799,7 +799,7 @@ fn report_codemods(time: Res<Time<Real>>, mut w: ResMut<CodemodWindow>) {
     }
     let c = crate::codemod_probe::take();
     let p = |i: usize| c[i] as f64 / f64::from(w.frames.max(1));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile codemods: {} frames; per frame: weather {:.3} passes, {:.2} layers, {:.3} override, {:.4} refresh, {:.4} phase-only, {:.5} ms; sky {:.3} passes, {:.4} changed, {:.5} ms; anim {:.3} passes, {:.2} handles; props {:.3} passes, {:.2} handles; rigs {:.3} resolves, {:.2} compared, {:.2} live, {:.4} misses, {:.5} ms; binds {:.4}, reuse {:.3}, anim {:.5} ms; bars {:.3} updates, {:.3} label writes, {:.3} same, {:.4} spawned, {:.4} removed; texts {:.3} updates, {:.3} same; ui text changed {:.3}",
         w.frames,
         p(0), p(1), p(2), p(3), p(4), p(5) / 1e6,
@@ -1027,7 +1027,7 @@ fn report_change_sources(w: Res<ProfileWindow>, mut changed: ResMut<ChangedAsset
     let frames = f64::from(c.frames.max(1));
     let items = |m: &HashMap<(&'static str, String), u32>| m.iter().map(|((s, d), n)| (*s, d.clone(), *n)).collect::<Vec<_>>();
     let types: Vec<String> = c.other_types.iter().map(|(t, n)| format!("{t} {:.2}", *n as f64 / frames)).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile change sources: per frame: meshes changed: {}; game materials changed: {}; other material types changed: {}",
         sources_text(&items(&c.meshes), frames, 6),
         sources_text(&items(&c.materials), frames, 6),
@@ -1072,7 +1072,7 @@ fn actors_cast_no_shadows(
         }
     }
     if *marked / 100 != before / 100 || (before == 0 && *marked > 0) {
-        info!("test aid NVF_PLAY_TEST_ACTOR_NO_SHADOWS: {} actor meshes cast no shadows, {} rigs", *marked, rigs.iter().count());
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_ACTOR_NO_SHADOWS: {} actor meshes cast no shadows, {} rigs", *marked, rigs.iter().count());
     }
 }
 
@@ -1114,9 +1114,9 @@ fn report(
             );
             if loading.as_deref().is_some_and(nvf_play::loading::Loading::unseen_frames) {
                 // Not seen: kept apart from the hitches (`profile hitch (behind a loading screen):`).
-                info!("{}", line.replacen("profile hitch:", "profile hitch (behind a loading screen):", 1));
+                crate::__nvf_fast_log_info!("{}", line.replacen("profile hitch:", "profile hitch (behind a loading screen):", 1));
             } else {
-                info!("{line}");
+                crate::__nvf_fast_log_info!("{line}");
             }
         }
     }
@@ -1132,7 +1132,7 @@ fn report(
     let cpu = process_cpu_secs();
     let cpu_ms = cpu.zip(w.cpu_at).map(|(now, at)| (now - at) * 1000.0 / frames);
     let text = line(w.since, w.frames, w.frame_secs, &totals, frames);
-    info!("{}", match cpu_ms {
+    crate::__nvf_fast_log_info!("{}", match cpu_ms {
         Some(c) => text.replacen(" ms; ", &format!(" ms, cpu {c:.1} ms a frame; "), 1),
         None => text,
     });
@@ -1144,7 +1144,7 @@ fn report(
             mats.insert(m.0.id());
         }
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile scene: {} mesh entities ({visible} visible, {} moved this frame), {} distinct meshes, {} distinct materials in use ({} material assets){}",
         meshes.iter().count(),
         moved.iter().count(),
@@ -1172,7 +1172,7 @@ fn report(
         shown += usize::from(inherited.get());
         bare += usize::from(!mesh && !children);
     }
-    info!("profile visibility: {with_vis} entities with visibility ({shown} not hidden), {bare} with neither a mesh nor children");
+    crate::__nvf_fast_log_info!("profile visibility: {with_vis} entities with visibility ({shown} not hidden), {bare} with neither a mesh nor children");
     // Transforms written this frame (each makes its tree dirty for propagation), how many
     // of them carry a mesh, the most common names, and how many ended where they were.
     let mut names: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -1187,20 +1187,20 @@ fn report(
     let mut top: Vec<(String, usize)> = names.into_iter().collect();
     top.sort_by_key(|t| std::cmp::Reverse(t.1));
     let top: Vec<String> = top.iter().take(8).map(|(n, c)| format!("{n} {c}")).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile transforms: {changed} of {} written this frame ({with_mesh} with a mesh; {unmoved} not yet propagated), most: {}",
         transforms.iter().count(),
         top.join(", ")
     );
-    info!("profile shadows: casters per cascade, nearest first: {}", shadows.join("; "));
+    crate::__nvf_fast_log_info!("profile shadows: casters per cascade, nearest first: {}", shadows.join("; "));
     let per = |n: u64| n as f64 / frames;
     let o = std::mem::take(&mut *OUTFITS.lock().unwrap_or_else(|e| e.into_inner()));
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile outfits: {} NPCs spawned ({} simulation equipment, {} record fallback); {} follow_inventory replacements ({:.2} ms)",
         o.equipment + o.record, o.equipment, o.record, o.replacements, o.replacement_ms
     );
     let c = std::mem::take(&mut *changes);
-    info!(
+    crate::__nvf_fast_log_info!(
         "profile changes: per frame: meshes {:.1} made {:.1} changed {:.1} dropped ({:.2} MB of vertices), images {:.1} made {:.1} changed {:.1} dropped ({:.2} MB of pixels), materials {:.1} made {:.1} changed {:.1} dropped",
         per(c.counts[0][0]),
         per(c.counts[0][1]),
@@ -1224,7 +1224,7 @@ fn report(
     gpu.sort_by(|a, b| b.1.total_cmp(&a.1));
     if !gpu.is_empty() {
         let listed: Vec<String> = gpu.iter().take(if std::env::var_os("NVF_PLAY_TEST_PROFILE_ENCODERS").is_some() { 80 } else { 16 }).map(|(k, ms)| format!("{k} {ms:.2}")).collect();
-        info!("profile gpu: ms a frame: {}", listed.join(", "));
+        crate::__nvf_fast_log_info!("profile gpu: ms a frame: {}", listed.join(", "));
     }
     *w = ProfileWindow { every: w.every, cpu_at: cpu, reports: w.reports.wrapping_add(1), ..default() };
 }
@@ -1254,13 +1254,13 @@ fn report_counts(time: Res<Time<Real>>, phys: Option<Res<nvf_play::phys::PhysSta
         let now = p.world.refresh_stats();
         // A new world starts its counts again.
         let before = if now.refreshes < w.phys.refreshes || now.marks.iter().zip(&w.phys.marks).any(|(a, b)| a < b) { fnv_phys::RefreshStats::default() } else { w.phys };
-        info!("{}", phys_refresh_line(secs, frames, &now, &before, p.world.standalone_hit_volumes()));
+        crate::__nvf_fast_log_info!("{}", phys_refresh_line(secs, frames, &now, &before, p.world.standalone_hit_volumes()));
         w.phys = now;
     }
     let nav = fnv_nav::path::probe::searches();
     let apart = fnv_ai::apart::probe::separations();
     let ai: [u64; AI_COUNTS] = std::array::from_fn(|i| AI[i].load(Relaxed));
-    info!("{}", ai_counts_line(secs, frames, (nav.0 - w.nav.0, nav.1 - w.nav.1), (apart.0 - w.apart.0, apart.1 - w.apart.1, apart.2 - w.apart.2), &std::array::from_fn(|i| ai[i] - w.ai[i])));
+    crate::__nvf_fast_log_info!("{}", ai_counts_line(secs, frames, (nav.0 - w.nav.0, nav.1 - w.nav.1), (apart.0 - w.apart.0, apart.1 - w.apart.1, apart.2 - w.apart.2), &std::array::from_fn(|i| ai[i] - w.ai[i])));
     *w = CountsWindow { phys: w.phys, nav, apart, ai, ..default() };
 }
 

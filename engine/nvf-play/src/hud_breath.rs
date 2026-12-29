@@ -275,6 +275,15 @@ enum Read {
     Missing,
 }
 
+fn load_model(data: &GameData, oblivion: bool) -> Option<Result<MeterModel, String>> {
+    if oblivion {
+        return None;
+    }
+    Some(data.read(MODEL).ok_or_else(|| "not found".to_string()).and_then(|bytes| {
+        nvf_assets::guard::guarded(|| MeterModel::read(&bytes, &data.schema))
+    }))
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
@@ -309,13 +318,11 @@ fn draw(
             return;
         }
         let Some(data) = data.as_deref() else { return };
-        let model = data.read(MODEL).ok_or_else(|| "not found".to_string()).and_then(|bytes| {
-            nvf_assets::guard::guarded(|| MeterModel::read(&bytes, &data.schema))
-        });
+        let Some(model) = load_model(data, nvf_assets::data::oblivion_game()) else { return };
         let model = match model {
             Ok(m) => m,
             Err(e) => {
-                warn!("hud: no breath meter: {MODEL}: {e}");
+                crate::__nvf_fast_log_warn!("hud: no breath meter: {MODEL}: {e}");
                 *read = Some(Read::Missing);
                 return;
             }
@@ -348,7 +355,7 @@ fn draw(
             spawn_pieces(p, &model, place, amber(255.0), &mut read_texture, |piece| MeterPiece(piece.node.clone(), false), |_| true);
             spawn_vector(p, amber(255.0));
         });
-        info!("hud: breath meter read: {} pieces, sequence {:.3} s", model.pieces.len(), model.length);
+        crate::__nvf_fast_log_info!("hud: breath meter read: {} pieces, sequence {:.3} s", model.pieces.len(), model.length);
         *read = Some(Read::Model(model));
         return;
     }
@@ -370,7 +377,7 @@ fn draw(
         vis.set_if_neq(show(on && piece.1 == sharp));
     }
     if *last != Some(lit) {
-        debug!("hud: breath meter {lit} ticks lit (breath {:.1} of {:.1} s)", b.breath.left, b.rules.seconds);
+        crate::__nvf_fast_log_debug!("hud: breath meter {lit} ticks lit (breath {:.1} of {:.1} s)", b.breath.left, b.rules.seconds);
         *last = Some(lit);
     }
 }
@@ -408,5 +415,32 @@ mod tests {
         let k = [(0.0, true), (0.5, true), (16.0 / 30.0, false)];
         assert!(shown_at(&k, time_at(0.01, len)));
         assert!(!shown_at(&k, time_at(0.0, len)));
+    }
+
+    #[test]
+    fn oblivion_skips_fnv_breath_meter_lookup() {
+        struct EmptyDir(std::path::PathBuf);
+        impl Drop for EmptyDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.0);
+            }
+        }
+        let root = (0..1000u32)
+            .find_map(|n| {
+                let p = std::env::temp_dir().join(format!("nvf-breath-test-{}-{n}", std::process::id()));
+                match std::fs::create_dir(&p) {
+                    Ok(()) => Some(EmptyDir(p)),
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => None,
+                    Err(e) => panic!("create temp dir {}: {e}", p.display()),
+                }
+            })
+            .expect("unique temp dir");
+        let vfs = fnv_vfs::Vfs::open(&root.0, &[]).unwrap();
+        let schema_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+        let schema = fnv_nif::Schema::load_dir(&schema_root).unwrap();
+        let data = GameData::new(std::sync::Arc::new(vfs), std::sync::Arc::new(schema));
+
+        assert!(load_model(&data, true).is_none(), "Oblivion must skip FNV breath meter NIF lookup");
+        assert_eq!(load_model(&data, false).map(|r| r.err()), Some(Some("not found".to_string())), "FNV/FO3 must still attempt breath meter NIF lookup");
     }
 }

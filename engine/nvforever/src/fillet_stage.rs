@@ -180,7 +180,7 @@ fn stage(
         }
         out.on = false;
         out.prompts = [None; 5];
-        info!("fillet stage: left the table {:#010X}", t.knife);
+        crate::__nvf_fast_log_info!("fillet stage: left the table {:#010X}", t.knife);
     }
     if let Some(t) = staged.table.as_mut().filter(|t| t.leaving.is_some()) {
         // The exit clip over the base pose, where the table was.
@@ -194,7 +194,7 @@ fn stage(
         let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
         let mut clip = |name: &str| ctx.clip(&format!("{DIR}{name}.kf"));
         let Some(ready) = clip("ready") else {
-            warn!("fillet stage: {DIR}ready.kf does not load: the table stays flat");
+            crate::__nvf_fast_log_warn!("fillet stage: {DIR}ready.kf does not load: the table stays flat");
             staged.failed = Some(f.knife);
             return;
         };
@@ -211,7 +211,7 @@ fn stage(
         let anchor = pos(f.knife + 1).filter(|a| a.distance(knife) < 40.0).unwrap_or(knife - Vec3::Z * 20.0);
         let (pose_origin, camera_target, prompts) = table_nodes(&mut models);
         let knife_model = models.model(&format!("{DIR}playerknife.nif"));
-        info!("fillet stage: at the table {:#010X}, anchor {anchor:.1}, facing {:.0} degrees", f.knife, player.heading.to_degrees());
+        crate::__nvf_fast_log_info!("fillet stage: at the table {:#010X}, anchor {anchor:.1}, facing {:.0} degrees", f.knife, player.heading.to_degrees());
         staged.table = Some(Table {
             knife: f.knife,
             anchor,

@@ -66,19 +66,19 @@ impl QueryJob {
         let (set, steps) = match job {
             Ok(j) => j,
             Err(e) => {
-                warn!("NVF_PLAY_TEST_QUERIES {}: {e}", path.display());
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_QUERIES {}: {e}", path.display());
                 return None;
             }
         };
         let at = match std::env::var("NVF_PLAY_TEST_QUERIES_AT") {
             Ok(v) => v.trim().parse::<f32>().ok().filter(|s| *s >= 0.0).unwrap_or_else(|| {
-                warn!("NVF_PLAY_TEST_QUERIES_AT={v}: expected seconds; {DEFAULT_AT} instead");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_QUERIES_AT={v}: expected seconds; {DEFAULT_AT} instead");
                 DEFAULT_AT
             }),
             Err(_) => DEFAULT_AT,
         };
         let out = std::env::var_os("NVF_PLAY_TEST_QUERIES_OUT").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(format!("{set}.probes.json")), PathBuf::from);
-        info!("query job: {set}: {} steps from {}, the first at {at} s", steps.len(), path.display());
+        crate::__nvf_fast_log_info!("query job: {set}: {} steps from {}, the first at {at} s", steps.len(), path.display());
         let mut job = QueryJob::new(set, steps, at, out);
         job.save = std::env::var_os("NVF_PLAY_TEST_START_FOS").filter(|v| !v.is_empty()).map(PathBuf::from);
         Some(job)
@@ -107,7 +107,7 @@ impl QueryJob {
         };
         let mut obs = run_step(game, step);
         obs.insert("label".into(), json!(step.label));
-        debug!("query job: {} = {}", step.label, Json::Object(obs.clone()));
+        crate::__nvf_fast_log_debug!("query job: {} = {}", step.label, Json::Object(obs.clone()));
         self.observations.push(Json::Object(obs));
         self.next += 1;
         if self.next == self.steps.len() {
@@ -142,10 +142,10 @@ impl QueryJob {
         let rows = doc["rows"].as_array().map_or(0, Vec::len);
         let errors = doc["errors"].as_array().map_or(0, Vec::len);
         match written {
-            Ok(()) => info!("query job: {}: {} steps, {rows} rows, {errors} errors, written to {}", self.set, self.next, self.out.display()),
+            Ok(()) => crate::__nvf_fast_log_info!("query job: {}: {} steps, {rows} rows, {errors} errors, written to {}", self.set, self.next, self.out.display()),
             Err(e) => {
                 self.write_failed = true;
-                warn!("query job: {}: {}: {e}", self.set, self.out.display());
+                crate::__nvf_fast_log_warn!("query job: {}: {}: {e}", self.set, self.out.display());
             }
         }
     }
@@ -163,15 +163,15 @@ pub(crate) fn give_save(game: &mut Game<'_>, path: &std::path::Path, who: &str) 
     let (given, mut notes) = match given {
         Ok(g) => g,
         Err(e) => {
-            warn!("{who}: the save {}: {e}", path.display());
+            crate::__nvf_fast_log_warn!("{who}: the save {}: {e}", path.display());
             return json!({"error": e});
         }
     };
     let given: Vec<Json> = given.into_iter().filter(|g| !(g["kind"] == "place" && g["ref"] == "player")).collect();
     let errors = fnv_game::runner::apply_given_entries(game, &given);
-    info!("{who}: the save's state, {} entries, {} not applied", given.len(), errors.len());
+    crate::__nvf_fast_log_info!("{who}: the save's state, {} entries, {} not applied", given.len(), errors.len());
     for e in &errors {
-        debug!("{who}: save entry {}: {}", given[e["given"].as_u64().unwrap_or(0) as usize], e["error"]);
+        crate::__nvf_fast_log_debug!("{who}: save entry {}: {}", given[e["given"].as_u64().unwrap_or(0) as usize], e["error"]);
     }
     notes["given_errors"] = json!(errors);
     notes
@@ -184,10 +184,10 @@ pub fn exit_when_done(script: Res<crate::script::ScriptState>, mut exit: Message
     if !*told {
         *told = true;
         if job.write_failed {
-            warn!("query job: done, its document not written; quitting with an error");
+            crate::__nvf_fast_log_warn!("query job: done, its document not written; quitting with an error");
             exit.write(AppExit::error());
         } else {
-            info!("query job: done, quitting");
+            crate::__nvf_fast_log_info!("query job: done, quitting");
             exit.write(AppExit::Success);
         }
     }
@@ -199,7 +199,7 @@ pub fn report(mut exit: MessageReader<AppExit>, script: Res<crate::script::Scrip
         return;
     }
     if let Some(j) = script.query_job.as_ref().filter(|j| !j.finished) {
-        warn!("query job: {}: stopped after {} of {} steps (no document written)", j.set, j.next, j.steps.len());
+        crate::__nvf_fast_log_warn!("query job: {}: stopped after {} of {} steps (no document written)", j.set, j.next, j.steps.len());
     }
 }
 

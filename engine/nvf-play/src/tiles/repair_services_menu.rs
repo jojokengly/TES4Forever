@@ -534,7 +534,7 @@ pub(super) fn write_system(
     let open = services.as_ref().and_then(|s| s.0.as_ref());
     if open.is_some() && game.ui_files.is_some() && game.menu == Some(MENU_CODE) && !st.warned {
         if let Tiled::No(reason) = built(&game.ui_tree) {
-            warn!("{REPAIR_SERVICES_MENU} drawn by hand: {reason}");
+            crate::__nvf_fast_log_warn!("{REPAIR_SERVICES_MENU} drawn by hand: {reason}");
             st.warned = true;
         }
     }
@@ -569,7 +569,7 @@ pub(super) fn write_system(
     });
     mark_tiles(ui);
     if let (true, Some(s)) = (told, st.shown.as_ref()) {
-        info!("{}", describe(ui, s, st));
+        crate::__nvf_fast_log_info!("{}", describe(ui, s, st));
     }
 }
 
@@ -584,7 +584,7 @@ pub(super) fn after_update(mut script: ResMut<crate::script::ScriptState>, mut s
         return;
     }
     mark_tiles(&mut rt.game.ui_tree);
-    st.check_drawn(&rt.game.ui_tree, &mut |line| info!("{line}"));
+    st.check_drawn(&rt.game.ui_tree, &mut |line| crate::__nvf_fast_log_info!("{line}"));
 }
 
 // Module-owned provider: the same writer/order used by TilesPlugin, without

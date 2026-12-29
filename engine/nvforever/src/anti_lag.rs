@@ -233,7 +233,7 @@ impl Plugin for AntiLagPlugin {
         let driver = if enabled { world.get_resource::<RenderDevice>().and_then(|d| load(d.wgpu_device())) } else { None };
         match driver {
             Some(driver) => {
-                info!("latency reduction: AMD Anti-Lag (VK_AMD_anti_lag) available on {adapter}");
+                crate::__nvf_fast_log_info!("latency reduction: AMD Anti-Lag (VK_AMD_anti_lag) available on {adapter}");
                 app.insert_resource(driver);
                 app.sub_app_mut(RenderApp).insert_resource(driver);
             }
@@ -242,16 +242,16 @@ impl Plugin for AntiLagPlugin {
                 Ok(driver) if crate::dlss::frame_generation_on() => {
                     // Whether Streamline's Reflex runs is known after the DLSS loader's cleanup;
                     // the calls follow it (`nv_low_latency.rs` `ViaStreamline`).
-                    info!("latency reduction: NVIDIA Reflex through Streamline available on {adapter} (the direct VK_NV_low_latency2 calls only if Streamline's Reflex is not kept)");
+                    crate::__nvf_fast_log_info!("latency reduction: NVIDIA Reflex through Streamline available on {adapter} (the direct VK_NV_low_latency2 calls only if Streamline's Reflex is not kept)");
                     app.insert_resource(driver.clone());
                     app.sub_app_mut(RenderApp).insert_resource(driver);
                 }
                 Ok(driver) => {
-                    info!("latency reduction: NVIDIA low latency (VK_NV_low_latency2) available on {adapter}");
+                    crate::__nvf_fast_log_info!("latency reduction: NVIDIA low latency (VK_NV_low_latency2) available on {adapter}");
                     app.insert_resource(driver.clone());
                     app.sub_app_mut(RenderApp).insert_resource(driver);
                 }
-                Err(why) => info!("latency reduction: not available on {adapter}: no AMD Anti-Lag (its Vulkan driver has no VK_AMD_anti_lag) and no NVIDIA low latency ({why})"),
+                Err(why) => crate::__nvf_fast_log_info!("latency reduction: not available on {adapter}: no AMD Anti-Lag (its Vulkan driver has no VK_AMD_anti_lag) and no NVIDIA low latency ({why})"),
             },
         }
     }
@@ -334,7 +334,7 @@ fn log_switch(world: &World, mut said: Local<Option<bool>>) {
     *said = Some(on);
     let how = technique(world).unwrap_or("not available on this GPU");
     let why = if switch.by_frame_generation && !switch.on { ", with frame generation" } else { "" };
-    info!("latency reduction: {} ({how}{why})", if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("latency reduction: {} ({how}{why})", if on { "on" } else { "off" });
 }
 
 #[cfg(test)]

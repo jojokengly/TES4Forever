@@ -346,11 +346,11 @@ impl Intro {
     /// or an unattended run). Returns whether it was queued.
     fn ask(&mut self, film: FilmRequest) -> bool {
         if self.is_intro(&film.path) && self.intro_shown {
-            info!("film: {}: the intro film, shown before the opening already; not played again", film.path);
+            crate::__nvf_fast_log_info!("film: {}: the intro film, shown before the opening already; not played again", film.path);
             return false;
         }
         if !self.script_films {
-            info!("film: {}: not played in an unattended run (test aid NVF_PLAY_TEST_FILMS=1 plays it)", film.path);
+            crate::__nvf_fast_log_info!("film: {}: not played in an unattended run (test aid NVF_PLAY_TEST_FILMS=1 plays it)", film.path);
             return false;
         }
         self.queue.push_back(film);
@@ -449,7 +449,7 @@ fn begin_game(paused: &mut Paused, next: &mut NextState<PlayState>, console: Opt
     }
     paused.0 = false;
     next.set(PlayState::Playing);
-    info!("intro: the opening begins");
+    crate::__nvf_fast_log_info!("intro: the opening begins");
 }
 
 /// The intro is over (or there is none): the opening waits for the world's pipelines behind
@@ -491,7 +491,7 @@ fn open(
             OpeningStep::Cover => {
                 if !w.covered {
                     w.covered = true;
-                    info!("intro: {waiting} pipelines still compiling; the opening waits behind a loading screen");
+                    crate::__nvf_fast_log_info!("intro: {waiting} pipelines still compiling; the opening waits behind a loading screen");
                     commands.write_message(CoverRequest { to: None });
                 }
                 return;
@@ -499,14 +499,14 @@ fn open(
             OpeningStep::Begin { capped } => {
                 let secs = now - w.since;
                 if capped {
-                    warn!("intro: {waiting} pipelines not ready after {secs:.2} s; the opening goes on without them");
+                    crate::__nvf_fast_log_warn!("intro: {waiting} pipelines not ready after {secs:.2} s; the opening goes on without them");
                     if let Some(l) = loading.as_deref_mut() {
                         l.pipeline_cap_note = true;
                     }
                 } else if w.waited {
-                    info!("intro: pipeline gate passed after {secs:.2} s");
+                    crate::__nvf_fast_log_info!("intro: pipeline gate passed after {secs:.2} s");
                 } else {
-                    info!("intro: pipeline gate passed (none waited for)");
+                    crate::__nvf_fast_log_info!("intro: pipeline gate passed (none waited for)");
                 }
                 if w.covered {
                     w.uncovering = true;
@@ -527,7 +527,7 @@ fn open(
 fn resume_game(paused: &mut Paused, next: &mut NextState<PlayState>) {
     paused.0 = false;
     next.set(PlayState::Playing);
-    info!("film: the game goes on");
+    crate::__nvf_fast_log_info!("film: the game goes on");
 }
 
 /// The films scripts asked for (PlayBink, `UiRequests::films`), into the queue.
@@ -548,15 +548,15 @@ fn world_free(state: &State<PlayState>, paused: &Paused, loading: &crate::loadin
 fn start(mut asked: MessageReader<PlayIntro>, mut intro: ResMut<Intro>, mut commands: Commands, real: Res<Time<Real>>) {
     if let Some(a) = asked.read().last() {
         match &intro.film {
-            Some(f) => info!("intro: not built in (cargo feature intro-video); {f} is not played"),
-            None => info!("intro: none ({} is empty)", crate::game_start::INTRO_KEY),
+            Some(f) => crate::__nvf_fast_log_info!("intro: not built in (cargo feature intro-video); {f} is not played"),
+            None => crate::__nvf_fast_log_info!("intro: none ({} is empty)", crate::game_start::INTRO_KEY),
         }
         intro.intro_shown = true;
         intro.asked_frame = a.asked_frame;
         hold_opening(&mut intro, &mut commands, real.elapsed_secs_f64());
     }
     for f in std::mem::take(&mut intro.queue) {
-        info!("film: {}: not built in (cargo feature intro-video); the game goes on", f.path);
+        crate::__nvf_fast_log_info!("film: {}: not built in (cargo feature intro-video); the game goes on", f.path);
     }
 }
 
@@ -600,14 +600,14 @@ fn start(
         intro.intro_shown = true;
         intro.asked_frame = a.asked_frame;
         let Some(file) = intro.film.clone() else {
-            info!("intro: none ({} is empty)", crate::game_start::INTRO_KEY);
+            crate::__nvf_fast_log_info!("intro: none ({} is empty)", crate::game_start::INTRO_KEY);
             hold_opening(&mut intro, &mut commands, real.elapsed_secs_f64());
             return;
         };
         match open_film(data.as_deref(), &file) {
             Ok(x) => (Film::Intro, x),
             Err(e) => {
-                warn!("intro: {file}: {e}");
+                crate::__nvf_fast_log_warn!("intro: {file}: {e}");
                 hold_opening(&mut intro, &mut commands, real.elapsed_secs_f64());
                 return;
             }
@@ -628,15 +628,15 @@ fn start(
                     next.set(PlayState::Menu);
                     break (Film::Script(f), x);
                 }
-                Err(e) => info!("film: {}: {e}; the game goes on", f.path),
+                Err(e) => crate::__nvf_fast_log_info!("film: {}: {e}; the game goes on", f.path),
             }
         }
     };
     let (path, mut dec) = opened;
     let (w, h, frames, frame_us) = (dec.width(), dec.height(), dec.frame_count(), dec.frame_duration_us());
     match &film {
-        Film::Intro => info!("intro: playing {} ({w}x{h}, {frames} frames)", path.display()),
-        Film::Script(f) => info!(
+        Film::Intro => crate::__nvf_fast_log_info!("intro: playing {} ({w}x{h}, {frames} frames)", path.display()),
+        Film::Script(f) => crate::__nvf_fast_log_info!(
             "film: playing {} ({w}x{h}, {frames} frames, PlayBink{}{}{}{})",
             f.path,
             if f.interruptible { ", Esc ends it" } else { "" },
@@ -674,7 +674,7 @@ fn start(
                     }
                     Ok(None) => break,
                     Err(e) => {
-                        warn!("film: frame {i}: {e}");
+                        crate::__nvf_fast_log_warn!("film: frame {i}: {e}");
                         break;
                     }
                 }
@@ -693,7 +693,7 @@ fn start(
     // goes up in this one (ordered after the menu's choice): 0 when no frame of the world
     // showed between them (#6233).
     if let Some(asked) = asked {
-        info!("intro: black cover up {} frame(s) after New Game", frame.0.wrapping_sub(asked.asked_frame));
+        crate::__nvf_fast_log_info!("intro: black cover up {} frame(s) after New Game", frame.0.wrapping_sub(asked.asked_frame));
     }
     intro.playing = Some(Playing { frames: Mutex::new(rx), shared, image, size: Vec2::new(w as f32, h as f32), frame_secs: frame_us.max(1) as f64 / 1e6, frame_uploaded: false, started: None, waiting: None, sound: None, root, film });
 }
@@ -786,7 +786,7 @@ fn play(
         Film::Script(_) => ("film", "film.png"),
     };
     if let Some(t) = shot_at.filter(|t| elapsed >= f64::from(*t)) {
-        info!("{tag}: screenshot {shot} at {t} s");
+        crate::__nvf_fast_log_info!("{tag}: screenshot {shot} at {t} s");
         commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(shot));
         intro.shot_at = None;
         return;
@@ -800,9 +800,9 @@ fn play(
         return;
     }
     if skipped {
-        info!("{tag}: skipped at {elapsed:.1} s{}", if by_aid { " (test aid NVF_PLAY_TEST_INTRO_SKIP)" } else if asked && !pressed { " (co-op skip)" } else { "" });
+        crate::__nvf_fast_log_info!("{tag}: skipped at {elapsed:.1} s{}", if by_aid { " (test aid NVF_PLAY_TEST_INTRO_SKIP)" } else if asked && !pressed { " (co-op skip)" } else { "" });
     } else {
-        info!("{tag}: ended after {elapsed:.1} s");
+        crate::__nvf_fast_log_info!("{tag}: ended after {elapsed:.1} s");
     }
     if skipped {
         // The decoder stops; the sound fades out (#2217), or goes at once if it has made

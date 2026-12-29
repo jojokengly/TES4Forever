@@ -1,6 +1,20 @@
 use super::*;
+use nvf_assets::model::ReadyKey;
+use nvf_oblivion::landscape::{
+    distant_model, inherited_lod_grid, tile_cut_cells, DistantHost, DistantQueue,
+    DISTANT_STATIC_RADIUS,
+};
+use std::sync::Arc;
 
-pub(super) fn tiles(p: Vec2, reach: f32, o: Grid, gen_radius: i32) -> Vec<Chunk> {
+/// Main-thread time budget per frame for Oblivion distant VWD/static planning and spawning
+/// (paced by `StreamPace`, matching `full_detail::SPAWN_BUDGET` [design]).
+pub(super) const VWD_BUDGET_MS: f32 = 1.5;
+/// Maximum cells planned/committed per frame even when models are already cached.
+const MAX_CELLS_PER_FRAME: usize = 12;
+/// Maximum planned cells concurrently waiting on background worker model preparation.
+const MAX_WAITING_CELLS: usize = 16;
+
+pub(super) fn tiles(p: Vec2, reach: f32, o: Grid, gen_radius: i32, origins: &[Grid]) -> Vec<Chunk> {
     let mut tiles = Vec::new();
     // Schedule generated level-4 chunks around the camera so `lodgen` renders crisp
     // multi-texture near/mid terrain on Cyrodiil while level-32 tiles cover far horizons.
@@ -17,11 +31,9 @@ pub(super) fn tiles(p: Vec2, reach: f32, o: Grid, gen_radius: i32) -> Vec<Chunk>
             }
         }
     }
-    for x in (-96..96).step_by(32) {
-        for y in (-96..96).step_by(32) {
-            if square_distance(p, (x, y), 32) < reach.max(DEFAULT_FAR) {
-                tiles.push((32, x, y));
-            }
+    for &(x, y) in origins {
+        if square_distance(p, (x, y), 32) < reach.max(DEFAULT_FAR) {
+            tiles.push((32, x, y));
         }
     }
     tiles.sort_by(|&(la, x, y), &(lb, u, v)| {
@@ -30,27 +42,51 @@ pub(super) fn tiles(p: Vec2, reach: f32, o: Grid, gen_radius: i32) -> Vec<Chunk>
     tiles
 }
 
-/// Extends `full` with the 16 cells of every ready generated level-4 chunk overlapping
-/// an Oblivion level-32 tile so level-32 and generated level-4 terrain never Z-fight.
-pub(super) fn tile_cut(chunk: Chunk, full: &HashSet<Grid>, gen: Option<&GenState>) -> Option<HashSet<Grid>> {
-    if chunk.0 != 32 {
-        return None;
-    }
-    let gen = gen?;
-    if gen.ready.is_empty() {
-        return None;
-    }
-    let mut merged: Option<HashSet<Grid>> = None;
-    for &(gx, gy) in gen.ready.keys() {
-        if !in_chunk((gx, gy), chunk) {
+/// Only published fine meshes own coverage. Cached, pending and outgoing
+/// chunks cannot punch holes in the replacement surface.
+pub(super) fn tile_cut(chunk: Chunk, full: &HashSet<Grid>, terrain: &HashMap<Chunk, TerrainEntities>) -> Option<HashSet<Grid>> {
+    if chunk.0 != 32 { return None; }
+    let mut merged = None;
+    for (&(level, x, y), fine) in terrain {
+        if level != LEVEL || fine.generated_mask == 0 || !chunks_overlap((level, x, y), chunk) {
             continue;
         }
-        let set = merged.get_or_insert_with(|| full.clone());
-        for i in 0..CELLS {
-            set.insert(chunk_cell((gx, gy), i));
+        for cell in nvf_oblivion::landscape::generated_cells((x, y), fine.generated_mask) {
+            if in_chunk(cell, chunk) {
+                merged.get_or_insert_with(|| full.clone()).insert(cell);
+            }
         }
     }
     merged
+}
+
+/// Builds the sorted `TerrainKey::full` cut list for `chunk` directly without cloning the
+/// entire `full` `HashSet` on steady-state frames where `chunk`'s key is unchanged.
+pub(super) fn tile_cut_vec(
+    chunk: Chunk,
+    full: &HashSet<Grid>,
+    terrain: &HashMap<Chunk, TerrainEntities>,
+) -> Vec<Grid> {
+    tile_cut_cells(
+        chunk,
+        full,
+        terrain
+            .iter()
+            .filter(|&(&(level, x, y), fine)| {
+                level == LEVEL && fine.generated_mask != 0 && chunks_overlap((level, x, y), chunk)
+            })
+            .map(|(&(_, x, y), fine)| ((x, y), fine.generated_mask)),
+    )
+}
+
+/// A coarse entity may still carry the old cut while waiting for its rebuild
+/// budget. Keep the last fine mesh until every former cut has a replacement.
+pub(super) fn restored(
+    (_, x, y): Chunk, mask: u16, tile: Chunk, coarse: &TerrainEntities, full: &HashSet<Grid>,
+) -> bool {
+    nvf_oblivion::landscape::tile_restored(
+        (x, y), mask, (tile.1, tile.2), !coarse.entities.is_empty(), &coarse.key.full, full,
+    )
 }
 
 // TES4 ships bare NiTriStrips with separate per-tile diffuse and `_fn.dds` normal maps.
@@ -75,16 +111,29 @@ pub(super) fn texture(models: &mut ModelCtx, handle: &Handle<NifMaterial>, world
     }
 }
 
-#[derive(Default)]
+type CellItems = Vec<(String, bevy::math::Affine3A)>;
+
 pub(super) struct Distant {
-    centre: Option<Grid>,
-    full: HashSet<Grid>,
-    pending: std::collections::VecDeque<Grid>,
+    queue: DistantQueue<CellItems, ReadyKey, Arc<nvf_assets::PreparedModel>>,
     drawn: HashMap<Grid, Vec<Entity>>,
+    parent: Option<u32>,
+    parent_persistent: HashMap<Grid, Vec<u32>>,
+}
+
+impl Default for Distant {
+    fn default() -> Self {
+        Self {
+            queue: DistantQueue::new(MAX_CELLS_PER_FRAME, MAX_WAITING_CELLS),
+            drawn: HashMap::new(),
+            parent: None,
+            parent_persistent: HashMap::new(),
+        }
+    }
 }
 
 impl Distant {
     pub(super) fn clear(&mut self, commands: &mut Commands) {
+        let _ = self.queue.clear();
         despawn_all(
             commands,
             self.drawn.drain().flat_map(|(_, entities)| entities),
@@ -92,6 +141,7 @@ impl Distant {
         *self = Self::default();
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn update(
         &mut self,
         world: &WorldData,
@@ -100,119 +150,212 @@ impl Distant {
         commands: &mut Commands,
         root: Entity,
         models: &mut ModelCtx,
+        budget_ms: f32,
     ) {
-        if self.centre != Some(c) || &self.full != full {
-            self.centre = Some(c);
-            self.full.clone_from(full);
-            let p = Vec2::new(c.0 as f32 + 0.5, c.1 as f32 + 0.5) * CELL_SIZE;
-            let cells = crate::treelod::cells_within(p, DEFAULT_FAR);
-            self.drawn.retain(|&g, entities| {
-                if full.contains(&g) || square_distance(p, g, 1) >= DEFAULT_FAR {
-                    despawn_all(commands, entities.drain(..));
-                    return false;
-                }
-                true
-            });
-            self.pending = cells
-                .into_iter()
-                .filter(|g| !full.contains(g) && !self.drawn.contains_key(g))
-                .collect();
-        }
-        let physical = nvf_assets::authored::physical_pbr();
-        for _ in 0..12 {
-            let Some(g) = self.pending.pop_front() else {
-                break;
-            };
-            let entities = self.drawn.entry(g).or_default();
-            let refs = world
-                .grid_cell(g)
-                .into_iter()
-                .flat_map(|cell| &cell.refs)
-                .chain(world.persistent_by_grid.get(&g).into_iter().flatten());
-            let cell_dist = (g.0 - c.0).abs().max((g.1 - c.1).abs());
-            let allow_extended_stat = cell_dist <= nvf_oblivion::landscape::DISTANT_STATIC_RADIUS;
-            for &id in refs {
-                // Reject ordinary references before decoding their fields unless within
-                // the extended 11×11 distant static structure ring.
-                let Some((_, rec)) = fnv_world::fields::winner(world.lo, id) else {
-                    continue;
-                };
-                if rec.header.sig != *b"REFR" {
-                    continue;
-                }
-                let is_vwd = rec.header.flags & 0x8000 != 0;
-                if !is_vwd && !allow_extended_stat {
-                    continue;
-                }
-                let Some(p) = world.index.placement(world.lo, world.schema, id) else {
-                    continue;
-                };
-                if !world.enabled(&p, 0) || p.imposter || !p.draws_base_model() {
-                    continue;
-                }
-                let Some(base) = p
-                    .base
-                    .and_then(|id| fnv_world::placed::base_object(world.lo, world.schema, id))
-                else {
-                    continue;
-                };
-                let Some(raw_model) = base.model_path() else {
-                    continue;
-                };
-                let path = if is_vwd {
-                    if let Some(far) = nvf_oblivion::landscape::far_mesh(&raw_model)
-                        .filter(|fp| models.data.vfs.exists(fp))
-                    {
-                        far
-                    } else if allow_extended_stat
-                        && &base.sig == b"STAT"
-                        && !base.is_speedtree()
-                        && nvf_oblivion::landscape::distant_static_admits(
-                            cell_dist,
-                            base.bound_radius().unwrap_or(0.0),
-                            p.scale,
-                        )
-                        && models.data.vfs.exists(&raw_model)
-                    {
-                        raw_model
-                    } else {
+        if self.queue.centre().is_none() {
+            let lod_world = world.index.lod_world(world.world);
+            self.parent = (lod_world != world.world).then_some(lod_world);
+            if let Some(cell) = self
+                .parent
+                .and_then(|id| world.index.worldspaces.get(&id))
+                .and_then(|w| w.persistent_cell)
+                .and_then(|id| world.index.cells.get(&id))
+            {
+                for &id in &cell.refs {
+                    let Some((_, rec)) = fnv_world::fields::winner(world.lo, id) else {
+                        continue;
+                    };
+                    if rec.header.flags & fnv_world::placed::ref_flags::VISIBLE_WHEN_DISTANT == 0 {
                         continue;
                     }
-                } else if &base.sig == b"STAT"
-                    && !base.is_speedtree()
-                    && nvf_oblivion::landscape::distant_static_admits(
-                        cell_dist,
-                        base.bound_radius().unwrap_or(0.0),
-                        p.scale,
-                    )
-                    && models.data.vfs.exists(&raw_model)
-                {
-                    raw_model
-                } else {
-                    continue;
-                };
-                let Some(model) = models.model(&path) else {
-                    continue;
-                };
-                for s in &model.shapes {
-                    if models.materials.get(&s.material).is_some_and(|m| lod_surface_needs_matte(m, physical)) {
-                        if let Some(mut mat) = models.materials.get_mut(&s.material) {
-                            apply_lod_matte_surface(&mut mat, physical);
-                        }
+                    if let Some(p) = world.index.placement(world.lo, world.schema, id) {
+                        self.parent_persistent
+                            .entry(cell_of(p.position[0], p.position[1]))
+                            .or_default()
+                            .push(id);
                     }
-                }
-                let t = crate::world::ref_affine(&p) * model.root;
-                for s in &model.shapes {
-                    entities.push(spawn_entity(
-                        commands,
-                        root,
-                        s.mesh.clone(),
-                        s.material.clone(),
-                        Transform::from_matrix(Mat4::from(t * s.transform)),
-                        None,
-                    ));
                 }
             }
         }
+
+        struct LiveHost<'a, 'w, 's, 'm> {
+            world: &'a WorldData,
+            centre: Grid,
+            parent: Option<u32>,
+            parent_persistent: &'a HashMap<Grid, Vec<u32>>,
+            drawn: &'a mut HashMap<Grid, Vec<Entity>>,
+            commands: &'a mut Commands<'w, 's>,
+            root: Entity,
+            models: &'a mut ModelCtx<'m>,
+            physical: bool,
+            base_cache: HashMap<u32, Option<fnv_world::placed::BaseObject>>,
+            vfs_cache: HashMap<String, bool>,
+        }
+
+        impl DistantHost<CellItems, ReadyKey, Arc<nvf_assets::PreparedModel>>
+            for LiveHost<'_, '_, '_, '_>
+        {
+            fn horizon_cells(&mut self, centre: (i32, i32), far_radius: f32) -> Vec<(i32, i32)> {
+                let p = Vec2::new(centre.0 as f32 + 0.5, centre.1 as f32 + 0.5) * CELL_SIZE;
+                crate::treelod::cells_within(p, far_radius)
+            }
+
+            fn retire_drawn(&mut self, grid: (i32, i32)) {
+                if let Some(entities) = self.drawn.remove(&grid) {
+                    despawn_all(self.commands, entities);
+                }
+            }
+
+            fn plan_cell(&mut self, g: (i32, i32), _band: i32) -> (CellItems, Vec<ReadyKey>) {
+                let cell_dist = (g.0 - self.centre.0).abs().max((g.1 - self.centre.1).abs());
+                let mut items: CellItems = Vec::new();
+                let mut unique_paths: HashSet<String> = HashSet::new();
+                let mut pending_keys: Vec<ReadyKey> = Vec::new();
+                let active = self.world.grid_cell(g);
+                let inherited = inherited_lod_grid(self.parent, active.is_some());
+                let refs = active
+                    .into_iter()
+                    .flat_map(|cell| &cell.refs)
+                    .chain(self.world.persistent_by_grid.get(&g).into_iter().flatten())
+                    .map(|id| (id, false));
+                let parent_refs = inherited
+                    .and_then(|id| self.world.index.worldspaces.get(&id))
+                    .and_then(|w| w.grid.get(&g))
+                    .and_then(|id| self.world.index.cells.get(id))
+                    .into_iter()
+                    .flat_map(|cell| &cell.refs)
+                    .chain(
+                        inherited
+                            .and_then(|_| self.parent_persistent.get(&g))
+                            .into_iter()
+                            .flatten(),
+                    )
+                    .map(|id| (id, true));
+                for (&id, from_parent) in refs.chain(parent_refs) {
+                    let Some((_, rec)) = fnv_world::fields::winner(self.world.lo, id) else {
+                        continue;
+                    };
+                    if rec.header.sig != *b"REFR" {
+                        continue;
+                    }
+                    let is_vwd =
+                        rec.header.flags & fnv_world::placed::ref_flags::VISIBLE_WHEN_DISTANT != 0;
+                    if !is_vwd && (from_parent || cell_dist > DISTANT_STATIC_RADIUS) {
+                        continue;
+                    }
+                    let Some(p) = self.world.index.placement(self.world.lo, self.world.schema, id)
+                    else {
+                        continue;
+                    };
+                    if !self.world.enabled(&p, 0) || p.imposter || !p.draws_base_model() {
+                        continue;
+                    }
+                    let Some(base_id) = p.base else {
+                        continue;
+                    };
+                    let base_opt = self.base_cache.entry(base_id).or_insert_with(|| {
+                        fnv_world::placed::base_object(self.world.lo, self.world.schema, base_id)
+                    });
+                    let Some(base) = base_opt.as_ref() else {
+                        continue;
+                    };
+                    let Some(raw_model) = base.model_path() else {
+                        continue;
+                    };
+                    let vfs = &self.models.data.vfs;
+                    let vfs_cache = &mut self.vfs_cache;
+                    let Some(path) = distant_model(
+                        raw_model,
+                        is_vwd,
+                        &base.sig == b"STAT" && !base.is_speedtree(),
+                        cell_dist,
+                        base.bound_radius().unwrap_or(0.0),
+                        p.scale,
+                        |path| {
+                            if let Some(&ok) = vfs_cache.get(path) {
+                                ok
+                            } else {
+                                let ok = vfs.exists(path);
+                                vfs_cache.insert(path.to_string(), ok);
+                                ok
+                            }
+                        },
+                    ) else {
+                        continue;
+                    };
+                    if unique_paths.insert(path.clone()) {
+                        pending_keys.push(ReadyKey::new(&path, Vec::new()));
+                    }
+                    items.push((path, crate::world::ref_affine(&p)));
+                }
+                (items, pending_keys)
+            }
+
+            fn reserve_models(
+                &mut self,
+                pending_keys: &mut Vec<ReadyKey>,
+                reserved: &mut Vec<Arc<nvf_assets::PreparedModel>>,
+            ) -> bool {
+                self.models.reserve_models(pending_keys, reserved)
+            }
+
+            fn commit_cell(
+                &mut self,
+                g: (i32, i32),
+                _band: i32,
+                items: CellItems,
+                _reserved: Vec<Arc<nvf_assets::PreparedModel>>,
+            ) {
+                // `_reserved` keeps every `Arc<PreparedModel>` pinned in `ModelCache`
+                // throughout spawning so `models.model(path)` is guaranteed cache-resident
+                // with zero synchronous BSA/NIF/DDS I/O; dropping `_reserved` releases pins
+                // once the spawned entities hold their strong mesh/material handles.
+                let entities = self.drawn.entry(g).or_default();
+                despawn_all(self.commands, entities.drain(..));
+                for (path, ref_affine) in &items {
+                    let Some(model) = self.models.model(path) else {
+                        continue;
+                    };
+                    for s in &model.shapes {
+                        if self
+                            .models
+                            .materials
+                            .get(&s.material)
+                            .is_some_and(|m| lod_surface_needs_matte(m, self.physical))
+                        {
+                            if let Some(mut mat) = self.models.materials.get_mut(&s.material) {
+                                apply_lod_matte_surface(&mut mat, self.physical);
+                            }
+                        }
+                    }
+                    let t = *ref_affine * model.root;
+                    for s in &model.shapes {
+                        entities.push(spawn_entity(
+                            self.commands,
+                            self.root,
+                            s.mesh.clone(),
+                            s.material.clone(),
+                            Transform::from_matrix(Mat4::from(t * s.transform)),
+                            None,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let mut host = LiveHost {
+            world,
+            centre: c,
+            parent: self.parent,
+            parent_persistent: &self.parent_persistent,
+            drawn: &mut self.drawn,
+            commands,
+            root,
+            models,
+            physical: nvf_assets::authored::physical_pbr(),
+            base_cache: HashMap::new(),
+            vfs_cache: HashMap::new(),
+        };
+        let _ = self.queue.step(c, DEFAULT_FAR, full, budget_ms, &mut host);
     }
 }

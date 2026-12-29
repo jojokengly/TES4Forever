@@ -274,7 +274,7 @@ fn setting_f32(sim: &SimState, name: &str) -> Option<f32> {
 
 /// Whether the player may travel to `m` by the scripts' and the markers' word: found,
 /// flagged Can Travel To, or made a target by ShowMap or ShowAllMapMarkers.
-fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
+pub fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
     if super::is_codemod_marker(m.form) {
         return st.discovered.contains(&m.form) && (m.flags & fnv_game::nvse_lu2::MARKER_TRAVEL != 0);
     }
@@ -288,6 +288,19 @@ fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker)
         }
     }
     st.discovered.contains(&m.form) || (m.flags & 3 == 3)
+}
+
+/// Recheck live presence and script visibility for TES4 on both the
+/// question and confirmation frames. The simulation owns enable parents.
+pub fn live_travel_target(st: &DataState, script: Option<&ScriptState>, sim: &SimState, m: &read::Marker) -> bool {
+    if let Some(rt) = script.and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
+        let present = super::is_codemod_marker(m.form) || sim.world.present(FormId(m.form));
+        if rt.game.marker_flag_override(FormId(m.form), fnv_game::nvse_lu2::MARKER_VISIBLE) == Some(false) {
+            return false;
+        }
+        return super::eval_marker_visibility(Some(rt), present, st.is_discovered(m.form), m) == Some(true);
+    }
+    travel_target(st, script, m)
 }
 
 /// What the refusals look at: the player's body, where they are, the actors near, the
@@ -319,10 +332,10 @@ pub fn answer(
         Some(x) => (x.name.clone(), true, x.lost || x.down || x.loading, x.combat || x.no_travel),
         None => {
             let Some(m) = st.find_marker(marker).cloned() else {
-                warn!("fast travel: {} is not a named map marker", FormId(marker));
+                crate::__nvf_fast_log_warn!("fast travel: {} is not a named map marker", FormId(marker));
                 return;
             };
-            let target = travel_target(&st, script.as_deref(), &m);
+            let target = live_travel_target(&st, script.as_deref(), &sim, &m);
             (m.name, target, false, false)
         }
     };
@@ -359,7 +372,7 @@ pub fn answer(
     let long_haul = over
         && script.as_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.player_has_entry(fnv_game::perks::HAS_FAST_TRAVEL_ALWAYS)));
     if long_haul {
-        info!("fast travel: over-encumbered, but Has Fast Travel Always (Long Haul) lets the player travel");
+        crate::__nvf_fast_log_info!("fast travel: over-encumbered, but Has Fast Travel Always (Long Haul) lets the player travel");
     }
     let encumbered = over && !long_haul;
     let tw = tweaks.as_deref().cloned().unwrap_or_default();
@@ -380,7 +393,7 @@ pub fn answer(
     tweak_checks(&mut checks, &tw);
     // The player's tweak: an undiscovered marker refuses quietly [design: docs/design/tweaks.md].
     if tw.quiet_undiscovered && refusal(&checks) == Some(Refusal::Undiscovered) {
-        info!("fast travel: to {} refused quietly (undiscovered, tweak)", FormId(marker));
+        crate::__nvf_fast_log_info!("fast travel: to {} refused quietly (undiscovered, tweak)", FormId(marker));
         return;
     }
     st.popup = Some(match refusal(&checks) {
@@ -390,12 +403,12 @@ pub fn answer(
                 (Refusal::HostilesNear, Some(n)) => format!("{n} is hostile and within {distance:.0} units"),
                 _ => format!("{r:?}"),
             };
-            info!("fast travel: to {name} ({}) refused ({why}); the box says {text:?}", FormId(marker));
+            crate::__nvf_fast_log_info!("fast travel: to {name} ({}) refused ({why}); the box says {text:?}", FormId(marker));
             Popup::refused(text)
         }
         None => {
             let text = question(&setting_str(&sim, "sTravelQuestion").unwrap_or_else(|| OWN_QUESTION.to_string()), &name);
-            info!("fast travel: asks {text:?} ({})", FormId(marker));
+            crate::__nvf_fast_log_info!("fast travel: asks {text:?} ({})", FormId(marker));
             Popup::travel(marker, text)
         }
     });
@@ -412,7 +425,16 @@ pub fn landing_beside(feet: [f32; 3], yaw: f32) -> [f32; 3] {
 
 /// A trip waiting for the Pip-Boy to go away.
 #[derive(Resource, Default)]
-pub struct Pending(Option<Trip>);
+pub struct Pending(Option<Trip>, Option<(u64, f64)>);
+
+impl Pending {
+    /// [design] The departure frame can end before residents are available.
+    /// Retain the actual clock advance (including fractions) until the
+    /// destination is ready. Never carry an old save's travel into a new one.
+    pub fn take_resident_hours(&mut self, epoch: u64) -> Option<f64> {
+        self.1.take().filter(|&(session, _)| session == epoch).map(|(_, hours)| hours)
+    }
+}
 
 /// A short fast travel under the player's Improved Weather tweak: the sky keeps its weather
 /// through the next change it would make (nvforever `sky`), then clears this.
@@ -466,7 +488,7 @@ fn approve_confirmed(
         (Some(FormId(m.world)), m.pos)
     } else {
         let Some(dest) = destination(&mut sim, script.as_deref_mut(), marker) else {
-            warn!("fast travel: {} has no placed reference", FormId(marker));
+            crate::__nvf_fast_log_warn!("fast travel: {} has no placed reference", FormId(marker));
             return;
         };
         (dest.cell.and_then(|c| sim.refs.world_of(c)), dest.pos)
@@ -529,12 +551,12 @@ pub fn go(
         let same_world = location.interior.is_none() && x.interior.is_none() && x.world == location.world;
         // Gone, down or loading since the question was asked: no trip to where it was.
         if x.lost || x.down || x.loading {
-            info!("fast travel: {} cannot be reached now: no trip", x.name);
+            crate::__nvf_fast_log_info!("fast travel: {} cannot be reached now: no trip", x.name);
             return;
         }
         // In a fight, or travel to it turned off, since the question was asked.
         if x.combat || x.no_travel {
-            info!("fast travel: {} is busy now: no trip", x.name);
+            crate::__nvf_fast_log_info!("fast travel: {} is busy now: no trip", x.name);
             return;
         }
         // Into an interior or another worldspace there is no distance to walk [design].
@@ -544,7 +566,7 @@ pub fn go(
         // A trip to a player is a co-op trip: no time passes, as for any co-op fast travel (`trip_hours`).
         let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
         let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
-        info!("fast travel: to player {} ({}): arrive beside it at {feet:?} ({}), {distance:.0} units away, {hours:.2} hours on the clock", x.name, FormId(marker), x.interior.map_or("outdoors", |_| "into its interior"));
+        crate::__nvf_fast_log_info!("fast travel: to player {} ({}): arrive beside it at {feet:?} ({}), {distance:.0} units away, {hours:.2} hours on the clock", x.name, FormId(marker), x.interior.map_or("outdoors", |_| "into its interior"));
         let travel = Travel { world, interior: x.interior, feet, heading_deg: x.yaw.to_degrees().rem_euclid(360.0), pitch_deg: None };
         pending.0 = Some(Trip { travel, distance, to: marker, cell, rot: [0.0, 0.0, x.yaw], hours });
         menu.write(MenuInput(Command::Close));
@@ -552,6 +574,11 @@ pub fn go(
     }
     let Some(st) = state.as_deref() else { return };
     let Some(m) = st.find_marker(marker) else { return };
+    if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_oblivion())
+        && !live_travel_target(st, script.as_deref(), &sim, m)
+    {
+        return;
+    }
     let (world, interior, dest_pos, dest_rot, dest_id, dest_cell) = if super::is_codemod_marker(marker) {
         let cell = sim.refs.world_cell_at(FormId(m.world), m.pos).map(|c| c.0);
         (Some(m.world), None, m.pos, [0.0; 3], marker, cell)
@@ -579,7 +606,7 @@ pub fn go(
     let travel_walk = if nvf_assets::data::oblivion_game() { 147.0 } else { crate::player::MoveSpeeds::OBSERVED.walk };
     let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, travel_walk, scale);
     let travel = Travel { world, interior, feet: dest_pos, heading_deg: crate::activate::outcome::heading_deg(dest_rot), pitch_deg: None };
-    info!(
+    crate::__nvf_fast_log_info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",
         m.name,
         FormId(marker),
@@ -591,7 +618,7 @@ pub fn go(
     if tweaks.as_ref().is_some_and(|t| t.game.travel_costs_bottle) {
         if let Some(b) = travel_bottle(&mut sim) {
             let _ = sim.world.remove_item(FormId::PLAYER_REF, b, 1);
-            info!("fast travel: one {} taken for the trip (tweak)", sim.name(b).as_deref().unwrap_or("bottle"));
+            crate::__nvf_fast_log_info!("fast travel: one {} taken for the trip (tweak)", sim.name(b).as_deref().unwrap_or("bottle"));
         }
     }
     pending.0 = Some(Trip { travel, distance, to: dest_id, cell: dest_cell, rot: dest_rot, hours });
@@ -628,7 +655,7 @@ pub fn depart(
     // The player's Improved Weather tweak: a short trip keeps the weather [design:
     // docs/design/tweaks.md].
     if tweaks.as_ref().is_some_and(|tw| tw.improved_weather && t.distance < tw.weather_trip_distance) {
-        info!("fast travel: {:.0} units, short: the weather stays (tweak)", t.distance);
+        crate::__nvf_fast_log_info!("fast travel: {:.0} units, short: the weather stays (tweak)", t.distance);
         if let Some(mut h) = hold {
             h.0 = true;
         }
@@ -638,8 +665,13 @@ pub fn depart(
     }
     if t.hours > 0.0 {
         match sim.world.advance_hours(t.hours) {
-            Ok(c) => info!("fast travel: {:.2} hours passed (GameHour {:.3}, GameDaysPassed {:.3})", t.hours, c.hour, c.days_passed),
-            Err(e) => warn!("fast travel: the game clock cannot advance: {e}"),
+            Ok(c) => {
+                if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
+                    pending.1 = Some((rt.session_epoch(), t.hours));
+                }
+                crate::__nvf_fast_log_info!("fast travel: {:.2} hours passed (GameHour {:.3}, GameDaysPassed {:.3})", t.hours, c.hour, c.days_passed);
+            }
+            Err(e) => crate::__nvf_fast_log_warn!("fast travel: the game clock cannot advance: {e}"),
         }
         for _ in 0..t.hours.floor() as u32 {
             passed.write(HourPassed { sleep: false });
@@ -665,7 +697,7 @@ pub fn depart(
         // GetPCFastTravelled (`fnv_game::nvse_jip12`).
         g.note_fast_travel();
         let brought = g.bring_teammates(from);
-        info!("fast travel: under way to {}; {} teammate(s) or follower(s) come along", FormId(t.to), brought.len());
+        crate::__nvf_fast_log_info!("fast travel: under way to {}; {} teammate(s) or follower(s) come along", FormId(t.to), brought.len());
     });
 }
 
@@ -799,6 +831,46 @@ end)"#,
     fn the_question_names_the_marker() {
         assert_eq!(question(OWN_QUESTION, "Goodsprings Cemetery"), "Do you want to travel to Goodsprings Cemetery?");
         assert_eq!(question("Travel to", "Primm"), "Travel to Primm?");
+    }
+
+    #[test]
+    fn t29_installed_depart_records_fractional_skip_for_residents() {
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let plugin = fnv_esm::Plugin::open(&std::path::Path::new(&root).join("Data/Oblivion.esm")).unwrap();
+        let script = ScriptState::over_plugins(&[plugin]);
+        let rt = script.rt.as_ref().unwrap();
+        let epoch = rt.session_epoch();
+        let forms = rt.game.world.forms;
+        let refs = rt.game.world.placed;
+        let mut world = fnv_sim::World::new(forms, refs, Default::default());
+        world.advance_to_hour(23.07).unwrap();
+        let mut app = App::new();
+        let travel = Travel { world: None, interior: None, feet: [0.; 3], heading_deg: 0., pitch_deg: None };
+        let trip = Trip { travel, distance: 1., to: 0, cell: None, rot: [0.; 3], hours: 10.22 };
+        app.insert_resource(State::new(PlayState::Playing))
+            .insert_resource(SimState { forms, refs, world })
+            .insert_resource(script)
+            .insert_resource(Pending(Some(trip), None))
+            .add_message::<TravelRequest>()
+            .add_message::<HourPassed>()
+            .add_systems(Update, depart);
+        app.update();
+        app.update();
+        let hour = app.world().resource::<SimState>().world.calendar().unwrap().hour;
+        assert!((hour - 9.29).abs() < 0.001);
+        let mut pending = app.world_mut().resource_mut::<Pending>();
+        assert_eq!(pending.take_resident_hours(epoch), Some(10.22));
+        assert_eq!(pending.take_resident_hours(epoch), None);
+    }
+
+    #[test]
+    fn t29_resident_time_is_taken_once_and_never_across_loads() {
+        let mut pending = Pending(None, Some((3, 10.22)));
+        assert_eq!(pending.take_resident_hours(3), Some(10.22));
+        assert_eq!(pending.take_resident_hours(3), None);
+        pending.1 = Some((3, 0.25));
+        assert_eq!(pending.take_resident_hours(4), None);
+        assert_eq!(pending.take_resident_hours(3), None);
     }
 
     #[test]

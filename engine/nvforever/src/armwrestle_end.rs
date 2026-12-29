@@ -248,7 +248,7 @@ fn spawn_blackout(mut commands: Commands) {
 fn begin(real: Res<Time<Real>>, mut st: ResMut<ArmEnd>, mut ended: MessageReader<ArmEnded>, mut hold: ResMut<ArmEndHold>, mut pi: Option<ResMut<PlayerIdles>>, (mut parts, mut models): (ResMut<ActorParts>, ModelCtx)) {
     let now = real.elapsed_secs();
     for e in ended.read() {
-        info!("arm end: the bout at {:08X} ended, this player {}; waiting for the pair to stand", e.table, if e.won { "won" } else { "lost" });
+        crate::__nvf_fast_log_info!("arm end: the bout at {:08X} ended, this player {}; waiting for the pair to stand", e.table, if e.won { "won" } else { "lost" });
         stop_own(&mut st, pi.as_deref_mut());
         st.pending = reactions(e).into_iter().map(|(who, mood)| Pending { who, mood, since: now }).collect();
         st.ended = Some(*e);
@@ -286,8 +286,8 @@ fn hold(real: Res<Time<Real>>, mut st: ResMut<ArmEnd>, coop: Option<Res<crate::c
         return;
     }
     match seated {
-        Some(r) => info!("arm end: {r:08X} still on its chair after {waited:.1} s; the end view anyway"),
-        None => info!("arm end: the pair are up after {waited:.1} s; the end view"),
+        Some(r) => crate::__nvf_fast_log_info!("arm end: {r:08X} still on its chair after {waited:.1} s; the end view anyway"),
+        None => crate::__nvf_fast_log_info!("arm end: the pair are up after {waited:.1} s; the end view"),
     }
     st.phase = Phase::Result { since: now };
 }
@@ -309,7 +309,7 @@ fn stand(st: Res<ArmEnd>, sim: Option<Res<nvf_play::sim::SimState>>, mut player:
     if let Some(t) = sim.world.peek(fnv_sim::FormId(e.table)) {
         if let Some(h) = facing_out([t.pos[0], t.pos[1]], arm_seats(), [player.feet[0], player.feet[1]]) {
             player.heading = h;
-            info!("arm end: this player turns out from the table, heading {:.0} deg", h.to_degrees());
+            crate::__nvf_fast_log_info!("arm end: this player turns out from the table, heading {:.0} deg", h.to_degrees());
         }
     }
 }
@@ -319,7 +319,7 @@ fn step(real: Res<Time<Real>>, mut st: ResMut<ArmEnd>, mut hold: ResMut<ArmEndHo
     let now = real.elapsed_secs();
     match st.phase {
         Phase::Result { since } if now - since >= TIMED => {
-            info!("arm end: the end view is over; fading to black");
+            crate::__nvf_fast_log_info!("arm end: the end view is over; fading to black");
             st.phase = Phase::FadeOut { since: now };
         }
         Phase::FadeOut { since } if now - since >= FADE_OUT => {
@@ -327,7 +327,7 @@ fn step(real: Res<Time<Real>>, mut st: ResMut<ArmEnd>, mut hold: ResMut<ArmEndHo
             stop_own(&mut st, pi.as_deref_mut());
             // Return to the player’s previous view while the screen is black.
             hold.0 = false;
-            info!("arm end: black; back to the player's view");
+            crate::__nvf_fast_log_info!("arm end: black; back to the player's view");
         }
         Phase::FadeIn { since } if now - since >= HOLD + FADE_IN => {
             st.phase = Phase::Off;
@@ -373,7 +373,7 @@ fn react(
             continue;
         }
         let Some((path, clip)) = [first, second].into_iter().find_map(|c| Some((c, ctx.clip(c)?))) else {
-            warn!("arm end: no clip for {:?} loads ({first}, {second})", p.mood);
+            crate::__nvf_fast_log_warn!("arm end: no clip for {:?} loads ({first}, {second})", p.mood);
             continue;
         };
         let play = || IdlePlay::new(IdleKeys::read(clip.start, clip.stop, &clip.text_keys), Some(PASSES));
@@ -381,7 +381,7 @@ fn react(
             Who::Me => {
                 let Some(pi) = pi.as_deref_mut() else { continue };
                 st.own = Some(pi.third.start_clip(IdleSource::Script, clip.clone(), play()));
-                info!("arm end: this player plays {path}");
+                crate::__nvf_fast_log_info!("arm end: this player plays {path}");
                 continue;
             }
             Who::Peer(id) => match coop.as_deref().map(|c| c.puppet_reference(id)) {
@@ -400,7 +400,7 @@ fn react(
             if now - p.since < BODY_WAIT {
                 waiting.push(p);
             } else {
-                info!("arm end: {:?} ({reference:08X}) is not drawn; no {:?}", p.who, p.mood);
+                crate::__nvf_fast_log_info!("arm end: {:?} ({reference:08X}) is not drawn; no {:?}", p.who, p.mood);
             }
             continue;
         };
@@ -415,7 +415,7 @@ fn react(
                 commands.entity(e).insert(i);
             }
         }
-        info!("arm end: {:?} ({reference:08X}) plays {path}", p.who);
+        crate::__nvf_fast_log_info!("arm end: {:?} ({reference:08X}) plays {path}", p.who);
     }
     st.pending = waiting;
 }

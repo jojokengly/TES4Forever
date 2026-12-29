@@ -98,7 +98,10 @@ pub enum SandboxPhase {
 }
 
 /// The least time between two scans for actors whose choice is due, in seconds.
-const SCAN_STEP: f64 = 0.25;
+pub(crate) const SCAN_STEP: f64 = 0.25;
+
+pub mod headless;
+pub mod low_travel;
 
 impl<'a> Game<'a> {
     /// The AI package list of an actor reference: its base form's `PKID` list, or its
@@ -108,13 +111,21 @@ impl<'a> Game<'a> {
     /// which entry of a leveled list stands for the actor, `crate::templates::Picks`].
     ///
     /// [`GameData::base_package_list`]: crate::data::GameData::base_package_list
-    pub fn package_list(&self, actor: FormId) -> Vec<FormId> {
+    /// Borrowed slice view of an actor's AI package list (zero allocation).
+    pub(crate) fn package_list_slice(&self, actor: FormId) -> &[FormId] {
         match functions::base_of(self, actor) {
-            // AddPackageAt's, RemovePackageAt's and RemoveAllPackages' list first.
-            Some(base) if self.other.package_lists.contains_key(&base) => self.other.package_lists[&base].clone(),
-            Some(base) => self.template_source(base, actor, |d| d.template_packages).map(|(_, d)| d.packages.clone()).unwrap_or_default(),
-            None => Vec::new(),
+            Some(base) if self.other.package_lists.contains_key(&base) => {
+                self.other.package_lists[&base].as_slice()
+            }
+            Some(base) => self
+                .template_source(base, actor, |d| d.template_packages)
+                .map_or(&[], |(_, d)| d.packages.as_slice()),
+            None => &[],
         }
+    }
+
+    pub fn package_list(&self, actor: FormId) -> Vec<FormId> {
+        self.package_list_slice(actor).to_vec()
     }
 
     /// A package's definition: a script's change of it, else the record's.
@@ -161,8 +172,105 @@ impl<'a> Game<'a> {
         match def.target.map(|t| t.kind) {
             Some(TargetKind::Reference(f)) => f,
             Some(TargetKind::LinkedReference) => self.linked_ref(actor),
+            // TES4 Follow may designate the singleton player by its base
+            // instead of the placed actor. Other bases are not unique.
+            Some(TargetKind::ObjectId(Some(FormId::PLAYER_BASE)))
+                if self.is_oblivion() && def.ty == crate::package::PackageType::Follow
+                    && self.world.forms.sig(FormId::PLAYER_BASE) == Some(*b"NPC_") =>
+            {
+                Some(FormId::PLAYER_REF)
+            }
             _ => None,
         }
+    }
+
+    /// TES4 UseItemAt may name a container base rather than a reference.
+    /// Search around the authored location, never around the actor in a different room.
+    /// The host keeps the active world outside Game between script calls.
+    pub fn package_interaction_target_in(
+        &self,
+        world: &fnv_sim::World<'_>,
+        actor: FormId,
+        def: &PackageDef,
+    ) -> Option<FormId> {
+        let Some(TargetKind::ObjectId(Some(base))) = def.target.map(|t| t.kind) else {
+            return self.package_target(actor, def);
+        };
+        if !self.is_oblivion()
+            || def.ty != crate::package::PackageType::UseItemAt
+            || world.forms.sig(base) != Some(*b"CONT")
+        {
+            return self.package_target(actor, def);
+        }
+        let loc = def.location?;
+        let anchor = match loc.kind {
+            LocationKind::NearReference(Some(r)) => r,
+            LocationKind::NearLinked => self.linked_ref(actor)?,
+            _ => return None,
+        };
+        let pose = |r| match world.peek(r) {
+            Some(s) => Some((s.cell?, s.pos, s.base)),
+            None => world
+                .placed
+                .get(r)
+                .and_then(|p| Some((p.cell?, p.pos, p.base))),
+        };
+        let (cell, pos, _) = pose(anchor)?;
+        if world.peek(anchor).is_some_and(|s| s.deleted()) || !pos.iter().all(|x| x.is_finite()) {
+            return None;
+        }
+        // Same zero-radius convention as fnv-ai::goal::place_and_area.
+        let radius = if loc.radius > 0 {
+            (loc.radius as f32).min(fnv_world::CELL_SIZE)
+        } else {
+            512.
+        };
+        let space = world.placed.world_of(cell);
+        let mut cells = vec![cell];
+        if let Some(w) = space {
+            if let Some(&persistent) = world.placed.world_persistent.get(&w) {
+                cells.push(persistent);
+            }
+            if let Some(grid) = world.placed.world_grid.get(&w) {
+                let (x, y) = fnv_world::cell_of(pos[0], pos[1]);
+                for i in x.saturating_sub(1)..=x.saturating_add(1) {
+                    for j in y.saturating_sub(1)..=y.saturating_add(1) {
+                        if let Some(&c) = grid.get(&(i, j)) {
+                            cells.push(c);
+                        }
+                    }
+                }
+            }
+        }
+        cells.sort_unstable();
+        cells.dedup();
+        let mut ids = Vec::new();
+        for c in cells {
+            if let Some(placed) = world.placed.by_cell.get(&c) {
+                ids.extend(
+                    placed
+                        .iter()
+                        .copied()
+                        .filter(|&r| world.placed.get(r).is_some_and(|p| p.base == base)),
+                );
+            }
+            world.changed_in_cell(c, &mut ids);
+        }
+        ids.into_iter()
+            .filter_map(|id| {
+                let (c, p, b) = pose(id)?;
+                if b != base
+                    || (c != cell && (space.is_none() || world.placed.world_of(c) != space))
+                    || !world.present(id)
+                    || self.activation_refused(id)
+                {
+                    return None;
+                }
+                let d = (p[0] - pos[0]).hypot(p[1] - pos[1]).hypot(p[2] - pos[2]);
+                (d <= radius).then_some((d, id))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+            .map(|(_, id)| id)
     }
 
     /// Whether `actor` may choose `package` now, and if not, the first reason. Checked
@@ -190,7 +298,7 @@ impl<'a> Game<'a> {
     ///    again while its conditions pass ([`Game::let_go_talked_package`]).
     pub fn check_package(&mut self, actor: FormId, package: FormId) -> PackageCheck {
         let Some(def) = self.package_def(&package) else { return PackageCheck::Missing };
-        if self.package_clock().is_some_and(|c| !def.schedule.allows(&c)) {
+        if self.package_clock().is_some_and(|c| !def.schedule.allows_for(&c, self.is_oblivion())) {
             return PackageCheck::OutOfSchedule;
         }
         if def.needs_linked_ref() && self.linked_ref(actor).is_none() {
@@ -212,8 +320,7 @@ impl<'a> Game<'a> {
                 return PackageCheck::OncePerDay;
             }
         }
-        let target = self.package_target(actor, def);
-        let pass = self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"));
+        let pass = self.package_predicates(actor, package, def);
         // 6. A Dialogue package whose conversation is over is not chosen again while its
         // conditions hold; once they fail it may be taken up afresh later
         // ([`Game::let_go_talked_package`], #6807).
@@ -233,8 +340,16 @@ impl<'a> Game<'a> {
     /// Whether `package`'s own conditions pass for `actor`, regardless of its schedule.
     pub fn package_conditions_pass(&mut self, actor: FormId, package: FormId) -> bool {
         let Some(def) = self.package_def(&package) else { return false };
+        self.package_predicates(actor, package, def)
+    }
+
+    fn package_predicates(&mut self, actor: FormId, package: FormId, def: &PackageDef) -> bool {
+        let label = format!("PACK {package}");
+        if def.target.is_none() && def.target2.is_none() {
+            return self.optional_target_conditions_pass(&def.conditions, actor, &label);
+        }
         let target = self.package_target(actor, def);
-        self.conditions_pass(&def.conditions, Some(actor), target, &format!("PACK {package}"))
+        self.conditions_pass(&def.conditions, Some(actor), target, &label)
     }
 
     /// The package an actor runs when it evaluates its packages.
@@ -333,8 +448,12 @@ impl<'a> Game<'a> {
     /// the birthday party waits for; issue #2221. Most of the 99 packages of the TTW
     /// load order with both scripts give them the same lines].
     pub(crate) fn set_package(&mut self, actor: FormId, package: Option<FormId>) {
+        let tes4 = self.is_oblivion();
         let e = self.extra.entry(actor).or_default();
         let old = e.current_package;
+        if tes4 && old != package {
+            e.low_trip = None;
+        }
         if old == package {
             // Chosen again: what an earlier choice of the conversation asked for is no longer asked
             // ([`Game::asked_package`] reads the current package again). A package to begin
@@ -348,6 +467,7 @@ impl<'a> Game<'a> {
                 if let Some(e) = self.extra.get_mut(&actor).filter(|e| e.current_package == package && e.package_invalidated) {
                     e.package_invalidated = false;
                     e.package_goal_met = false;
+                    e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
                     e.package_relocated = false;
                     e.package_reached = false;
                     e.ai_reset = true;
@@ -363,6 +483,7 @@ impl<'a> Game<'a> {
                 // again, begun afresh (`Game::use_weapon_fires_again`, #5449).
                 if let Some(e) = self.extra.get_mut(&actor) {
                     e.package_goal_met = false;
+                    e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
                     e.package_relocated = false;
                     e.package_reached = false;
                     e.ai_reset = true;
@@ -382,6 +503,7 @@ impl<'a> Game<'a> {
         e.current_package = package;
         e.package_invalidated = false;
         e.package_goal_met = false;
+        e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
         e.package_relocated = false;
         e.package_reached = false;
         e.continuing_pc_near = false;
@@ -451,6 +573,32 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// A resident may operate its faction's single, keyless entrance lock
+    /// on a schedule transition. This never grants the player passage.
+    fn faction_entrance(&self, actor: FormId, cell: FormId, door: FormId) -> bool {
+        let refs = self.world.placed;
+        let Some(inner) = refs.get(door) else { return false };
+        let Some(exit) = inner.teleport.map(|tp| tp.door) else { return false };
+        let Some(outer) = refs.get(exit) else { return false };
+        let Some(owner) = self.ownership(door) else { return false };
+        actor != FormId::PLAYER_REF
+            && functions::base_of(self, actor).and_then(|id| self.data.sig(id)) == Some(*b"NPC_")
+            && self.resident_can_walk(actor)
+            && refs.world_of(cell).is_none()
+            && self.cell_of(door) == Some(cell)
+            && inner.lock.is_some_and(|l| l.level == 100 && l.key.is_none())
+            && !owner.from_cell && inner.owner == Some(owner.owner)
+            && self.door_faction_rank_allows(actor, &owner)
+            && outer.teleport.is_some_and(|tp| tp.door == door)
+            && outer.lock.is_none() && self.world.lock_source(exit) == door
+            && self.cell_of(exit).and_then(|c| refs.world_of(c)).is_some()
+            && self.present(exit) && !self.activation_refused(exit) && !self.parent_activate_only(exit)
+            && [door, exit].into_iter().all(|id| {
+                functions::base_of(self, id).and_then(|base| self.data.sig(base)) == Some(*b"DOOR")
+                    && !self.script_locked(id) && !self.door_has_activate_block(id)
+            })
+    }
+
     /// A package's door flags (`flags::LOCK_DOORS_AT_START` … `UNLOCK_DOORS_AT_LOCATION`):
     /// "the actor will lock or unlock all the doors in the cell" when the package starts or
     /// ends, and "for the duration of the package … will keep all doors in the cell locked
@@ -465,17 +613,97 @@ impl<'a> Game<'a> {
     /// doors changed.
     pub(crate) fn package_doors(&mut self, actor: FormId, package: FormId, lock: u32, unlock: u32) -> usize {
         let data = self.data;
-        let Some(def) = self.package_def(&package) else { return 0 };
+        let Some(def) = self.package_def(&package) else {
+            return 0;
+        };
         let (locks, unlocks) = (def.has(lock), def.has(unlock));
         if !locks && !unlocks {
             return 0;
         }
         let Some(cell) = self.cell_of(actor) else { return 0 };
         let placed = self.world.placed;
-        let doors: Vec<FormId> = placed.by_cell.get(&cell).into_iter().flatten().copied().filter(|r| data.sig(placed.get(*r).map_or(FormId(0), |p| p.base)).as_ref() == Some(b"DOOR")).collect();
+        let doors: Vec<FormId> = placed
+            .by_cell
+            .get(&cell)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|r| data.sig(placed.get(*r).map_or(FormId(0), |p| p.base)).as_ref() == Some(b"DOOR"))
+            .collect();
         let mut changed = 0;
+        // A reciprocal pair can have two independent XLOC leaves. A
+        // one-sided lock already resolves through World::lock_source.
+        let mut doors = doors;
+        // A return-to-editor package that opens both leaves on arrival
+        // must also consider both on departure. Each leaf still needs
+        // its own live authorization below.
+        let close_pair = locks && lock == flags::LOCK_DOORS_AT_END
+            && def.ty == crate::package::PackageType::Travel
+            && def.has(flags::UNLOCK_DOORS_AT_LOCATION)
+            && matches!(def.location.map(|l| l.kind), Some(LocationKind::NearEditor))
+            && placed.get(actor).and_then(|r| r.cell) == Some(cell);
+        if self.is_oblivion() && ((unlocks && !locks) || close_pair) {
+            let twins: Vec<_> = doors
+                .iter()
+                .filter_map(|&id| {
+                    let twin = placed.get(id)?.teleport?.door;
+                    let other = placed.get(twin)?;
+                    (other.teleport?.door == id
+                        && data.sig(other.base) == Some(*b"DOOR")
+                        && self.present(id)
+                        && !self.activation_refused(id)
+                        && !self.parent_activate_only(id)
+                        && !self.door_has_activate_block(id)
+                        && self.world.lock_source(id) != self.world.lock_source(twin))
+                    .then_some(twin)
+                })
+                .collect();
+            doors.extend(twins);
+        }
         for d in doors {
             let Some(l) = self.world.lock_of(d) else { continue };
+            if self.is_oblivion() {
+                // A PACK action is not permission to change every lock in the cell.
+                let source = self.world.lock_source(d);
+                if !self.present(d)
+                    || !self.present(source)
+                    || self.activation_refused(d)
+                    || self.parent_activate_only(d)
+                    || self.activation_refused(source)
+                    || self.parent_activate_only(source)
+                {
+                    continue;
+                }
+                if crate::lockpick::Level::of_for_game(l.level, true) == crate::lockpick::Level::RequiresKey
+                    && !(lock == flags::LOCK_DOORS_AT_START && unlock == flags::UNLOCK_DOORS_AT_START
+                        && locks != unlocks && source == d && l.level == 100 && l.key.is_none()
+                        && self.faction_entrance(actor, cell, d))
+                {
+                    continue;
+                }
+                let owner = self.ownership(source).or_else(|| self.ownership(d));
+                let owns = owner.is_some_and(|o| self.counts_as_owner(actor, &o));
+                let keyed = l
+                    .key
+                    .is_some_and(|key| self.world.item_count(actor, key).unwrap_or(0) > 0);
+                if !owns && !keyed {
+                    continue;
+                }
+                // A key holder can operate the lock on a paired load door
+                // without activating it. Its OnActivate still gates traversal.
+                if self.door_has_activate_block(d) || self.door_has_activate_block(source) {
+                    let paired = placed.get(d).and_then(|r| r.teleport).is_some_and(|tp| {
+                        self.present(tp.door)
+                            && placed
+                                .get(tp.door)
+                                .and_then(|r| r.teleport)
+                                .is_some_and(|back| back.door == d)
+                    });
+                    if !paired || !keyed || !unlocks || locks {
+                        continue;
+                    }
+                }
+            }
             if locks && !l.locked {
                 // The source, as `World::unlock` does; `World::lock` itself writes the
                 // reference's own lock, as script `Lock` wants (#7050).
@@ -534,6 +762,9 @@ impl<'a> Game<'a> {
             LocationKind::NearEditor => self.world.placed.get(actor).and_then(|p| p.cell),
             _ => None,
         };
+        if self.is_oblivion() && cell.is_none() && !matches!(loc.kind, LocationKind::NearCurrent) {
+            return false;
+        }
         cell.is_none_or(|c| self.cell_of(actor) == Some(c))
     }
 
@@ -685,11 +916,16 @@ impl<'a> Game<'a> {
     pub fn package_goal_met(&mut self, actor: FormId) {
         let Some(p) = self.extra.get(&actor).and_then(|e| e.current_package.filter(|_| !e.package_goal_met)) else { return };
         if !self.package_has_done_state(p) {
-            if let Some(e) = self.extra.get_mut(&actor) {
-                e.package_reached = true;
-            }
+            // The resident walker can report the same resting position on
+            // every pass. A repeated report is maintenance, not re-entry.
+            let reached = self.extra.get_mut(&actor)
+                .is_some_and(|e| std::mem::replace(&mut e.package_reached, true));
             if self.runs_packages() {
-                self.package_location_doors(actor, p);
+                if reached {
+                    self.refresh_location_doors(actor, p);
+                } else {
+                    self.package_location_doors(actor, p);
+                }
             }
             return;
         }
@@ -757,6 +993,19 @@ impl<'a> Game<'a> {
             if let Some(p) = self.extra.get(&actor).and_then(|e| e.current_package) {
                 self.package_location_doors(actor, p);
             }
+        }
+    }
+
+    /// Update `ai_phase` without firing the `Travelling -> !Travelling`
+    /// location-door check so a caller invoking `package_goal_met` directly
+    /// afterward triggers location doors exactly once (#129B).
+    pub(crate) fn set_ai_phase_quiet(&mut self, actor: FormId, phase: Option<AiPhase>) {
+        match self.extra.get_mut(&actor) {
+            Some(e) => e.ai_phase = phase,
+            None if phase.is_some() => {
+                self.extra.entry(actor).or_default().ai_phase = phase;
+            }
+            None => {}
         }
     }
 
@@ -908,6 +1157,19 @@ impl<'a> Game<'a> {
             if done_state && self.extra.get(&a).is_some_and(|e| e.package_ends_by_schedule && !e.package_goal_met) {
                 continue;
             }
+            // #113 / #150 Stage-1 guardrail: admitted headless TES4 UseItemAt / Find-ACTI
+            // packages must not report Done on explicit SetPackDuration expiry before verified use.
+            if let Some(pkg) = p {
+                if (self.is_headless_use_item_at_s1_shape(pkg)
+                    || self.is_headless_find_acti_shape(pkg))
+                    && self.extra.get(&a).is_some_and(|e| !e.package_goal_met)
+                {
+                    if let Some(e) = self.extra.get_mut(&a) {
+                        e.package_ends = None;
+                    }
+                    continue;
+                }
+            }
             let e = self.extra.entry(a).or_default();
             e.package_ends = None;
             // Its time is up: the duration ends it, with no further hold
@@ -940,6 +1202,7 @@ impl<'a> Game<'a> {
                 let e = self.extra.entry(a).or_default();
                 e.package_invalidated = false;
                 e.package_goal_met = false;
+                e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
                 e.package_relocated = false;
                 e.package_reached = false;
                 e.ai_reset = true;
@@ -964,6 +1227,17 @@ impl<'a> Game<'a> {
     /// brought along, or a scripted door activation) [design: functions/refs.rs,
     /// followers.rs, game.rs]. Ordinary walking uses `set_actor_place` instead.
     pub(crate) fn note_relocated(&mut self, reference: FormId, cell: Option<FormId>, pos: [f32; 3]) {
+        if self.is_oblivion() {
+            if reference == FormId::PLAYER_REF {
+                self.oblivion_scripts.companion_arrivals.clear();
+            } else {
+                self.oblivion_scripts.companion_arrivals.remove(&reference);
+            }
+            self.queue_travel_check(reference);
+            if let Some(e) = self.extra.get_mut(&reference) {
+                e.low_trip = None;
+            }
+        }
         if self.ref_script(reference).is_some() {
             self.moved.insert(reference);
         }
@@ -1028,12 +1302,57 @@ impl<'a> Game<'a> {
         None
     }
 
+    /// [design] Let changes to a quest wake its loaded PACK consumers on
+    /// the next normal AI tick. Do not re-enter scripts from SetStage.
+    pub(crate) fn wake_stage_packages(&mut self, quest: FormId) {
+        if !self.is_oblivion() || !self.runs_packages() || self.loaded_cells.is_empty() {
+            return;
+        }
+        for actor in self.running_package_actors(|_| true) {
+            if !self.cell_of(actor).is_some_and(|cell| self.loaded_cells.contains(&cell)) {
+                continue;
+            }
+            let affected = self.package_list(actor).into_iter().any(|id| {
+                self.package_def(&id).is_some_and(|def| def.conditions.iter().any(|c| {
+                    // TES4 GetStage and GetStageDone, first argument is the quest.
+                    matches!(c.function, 58 | 59)
+                        && c.params.first().and_then(|arg| arg.value()).and_then(|v| v.as_form()) == Some(quest.0)
+                }))
+            });
+            if affected {
+                self.extra.entry(actor).or_default().package_due = Some(self.time);
+                self.package_scan_due = self.time;
+            }
+        }
+    }
+
     /// The periodic choice the game makes for an actor (about every 10 seconds
     /// [documented: "seem to be", GECK wiki; observed: actors switched 0.4 to 26 real
     /// seconds after a schedule boundary]): choose again unless the current package is
     /// held ([`Game::package_held`]).
     pub fn update_package(&mut self, actor: FormId) -> Option<FormId> {
         match self.package_held(actor) {
+            // A TES4 Wander can have no completion event. Retain its travel
+            // hold against lower priorities, but don't starve newly eligible
+            // higher-ranked packages. Never displace a scripted order.
+            Some("must reach location") if self.is_oblivion() => {
+                if let Some(old) = self.extra.get(&actor)
+                    .filter(|e| e.script_package.is_none())
+                    .and_then(|e| e.current_package)
+                    .filter(|id| self.package_def(id).is_some_and(|d| {
+                        d.ty == crate::package::PackageType::Wander
+                            && !(d.has(flags::CONTINUE_IF_PC_NEAR) && self.cell_of(actor).is_some()
+                                && self.cell_of(actor) == self.cell_of(FormId::PLAYER_REF))
+                    }))
+                {
+                    let list = self.package_list(actor);
+                    if let Some(rank) = list.iter().position(|p| *p == old) {
+                        if let Some(next) = self.select_package(actor).filter(|p| list[..rank].contains(p)) {
+                            self.set_package(actor, Some(next));
+                        }
+                    }
+                }
+            }
             Some("continue if PC near") => {
                 // Whether the choice wanted another package is what
                 // IsContinuingPackagePCNear reads ([`Game::continuing_package_pc_near`]).
@@ -1051,6 +1370,90 @@ impl<'a> Game<'a> {
             }
         }
         self.extra.get(&actor).and_then(|e| e.current_package)
+    }
+
+    /// A TES4 location lock is an arrival action. Repeating it whenever
+    /// a cell streams or an AI timer fires would undo a subsequent pick.
+    /// Starts, actual arrivals and departures still run their own actions.
+    fn refresh_location_doors(&mut self, actor: FormId, package: FormId) {
+        if self.is_oblivion() && self.package_def(&package).is_some_and(|d| d.has(flags::LOCK_DOORS_AT_LOCATION)) {
+            return;
+        }
+        self.package_location_doors(actor, package);
+    }
+
+    /// Reconcile a resident on arrival or cell entry without restarting an
+    /// unchanged package. Start/end belong to set_package, while an at-location
+    /// unlock also applies to a package already running when the cell loads.
+    pub fn sync_resident_package(&mut self, actor: FormId) -> Option<FormId> {
+        if !self.is_oblivion() || !self.runs_packages() {
+            return None;
+        }
+        let before = self.extra.get(&actor).and_then(|e| e.current_package);
+        let package = self.update_package(actor)?;
+        if before == Some(package) {
+            self.refresh_location_doors(actor, package);
+        }
+        Some(package)
+    }
+
+    /// Reconcile a resident through the authoritative [`Self::sync_resident_package`] /
+    /// [`Self::update_package`] path (preserving all mandatory package holds such as
+    /// `Must Reach Location` and `Must Complete`) evaluated at a recorded `(calendar,
+    /// game_time)` snapshot for chronological replay of deferred boundary refreshes.
+    /// Restores the live simulation clock and any calendar globals not intentionally
+    /// mutated by a package script during evaluation.
+    pub fn sync_resident_package_at(
+        &mut self,
+        actor: FormId,
+        calendar: Option<fnv_sim::clock::Calendar>,
+        game_time: f64,
+    ) -> Option<FormId> {
+        if !self.is_oblivion() || !self.runs_packages() {
+            return None;
+        }
+        let saved_time = self.time;
+        let saved_cal = self.world.calendar().ok();
+        let swap_cal = calendar.filter(|snap| saved_cal.as_ref() != Some(snap));
+        if let Some(snap) = swap_cal {
+            let _ = self.world.set_calendar(snap);
+        }
+        self.time = game_time;
+        let package = self.sync_resident_package(actor);
+        self.time = saved_time;
+        if let (Some(snap), Some(saved)) = (swap_cal, saved_cal) {
+            if let Ok(after) = self.world.calendar() {
+                let merged = fnv_sim::clock::Calendar {
+                    year: if after.year.to_bits() == snap.year.to_bits() {
+                        saved.year
+                    } else {
+                        after.year
+                    },
+                    month: if after.month.to_bits() == snap.month.to_bits() {
+                        saved.month
+                    } else {
+                        after.month
+                    },
+                    day: if after.day.to_bits() == snap.day.to_bits() {
+                        saved.day
+                    } else {
+                        after.day
+                    },
+                    hour: if after.hour.to_bits() == snap.hour.to_bits() {
+                        saved.hour
+                    } else {
+                        after.hour
+                    },
+                    days_passed: if after.days_passed.to_bits() == snap.days_passed.to_bits() {
+                        saved.days_passed
+                    } else {
+                        after.days_passed
+                    },
+                };
+                let _ = self.world.set_calendar(merged);
+            }
+        }
+        package
     }
 
     /// Whether the package choice ([`Game::select_package`]) would now give `actor` a
@@ -1092,12 +1495,16 @@ impl<'a> Game<'a> {
     /// Processing [hypothesis: the game goes on choosing for
     /// actors it has started; observed: actors in unloaded interiors changed package at
     /// their schedule, together, ai-observer.md §7].
-    pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
+    fn loaded_actor_refs(&self) -> BTreeSet<FormId> {
         let placed = self.world.placed;
         let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
         let mut out: BTreeSet<FormId> = BTreeSet::new();
         for c in &self.loaded_cells {
-            out.extend(placed.by_cell.get(c).into_iter().flatten().filter(|r| is_actor(r)));
+            if let Some(actors) = placed.actors_in_cell(*c) {
+                out.extend(actors.iter().copied());
+            } else {
+                out.extend(placed.by_cell.get(c).into_iter().flatten().filter(|r| is_actor(r)));
+            }
         }
         out.extend(self.moved_in(&self.loaded_cells).into_iter().filter(is_actor));
         // Actors scripts created (PlaceAtMe) choose packages as placed ones do: those
@@ -1112,12 +1519,113 @@ impl<'a> Game<'a> {
             r >= FormId::FIRST_DYNAMIC && self.world.peek(r).is_some_and(|s| !s.deleted() && is_actor_base(forms, s.base))
         }));
         out.retain(|r| self.cell_of(*r).is_some_and(|c| self.loaded_cells.contains(&c)));
+        out
+    }
+
+    fn enable_pkg_global_ready(&self) -> bool {
+        self.is_oblivion()
+            && self.cfg.headless_packages
+            && self.runs_packages()
+            && !self.world_logic_off
+            && !self.loading
+            && !self.in_menu()
+            && !self.gaps.jip3.time_frozen
+    }
+
+    fn has_enable_ancestor(&self, id: FormId, root: FormId) -> bool {
+        let mut cur = id;
+        let mut seen = Vec::new();
+        while !self.world.keeps_own_enable(cur) {
+            let Some(ep) = self.world.enable_parent(cur) else { return false };
+            if ep.reference == root {
+                return true;
+            }
+            if seen.contains(&ep.reference) || ep.reference == id {
+                return false;
+            }
+            seen.push(ep.reference);
+            cur = ep.reference;
+        }
+        false
+    }
+
+    fn enable_pkg_actor_ready(&self, actor: FormId) -> bool {
+        if actor == FormId::PLAYER_REF || !self.enable_pkg_global_ready() {
+            return false;
+        }
+        if self.cell_of(actor).is_none_or(|c| !self.loaded_cells.contains(&c)) {
+            return false;
+        }
+        if self.travel_deleted(actor) || self.in_actor_conversation(actor) {
+            return false;
+        }
+        let Some(base) = functions::base_of(self, actor) else {
+            return false;
+        };
+        if !is_actor_base(self.world.forms, base) || self.travel_deleted(base) {
+            return false;
+        }
+        self.walker_ready(actor)
+    }
+
+    /// Loaded actors that are currently not present and are `root` itself or have
+    /// `root` as a transitive enable parent, snapshotted immediately before `root`
+    /// transitions to enabled so only genuine `!present -> present` edges trigger
+    /// synchronous TES4 enable-time package evaluation (#121 Gate 2).
+    pub(crate) fn snapshot_disabled_enable_targets(&self, root: FormId) -> Vec<FormId> {
+        if !self.enable_pkg_global_ready() {
+            return Vec::new();
+        }
+        let mut candidates = self.loaded_actor_refs();
+        candidates.insert(root);
+        candidates
+            .into_iter()
+            .filter(|&actor| {
+                actor != FormId::PLAYER_REF
+                    && !self.present(actor)
+                    && (actor == root || self.has_enable_ancestor(actor, root))
+            })
+            .collect()
+    }
+
+    /// Synchronously evaluate packages for loaded actors that just transitioned from
+    /// `!present` to `present` under TES4 headless scheduling, matching stock 2006
+    /// Oblivion `1.2.0416` (`P3v2`/`P3v3` same-pass `Enable` proof) without resetting
+    /// `package_scan_due` or per-actor `package_due` deadlines (#121 Gate 2).
+    pub(crate) fn evaluate_newly_enabled_packages(&mut self, candidates: &[FormId]) {
+        if candidates.is_empty() || !self.enable_pkg_global_ready() {
+            return;
+        }
+        for &actor in candidates {
+            if !self.enable_pkg_actor_ready(actor) {
+                continue;
+            }
+            if !self.enable_pkg_active.insert(actor) {
+                continue;
+            }
+            self.update_package(actor);
+            self.enable_pkg_active.remove(&actor);
+        }
+    }
+
+    pub(crate) fn package_actors(&self) -> BTreeSet<FormId> {
+        let placed = self.world.placed;
+        let is_actor = |r: &FormId| placed.get(*r).is_some_and(|p| matches!(&p.sig, b"ACHR" | b"ACRE"));
+        let mut out = self.loaded_actor_refs();
+        let forms = self.world.forms;
         // A created actor that runs a package stays covered once its cell unloads, as a
         // placed one does (#7046). Unloaded actors flagged No Low Level Processing are
         // left out until their cell loads (`Game::unloaded_without_low_level`, #7417).
         let runs = |r: &FormId| is_actor(r) || (*r >= FormId::FIRST_DYNAMIC && self.world.peek(*r).is_some_and(|s| !s.deleted() && is_actor_base(forms, s.base)));
         out.extend(self.running_package_actors(runs).into_iter().filter(|r| !self.unloaded_without_low_level(*r)));
         out
+    }
+
+    /// All references currently carrying a `RefExtra::current_package`, read from the
+    /// lazy `ExtraIndex::packaged` set + pending dirty refs without scanning non-packaged
+    /// containers, doors, or clutter in `Game::extra`.
+    pub fn packaged_actors(&self) -> Vec<FormId> {
+        self.running_package_actors(|_| true)
     }
 
     /// The placed actors running a package (`RefExtra::current_package`), loaded or not:
@@ -1136,6 +1644,78 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// [design] An occupied interior can affect a loaded doorway even before
+    /// the player enters. Admit only door schedules, without loading the cell
+    /// or starting unrelated low-process packages.
+    fn adjacent_door_schedules(&mut self) {
+        let placed = self.world.placed;
+        let mut rooms = BTreeSet::new();
+        for cell in &self.loaded_cells {
+            for &id in placed.teleport_refs.get(cell).into_iter().flatten() {
+                let Some(tp) = placed.get(id).and_then(|r| r.teleport) else {
+                    continue;
+                };
+                let Some(room) = placed.teleport_cell(&tp) else {
+                    continue;
+                };
+                if !self.loaded_cells.contains(&room)
+                    && !placed.cell_world.contains_key(&room)
+                    && self.present(id)
+                    && self.present(tp.door)
+                    && placed
+                        .get(tp.door)
+                        .and_then(|r| r.teleport)
+                        .is_some_and(|back| back.door == id)
+                    && (self.world.lock_of(id).is_some() || self.world.lock_of(tp.door).is_some())
+                {
+                    rooms.insert(room);
+                }
+            }
+        }
+        if rooms.is_empty() {
+            return;
+        }
+        let mut candidates = self.moved_in(&rooms);
+        for cell in &rooms {
+            if let Some(actors) = placed.actors_in_cell(*cell) {
+                candidates.extend(actors.iter().copied());
+            } else {
+                candidates.extend(placed.by_cell.get(cell).into_iter().flatten().copied());
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for actor in candidates {
+            if !placed
+                .get(actor)
+                .is_some_and(|r| is_actor_base(self.world.forms, r.base))
+                || !self.cell_of(actor).is_some_and(|c| rooms.contains(&c))
+                || self.extra.get(&actor).is_some_and(|e| e.current_package.is_some())
+                || !self.low_resident(actor)
+            {
+                continue;
+            }
+            let door_flags = flags::UNLOCK_DOORS_AT_LOCATION
+                | flags::UNLOCK_DOORS_AT_START
+                | flags::UNLOCK_DOORS_AT_END
+                | flags::LOCK_DOORS_AT_LOCATION
+                | flags::LOCK_DOORS_AT_START
+                | flags::LOCK_DOORS_AT_END;
+            if !self
+                .package_list(actor)
+                .into_iter()
+                .chain(self.extra.get(&actor).and_then(|e| e.script_package))
+                .any(|p| self.package_def(&p).is_some_and(|def| def.flags & door_flags != 0))
+            {
+                continue;
+            }
+            let Some(p) = self.select_package(actor) else { continue };
+            if self.package_def(&p).is_some_and(|def| def.flags & door_flags != 0) {
+                self.set_package(actor, Some(p));
+            }
+        }
+    }
+
     /// Every actor the periodic choice covers chooses now, as at its turn
     /// ([`Game::update_package`]), with the packages' begin, end and change scripts; its
     /// turns in the interval stay as they were. For game time that passes while a menu
@@ -1148,7 +1728,14 @@ impl<'a> Game<'a> {
             return;
         }
         self.end_timed_packages();
+        if self.is_oblivion() {
+            self.low_travel_scan(true);
+            self.adjacent_door_schedules();
+        }
         for a in self.package_actors() {
+            if self.owns_unloaded_trip(a) {
+                continue;
+            }
             if self.present(a) && !self.extra.get(&a).is_some_and(|e| e.dead) && !self.ai_off(a) {
                 self.update_package(a);
             }
@@ -1167,7 +1754,14 @@ impl<'a> Game<'a> {
         }
         let now = self.time;
         let mut next = now + interval;
+        if self.is_oblivion() {
+            self.low_travel_scan(false);
+            self.adjacent_door_schedules();
+        }
         for a in self.package_actors() {
+            if self.owns_unloaded_trip(a) {
+                continue;
+            }
             if !self.present(a) || self.extra.get(&a).is_some_and(|e| e.dead) || self.ai_off(a) {
                 continue;
             }
@@ -1188,7 +1782,7 @@ impl<'a> Game<'a> {
                 self.update_package(a);
                 // Doors kept locked or unlocked while the actor is at the package's location.
                 if let Some(p) = self.extra.get(&a).and_then(|e| e.current_package) {
-                    self.package_location_doors(a, p);
+                    self.refresh_location_doors(a, p);
                 }
                 due + interval * ((now - due) / interval).floor().max(0.0) + interval
             } else {
@@ -1206,3 +1800,7 @@ impl<'a> Game<'a> {
 pub fn is_actor_base(forms: &fnv_sim::FormStore, base: FormId) -> bool {
     matches!(forms.sig(base), Some(s) if [b"NPC_", b"CREA", b"LVLN", b"LVLC"].contains(&&s))
 }
+
+#[cfg(test)]
+#[path = "oblivion_enable_pkg_121_tests.rs"]
+mod enable_pkg_121_tests;

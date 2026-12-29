@@ -113,13 +113,13 @@ pub(super) fn load(mut settings: ResMut<Settings>) {
                 .and_then(|_| settings.import(&bytes));
             if let Err(error) = result {
                 settings.allow_write = false;
-                warn!("terminal touch settings: {error}; existing file will not be rewritten");
+                crate::__nvf_fast_log_warn!("terminal touch settings: {error}; existing file will not be rewritten");
             }
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => {
             settings.allow_write = false;
-            warn!("terminal touch settings: {error}; existing file will not be rewritten");
+            crate::__nvf_fast_log_warn!("terminal touch settings: {error}; existing file will not be rewritten");
         }
     }
 }

@@ -96,7 +96,7 @@ fn watch(mut w: ResMut<BodyWatch>, bodies: Query<(Entity, &RefVisual, &Name, &Gl
     let gone: Vec<(u32, String)> = w.seen.iter().filter(|(r, _)| !now.contains_key(r)).map(|(r, (n, _))| (*r, n.clone())).collect();
     for (r, (name, c)) in now.into_iter().chain(gone.into_iter().map(|(r, n)| (r, (n, Counts::default())))) {
         if w.seen.get(&r).is_none_or(|(_, was)| !was.same(&c)) {
-            info!("{}", c.line(&name));
+            crate::__nvf_fast_log_info!("{}", c.line(&name));
             w.seen.insert(r, (name, c));
         }
     }
@@ -111,7 +111,7 @@ fn report(mut exit: MessageReader<AppExit>, w: Res<BodyWatch>, bodies: Query<(En
         now.entry(*r).or_insert_with(|| (name.clone(), Counts::default()));
     }
     for (name, c) in now.values() {
-        info!("{} (at the exit)", c.line(name));
+        crate::__nvf_fast_log_info!("{} (at the exit)", c.line(name));
     }
 }
 

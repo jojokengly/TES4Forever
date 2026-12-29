@@ -8,6 +8,7 @@ publish = false
 
 [dependencies]
 bevy.workspace = true
+fnv-actor.workspace = true
 fnv-collide.workspace = true
 fnv-combat.workspace = true
 fnv-esm.workspace = true
@@ -30,8 +31,9 @@ nvf-settings-layout.workspace = true
 png = "0.18"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
-fnv-actor.workspace = true
 fnv-nif.workspace = true
 nvf-play = { workspace = true, features = ["test-support"] }
+bevy_winit = { version = "=0.20.1", features = ["cursor-test-support"] }

@@ -361,11 +361,11 @@ impl Idles {
 }
 
 fn read_idle(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Issues) -> Idle {
-    let link = |v: Option<&Value>, what: &str, issues: &mut Issues| -> Option<FormId> {
+    let link = |sub: &str, v: Option<&Value>, what: &str, issues: &mut Issues| -> Option<FormId> {
         match global(lo, pi, local_fid(v?)?) {
             Ok(g) => g,
             Err(l) => {
-                issues.note("FormID outside master list", || format!("{id} ANAM {what} 0x{l:08X}"));
+                issues.note("FormID outside master list", || format!("{id} {sub} {what} 0x{l:08X}"));
                 None
             }
         }
@@ -378,6 +378,12 @@ fn read_idle(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut 
     if data.is_none() {
         issues.note("IDLE without DATA", || format!("{id}"));
     }
+    let anam_has_links = anam.is_some_and(|a| a.get("parent").is_some() || a.get("previous").is_some());
+    let (link_sub, parent_val, previous_val) = if anam_has_links {
+        ("ANAM", anam.and_then(|a| a.get("parent")), anam.and_then(|a| a.get("previous")))
+    } else {
+        ("DATA", data.and_then(|v| v.get("parent")), data.and_then(|v| v.get("previous")))
+    };
     let byte = |k: &str| data.and_then(|v| int(v, k)).map(|x| x as u8);
     let mut conditions = Vec::new();
     for s in d.iter().filter(|s| matches!(&s.sig, b"CTDA" | b"CTDT")) {
@@ -393,9 +399,10 @@ fn read_idle(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut 
         plugin: pi,
         model: first(d, b"MODL").and_then(text).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         conditions,
-        parent: link(anam.and_then(|a| a.get("parent")), "parent", issues),
-        previous: link(anam.and_then(|a| a.get("previous")), "previous", issues),
-        group_raw: byte("animation_group_section"),
+        parent: link(link_sub, parent_val, "parent", issues),
+        previous: link(link_sub, previous_val, "previous", issues),
+        group_raw: byte("animation_group_section")
+            .or_else(|| anam.and_then(Value::as_u64).and_then(|x| u8::try_from(x).ok())),
         loop_min: byte("loop_min"),
         loop_max: byte("loop_max"),
         replay_delay: data.and_then(|v| int(v, "replay_delay")).map(|x| x as i16),
@@ -580,5 +587,172 @@ mod tests {
         assert_eq!(t.depth(FormId(6)), None);
         assert_eq!(t.children(Some(FormId(1))), vec![FormId(2), FormId(3), FormId(5)]);
         assert!(st.sibling_groups_one_chain < st.sibling_groups);
+    }
+
+    #[test]
+    fn tes4_idle_tree_reads_anam_byte_data_links_ctda_and_winning_override() {
+        use crate::furniture::{state, UseIdles, User};
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use std::path::Path;
+
+        let sub = |sig: &[u8; 4], body: &[u8]| {
+            let mut out = Vec::with_capacity(6 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u16).to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        let rec = |sig: &[u8; 4], id: u32, body: &[u8]| {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        let grup = |label: &[u8; 4], body: &[u8]| {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&(20 + body.len() as u32).to_le_bytes());
+            out.extend_from_slice(label);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        // TES4 CTDA (24 bytes): op<<5 | flags, pad3, f32 cmp, u16 func, pad2, u32 p1, u32 p2, u32 run_on
+        let ctda = |op_code: u8, func: u16, val: f32| {
+            let mut b = [0u8; 24];
+            b[0] = op_code << 5;
+            b[4..8].copy_from_slice(&val.to_bits().to_le_bytes());
+            b[8..10].copy_from_slice(&func.to_le_bytes());
+            sub(b"CTDA", &b)
+        };
+        // TES4 IDLE: 1-byte ANAM (group flags), 8-byte DATA (parent, previous)
+        let idle_rec = |id: u32, edid: &str, model: Option<&str>, anam: u8, parent: u32, prev: u32, conds: &[u8]| {
+            let mut body = sub(b"EDID", format!("{edid}\0").as_bytes());
+            if let Some(m) = model {
+                body.extend_from_slice(&sub(b"MODL", format!("{m}\0").as_bytes()));
+            }
+            body.extend_from_slice(&sub(b"ANAM", &[anam]));
+            let mut data = [0u8; 8];
+            data[0..4].copy_from_slice(&parent.to_le_bytes());
+            data[4..8].copy_from_slice(&prev.to_le_bytes());
+            body.extend_from_slice(&sub(b"DATA", &data));
+            body.extend_from_slice(conds);
+            rec(b"IDLE", id, &body)
+        };
+        let plugin = |masters: &[&str], idles: &[u8]| {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&1.0f32.to_le_bytes());
+            hedr.extend_from_slice(&1u32.to_le_bytes());
+            hedr.extend_from_slice(&0x800u32.to_le_bytes());
+            let mut hbody = sub(b"HEDR", &hedr);
+            for m in masters {
+                hbody.extend_from_slice(&sub(b"MAST", format!("{m}\0").as_bytes()));
+                hbody.extend_from_slice(&sub(b"DATA", &0u64.to_le_bytes()));
+            }
+            let mut raw = rec(b"TES4", 0, &hbody);
+            raw.extend_from_slice(&grup(b"IDLE", idles));
+            raw
+        };
+
+        let root_id = 0x0000_9001u32;
+        let sit_id = 0x0000_9002u32;
+        let enter_id = 0x0000_9003u32;
+        let front_id = 0x0000_9004u32;
+        // Operator codes: 0 = ==, 2 = >
+        let base_idles = [
+            idle_rec(root_id, "SittingRoot", None, 0x84, 0, 0, &ctda(2, 0x9F, 0.0)),
+            idle_rec(sit_id, "Sitting", None, 0x04, root_id, 0, &[]),
+            idle_rec(enter_id, "SitDown", None, 0x04, sit_id, 0, &ctda(0, 0x9F, 2.0)),
+            idle_rec(
+                front_id,
+                "ChairFront",
+                Some("Characters\\_Male\\IdleAnims\\Chair_ForwardEnter.kf"),
+                0x04,
+                enter_id,
+                0,
+                &ctda(0, 0xA0, 14.0),
+            ),
+        ]
+        .concat();
+
+        let schema = Schema::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion")).unwrap();
+        let p0 = Plugin::parse(&plugin(&[], &base_idles), "IdleBase.esm".into()).unwrap();
+        let lo = LoadOrder::new(std::slice::from_ref(&p0)).unwrap();
+        let idles = Idles::build(&lo, &schema);
+        assert_eq!(idles.idles.get(&FormId(front_id)).unwrap().parent, Some(FormId(enter_id)));
+        assert_eq!(idles.idles.get(&FormId(front_id)).unwrap().group_raw, Some(0x04));
+
+        let use_idles = UseIdles::build(&idles, &lo);
+        let mk_user = |marker_id: u8| User {
+            state: state::GETTING_ON,
+            marker_id,
+            furniture_ref: FormId(0),
+            furniture_base: FormId(0),
+            actor_base: FormId(0),
+            first_person: false,
+            female: false,
+            child: false,
+            alerted: false,
+            attacked: false,
+            random_percent: 0,
+        };
+        let pick14 = use_idles.pick(&mk_user(14)).expect("marker 14 must resolve ChairFront");
+        assert_eq!(pick14.idle, FormId(front_id));
+        assert!(use_idles.pick(&mk_user(11)).is_none(), "marker 11 must be rejected");
+
+        // Winning override remaps ChairFront from marker 14 to marker 11.
+        let ovr_idle = idle_rec(
+            front_id,
+            "ChairFront",
+            Some("Characters\\_Male\\IdleAnims\\Chair_LeftEnter.kf"),
+            0x04,
+            enter_id,
+            0,
+            &ctda(0, 0xA0, 11.0),
+        );
+        let p1 = Plugin::parse(&plugin(&["IdleBase.esm"], &ovr_idle), "IdlePatch.esp".into()).unwrap();
+        let plugins2 = [p0, p1];
+        let lo2 = LoadOrder::new(&plugins2).unwrap();
+        let idles2 = Idles::build(&lo2, &schema);
+        let use_idles2 = UseIdles::build(&idles2, &lo2);
+        assert!(use_idles2.pick(&mk_user(14)).is_none(), "override must replace marker 14");
+        let pick11 = use_idles2.pick(&mk_user(11)).expect("override must accept marker 11");
+        assert!(pick11.clip.ends_with("chair_leftenter.kf"));
+    }
+
+    #[test]
+    #[ignore = "requires installed 2006 Oblivion.esm via NVF_OBLIVION_DATA or NVF_FNV_DATA"]
+    fn installed_oblivion_idle_tree_resolves_chair_and_pew_markers() {
+        use crate::furniture::UseIdles;
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use std::path::{Path, PathBuf};
+
+        let Some(data_dir) = std::env::var_os("NVF_OBLIVION_DATA")
+            .map(PathBuf::from)
+            .or_else(|| nvf_test_data::data_dir_with(&["Oblivion.esm"]))
+        else {
+            return;
+        };
+        let esm = data_dir.join("Oblivion.esm");
+        if !esm.exists() {
+            return;
+        }
+        let bytes = std::fs::read(&esm).unwrap();
+        let p0 = Plugin::parse(&bytes, "Oblivion.esm".into()).unwrap();
+        let plugins = [p0];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let schema = Schema::load_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion")).unwrap();
+        let idles = Idles::build(&lo, &schema);
+        let use_idles = UseIdles::build(&idles, &lo);
+        assert!(!use_idles.is_empty(), "Oblivion UseIdles tree must not be empty");
+        for marker in [11u8, 12, 14] {
+            let clips = use_idles.clips_for_getting_on(marker, FormId(0));
+            assert!(!clips.is_empty(), "expected sit-enter clips for marker {marker}");
+        }
     }
 }

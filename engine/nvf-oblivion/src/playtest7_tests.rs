@@ -344,13 +344,61 @@ fn t232_b17_lodged_arrow_world_placement_and_pickup_roundtrip() {
         [1200.0, 0.0, -50.0],
     )
     .expect("lodged arrow world ref must be created");
+    let ordinary = world.drop_item(FormId::PLAYER_REF, arrow_id, 1).unwrap()[0];
+    use fnv_game::snapshot_serde::{save_body_from_slice, save_body_to_vec};
+    use fnv_save::{EngineSnapshot, SaveBody, SaveGameKind};
+    let data = crate::playtest12_tests::empty_oblivion_game_data();
+    let game = fnv_game::Game::new(&data, world, Default::default());
+    let body = SaveBody::new(game.checked_snapshot().unwrap(), EngineSnapshot::new())
+        .with_game_kind(SaveGameKind::Oblivion);
+    let snapshot = save_body_from_slice(&save_body_to_vec(&body).unwrap()).unwrap().game;
+    let restored = SimWorld::restore(forms, refs, &snapshot.sim).unwrap();
+    let mut world = fnv_game::Game::restore(&data, restored, game.cfg, &snapshot).unwrap().world;
+    assert!(!world.peek(ordinary).unwrap().lodged_projectile);
     let st = world.peek(lodged).expect("lodged ref present in world");
+    assert!(st.lodged_projectile);
+    use bevy::prelude::{Mat3, Vec3};
+    let incoming = Vec3::new(1200., 0., -50.).normalize();
+    let matrix = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(st.rot)).transpose();
+    assert!((matrix * Vec3::Y).distance(incoming) < 0.001);
+    assert!((Vec3::from(st.pos) - Vec3::new(200., 40., 96.)).dot(incoming) > 0.);
     assert_eq!(st.base, arrow_id);
     assert!(!st.deleted());
 
-    // Simulate `[E] Take Iron Arrow`: mark world ref deleted and add +1 to player inventory -> 25!
-    world.set_deleted(lodged, true).unwrap();
-    world.add_item(FormId::PLAYER_REF, arrow_id, 1).unwrap();
+    world.activate(FormId::PLAYER_REF, lodged).unwrap();
+    assert!(!world.present(lodged));
+    let actor = FormId(510);
+    let body = crate::oblivion_combat::lodge_ammo(
+        &mut world,
+        FormId::PLAYER_REF,
+        arrow_id,
+        [50., 20., 90.],
+        [1., 2., 0.],
+        Some(actor.0),
+    )
+    .unwrap();
+    assert_eq!(world.dropped_beside(actor), vec![body]);
+    world.activate(FormId::PLAYER_REF, body).unwrap();
+    assert!(world.dropped_beside(actor).is_empty());
+    assert!(world.present(ordinary));
+    for velocity in [[0., 1., 0.], [1., 3., -6.], [0., 0., -1.]] {
+        let impact = Vec3::new(50., 80., 30.);
+        let id = place_lodged_world_arrow(
+            &mut world,
+            FormId::PLAYER_REF,
+            arrow_id,
+            impact.to_array(),
+            velocity,
+        )
+        .unwrap();
+        let saved = serde_json::to_vec(&world.snapshot()).unwrap();
+        let loaded = SimWorld::restore(forms, refs, &serde_json::from_slice(&saved).unwrap()).unwrap();
+        let shot = loaded.peek(id).unwrap();
+        let dir = Vec3::from(velocity).normalize();
+        let rot = Mat3::from_cols_array(&fnv_world::transform::ref_rotation(shot.rot)).transpose();
+        assert!((rot * Vec3::Y).distance(dir) < 0.001);
+        assert!(Vec3::from(shot.pos).distance(impact + dir * 2.) < 0.001);
+    }
     assert_eq!(world.item_count(FormId::PLAYER_REF, arrow_id).unwrap(), 25);
 }
 
@@ -523,19 +571,27 @@ fn t232_b28_speedtree_5_problem_species_and_majors_calibration() {
         assert!(!geom.positions.is_empty(), "{path}: must generate wood vertices");
         assert!(!geom.leaves.is_empty(), "{path}: must generate leaf cards");
 
-        let scale = tree_size / geom.width().max(geom.top()).max(1e-6);
-        let mut max_aspect = 0.0f32;
+        let scale = 10.0 * tree.size;
         let mut total_world_area = 0.0f32;
         for l in &geom.leaves {
             let n = l.normal;
             let nlen = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-            assert!((nlen - 1.0).abs() < 1e-3 && n[2] > 0.0, "{path}: canopy_normals must be unit upward");
+            assert!((nlen - 1.0).abs() < 1e-3, "{path}: leaf normal must be unit length");
+            if tree.leaf_lighting_style != 0 {
+                assert!(n[2] > 0.0, "{path}: whole-tree dome (3001=1) normal must point upward");
+            }
+            // TES4 preserves authored tag-4005 leaf card aspect ratio rather than applying
+            // the earlier artificial 2.4 clamp (which distorted rectangular conifer cards).
+            let authored = tree.leaf_maps[l.map].size;
+            let authored_aspect = (authored[0].abs() / authored[1].abs()).max(authored[1].abs() / authored[0].abs());
             let aspect = (l.size[0] / l.size[1]).max(l.size[1] / l.size[0]);
-            max_aspect = max_aspect.max(aspect);
+            assert!(
+                (aspect - authored_aspect).abs() < 1e-3,
+                "{path}: card aspect {aspect:.3} drifted from authored 4005 aspect {authored_aspect:.3}"
+            );
             let card = oblivion_leaf_card_size(path, tree_size, l.size, scale);
             total_world_area += (card[0] * scale) * (card[1] * scale);
         }
-        assert!(max_aspect <= 2.45, "{path}: paddle aspect ratio {max_aspect:.2} exceeds 2.45");
         let crown_ref_area = (tree_size * 0.45).powi(2);
         assert!(
             total_world_area >= crown_ref_area * 0.25,
@@ -767,7 +823,7 @@ fn t232_d08_alchemy_brew_consumes_ingredients_and_adds_alch_potion() {
     sim.world.add_item(FormId::PLAYER_REF, bread_id, 2).unwrap();
 
     let mut rt = OblivionMagicRuntime::default();
-    rt.data = Some(magic_data);
+    rt.data = Some(std::sync::Arc::new(magic_data));
     let pot = rt.register_custom_potion(&mut sim, &crafted).expect("register brewed potion");
     assert!((pot.weight - 0.35).abs() < 1e-4);
     assert_eq!(sim.world.remove_item(FormId::PLAYER_REF, apple_id, 1).unwrap(), 1);

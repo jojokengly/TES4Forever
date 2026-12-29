@@ -113,13 +113,13 @@ fn stage(mut st: ResMut<Stage>, screen: Res<PoolScreen>, mut control: ResMut<Pla
     if screen.0.as_ref().filter(|p| p.frame.is_some()).is_none() {
         if let Some(pov) = st.pov.take() {
             control.pov = pov;
-            info!("pool stage: the view is the player's again");
+            crate::__nvf_fast_log_info!("pool stage: the view is the player's again");
         }
         return;
     }
     if st.pov.is_none() {
         st.pov = Some(control.pov);
-        info!("pool stage: the camera over the table, the weapon away");
+        crate::__nvf_fast_log_info!("pool stage: the camera over the table, the weapon away");
     }
     control.pov = Pov::Third;
     control.weapon_out = false;
@@ -190,7 +190,7 @@ fn table_light(
         l.level = if on { (l.level + step).min(1.0) } else { l.level - step };
         if l.level <= 0.0 {
             commands.entity(e).despawn();
-            info!("pool world: the lamp over table 0x{:08X} is out", l.table);
+            crate::__nvf_fast_log_info!("pool world: the lamp over table 0x{:08X} is out", l.table);
             continue;
         }
         spot.intensity = full * l.level * l.level * (3.0 - 2.0 * l.level);
@@ -210,7 +210,7 @@ fn table_light(
             Transform::from_translation(top).looking_at(mid, Vec3::Y),
             ChildOf(root),
         ));
-        info!("pool world: a lamp over table 0x{table:08X}");
+        crate::__nvf_fast_log_info!("pool world: a lamp over table 0x{table:08X}");
     }
 }
 
@@ -240,7 +240,7 @@ fn clear_cloth(screen: Res<PoolScreen>, watch: Res<PoolWatch>, sim: Option<Res<n
                 v.set_if_neq(if drawn(*r) { Visibility::Inherited } else { Visibility::Hidden });
             }
         }
-        info!("pool world: the things on table 0x{table:08X}'s cloth are back ({})", hidden.len());
+        crate::__nvf_fast_log_info!("pool world: the things on table 0x{table:08X}'s cloth are back ({})", hidden.len());
         false
     });
     // Placed things only: not people (a player or a resident standing at the rail).
@@ -271,7 +271,7 @@ fn clear_cloth(screen: Res<PoolScreen>, watch: Res<PoolWatch>, sim: Option<Res<n
                     (e, r.0)
                 })
                 .collect();
-            info!("pool world: cleared off table 0x{table:08X}'s cloth: {} ({} drawn parts)", names.join(", "), found.len());
+            crate::__nvf_fast_log_info!("pool world: cleared off table 0x{table:08X}'s cloth: {} ({} drawn parts)", names.join(", "), found.len());
             cleared.push((table, found));
         }
     }
@@ -344,9 +344,9 @@ fn place(
         st.models = (0..=CUE).map(|i| models.model(&model_path(i))).collect();
         let found = st.models.iter().filter(|m| m.is_some()).count();
         if found == CUE + 1 {
-            info!("pool world: the 16 balls and the cue loaded");
+            crate::__nvf_fast_log_info!("pool world: the 16 balls and the cue loaded");
         } else {
-            warn!("pool world: {found} of the 17 models found; the missing ones are not drawn");
+            crate::__nvf_fast_log_warn!("pool world: {found} of the 17 models found; the missing ones are not drawn");
         }
         st.holders = vec![Vec::new(); CUE + 1];
     }

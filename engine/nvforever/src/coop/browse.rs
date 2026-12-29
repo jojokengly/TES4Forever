@@ -51,11 +51,11 @@ pub(super) fn poll(job: &BrowseJob, load_order: &str, favourites: &[String]) -> 
     let r = job.lock().ok()?.try_recv().ok()?;
     Some(match r {
         Ok(a) => {
-            info!("co-op: the lobby browser lists {} public lobbies ({} in all)", a.lobbies.len(), a.total);
+            crate::__nvf_fast_log_info!("co-op: the lobby browser lists {} public lobbies ({} in all)", a.lobbies.len(), a.total);
             Browse::Ready(rows(&a, load_order, favourites))
         }
         Err(why) => {
-            warn!("co-op: the lobby browser: {why}");
+            crate::__nvf_fast_log_warn!("co-op: the lobby browser: {why}");
             Browse::Failed(why)
         }
     })
@@ -75,8 +75,8 @@ pub(super) fn report(code: &str) -> Option<ReportJob> {
         .spawn(move || {
             let r = nvf_coop::signal_io::report(&service, &code);
             match &r {
-                Ok(()) => info!("co-op: reported public lobby {code}"),
-                Err(why) => warn!("co-op: the report of lobby {code} failed: {why}"),
+                Ok(()) => crate::__nvf_fast_log_info!("co-op: reported public lobby {code}"),
+                Err(why) => crate::__nvf_fast_log_warn!("co-op: the report of lobby {code} failed: {why}"),
             }
             let _ = tx.send(r);
         })
@@ -174,7 +174,7 @@ pub(super) fn set_favourite(list: &mut Vec<String>, host_fp: &str, on: bool) {
     if let Some(p) = favourites_path() {
         let text: String = list.iter().map(|f| format!("{f}\n")).collect();
         if let Err(e) = std::fs::write(&p, text) {
-            warn!("co-op: cannot write {}: {e}", p.display());
+            crate::__nvf_fast_log_warn!("co-op: cannot write {}: {e}", p.display());
         }
     }
 }

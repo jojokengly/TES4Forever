@@ -694,13 +694,13 @@ impl AudioPipeline {
     fn clamp_with_warn(&mut self, mod_id: &str, label: &str, value: f32, min: f32, max: f32, fallback: f32) -> f32 {
         if !value.is_finite() {
             if self.clamp_warned.insert(mod_id.to_string()) {
-                warn!("codemod[{mod_id}]: audio-live {label} was non-finite ({value}); clamped safely (further clamp warnings suppressed)");
+                crate::__nvf_fast_log_warn!("codemod[{mod_id}]: audio-live {label} was non-finite ({value}); clamped safely (further clamp warnings suppressed)");
             }
             return fallback;
         }
         let clamped = value.clamp(min, max);
         if (clamped - value).abs() > 1e-6 && self.clamp_warned.insert(mod_id.to_string()) {
-            warn!("codemod[{mod_id}]: audio-live {label} ({value}) clamped to {min}..={max} (further clamp warnings suppressed)");
+            crate::__nvf_fast_log_warn!("codemod[{mod_id}]: audio-live {label} ({value}) clamped to {min}..={max} (further clamp warnings suppressed)");
         }
         clamped
     }
@@ -708,7 +708,7 @@ impl AudioPipeline {
     fn clamp_ease_ms(&mut self, mod_id: &str, ease_ms: u32) -> u32 {
         if ease_ms > MAX_EASE_MS {
             if self.clamp_warned.insert(mod_id.to_string()) {
-                warn!("codemod[{mod_id}]: audio-live ease_ms ({ease_ms}) clamped to 0..={MAX_EASE_MS} (further clamp warnings suppressed)");
+                crate::__nvf_fast_log_warn!("codemod[{mod_id}]: audio-live ease_ms ({ease_ms}) clamped to 0..={MAX_EASE_MS} (further clamp warnings suppressed)");
             }
             MAX_EASE_MS
         } else {
@@ -767,7 +767,7 @@ impl AudioPipeline {
             if prev_mod != win_mod {
                 let key = (win_mod.clone(), prev_mod.clone(), slot);
                 if self.conflict_logged.insert(key) {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "codemod[{win_mod}]: audio-live {} control override won over codemod[{prev_mod}] (later load order wins)",
                         slot.name()
                     );

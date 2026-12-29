@@ -1,0 +1,11 @@
+[package]
+name = "nvf-shader-types"
+description = "NVForever: pure GPU uniform ShaderType POD structs decoupled from nvforever so edits do not re-expand encase ShaderType/const_panic assertions"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

@@ -164,7 +164,7 @@ impl CodemodDestructAssets {
                     && pos[2] <= max[2] + NAV_REGION_MATCH_MARGIN
                 {
                     if matched.is_some() {
-                        warn!(
+                        crate::__nvf_fast_log_warn!(
                             "codemod_destruct: ambiguous overlapping navmesh regions at {:?} in {:?}; skipping invalidation",
                             pos, space
                         );
@@ -554,7 +554,7 @@ fn spawn_and_sync_destructibles(
             &mut ref_visuals,
             &mut prop_visuals,
         ) else {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "codemod_destruct: target {:?} has no live transform for stage swap {:?}",
                 swap.target, swap.replacement_asset
             );
@@ -588,7 +588,7 @@ fn spawn_and_sync_destructibles(
             ) {
                 Ok((root, _)) => Some(root),
                 Err(err) => {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "codemod_destruct: failed to load replacement glTF {:?} for {}: {}",
                         swap.replacement_asset, swap.owner_mod_id, err
                     );

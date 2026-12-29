@@ -257,7 +257,7 @@ pub fn follow(time: Res<Time<Real>>, mut pace: ResMut<StreamPace>, loading: Opti
 
 pub fn report(mut exit: MessageReader<AppExit>, pace: Res<StreamPace>) {
     if exit.read().next().is_some() {
-        info!("{}", pace.summary());
+        crate::__nvf_fast_log_info!("{}", pace.summary());
     }
 }
 

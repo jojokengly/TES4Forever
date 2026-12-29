@@ -312,10 +312,10 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
     let heard = std::mem::take(&mut coop.story.heard);
     let (swapped, lines) = hear_page_into(&mut coop.story, &mut g.coop_host_story, &mut g.texture_swaps, Some(&mut g.coop_rewards_taken), heard, |q| g.data.quests.get(&q));
     for (on, texture) in swapped {
-        info!("co-op: the host's texture swap: {texture} on {on:#010X}");
+        crate::__nvf_fast_log_info!("co-op: the host's texture swap: {texture} on {on:#010X}");
     }
     for n in lines {
-        info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
+        crate::__nvf_fast_log_info!("co-op: the host's quest: {}", nvf_play::quest_messages::describe(&n));
         if let Some(l) = quest_lines.as_deref_mut() {
             l.push(n);
         }
@@ -323,7 +323,7 @@ pub(super) fn share_story(time: Res<Time>, mut coop: ResMut<Coop>, mut script: O
     let n = g.coop_host_story.quests.len() + g.coop_host_story.vars.len() + g.coop_host_story.dead.len();
     if coop.story.logged == 0 || n > coop.story.logged + coop.story.logged / 10 {
         let shown = g.coop_host_story.quests.values().filter(|q| !q.objectives.is_empty()).count();
-        info!(
+        crate::__nvf_fast_log_info!(
             "co-op: the host's story: {} quests ({shown} with objectives shown, for the quest list), {} quest and reference variables, {} death counts (the world's scripts here read them)",
             g.coop_host_story.quests.len(),
             g.coop_host_story.vars.len(),

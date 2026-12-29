@@ -64,7 +64,7 @@ pub struct PipelinePrewarmPlugin;
 impl Plugin for PipelinePrewarmPlugin {
     fn build(&self, app: &mut App) {
         if std::env::var("NVF_PIPELINE_PREWARM").is_ok_and(|v| v == "0") {
-            info!("pipeline prewarm: off (NVF_PIPELINE_PREWARM=0)");
+            crate::__nvf_fast_log_info!("pipeline prewarm: off (NVF_PIPELINE_PREWARM=0)");
             return;
         }
         // Before this frame's culling, so the frame the screen comes down on is culled
@@ -185,7 +185,7 @@ fn prewarm_with_mode(
                 p.pending = false;
             }
             if state.marked > 0 {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "pipeline prewarm: {} meshes drawn unculled in 1-frame slices ({}/frame) under the screen; {} pipelines asked by then",
                     state.marked,
                     ANDROID_PREWARM_SLICE,
@@ -210,7 +210,7 @@ fn prewarm_with_mode(
         for e in &marked {
             commands.entity(e).try_remove::<(NoFrustumCulling, Prewarmed)>();
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "pipeline prewarm: {} meshes drawn unculled under the screen; {} pipelines asked by then",
             state.marked,
             gate.map_or(0, |g| g.asked())

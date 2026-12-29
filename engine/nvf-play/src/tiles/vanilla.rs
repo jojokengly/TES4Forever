@@ -287,15 +287,15 @@ pub(crate) fn setup(app: &mut App) {
                 let overrides = TileMenus::detect_mod_xml_overrides(&data.vfs);
                 let enabled = menus.auto_enable_mod_overrides(overrides);
                 if !enabled.is_empty() {
-                    info!("tiles: auto-enabled mod-overridden tile menus: {}", enabled.join(", "));
+                    crate::__nvf_fast_log_info!("tiles: auto-enabled mod-overridden tile menus: {}", enabled.join(", "));
                 }
             }
         }
         let (list, from) = list.as_ref().map(|(l, f)| (l.as_str(), f.as_str()))
             .unwrap_or((DEFAULT_PIPBOY_MENUS, "default"));
-        info!("tiles: [{SECTION}] {KEY}={list} (from {from}): {}", menus.line());
+        crate::__nvf_fast_log_info!("tiles: [{SECTION}] {KEY}={list} (from {from}): {}", menus.line());
         if !other.is_empty() {
-            warn!("tiles: [{SECTION}] {KEY}: {} not drawn from tiles yet (only {} are)", other.join(", "), TileMenus::NAMES.join(", "));
+            crate::__nvf_fast_log_warn!("tiles: [{SECTION}] {KEY}: {} not drawn from tiles yet (only {} are)", other.join(", "), TileMenus::NAMES.join(", "));
         }
     });
 }

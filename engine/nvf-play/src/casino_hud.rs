@@ -39,7 +39,7 @@ impl Plugin for CasinoHudPlugin {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, make_soft).add_systems(Update, load.run_if(not(resource_exists::<CasinoFaces>)));
         if let Some(board) = std::env::var("NVF_PLAY_TEST_BOARD").ok().and_then(|s| parse_test_board(&s)) {
-            info!("test aid: the leaderboard for {:?} with {} places", board.0, board.1.len());
+            crate::__nvf_fast_log_info!("test aid: the leaderboard for {:?} with {} places", board.0, board.1.len());
             app.insert_resource(TestBoard(board)).add_systems(Update, draw_test_board.run_if(resource_exists::<CasinoFaces>));
         }
     }
@@ -69,7 +69,7 @@ fn draw_test_board(mut commands: Commands, board: Res<TestBoard>, f: Res<CasinoF
     }
     let (winner, places) = &board.0;
     let l = board_layout(&f, &win_title(winner), places);
-    info!("test aid: the leaderboard is {:.0} wide; names drawn {:?}", l.w, l.names);
+    crate::__nvf_fast_log_info!("test aid: the leaderboard is {:.0} wide; names drawn {:?}", l.w, l.names);
     commands
         .spawn((TestBoardRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, GlobalZIndex(25)))
         .with_children(|p| leaderboard(p, &f, winner, places));

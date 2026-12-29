@@ -93,7 +93,7 @@ pub fn drive(
                 (None, true) => "plays its idle".to_string(),
                 (None, false) => "holds its idle, lights dark, unlit shapes black".to_string(),
             };
-            info!("activator: {:08X} ({name}) {}: {how}", rig.form_id, if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("activator: {:08X} ({name}) {}: {how}", rig.form_id, if on { "on" } else { "off" });
             if rig.on.is_some() {
                 if on {
                     stats.on += 1;
@@ -147,7 +147,7 @@ pub fn drive(
 /// `activator summary: …` at exit.
 pub fn report(mut exit: MessageReader<AppExit>, stats: Res<ActivatorStats>) {
     if exit.read().last().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "activator summary: {} receivers drawn with an on/off look; switched on {} times, off {} times while drawn",
             stats.receivers.len(),
             stats.on,

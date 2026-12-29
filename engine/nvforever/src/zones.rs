@@ -164,7 +164,7 @@ impl LevelUpdate {
     fn apply(self, levels: &mut HashMap<u32, fnv_sim::zones::LevelAt>) {
         match self {
             LevelUpdate::Full(all) => {
-                debug!("zones: {} actor reference(s) read leveled lists above the display level", all.len());
+                crate::__nvf_fast_log_debug!("zones: {} actor reference(s) read leveled lists above the display level", all.len());
                 *levels = all;
             }
             LevelUpdate::Some(changed) => for (r, at) in changed {

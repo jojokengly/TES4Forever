@@ -61,11 +61,11 @@ mod win {
             }
             let prev = (self.set_state)(KEEP_AWAKE_FLAGS);
             if prev == 0 {
-                warn!("keep_awake: SetThreadExecutionState failed to inhibit display sleep");
+                crate::__nvf_fast_log_warn!("keep_awake: SetThreadExecutionState failed to inhibit display sleep");
                 return None;
             }
             self.active = true;
-            info!("keep_awake: display and system sleep inhibited while running");
+            crate::__nvf_fast_log_info!("keep_awake: display and system sleep inhibited while running");
             Some(prev)
         }
 
@@ -76,7 +76,7 @@ mod win {
             self.active = false;
             let prev = (self.set_state)(RELEASE_FLAGS);
             if prev == 0 {
-                warn!("keep_awake: SetThreadExecutionState failed to restore sleep state");
+                crate::__nvf_fast_log_warn!("keep_awake: SetThreadExecutionState failed to restore sleep state");
                 return None;
             }
             Some(prev)

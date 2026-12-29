@@ -374,7 +374,7 @@ impl Plugin for SlotsPlugin {
         let steps = match std::env::var("NVF_PLAY_TEST_SLOTS").map(|v| parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_SLOTS: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_SLOTS: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
@@ -426,7 +426,7 @@ fn run_aid(time: AidTime, mut aid: ResMut<SlotsAid>, mut sim: ResMut<SimState>, 
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     aid.steps.retain(|(t, _)| *t > now);
     for (_, step) in due {
-        info!("test aid NVF_PLAY_TEST_SLOTS: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_SLOTS: {step:?}");
         match step {
             AidStep::Open(c, machine) => {
                 let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { continue };
@@ -436,10 +436,10 @@ fn run_aid(time: AidTime, mut aid: ResMut<SlotsAid>, mut sim: ResMut<SimState>, 
                 let chip = script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| fnv_game::casino::chip(&rt.game, FormId(c)));
                 match chip {
                     Some(chip) if n > 0 => match sim.world.add_item(FormId::PLAYER_REF, chip, n as i32) {
-                        Ok(_) => info!("slots: the player is given {n} chips {chip} ({} carried)", carried(&sim, chip)),
-                        Err(e) => warn!("slots: chips not given: {e:?}"),
+                        Ok(_) => crate::__nvf_fast_log_info!("slots: the player is given {n} chips {chip} ({} carried)", carried(&sim, chip)),
+                        Err(e) => crate::__nvf_fast_log_warn!("slots: chips not given: {e:?}"),
                     },
-                    _ => warn!("slots: no chip for casino {c:08X}"),
+                    _ => crate::__nvf_fast_log_warn!("slots: no chip for casino {c:08X}"),
                 }
             }
             AidStep::Seed(s) => aid.seed = Some(s),
@@ -532,14 +532,14 @@ fn open(
     // A request made while another menu closes waits for the world a moment [design].
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
         if now - since > REQUEST_WAIT {
-            info!("slots: request for {} dropped, the player is not in the world", asked.casino);
+            crate::__nvf_fast_log_info!("slots: request for {} dropped, the player is not in the world", asked.casino);
             *waiting = None;
         }
         return;
     }
     *waiting = None;
     let Some(def) = rt.game.data.casinos.get(&asked.casino).cloned() else {
-        warn!("slots: {} is not a casino", asked.casino);
+        crate::__nvf_fast_log_warn!("slots: {} is not a casino", asked.casino);
         return;
     };
     let max = casino::max_winnings(&rt.game, asked.casino, asked.max_winnings);
@@ -549,7 +549,7 @@ fn open(
     if let Err(why) = casino::opening(&rt.game, asked.casino, chips, max) {
         stats.refused += 1;
         let line = casino::closed_line(why, &def.name);
-        info!("slots: {} {} refused ({why:?}, {chips} chips): on screen: {line:?}", asked.casino, def.name);
+        crate::__nvf_fast_log_info!("slots: {} {} refused ({why:?}, {chips} chips): on screen: {line:?}", asked.casino, def.name);
         if let Some(c) = corner.as_deref_mut() {
             c.push(line.into());
         }
@@ -566,7 +566,7 @@ fn open(
                 let on = place.seat.on == Some(stool) && place.seat.seated;
                 if !on {
                     if place.slots_seat.phase != SeatPhase::Sitting || place.slots_seat.machine != Some(m) {
-                        info!("slots seat: the player sits on stool {stool:08X} at machine {m:08X}");
+                        crate::__nvf_fast_log_info!("slots seat: the player sits on stool {stool:08X} at machine {m:08X}");
                         place.sit.write(crate::furniture::UseFurniture { reference: stool });
                         *place.slots_seat = SlotsSeat { machine: Some(m), stance: Some(st), phase: SeatPhase::Sitting, since: now };
                     }
@@ -574,20 +574,20 @@ fn open(
                         *waiting = Some((asked, now));
                         return;
                     }
-                    warn!("slots seat: not on stool {stool:08X} after {}s; the menu opens anyway", seat::SIT_WAIT);
+                    crate::__nvf_fast_log_warn!("slots seat: not on stool {stool:08X} after {}s; the menu opens anyway", seat::SIT_WAIT);
                 }
                 // The view on the reels from the seated eye.
                 let (h, p) = seat::look_at_reels(frame, place.player.body_eye.unwrap_or(place.player.eye()));
-                info!("slots seat: seated at machine {m:08X} on stool {stool:08X}");
+                crate::__nvf_fast_log_info!("slots seat: seated at machine {m:08X} on stool {stool:08X}");
                 (place.player.heading, place.player.pitch) = (h, p);
                 // Sitting put the weapon away (`furniture::drive_player`); also when the
                 // menu opened without the sit having happened (above).
                 match place.control.as_deref_mut() {
                     Some(c) if c.weapon_out => {
                         c.weapon_out = false;
-                        info!("slots seat: the weapon is put away at the machine");
+                        crate::__nvf_fast_log_info!("slots seat: the weapon is put away at the machine");
                     }
-                    Some(_) => info!("slots seat: the weapon is away (sitting put it away)"),
+                    Some(_) => crate::__nvf_fast_log_info!("slots seat: the weapon is away (sitting put it away)"),
                     None => {}
                 }
             }
@@ -597,12 +597,12 @@ fn open(
                 // the win shot and the cheer show the body, both hands up [design].
                 if let Some(c) = place.control.as_deref_mut().filter(|c| c.weapon_out) {
                     c.weapon_out = false;
-                    info!("slots seat: the weapon is put away at the machine");
+                    crate::__nvf_fast_log_info!("slots seat: the weapon is put away at the machine");
                 }
                 let eye = place.player.eye();
                 let (h, p) = seat::look_at_reels(frame, eye);
                 (place.player.heading, place.player.pitch) = (h, p);
-                info!("slots seat: standing at machine {m:08X} ({:.0}, {:.0}, {:.0}), facing {:.0} deg (no stool in front)", spot[0], spot[1], spot[2], heading.to_degrees());
+                crate::__nvf_fast_log_info!("slots seat: standing at machine {m:08X} ({:.0}, {:.0}, {:.0}), facing {:.0} deg (no stool in front)", spot[0], spot[1], spot[2], heading.to_degrees());
             }
         }
         *place.slots_seat = SlotsSeat { machine: Some(m), stance: Some(st), phase: SeatPhase::Playing, since: now };
@@ -614,7 +614,7 @@ fn open(
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_SLOTS);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
-    info!(
+    crate::__nvf_fast_log_info!(
         "slots: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, reel stops {:?} ({} a reel), {} symbol pictures, model {}{}",
         def.name,
         asked.casino,
@@ -627,12 +627,12 @@ fn open(
         if help.is_some() { "; help message shown (first use)" } else { "" }
     );
     sounds.write(PlaySound { sound: sounds::ACTIVATE, at: None });
-    info!("slots: the machine is {}", machine.map_or_else(|| "none found".to_string(), |m| format!("{:08X}{}", m.0, if asked.machine.is_some() { "" } else { " (the nearest)" })));
+    crate::__nvf_fast_log_info!("slots: the machine is {}", machine.map_or_else(|| "none found".to_string(), |m| format!("{:08X}{}", m.0, if asked.machine.is_some() { "" } else { " (the nearest)" })));
     let mut rng = ChaCha8Rng::seed_from_u64(seed(&aid, asked.casino, now));
     let n = reel.len().max(1);
     let stops = std::array::from_fn(|_| (rand_core::RngCore::next_u32(&mut rng) as usize) % n);
     let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
-    info!("slots: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
+    crate::__nvf_fast_log_info!("slots: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
     screen.0 = Some(Session {
         casino: asked.casino,
         machine,
@@ -761,7 +761,7 @@ fn apply(
         match cmd.clone() {
             SlotsInput::CloseHelp => {
                 if s.help.take().is_some() {
-                    info!("slots: help message closed");
+                    crate::__nvf_fast_log_info!("slots: help message closed");
                 }
             }
             _ if s.help.is_some() => {}
@@ -770,14 +770,14 @@ fn apply(
             // camera, the seat and the celebration go with the menu).
             SlotsInput::Exit => {
                 if matches!(s.phase, Phase::Betting | Phase::Paid { .. }) {
-                    info!("slots: closed (the player left)");
+                    crate::__nvf_fast_log_info!("slots: closed (the player left)");
                     next.set(PlayState::Playing);
                 }
             }
             _ if s.phase != Phase::Betting => {}
             SlotsInput::Payouts => {
                 s.payouts = !s.payouts;
-                info!("slots: payout list {}", if s.payouts { "shown" } else { "hidden" });
+                crate::__nvf_fast_log_info!("slots: payout list {}", if s.payouts { "shown" } else { "hidden" });
             }
             SlotsInput::Bet(b) => s.bet = s.limits.clamp(b, s.chips),
             SlotsInput::Increase | SlotsInput::Decrease | SlotsInput::Max => {
@@ -794,12 +794,12 @@ fn apply(
                         play(sounds::DECREASE);
                     }
                     s.bet = b;
-                    info!("slots: bet {}", s.bet);
+                    crate::__nvf_fast_log_info!("slots: bet {}", s.bet);
                 }
             }
             SlotsInput::Spin if s.held(now) => {
                 let left = s.win_hold.map_or(0.0, |t| t - now);
-                info!("slots: spin ignored: the win's sequence has {left:.1}s to go");
+                crate::__nvf_fast_log_info!("slots: spin ignored: the win's sequence has {left:.1}s to go");
             }
             SlotsInput::Spin => {
                 let bet = s.bet;
@@ -808,7 +808,7 @@ fn apply(
                     continue;
                 }
                 if let Err(e) = sim.world.remove_item(FormId::PLAYER_REF, s.chip, bet as i32) {
-                    warn!("slots: the bet of {bet} chips not taken: {e:?}");
+                    crate::__nvf_fast_log_warn!("slots: the bet of {bet} chips not taken: {e:?}");
                     continue;
                 }
                 s.chips = s.chips.saturating_sub(bet);
@@ -821,7 +821,7 @@ fn apply(
                 spin_out.write(s.begin(to, now));
                 stats.spins += 1;
                 let names = s.line().map(|x| rules::NAMES[x as usize]);
-                info!("slots: spin: bet {bet}, {} chips left; the reels will stop on {} {} {}", s.chips, names[0], names[1], names[2]);
+                crate::__nvf_fast_log_info!("slots: spin: bet {bet}, {} chips left; the reels will stop on {} {} {}", s.chips, names[0], names[1], names[2]);
                 play(sounds::PULL);
             }
         }
@@ -850,17 +850,17 @@ fn step(
         }
         while stopped.1 < REELS && now - since >= REEL_STOPS[stopped.1] {
             let i = stopped.1;
-            info!("slots: reel {} stops {:.3}s after the pull (its stop {:.3}s, the pull sound's clunk about {:.3}s)", i + 1, now - since, REEL_STOPS[i], [2.375, 3.315, 4.255][i]);
+            crate::__nvf_fast_log_info!("slots: reel {} stops {:.3}s after the pull (its stop {:.3}s, the pull sound's clunk about {:.3}s)", i + 1, now - since, REEL_STOPS[i], [2.375, 3.315, 4.255][i]);
             stopped.1 += 1;
         }
     }
     if s.celebrating.is_some_and(|until| now >= until) {
         s.celebrating = None;
-        info!("slots seat: celebration ended");
+        crate::__nvf_fast_log_info!("slots seat: celebration ended");
     }
     if s.win_hold.is_some_and(|until| now >= until) {
         s.win_hold = None;
-        info!("slots: spins open again (the win's sequence is over)");
+        crate::__nvf_fast_log_info!("slots: spins open again (the win's sequence is over)");
     }
     match s.phase {
         Phase::Spinning { since, .. } if now - since >= REEL_CLIP_END => {
@@ -870,7 +870,7 @@ fn step(
             let net = back as i64 - s.bet as i64;
             if back > 0 {
                 if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, back as i32) {
-                    warn!("slots: winnings of {back} chips not given: {e:?}");
+                    crate::__nvf_fast_log_warn!("slots: winnings of {back} chips not given: {e:?}");
                 }
                 stats.wins += 1;
             }
@@ -890,13 +890,13 @@ fn step(
                     stats.bans += 1;
                 }
             }
-            info!("slots: the result sound {:08X} plays {:.3}s after the pull", win_sound(multiple).0, now - since);
+            crate::__nvf_fast_log_info!("slots: the result sound {:08X} plays {:.3}s after the pull", win_sound(multiple).0, now - since);
             let names = line.map(|x| rules::NAMES[x as usize]);
             let won = match rules::win_name(line) {
                 Some(w) => format!("{w} pays {multiple} x {} = {back} chips", s.bet),
                 None => "nothing".to_string(),
             };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "slots: the reels stop on {} {} {}: {won}, net {net}; earnings {} of {} (level {}){}",
                 names[0],
                 names[1],
@@ -918,9 +918,9 @@ fn step(
             let party = rules::celebration(multiple);
             if party > 0.0 {
                 s.celebrating = Some(now + party);
-                info!("slots seat: celebration {party:.2}s ({multiple} x)");
+                crate::__nvf_fast_log_info!("slots seat: celebration {party:.2}s ({multiple} x)");
                 s.win_hold = Some(now + win_hold(party));
-                info!("slots: the next spin waits {:.1}s for the win's sequence", win_hold(party));
+                crate::__nvf_fast_log_info!("slots: the next spin waits {:.1}s for the win's sequence", win_hold(party));
             }
             spin_out.write(SlotsSpin { machine: s.machine, phase: SpinPhase::Result { multiple, back, celebrate: party } });
             // The bet and Exit come back after the result's own time; a win holds only the
@@ -930,14 +930,14 @@ fn step(
         }
         Phase::Paid { until } if now >= until => {
             if s.banned {
-                info!("slots: closed (banned at {})", s.casino_name);
+                crate::__nvf_fast_log_info!("slots: closed (banned at {})", s.casino_name);
                 next.set(PlayState::Playing);
                 return;
             }
             s.phase = Phase::Betting;
             s.bet = s.limits.clamp(s.bet, s.chips);
             if s.chips == 0 {
-                info!("slots: closed (no chips left)");
+                crate::__nvf_fast_log_info!("slots: closed (no chips left)");
                 next.set(PlayState::Playing);
             }
         }
@@ -961,11 +961,11 @@ fn close(
     match s.stance {
         Some(Stance::Seated { stool }) if seat.on == Some(stool) => {
             *slots_seat = SlotsSeat { phase: SeatPhase::Ending, since: time.elapsed_secs(), ..*slots_seat };
-            info!("slots seat: the menu closed; the player stays on stool {stool:08X} a moment");
+            crate::__nvf_fast_log_info!("slots seat: the menu closed; the player stays on stool {stool:08X} a moment");
         }
         _ => {
             if slots_seat.busy() {
-                info!("slots seat: the player leaves the machine");
+                crate::__nvf_fast_log_info!("slots seat: the player leaves the machine");
             }
             *slots_seat = SlotsSeat::default();
         }
@@ -987,7 +987,7 @@ fn follow_seat(time: AidTime, mut slots_seat: ResMut<SlotsSeat>, seat: Res<crate
     };
     match slots_seat.phase {
         SeatPhase::Leaving if seat.on != stool || now - slots_seat.since > seat::SIT_WAIT => {
-            info!("slots seat: the player is up");
+            crate::__nvf_fast_log_info!("slots seat: the player is up");
             *slots_seat = SlotsSeat::default();
         }
         SeatPhase::Sitting if screen.0.is_none() && now - slots_seat.since > seat::SIT_WAIT + REQUEST_WAIT => {
@@ -1002,7 +1002,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<SlotsStats>) {
         return;
     }
     let s = &*stats;
-    info!("slots summary: {} asked, {} opened ({} refused); {} spins, {} won, {} chips won, {} lost; {} bans", s.asked, s.opened, s.refused, s.spins, s.wins, s.won, s.lost, s.bans);
+    crate::__nvf_fast_log_info!("slots summary: {} asked, {} opened ({} refused); {} spins, {} won, {} chips won, {} lost; {} bans", s.asked, s.opened, s.refused, s.spins, s.wins, s.won, s.lost, s.bans);
 }
 
 /// [design, #2403] Synthetic logical/ineffective states for detector regressions.

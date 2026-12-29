@@ -626,6 +626,8 @@ impl Binding {
 pub struct Bindings {
     map: Vec<(Control, Binding)>,
     pad: Vec<(Control, Option<PadBinding>)>,
+    /// Display label supplied by ports with a separate spell-cast binding.
+    pub cast_label: Option<String>,
     /// The Controls tab's Hold time, Double-tap window and Combo window, seconds
     /// (`crate::pad::resolver`).
     pub hold_time: f32,
@@ -710,6 +712,7 @@ impl Bindings {
         Bindings {
             map: GAME_CONTROLS.iter().map(|&(c, _, v)| (c, Binding::from_ini(v))).collect(),
             pad: game_pad_defaults(),
+            cast_label: None,
             hold_time: crate::pad::resolver::HOLD_TIME,
             double_tap: crate::pad::resolver::DOUBLE_TAP_WINDOW,
             combo_window: crate::pad::resolver::COMBO_WINDOW,
@@ -1430,7 +1433,7 @@ pub fn apply_stored(world: &mut World) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            warn!("controls: {} not read: {e}", path.display());
+            crate::__nvf_fast_log_warn!("controls: {} not read: {e}", path.display());
             return;
         }
     };
@@ -1441,17 +1444,17 @@ pub fn apply_stored(world: &mut World) {
         c.always_run = always_run;
     }
     for b in &bad {
-        warn!("controls: {b} in {}; the default kept", path.display());
+        crate::__nvf_fast_log_warn!("controls: {b} in {}; the default kept", path.display());
     }
     let what = if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) };
-    info!("controls: {found} of {LINES} line(s) read from {}, {} changed{what}; input device {}", path.display(), changed.len(), world.resource::<Bindings>().device.name());
+    crate::__nvf_fast_log_info!("controls: {found} of {LINES} line(s) read from {}, {} changed{what}; input device {}", path.display(), changed.len(), world.resource::<Bindings>().device.name());
     // The controller bindings read that overlap: warned of, kept [design].
     for o in overlaps(world.resource::<Bindings>()) {
-        warn!("controls: warning: {}", o.text);
+        crate::__nvf_fast_log_warn!("controls: warning: {}", o.text);
     }
     if found < LINES {
         store(world);
-        info!("controls: the {} missing line(s) written to [{SECTION}] and [{PAD_SECTION}]", LINES - found);
+        crate::__nvf_fast_log_info!("controls: the {} missing line(s) written to [{SECTION}] and [{PAD_SECTION}]", LINES - found);
     }
 }
 
@@ -1460,7 +1463,7 @@ pub fn apply_stored(world: &mut World) {
 fn greyed(world: &World, c: Control) -> bool {
     match crate::stance::binding_greyed(world, c) {
         Some(why) => {
-            info!("controls: {} not changed: greyed ({why})", Bindings::name(c));
+            crate::__nvf_fast_log_info!("controls: {} not changed: greyed ({why})", Bindings::name(c));
             true
         }
         None => false,
@@ -1478,7 +1481,7 @@ pub fn rebind(world: &mut World, c: Control, input: Input) {
     let after = b.get(c).text();
     let gave: Vec<String> = swapped.iter().map(|&o| format!("{} now {}", Bindings::name(o), b.get(o).text())).collect();
     let gave = if gave.is_empty() { String::new() } else { format!(" ({})", gave.join(", ")) };
-    info!("controls: {} bound to {after} (was {before}){gave}", Bindings::name(c));
+    crate::__nvf_fast_log_info!("controls: {} bound to {after} (was {before}){gave}", Bindings::name(c));
     cancel_input_holds(world);
     store(world);
 }
@@ -1496,16 +1499,16 @@ pub fn rebind_pad_binding(world: &mut World, c: Control, p: PadBinding) {
     }
     let Some(mut b) = world.get_resource_mut::<Bindings>() else { return };
     if p == PadBinding::BuiltIn && split_origin(c).is_none() {
-        info!("controls: {} not changed: only a split hold is built in", Bindings::name(c));
+        crate::__nvf_fast_log_info!("controls: {} not changed: only a split hold is built in", Bindings::name(c));
         return;
     }
     let before = b.pad_text_of(c);
     let swapped = b.rebind_pad_binding(c, p);
     let gave: Vec<String> = swapped.iter().map(|&o| format!("{} now {}", Bindings::name(o), b.pad_text_of(o))).collect();
     let gave = if gave.is_empty() { String::new() } else { format!(" ({})", gave.join(", ")) };
-    info!("controls: {} bound to controller {} (was {before}){gave}", Bindings::name(c), b.pad_text_of(c));
+    crate::__nvf_fast_log_info!("controls: {} bound to controller {} (was {before}){gave}", Bindings::name(c), b.pad_text_of(c));
     for o in overlaps(&b).iter().filter(|o| o.controls.contains(&c)) {
-        warn!("controls: warning: {}", o.text);
+        crate::__nvf_fast_log_warn!("controls: warning: {}", o.text);
     }
     cancel_input_holds(world);
     store(world);
@@ -1550,9 +1553,9 @@ pub fn set_timing(world: &mut World, row: TimingRow, secs: f32) {
     }
     // Two decimals, as before, but the Combo window's three (0.075).
     if row == TimingRow::Combo {
-        info!("controls: {} {secs:.3} s", row.key());
+        crate::__nvf_fast_log_info!("controls: {} {secs:.3} s", row.key());
     } else {
-        info!("controls: {} {secs:.2} s", row.key());
+        crate::__nvf_fast_log_info!("controls: {} {secs:.2} s", row.key());
     }
     store(world);
 }
@@ -1671,7 +1674,7 @@ pub fn set_device(world: &mut World, d: InputDevice) {
             r.clear();
         }
     }
-    info!("controls: input device {}", d.name());
+    crate::__nvf_fast_log_info!("controls: input device {}", d.name());
     store(world);
 }
 
@@ -1701,7 +1704,7 @@ pub fn cancel_input_holds(world: &mut World) {
 pub fn set_automatic_input_switching(world: &mut World, on: bool) {
     let Some(mut b) = world.get_resource_mut::<Bindings>() else { return };
     b.automatic_input_switching = on;
-    info!("controls: automatic input switching {}", if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("controls: automatic input switching {}", if on { "on" } else { "off" });
     store(world);
 }
 
@@ -1709,7 +1712,7 @@ pub fn set_automatic_input_switching(world: &mut World, on: bool) {
 pub fn set_rumble(world: &mut World, on: bool) {
     let Some(mut b) = world.get_resource_mut::<Bindings>() else { return };
     b.rumble = on;
-    info!("controls: controller rumble {}", if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("controls: controller rumble {}", if on { "on" } else { "off" });
     store(world);
 }
 
@@ -1717,7 +1720,7 @@ pub fn set_rumble(world: &mut World, on: bool) {
 pub fn set_invert_y(world: &mut World, on: bool) {
     let Some(mut b) = world.get_resource_mut::<Bindings>() else { return };
     b.invert_y = on;
-    info!("controls: invert Y {}", if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("controls: invert Y {}", if on { "on" } else { "off" });
     store(world);
 }
 
@@ -1791,10 +1794,10 @@ pub fn set_sensitivity(world: &mut World, m: f32) {
     }
     if b.device == InputDevice::Controller {
         b.stick_sensitivity = m;
-        info!("controls: stick sensitivity {}", sensitivity_text(m));
+        crate::__nvf_fast_log_info!("controls: stick sensitivity {}", sensitivity_text(m));
     } else {
         b.mouse_sensitivity = m * MOUSE_SENSITIVITY;
-        info!("controls: mouse sensitivity {} ({:.4})", sensitivity_text(m), b.mouse_sensitivity);
+        crate::__nvf_fast_log_info!("controls: mouse sensitivity {} ({:.4})", sensitivity_text(m), b.mouse_sensitivity);
     }
     store(world);
 }
@@ -1809,7 +1812,7 @@ pub fn set_vertical(world: &mut World, m: f32) {
         return;
     }
     b.vertical[i] = m;
-    info!("controls: {} vertical sensitivity {}", if i == 1 { "stick" } else { "mouse" }, sensitivity_text(m));
+    crate::__nvf_fast_log_info!("controls: {} vertical sensitivity {}", if i == 1 { "stick" } else { "mouse" }, sensitivity_text(m));
     store(world);
 }
 
@@ -1822,7 +1825,7 @@ pub fn set_aim_sensitivity(world: &mut World, m: f32) {
         return;
     }
     b.aim[i] = m;
-    info!("controls: {} aim sensitivity {}", if i == 1 { "stick" } else { "mouse" }, sensitivity_text(m));
+    crate::__nvf_fast_log_info!("controls: {} aim sensitivity {}", if i == 1 { "stick" } else { "mouse" }, sensitivity_text(m));
     store(world);
 }
 
@@ -1835,7 +1838,7 @@ pub fn set_aim_pixel_velocity(world: &mut World, on: bool) {
         return;
     }
     b.aim_pixel_velocity[i] = on;
-    info!("controls: {} aim pixel velocity match {}", if i == 1 { "stick" } else { "mouse" }, if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("controls: {} aim pixel velocity match {}", if i == 1 { "stick" } else { "mouse" }, if on { "on" } else { "off" });
     store(world);
 }
 
@@ -1847,14 +1850,14 @@ pub fn clear_key(world: &mut World, c: Control) {
     let Some(mut b) = world.get_resource_mut::<Bindings>() else { return };
     if b.device == InputDevice::Controller {
         b.set_pad_binding(c, None);
-        info!("controls: {} controller button cleared", Bindings::name(c));
+        crate::__nvf_fast_log_info!("controls: {} controller button cleared", Bindings::name(c));
         store(world);
         return;
     }
     let mut x = b.get(c);
     x.key = None;
     b.set(c, x);
-    info!("controls: {} key cleared, now {}", Bindings::name(c), x.text());
+    crate::__nvf_fast_log_info!("controls: {} key cleared, now {}", Bindings::name(c), x.text());
     store(world);
 }
 
@@ -1866,10 +1869,10 @@ pub fn reset(world: &mut World) {
     if b.device == InputDevice::Controller {
         b.pad = d.pad;
         (b.hold_time, b.double_tap, b.combo_window) = (d.hold_time, d.double_tap, d.combo_window);
-        info!("controls: every control back to the game's controller buttons");
+        crate::__nvf_fast_log_info!("controls: every control back to the game's controller buttons");
     } else {
         b.map = d.map;
-        info!("controls: every control back to the game's keys");
+        crate::__nvf_fast_log_info!("controls: every control back to the game's keys");
     }
     store(world);
 }
@@ -1931,7 +1934,7 @@ pub fn restore_rows(world: &mut World, rows: &[crate::settings_view::ControlRow]
         }
     }
     let names: Vec<String> = rows.iter().map(|r| r.name()).collect();
-    info!("controls: {} back to the game's", names.join(", "));
+    crate::__nvf_fast_log_info!("controls: {} back to the game's", names.join(", "));
     store(world);
 }
 
@@ -1940,7 +1943,7 @@ fn store(world: &World) {
     let Some(path) = world.get_resource::<crate::settings::SettingsFile>().and_then(|f| f.0.clone()) else { return };
     let Some(b) = world.get_resource::<Bindings>() else { return };
     if let Err(e) = write(&path, b) {
-        warn!("controls: not saved: {e}");
+        crate::__nvf_fast_log_warn!("controls: not saved: {e}");
     }
 }
 
@@ -2287,7 +2290,7 @@ pub fn mode_key(c: Control) -> String {
     }
 }
 
-fn shown_name(b: &Bindings, c: Control) -> String {
+pub fn shown_name(b: &Bindings, c: Control) -> String {
     match (b.device, b.pad(c)) {
         (InputDevice::Controller, Some(p)) => crate::pad::pad_shown(p).to_string(),
         _ => {

@@ -332,10 +332,10 @@ impl Plugin for PipelineDiskCachePlugin {
             std::env::var("NVF_PIPELINE_MANIFEST").ok().as_deref(),
         );
         if !kept.list {
-            info!("pipeline list: off (NVF_PIPELINE_CACHE=0 or NVF_PIPELINE_MANIFEST=0)");
+            crate::__nvf_fast_log_info!("pipeline list: off (NVF_PIPELINE_CACHE=0 or NVF_PIPELINE_MANIFEST=0)");
         }
         if kept.none() {
-            info!("pipeline cache: off (NVF_PIPELINE_CACHE=0)");
+            crate::__nvf_fast_log_info!("pipeline cache: off (NVF_PIPELINE_CACHE=0)");
             return;
         }
         let Some(dir) = cache_dir() else { return };
@@ -344,14 +344,14 @@ impl Plugin for PipelineDiskCachePlugin {
         match &prepared {
             (Found::Kept, ..) => {}
             (Found::OtherBuild(old), n, _) => {
-                info!("pipeline cache: cleared ({n} files), written by {}; this is {build}", old.as_deref().unwrap_or("an earlier build"))
+                crate::__nvf_fast_log_info!("pipeline cache: cleared ({n} files), written by {}; this is {build}", old.as_deref().unwrap_or("an earlier build"))
             }
-            (Found::Warming, n, _) => warn!(
+            (Found::Warming, n, _) => crate::__nvf_fast_log_warn!(
                 "pipeline cache: cleared ({n} files): the run before ended while pipelines were being built from it (a crash in the graphics driver?, #5480)"
             ),
         }
         if let (_, _, left @ 1..) = prepared {
-            warn!("pipeline cache: {left} files could not be removed (another instance holding them?): read as they are, cleared again next start");
+            crate::__nvf_fast_log_warn!("pipeline cache: {left} files could not be removed (another instance holding them?): read as they are, cleared again next start");
         }
         if app.get_sub_app(RenderApp).is_some() {
             app.insert_resource(StartupCache { kept, dir, reads: Mutex::default() });
@@ -388,8 +388,8 @@ impl Plugin for PipelineDiskCachePlugin {
             .spawn(async move {
                 for stale in stale_temp_files(&stale_dir, std::process::id(), std::time::SystemTime::now()) {
                     match std::fs::remove_file(&stale) {
-                        Ok(()) => info!("pipeline cache: removed {}, left by a save that did not finish", stale.display()),
-                        Err(e) => warn!("pipeline cache: {} not removed: {e}", stale.display()),
+                        Ok(()) => crate::__nvf_fast_log_info!("pipeline cache: removed {}, left by a save that did not finish", stale.display()),
+                        Err(e) => crate::__nvf_fast_log_warn!("pipeline cache: {} not removed: {e}", stale.display()),
                     }
                 }
             })
@@ -410,19 +410,19 @@ impl Plugin for PipelineDiskCachePlugin {
                     match std::fs::read(&path) {
                         Ok(bytes) => {
                             let n = reading.load(&bytes);
-                            info!(
+                            crate::__nvf_fast_log_info!(
                                 "pipeline list: {n} pipelines from earlier runs ({} bytes) read in {:.0} ms from {}",
                                 bytes.len(),
                                 began.elapsed().as_secs_f64() * 1000.0,
                                 path.display()
                             );
                             if reading.held_back() > 0 {
-                                info!("pipeline list: {} of them trace rays and are held back until the RT effects are admitted on this device; kept in the list", reading.held_back());
+                                crate::__nvf_fast_log_info!("pipeline list: {} of them trace rays and are held back until the RT effects are admitted on this device; kept in the list", reading.held_back());
                             }
                         }
                         Err(_) => {
                             reading.load(&[]);
-                            info!("pipeline list: none yet at {}", path.display());
+                            crate::__nvf_fast_log_info!("pipeline list: none yet at {}", path.display());
                         }
                     }
                 })
@@ -481,7 +481,7 @@ fn note_screen_end(loading: Option<Res<nvf_play::loading::Loading>>, mut disk: R
         return;
     }
     let s = list.stats();
-    info!(
+    crate::__nvf_fast_log_info!(
         "pipeline list: {} listed; by the screen's end {} built from it, {} of the {} pipelines asked taken from it ({} built by their own task, {} not in it), {} failed, {} left to build{}",
         s.listed,
         s.replayed,
@@ -502,13 +502,13 @@ fn read_composed(file: PathBuf) -> (Arc<ComposedStore>, PathBuf) {
     let body = match trailed_body(&bytes) {
         Ok(body) => body,
         Err(why) if !bytes.is_empty() => {
-            info!("composed shaders: {} bytes at {}, {why}: starting anew", bytes.len(), file.display());
+            crate::__nvf_fast_log_info!("composed shaders: {} bytes at {}, {why}: starting anew", bytes.len(), file.display());
             &[][..]
         }
         Err(_) => &[][..],
     };
     let store = Arc::new(ComposedStore::from_bytes(body));
-    info!("composed shaders: {} kept at {} (read in {:.0} ms)", store.len(), file.display(), began.elapsed().as_secs_f64() * 1000.0);
+    crate::__nvf_fast_log_info!("composed shaders: {} kept at {} (read in {:.0} ms)", store.len(), file.display(), began.elapsed().as_secs_f64() * 1000.0);
     (store, file)
 }
 
@@ -517,13 +517,13 @@ fn read_driver(path: PathBuf) -> DriverFile {
     let data = std::fs::read(&path).ok().and_then(|bytes| match driver_body(&bytes) {
         Ok(body) => Some(body.to_vec()),
         Err(why) => {
-            info!("pipeline cache: {} bytes at {}, {why}: starting a new one", bytes.len(), path.display());
+            crate::__nvf_fast_log_info!("pipeline cache: {} bytes at {}, {why}: starting a new one", bytes.len(), path.display());
             None
         }
     });
     match &data {
-        Some(data) => info!("pipeline cache: read {} bytes from {} in {:.0} ms", data.len(), path.display(), began.elapsed().as_secs_f64() * 1000.0),
-        None => info!("pipeline cache: none yet at {}", path.display()),
+        Some(data) => crate::__nvf_fast_log_info!("pipeline cache: read {} bytes from {} in {:.0} ms", data.len(), path.display(), began.elapsed().as_secs_f64() * 1000.0),
+        None => crate::__nvf_fast_log_info!("pipeline cache: none yet at {}", path.display()),
     }
     DriverFile { data, path }
 }
@@ -547,8 +547,8 @@ fn driver_cache(world: &World, dir: &Path, DriverFile { data, path: file }: Driv
         .spawn(async move {
             for stale in stale_driver_files(&dir, &keep, std::time::SystemTime::now()) {
                 match std::fs::remove_file(&stale) {
-                    Ok(()) => info!("pipeline cache: removed {}, another GPU's, unused for {STALE_DAYS} days", stale.display()),
-                    Err(e) => warn!("pipeline cache: {} not removed: {e}", stale.display()),
+                    Ok(()) => crate::__nvf_fast_log_info!("pipeline cache: removed {}, another GPU's, unused for {STALE_DAYS} days", stale.display()),
+                    Err(e) => crate::__nvf_fast_log_warn!("pipeline cache: {} not removed: {e}", stale.display()),
                 }
             }
         })
@@ -644,7 +644,7 @@ fn driver_file(body: &[u8], hash: u64) -> Vec<u8> {
 /// `<cache>\pipelines` of this run's home, or `None` when this run keeps nothing (module notes).
 fn cache_dir() -> Option<PathBuf> {
     if !keeps() {
-        info!("pipeline cache: off, an unattended run without its own home");
+        crate::__nvf_fast_log_info!("pipeline cache: off, an unattended run without its own home");
         return None;
     }
     Some(fnv_install::EngineHome::user()?.cache().join("pipelines"))
@@ -737,7 +737,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
             let body = store.to_bytes();
             let bytes = driver_file(&body, bevy::shader::nvf_composed::source_hash(&body));
             match write_replacing(&file, &bytes) {
-                Ok(()) => info!(
+                Ok(()) => crate::__nvf_fast_log_info!(
                     "composed shaders: saved {} ({} bytes; {} used again and {} composed this run) in {:.0} ms to {}",
                     store.len(),
                     bytes.len(),
@@ -746,7 +746,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
                     began.elapsed().as_secs_f64() * 1000.0,
                     file.display()
                 ),
-                Err(e) => warn!("composed shaders: not saved to {}: {e}", file.display()),
+                Err(e) => crate::__nvf_fast_log_warn!("composed shaders: not saved to {}: {e}", file.display()),
             }
         }
         if let Some((list, file)) = list {
@@ -755,7 +755,7 @@ fn save_when_quiet(gate: Option<Res<PipelineGate>>, mut disk: ResMut<DiskCache>)
     });
     if let Err(e) = spawned {
         disk.writing.store(false, Relaxed);
-        warn!("pipeline cache: could not start save thread: {e}");
+        crate::__nvf_fast_log_warn!("pipeline cache: could not start save thread: {e}");
     }
 }
 
@@ -778,9 +778,9 @@ fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
     if data.len() > MAX_DRIVER_BYTES {
         if saved.swap(OVER_CAP, Relaxed) != OVER_CAP {
             match std::fs::remove_file(file) {
-                Ok(()) => info!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}: {} removed, the next run starts a new one", data.len(), file.display()),
+                Ok(()) => crate::__nvf_fast_log_info!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}: {} removed, the next run starts a new one", data.len(), file.display()),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => warn!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}; {} not removed: {e}", data.len(), file.display()),
+                Err(e) => crate::__nvf_fast_log_warn!("pipeline cache: {} bytes, more than {MAX_DRIVER_BYTES}; {} not removed: {e}", data.len(), file.display()),
             }
         }
         return;
@@ -793,9 +793,9 @@ fn save_driver(data: &[u8], file: &Path, saved: &AtomicU64, asked: u32) {
     match write_replacing(file, &driver_file(data, hash)) {
         Ok(()) => {
             saved.store(hash, Relaxed);
-            info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
+            crate::__nvf_fast_log_info!("pipeline cache: saved {} bytes ({asked} pipelines asked) in {:.0} ms to {}", data.len(), began.elapsed().as_secs_f64() * 1000.0, file.display());
         }
-        Err(e) => warn!("pipeline cache: not saved to {}: {e}", file.display()),
+        Err(e) => crate::__nvf_fast_log_warn!("pipeline cache: not saved to {}: {e}", file.display()),
     }
 }
 
@@ -817,13 +817,13 @@ fn save_list(
         )
     });
     match write_replacing(file, &bytes) {
-        Ok(()) => info!(
+        Ok(()) => crate::__nvf_fast_log_info!(
             "pipeline list: saved {pipelines} ({} bytes) in {:.0} ms to {}{after}",
             bytes.len(),
             began.elapsed().as_secs_f64() * 1000.0,
             file.display()
         ),
-        Err(e) => warn!("pipeline list: not saved to {}: {e}", file.display()),
+        Err(e) => crate::__nvf_fast_log_warn!("pipeline list: not saved to {}: {e}", file.display()),
     }
 }
 

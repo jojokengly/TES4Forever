@@ -50,7 +50,7 @@ pub fn scripts_toggle(
         let who = format!("{} of {}", r.script.map_or("no script".to_string(), |s| s.to_string()), if r.plugin.is_empty() { "?" } else { &r.plugin });
         match r.open {
             Some(code) => {
-                info!("pipboy: a script ({who}) raises the Pip-Boy on menu {code}");
+                crate::__nvf_fast_log_info!("pipboy: a script ({who}) raises the Pip-Boy on menu {code}");
                 if pip.phase == Phase::Down && !pip.live {
                     let page = page_of(code);
                     pip.open_at = Some((page, pip.tabs[page.index()]));
@@ -58,7 +58,7 @@ pub fn scripts_toggle(
                 }
             }
             None => {
-                info!("pipboy: a script ({who}) lowers the Pip-Boy");
+                crate::__nvf_fast_log_info!("pipboy: a script ({who}) lowers the Pip-Boy");
                 if pip.opening() && !pip.live {
                     close.write(MenuInput(Command::Close));
                 }
@@ -86,7 +86,7 @@ pub fn drop_unshown(real: Res<Time<Real>>, script: Option<ResMut<crate::script::
     held.0 += real.delta_secs();
     if held.0 >= UNSHOWN_SECS {
         let code = rt.game.menu.unwrap_or_default();
-        warn!("pipboy: menu {code} is open for the scripts with no Pip-Boy on screen for {:.1} s: closed", held.0);
+        crate::__nvf_fast_log_warn!("pipboy: menu {code} is open for the scripts with no Pip-Boy on screen for {:.1} s: closed", held.0);
         rt.game.close_menu();
         held.0 = 0.0;
     }

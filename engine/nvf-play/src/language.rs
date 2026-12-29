@@ -46,7 +46,7 @@ fn chosen(_: &World) -> String {
 fn pick(w: &mut World, name: &str) -> bool {
     let ok = words::set_language(name);
     if ok {
-        info!("language: {}{}", words::language(), if crate::pause::language_fits_raster() { "" } else { " (the game's font has no letters for it: the menus are drawn sharp)" });
+        crate::__nvf_fast_log_info!("language: {}{}", words::language(), if crate::pause::language_fits_raster() { "" } else { " (the game's font has no letters for it: the menus are drawn sharp)" });
         crate::pause::letters_changed(w);
     }
     ok

@@ -235,7 +235,7 @@ impl Plugin for WaitPlugin {
         let aid = match std::env::var("NVF_PLAY_TEST_WAIT").map(|v| parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_WAIT: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_WAIT: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
@@ -323,10 +323,10 @@ fn rest_opens(input: ControlInput, mut out: MessageWriter<OpenWait>, time: Res<T
 const REST_HOLD: f32 = 0.5;
 
 /// What scripts asked of the menu since the last frame (`fnv_game::rest`).
-fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<WaitMenu>, mut open: MessageWriter<OpenWait>, mut input: MessageWriter<WaitInput>) {
+pub fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<WaitMenu>, mut open: MessageWriter<OpenWait>, mut input: MessageWriter<WaitInput>) {
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     for r in rt.game.rest.take_requests() {
-        info!("wait menu: a script asks: {r:?}");
+        crate::__nvf_fast_log_info!("wait menu: a script asks: {r:?}");
         match (r, menu.0.as_mut()) {
             (RestRequest::Menu { sleep, check }, _) => {
                 open.write(OpenWait { sleep: Some(sleep), unchecked: !check, hours: None });
@@ -404,7 +404,7 @@ fn refusal(
             let near = |p: &[f32; 3]| (0..3).map(|k| (p[k] - feet[k]).powi(2)).sum::<f32>() <= distance * distance;
             let close: Vec<FormId> = actors.iter().filter(|(_, p)| near(p)).map(|(id, _)| FormId(*id)).collect();
             let hostile = close.iter().copied().find(|&a| fnv_game::rest::hostile_to_player(g, a));
-            info!("wait menu: {} living actors drawn, {} within {distance:.0} units, {}", actors.len(), close.len(), if hostile.is_some() { "one of them hostile" } else { "none hostile" });
+            crate::__nvf_fast_log_info!("wait menu: {} living actors drawn, {} within {distance:.0} units, {}", actors.len(), close.len(), if hostile.is_some() { "one of them hostile" } else { "none hostile" });
             if let Some(a) = hostile {
                 let place = if indoors { "indoors" } else { "outdoors" };
                 return Some((Refusal::HostilesNear, format!("{} is hostile and within {distance:.0} units ({place})", g.data.name(a))));
@@ -467,20 +467,20 @@ fn run_aid(
     let due = match held {
         Some((before, by)) => {
             if held_since.is_none() {
-                info!("test aid NVF_PLAY_TEST_WAIT: open held, the player is not in the world ({by:.2} s late)");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_WAIT: open held, the player is not in the world ({by:.2} s late)");
                 *held_since = Some(now - by);
             }
             before
         }
         None => {
             if let Some(t) = held_since.take() {
-                info!("test aid NVF_PLAY_TEST_WAIT: open {:.2} s later than asked; the steps after it as much later", now - t);
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_WAIT: open {:.2} s later than asked; the steps after it as much later", now - t);
             }
             due_steps(&mut aid, now, false)
         }
     };
     for step in due {
-        info!("test aid NVF_PLAY_TEST_WAIT: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_WAIT: {step:?}");
         match step {
             AidStep::Open => {
                 open.write(OpenWait::default());
@@ -506,7 +506,7 @@ fn aid_pointer(
     }
     let Some(now) = time.world_secs() else { return };
     for step in due_steps(&mut aid, now, true) {
-        info!("test aid NVF_PLAY_TEST_WAIT: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_WAIT: {step:?}");
         match step {
             AidStep::Point(x, y) => {
                 if let Ok(mut w) = windows.single_mut() {
@@ -548,7 +548,7 @@ fn open(
     if !by_script && locks.is_some_and(|l| l.pipboy) {
         // The crossing's own hold (`seamless::fade::HELD`) is not a script's lock (#5771).
         let by = crate::seamless::fade::lock_holder(crossing.as_deref(), group::PIPBOY);
-        info!("wait menu: stays shut, {} (Pip-Boy)", by.why());
+        crate::__nvf_fast_log_info!("wait menu: stays shut, {} (Pip-Boy)", by.why());
         stats.refused += 1;
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (lock_stats, by) {
             s.held[group::PIPBOY] += 1;
@@ -556,7 +556,7 @@ fn open(
         return;
     }
     if !in_world(state.get(), &menu, &active, &paused, script.as_deref()) {
-        info!("wait menu: request ignored, the player is not in the world (a menu, a conversation or a loading screen is up)");
+        crate::__nvf_fast_log_info!("wait menu: request ignored, the player is not in the world (a menu, a conversation or a loading screen is up)");
         return;
     }
     // The player's tweak: waiting on a chair is sleeping [design: docs/design/tweaks.md].
@@ -577,7 +577,7 @@ fn open(
         let no = refusal(sleep, bed, rt, &mut sim, player.is_some_and(|c| c.swimming), airborne, player.map(|c| c.feet), indoors, &actors.living, distance, seat.on.is_some());
         if let Some((why, detail)) = no {
             let line = refusals.line(why, sleep);
-            info!("wait menu: refused ({}): {detail}; on screen: {line:?}", if sleep { "sleep" } else { "wait" });
+            crate::__nvf_fast_log_info!("wait menu: refused ({}): {detail}; on screen: {line:?}", if sleep { "sleep" } else { "wait" });
             // A top-left corner message (owner, list 5 item 44).
             if let Some(c) = corner.as_deref_mut() {
                 let source = RefusalWords::setting(why, sleep).and_then(crate::script_events::Note::setting_source);
@@ -591,14 +591,14 @@ fn open(
     stats.opened += 1;
     stats.as_sleep += u32::from(m.sleep);
     match sim.world.calendar() {
-        Ok(c) => info!(
+        Ok(c) => crate::__nvf_fast_log_info!(
             "wait menu: open as {} at {} (GameHour {:.3}, GameDaysPassed {:.3})",
             if m.sleep { "sleep (the player lies on a bed)" } else { "wait" },
             words.date_line(&c),
             c.hour,
             c.days_passed
         ),
-        Err(e) => warn!("wait menu: no calendar: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("wait menu: no calendar: {e}"),
     }
     // Scripts run MenuMode 1012 from now on.
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
@@ -608,14 +608,14 @@ fn open(
         // The bed's own script learns that the player sleeps on it.
         if let Some(bed) = bed.filter(|_| sleep) {
             if crate::script::with_world(rt, &mut sim, |rt| rt.bed_activated_for_sleep(FormId(bed))) {
-                info!("wait menu: the bed {bed:08X} has a script: its OnActivate block ran for this sleep");
+                crate::__nvf_fast_log_info!("wait menu: the bed {bed:08X} has a script: its OnActivate block ran for this sleep");
                 stats.beds_told += 1;
             }
         }
         if let Some(hours) = asked.hours {
             m.sleep_for(hours);
             if let Some(p) = m.passing {
-                info!("wait menu: sleeping {} hour(s) (a script's SetPCSleepHours)", p.asked);
+                crate::__nvf_fast_log_info!("wait menu: sleeping {} hour(s) (a script's SetPCSleepHours)", p.asked);
                 rt.game.begin_rest(m.sleep, p.asked);
             }
         }
@@ -712,15 +712,15 @@ pub fn apply(mut input: MessageReader<WaitInput>, mut menu: ResMut<WaitMenu>, mu
         let close = m.apply(cmd);
         match (cmd, &m.passing, close) {
             (Command::Accept, Some(p), _) if before.passing.is_none() => {
-                info!("wait menu: {} {} hour(s)", if m.sleep { "sleeping" } else { "waiting" }, p.asked);
+                crate::__nvf_fast_log_info!("wait menu: {} {} hour(s)", if m.sleep { "sleeping" } else { "waiting" }, p.asked);
                 // To scripts the player sleeps (or waits) from now until the menu closes.
                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                     rt.game.begin_rest(m.sleep, p.asked);
                 }
             }
             (Command::Cancel, _, true) => match &before.passing {
-                Some(p) => info!("wait menu: stopped after {} of {} hours", p.asked - p.left, p.asked),
-                None => info!("wait menu: cancelled"),
+                Some(p) => crate::__nvf_fast_log_info!("wait menu: stopped after {} of {} hours", p.asked - p.left, p.asked),
+                None => crate::__nvf_fast_log_info!("wait menu: cancelled"),
             },
             _ => {}
         }
@@ -729,6 +729,18 @@ pub fn apply(mut input: MessageReader<WaitInput>, mut menu: ResMut<WaitMenu>, mu
             return;
         }
     }
+}
+
+#[cfg(test)]
+pub(crate) fn run_test_hour(app: &mut App) {
+    let mut time = Time::<()>::default();
+    time.advance_by(std::time::Duration::from_secs(1));
+    app.insert_resource(time)
+        .init_resource::<crate::pause::PlayClock>()
+        .init_resource::<WaitStats>()
+        .init_resource::<Words>()
+        .add_message::<HourPassed>();
+    app.world_mut().run_system_cached(pass_hours).unwrap();
 }
 
 /// While the accepted hours pass: one hour onto the game's calendar every
@@ -763,7 +775,7 @@ fn pass_hours(
         return;
     }
     if p.left == 0 {
-        info!("wait menu: {} hour(s) passed; closed", p.asked);
+        crate::__nvf_fast_log_info!("wait menu: {} hour(s) passed; closed", p.asked);
         next.set(PlayState::Playing);
     }
 }
@@ -788,7 +800,7 @@ impl Hours<'_, '_> {
                 if let Some(rt) = self.script.as_mut().and_then(|s| s.rt.as_mut()) {
                     crate::script::with_world(rt, self.sim, |rt| crate::aid::hour_passed(rt, sleep, hour));
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "{}: hour {hour} of {asked} passed: {} (GameHour {:.3}, GameDaysPassed {:.3})",
                     if sleep { "sleep" } else { "wait" },
                     self.words.date_line(&c),
@@ -798,7 +810,7 @@ impl Hours<'_, '_> {
                 true
             }
             Err(e) => {
-                warn!("wait menu: the game clock cannot advance: {e}");
+                crate::__nvf_fast_log_warn!("wait menu: the game clock cannot advance: {e}");
                 false
             }
         }
@@ -829,7 +841,7 @@ fn pass_behind_screen(
     let Some(m) = menu.0.as_mut() else { return };
     if let Some(left) = m.take_left() {
         let (sleep, asked) = (m.sleep, *left.end());
-        info!("wait menu: a trip's loading screen is up: hours {}-{asked} of the {} pass behind it at once", left.start(), if sleep { "sleep" } else { "wait" });
+        crate::__nvf_fast_log_info!("wait menu: a trip's loading screen is up: hours {}-{asked} of the {} pass behind it at once", left.start(), if sleep { "sleep" } else { "wait" });
         let mut hours = Hours { sim: &mut sim, words: &words, stats: &mut stats, passed: &mut passed, script: script.as_deref_mut() };
         for hour in left {
             if !hours.pass(sleep, hour, asked) {
@@ -837,7 +849,7 @@ fn pass_behind_screen(
             }
         }
     } else {
-        info!("wait menu: closed under a trip's loading screen");
+        crate::__nvf_fast_log_info!("wait menu: closed under a trip's loading screen");
     }
     // The screen hides the world: no fade to come back from.
     fade.0 = 0.0;
@@ -855,7 +867,7 @@ fn fade(time: AidTime, menu: Res<WaitMenu>, mut fade: ResMut<SleepFade>) {
 /// The menu state is left. When it is left for a trip's loading screen (the state is
 /// already the new one here) the menu stays for [`pass_behind_screen`], which passes its
 /// hours first.
-fn close(
+pub fn close(
     mut commands: Commands,
     state: Res<State<PlayState>>,
     mut menu: ResMut<WaitMenu>,
@@ -892,7 +904,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<WaitStats>) {
         return;
     }
     let why: Vec<String> = Refusal::ALL.iter().filter(|r| stats.turned_down[**r as usize] > 0).map(|r| format!("{} {}", stats.turned_down[*r as usize], r.label())).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "wait summary: the menu was opened {} times ({} as sleep), {} hours passed, {} requests held by scripts, {} refused{}, {} sleeps told to a bed's script",
         stats.opened,
         stats.as_sleep,

@@ -137,7 +137,7 @@ fn show(
     }
     let Some(model) = models.model_with_cpu(MONITOR_MODEL) else {
         if !drawn.warned {
-            warn!("terminal view: {MONITOR_MODEL} not loaded; the screen is drawn flat");
+            crate::__nvf_fast_log_warn!("terminal view: {MONITOR_MODEL} not loaded; the screen is drawn flat");
             drawn.warned = true;
         }
         return;
@@ -146,13 +146,13 @@ fn show(
     let Some(view) = spawn_monitor(&mut commands, &mut models, &mut plain, &model,
         &picture.image, TARGET, size, MONITOR_LAYER, "Terminal", false, -4, false, true, PLACE) else {
         if !drawn.warned {
-            warn!("terminal view: {MONITOR_MODEL} has no usable screen:0 shape; the screen is drawn flat");
+            crate::__nvf_fast_log_warn!("terminal view: {MONITOR_MODEL} has no usable screen:0 shape; the screen is drawn flat");
             drawn.warned = true;
         }
         drawn.failed = true;
         return;
     };
-    info!("terminal view: the monitor drawn ({} shapes, power button {}), the camera {DISTANCE} in front", view.shapes, if view.button.is_some() { "found" } else { "missing" });
+    crate::__nvf_fast_log_info!("terminal view: the monitor drawn ({} shapes, power button {}), the camera {DISTANCE} in front", view.shapes, if view.button.is_some() { "found" } else { "missing" });
     commands.insert_resource(Monitor { camera: view.camera, glass: view.glass, button: view.button });
     commands.insert_resource(MonitorView { image: view.image });
     drawn.entities = view.entities;
@@ -379,7 +379,7 @@ fn follow_pointer(
     let Ok(window) = windows.single() else { return };
     let aimed = aid.0.then(|| m.button.as_ref().and_then(Posed::middle).and_then(|p| cam.world_to_viewport(at, p).ok())).flatten();
     if aid.0 && aimed.is_none() {
-        warn!("test aid: the terminal's power button is not in view");
+        crate::__nvf_fast_log_warn!("test aid: the terminal's power button is not in view");
         aid.0 = false;
     }
     // The camera draws a picture of the window's size, one pixel to a pixel.
@@ -393,7 +393,7 @@ fn follow_pointer(
     match (glass, button) {
         (Some((t, uv)), b) if b.is_none_or(|(bt, _)| t < bt) => pointer.canvas = canvas_point(uv),
         (_, Some(_)) if mouse.just_pressed(MouseButton::Left) || aid.0 => {
-            info!("terminal: the power button pressed");
+            crate::__nvf_fast_log_info!("terminal: the power button pressed");
             out.write(TerminalInput::Exit);
             aid.0 = false;
         }

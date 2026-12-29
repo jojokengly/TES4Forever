@@ -173,7 +173,7 @@ impl Swapping<'_, '_> {
                         None => {
                             let a = &mut *models;
                             let Some(image) = a.textures.get(texture, true, &a.data, &mut a.images, a.formats.as_deref()) else {
-                                warn!("SwapTexture: {texture} not found (reference {:08X}, shape {shape})", r.0);
+                                crate::__nvf_fast_log_warn!("SwapTexture: {texture} not found (reference {:08X}, shape {shape})", r.0);
                                 continue;
                             };
                             let Some(mut m) = models.materials.get(original).cloned() else { continue };
@@ -184,7 +184,7 @@ impl Swapping<'_, '_> {
                             let h = models.materials.add(m);
                             swapped.original.insert(h.id(), original);
                             swapped.made.insert(key, h.clone());
-                            info!("SwapTexture: reference {:08X} shape {shape}: {texture}", r.0);
+                            crate::__nvf_fast_log_info!("SwapTexture: reference {:08X} shape {shape}: {texture}", r.0);
                             h
                         }
                     };

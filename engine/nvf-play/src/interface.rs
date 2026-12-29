@@ -63,7 +63,7 @@ pub const AMBER_RGB: [u8; 3] = [255, 182, 66];
 static HUD_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 static PIPBOY_RGB: AtomicU32 = AtomicU32::new(pack(AMBER_RGB));
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 std::thread_local! {
     static TEST_COLOURS: std::cell::Cell<Option<([u8; 3], [u8; 3])>> =
         const { std::cell::Cell::new(None) };
@@ -71,8 +71,8 @@ std::thread_local! {
 
 /// Isolate authored palette changes from other test apps.
 /// Systems that consume the override must run on this thread.
-#[cfg(test)]
-pub(crate) fn colours_at(hud: [u8; 3], pipboy: [u8; 3]) -> impl Drop {
+#[cfg(any(test, feature = "test-support"))]
+pub fn colours_at(hud: [u8; 3], pipboy: [u8; 3]) -> impl Drop {
     struct Restore(Option<([u8; 3], [u8; 3])>);
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -92,7 +92,7 @@ fn unpack(v: u32) -> [u8; 3] {
 
 /// The HUD's and the menus' colour.
 pub fn hud_rgb() -> [u8; 3] {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((hud, _)) = TEST_COLOURS.get() {
         return hud;
     }
@@ -100,7 +100,7 @@ pub fn hud_rgb() -> [u8; 3] {
 }
 
 pub fn set_hud_rgb(rgb: [u8; 3]) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, pipboy)) = TEST_COLOURS.get() {
         TEST_COLOURS.set(Some((rgb, pipboy)));
         return;
@@ -110,7 +110,7 @@ pub fn set_hud_rgb(rgb: [u8; 3]) {
 
 /// The Pip-Boy screens' colour.
 pub fn pipboy_rgb() -> [u8; 3] {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((_, pipboy)) = TEST_COLOURS.get() {
         return pipboy;
     }
@@ -118,7 +118,7 @@ pub fn pipboy_rgb() -> [u8; 3] {
 }
 
 pub fn set_pipboy_rgb(rgb: [u8; 3]) {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some((hud, _)) = TEST_COLOURS.get() {
         TEST_COLOURS.set(Some((hud, rgb)));
         return;
@@ -308,7 +308,7 @@ pub fn fix_ui_scale() {
     BASE_HUD.store(s.to_bits(), Ordering::Relaxed);
     BASE_MENU.store(menu_scale().to_bits(), Ordering::Relaxed);
     MENU_FILLS.store(false, Ordering::Relaxed);
-    info!("interface: UI scale {:.0}% (the HUD drawn at {:.0}%, the menus at {:.0}% of the original's size)", s * 100.0, s * 100.0, menu_scale() * 100.0);
+    crate::__nvf_fast_log_info!("interface: UI scale {:.0}% (the HUD drawn at {:.0}%, the menus at {:.0}% of the original's size)", s * 100.0, s * 100.0, menu_scale() * 100.0);
 }
 
 /// The narrowest view the menus are laid out for: 4:3, 1280 of the original's units across
@@ -435,8 +435,8 @@ pub fn set_split_ui(factors: Option<(f32, f32)>, build: Option<&mut HudBuild>) -
         }
     }
     match factors {
-        Some(_) => info!("interface: split screen: the HUD drawn at {:.0}%, the menus at {:.0}%{}", h * 100.0, menu_scale() * 100.0, if fills { ", the pause menu across the view" } else { "" }),
-        None => info!("interface: the HUD drawn at {:.0}%, the menus at {:.0}% again", h * 100.0, menu_scale() * 100.0),
+        Some(_) => crate::__nvf_fast_log_info!("interface: split screen: the HUD drawn at {:.0}%, the menus at {:.0}%{}", h * 100.0, menu_scale() * 100.0, if fills { ", the pause menu across the view" } else { "" }),
+        None => crate::__nvf_fast_log_info!("interface: the HUD drawn at {:.0}%, the menus at {:.0}% again", h * 100.0, menu_scale() * 100.0),
     }
     true
 }
@@ -1017,7 +1017,7 @@ fn texture_read(
             Some((images.add(image), size))
         }
         Err(e) => {
-            warn!("interface: {path}: {e}");
+            crate::__nvf_fast_log_warn!("interface: {path}: {e}");
             None
         }
     }
@@ -1081,9 +1081,9 @@ pub fn font_tex(font: &Font, data: &GameData) -> Option<fnv_font::Tex> {
         Ok(t) => Some(t),
         Err(e) => {
             if data.vfs.exists(&font.texture_path()) {
-                warn!("interface: {path}: {e}; the .dds is drawn instead");
+                crate::__nvf_fast_log_warn!("interface: {path}: {e}; the .dds is drawn instead");
             } else {
-                warn!("interface: {path}: {e}");
+                crate::__nvf_fast_log_warn!("interface: {path}: {e}");
             }
             None
         }
@@ -1100,7 +1100,7 @@ fn tex_image(path: &str, tex: fnv_font::Tex, images: &mut Assets<Image>) -> Opti
             Some((images.add(image), size))
         }
         Err(e) => {
-            warn!("interface: {path}: {e}");
+            crate::__nvf_fast_log_warn!("interface: {path}: {e}");
             None
         }
     }
@@ -1209,7 +1209,7 @@ pub fn face(path: &str, stand_in: Font, data: Option<&GameData>, images: &mut As
         let font = match Font::parse(&d.read(path)?) {
             Ok(f) => f,
             Err(e) => {
-                warn!("interface: {path}: {e}");
+                crate::__nvf_fast_log_warn!("interface: {path}: {e}");
                 return None;
             }
         };
@@ -1217,7 +1217,7 @@ pub fn face(path: &str, stand_in: Font, data: Option<&GameData>, images: &mut As
         Some(Face { font, image: Some(image), vector: None })
     });
     read.unwrap_or_else(|| {
-        warn!("interface: drawn without the game's font {path}");
+        crate::__nvf_fast_log_warn!("interface: drawn without the game's font {path}");
         Face { font: stand_in, image: None, vector: None }
     })
 }

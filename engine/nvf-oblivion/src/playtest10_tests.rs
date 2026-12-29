@@ -496,15 +496,9 @@ fn t247_b44_arrest_printf_no_overlap_prison_teleport_and_jail_days() {
         "duplicate GuardArrest overlay must close during native ESM Dialogue"
     );
 
-    // Pay Gold prison exterior destination matches Imperial Prison District (2006 T243).
-    assert_eq!(
-        fnv_game::oblivion_systems::IC_PRISON_EXTERIOR_POS,
-        [37098.34, 78022.72, 3181.46]
-    );
-    assert_eq!(
-        fnv_game::oblivion_systems::WORLD_IC_PRISON_DISTRICT,
-        FormId(0x0002_C10E)
-    );
+    crate::ai::generic_ai_collision_tests::fixture(|game| {
+        assert_eq!(fnv_game::oblivion_systems::resolve_prison_exterior_destination(game), None);
+    });
 
     // Go to Jail: iCrimeDaysInPrisonMod = 100 => 100g bounty = 1 day!
     let days_mod = OblivionGmstTable::canonical_defaults()

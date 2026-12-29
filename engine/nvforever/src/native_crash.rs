@@ -51,7 +51,7 @@ fn test_crash() {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
         std::thread::sleep(std::time::Duration::from_secs_f32(secs.max(0.0)));
-        bevy::log::warn!("test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now");
+        crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_NATIVE_CRASH: an access violation now");
         // An access violation, on purpose: a write to an address no process maps.
         // SAFETY: none; this is the test aid's crash.
         unsafe { std::ptr::without_provenance_mut::<u32>(16).write_volatile(1) };

@@ -76,7 +76,7 @@ fn whole(name: &str, default: usize, range: std::ops::RangeInclusive<usize>) -> 
     match text.trim().parse::<usize>().ok().filter(|n| range.contains(n)) {
         Some(n) => n,
         None => {
-            warn!("{name}={text:?} is no whole number within {range:?}; using {default}");
+            crate::__nvf_fast_log_warn!("{name}={text:?} is no whole number within {range:?}; using {default}");
             default
         }
     }
@@ -88,12 +88,12 @@ pub(crate) fn add(app: &mut App) {
     if !wanted() {
         let c = crate::rt_settings::choice();
         if crate::dev_aids::var(AID).is_none() && c.bounce && c.outdoors && nvf_assets::authored::physical_pbr() {
-            info!("rtgi window: not under Physical lighting yet (its light loop keeps the sky's own light outdoors); the stock light outdoors");
+            crate::__nvf_fast_log_info!("rtgi window: not under Physical lighting yet (its light loop keeps the sky's own light outdoors); the stock light outdoors");
         }
         return;
     }
     if crate::dev_aids::var(MADE_AID).is_some() {
-        return warn!("rtgi window: not with {MADE_AID}, which asks for a volume of its own; the stock light outdoors");
+        return crate::__nvf_fast_log_warn!("rtgi window: not with {MADE_AID}, which asks for a volume of its own; the stock light outdoors");
     }
     let aids = Aids {
         shape: WindowShape::default(),
@@ -102,7 +102,7 @@ pub(crate) fn add(app: &mut App) {
         rays: whole(RAYS_AID, RAYS, 1..=nvf_rtgi::MOST_RAYS),
     };
     let by = if crate::dev_aids::var(AID).is_some() { format!("{AID}=1") } else { "the Bounce light outdoors row".to_string() };
-    info!(
+    crate::__nvf_fast_log_info!(
         "rtgi window: on ({by}): {:?} points {} apart around the camera, {} points a frame, {} rays a point, sky strength {:.2}, sun gain {:.2}",
         aids.shape.points,
         aids.shape.spacing,

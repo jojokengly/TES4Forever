@@ -187,7 +187,7 @@ pub fn drive(
             if game.anims.playing(FormId(actor)) == Some(group) {
                 game.anims.set_playing(FormId(actor), None);
             }
-            debug!("actor group: {} ends {}", game.data.name(FormId(actor)), game.anim_group_name(group).unwrap_or_default());
+            crate::__nvf_fast_log_debug!("actor group: {} ends {}", game.data.name(FormId(actor)), game.anim_group_name(group).unwrap_or_default());
         }
     }
     let waiting: Vec<u32> = st.waiting.keys().copied().collect();
@@ -206,7 +206,7 @@ pub fn drive(
         let serial = start(&mut commands, e, idle.map(|i| i.into_inner()), r.group, clip.clone());
         st.told.insert(actor, (r.group, serial));
         st.stats.started += 1;
-        info!("actor group: {} plays {}, its turn come", game.data.name(r.on), describe(&clip, "queue"));
+        crate::__nvf_fast_log_info!("actor group: {} plays {}, its turn come", game.data.name(r.on), describe(&clip, "queue"));
     }
 
     // New requests.
@@ -237,7 +237,7 @@ pub fn drive(
         let Some(&e) = by_ref.get(&r.on.0) else {
             st.stats.not_drawn += 1;
             if fresh {
-                info!("actor group: {who} plays {group} (flag {}): the actor is not drawn", r.start.flag());
+                crate::__nvf_fast_log_info!("actor group: {who} plays {group} (flag {}): the actor is not drawn", r.start.flag());
             }
             game.anims.set_playing(r.on, None);
             continue;
@@ -255,7 +255,7 @@ pub fn drive(
             st.stats.to_normal += 1;
             game.anims.set_playing(r.on, None);
             if fresh {
-                info!("actor group: {who} plays Idle (flag {}): back to its own animation", r.start.flag());
+                crate::__nvf_fast_log_info!("actor group: {who} plays Idle (flag {}): back to its own animation", r.start.flag());
             }
             continue;
         }
@@ -278,7 +278,7 @@ pub fn drive(
         let Some((clip, from)) = found else {
             st.stats.no_clip += 1;
             if fresh {
-                info!("actor group: {who} plays {group}: no clip of that name for its skeleton {}", rig.skeleton);
+                crate::__nvf_fast_log_info!("actor group: {who} plays {group}: no clip of that name for its skeleton {}", rig.skeleton);
             }
             game.anims.set_playing(r.on, None);
             continue;
@@ -302,7 +302,7 @@ pub fn drive(
                 }
             }
             if fresh {
-                info!("actor group: {who} plays {}, flag 0: after what it plays ends", describe(&clip, from));
+                crate::__nvf_fast_log_info!("actor group: {who} plays {}, flag 0: after what it plays ends", describe(&clip, from));
             }
             st.waiting.insert(r.on.0, (r, clip));
             st.stats.queued += 1;
@@ -314,7 +314,7 @@ pub fn drive(
         game.anims.set_playing(r.on, Some(r.group));
         st.stats.started += 1;
         if fresh {
-            info!("actor group: {who} plays {}, flag {}", describe(&clip, from), r.start.flag());
+            crate::__nvf_fast_log_info!("actor group: {who} plays {}, flag {}", describe(&clip, from), r.start.flag());
         }
     }
 }
@@ -341,7 +341,7 @@ pub fn report(mut exit: MessageReader<AppExit>, st: Res<ActorGroups>) {
     let s = &st.stats;
     let list = |m: &BTreeMap<String, u32>| if m.is_empty() { "-".to_string() } else { m.iter().map(|(g, n)| format!("{g} {n}")).collect::<Vec<_>>().join(", ") };
     let from = if s.by_source.is_empty() { "-".to_string() } else { s.by_source.iter().map(|(g, n)| format!("{g} {n}")).collect::<Vec<_>>().join(", ") };
-    info!(
+    crate::__nvf_fast_log_info!(
         "actor group summary: {} asked ({}); {} started (clips from: {from}), {} loops already playing, {} waited for what played, {} back to normal by Idle, {} ended or replaced, {} for actors not drawn, {} without a clip",
         s.asked,
         list(&s.by_group),

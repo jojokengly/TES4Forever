@@ -223,7 +223,7 @@ fn script_drawn_emittance(
         if let Some(copy) = state.material(&world, &mut materials, &m.0, w.0) {
             m.0 = copy;
             if logged.insert(w.0) {
-                info!("emittance: shapes drawn by scripts take source {:#010x}", w.0);
+                crate::__nvf_fast_log_info!("emittance: shapes drawn by scripts take source {:#010x}", w.0);
             }
         }
         commands.entity(e).remove::<nvf_play::script_draw::WantsEmittance>();

@@ -262,8 +262,7 @@ impl NavState {
         let records = NavRecords::read(world.lo);
         let mut graph = NavGraph::build(world.lo, world.schema, world.index, &records);
         let pathgrids = (nvf_assets::data::oblivion_game() && graph.tris.is_empty()).then(|| {
-            let mut grids = fnv_nav::pathgrid::PathGrids::load(world.lo, world.schema, world.index, &mut graph);
-            nvf_oblivion::pilot::link_niben_bay(&mut grids, &graph);
+            let grids = fnv_nav::pathgrid::PathGrids::load(world.lo, world.schema, world.index, &mut graph);
             startup.push((true, grids.summary()));
             grids
         });
@@ -395,9 +394,9 @@ pub(crate) fn drawn_space(world: &WorldData, streamer: &Streamer) -> Space {
 pub fn log_startup(mut nav: ResMut<NavState>) {
     for (ok, line) in std::mem::take(&mut nav.startup) {
         if ok {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         } else {
-            warn!("{line}");
+            crate::__nvf_fast_log_warn!("{line}");
         }
     }
 }
@@ -482,7 +481,7 @@ pub fn drive(
         // Over a ledge link (`fnv_nav::jump`): logged at take-off and on landing.
         if let Some(a) = tr.walker.air.filter(|a| a.t <= dt + 1e-4) {
             let (f, t) = (a.flight.from, a.flight.to);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "nav: {} {} a ledge at ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}), {:.2}s in the air",
                 tr.label,
                 if a.flight.up { "jumps up" } else { "drops off" },
@@ -497,16 +496,16 @@ pub fn drive(
         }
         if tr.walker.landings > tr.landed {
             tr.landed = tr.walker.landings;
-            info!("nav: {} lands at ({:.0}, {:.0}, {:.0})", tr.label, tr.walker.feet[0], tr.walker.feet[1], tr.walker.feet[2]);
+            crate::__nvf_fast_log_info!("nav: {} lands at ({:.0}, {:.0}, {:.0})", tr.label, tr.walker.feet[0], tr.walker.feet[1], tr.walker.feet[2]);
         }
         match (ev, tr.waiting) {
             (WalkEvent::WaitingForDoor(d), w) if w.is_none_or(|w| w.0 != d) => {
-                info!("nav: {} opens door {d:08X} and waits", tr.label);
+                crate::__nvf_fast_log_info!("nav: {} opens door {d:08X} and waits", tr.label);
                 tr.waiting = Some((d, elapsed));
             }
             (WalkEvent::WaitingForDoor(_), _) => {}
             (_, Some((d, since))) => {
-                info!("nav: {} walks through door {d:08X} after waiting {:.2}s", tr.label, elapsed - since);
+                crate::__nvf_fast_log_info!("nav: {} walks through door {d:08X} after waiting {:.2}s", tr.label, elapsed - since);
                 tr.doors_opened.push((d, elapsed - since));
                 tr.waiting = None;
             }
@@ -515,11 +514,11 @@ pub fn drive(
         match ev {
             WalkEvent::UsedDoor(d) => {
                 let facing = tr.walker.door_off.map_or(String::new(), |o| format!(", facing it ({:.0} degrees off)", o.to_degrees()));
-                info!("nav: {} used door {:08X} into {} after {elapsed:.1}s{facing}", tr.label, d.door, space_name(&world, tr.walker.space));
+                crate::__nvf_fast_log_info!("nav: {} used door {:08X} into {} after {elapsed:.1}s{facing}", tr.label, d.door, space_name(&world, tr.walker.space));
             }
             WalkEvent::Arrived => {
                 tr.arrived = Some(elapsed);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "nav: {} arrived at {} after {elapsed:.1}s, walked {:.0} units, at ({:.0}, {:.0}, {:.0}) in {}",
                     tr.label,
                     tr.target_label,
@@ -536,7 +535,7 @@ pub fn drive(
                     Steer::Walk { remaining, .. } => remaining,
                     _ => 0.0,
                 });
-                info!(
+                crate::__nvf_fast_log_info!(
                     "nav: {} at ({:.0}, {:.0}, {:.0}) in {}, {:.0} units walked, {left:.0} left on this leg",
                     tr.label,
                     tr.walker.feet[0],
@@ -554,7 +553,7 @@ pub fn drive(
         let stage = (&mut tr.spawned, &mut tr.root);
         let air = tr.walker.air.is_some();
         if let Err(e) = show_actor(&mut commands, root, visible, actor_world.as_deref(), sim.as_deref().map(|s| &s.world), &mut ahead, &mut spawn_stats, &mut parts, &mut models, &roots, &mut actors, Who { reference: tr.reference, base: tr.base, creature: false, scale: tr.scale, strafe: false, air, jumped: false, at_once: false }, stage, (tr.walker.feet, tr.walker.heading), moving, dt) {
-            warn!("nav: {} could not be drawn", tr.label);
+            crate::__nvf_fast_log_warn!("nav: {} could not be drawn", tr.label);
             tr.failed = Some(e.into());
         }
     }
@@ -627,7 +626,7 @@ pub(crate) fn show_actor(
         } else if *spawned {
             // Spawned, its root not found yet: nothing here takes that body away
             // (diagnostic for #2461, a body left standing where it was spawned).
-            warn!("actor {reference:08X}: out of view before its body spawned earlier was found: that body is not taken away");
+            crate::__nvf_fast_log_warn!("actor {reference:08X}: out of view before its body spawned earlier was found: that body is not taken away");
         }
         *spawned = false;
         return Ok(());
@@ -640,7 +639,7 @@ pub(crate) fn show_actor(
     // up in `roots`, which a body on furniture is in too (`actors` leaves it out).
     let lost = root.is_some_and(|e| !roots.get(e).is_ok_and(|(_, v, _)| v.0 == reference));
     if lost {
-        warn!("actor {reference:08X}: the body it was drawn by is gone: looked for again");
+        crate::__nvf_fast_log_warn!("actor {reference:08X}: the body it was drawn by is gone: looked for again");
         *root = None;
     }
     if !*spawned {
@@ -691,7 +690,7 @@ pub(crate) fn show_actor(
         // driven, the others stand where they were left (diagnostic for #2461).
         let others = found.count();
         if others > 0 {
-            warn!("actor {reference:08X}: {} bodies under the world root when its body was looked for: one is driven, {others} left standing", others + 1);
+            crate::__nvf_fast_log_warn!("actor {reference:08X}: {} bodies under the world root when its body was looked for: one is driven, {others} left standing", others + 1);
         }
         found_now = root.is_some();
         if lost && !found_now {
@@ -843,7 +842,7 @@ pub fn report(mut exit: MessageReader<AppExit>, nav: Res<NavState>) {
         return;
     }
     let arrived = nav.travellers.iter().filter(|t| t.arrived.is_some()).count();
-    info!(
+    crate::__nvf_fast_log_info!(
         "nav summary: {arrived} of {} travellers arrived; {}",
         nav.travellers.len(),
         nav.travellers

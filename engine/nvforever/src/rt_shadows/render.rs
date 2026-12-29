@@ -83,7 +83,7 @@ pub(super) fn add(app: &mut SubApp, arm: Arm, refuse: Option<Refuse>, shared: su
         let rays = if degrees == 0.0 { 1 } else { 1 + 2 * pairs };
         let path = if half_contact { "half-resolution effects scene" } else { "forward entry scene" };
         let look = crate::rt_settings::contact_look_word();
-        info!("rtgi: short overhead contact rays on the {look} bounce: strength {strength:.3}, spread {degrees:.1} degrees, range {range} units, {rays} rays, {path}");
+        crate::__nvf_fast_log_info!("rtgi: short overhead contact rays on the {look} bounce: strength {strength:.3}, spread {degrees:.1} degrees, range {range} units, {rays} rays, {path}");
         contact_word(strength, degrees, range, pairs)
     } else {
         0
@@ -382,7 +382,7 @@ fn extract(
     // Nothing is said before the device is asked (the next prepare asks it).
     if state.capability.is_some() {
         if let Some(line) = state_line(&mut state.said, &view_state) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
     }
     let target = view_target(view.map(|v| v.entity), tlas.is_some());
@@ -570,7 +570,7 @@ fn watch_travel(state: &mut RtState, pipelines: &PipelineCache, bound: bool, ask
 }
 
 fn say_travel(w: TravelWatch, rt: RtPipelines, tail: &str) {
-    info!(
+    crate::__nvf_fast_log_info!(
         "rt shadows: {}: the view's structure given after a travel with up to {} RT pipelines queued or compiling from the travel to {} frames after it, {} at the crossing ({} RT main-pass pipelines ready, {} failed, {} RT prepass or shadow pipelines; the cell its travel asked for: {}){tail}",
         at(w.visit),
         w.most,
@@ -656,12 +656,12 @@ fn bind_room(state: &mut RtState, p: Place, room: &Room, view: ViewIn, device: &
     match result {
         Ok(b) => {
             let v = room.view();
-            info!("rt shadows: {}: the room bound for the effects ({} triangles, {} opaque, {} bytes of tables), a probe ray sent from the eye (the view in {})", at(p), v.triangles, v.opaque, room.bytes(), visit_of(state.current));
+            crate::__nvf_fast_log_info!("rt shadows: {}: the room bound for the effects ({} triangles, {} opaque, {} bytes of tables), a probe ray sent from the eye (the view in {})", at(p), v.triangles, v.opaque, room.bytes(), visit_of(state.current));
             state.bound = Some(b);
             Ok(())
         }
         Err(why) => {
-            warn!("rt shadows: {}: the room was not bound for the effects: {why}; not tried again in this visit", at(p));
+            crate::__nvf_fast_log_warn!("rt shadows: {}: the room was not bound for the effects: {why}; not tried again in this visit", at(p));
             state.bind_failed = Some((p, why.clone()));
             Err(why)
         }
@@ -745,7 +745,7 @@ fn prepare(
             let format = adapter.get_texture_format_features(super::pass::CONTACT_FORMAT);
             let usages = wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
             if !format.allowed_usages.contains(usages) || !format.flags.contains(wgpu::TextureFormatFeatureFlags::STORAGE_WRITE_ONLY) {
-                warn!("rtgi contact: half-resolution depth/contact format unavailable; keeping direct shadows without contact");
+                crate::__nvf_fast_log_warn!("rtgi contact: half-resolution depth/contact format unavailable; keeping direct shadows without contact");
                 state.half_contact = false;
             }
         }
@@ -761,7 +761,7 @@ fn prepare(
             _ => admit(device.features(), &device.limits(), &totals).and_then(|c| nvf_rtgi_live::supported(device.wgpu_device()).map(|()| c).map_err(Refusal::Limit)),
         };
         if let Some(line) = rule.admitted_anyway().filter(|_| answer.is_ok()) {
-            info!("rt shadows: {line}");
+            crate::__nvf_fast_log_info!("rt shadows: {line}");
         }
         let limits = device.limits();
         // For the settings page (rt_settings.rs): a refusal of the device greys the row.
@@ -773,7 +773,7 @@ fn prepare(
         });
         match answer {
             Ok(c) => {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "rt shadows: the device admits the RT bindings: of {} pipelines' fragment stages the fullest has {} storage buffers, {} acceleration structures and {} uniforms, {} of {} buffers and structures",
                     totals.len(),
                     c.storage,
@@ -785,7 +785,7 @@ fn prepare(
                 state.capability = Some((Ok(()), c));
             }
             Err(why) => {
-                info!("rt shadows: the device refuses the RT bindings: {}", why.text());
+                crate::__nvf_fast_log_info!("rt shadows: the device refuses the RT bindings: {}", why.text());
                 state.capability = Some((Err(why), RtCounts::default()));
             }
         }
@@ -793,7 +793,7 @@ fn prepare(
         if matches!(state.capability, Some((Ok(()), _))) {
             if let Some(list) = pipelines.pipeline_manifest() {
                 let n = list.admit_ray_queries();
-                info!("pipeline list: the RT effects admitted: {n} held recipes that trace rays handed on to be built ahead");
+                crate::__nvf_fast_log_info!("pipeline list: the RT effects admitted: {n} held recipes that trace rays handed on to be built ahead");
                 state.released = true;
             }
         }
@@ -807,7 +807,7 @@ fn prepare(
         let r = list.ray_stats();
         if r.complete() {
             state.ray_said = true;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "pipeline list: of the {} recipes that trace rays handed on after the RT admission, {} replayed, {} failed, {} built by the game's own task, {} given up waiting for their shaders",
                 r.released, r.replayed, r.failed, r.claimed, r.dropped
             );
@@ -832,15 +832,15 @@ fn prepare(
     if state.arm() == Arm::Spike && state.spike.is_none() {
         let built = SpikeAccel::build(wdevice, wqueue);
         match &built {
-            Ok(_) => info!("rt shadows: spike: a one-triangle structure built (z = 1; rays from the origin along +z meet it, along -z do not)"),
-            Err(why) => warn!("rt shadows: spike: the structure was not built: {why}"),
+            Ok(_) => crate::__nvf_fast_log_info!("rt shadows: spike: a one-triangle structure built (z = 1; rays from the origin along +z meet it, along -z do not)"),
+            Err(why) => crate::__nvf_fast_log_warn!("rt shadows: spike: the structure was not built: {why}"),
         }
         state.spike = Some(built);
     }
     if matches!(state.arm(), Arm::Plumb | Arm::Hard) && state.effects.is_none() {
         let made = Effects::new(wdevice);
         if let Err(why) = &made {
-            warn!("rt shadows: the effects' pipeline was not made: {why}");
+            crate::__nvf_fast_log_warn!("rt shadows: the effects' pipeline was not made: {why}");
         }
         state.effects = Some(made);
     }
@@ -856,7 +856,7 @@ fn prepare(
         let rt = rt_pipelines_of(&pipelines);
         if mode_now == Mode::Off {
             let at = state.pass.as_ref().map_or(0, |p| p.dispatches);
-            info!("rt shadows: F6 {}: the visibility pass stops (RT main-pass pipelines: {} ready, set {:016X}; {at} dispatches so far)", mode_now.name(), rt.ready, rt.set);
+            crate::__nvf_fast_log_info!("rt shadows: F6 {}: the visibility pass stops (RT main-pass pipelines: {} ready, set {:016X}; {at} dispatches so far)", mode_now.name(), rt.ready, rt.set);
             state.stopped_with = Some((rt.ready, rt.set));
             if let Some(pass) = state.pass.as_mut() {
                 pass.stopped_at = pass.dispatches;
@@ -865,7 +865,7 @@ fn prepare(
             let same = state.stopped_with == Some((rt.ready, rt.set));
             // Counted by the pass's own node: none may have run while F6 had it off.
             let while_off = state.pass.as_ref().map_or(0, |p| p.dispatches - p.stopped_at);
-            info!("rt shadows: F6 {}: the visibility pass resumes (RT main-pass pipelines: {} ready, set {:016X}; the same set as when it stopped: {}; dispatches while off: {while_off})", mode_now.name(), rt.ready, rt.set, if same { "yes" } else { "no" });
+            crate::__nvf_fast_log_info!("rt shadows: F6 {}: the visibility pass resumes (RT main-pass pipelines: {} ready, set {:016X}; the same set as when it stopped: {}; dispatches while off: {while_off})", mode_now.name(), rt.ready, rt.set, if same { "yes" } else { "no" });
             if let Some(pass) = state.pass.as_mut() {
                 pass.resumed = false;
             }
@@ -888,9 +888,9 @@ fn prepare(
             if scene_ready && state.screen_ao_said != Some(screen_ao) {
                 state.screen_ao_said = Some(screen_ao);
                 if screen_ao {
-                    info!("rtgi: indoor bounce contact AO mode {}", mode.name());
+                    crate::__nvf_fast_log_info!("rtgi: indoor bounce contact AO mode {}", mode.name());
                 } else {
-                    info!("rtgi: screen-space occlusion off: contact alone");
+                    crate::__nvf_fast_log_info!("rtgi: screen-space occlusion off: contact alone");
                 }
             }
         }
@@ -912,15 +912,15 @@ fn prepare(
             let want = half_size(main);
             let contact = half_contact_at(state.half_contact, want);
             if pass.targets.as_ref().is_none_or(|t| t.size != want || t.half_contact != contact) {
-                info!("rt shadows: the visibility textures made for {}x{} (half the main pass's {}x{}: {}); this frame lit", want.x, want.y, main.x, main.y, if is_half(want, main) { "each side half, rounded up" } else { "not half" });
+                crate::__nvf_fast_log_info!("rt shadows: the visibility textures made for {}x{} (half the main pass's {}x{}: {}); this frame lit", want.x, want.y, main.x, main.y, if is_half(want, main) { "each side half, rounded up" } else { "not half" });
                 if state.half_contact && !contact {
-                    warn!("rtgi contact: {}x{} exceeds the half-resolution contact budget; keeping direct shadows without contact at this size", want.x, want.y);
+                    crate::__nvf_fast_log_warn!("rtgi contact: {}x{} exceeds the half-resolution contact budget; keeping direct shadows without contact at this size", want.x, want.y);
                 }
                 let wide = if contact {
                     match scoped(wdevice, "half-resolution contact targets", || Targets::new(&device, want, true, true)) {
                         Ok(targets) => Some(targets),
                         Err(why) => {
-                            warn!("rtgi contact: {why}; keeping direct shadows without contact");
+                            crate::__nvf_fast_log_warn!("rtgi contact: {why}; keeping direct shadows without contact");
                             state.half_contact = false;
                             None
                         }
@@ -980,8 +980,8 @@ fn prepare(
         if pass.ready_said != Some(ready) && mode_now != Mode::Off {
             pass.ready_said = Some(ready);
             match pass.frame {
-                Some(f) => info!("rt shadows: the visibility pass runs: {}x{} half res, {K} slots, hard rays", f.half.x, f.half.y),
-                None => info!("rt shadows: the visibility pass waits (no room bound for this visit, no effects' structure of it, no view or no size yet, or its pipeline failed): the slotted lamps are lit as without it, ALC takes them back"),
+                Some(f) => crate::__nvf_fast_log_info!("rt shadows: the visibility pass runs: {}x{} half res, {K} slots, hard rays", f.half.x, f.half.y),
+                None => crate::__nvf_fast_log_info!("rt shadows: the visibility pass waits (no room bound for this visit, no effects' structure of it, no view or no size yet, or its pipeline failed): the slotted lamps are lit as without it, ALC takes them back"),
             }
         }
         // Available (its lamps kept from ALC) while it dispatched within the last frames and the
@@ -1002,7 +1002,7 @@ fn prepare(
     // Once a visit, whether the indices changed in this frame or not.
     if let Some(p) = slots_due(state.current, state.slots_said, &indices) {
         state.slots_said = Some(p);
-        info!("rt shadows: {}: first lamp slots resolved against this frame's clustered lights: {:?} (of {K}; {NONE} none)", at(p), indices);
+        crate::__nvf_fast_log_info!("rt shadows: {}: first lamp slots resolved against this frame's clustered lights: {:?} (of {K}; {NONE} none)", at(p), indices);
     }
 }
 
@@ -1030,9 +1030,9 @@ fn heard(mut state: ResMut<RtState>) {
     let [t, candidates, words_bound, _] = words;
     let view = visit_of(state_current);
     if t >= 0.0 {
-        info!("rt shadows: {}: the probe ray met a surface at {t:.1} units ({candidates} candidates; {words_bound} words of tables bound; the view in {view})", at(p));
+        crate::__nvf_fast_log_info!("rt shadows: {}: the probe ray met a surface at {t:.1} units ({candidates} candidates; {words_bound} words of tables bound; the view in {view})", at(p));
     } else {
-        info!("rt shadows: {}: the probe ray met nothing within {PROBE_FAR} units ({words_bound} words of tables bound; the view in {view})", at(p));
+        crate::__nvf_fast_log_info!("rt shadows: {}: the probe ray met nothing within {PROBE_FAR} units ({words_bound} words of tables bound; the view in {view})", at(p));
     }
 }
 
@@ -1154,7 +1154,7 @@ impl Bound {
         let ok = (*self.mapped.lock().unwrap_or_else(PoisonError::into_inner))?;
         let readback = self.readback.take()?;
         if !ok {
-            warn!("rt shadows: {:08X} visit {}: the probe's answer was not mapped", self.place.cell, self.place.travels);
+            crate::__nvf_fast_log_warn!("rt shadows: {:08X} visit {}: the probe's answer was not mapped", self.place.cell, self.place.travels);
             return None;
         }
         let words = readback.get_mapped_range(..).ok().and_then(|b| floats_of(&b));
@@ -1247,13 +1247,13 @@ fn effects_scene(state: &mut RtState, share: &RoomShare, device: &wgpu::Device, 
             Some(None) => return,
             Some(Some(Ok(p))) => (p, BTreeSet::new()),
             Some(Some(Err(why))) => {
-                warn!("rt shadows: {}: the effects' structure was not made: the room was not taken apart for them: {why}; the slotted lamps go back to ALC for the visit", at(place));
+                crate::__nvf_fast_log_warn!("rt shadows: {}: the effects' structure was not made: the room was not taken apart for them: {why}; the slotted lamps go back to ALC for the visit", at(place));
                 state.scene = Some((place, Err(why)));
                 return;
             }
             None => {
                 let why = "the room was not taken apart for them".to_string();
-                warn!("rt shadows: {}: the effects' structure was not made: {why}; the slotted lamps go back to ALC for the visit", at(place));
+                crate::__nvf_fast_log_warn!("rt shadows: {}: the effects' structure was not made: {why}; the slotted lamps go back to ALC for the visit", at(place));
                 state.scene = Some((place, Err(why)));
                 return;
             }
@@ -1269,7 +1269,7 @@ fn effects_scene(state: &mut RtState, share: &RoomShare, device: &wgpu::Device, 
         if let Some((_, Ok(old))) = state.scene.take() {
             old.retire(queue);
         }
-        info!("rt shadows: {}: references repositioned since the capture ({:?}): the effects' structure made again with them placed on their own", at(place), promoted.difference(&base).map(|r| format!("{r:08X}")).collect::<Vec<_>>());
+        crate::__nvf_fast_log_info!("rt shadows: {}: references repositioned since the capture ({:?}): the effects' structure made again with them placed on their own", at(place), promoted.difference(&base).map(|r| format!("{r:08X}")).collect::<Vec<_>>());
     }
     let parts = Some(parts);
     let mut made = match (parts, share.budget.as_ref()) {
@@ -1285,7 +1285,7 @@ fn effects_scene(state: &mut RtState, share: &RoomShare, device: &wgpu::Device, 
             let [doors, rigs, physics, items, repositioned] = p.kinds(c);
             let moving: u32 = c.movables.iter().map(|i| RoomParts::count(&p.shapes[*i].runs)).sum();
             let usage = share.budget.as_ref().map_or(0, |b| b.usage().held);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rt shadows: {}: the effects' structure built: a static copy of {} primitives in {} geometries, {} fixture primitives in {} geometries (skipped by shadow rays), {} small shapes judged as housings (passed by a lamp's rays within 16 units of their box), {} shapes placed on their own ({doors} doors, {rigs} rigs, {physics} moved by physics, {items} items, {repositioned} repositioned since the capture; {moving} primitives), {} instances in {} slots{}; {} slots of movables, {} housings in the static copy's structure; first build {:.2} ms on the CPU in one submit; {:.1} MiB reserved on the bounce light's budget ({:.1} MiB held, {} MiB kept free for it); build times on the GPU: {}",
                 at(place),
                 RoomParts::count(&c.statics),
@@ -1309,8 +1309,8 @@ fn effects_scene(state: &mut RtState, share: &RoomShare, device: &wgpu::Device, 
             if state.s2.doors.is_some() && first {
                 let probes = door_probes(p, c);
                 let records = c.movables.iter().filter(|i| p.shapes[**i].door).count();
-                info!("rt shadows: {}: door check: {} door shapes probed through their captured leaves", at(place), probes.len());
-                info!("rt shadows: {}: door check: {} DOOR leaves probed (of {records} shapes of DOOR records placed on their own; {doors} under a door's rig)", at(place), probes.len());
+                crate::__nvf_fast_log_info!("rt shadows: {}: door check: {} door shapes probed through their captured leaves", at(place), probes.len());
+                crate::__nvf_fast_log_info!("rt shadows: {}: door check: {} DOOR leaves probed (of {records} shapes of DOOR records placed on their own; {doors} under a door's rig)", at(place), probes.len());
                 let n = probes.len();
                 state.doors = Some(DoorCheck {
                     place,
@@ -1332,11 +1332,11 @@ fn effects_scene(state: &mut RtState, share: &RoomShare, device: &wgpu::Device, 
                     done: n == 0,
                 });
                 if n == 0 {
-                    info!("rt shadows: {}: door check: no DOOR leaf that is a plate among the shapes placed on their own: FAIL", at(place));
+                    crate::__nvf_fast_log_info!("rt shadows: {}: door check: no DOOR leaf that is a plate among the shapes placed on their own: FAIL", at(place));
                 }
             }
         }
-        Err(why) => warn!("rt shadows: {}: the effects' structure was not made: {why}; the slotted lamps go back to ALC for the visit", at(place)),
+        Err(why) => crate::__nvf_fast_log_warn!("rt shadows: {}: the effects' structure was not made: {why}; the slotted lamps go back to ALC for the visit", at(place)),
     }
     state.scene = Some((place, made));
 }
@@ -1433,7 +1433,7 @@ fn read_check(check: &mut DoorCheck, scene: Option<&Scene>) {
     check.mapping = None;
     if !ok {
         check.done = true;
-        return warn!("rt shadows: {}: door check: its answer was not mapped: FAIL", at(check.place));
+        return crate::__nvf_fast_log_warn!("rt shadows: {}: door check: its answer was not mapped: FAIL", at(check.place));
     }
     let answer = check.readback.get_mapped_range(..).ok().map(|b| met(&b, check.asked.len()));
     check.readback.unmap();
@@ -1446,7 +1446,7 @@ fn read_check(check: &mut DoorCheck, scene: Option<&Scene>) {
             // Off their captured place already (before any opening), and by how much at the most.
             let offsets: Vec<f32> = check.probes.iter().zip(&now).filter(|(_, n)| away(**n)).map(|((_, p), n)| n.map_or(f32::INFINITY, |t| rows_affine(&t).transform_point3(p.centre()).distance(p.centre()))).collect();
             let most = offsets.iter().copied().fold(0.0f32, f32::max);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rt shadows: {}: door check: before: {} of {} rays met their own door's instance, their own leaf (the check's mask {CHECK_MASK:#04x}); {} leaves already off their captured place, by up to {most:.2} units",
                 at(check.place),
                 own.iter().filter(|o| **o).count(),
@@ -1470,7 +1470,7 @@ fn read_check(check: &mut DoorCheck, scene: Option<&Scene>) {
             let covered = doors_covered(&opened_refs, &probe_refs, &held);
             let pass = check_verdict(n_opened, n, hit_before, clear, met_now, check.rested) && covered == opened_refs.len();
             let uncovered: Vec<String> = opened_refs.iter().filter(|r| doors_covered(&[**r], &probe_refs, &held) == 0).map(|r| format!("{r:08X}")).collect();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rt shadows: {}: door check: {n} door shapes moved ({n} DOOR leaves left their opening, of {n_opened} probed of the {} doors opened, {} probed in all); before, {hit_before} of {n_opened} rays met their own leaf; after they came to rest, the old opening clear for {clear} of {n_opened} and the leaf met where it is now for {met_now} of {n_opened}; {covered} of {} opened doors covered{}: {}{}",
                 at(check.place),
                 opened_refs.len(),
@@ -1524,12 +1524,12 @@ fn read_counts(pass: &mut ShadowPass) {
     let Some((rays, candidates, housings, contact_rays)) = words else { return };
     if sample.contact_frames > 0 {
         let per_frame = f64::from(contact_rays) / f64::from(sample.contact_frames);
-        info!("rtgi contact: {}: effects scene, {per_frame:.0} contact rays a frame over {} active frames ({}x{} half res)", at(sample.visit), sample.contact_frames, sample.size.x, sample.size.y);
+        crate::__nvf_fast_log_info!("rtgi contact: {}: effects scene, {per_frame:.0} contact rays a frame over {} active frames ({}x{} half res)", at(sample.visit), sample.contact_frames, sample.size.x, sample.size.y);
     }
     let Some((r, c)) = sample_rates(rays, candidates, sample.direct_frames) else { return };
     let h = f64::from(housings) / f64::from(sample.direct_frames);
     pass.rate = Some((r, c));
-    info!(
+    crate::__nvf_fast_log_info!(
         "rt shadows: {}: hard: {:.0} rays and {:.0} alpha candidates a frame, {h:.0} housing candidates a frame, over {} frames ({K} slots, {}x{} half res)",
         at(sample.visit),
         r,
@@ -1594,7 +1594,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
         let made = PassPipeline::new(wdevice, m, targets.half_contact);
         if targets.half_contact {
             if let Err(why) = &made {
-                warn!("rtgi contact: optional compute pipeline refused: {why}; keeping direct shadows without contact");
+                crate::__nvf_fast_log_warn!("rtgi contact: optional compute pipeline refused: {why}; keeping direct shadows without contact");
                 state.half_contact = false;
                 pass.targets = None;
                 pass.last_dispatch = None;
@@ -1602,7 +1602,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
             }
         }
         if let Err(why) = &made {
-            warn!("rt shadows: the visibility pass's pipeline was not made: {why}; the slotted lamps stay lit, ALC takes them back");
+            crate::__nvf_fast_log_warn!("rt shadows: the visibility pass's pipeline was not made: {why}; the slotted lamps stay lit, ALC takes them back");
         }
         *slot = Some(made);
     }
@@ -1667,7 +1667,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
         pass.dispatches += 1;
         if !pass.resumed {
             pass.resumed = true;
-            info!("rt shadows: the visibility pass dispatched again after F6 resumed it");
+            crate::__nvf_fast_log_info!("rt shadows: the visibility pass dispatched again after F6 resumed it");
         }
     }
     if let Some(sample) = pass.sample.as_mut() {
@@ -1687,7 +1687,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
         let made = state.check_pipeline.get_or_insert_with(|| {
             let made = CheckPipeline::new(wdevice);
             if let Err(why) = &made {
-                warn!("rt shadows: the door check's pipeline was not made: {why}");
+                crate::__nvf_fast_log_warn!("rt shadows: the door check's pipeline was not made: {why}");
             }
             made
         });
@@ -1717,7 +1717,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
             (true, None) => "none timed on the GPU yet".to_string(),
             (true, Some(m)) => format!("{m:.4} ms mean on the GPU over {} timed builds, diagnostic", r.gpu_count),
         };
-        info!(
+        crate::__nvf_fast_log_info!(
             "rt shadows: {}: the effects' structure over {} frames of the pass: {} instance changes of movables, built again {} times ({mean} on the CPU to record; {} instances in {} slots){}",
             at(place),
             s.frames,
@@ -1727,7 +1727,7 @@ fn rt_shadow_pass(view: ViewQuery<(Entity, Option<&ViewPrepassTextures>)>, mut s
             s.slots(),
             if every { "; test aid: built again every frame" } else { "" }
         );
-        info!(
+        crate::__nvf_fast_log_info!(
             "rt shadows: {}: the effects' structure's builds over {} frames: the CPU's time with the instance writes; {gpu}; {} slots of movables, {} movables a housing of a slotted lamp now, {} housings in the static copy's structure",
             at(place),
             s.frames,

@@ -475,7 +475,7 @@ fn read(path: &std::path::Path) -> String {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            warn!("lobby settings: {} not read: {e}", path.display());
+            crate::__nvf_fast_log_warn!("lobby settings: {} not read: {e}", path.display());
             String::new()
         }
     }
@@ -492,12 +492,12 @@ pub fn load(world: &mut World) {
         let (s, bad) = LobbySettings::parse_in(ROWS, &file, &old);
         let moved = LobbySettings::moved_in(ROWS, &file, &old);
         if !moved.is_empty() {
-            info!("lobby settings: {} row(s) moved from the old [{LEGACY_SECTION}] lines of {}: {}", moved.len(), ini.display(), moved.join(", "));
+            crate::__nvf_fast_log_info!("lobby settings: {} row(s) moved from the old [{LEGACY_SECTION}] lines of {}: {}", moved.len(), ini.display(), moved.join(", "));
         }
         for b in &bad {
-            warn!("lobby settings: [{SECTION}] {b} in {} is not a value of its row; left at its default", path.display());
+            crate::__nvf_fast_log_warn!("lobby settings: [{SECTION}] {b} in {} is not a value of its row; left at its default", path.display());
         }
-        info!("lobby settings: {} row(s) of {} read from {}", s.own.len(), ROWS.len(), path.display());
+        crate::__nvf_fast_log_info!("lobby settings: {} row(s) of {} read from {}", s.own.len(), ROWS.len(), path.display());
         settings = s;
     }
     // The test aids of the two-window checks (not kept until something is changed).
@@ -531,12 +531,12 @@ fn save(world: &World) {
             // Read the file back as the next start reads it: it must hold what was written.
             let (back, _) = LobbySettings::parse_in(ROWS, &read(&path), "");
             if back.own == settings.own {
-                info!("lobby settings: {} row(s) written to {} and read back", settings.own.len(), path.display());
+                crate::__nvf_fast_log_info!("lobby settings: {} row(s) written to {} and read back", settings.own.len(), path.display());
             } else {
-                warn!("lobby settings: {} read back differs from what was written", path.display());
+                crate::__nvf_fast_log_warn!("lobby settings: {} read back differs from what was written", path.display());
             }
         }
-        Err(e) => warn!("lobby settings: not saved: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("lobby settings: not saved: {e}"),
     }
 }
 
@@ -608,16 +608,16 @@ pub fn pressed(view: &RowView) -> Option<String> {
 pub fn set_text(world: &mut World, key: &str, text: &str) -> bool {
     let Some(mut settings) = world.get_resource_mut::<LobbySettings>() else { return false };
     if settings.host.is_some() && !LobbySettings::spec(ROWS, key).is_some_and(|r| r.personal) {
-        info!("lobby settings: {key} is the host's to set");
+        crate::__nvf_fast_log_info!("lobby settings: {key} is the host's to set");
         return false;
     }
     let before = settings.own.get(key).cloned();
     if !settings.set_own(key, text) {
-        warn!("lobby settings: {text:?} is not a value of {key}");
+        crate::__nvf_fast_log_warn!("lobby settings: {text:?} is not a value of {key}");
         return false;
     }
     if before.as_ref() != settings.own.get(key) {
-        info!("lobby settings: {key} {}", settings.own[key]);
+        crate::__nvf_fast_log_info!("lobby settings: {key} {}", settings.own[key]);
     }
     save(world);
     true
@@ -630,14 +630,14 @@ pub fn apply_to_consumers(settings: Option<Res<LobbySettings>>, extra: Option<Re
     if let Some(mut extra) = extra {
         let on = settings.own_on("extra-coop-games");
         if extra.own() != on {
-            info!("co-op: extra games {}", if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("co-op: extra games {}", if on { "on" } else { "off" });
             extra.set_own(on);
         }
     }
     if let Some(mut talk) = talk {
         let on = settings.own_on("kill-in-conversation");
         if talk.players_may_kill != on {
-            info!("co-op talk: players can{} kill NPCs in conversation", if on { "" } else { "not" });
+            crate::__nvf_fast_log_info!("co-op talk: players can{} kill NPCs in conversation", if on { "" } else { "not" });
             talk.players_may_kill = on;
         }
     }

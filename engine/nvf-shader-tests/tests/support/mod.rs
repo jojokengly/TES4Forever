@@ -14,7 +14,7 @@ pub mod production_display_shader;
 
 #[path = "../../../nvforever/src/lights/hook_resolve.rs"]
 pub mod production_hook_resolve;
-#[path = "../../../nvforever/src/physical_aerial_hook.rs"]
+#[path = "../../../nvf-render-core/src/physical_aerial_hook.rs"]
 pub mod production_physical_aerial_hook;
 
 pub struct Compiled {
@@ -263,6 +263,10 @@ impl Compiler {
     }
 
     pub fn compile(&mut self, name: &str, extra: &[&'static str]) -> Arc<Compiled> {
+        self.compile_without(name, extra, &[])
+    }
+
+    pub fn compile_without(&mut self, name: &str, extra: &[&'static str], omit: &[&str]) -> Arc<Compiled> {
         // Representative storage-buffer mesh view; constants are the renderer's
         // specialization inputs, not substitute shader declarations.
         let prepass =
@@ -281,6 +285,7 @@ impl Compiler {
             "AVAILABLE_STORAGE_BUFFER_BINDINGS__GE_6",
         ]
         .into_iter()
+        .filter(|d| !omit.contains(d))
         .map(Into::into)
         .collect();
         if prepass && !extra.contains(&"PREPASS_PIPELINE") {

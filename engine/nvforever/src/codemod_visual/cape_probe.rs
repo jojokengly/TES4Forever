@@ -75,7 +75,7 @@ fn sample(
     }
     let first_person = control.is_some_and(|control| !control.third_person_view());
     if first_person && probe.saw_motion && poses == base {
-        info!("codemod cape smoke: four bones restored in first person");
+        crate::__nvf_fast_log_info!("codemod cape smoke: four bones restored in first person");
         probe.restored = true;
     } else if !first_person && !probe.saw_motion {
         if let Some(previous) = probe.previous {
@@ -83,7 +83,7 @@ fn sample(
                 probe.moved[i] |= pose != previous[i] && pose != base[i];
             }
             if probe.moved == [true; 4] {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "codemod cape smoke: four bones changed across frames using authored NIF data"
                 );
                 probe.saw_motion = true;

@@ -730,15 +730,15 @@ fn debug_aids(mut vis: ResMut<SunVisibility>, mut images: ResMut<Assets<Image>>)
     if let Ok(value) = std::env::var("NVF_PLAY_DEBUG_SUN_VISIBILITY") {
         match DebugMode::parse(&value) {
             Some(mode) => vis.debug = mode,
-            None => warn!("sun visibility: NVF_PLAY_DEBUG_SUN_VISIBILITY={value} unknown (cloud, terrain or combined)"),
+            None => crate::__nvf_fast_log_warn!("sun visibility: NVF_PLAY_DEBUG_SUN_VISIBILITY={value} unknown (cloud, terrain or combined)"),
         }
     }
     if let Ok(value) = std::env::var("NVF_PLAY_DEBUG_SUN_VISIBILITY_TEST") {
         if test_producer_wanted(Some(&value)) {
             vis.cloud = Some(checker_cloud(images.add(checker_image())));
-            info!("sun visibility: test producer: checkerboard clouds, cells {CHECKER_CELL:.0} units, plane {CHECKER_PLANE:.0} units up, strength 1");
+            crate::__nvf_fast_log_info!("sun visibility: test producer: checkerboard clouds, cells {CHECKER_CELL:.0} units, plane {CHECKER_PLANE:.0} units up, strength 1");
         } else if !value.trim().is_empty() {
-            warn!("sun visibility: NVF_PLAY_DEBUG_SUN_VISIBILITY_TEST={value} unknown (checker)");
+            crate::__nvf_fast_log_warn!("sun visibility: NVF_PLAY_DEBUG_SUN_VISIBILITY_TEST={value} unknown (checker)");
         }
     }
 }
@@ -748,7 +748,7 @@ fn log_mask(vis: Res<SunVisibility>, mut last: Local<Option<(bool, bool, DebugMo
     let mask = vis.mask();
     if last.unwrap_or((false, false, DebugMode::Off)) != mask {
         let on = |b: bool| if b { "on" } else { "off" };
-        info!("sun visibility: cloud {} terrain {} debug {}", on(mask.0), on(mask.1), mask.2.name());
+        crate::__nvf_fast_log_info!("sun visibility: cloud {} terrain {} debug {}", on(mask.0), on(mask.1), mask.2.name());
     }
     *last = Some(mask);
 }
@@ -1269,7 +1269,7 @@ fn extract_sun_visibility(
         gpu.room
             .get_or_insert_with(|| {
                 let room = measure_room(&device, layouts.as_deref());
-                info!("cloud shadows: {}", room.line());
+                crate::__nvf_fast_log_info!("cloud shadows: {}", room.line());
                 room
             })
             .fits
@@ -1395,7 +1395,7 @@ fn prepare_sun_visibility(
         let use_ = CloudSourceInUse::decide(gpu.cloud_on, gpu.source, ready, gpu.gate);
         let use_ = if gpu.volume.on { use_ } else { use_.without_room() };
         if let Some(told) = source_told(&mut gpu.volume.told, use_, wanted) {
-            info!("cloud shadows: source {}", told.line());
+            crate::__nvf_fast_log_info!("cloud shadows: source {}", told.line());
         }
         source = Some(use_);
         if let (Some(r), Some(stand_in)) = (reader, gpu.volume.stand_in.as_ref()) {

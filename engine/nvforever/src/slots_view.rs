@@ -526,7 +526,7 @@ fn drums(
                     *t = stored;
                 }
             }
-            info!("slots view: drums on {:08X} taken away", m.0);
+            crate::__nvf_fast_log_info!("slots view: drums on {:08X} taken away", m.0);
         }
     }
     views.failed.retain(|m, _| machines.0.contains_key(m));
@@ -544,8 +544,8 @@ fn drums(
                     if views.reel.is_none() {
                         views.reel = Some(reel_model(&mut models));
                         match views.reel.as_ref().and_then(Option::as_ref) {
-                            Some(r) => info!("slots view: the reel model has {} faces (radius {:.2}, width {:.2})", r.faces, r.radius, r.width),
-                            None => info!("slots view: no reel model ({REEL_MODEL}); the drums are TES4Forever's own"),
+                            Some(r) => crate::__nvf_fast_log_info!("slots view: the reel model has {} faces (radius {:.2}, width {:.2})", r.faces, r.radius, r.width),
+                            None => crate::__nvf_fast_log_info!("slots view: no reel model ({REEL_MODEL}); the drums are TES4Forever's own"),
                         }
                     }
                     let reel = views.reel.as_ref().and_then(Option::as_ref);
@@ -557,7 +557,7 @@ fn drums(
                             *v = Visibility::Hidden;
                         }
                     }
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "slots view: drums on {:08X} ({}; radius {:.2}, width {:.2}; {} stops; arm {}; faces {})",
                         m.0,
                         fit.how,
@@ -572,7 +572,7 @@ fn drums(
                     views.drawn.insert(m, Drawn { holder, drums, hidden, arm: fit.arm, spin: spin.spin, pulled_at: None });
                 }
                 None => {
-                    info!("slots view: {:08X} has no reels to drive (the menu's flat reels show)", m.0);
+                    crate::__nvf_fast_log_info!("slots view: {:08X} has no reels to drive (the menu's flat reels show)", m.0);
                     views.failed.insert(m, ());
                 }
             }
@@ -710,7 +710,7 @@ fn camera(
     let close = out.0.translation.distance(reels) < 0.5 * reels.distance(third);
     if let Some(b) = body.as_deref_mut().filter(|b| b.out_of_view != close) {
         b.out_of_view = close;
-        info!("slots view: the player's body {} the camera's view", if close { "out of" } else { "back in" });
+        crate::__nvf_fast_log_info!("slots view: the player's body {} the camera's view", if close { "out of" } else { "back in" });
     }
     if !control.scene_cam {
         control.scene_cam = true;
@@ -720,7 +720,7 @@ fn camera(
 fn report(mut exit: MessageReader<AppExit>) {
     let built = BUILT.load(std::sync::atomic::Ordering::Relaxed);
     if exit.read().next().is_some() && built > 0 {
-        info!("slots view summary: drums built on {built} machines");
+        crate::__nvf_fast_log_info!("slots view summary: drums built on {built} machines");
     }
 }
 

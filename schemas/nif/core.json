@@ -53,7 +53,7 @@
     "NiObject": {
       "abstract": true,
       "fields": [
-        {"name": "legacy_group", "type": "u32", "until": "10.1.0.106", "note": "Per-block group/tag u32 present before each block in 10.0.1.0-10.1.0.106 Oblivion NIFs."}
+        {"name": "legacy_group", "type": "u32", "until": "10.1.0.106", "exclude": ["bhkRefObject", "bhkCollisionObject"], "note": "Per-block group/tag u32 present before non-Havok blocks in 10.0.1.0-10.1.0.106 Oblivion NIFs; excluded on bhkRefObject/bhkCollisionObject for 10.0.1.0 (observed: 2006 GOG GOTY Oblivion - Meshes.bsa) through 10.1.0.106 ([hypothesis] for 10.0.1.2-10.1.0.106)."}
       ]
     },
     "NiObjectNET": {

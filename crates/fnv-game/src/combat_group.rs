@@ -882,6 +882,23 @@ impl Game<'_> {
         if self.provocations.holds(actor, by) || self.would_attack(actor, by) || self.is_dead(by) {
             return false;
         }
+        // A TES4 essential knockout clears the defender's outgoing order,
+        // but the attacker can still be under orders to fight this actor.
+        // Restore the reciprocal target through normal combat admission. Do
+        // not leave an assault grudge behind when StopCombat ends the pair.
+        if self.is_oblivion() && self.awareness.forced.contains(&(by, actor)) {
+            if self.present(actor) && self.present(by)
+                && !self.is_out_cold(actor) && !self.is_out_cold(by)
+                && !self.is_ghost(actor) && !self.is_ghost(by)
+                && !crate::awareness::crosses_spaces(self, actor, by)
+                && self.start_combat(actor, by)
+            {
+                let relation = self.reaction_to(actor, by);
+                self.provocations.notes.push(Note::Assaulted { actor, by, relation, hits: 1 });
+                self.detection_bark(actor, Some(by), "Assault");
+            }
+            return false;
+        }
         if self.comrades(actor, by) {
             self.provocations.notes.push(Note::Ignored { actor, by, why: "a stray hit by an ally or friend" });
             return false;

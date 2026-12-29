@@ -17,8 +17,8 @@ fn is_item(g: &Game, base: FormId) -> bool {
 /// the next frame like a placed one; in a loaded cell its OnLoad runs at the start of
 /// the next frame, as after Enable [hypothesis].
 pub fn note_created(g: &mut Game, r: FormId) {
-    let (base, cell, pos) = match g.world.peek(r) {
-        Some(s) => (s.base, s.cell, s.pos),
+    let base = match g.world.peek(r) {
+        Some(s) => s.base,
         None => return,
     };
     // An actor whose base stands for another's carried items (a leveled actor list, a
@@ -30,7 +30,12 @@ pub fn note_created(g: &mut Game, r: FormId) {
         }
     }
     g.maybe_apply_npc_weapon_mods(r);
-    g.emit(EventKind::Placed { reference: r, base, cell, pos });
+    publish_created(g, r);
+}
+
+pub(crate) fn publish_created(g: &mut Game, r: FormId) {
+    let Some(s) = g.world.peek(r) else { return };
+    g.emit(EventKind::Placed { reference: r, base: s.base, cell: s.cell, pos: s.pos });
     if g.ref_script(r).is_some() {
         g.moved.insert(r);
         g.note_enabled(r);
@@ -162,14 +167,18 @@ pub fn drop_me(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     };
     g.itr_before_weapon_stack_drop(holder, item, 1, fnv_sim::inventory::Pick::ANY);
     let made = g.world.drop_item_fresh(holder, item, 1).map_err(|e| e.to_string())?;
+    let rem = g.world.item_count(holder, item).unwrap_or(0);
+    if g.is_oblivion() && !made.is_empty() {
+        let vars = g.extract_executing_item_copy(holder, item, rem);
+        g.attach_locals_to_refs(item, &made, crate::game::IncomingLocals::single(vars));
+    } else if rem == 0 {
+        g.instances.remove(&key);
+    }
     if !made.is_empty() {
         g.emit(EventKind::ItemRemoved { from: holder, item, count: 1, silent: false });
     }
     for r in made {
         note_created(g, r);
-    }
-    if g.world.item_count(holder, item).unwrap_or(0) == 0 {
-        g.instances.remove(&key);
     }
     g.request_return();
     none()
@@ -182,20 +191,29 @@ pub fn drop(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let actor = ctx.subject()?;
     let item = a.form(0)?;
     let count = a.num_or(1, 1.0).max(1.0) as i32;
-    let n = g.world.item_count(actor, item).map_err(|e| e.to_string())?.min(count);
-    if n <= 0 {
-        return none();
-    }
-    g.itr_before_weapon_stack_drop(actor, item, n, fnv_sim::inventory::Pick::ANY);
-    let made = g.world.drop_item(actor, item, n).map_err(|e| e.to_string())?;
-    g.emit(EventKind::ItemRemoved { from: actor, item, count: n, silent: false });
-    for r in made {
-        note_created(g, r);
-        // The extender's OnDrop: the actor, then the dropped reference [observed:
-        // nvse-events, (player, the stimpak's reference)].
-        g.dispatch_event("OnDrop", vec![fnv_script::vm::XVal::Ref(actor.0), fnv_script::vm::XVal::Ref(r.0)], Some(actor));
-    }
+    g.drop_inventory_stack(actor, item, count)?;
     none()
+}
+
+impl Game<'_> {
+    /// Shared inventory drop, including reference creation and object events.
+    pub fn drop_inventory_stack(&mut self, actor: FormId, item: FormId, count: i32) -> Result<i32, String> {
+        let n = self.world.item_count(actor, item).map_err(|e| e.to_string())?.min(count);
+        if n <= 0 {
+            return Ok(0);
+        }
+        self.itr_before_weapon_stack_drop(actor, item, n, fnv_sim::inventory::Pick::ANY);
+        let made = self.world.drop_item(actor, item, n).map_err(|e| e.to_string())?;
+        self.attach_dropped_item_locals(actor, item, &made, n);
+        self.emit(EventKind::ItemRemoved { from: actor, item, count: n, silent: false });
+        for r in made {
+            note_created(self, r);
+            // The extender's OnDrop: the actor, then the dropped reference [observed:
+            // nvse-events, (player, the stimpak's reference)].
+            self.dispatch_event("OnDrop", vec![fnv_script::vm::XVal::Ref(actor.0), fnv_script::vm::XVal::Ref(r.0)], Some(actor));
+        }
+        Ok(n)
+    }
 }
 
 // ---- ownership -------------------------------------------------------------------

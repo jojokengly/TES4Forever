@@ -470,7 +470,7 @@ pub fn prune_kept(
             Verdict::Delete(why) => {
                 remove(&f);
                 let name = f.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                bevy::log::info!("reports: {name} deleted unsent: {why}");
+                crate::__nvf_fast_log_info!("reports: {name} deleted unsent: {why}");
             }
             Verdict::Elsewhere => {}
             Verdict::Send => out.push(f),
@@ -496,7 +496,7 @@ pub fn resend(endpoint: &str, delete_token: &str, files: &[PathBuf], sent: &Path
         let gz = upload::gzip(&json);
         if gz.len() > MAX_COMPRESSED {
             remove(file);
-            bevy::log::warn!("reports: {name} is over the server's cap; it is deleted unsent");
+            crate::__nvf_fast_log_warn!("reports: {name} is over the server's cap; it is deleted unsent");
             continue;
         }
         let (body, ctype) = body(&gz);
@@ -510,11 +510,11 @@ pub fn resend(endpoint: &str, delete_token: &str, files: &[PathBuf], sent: &Path
                     Place::SentStuckMaySendAgain(_) => "; its copy and the file naming its server could be neither moved nor deleted: a later start may send it again",
                     _ => "",
                 };
-                bevy::log::info!("reports: sent {name}{}{stuck}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
+                crate::__nvf_fast_log_info!("reports: sent {name}{}{stuck}", a.reference.as_deref().map(|r| format!(", reference {r}")).unwrap_or_default());
             }
-            Outcome::Drop => bevy::log::warn!("reports: the server refused {name} ({}); it is deleted", a.why),
+            Outcome::Drop => crate::__nvf_fast_log_warn!("reports: the server refused {name} ({}); it is deleted", a.why),
             Outcome::Keep | Outcome::Stop => {
-                bevy::log::info!("reports: {name} not sent ({}); kept for a later start", a.why);
+                crate::__nvf_fast_log_info!("reports: {name} not sent ({}); kept for a later start", a.why);
                 break;
             }
         }

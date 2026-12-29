@@ -53,25 +53,8 @@ pub const INI_KEY: &str = "cpu-cache-placement";
 /// pools [hypothesis; docs/design/frame-rate-audit.md §6].
 pub const MIN_LPS: u32 = 8;
 
-/// The setting's values.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum)]
-pub enum Mode {
-    /// Put the game on the largest L3 domain when the rules allow (module notes).
-    Auto,
-    /// Leave the process on every logical processor.
-    Off,
-}
+pub use nvf_cli::CpuPlacementMode as Mode;
 
-impl Mode {
-    /// An INI value: `auto` or `off`, any case; `None` for anything else.
-    fn parse(v: &str) -> Option<Mode> {
-        match v.trim().to_ascii_lowercase().as_str() {
-            "auto" => Some(Mode::Auto),
-            "off" => Some(Mode::Off),
-            _ => None,
-        }
-    }
-}
 
 /// The run's mode and where it came from: the command line wins, then the INI's value,
 /// then `auto`. A value the INI holds that is not `auto`/`off` is skipped with a warning.
@@ -292,11 +275,11 @@ pub struct Placement {
 impl Placement {
     pub fn report(&self) {
         for w in &self.warnings {
-            bevy::log::warn!("{w}");
+            crate::__nvf_fast_log_warn!("{w}");
         }
-        bevy::log::info!("{}", self.line);
+        crate::__nvf_fast_log_info!("{}", self.line);
         if let Some(l) = &self.rayon_line {
-            bevy::log::info!("{l}");
+            crate::__nvf_fast_log_info!("{l}");
         }
     }
 

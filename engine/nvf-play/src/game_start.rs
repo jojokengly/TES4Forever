@@ -41,12 +41,8 @@ pub const INTRO_KEY: &str = "sIntroMovie";
 /// The quest New Game starts without `sCharGenQuest` (the original's default names it by
 /// FormID, `00102037`).
 pub const DEFAULT_CHARGEN_QUEST: &str = "VCG00";
-/// Oblivion's default opening quest (`0x0002466E` in `Oblivion.esm`).
-pub const OBLIVION_DEFAULT_CHARGEN_QUEST: &str = "Charactergen";
 /// Oblivion's starting interior cell (`0x0001FBB9` in `Oblivion.esm`).
 pub const OBLIVION_NEW_GAME_CELL: &str = "ImperialDungeon01";
-/// Oblivion's starting player marker (`0x00032AB5` in `Oblivion.esm`).
-pub const OBLIVION_NEW_GAME_START: &str = "CGPlayerStartMarker";
 /// Test aid: `key=value` lines of `[General]`, `;`-separated, read in place of the INI's
 /// in an unattended run (`sCharGenQuest=001FFFF8;sIntroMovie=`).
 pub const TEST_AID_ENV: &str = "NVF_PLAY_TEST_GAME_START";
@@ -57,23 +53,34 @@ pub const DEFAULT_INTRO: &str = "video\\fnvintro.bik";
 #[derive(Resource, Clone, Debug, PartialEq)]
 pub struct GameStart {
     /// `sCharGenQuest` as written (a FormID or an Editor ID).
-    pub chargen_quest: String,
+    pub opening_quest: String,
+    /// Explicit TES4 interior, independent of the optional opening quest.
+    pub starting_cell: Option<String>,
     /// The intro film's path in the data (`video\…`, lower case); `None`: no film.
     pub intro: Option<String>,
 }
 
 impl Default for GameStart {
     fn default() -> GameStart {
-        GameStart { chargen_quest: DEFAULT_CHARGEN_QUEST.into(), intro: Some(DEFAULT_INTRO.into()) }
+        GameStart { starting_cell: None, opening_quest: DEFAULT_CHARGEN_QUEST.into(), intro: Some(DEFAULT_INTRO.into()) }
     }
 }
 
 impl GameStart {
     /// The keys of an INI's text; a key not there keeps its default.
     pub fn parse(text: &str) -> GameStart {
+        Self::parse_for(text, false)
+    }
+
+    pub(crate) fn parse_for(text: &str, oblivion: bool) -> GameStart {
         let mut s = GameStart::default();
+        if oblivion {
+            s.opening_quest.clear();
+            s.starting_cell = ini_get(text, SECTION, "SStartingCell")
+                .map(|s| unquote(&s).trim().to_owned()).filter(|s| !s.is_empty());
+        }
         if let Some(q) = ini_get(text, SECTION, CHARGEN_KEY).map(|v| unquote(&v).to_string()).filter(|v| !v.is_empty()) {
-            s.chargen_quest = q;
+            s.opening_quest = q;
         }
         if let Some(v) = ini_get(text, SECTION, INTRO_KEY) {
             s.intro = film_path(unquote(&v));
@@ -87,7 +94,28 @@ impl GameStart {
         // A benchmark's play mode reads nothing of the player's INI (#5421).
         let file = if crate::benchmark_run() { None } else { SettingsFile::for_run(unattended).0 };
         let text = file.as_deref().and_then(|p| std::fs::read_to_string(p).ok());
-        let mut s = text.as_deref().map(GameStart::parse).unwrap_or_default();
+        let oblivion = nvf_assets::data::oblivion_game();
+        let mut s = GameStart::parse_for(text.as_deref().unwrap_or_default(), oblivion);
+        // [design] Read only imported INIs in the engine home. Never probe the
+        // original game's profile. Explicit engine keys (including blanks) win.
+        if let Some(file) = file.as_ref().filter(|_| oblivion) {
+            let imports = ["Oblivion.ini", "Oblivion_default.ini"]
+                .map(|name| file.with_file_name(name))
+                .map(std::fs::read_to_string);
+            let imported = |key| {
+                if text.as_deref().and_then(|t| ini_get(t, SECTION, key)).is_some() {
+                    return None;
+                }
+                imports.iter().flatten().find(|t| ini_get(t, SECTION, key).is_some())
+                    .map(|t| Self::parse_for(t, true))
+            };
+            if let Some(profile) = imported(CHARGEN_KEY) {
+                s.opening_quest = profile.opening_quest;
+            }
+            if let Some(profile) = imported("SStartingCell") {
+                s.starting_cell = profile.starting_cell;
+            }
+        }
         let mut from = match (&file, &text) {
             (Some(p), Some(_)) => p.display().to_string(),
             (Some(p), None) => format!("defaults, no {}", p.display()),
@@ -98,19 +126,13 @@ impl GameStart {
         // game writes its own rows into the home's INI, so a fixture INI would not stay
         // as committed).
         if let Some(lines) = unattended.then(|| std::env::var(TEST_AID_ENV).ok()).flatten() {
-            s = GameStart::parse(&format!("[{SECTION}]\n{}\n", lines.replace(';', "\n")));
+            s = GameStart::parse_for(&format!("[{SECTION}]\n{}\n", lines.replace(';', "\n")), oblivion);
             from = format!("test aid {TEST_AID_ENV}");
         }
-        if nvf_assets::data::oblivion_game() {
-            if s.chargen_quest.eq_ignore_ascii_case(DEFAULT_CHARGEN_QUEST) {
-                s.chargen_quest = OBLIVION_DEFAULT_CHARGEN_QUEST.into();
-            }
-            if s.intro.as_deref() == Some(DEFAULT_INTRO) {
-                // Optional classic loose media. Remastered only ships Bink 2.
-                s.intro = film_path("OblivionIntro.bik");
-            }
+        if oblivion && s.intro.as_deref() == Some(DEFAULT_INTRO) {
+            s.intro = film_path("OblivionIntro.bik");
         }
-        info!("game start: {CHARGEN_KEY}={} {INTRO_KEY}={} ({from})", s.chargen_quest, s.intro.as_deref().unwrap_or("(none)"));
+        crate::__nvf_fast_log_info!("game start: {CHARGEN_KEY}={} {INTRO_KEY}={} ({from})", s.opening_quest, s.intro.as_deref().unwrap_or("(none)"));
         s
     }
 
@@ -125,12 +147,18 @@ impl GameStart {
         s
     }
 
+    fn quest_id(&self) -> Option<FormId> {
+        let s = self.opening_quest.trim();
+        let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
+        (hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| u32::from_str_radix(hex, 16).ok().map(FormId)).flatten()
+    }
+
     /// The start quest in `g`'s data.
     pub fn quest(&self, g: &Game) -> Result<FormId, String> {
-        let s = self.chargen_quest.trim();
-        let hex = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).unwrap_or(s);
-        let q = if hex.len() == 8 && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-            FormId(u32::from_str_radix(hex, 16).map_err(|e| e.to_string())?)
+        let s = self.opening_quest.trim();
+        let q = if let Some(id) = self.quest_id() {
+            id
         } else {
             g.data.by_edid(s).ok_or_else(|| format!("no form named {s:?} in the load order"))?
         };
@@ -170,7 +198,7 @@ pub(crate) fn notice(mut script: Option<ResMut<crate::script::ScriptState>>, mut
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let Some(c) = corner.as_deref_mut() else { return };
     let Some(text) = rt.opening_notice.take() else { return };
-    info!("new game notice: {text}");
+    crate::__nvf_fast_log_info!("new game notice: {text}");
     c.push(crate::script_events::Note { text, seconds: Some(8.0), ..Default::default() });
 }
 
@@ -198,7 +226,7 @@ mod tests {
     #[test]
     fn without_the_keys_the_opening_and_its_film_are_the_defaults() {
         assert_eq!(GameStart::parse(""), GameStart::default());
-        assert_eq!(GameStart::parse("[Settings]\ngrass=1\n").chargen_quest, "VCG00");
+        assert_eq!(GameStart::parse("[Settings]\ngrass=1\n").opening_quest, "VCG00");
         assert_eq!(GameStart::default().intro.as_deref(), Some("video\\fnvintro.bik"));
     }
 
@@ -206,7 +234,7 @@ mod tests {
     fn ttws_lines_copied_in_name_its_quest_and_no_film() {
         let ini = "[Game]\nPath=F:\\FNV\n\n[General]\n; Tale of Two Wastelands specific\nSCharGenQuest=001FFFF8\nSIntroMovie=\n";
         let s = GameStart::parse(ini);
-        assert_eq!(s.chargen_quest, "001FFFF8");
+        assert_eq!(s.opening_quest, "001FFFF8");
         assert_eq!(s.intro, None);
     }
 
@@ -217,7 +245,7 @@ mod tests {
         assert_eq!(film_path("  ").as_deref(), None);
         assert_eq!(GameStart::parse("[General]\nsIntroMovie=\"B01.bik\"\n").intro.as_deref(), Some("video\\b01.bik"));
         // An empty quest keeps the default rather than starting nothing.
-        assert_eq!(GameStart::parse("[General]\nsCharGenQuest=\n").chargen_quest, "VCG00");
+        assert_eq!(GameStart::parse("[General]\nsCharGenQuest=\n").opening_quest, "VCG00");
     }
 
     #[test]
@@ -265,5 +293,132 @@ mod archive_list_tests {
         assert_eq!(archive_list_of(text).unwrap().len(), 4);
         assert_eq!(archive_list_of("[Archive]\nSArchiveList=\n"), None);
         assert_eq!(archive_list_of("[General]\nSArchiveList=a.bsa\n"), None);
+    }
+}
+
+// [hypothesis] A direct SetInCharGen(true) followed by a player MoveTo in the
+// same result script describes a potential new game entry. See new-game-start.md.
+fn destination(unit: &fnv_script::ScriptUnit, program: &fnv_script::Program) -> Option<u32> {
+    use fnv_script::{ir::{Arg, Stmt}, unit::RefSlot};
+    let mut entering = false;
+    for stmt in &program.top {
+        let Stmt::Call { call } = stmt else { continue };
+        match (call.opcode, call.args.as_slice()) {
+            (0x10e7, [Arg::Int(value)]) => entering = *value != 0,
+            (0x109e, [Arg::Ref(target)]) if entering
+                && call.on.and_then(|r| unit.slot(r)) == Some(RefSlot::Form(FormId::PLAYER_REF.0)) => {
+                if let Some(RefSlot::Form(id)) = unit.slot(*target) {
+                    return Some(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn unique<T>(mut choices: impl Iterator<Item = T>) -> Option<T> {
+    let first = choices.next()?;
+    choices.next().is_none().then_some(first)
+}
+
+impl GameStart {
+    pub(crate) fn inferred_stage(&self, g: &Game) -> Option<(FormId, i32)> {
+        if !g.is_oblivion() || !self.opening_quest.is_empty() {
+            return None;
+        }
+        let cell = self.starting_cell.as_deref();
+        unique(g.data.quests.iter().flat_map(|(&id, q)| {
+            q.stages.iter().filter_map(move |(&stage, entries)| {
+                let [entry] = entries.as_slice() else { return None };
+                if !entry.conditions.is_empty() { return None }
+                let script = g.data.unit(entry.unit?);
+                let marker = FormId(destination(&script.unit, &script.program)?);
+                let parent = g.world.placed.get(marker)?.cell?;
+                if g.world.placed.cell_world.contains_key(&parent) { return None }
+                if cell.is_some_and(|s| g.world.placed.cell_by_edid(s).or_else(|| fnv_world::fields::formid_of(&serde_json::Value::String(s.into())).map(FormId)) != Some(parent)) {
+                    return None;
+                }
+                Some((id, stage))
+            })
+        }))
+    }
+
+    pub(crate) fn tes4_location(&self, lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema,
+        index: &fnv_world::index::WorldIndex) -> Result<crate::script::NewGameStart, String> {
+        use crate::script::NewGameStart;
+        let requested = self.starting_cell.as_deref().map(|name| {
+            index.cell_by_name(name).filter(|c| c.world.is_none()).ok_or_else(|| format!("no interior cell {name}"))
+        }).transpose()?;
+        let (_, table) = crate::script::function_catalogue()?;
+        let mut candidates = Vec::new();
+        for (&id, defs) in &lo.index {
+            let Some(last) = defs.last() else { continue };
+            let pi = last.plugin as usize;
+            let rec = lo.records[pi][last.ordinal as usize];
+            if rec.header.sig != *b"QUST" || rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0 {
+                continue;
+            }
+            let units = fnv_script::unit::read_record(rec, &lo.plugins[pi].name, &|local| lo.to_global(pi, local), schema, &mut Default::default());
+            for unit in units {
+                if !matches!(unit.owner, fnv_script::UnitOwner::QuestStage { .. }) { continue }
+                let decoded = fnv_script::decode_unit_with_dialect(&unit, &table, fnv_script::ScriptDialect::Oblivion);
+                let Some(marker) = destination(&unit, &decoded.program) else { continue };
+                let Some(parent) = index.refs.get(&marker).and_then(|r| index.cells.get(&r.cell)) else { continue };
+                if parent.world.is_some() || requested.is_some_and(|c| c.form_id != parent.form_id) { continue }
+                let Some(p) = fnv_world::placed::placement(lo, schema, marker) else { continue };
+                if p.flags & fnv_esm::raw::record_flags::DELETED != 0 { continue }
+                let named = fnv_world::fields::Fields::new(rec, pi, schema).ok().and_then(|f| f.string(b"EDID"));
+                let selected = named.is_some_and(|s| s.eq_ignore_ascii_case(&self.opening_quest))
+                    || self.quest_id() == Some(FormId(id));
+                candidates.push((selected, NewGameStart { interior: parent.form_id, feet: p.position,
+                    heading_deg: crate::activate::outcome::heading_deg(p.rotation) }));
+            }
+        }
+        let prefer = candidates.iter().any(|(selected, _)| *selected);
+        if let Some((_, entry)) = unique(candidates.into_iter().filter(|(selected, _)| *selected == prefer)) {
+            return Ok(entry);
+        }
+        let cell = requested.ok_or("no unique character generation destination")?;
+        let refs = cell.refs.iter().filter_map(|&id| {
+            let p = fnv_world::placed::placement(lo, schema, id)?;
+            Some((id, p.base?, p.position, p.rotation))
+        });
+        let spot = crate::player::safe::coc_spot(refs, &[]).ok_or("no starting marker in interior")?;
+        Ok(NewGameStart { interior: cell.form_id, feet: spot.feet,
+            heading_deg: crate::activate::outcome::heading_deg([0., 0., spot.heading]) })
+    }
+}
+
+#[cfg(test)]
+mod game_start_records {
+    use super::*;
+
+    #[test]
+    fn alternate_cell_survives_parsing_only_for_tes4() {
+        let ini = "[General]\nSStartingCell=Harbour\n";
+        assert_ne!(GameStart::parse_for(ini, true), GameStart::parse_for("", true));
+        assert_eq!(GameStart::parse(ini), GameStart::default());
+    }
+
+    #[test]
+    fn installed_entry_uses_a_placed_destination() {
+        let Some(root) = std::env::var_os("NVF_OBLIVION_DATA") else { return };
+        let esm = std::path::Path::new(&root).join("Data").join("Oblivion.esm");
+        let plugins = [fnv_esm::Plugin::open(&esm).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(fnv_esm::schema::schema_dir_for(&schemas, plugins[0].format)).unwrap();
+        let index = fnv_world::index::WorldIndex::build(&lo, &schema);
+        let entry = GameStart::parse_for("", true).tes4_location(&lo, &schema, &index).unwrap();
+        let marker = fnv_world::placed::placement(&lo, &schema, 0x32ab5).unwrap();
+        assert_eq!(entry.feet, marker.position);
+        assert_eq!(entry.interior, index.refs[&0x32ab5].cell);
+        drop(index);
+        drop(lo);
+        let state = crate::script::ScriptState::over_plugins(&plugins);
+        let game = &state.rt.as_ref().unwrap().game;
+        let start = GameStart::parse_for("", true);
+        assert_eq!(start.inferred_stage(game), Some((FormId(0x2466e), 5)));
     }
 }

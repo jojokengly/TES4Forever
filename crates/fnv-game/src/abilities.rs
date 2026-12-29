@@ -308,6 +308,7 @@ impl Game<'_> {
         }
         for spell in missing {
             if self.spell_type(spell) != Some(SPELL_ABILITY)
+                && self.applies_on_learning(spell)
                 && !self.effects.iter().any(|ef| ef.target == r && ef.source == spell && ef.permanent && ef.worn.is_none())
             {
                 self.apply_magic_item(r, spell, None, true);
@@ -573,9 +574,11 @@ impl Game<'_> {
         if let Some(&ench) = self.data.armor_enchantments.get(&orig) {
             return Some(ench);
         }
-        // `GameData::build` indexes every authored `ARMO` `EITM` into `armor_enchantments`,
-        // so a miss on an `ARMO` needs no `record_field` lookup.
-        if self.data.sig(orig) == Some(*b"ARMO") {
+        // `GameData::build` indexes every authored `ARMO` `EITM` (and TES4 `ARMO`/`CLOT`/`WEAP`
+        // `ENAM`) into `armor_enchantments`, so a miss on `ARMO` (or TES4 `CLOT`) needs no
+        // `record_field` lookup (`B134`).
+        let sig = self.data.sig(orig);
+        if sig == Some(*b"ARMO") || (self.is_oblivion() && sig == Some(*b"CLOT")) {
             return None;
         }
         match self.data.record_field(orig, "EITM", "") {
@@ -638,7 +641,8 @@ impl Game<'_> {
         let mut out: Vec<(FormId, FormId)> = Vec::new();
         for item in inv.equipped() {
             let orig = self.unclone(item);
-            if self.data.sig(orig) != Some(*b"ARMO") {
+            let sig = self.data.sig(orig);
+            if sig != Some(*b"ARMO") && !(self.is_oblivion() && sig == Some(*b"CLOT")) {
                 continue;
             }
             let ench = match self.object_effect_override_with_orig(item, orig) {
@@ -791,7 +795,8 @@ impl Game<'_> {
                 if let Some(inv) = self.world.peek(a).and_then(|s| s.inventory.as_ref()) {
                     for item in inv.equipped() {
                         let orig = self.unclone(item);
-                        if self.data.sig(orig) != Some(*b"ARMO") {
+                        let sig = self.data.sig(orig);
+                        if sig != Some(*b"ARMO") && !(self.is_oblivion() && sig == Some(*b"CLOT")) {
                             continue;
                         }
                         let ench = match self.object_effect_override(item) {

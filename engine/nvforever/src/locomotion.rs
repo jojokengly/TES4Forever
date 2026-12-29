@@ -1101,6 +1101,7 @@ const DRIVE_CHUNK: usize = 8;
 pub fn drive(
     time: Res<Time>,
     mut actors: Query<ActorAnimParts>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
     mut transforms: Query<&mut Transform>,
     mut cost: ResMut<ActorAnimCost>,
     kill_cam: Option<Res<nvf_play::kill_cam::KillCam>>,
@@ -1113,11 +1114,18 @@ pub fn drive(
     // (`BlendPlayer::pose_held`): asked here, before anything is written.
     let written: Vec<bool> = items.iter().map(|it| it.3.is_some() && it.1.written_since(&mut transforms)).collect();
     let mut jobs: Vec<(_, bool)> = items.iter_mut().zip(written).collect();
+    let ridden = mount.as_deref().filter(|m| m.mounted).and_then(|m| m.mount_form_id);
     let one_chunk = |chunk: &mut [(&mut ActorAnimItem, bool)]| {
         let mut c = ActorAnimCost::default();
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
         for (item, written) in chunk.iter_mut() {
-            drive_one(item, *written, dt, now, target_scale, &mut scratch, &mut out, &mut c);
+            if item.11.is_some_and(|rig| Some(rig.reference) == ridden) {
+                // The mounted gait already owns this rig before player physics.
+                c.tracks += item.1.sample_into(&mut scratch, &mut out) as u64;
+                c.actor_frames += 1;
+            } else {
+                drive_one(item, *written, dt, now, target_scale, &mut scratch, &mut out, &mut c);
+            }
         }
         (c, out)
     };
@@ -1218,13 +1226,13 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         lo.set_armed(drawn.map(|w| &w.stance.moves));
         lo.step(dt);
         if let Some((prefix, mv, path)) = lo.armed_clip_news() {
-            info!("armed locomotion: {} {prefix} {} plays {path}", name.map_or("actor", |n| n.as_str()), mv.group());
+            crate::__nvf_fast_log_info!("armed locomotion: {} {prefix} {} plays {path}", name.map_or("actor", |n| n.as_str()), mv.group());
         }
     }
     cost.turn_frames += u64::from(lo.blend.cur.mv.is_turn());
     lo.layers(player);
     if let Some(fault) = lo.base_fault_news(player) {
-        warn!("actor base layer fault: {}: {fault}", name.map_or("actor", |n| n.as_str()));
+        crate::__nvf_fast_log_warn!("actor base layer fault: {}: {fault}", name.map_or("actor", |n| n.as_str()));
     }
     let drawn = crate::attack_anims::drawn(weapon.as_deref());
     if let Some(w) = weapon.as_mut() {
@@ -1234,7 +1242,7 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
             w.set_crouched(lo.sneaking && !lo.swimming);
             w.step(dt);
             if let Some((clip, path)) = w.crouched_clip_news() {
-                info!("crouched weapon: {} {} {clip:?} plays {path}", name.map_or("actor", |n| n.as_str()), w.stance.prefix);
+                crate::__nvf_fast_log_info!("crouched weapon: {} {} {clip:?} plays {path}", name.map_or("actor", |n| n.as_str()), w.stance.prefix);
             }
         }
         w.layers(player);
@@ -1287,7 +1295,7 @@ fn drive_one(item: &mut ActorAnimItem<'_, '_>, written: bool, dt: f32, now: f32,
         cost.clipless_frames += 1;
         if lo.clipless_logged < 1 {
             lo.clipless_logged += 1;
-            info!("actor moves with no movement clip: {} at {:.0} units/s, {:?} playing", name.map_or("actor", |n| n.as_str()), lo.velocity[0].hypot(lo.velocity[1]), lo.blend.cur.mv);
+            crate::__nvf_fast_log_info!("actor moves with no movement clip: {} at {:.0} units/s, {:?} playing", name.map_or("actor", |n| n.as_str()), lo.velocity[0].hypot(lo.velocity[1]), lo.blend.cur.mv);
         }
     }
     // A stimpak's upper-body idle over the fight's pose too (`npc_stimpaks.rs`).
@@ -1360,9 +1368,9 @@ pub fn script_turns(mut commands: Commands, script: Option<ResMut<nvf_play::scri
         match actors.iter().find(|(_, rig)| rig.reference == r.0) {
             Some((e, _)) => {
                 commands.entity(e).insert(TurnTo { heading });
-                info!("locomotion: a script turns {r} to {:.0}°", heading.to_degrees());
+                crate::__nvf_fast_log_info!("locomotion: a script turns {r} to {:.0}°", heading.to_degrees());
             }
-            None => debug!("locomotion: a script turns {r}, which is not drawn"),
+            None => crate::__nvf_fast_log_debug!("locomotion: a script turns {r}, which is not drawn"),
         }
     }
 }
@@ -1374,6 +1382,7 @@ pub fn turn_to(
     time: Res<Time>,
     mut commands: Commands,
     mut turning: Query<(Entity, &TurnTo, &mut Transform, &mut Locomotion), Without<Dying>>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
     mut ended: RemovedComponents<TurnTo>,
     mut others: Query<&mut Locomotion, Without<TurnTo>>,
     test: Option<ResMut<TurnTest>>,
@@ -1389,7 +1398,7 @@ pub fn turn_to(
     }
     let mut done_now = 0;
     for (e, to, mut tr, mut lo) in &mut turning {
-        if lo.hold {
+        if lo.hold || mount.as_deref().is_some_and(|m| m.mounted && m.mounted_entity == Some(e)) {
             continue;
         }
         let (step, done) = spot_turn(heading_of_rotation(tr.rotation), to.heading, dt);
@@ -1447,7 +1456,7 @@ pub fn turn_test(
 /// The turn test's outcome when the app exits.
 pub fn turn_test_report(mut exit: MessageReader<AppExit>, test: Res<TurnTest>) {
     if exit.read().next().is_some() {
-        info!("turn test: {} turns on the spot begun, {} finished, {:.0} degrees in all", test.started, test.finished, test.degrees);
+        crate::__nvf_fast_log_info!("turn test: {} turns on the spot begun, {} finished, {:.0} degrees in all", test.started, test.finished, test.degrees);
     }
 }
 

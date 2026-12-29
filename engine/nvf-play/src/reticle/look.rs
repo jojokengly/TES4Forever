@@ -722,7 +722,7 @@ pub fn update_preview(
     let look = look.map_or_else(CrosshairLook::default, |l| *l);
     let dynamic = dynamic.is_none_or(|d| d.0);
     if *logged != Some((style, look, dynamic)) {
-        info!("settings: crosshair preview {}", describe(style, &look, dynamic));
+        crate::__nvf_fast_log_info!("settings: crosshair preview {}", describe(style, &look, dynamic));
         *logged = Some((style, look, dynamic));
     }
     let shown = shown(dynamic, style, &look, Situation { gun: true, ..default() });

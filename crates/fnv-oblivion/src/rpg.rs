@@ -1105,6 +1105,17 @@ impl OblivionCharacterState {
         skills
     }
 
+    /// Before class selection the player's base class supplies the skill profile.
+    /// Favored attribute bonuses still belong to the class menu.
+    pub fn starting_class(class: &ClassDef) -> Self {
+        Self {
+            specialization: class.specialization,
+            major_skills: class.major_skills,
+            skills: Self::initial_skills(class.specialization, class.major_skills),
+            ..Self::default()
+        }
+    }
+
     /// Creates a new level-1 character from race base attributes, chosen class, and optional birthsign.
     pub fn from_character_creation(
         mut attributes: [u8; 8],
@@ -1405,7 +1416,12 @@ impl OblivionCharacterState {
     /// to both `max_health` and `health`, resets `level_attr_skill_ups`, and increments
     /// `level`.
     pub fn apply_level_up(&mut self, chosen: [OblivionAttribute; 3]) -> Result<LevelUpResult, LevelUpError> {
-        if !self.can_level_up() {
+        self.apply_level_up_at(chosen, MAJOR_SKILL_UPS_PER_LEVEL)
+    }
+
+    /// Consume exactly one level at the positive threshold resolved by the game.
+    pub fn apply_level_up_at(&mut self, chosen: [OblivionAttribute; 3], threshold: u32) -> Result<LevelUpResult, LevelUpError> {
+        if threshold == 0 || self.major_skill_ups_since_level < threshold {
             return Err(LevelUpError::NotReady { major_skill_ups: self.major_skill_ups_since_level });
         }
         for i in 0..3 {
@@ -1431,7 +1447,7 @@ impl OblivionCharacterState {
         self.health += health_gain;
         self.clamp_pools();
 
-        self.major_skill_ups_since_level -= MAJOR_SKILL_UPS_PER_LEVEL;
+        self.major_skill_ups_since_level -= threshold;
         self.level_attr_skill_ups = [0; 8];
         self.level = self.level.saturating_add(1);
 

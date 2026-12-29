@@ -47,6 +47,8 @@
 //!
 //! Switches and test aids (environment):
 //! - `NVF_PLAY_SCRIPTS=0` turns scripts off (Layer 4 play as before).
+//! - `NVF_PLAY_IDLE_TRACE=<new path>` additionally records TES4 idle
+//!   condition receivers when the ordinary script trace is active.
 //! - `NVF_PLAY_SCRIPT_TRACE=<path>` writes the trace events as JSON lines (one
 //!   `fnv.script.trace/1` event per line, with `t` = seconds since scripts started and `gt`
 //!   = the runtime's game time, `Game::time`), the test aids (`aid`), the player's
@@ -234,7 +236,7 @@ impl NewGameClock {
         for (name, value) in calendar.into_iter().filter_map(|(name, value)| value.map(|value| (name, value))) {
             if let Some((id, _)) = game.world.forms.global_by_edid(name) {
                 if let Err(err) = game.set_global_by_script(id, value) {
-                    warn!("new game clock: {name}: {err}");
+                    crate::__nvf_fast_log_warn!("new game clock: {name}: {err}");
                 }
             }
         }
@@ -254,17 +256,13 @@ pub struct NewGameStart {
     pub heading_deg: f32,
 }
 
-/// The new game's start: the marker the opening moves the player to
-/// (`fnv_game::runner::NEW_GAME_START`) in [`NEW_GAME_CELL`], or for Oblivion
-/// (`HeaderFormat::Tes4`), `CGPlayerStartMarker` (`0x00032AB5`) in `ImperialDungeon01`
-/// (`0x0001FBB9`).
+/// Resolve the TES4 plugin entry or the Fallout opening marker.
 pub fn new_game_start(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &WorldIndex) -> Result<NewGameStart, String> {
     let is_oblivion = lo.plugins.first().is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4);
-    let (cell_name, marker_name) = if is_oblivion {
-        (crate::game_start::OBLIVION_NEW_GAME_CELL, crate::game_start::OBLIVION_NEW_GAME_START)
-    } else {
-        (NEW_GAME_CELL, fnv_game::runner::NEW_GAME_START)
-    };
+    if is_oblivion {
+        return GameStart::for_run(crate::test_aid::Unattended::from_env().0).tes4_location(lo, schema, index);
+    }
+    let (cell_name, marker_name) = (NEW_GAME_CELL, fnv_game::runner::NEW_GAME_START);
     let cell = index
         .cell_by_name(cell_name)
         .filter(|c| c.world.is_none())
@@ -276,14 +274,6 @@ pub fn new_game_start(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: 
             let p = fnv_world::placed::placement(lo, schema, r).ok_or_else(|| format!("{r:08X}: no placement"))?;
             return Ok(NewGameStart { interior: cell.form_id, feet: p.position, heading_deg: outcome::heading_deg(p.rotation) });
         }
-    }
-    if is_oblivion {
-        // Empirical Oblivion.esm coordinates for CGPlayerStartMarker (0x00032AB5) in ImperialDungeon01 (0x0001FBB9).
-        return Ok(NewGameStart {
-            interior: cell.form_id,
-            feet: [567.87, -53.92, -101.6],
-            heading_deg: outcome::heading_deg([0.0, 0.0, 1.3292]),
-        });
     }
     Err(format!("no {marker_name} in {cell_name}"))
 }
@@ -297,8 +287,8 @@ pub fn function_catalogue() -> Result<(serde_json::Value, FunctionTable), String
     let path = std::env::var_os("NVF_PLAY_SCRIPT_FUNCTIONS").filter(|p| !p.is_empty()).map(PathBuf::from);
     let (text, source) = fnv_script::table::function_catalogue(path.as_deref()).map_err(|e| e.to_string())?;
     match source {
-        fnv_script::table::CatalogueSource::File { same: false, .. } => warn!("{}", source.describe()),
-        _ => info!("{}", source.describe()),
+        fnv_script::table::CatalogueSource::File { same: false, .. } => crate::__nvf_fast_log_warn!("{}", source.describe()),
+        _ => crate::__nvf_fast_log_info!("{}", source.describe()),
     }
     let label = path.map_or_else(|| "built-in functions.json".to_string(), |p| p.display().to_string());
     let json: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{label}: {e}"))?;
@@ -316,6 +306,7 @@ pub struct ScriptState {
     /// Why scripts are not running (switched off, data failed), for the log.
     pub off: Option<String>,
     trace: Option<TraceLog>,
+    pending_idle_log: Option<Box<IdleLog>>,
     aids: Vec<TimedAid>,
     /// The timed aids were looked at in a frame the scripts ran
     /// ([`script_events::delay_late_aids`] then).
@@ -379,6 +370,10 @@ impl ScriptState {
         let data = self.rt.as_ref().ok_or("the script runtime is unavailable")?.game.data;
         let (tx, rx) = mpsc::channel();
         tx.send(Ok((data, 0.0))).map_err(|e| e.to_string())?;
+        if let Some(rt) = self.rt.as_mut() {
+            rt.end_idle_session();
+            self.pending_idle_log = rt.idle_log.take();
+        }
         self.rt = None;
         self.loader = Some(Mutex::new(rx));
         self.pending_game = Some(pending);
@@ -421,7 +416,7 @@ impl ScriptState {
     /// `files_wait` (#7900), and `Moment::Load` see separate 1st/3rd-person player trees
     /// from the first frame) [design].
     pub(crate) fn init_runtime(
-        &self,
+        &mut self,
         data: &'static GameData,
         sim: &mut SimState,
         packages: bool,
@@ -429,6 +424,7 @@ impl ScriptState {
         fast_silent: bool,
     ) -> Runtime {
         let mut rt = Runtime::new(data, sim, self.new_game, packages, tweaks);
+        rt.idle_log = self.pending_idle_log.take();
         if self.separate_player_models {
             rt.game.scene.use_separate_player_models();
         }
@@ -443,6 +439,7 @@ impl ScriptState {
 /// The running game and what the engine side remembers between frames.
 pub struct Runtime {
     pub game: Game<'static>,
+    idle_log: Option<Box<IdleLog>>,
     pub(crate) codemods: Option<Box<crate::codemods::Session>>,
     /// The cell last handed to `Game::player_entered`.
     player_cell: Option<FormId>,
@@ -464,8 +461,10 @@ pub struct Runtime {
     /// residents leave it alone, `Core::prepare` in `nvforever::residents`). A restore that
     /// fails installs no runtime ([`run_scripts`]), so `false` is always a new game.
     pub restored_from_save: bool,
+    /// Consumed once before initial placement. Restore itself stands the player up.
+    pub restored_seat: Option<(fnv_game::game::FurnitureUse, [f32; 3])>,
     /// Monotonic counter incremented only after a save restore commits (failed loads leave
-    /// this unchanged), so engine UI services can separate committed session epochs from
+    /// this unchanged), so engine UI/AI services can separate committed session epochs from
     /// transient loading gates [design: docs/spec-notes/local-map-ui-service.md].
     pub(crate) session_epoch: u64,
     /// `--new-game`: the opening starts on the first frame scripts run.
@@ -606,25 +605,25 @@ impl ScriptState {
             Ok(v) => match v.trim().parse::<f32>() {
                 Ok(s) if s >= 0.0 => Some(s),
                 _ => {
-                    warn!("NVF_PLAY_TEST_SCRIPT_MENUS={v}: expected seconds or off");
+                    crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_SCRIPT_MENUS={v}: expected seconds or off");
                     None
                 }
             },
             Err(_) => (unattended || d.auto_walk > 0.0).then_some(UNATTENDED_MENU_SECONDS),
         };
         if let Some(s) = auto_close {
-            info!("test aid: menus and message boxes that scripts open close themselves after {s} s");
+            crate::__nvf_fast_log_info!("test aid: menus and message boxes that scripts open close themselves after {s} s");
         }
         if no_messages {
-            info!("--no-messages: message boxes without a choice close at once; scripts' never open");
+            crate::__nvf_fast_log_info!("--no-messages: message boxes without a choice close at once; scripts' never open");
         }
         let trace = std::env::var_os("NVF_PLAY_SCRIPT_TRACE").map(PathBuf::from).and_then(|p| match TraceLog::create(&p) {
             Ok(t) => {
-                info!("script trace: {} (process {})", t.path.display(), std::process::id());
+                crate::__nvf_fast_log_info!("script trace: {} (process {})", t.path.display(), std::process::id());
                 Some(t)
             },
             Err(e) => {
-                warn!("NVF_PLAY_SCRIPT_TRACE {}: {e}", p.display());
+                crate::__nvf_fast_log_warn!("NVF_PLAY_SCRIPT_TRACE {}: {e}", p.display());
                 None
             }
         });
@@ -639,8 +638,18 @@ impl ScriptState {
         let own_home = std::env::var_os(fnv_install::HOME_ENV).is_some_and(|h| !h.is_empty());
         let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
-        let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        let tes4 = d.lo.plugins.first().is_some_and(|plugin| plugin.format == fnv_esm::HeaderFormat::Tes4);
+        let pending_idle_log = if tes4 && off.is_none() && trace.is_some() {
+            IdleLog::open(tes4, trace.as_ref(), std::env::var_os("NVF_PLAY_IDLE_TRACE").map(PathBuf::from))
+                .unwrap_or_else(|e| {
+                    crate::__nvf_fast_log_warn!("NVF_PLAY_IDLE_TRACE unavailable: {e}");
+                    None
+                })
+        } else {
+            None
+        };
+        let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs, pending_idle_log.is_some())));
+        ScriptState { loader, rt: None, off, trace, pending_idle_log, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -744,8 +753,8 @@ fn script_runner(rt: &mut Runtime, sim: &mut SimState, m: Moment) {
 fn log_script_runner(runs: Vec<fnv_game::script_runner::SrRun>, m: Moment) {
     for r in runs {
         match r.result {
-            Ok(()) => info!("script runner: {} ran ({})", r.path, m.name()),
-            Err(e) => warn!("script runner: {} skipped ({}): {e}", r.path, m.name()),
+            Ok(()) => crate::__nvf_fast_log_info!("script runner: {} ran ({})", r.path, m.name()),
+            Err(e) => crate::__nvf_fast_log_warn!("script runner: {} skipped ({}): {e}", r.path, m.name()),
         }
     }
 }
@@ -761,10 +770,10 @@ fn source_compile_mode(unattended: bool) {
     let Some(v) = fnv_install::ini_get(&text, sc::SECTION, sc::KEY) else { return };
     match Mode::parse(&v) {
         Some(m) => {
-            info!("[{}] {}={v}: scripts compiled from source: {m:?}", sc::SECTION, sc::KEY);
+            crate::__nvf_fast_log_info!("[{}] {}={v}: scripts compiled from source: {m:?}", sc::SECTION, sc::KEY);
             sc::set_mode(m);
         }
-        None => warn!("[{}] {}={v}: expected auto, always or never", sc::SECTION, sc::KEY),
+        None => crate::__nvf_fast_log_warn!("[{}] {}={v}: expected auto, always or never", sc::SECTION, sc::KEY),
     }
 }
 
@@ -816,15 +825,16 @@ fn land_friction_reads_defaults_profile_and_native_writes() {
 
 /// Build the script data on its own thread (decoding every unit takes about a second;
 /// render streaming and physics start meanwhile).
-fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
+fn start_loading(d: PlayData, refs: &'static RefTable, trace_idles: bool) -> Receiver<Loaded> {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("nvf-scripts".into()).spawn(move || {
         let t = Instant::now();
         let r = (|| {
             let (json, table) = function_catalogue()?;
-            info!("script build: function catalogue and table: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            crate::__nvf_fast_log_info!("script build: function catalogue and table: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
             let data: &'static GameData = Box::leak(Box::new({
-                let mut data = GameData::build(d.lo, d.schema, table, &json, refs);
+                let build = if trace_idles { GameData::build_tracing_idles } else { GameData::build };
+                let mut data = build(d.lo, d.schema, table, &json, refs);
                 if d.index.merge_region_lists {
                     data.enable_hnvse_region_merge(d.lo, d.schema);
                 }
@@ -834,7 +844,7 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
                 fnv_game::coop_perks::add(&mut data);
                 data
             }));
-            info!("script build: the whole thread: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
+            crate::__nvf_fast_log_info!("script build: the whole thread: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
             Ok((data, t.elapsed().as_secs_f64()))
         })();
         let _ = tx.send(r);
@@ -873,7 +883,7 @@ fn apply_pushes(g: &mut Game, phys: &mut PhysState) {
         let Some(m) = phys.world.ref_mass(r.0) else { continue };
         let k = force * SCRIPT_PUSH_SPEED * m;
         let pushed = phys.world.push_ref(r.0, c, [dir[0] * k, dir[1] * k, dir[2] * k], SCRIPT_PUSH_MAX_SPEED);
-        debug!("script: PushObject {r} force {force}: {}", pushed.map_or("no loose body".to_string(), |v| format!("{v:.0} units/s")));
+        crate::__nvf_fast_log_debug!("script: PushObject {r} force {force}: {}", pushed.map_or("no loose body".to_string(), |v| format!("{v:.0} units/s")));
     }
 }
 
@@ -904,6 +914,23 @@ fn with_ray_and_p2b<R>(
     p2b_regions: Option<&std::collections::HashMap<FormId, fnv_game::data::RegionDef>>,
     f: impl FnOnce() -> R,
 ) -> R {
+    let mut f = Some(f);
+    let mut out = None;
+    with_ray_and_p2b_dyn(phys, play, worldspace, p2b_candidates, p2b_regions, &mut || {
+        out = Some((f.take().unwrap())());
+    });
+    out.unwrap()
+}
+
+#[inline(never)]
+fn with_ray_and_p2b_dyn(
+    phys: &mut PhysState,
+    play: &PlayData,
+    worldspace: u32,
+    p2b_candidates: &[crate::codemod_p2b::SpatialCandidate],
+    p2b_regions: Option<&std::collections::HashMap<FormId, fnv_game::data::RegionDef>>,
+    f: &mut dyn FnMut(),
+) {
     let filter = fnv_phys::world::Filter { exclude: phys.player.as_ref().map(|c| vec![c.key()]).unwrap_or_default(), no_terrain: true, ..Default::default() };
     let phys_cell = std::cell::RefCell::new(phys);
     let caster = |a: [f32; 3], b: [f32; 3], kind: fnv_game::ray::CastKind| {
@@ -954,21 +981,36 @@ fn with_ray_and_p2b<R>(
     );
     // A script's first JIP physics question about a reference is answered now (#7900).
     let answer = crate::jip_physics::PhysAnswer(&phys_cell);
-    crate::codemod_p2b::with_live_phase2b_queries(&queries, || fnv_game::phys_ask::with_phys(&answer, || fnv_game::ray::with_caster(&caster, f)))
+    crate::codemod_p2b::with_live_phase2b_queries(&queries, || fnv_game::phys_ask::with_phys(&answer, || fnv_game::ray::with_caster(&caster, f)));
 }
 
 pub(crate) fn with_itr_weapon_events(
     script: Option<&mut ScriptState>, sim: &mut SimState, f: impl FnOnce(&mut Game),
 ) {
+    let mut f = Some(f);
+    with_itr_weapon_events_dyn(script, sim, &mut |game| (f.take().unwrap())(game));
+}
+
+#[inline(never)]
+fn with_itr_weapon_events_dyn(
+    script: Option<&mut ScriptState>, sim: &mut SimState, f: &mut dyn FnMut(&mut Game),
+) {
     if let Some(rt) = script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_itr_weapon_listeners()) {
-        with_world(rt, sim, |rt| f(&mut rt.game));
+        swap_world(rt, sim);
+        f(&mut rt.game);
+        swap_world(rt, sim);
     }
 }
 
+#[inline(never)]
+fn swap_world(rt: &mut Runtime, sim: &mut SimState) {
+    std::mem::swap(&mut rt.game.world, &mut sim.world);
+}
+
 pub fn with_world<R>(rt: &mut Runtime, sim: &mut SimState, f: impl FnOnce(&mut Runtime) -> R) -> R {
-    std::mem::swap(&mut rt.game.world, &mut sim.world);
+    swap_world(rt, sim);
     let r = f(rt);
-    std::mem::swap(&mut rt.game.world, &mut sim.world);
+    swap_world(rt, sim);
     r
 }
 
@@ -1035,27 +1077,76 @@ impl ScriptReach<'_> {
 /// physics world (headless runs, tests) only the world is lent, and a ray hits nothing,
 /// as before.
 pub(crate) fn with_script_world<R>(rt: &mut Runtime, sim: &mut SimState, reach: Option<WorldReach<'_>>, f: impl FnOnce(&mut Runtime) -> R) -> R {
-    let Some(WorldReach { phys, place }) = reach else { return with_world(rt, sim, f) };
+    let mut f = Some(f);
+    let mut out = None;
+    with_script_world_dyn(rt, sim, reach, &mut |rt| {
+        out = Some((f.take().unwrap())(rt));
+    });
+    out.unwrap()
+}
+
+#[inline(never)]
+fn with_script_world_dyn(rt: &mut Runtime, sim: &mut SimState, reach: Option<WorldReach<'_>>, f: &mut dyn FnMut(&mut Runtime)) {
+    let Some(WorldReach { phys, place }) = reach else {
+        swap_world(rt, sim);
+        f(rt);
+        swap_world(rt, sim);
+        return;
+    };
     // As `run_scripts`: the spatial candidates are read from the simulation before its
     // world is lent, and only when a code mod can ask for them.
     let candidates = if rt.codemods.is_some() { crate::codemod_p2b::collect_spatial_candidates(sim, phys, None) } else { Vec::new() };
     let data = rt.game.data;
     let regions = rt.codemods.is_some().then_some(&data.regions);
-    with_world(rt, sim, |rt| with_ray_and_p2b(phys, &place.play, place.worldspace, &candidates, regions, || f(rt)))
+    swap_world(rt, sim);
+    with_ray_and_p2b_dyn(phys, &place.play, place.worldspace, &candidates, regions, &mut || f(rt));
+    swap_world(rt, sim);
 }
 
 /// The placed actors whose carried items are another actor base's (template flag
 /// "Inventory", or a leveled pick), each pick made as the game makes it: at the level the
 /// reference reads leveled lists at in `sim`'s world, with its pick seed (a saved
 /// ResurrectActor roll included; `SimState::pick`, docs/spec-notes/actors.md §1.3).
-fn inventory_sources(_data: &GameData, sim: &SimState, game: &Game<'_>) -> std::collections::BTreeMap<FormId, FormId> {
-    sim.refs.refs.iter().filter(|(_, p)| matches!(&p.sig, b"ACHR" | b"ACRE")).filter_map(|(&r, p)| {
+fn bind_inventory_sources(data: &GameData, sim: &mut SimState, game: &Game<'_>) {
+    let mut missing = Vec::new();
+    let sources = sim.refs.refs.iter().filter(|(_, p)| data.inventory_actor(p)).filter_map(|(&r, p)| {
         let (seed, at) = sim.pick(game, r);
-        game.runtime_template_source(p.base, seed, at, |d| d.template_inventory).map(|(source, _)| source).filter(|&source| source != p.base).map(|source| (r, source))
-    }).collect()
+        let (source, _) = game.runtime_template_source(p.base, seed, at, |d| d.template_inventory)?;
+        if source == p.base {
+            return None;
+        }
+        // [design] A reference read before script startup or saved by an
+        // older build may already exist without an inventory. Some(empty)
+        // is an actual inventory, including a corpse already looted.
+        if data.is_oblivion() && data.leveled_actors.contains_key(&p.base)
+            && sim.world.peek(r).is_some_and(|s| !s.deleted() && s.inventory.is_none())
+        {
+            missing.push(r);
+        }
+        Some((r, source))
+    }).collect();
+    sim.world.set_inventory_sources(sources);
+    for r in missing {
+        if let Err(e) = sim.world.reset_inventory(r) {
+            crate::__nvf_fast_log_warn!("inventory: could not initialize {r}: {e}");
+        }
+    }
 }
 
 impl Runtime {
+    fn drain_idle_trace(&mut self) {
+        if let Some(log) = self.idle_log.as_mut() {
+            log.drain(&mut self.game);
+        }
+    }
+
+    fn end_idle_session(&mut self) {
+        if let Some(log) = self.idle_log.as_mut() {
+            log.drain(&mut self.game);
+            log.session += 1;
+        }
+    }
+
     fn new(
         data: &'static GameData,
         sim: &mut SimState,
@@ -1075,10 +1166,11 @@ impl Runtime {
         // The simulation's world is the one played (`with_world`): its placed actors carry
         // their template's items too (template flag "Inventory"), each picked at the
         // level it reads leveled lists at, as `Game::new` picks them (not level 1).
-        sim.world.set_inventory_sources(inventory_sources(data, sim, &game));
+        bind_inventory_sources(data, sim, &game);
         let children = enable_children_index(sim.refs);
         let mut rt = Runtime {
             game,
+            idle_log: None,
             codemods: None,
             player_cell: None,
             inventory: InvView::default(),
@@ -1088,6 +1180,7 @@ impl Runtime {
             closing: None,
             pause_message_input: false,
             restored_from_save: false,
+            restored_seat: None,
             session_epoch: 0,
             opening_pending: new_game,
             new_game_files: false,
@@ -1118,7 +1211,7 @@ impl Runtime {
         });
         // Placed actors with Base Health 0 lie dead from the start (docs/spec-notes/dead-on-spawn.md).
         let corpses = rt.game.extra.values().filter(|e| e.dead).count();
-        info!("new game: {corpses} placed actors start dead (Base Health 0)");
+        crate::__nvf_fast_log_info!("new game: {corpses} placed actors start dead (Base Health 0)");
         rt
     }
 
@@ -1177,6 +1270,8 @@ impl Runtime {
         // calling `GetCursorPos` / `SetCursorPos` (`nvse_jip9::window`) see the current
         // window bounds immediately before the next frame's refresh [design].
         restored.other.jip9.window = self.game.other.jip9.window;
+        // Only a successful replacement ends the current trace session.
+        self.end_idle_session();
         self.game = restored;
         self.pause_message_input = false;
         // Saves an earlier build left where the game's scripts would hold the player for
@@ -1197,11 +1292,14 @@ impl Runtime {
         // make their session edits anew; kept for a restore within a run.
         world.put_session(sim.world.take_session());
         sim.world = world;
-        sim.world.set_inventory_sources(inventory_sources(data, sim, &self.game));
+        bind_inventory_sources(data, sim, &self.game);
         self.opening_pending = false;
         self.new_game_files = false;
         self.load_files = false;
         self.player_cell = None;
+        self.restored_seat = s.extra.get(&FormId::PLAYER_REF).and_then(|e| e.furniture)
+            .filter(|u| self.game.is_oblivion() && crate::furniture::ordinary_seat(*u))
+            .zip(s.sim.refs.get(&FormId::PLAYER_REF).map(|r| r.pos));
         self.restored_from_save = true;
         self.session_epoch = self.session_epoch.saturating_add(1);
         with_world(self, sim, |rt| {
@@ -1213,6 +1311,12 @@ impl Runtime {
         Ok(changed)
     }
 
+    /// Monotonic counter incremented only after a save restore commits (failed loads leave
+    /// this unchanged).
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch
+    }
+
     /// The New Game menu starts the character-generation quest, VCG00 unless the INI's
     /// `sCharGenQuest` names another (`crate::game_start`) [documented: GECK wiki SetStage
     /// notes, scripts.md §5; Fallout_default.ini], and its MenuMode blocks run once, as
@@ -1222,39 +1326,45 @@ impl Runtime {
     /// on to stage 90 and its 3 s countdown [observed in the masters].
     pub fn start_opening(&mut self) {
         let g = &mut self.game;
-        let effective = if g.is_oblivion() && self.start.chargen_quest.eq_ignore_ascii_case(crate::game_start::DEFAULT_CHARGEN_QUEST) {
-            GameStart { chargen_quest: crate::game_start::OBLIVION_DEFAULT_CHARGEN_QUEST.into(), ..self.start.clone() }
-        } else {
-            self.start.clone()
-        };
-        let default_quest = if g.is_oblivion() {
-            crate::game_start::OBLIVION_DEFAULT_CHARGEN_QUEST
-        } else {
-            crate::game_start::DEFAULT_CHARGEN_QUEST
-        };
+        let effective = &self.start;
+        if g.is_oblivion() && effective.opening_quest.is_empty() {
+            if let Some((quest, stage)) = effective.inferred_stage(g) {
+                g.set_stage(quest, stage);
+                // [observed: 2006 Oblivion.exe] When the opening stage sets SetInCharGen 1
+                // without queuing its own chargen or modal menu, open RaceMenu once.
+                if g.player.in_chargen
+                    && g.oblivion_scripts.menu_requests.is_empty()
+                    && !g.in_menu()
+                {
+                    fnv_game::oblivion_chargen::open_race_creator(g);
+                }
+            }
+            return;
+        }
         match effective.quest(g) {
             Ok(q) => {
                 g.start_chargen_quest(q);
-                if g.is_oblivion() {
-                    crate::oblivion_session::start_tutorial(g, q);
-                }
                 let name = g.data.edid_of.get(&q).cloned().unwrap_or_else(|| q.to_string());
                 let state = g.quest_state(q);
                 let at = if state.stages_done.contains(&0) { " at stage 0" } else { "" };
-                info!("new game: {name} started{at} (now at stage {})", state.stage());
+                crate::__nvf_fast_log_info!("new game: {name} started{at} (now at stage {})", state.stage());
             }
             Err(e) => {
-                warn!("new game: {}={}: {e}", crate::game_start::CHARGEN_KEY, effective.chargen_quest);
+                crate::__nvf_fast_log_warn!("new game: {}={}: {e}", crate::game_start::CHARGEN_KEY, effective.opening_quest);
+                if g.is_oblivion() {
+                    return;
+                }
+                let default_quest = crate::game_start::DEFAULT_CHARGEN_QUEST;
                 // #3229: never a silent empty start; the default opening instead, with a
                 // notice naming the setting.
-                let fallback = GameStart { chargen_quest: default_quest.into(), ..effective.clone() };
+                let fallback = GameStart { opening_quest: default_quest.into(), ..effective.clone() };
                 match fallback.quest(g) {
                     Ok(q) if g.start_chargen_quest(q) => {
-                        info!("new game: falling back to {default_quest}: the opening starts");
-                        self.opening_notice = Some(crate::game_start::fallback_notice(&effective.chargen_quest));
+                        crate::__nvf_fast_log_info!("new game: falling back to {default_quest}: the opening starts");
+                        self.opening_notice = Some(crate::game_start::fallback_notice(&effective.opening_quest));
                     }
-                    Ok(_) => warn!("new game: {default_quest} did not start; no opening quest started"),
-                    Err(e) => warn!("new game: {default_quest}: {e}; no opening quest started"),
+                    Ok(_) => crate::__nvf_fast_log_warn!("new game: {default_quest} did not start; no opening quest started"),
+                    Err(e) => crate::__nvf_fast_log_warn!("new game: {default_quest}: {e}; no opening quest started"),
                 }
             }
         }
@@ -1282,13 +1392,15 @@ impl Runtime {
                 .or_else(|| self.game.front_box_state().map(|m| m.buttons))
                 .or_else(|| self.game.data.messages.get(&message).map(|m| m.buttons.len()));
             // A box without buttons shows OK alone: button 0 (#2925).
+            let dismiss = self.game.is_oblivion() && button.is_none() && count.is_some_and(|n| n > 1)
+                && self.game.front_box().is_some_and(|q| q.formless.is_some());
             if b < 0 || count.is_some_and(|n| b as usize >= n.max(1))
-                || self.game.set_front_box_button(b).is_err()
+                || (!dismiss && self.game.set_front_box_button(b).is_err())
             {
                 return false;
             }
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "script: menu {menu}{} answered ({})",
             front.map_or_else(String::new, |(f, _)| format!(" (message {})", self.game.data.name(f))),
             button.map_or("OK".to_string(), |b| format!("button {b}"))
@@ -1317,6 +1429,29 @@ impl Runtime {
         self.created_seen = w.created().map(|(id, _)| id).last().or(self.created_seen);
     }
 
+    /// Consume a successful TES4 menu transfer before the next inventory poll.
+    /// Count only moved rows and keep equip changes visible to the observer.
+    pub fn container_transferred(&mut self, container: FormId, applied: &crate::menu::model::Applied) {
+        if !self.game.is_oblivion() || (applied.taken.is_empty() && applied.given.is_empty()) { return; }
+        let player = FormId::PLAYER_REF;
+        for &(item, _) in applied.taken.iter().chain(&applied.given) {
+            let count = self.game.world.item_count(player, item).unwrap_or(0);
+            self.inventory.counts.insert(item, count);
+        }
+        self.player_action(|game| {
+            for (from, to, rows) in [(container, player, &applied.taken), (player, container, &applied.given)] {
+                // Different condition/ownership rows can share one base.
+                let mut moved = std::collections::BTreeMap::new();
+                for &(item, n) in rows {
+                    *moved.entry(item).or_insert(0) += n;
+                }
+                for (item, count) in moved {
+                    game.transferred_item_events(from, to, item, count);
+                }
+            }
+        });
+    }
+
     /// Inventory changes since the last script run (menus): OnAdd for items added,
     /// OnEquip / OnUnequip, OnDrop for items that left as new created references
     /// [hypothesis: the item's script runs on the player's copy, per change, not per
@@ -1329,11 +1464,15 @@ impl Runtime {
             return;
         }
         let seen = self.created_seen;
-        let dropped: BTreeSet<FormId> = g.world.created().filter(|(id, _)| seen.is_none_or(|s| *id > s)).map(|(_, s)| s.base).collect();
+        let mut dropped_by_base: std::collections::BTreeMap<FormId, Vec<FormId>> =
+            std::collections::BTreeMap::new();
+        for (id, s) in g.world.created().filter(|(id, _)| seen.is_none_or(|s| *id > s)) {
+            dropped_by_base.entry(s.base).or_default().push(id);
+        }
         let player = Some(Value::Ref(FormId::PLAYER_REF.0));
         for (item, n) in &changes.added {
-            debug!("script: {n} x {item} reached the player's inventory outside scripts");
-            g.item_event(FormId::PLAYER_REF, *item, event::ON_ADD, player);
+            crate::__nvf_fast_log_debug!("script: {n} x {item} reached the player's inventory outside scripts");
+            g.added_item_events(FormId::PLAYER_REF, *item, *n);
         }
         // What was taken off before what was put on, as the other equip paths do
         // (docs/spec-notes/ext-events.md; #1616): on a swap the old item's OnUnequip
@@ -1342,10 +1481,18 @@ impl Runtime {
             g.item_event(FormId::PLAYER_REF, *item, event::ON_UNEQUIP, player);
         }
         for item in &changes.equipped {
+            if g.is_oblivion() {
+                g.emit(EventKind::ItemEquipped { actor: FormId::PLAYER_REF, item: *item });
+            }
             g.equip_events(FormId::PLAYER_REF, *item, false);
         }
-        for (item, _) in changes.removed.iter().filter(|(i, _)| dropped.contains(i)) {
-            g.item_event(FormId::PLAYER_REF, *item, event::ON_DROP, player);
+        for (item, n) in &changes.removed {
+            if let Some(made) = dropped_by_base.get(item) {
+                g.dropped_item_events(FormId::PLAYER_REF, *item, made, *n);
+            } else if g.is_oblivion() {
+                let rem = g.world.item_count(FormId::PLAYER_REF, *item).unwrap_or(0);
+                g.pop_item_locals(FormId::PLAYER_REF, *item, *n, rem);
+            }
         }
         self.snapshot_inventory();
     }
@@ -1355,7 +1502,7 @@ impl Runtime {
         let cell = self.game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
         if let Some(c) = cell.filter(|&c| self.player_cell != Some(c)) {
             self.game.player_entered(cell);
-            debug!("script: player in cell {:?}; {} cells loaded for scripts", cell, self.game.loaded_cells.len());
+            crate::__nvf_fast_log_debug!("script: player in cell {:?}; {} cells loaded for scripts", cell, self.game.loaded_cells.len());
             self.crossed_into(c);
         }
     }
@@ -1377,7 +1524,7 @@ impl Runtime {
         for n in g.take_level_news() {
             match n {
                 fnv_game::zones::LevelNews::Zone { zone, level, min_level, player_level } => {
-                    info!("zones: encounter zone {} ({zone}) entered: level {level} (minimum {min_level}, player level {player_level})", edid(g, zone));
+                    crate::__nvf_fast_log_info!("zones: encounter zone {} ({zone}) entered: level {level} (minimum {min_level}, player level {player_level})", edid(g, zone));
                 }
                 fnv_game::zones::LevelNews::Actor { actor, list, at, base, at_display, zone } => {
                     let name = |b: Option<FormId>| b.map_or_else(|| "nothing".to_string(), |b| edid(g, b));
@@ -1391,9 +1538,9 @@ impl Runtime {
                         if base == at_display { "the same".to_string() } else { name(at_display) },
                     );
                     if zone.is_some() {
-                        info!("{line}");
+                        crate::__nvf_fast_log_info!("{line}");
                     } else {
-                        debug!("{line}");
+                        crate::__nvf_fast_log_debug!("{line}");
                     }
                 }
             }
@@ -1414,13 +1561,13 @@ impl Runtime {
         let picked = self.game.pick_activate_choice(index);
         let g = &self.game;
         match &picked {
-            Some(fnv_game::activate_choices::Picked::Choice(c)) => info!("activate: the player chose {} ({})", c.label, g.data.name(c.perk)),
+            Some(fnv_game::activate_choices::Picked::Choice(c)) => crate::__nvf_fast_log_info!("activate: the player chose {} ({})", c.label, g.data.name(c.perk)),
             Some(fnv_game::activate_choices::Picked::Default(t)) => {
-                info!("activate: the player chose the default action on {}", g.data.name(*t));
+                crate::__nvf_fast_log_info!("activate: the player chose the default action on {}", g.data.name(*t));
                 self.activate_again = Some(*t);
                 self.choices_passed = Some(*t);
             }
-            Some(fnv_game::activate_choices::Picked::Closed(t)) => info!("activate: the player closed the perks' choices on {}", g.data.name(*t)),
+            Some(fnv_game::activate_choices::Picked::Closed(t)) => crate::__nvf_fast_log_info!("activate: the player closed the perks' choices on {}", g.data.name(*t)),
             None => return false,
         }
         self.snapshot_inventory();
@@ -1435,7 +1582,7 @@ impl Runtime {
             return false;
         }
         let labels: Vec<&str> = self.game.activate_menu.iter().flat_map(|m| m.choices.iter().map(|c| c.label.as_str())).collect();
-        info!("activate: {} offers the perks' choices {labels:?} and no default action", self.game.data.name(target));
+        crate::__nvf_fast_log_info!("activate: {} offers the perks' choices {labels:?} and no default action", self.game.data.name(target));
         true
     }
 
@@ -1446,21 +1593,31 @@ impl Runtime {
     /// conversation nor posts a "has nothing to say" message. Returns `None` when
     /// `target`'s script has no OnActivate block.
     fn script_only(&mut self, target: FormId) -> Option<Result<ByHand, String>> {
+        self.script_only_inner(target).map(|r| r.map(|(done, _)| done))
+    }
+
+    fn script_only_delegation(&mut self, target: FormId) -> Option<Result<bool, String>> {
+        self.script_only_inner(target).map(|r| {
+            r.map(|(done, delegated)| delegated && !matches!(done, ByHand::Refused))
+        })
+    }
+
+    fn script_only_inner(&mut self, target: FormId) -> Option<Result<(ByHand, bool), String>> {
         let has_block = self.game.ref_script(target).and_then(|s| self.game.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         if !has_block {
             return None;
         }
         if self.game.activation_refused(target) {
-            return Some(Ok(ByHand::Refused));
+            return Some(Ok((ByHand::Refused, false)));
         }
         if self.game.parent_activate_only(target) {
-            info!("activate: {} is set off by its activate parents only", self.game.data.name(target));
-            return Some(Ok(ByHand::Refused));
+            crate::__nvf_fast_log_info!("activate: {} is set off by its activate parents only", self.game.data.name(target));
+            return Some(Ok((ByHand::Refused, false)));
         }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
         let from = self.game.events.len();
-        info!("script: activating {target} runs its OnActivate block instead of the default action");
+        crate::__nvf_fast_log_info!("script: activating {target} runs its OnActivate block instead of the default action");
         let r = self.game.activate(player, target, ActMode::Hand).map(|done| {
             if matches!(done["result"].as_str(), Some("prevented" | "destroyed")) { ByHand::Refused } else { ByHand::Script }
         });
@@ -1481,10 +1638,11 @@ impl Runtime {
                 _ => None,
             })
             .collect();
+        let delegated = !self_talks.is_empty();
         self.skip.extend(self_talks);
         let r = match r {
-            Ok(done) => Ok(self.talk_after_except(from, Some(target)).unwrap_or(done)),
-            r => r,
+            Ok(done) => Ok((self.talk_after_except(from, Some(target)).unwrap_or(done), delegated)),
+            Err(e) => Err(e),
         };
         self.snapshot_inventory();
         Some(r)
@@ -1510,21 +1668,21 @@ impl Runtime {
         // Only its activate parents set off a "Parent Activate Only" reference
         // (`fnv_game::traps`).
         if self.game.parent_activate_only(target) {
-            info!("activate: {} is set off by its activate parents only", self.game.data.name(target));
+            crate::__nvf_fast_log_info!("activate: {} is set off by its activate parents only", self.game.data.name(target));
             return Ok(ByHand::Refused);
         }
         // The player's perks offer choices on it (Cannibal, Mister Sandman): the list
         // opens first, unless it was just answered with the default action.
         if self.choices_passed.take() != Some(target) && self.game.open_activate_menu(target) {
             let labels: Vec<&str> = self.game.activate_menu.iter().flat_map(|m| m.choices.iter().map(|c| c.label.as_str())).collect();
-            info!("activate: {} offers the perks' choices {labels:?} and its default action", self.game.data.name(target));
+            crate::__nvf_fast_log_info!("activate: {} offers the perks' choices {labels:?} and its default action", self.game.data.name(target));
             return Ok(ByHand::Choices);
         }
         // A drink from water someone else owns is a crime, judged before the script runs:
         // the Kings' valve's own script gives the valve back to them after a paid drink
         // (`Game::player_drinks_owned_water`, docs/spec-notes/crime-karma.md §3.8, #5911).
         if let Some(o) = self.game.player_drinks_owned_water(target) {
-            info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
+            crate::__nvf_fast_log_info!("crime: the player drank from {} ({target}), owned by {}", self.game.data.name(target), self.game.data.name(o.owner));
         }
         self.observe_inventory();
         let player = FormId::PLAYER_REF;
@@ -1532,7 +1690,7 @@ impl Runtime {
         let g = &mut self.game;
         let has_block = g.ref_script(target).and_then(|s| g.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         let r = if has_block {
-            info!("script: activating {target} runs its OnActivate block instead of the default action");
+            crate::__nvf_fast_log_info!("script: activating {target} runs its OnActivate block instead of the default action");
             g.activate(player, target, ActMode::Hand).map(|done| {
                 if matches!(done["result"].as_str(), Some("prevented" | "destroyed")) { ByHand::Refused } else { ByHand::Script }
             })
@@ -1573,14 +1731,14 @@ impl Runtime {
     /// action; an actor asleep is not woken through the bars [design].
     fn talk_only(&mut self, actor: FormId) -> Result<ByHand, String> {
         if self.game.asleep(actor) {
-            info!("dialogue: {} is asleep behind the bars: not woken", self.game.data.name(actor));
+            crate::__nvf_fast_log_info!("dialogue: {} is asleep behind the bars: not woken", self.game.data.name(actor));
             return Ok(ByHand::Refused);
         }
         self.observe_inventory();
         let g = &mut self.game;
         let r = g.start_dialogue_with_serial(actor, None).map(|(info, serial)| {
             if g.dialogue.is_some() {
-                info!("dialogue: the player talks to {} through the bars: its greeting is {}", g.data.name(actor), g.data.name(info));
+                crate::__nvf_fast_log_info!("dialogue: the player talks to {} through the bars: its greeting is {}", g.data.name(actor), g.data.name(info));
                 ByHand::Talk(serial)
             } else {
                 ByHand::Greeted
@@ -1627,7 +1785,7 @@ impl Runtime {
             // has ended"; dialogue.md §5].
             if g.greets_player(actor) {
                 self.skip.insert(i);
-                info!("dialogue: the player talks to {}, still saying its greeting: it says it to the end", g.data.name(actor));
+                crate::__nvf_fast_log_info!("dialogue: the player talks to {}, still saying its greeting: it says it to the end", g.data.name(actor));
                 done = done.or(Some(ByHand::Greeted));
                 continue;
             }
@@ -1635,11 +1793,11 @@ impl Runtime {
             if g.has_companion_wheel(actor) {
                 if g.open_companion_wheel(actor) {
                     self.skip.insert(i);
-                    info!("companion wheel: the player activates {}: the wheel opens", g.data.name(actor));
+                    crate::__nvf_fast_log_info!("companion wheel: the player activates {}: the wheel opens", g.data.name(actor));
                     done = Some(ByHand::Wheel);
                     continue;
                 }
-                info!("companion wheel: {} is a teammate, but a menu or conversation is open: talked to instead", g.data.name(actor));
+                crate::__nvf_fast_log_info!("companion wheel: {} is a teammate, but a menu or conversation is open: talked to instead", g.data.name(actor));
             }
             // Asleep in its bed: it wakes and gets up first; the conversation starts
             // once it is up ([`Runtime::talk_when_awake`]; `Game::wake`). An actor still
@@ -1652,7 +1810,7 @@ impl Runtime {
                 let pending = g.wake_talk.is_some_and(|(woken, _)| woken == actor);
                 let request = match self.wake_talk_request.filter(|_| pending) {
                     Some(request) => {
-                        info!("dialogue: the player talks to {} again, still getting up: it talks once it is up", g.data.name(actor));
+                        crate::__nvf_fast_log_info!("dialogue: the player talks to {} again, still getting up: it talks once it is up", g.data.name(actor));
                         request
                     }
                     None => {
@@ -1662,7 +1820,7 @@ impl Runtime {
                         }
                         let request = WakeTalkId::next();
                         self.wake_talk_request = Some(request);
-                        info!("dialogue: the player talks to {}, asleep: it wakes and gets up first", g.data.name(actor));
+                        crate::__nvf_fast_log_info!("dialogue: the player talks to {}, asleep: it wakes and gets up first", g.data.name(actor));
                         request
                     }
                 };
@@ -1682,10 +1840,10 @@ impl Runtime {
                     // The activation's own effect (the "nothing to say" line) is void.
                     self.skip.insert(i);
                     if g.dialogue.is_some() {
-                        info!("dialogue: the player talks to {}: its greeting is {}", g.data.name(actor), g.data.name(info));
+                        crate::__nvf_fast_log_info!("dialogue: the player talks to {}: its greeting is {}", g.data.name(actor), g.data.name(info));
                         done = Some(ByHand::Talk(serial));
                     } else {
-                        info!("dialogue: {} says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info));
+                        crate::__nvf_fast_log_info!("dialogue: {} says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info));
                         done = done.or(Some(ByHand::Greeted));
                     }
                 }
@@ -1700,7 +1858,7 @@ impl Runtime {
                     if g.coop_story_wait.as_ref().is_some_and(|w| w.actor == g.talker(actor).0) {
                         self.skip.insert(i);
                     }
-                    info!("dialogue: no conversation: {e}");
+                    crate::__nvf_fast_log_info!("dialogue: no conversation: {e}");
                 }
             }
         }
@@ -1727,10 +1885,10 @@ impl Runtime {
         match g.start_dialogue_with_serial(actor, None) {
             Ok((info, serial)) if g.dialogue.is_some() => {
                 self.wake_talk_opened = serial.filter(|&id| id == g.dialogue_serial).zip(request).map(|(id, request)| (request, id));
-                info!("dialogue: {} is up after {:.1} s{}: the player talks to it, its greeting is {}", g.data.name(actor), g.time - since, if up { "" } else { " (still on its bed)" }, g.data.name(info))
+                crate::__nvf_fast_log_info!("dialogue: {} is up after {:.1} s{}: the player talks to it, its greeting is {}", g.data.name(actor), g.time - since, if up { "" } else { " (still on its bed)" }, g.data.name(info))
             }
-            Ok((info, _)) => info!("dialogue: {} is up and says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info)),
-            Err(e) => info!("dialogue: {} is up, no conversation: {e}", g.data.name(actor)),
+            Ok((info, _)) => crate::__nvf_fast_log_info!("dialogue: {} is up and says its greeting {} at the player (a Goodbye line: no conversation)", g.data.name(actor), g.data.name(info)),
+            Err(e) => crate::__nvf_fast_log_info!("dialogue: {} is up, no conversation: {e}", g.data.name(actor)),
         }
     }
 
@@ -1756,7 +1914,7 @@ impl Runtime {
         }
         let from = g.events.len();
         if let Err(e) = g.activate(FormId::PLAYER_REF, bed, ActMode::Hand) {
-            warn!("wait menu: the bed's OnActivate block: {e}");
+            crate::__nvf_fast_log_warn!("wait menu: the bed's OnActivate block: {e}");
         }
         let again = g.events.iter().enumerate().skip(from).filter(|(_, e)| matches!(&e.kind, EventKind::Activated { reference, .. } if *reference == bed)).map(|(i, _)| i);
         self.skip.extend(again);
@@ -1778,7 +1936,17 @@ impl Runtime {
     /// a script's.
     pub fn activate_as_player(&mut self, r: FormId) -> Result<ByHand, String> {
         let from = self.game.events.len();
+        let before = self.game.is_oblivion().then(|| fnv_game::oblivion_gates::departure(&self.game)).flatten();
         let done = self.by_hand(r)?;
+        // The pilot consumes the default action through DoorTravel. A
+        // delegated script already committed its own crossing in Game.
+        if let (Some(anchor), ByHand::Default(a)) = (before, &done) {
+            if let fnv_sim::world::Outcome::Teleported { cell: Some(cell), to_door, .. } = a.outcome {
+                if let Some(dest) = self.game.world.placed.world_of(cell) {
+                    fnv_game::oblivion_gates::commit_crossing(&mut self.game, r, to_door, dest, anchor);
+                }
+            }
+        }
         if !matches!(done, ByHand::Talk(_) | ByHand::Greeted | ByHand::Wheel) {
             self.skip.retain(|&i| i < from);
         }
@@ -1860,9 +2028,9 @@ impl Runtime {
                 let r = resolve(g, r)?;
                 let water = g.drink_water(r);
                 if let ByHand::Default(a) = self.activate_as_player(r)? {
-                    debug!("test aid: activated {r}: {:?}", a.outcome);
+                    crate::__nvf_fast_log_debug!("test aid: activated {r}: {:?}", a.outcome);
                     if let Some(w) = water {
-                        info!("test aid: the player drinks from {r}: water {w}");
+                        crate::__nvf_fast_log_info!("test aid: the player drinks from {r}: water {w}");
                     }
                 }
             }
@@ -1871,14 +2039,14 @@ impl Runtime {
                 if !g.kill(r, Some(FormId::PLAYER_REF)) {
                     return Err(format!("{r} is dead already"));
                 }
-                info!("test aid: the player killed {r}");
+                crate::__nvf_fast_log_info!("test aid: the player killed {r}");
             }
             ScriptAid::Challenge(c, p) => {
                 let c = resolve(g, c)?;
                 if !g.set_challenge_progress(c, *p) {
                     return Err(format!("{} is not a challenge", g.data.name(c)));
                 }
-                info!("test aid: challenge {} at {}", g.data.name(c), g.player.challenges[&c].progress);
+                crate::__nvf_fast_log_info!("test aid: challenge {} at {}", g.data.name(c), g.player.challenges[&c].progress);
             }
             ScriptAid::Enable(r) => {
                 let r = resolve(g, r)?;
@@ -1930,7 +2098,7 @@ impl Runtime {
                     (g.other.plugin, g.other.script) = ("test aid".to_string(), None);
                     return match fnv_game::nvse::call(g, &ctx, &func.to_ascii_lowercase(), on, &values) {
                         Some(Ok(value)) => {
-                            info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
+                            crate::__nvf_fast_log_info!("script: test aid calls {func}{} = {value:?}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
                             Ok(())
                         }
                         Some(Err(error)) => Err(format!("{func}: {error}")),
@@ -1947,7 +2115,7 @@ impl Runtime {
                                 }) {
                                     Some(error) => Err(format!("{func}: {error}")),
                                     None => {
-                                        info!("script: test aid calls {func}{}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
+                                        crate::__nvf_fast_log_info!("script: test aid calls {func}{}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
                                         Ok(())
                                     }
                                 },
@@ -1978,24 +2146,24 @@ impl Runtime {
                     Value::Num(x) => format!("{x}"),
                     Value::Ref(f) => format!("{f:08X}"),
                 };
-                info!("script: test aid calls {func}{} = {value}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
+                crate::__nvf_fast_log_info!("script: test aid calls {func}{} = {value}", on.map(|r| format!(" on {}", g.data.name(r))).unwrap_or_default());
             }
             ScriptAid::Damage(r, value, amount) => {
                 let r = resolve(g, r)?;
                 let code = fnv_game::functions::av_code(g, value)?;
                 fnv_game::functions::add_actor_value_damage(g, r, code, *amount);
                 let now = fnv_game::functions::actor_value(g, r, code)?;
-                info!("test aid: {} {value} damaged by {amount}: now {now:.1}", g.data.name(r));
+                crate::__nvf_fast_log_info!("test aid: {} {value} damaged by {amount}: now {now:.1}", g.data.name(r));
             }
             ScriptAid::SetAv(r, value, v) => {
                 let r = resolve(g, r)?;
                 let code = fnv_game::functions::av_code(g, value)?;
                 fnv_game::functions::set_actor_value_current(g, r, code, *v)?;
-                info!("test aid: {} {value} set to {v}", g.data.name(r));
+                crate::__nvf_fast_log_info!("test aid: {} {value} set to {v}", g.data.name(r));
             }
             ScriptAid::Hardcore(on) => {
                 g.set_hardcore(*on);
-                info!("test aid: Hardcore mode {}", if *on { "on" } else { "off" });
+                crate::__nvf_fast_log_info!("test aid: Hardcore mode {}", if *on { "on" } else { "off" });
             }
             ScriptAid::Perk(p) => {
                 let p = resolve(g, p)?;
@@ -2003,7 +2171,7 @@ impl Runtime {
                     return Err(format!("{} is not a perk", g.data.name(p)));
                 }
                 *g.player.perks.entry(p).or_default() += 1;
-                info!("test aid: the player has the perk {}", g.data.name(p));
+                crate::__nvf_fast_log_info!("test aid: the player has the perk {}", g.data.name(p));
             }
             ScriptAid::Walk(_) => unreachable!("handled by the caller"),
             ScriptAid::Var(of, var, value) => {
@@ -2012,7 +2180,7 @@ impl Runtime {
                 let index = g.data.script(script).and_then(|c| c.var_index(var)).ok_or_else(|| format!("{of} has no variable {var}"))?;
                 g.store(key, Some(script), index, Value::Num(*value), "test aid", false);
                 if let InstKey::Quest { quest } = key {
-                    debug!("script: test aid set {}.{var} = {value}", g.data.name(quest));
+                    crate::__nvf_fast_log_debug!("script: test aid set {}.{var} = {value}", g.data.name(quest));
                 }
             }
         }
@@ -2088,6 +2256,14 @@ pub fn script_activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimSt
     script.and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, sim, |rt| rt.script_only(FormId(target))))
 }
 
+/// Runs a horse's winning `OnActivate` script with first refusal before default Ride.
+/// Returns `None` when the target has no `OnActivate` block, `Some(Ok(true))` when the
+/// script explicitly delegated via `Activate`, and `Some(Ok(false))` when the script
+/// consumed or refused activation without delegating.
+pub fn script_activate_horse(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Option<Result<bool, String>> {
+    script.and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, sim, |rt| rt.script_only_delegation(FormId(target))))
+}
+
 /// The player activates `target` by hand (E): through the scripts when they run.
 pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
     hand(script, sim, target, false)
@@ -2110,7 +2286,7 @@ fn hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32, defer
     match script.and_then(|s| s.rt.as_mut()) {
         Some(rt) => with_world(rt, sim, |rt| rt.by_hand_with(FormId(target), defer_door)),
         None => {
-            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door };
+            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door, ..ActivateOpts::default() };
             sim.world.activate_with(FormId::PLAYER_REF, FormId(target), opts).map(ByHand::Default).map_err(|e| e.to_string())
         }
     }
@@ -2131,6 +2307,9 @@ pub(crate) fn scripted_pickups(events: &[Event], skip: &BTreeSet<usize>) -> Vec<
         }
         let Some(activation) = crate::script_events::activation_from_json(value) else { continue };
         let fnv_sim::world::Outcome::PickedUp { item, count, .. } = activation.outcome else { continue };
+        if count <= 0 {
+            continue;
+        }
         let change = RefChanged { transfer: Some((item, count)), ..RefChanged::picked_up(reference.0, by.0) };
         pickups.push(change);
     }
@@ -2305,6 +2484,67 @@ impl Drop for TraceFile {
 impl TraceFile {
     fn try_clone(&self) -> std::io::Result<std::fs::File> {
         self.0.try_clone()
+    }
+}
+
+/// [design] A separate, opt-in sink. The writer belongs to the pending
+/// loader or the live runtime, never both. It is not part of the save.
+struct IdleLog {
+    out: Option<std::io::BufWriter<TraceFile>>,
+    session: u64,
+    rows: u64,
+}
+
+impl IdleLog {
+    fn open(tes4: bool, script: Option<&TraceLog>, path: Option<PathBuf>) -> std::io::Result<Option<Box<Self>>> {
+        let (true, Some(script), Some(path)) = (tes4, script, path.filter(|p| !p.as_os_str().is_empty())) else {
+            return Ok(None);
+        };
+        if path == script.path {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "same path as script trace"));
+        }
+        fnv_install::guard_write(&path, None).map_err(std::io::Error::other)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Exclusive creation also rejects aliases, links, and a destination
+        // that another process created between validation and opening.
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        let mut out = std::io::BufWriter::new(TraceFile(file));
+        writeln!(out, "{}", serde_json::json!({"format":"nvf.idle_trace/1","processId":std::process::id()}))?;
+        out.flush()?;
+        Ok(Some(Box::new(Self { out: Some(out), session: 0, rows: 0 })))
+    }
+
+    fn drain(&mut self, game: &mut Game<'_>) {
+        // Always consume the buffer after an I/O failure. An incomplete
+        // sink gets no footer, and never grows an unbounded in-memory log.
+        let rows = game.take_idle_trace();
+        if rows.is_empty() { return; }
+        let Some(out) = self.out.as_mut() else { return };
+        let result = (|| -> std::io::Result<()> {
+            for mut row in rows {
+                row["session"] = self.session.into();
+                writeln!(out, "{row}")?;
+                self.rows += 1;
+            }
+            out.flush()
+        })();
+        if let Err(e) = result {
+            self.out = None;
+            crate::__nvf_fast_log_warn!("idle trace write failed: {e}");
+        }
+    }
+
+    fn finish(mut self, game: &mut Game<'_>) {
+        self.drain(game);
+        if let Some(mut out) = self.out.take() {
+            let footer = serde_json::json!({"kind":"final","rows":self.rows});
+            if let Err(e) = writeln!(out, "{footer}").and_then(|_| out.flush()) {
+                crate::__nvf_fast_log_warn!("idle trace final write failed: {e}");
+            }
+        }
     }
 }
 
@@ -2547,7 +2787,7 @@ impl Plugin for ScriptPlugin {
             Ok(v) => match script_events::parse_aids(&capture_script(app, &v)) {
                 Ok(a) => a,
                 Err(e) => {
-                    warn!("NVF_PLAY_TEST_SCRIPT: {e}");
+                    crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_SCRIPT: {e}");
                     Vec::new()
                 }
             },
@@ -2619,14 +2859,14 @@ fn exit_game(
     }
     // Test aid `NVF_PLAY_TEST_CREDITS=1`: a driven run rolls the credits too.
     if unattended.is_some_and(|u| u.0) && std::env::var("NVF_PLAY_TEST_CREDITS").as_deref() != Ok("1") {
-        info!("script: ExitGame: quit (a test aid drives this run)");
+        crate::__nvf_fast_log_info!("script: ExitGame: quit (a test aid drives this run)");
         exit.write(AppExit::Success);
     } else {
         let bc = crate::interface::bc_supported(formats.as_deref());
         if crate::credits::start(&mut credits, data.as_deref(), &mut images, bc) {
-            info!("script: ExitGame: the credits, then the main menu");
+            crate::__nvf_fast_log_info!("script: ExitGame: the credits, then the main menu");
         } else {
-            info!("script: ExitGame: back to the main menu (Credits.txt could not be read)");
+            crate::__nvf_fast_log_info!("script: ExitGame: back to the main menu (Credits.txt could not be read)");
             to_main.write(crate::pause::MainMenuRequest);
         }
     }
@@ -2641,7 +2881,7 @@ fn exit_to_main_menu_event(mut script: ResMut<ScriptState>, mut sim: ResMut<SimS
     }
     let Some(rt) = script.rt.as_mut() else { return };
     let n = with_script_world(rt, &mut sim, reach.get(), |rt| rt.game.dispatch_event("ExitToMainMenu", Vec::new(), None));
-    info!("scripts: ExitToMainMenu ({n} handlers ran)");
+    crate::__nvf_fast_log_info!("scripts: ExitToMainMenu ({n} handlers ran)");
 }
 
 /// A save handed over by `crate::save` waits in the script state until the runtime is
@@ -2684,15 +2924,15 @@ fn time_multiplier(
     let asked = rt.game.ui.time_multiplier.unwrap_or(1.0) as f32;
     let before = told.replace(asked).unwrap_or(1.0);
     if before != asked {
-        info!("time multiplier: {before} -> {asked} (SetGlobalTimeMultiplier)");
+        crate::__nvf_fast_log_info!("time multiplier: {before} -> {asked} (SetGlobalTimeMultiplier)");
     }
     // Turbo slows the world but for the player (docs/spec-notes/magic-archetypes.md §2).
     let turbo = rt.game.turbo_time_scale() as f32;
     if (told_turbo.replace(turbo).unwrap_or(1.0) - turbo).abs() > 1e-6 {
         if turbo < 1.0 {
-            info!("magic: Turbo on: the world runs at {turbo:.2}, the player at full speed");
+            crate::__nvf_fast_log_info!("magic: Turbo on: the world runs at {turbo:.2}, the player at full speed");
         } else {
-            info!("magic: Turbo off");
+            crate::__nvf_fast_log_info!("magic: Turbo off");
         }
     }
     // A VATS camera shot's Player time multiplier: the player against the world it slows
@@ -2719,7 +2959,7 @@ fn time_multiplier(
     if (clock.relative_speed() - want).abs() > 1e-6 {
         // A jump back towards full speed in one frame is no ease: say who asked for it (#6015).
         if want - clock.relative_speed() > 0.3 {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "time multiplier: the clock jumps {:.2} -> {want:.2} (script {asked:.2}, clock scale {:.2}, weapon wheel {:.2}, turbo {turbo:.2}, VATS {vats_scale:.2}, kill camera {:?})",
                 clock.relative_speed(),
                 scale.as_deref().map_or(1.0, |s| s.0),
@@ -2768,7 +3008,7 @@ fn due_aids(st: &mut ScriptState, now: f32) -> Vec<ScriptAid> {
     // long to load) keep their distances instead of all running in this frame.
     if !std::mem::replace(&mut st.aids_started, true) {
         if let Some(late) = script_events::delay_late_aids(&mut st.aids, now) {
-            info!("test aid: the scripts run from {now:.1} s on, after the first script step's time: the timed script steps come {late:.1} s later, as far apart as asked");
+            crate::__nvf_fast_log_info!("test aid: the scripts run from {now:.1} s on, after the first script step's time: the timed script steps come {late:.1} s later, as far apart as asked");
         }
     }
     let g = &rt.game;
@@ -2822,9 +3062,9 @@ pub(crate) fn start_world_aids(
     if let Some(held) = clock.start(now) {
         let why = if script.rt.is_some() { "the scripts first run" } else { "the player first stands in the world (scripts are off)" };
         if held > 0.0 {
-            info!("test aids: clock starts when {why}, at {now:.1} s: the world aids' steps come {held:.1} s later than asked (a start after {} s), as far apart as asked", crate::pause::SCRIPTS_START_SECONDS);
+            crate::__nvf_fast_log_info!("test aids: clock starts when {why}, at {now:.1} s: the world aids' steps come {held:.1} s later than asked (a start after {} s), as far apart as asked", crate::pause::SCRIPTS_START_SECONDS);
         } else {
-            info!("test aids: clock starts when {why}, at {now:.1} s: the world aids' steps come at the times asked");
+            crate::__nvf_fast_log_info!("test aids: clock starts when {why}, at {now:.1} s: the world aids' steps come at the times asked");
         }
     }
 }
@@ -2895,7 +3135,7 @@ fn runtime_waits(held: bool, menu_to_open: bool) -> bool {
 pub(crate) fn start_menu_frames(rt: &mut Runtime) {
     if rt.game.ui_files.is_some() {
         for line in fnv_game::ui_loading::sync(&mut rt.game, false, true).changes {
-            info!("ui: {line} (for the start menu's frames before the game)");
+            crate::__nvf_fast_log_info!("ui: {line} (for the start menu's frames before the game)");
         }
         rt.game.ui_tree.update();
     }
@@ -2906,9 +3146,9 @@ pub(crate) fn start_menu_frames(rt: &mut Runtime) {
     drop(watchdog);
     let slowest = slowest_line(&report.slowest);
     for line in start_menu_lines(&report) {
-        warn!("{line}; slowest: {slowest}");
+        crate::__nvf_fast_log_warn!("{line}; slowest: {slowest}");
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "scripts: the start menu's MenuMode 1013 blocks ran {} frames before the game ({} asked for), as under the original's main menu, in {:.2} s; slowest: {slowest}",
         report.ran,
         report.asked,
@@ -2955,7 +3195,7 @@ fn run_pending_script_runner_files(rt: &mut Runtime, allow_files: bool) {
     rt.new_game_files_waited += 1;
     if wait != FilesWait::Wait {
         if let FilesWait::RunWithout(why) = wait {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "script runner: new game or load files run without the player's first-person model (reference {}): {why} (issue #7900); waited {} frames",
                 FormId::PLAYER_REF,
                 rt.new_game_files_waited
@@ -2991,7 +3231,7 @@ fn run_start_hooks(rt: &mut Runtime) {
             let n = load + rt.game.dispatch_event("PostLoadGame", vec![fnv_script::vm::XVal::Num(1.0)], None);
             #[cfg(test)]
             startup_tests::note(startup_tests::Hook::PostLoadEvent);
-            info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
+            crate::__nvf_fast_log_info!("scripts: LoadGame and PostLoadGame after the start menu's frames ({n} handlers ran)");
             if let Some(mods) = rt.codemods.as_deref() {
                 mods.game_loaded(&mut rt.game);
                 #[cfg(test)]
@@ -3019,11 +3259,11 @@ fn start_menu_limit() -> std::time::Duration {
     match std::env::var(VAR) {
         Ok(v) => match v.trim().parse::<u64>() {
             Ok(ms) => {
-                info!("test aid {VAR}: the start menu's watchdog limit is {ms} ms");
+                crate::__nvf_fast_log_info!("test aid {VAR}: the start menu's watchdog limit is {ms} ms");
                 std::time::Duration::from_millis(ms)
             }
             Err(e) => {
-                warn!("{VAR}: {v:?}: {e}");
+                crate::__nvf_fast_log_warn!("{VAR}: {v:?}: {e}");
                 START_MENU_LIMIT
             }
         },
@@ -3054,13 +3294,13 @@ fn start_menu_watchdog(progress: std::sync::Arc<fnv_game::start_frames::StartFra
                 _ => true,
             };
             if again {
-                warn!("scripts: the start menu's frames before the game: {} has run for {:.0} s in frame {} and has not returned (a mod's script that never ends freezes the load; issue #6102)", r.label, ran.as_secs_f64(), r.frame);
+                crate::__nvf_fast_log_warn!("scripts: the start menu's frames before the game: {} has run for {:.0} s in frame {} and has not returned (a mod's script that never ends freezes the load; issue #6102)", r.label, ran.as_secs_f64(), r.frame);
                 told = Some((r.script, r.frame, std::time::Instant::now()));
             }
         }
     });
     if let Err(e) = spawned {
-        warn!("scripts: no watchdog for the start menu's frames: {e}");
+        crate::__nvf_fast_log_warn!("scripts: no watchdog for the start menu's frames: {e}");
     }
     tx
 }
@@ -3114,7 +3354,7 @@ pub(crate) fn run_scripts(
         match got {
             None => return,
             Some(Err(e)) => {
-                warn!("scripts are off: {e}");
+                crate::__nvf_fast_log_warn!("scripts are off: {e}");
                 st.off = Some(e);
                 st.loader = None;
                 return;
@@ -3174,13 +3414,13 @@ pub(crate) fn run_scripts(
                             (Default::default(), ts)
                         };
                         if !rebind.is_empty() || !tombstones.is_empty() {
-                            match serde_json::to_value(&*snap).ok().and_then(|mut v| {
+                            match fnv_game::snapshot_serde::snapshot_to_value(&snap).ok().and_then(|mut v| {
                                 let rep = fnv_save::rebind_runtime_forms_json(&mut v, &rebind, &tombstones);
-                                info!(
+                                crate::__nvf_fast_log_info!(
                                     "load: runtime_forms_v1 restored: {} rebound, {} tombstoned forms, {} refs dropped, {} items dropped",
                                     rep.rebound_ids, rep.tombstoned_forms, rep.dropped_refs, rep.dropped_items
                                 );
-                                serde_json::from_value(v).ok()
+                                fnv_game::snapshot_serde::snapshot_from_value(&v).ok()
                             }) {
                                 Some(rebound) => Box::new(rebound),
                                 None => snap,
@@ -3195,7 +3435,7 @@ pub(crate) fn run_scripts(
                     let restore = if std::env::var_os("NVF_PLAY_TEST_LOAD_FAILS_LATE").is_some() { Err("test aid NVF_PLAY_TEST_LOAD_FAILS_LATE".to_string()) } else { rt.restore_save(&mut sim, *snap) };
                     match restore {
                         Ok(changed_refs) => {
-                            info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
+                            crate::__nvf_fast_log_info!("load: restored {}: {} changed references, {} quests, {} script instances", path.display(), changed_refs.len(), rt.game.quests.len(), rt.game.instances.len());
                             restored = true;
                             if let Some(tweaks) = tweaks {
                                 rt.game.bind_stewie_stat_settings(tweaks);
@@ -3252,7 +3492,7 @@ pub(crate) fn run_scripts(
                             // part is not put back, nothing can be saved and the loading
                             // screen stays up until the next run has the main menu.
                             let why = format!("{}: {e}", path.display());
-                            warn!("load: {why}; starting again on the main menu");
+                            crate::__nvf_fast_log_warn!("load: {why}; starting again on the main menu");
                             refused.write(crate::save::LoadRefused(why));
                             return;
                         }
@@ -3288,11 +3528,11 @@ pub(crate) fn run_scripts(
                 let from_source = data.issues.count("script_compiled_from_source");
                 let failed = data.issues.count("script_source_does_not_compile");
                 if from_source + failed > 0 {
-                    info!("scripts: {from_source} units run from their source text, {failed} kept their bytes (the source does not compile)");
+                    crate::__nvf_fast_log_info!("scripts: {from_source} units run from their source text, {failed} kept their bytes (the source does not compile)");
                     let issues = data.issues.to_json();
                     let samples = issues.as_array().into_iter().flatten().find(|x| x["kind"] == "script_source_does_not_compile").map(|x| x["samples"].clone());
                     if let Some(s) = samples {
-                        info!("scripts: sources that do not compile, for example {s}");
+                        crate::__nvf_fast_log_info!("scripts: sources that do not compile, for example {s}");
                     }
                 }
                 // The functions mods call that NVForever has no entry for: their calls
@@ -3302,7 +3542,7 @@ pub(crate) fn run_scripts(
                 if !unknown.is_empty() {
                     const SHOWN: usize = 20;
                     let names: Vec<String> = unknown.iter().take(SHOWN).map(|(n, units)| format!("{n} ({units})")).collect();
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "scripts: {} functions the plugins' scripts call are not in TES4Forever, their calls do nothing (scripts calling each in brackets): {}{}",
                         unknown.len(),
                         names.join(", "),
@@ -3310,7 +3550,7 @@ pub(crate) fn run_scripts(
                     );
                 }
                 let running = rt.game.quests.values().filter(|q| q.running).count();
-                info!(
+                crate::__nvf_fast_log_info!(
                     "scripts ready in {secs:.2} s: {} units, {} scripts, {} quests ({running} start-game-enabled quests running)",
                     data.units.len(),
                     data.scripts.len(),
@@ -3326,6 +3566,13 @@ pub(crate) fn run_scripts(
     // Activation, menu keys or a new runtime may have opened a menu since tiles' first
     // write. Build it before this tick's MenuMode blocks [design: ui-tile-tree.md §4.1].
     if let Some(rt) = st.rt.as_mut() {
+        // The console synchronizes in Ui, after scripts. Cover the first
+        // live tick too, without overwriting an unprocessed script toggle.
+        if rt.game.is_oblivion() && !rt.game.toggles.asked.iter().any(|t|
+            matches!(t, fnv_game::functions::toggles::Toggle::GodMode))
+        {
+            rt.game.toggles.god_mode = crate::combat::god_mode();
+        }
         tiles.write(&mut rt.game);
     }
     // Scripts wait until the player stands in the world (its cell is known), and do not
@@ -3347,7 +3594,7 @@ pub(crate) fn run_scripts(
             let place = Place { play: play.0, worldspace: location.world };
             with_script_world(rt, &mut sim, WorldReach::new(Some(&mut phys), Some(place)), |rt| crate::tiles::mods::tick(&mut rt.game, &mut mods_ticks));
             if mods_ticks.frames == 1 {
-                info!("scripts: MenuMode {} blocks run under the pause menu's Mods page", fnv_game::game::menus::START);
+                crate::__nvf_fast_log_info!("scripts: MenuMode {} blocks run under the pause menu's Mods page", fnv_game::game::menus::START);
             }
             if let Some(log) = st.mod_log.as_mut() {
                 crate::mod_log::mods_page(log, &mut rt.game);
@@ -3356,7 +3603,7 @@ pub(crate) fn run_scripts(
         return;
     }
     if mods_ticks.frames > 0 {
-        info!("scripts: the Mods page closed after {} MenuMode frames", mods_ticks.frames);
+        crate::__nvf_fast_log_info!("scripts: the Mods page closed after {} MenuMode frames", mods_ticks.frames);
         if let Some(rt) = st.rt.as_mut() {
             with_world(rt, &mut sim, |rt| crate::tiles::mods::close(&mut rt.game, &mut mods_ticks));
         } else {
@@ -3423,13 +3670,13 @@ pub(crate) fn run_scripts(
         // its Message form's; neither known: left for the player.
         let buttons = st.rt.as_ref().and_then(|rt| rt.game.front_box().and_then(|b| b.buttons).or_else(|| rt.game.data.messages.get(&front).map(|m| m.buttons.len())));
         if buttons.is_some_and(asks_nothing) && st.answer(None, "--no-messages") {
-            info!("--no-messages: closed message box {front}");
+            crate::__nvf_fast_log_info!("--no-messages: closed message box {front}");
             st.on_screen = None;
         }
     }
     if let (Some(limit), Some((m, _, since))) = (st.auto_close, st.on_screen) {
         if now - since >= limit && st.answer(None, "test aid NVF_PLAY_TEST_SCRIPT_MENUS") {
-            info!("test aid: closed menu {m} after {:.2} s", now - since);
+            crate::__nvf_fast_log_info!("test aid: closed menu {m} after {:.2} s", now - since);
             // The next box may show the same message: its time starts when it opens.
             st.on_screen = None;
         }
@@ -3467,7 +3714,7 @@ pub(crate) fn run_scripts(
     // watermark, and sync `corner.total()` when no undrained events are pending [design].
     if rt.game.hud.take_corner_clear() {
         let dropped = corner.clear();
-        info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
+        crate::__nvf_fast_log_info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
     }
     if rt.game.events.is_empty() {
         rt.game.hud.sync_corner_queue(corner.total());
@@ -3501,7 +3748,7 @@ pub(crate) fn run_scripts(
             }
             rt.game.forget_poison_question();
             let r = crate::aid::use_item(rt, item, limb);
-            info!("script: the player used {item}: {} effect(s) started", r.effects.len());
+            crate::__nvf_fast_log_info!("script: the player used {item}: {} effect(s) started", r.effects.len());
         }
         rt.follow_player();
         // The new game's files run once the player's models are in place, as in the
@@ -3519,7 +3766,7 @@ pub(crate) fn run_scripts(
             // [documented: NVSE Event Handling, NewGame "Doesn't run for entering the
             // game using CenterOnCell from the main menu"].
             let n = with_ray_and_p2b(&mut phys, &play.0, location.world, &p2b_candidates, p2b_data.map(|d| &d.regions), || rt.game.dispatch_event("NewGame", Vec::new(), None));
-            info!("scripts: NewGame ({n} handlers ran)");
+            crate::__nvf_fast_log_info!("scripts: NewGame ({n} handlers ran)");
             rt.start_opening();
             if let Some(clock) = new_game_clock.as_deref() {
                 clock.apply(&mut rt.game);
@@ -3536,8 +3783,8 @@ pub(crate) fn run_scripts(
                 a => rt.aid(a),
             };
             match &r {
-                Ok(()) => info!("test aid: script {a:?}"),
-                Err(e) => warn!("test aid: script {a:?}: {e}"),
+                Ok(()) => crate::__nvf_fast_log_info!("test aid: script {a:?}"),
+                Err(e) => crate::__nvf_fast_log_warn!("test aid: script {a:?}: {e}"),
             }
             aid_lines.push(serde_json::json!({"kind": "aid", "frame": rt.game.frame, "op": format!("{a:?}"), "error": r.err(),
                 "t": secs(rt.started), "gt": rt.game.time}));
@@ -3614,7 +3861,7 @@ pub(crate) fn run_scripts(
     st.query_job = query_job;
     st.observe_job = observe_job;
     for m in rt.game.take_answered_boxes() {
-        info!("--no-messages: answered message box {m} without opening it");
+        crate::__nvf_fast_log_info!("--no-messages: answered message box {m} without opening it");
     }
     let ms = t0.elapsed().as_secs_f64() * 1e3;
     rt.stats.frames += 1;
@@ -3622,11 +3869,13 @@ pub(crate) fn run_scripts(
     if ms > rt.stats.worst_ms {
         rt.stats.worst_ms = ms;
         if rt.stats.frames > 1 && ms > 4.0 {
-            debug!("scripts took {ms:.1} ms this frame (the longest so far)");
+            crate::__nvf_fast_log_debug!("scripts took {ms:.1} ms this frame (the longest so far)");
         }
     }
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
+    // IDLE selection can be entirely event-free.
+    rt.drain_idle_trace();
     let events = std::mem::take(&mut rt.game.events);
     if let Some(active) = active.as_mut() {
         sync_closed_pipboy(&rt.game, &events, active);
@@ -3646,27 +3895,27 @@ pub(crate) fn run_scripts(
     let mut effects = script_events::effects_with_corner_clear(&events, &skip, corner_clear_at.unwrap_or(0), &ctx);
     if corner_cleared {
         let dropped = corner.clear();
-        info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
+        crate::__nvf_fast_log_info!("corner messages: cleared {dropped} message(s) (ClearMessageQueue)");
     }
     // Objects a script moved, turned or resized: their collision follows (`crate::phys`).
     for r in rt.game.turned.union(&console_turned) {
         repose.write(crate::RefRepose { form_id: r.0 });
     }
     for r in late {
-        info!("script: {} disabled after its fade", rt.game.data.name(r));
+        crate::__nvf_fast_log_info!("script: {} disabled after its fade", rt.game.data.name(r));
         effects.push(ScriptEffect::RefChanged(r.0));
         effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
     }
     for r in culled {
-        info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else { "drawn again" });
+        crate::__nvf_fast_log_info!("script: {} {} by its critical stage", rt.game.data.name(r), if rt.game.culled(r) { "culled" } else { "drawn again" });
         effects.push(ScriptEffect::RefChanged(r.0));
     }
     for (r, fade_in) in move_fades {
-        info!("script: {} fades {} for MoveToMarkerWithFade", rt.game.data.name(r), if fade_in { "in after its move" } else { "out before its move" });
+        crate::__nvf_fast_log_info!("script: {} fades {} for MoveToMarkerWithFade", rt.game.data.name(r), if fade_in { "in after its move" } else { "out before its move" });
         effects.push(ScriptEffect::Fade { form_id: r.0, fade_in });
     }
     for r in marked {
-        info!("script: {r} marked for delete");
+        crate::__nvf_fast_log_info!("script: {r} marked for delete");
         effects.push(ScriptEffect::RefChanged(r.0));
         effects.extend(ctx.enable_children(r).into_iter().map(|c| ScriptEffect::RefChanged(c.0)));
     }
@@ -3700,7 +3949,7 @@ pub(crate) fn run_scripts(
         }
     }
     if loading_menu && !effects.iter().any(|e| matches!(e, ScriptEffect::Travel(_) | ScriptEffect::DoorTravel(..))) {
-        info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
+        crate::__nvf_fast_log_info!("script: EnableLoadingMenu with no move of the player: no loading screen (a screen without travel is not built)");
     }
     let mut sent = BTreeSet::new();
     for pickup in scripted_pickups(&events, &skip) {
@@ -3727,7 +3976,7 @@ pub(crate) fn run_scripts(
                 fades.write(crate::fade::RefFade { form_id, fade_in });
             }
             ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) if crate::stress::holds_player() => {
-                info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_STRESS: a script's move of the player to {:?} / {:?} at {:?} left out", t.interior, t.world, t.feet);
             }
             ScriptEffect::Travel(t) | ScriptEffect::DoorTravel(t, _) => {
                 // A move to where the player already stands (VCG00 stage 0's MoveTo to the
@@ -3735,11 +3984,11 @@ pub(crate) fn run_scripts(
                 let here = t.destination(*location) == *location
                     && feet.is_some_and(|f| (f[0] - t.feet[0]).hypot(f[1] - t.feet[1]) < 32.0 && (f[2] - t.feet[2]).abs() < 64.0);
                 if here {
-                    info!("script: the player is moved to where they stand ({:?}); no travel", t.feet);
+                    crate::__nvf_fast_log_info!("script: the player is moved to where they stand ({:?}); no travel", t.feet);
                 } else {
                     // `+ 0.0` prints a level -0.0 as 0.0.
                     let pitch = t.pitch_deg.map_or_else(|| "kept".to_string(), |p| format!("{:.1}", p + 0.0));
-                    info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
+                    crate::__nvf_fast_log_info!("script: travel to {:?} / {:?} at {:?} heading {:.1} pitch {pitch}", t.interior, t.world, t.feet, t.heading_deg);
                     // With seamless doors on (`crate::seamless`) a door a script activated
                     // into the place staged and ready is crossed as by hand; any other
                     // travels behind black, not behind the loading screen [design, #5771].
@@ -3748,7 +3997,7 @@ pub(crate) fn run_scripts(
                         let link = crate::seamless::stage::stageable(&sim, &play, *location, d)?.ok().filter(|l| !s.declined.contains(&l.dest))?;
                         let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
                         let mode = s.cross_scripted(link, physics, real.as_ref().map_or(0.0, |r| r.elapsed_secs()))?;
-                        info!("seamless: door 0x{d:08X}, activated by a script, crosses into {:?} ({mode:?}, {})", link.dest, s.why_held(d, link.dest));
+                        crate::__nvf_fast_log_info!("seamless: door 0x{d:08X}, activated by a script, crosses into {:?} ({mode:?}, {})", link.dest, s.why_held(d, link.dest));
                         Some(mode)
                     });
                     if crossed.is_some() {
@@ -3760,14 +4009,14 @@ pub(crate) fn run_scripts(
                         // EnableLoadingMenu before the move: its screen is one for
                         // anywhere, not the destination's [documented: GECK wiki
                         // EnableLoadingMenu].
-                        info!("script: EnableLoadingMenu: the travel's loading screen is one for anywhere");
+                        crate::__nvf_fast_log_info!("script: EnableLoadingMenu: the travel's loading screen is one for anywhere");
                         screen.generic_next = true;
                         loading_menu = false;
                     }
                     screen.arriving = door.is_some();
                     if let Some(d) = door.filter(|_| seamless.as_deref().is_some_and(|s| s.on)) {
                         screen.black_next = true;
-                        info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");
+                        crate::__nvf_fast_log_info!("seamless: door 0x{d:08X}, activated by a script, travels behind black");
                     }
                     travel.write(TravelRequest(t));
                 }
@@ -3788,7 +4037,7 @@ pub(crate) fn run_scripts(
                 if let Some(b) = bindings.as_deref() {
                     note.text = crate::lockpick::help::expand_keys(&note.text, b);
                 }
-                info!("on screen: {}{}", note.text.trim().replace('\n', " / "), note.log_tag());
+                crate::__nvf_fast_log_info!("on screen: {}{}", note.text.trim().replace('\n', " / "), note.log_tag());
                 if !note.already_queued {
                     rt.game.notify_corner_message(
                         &note.text,
@@ -3799,12 +4048,12 @@ pub(crate) fn run_scripts(
                 corner.push(note);
             }
             ScriptEffect::Quest(n) if guest && !matches!(n, crate::script_events::QuestNotice::Discovered(_)) => {
-                debug!("quest message (this game's own, not shown to a co-op guest): {}", crate::quest_messages::describe(&n));
+                crate::__nvf_fast_log_debug!("quest message (this game's own, not shown to a co-op guest): {}", crate::quest_messages::describe(&n));
             }
             // ShowOff's ToggleQuestMessages 0: no quest line is shown (`UiRequests::quest_messages_off`).
-            ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),
+            ScriptEffect::Quest(n) if rt.game.ui.quest_messages_off => crate::__nvf_fast_log_info!("quest message dropped (ToggleQuestMessages 0): {}", crate::quest_messages::describe(&n)),
             ScriptEffect::Quest(n) => {
-                info!("quest message: {}", crate::quest_messages::describe(&n));
+                crate::__nvf_fast_log_info!("quest message: {}", crate::quest_messages::describe(&n));
                 quest_lines.push(n);
             }
             ScriptEffect::MessageBox(mut b) => {
@@ -3817,15 +4066,15 @@ pub(crate) fn run_scripts(
                 hud.message_box(b)
             }
             ScriptEffect::UseFurniture(reference) => {
-                info!("script: the player uses furniture {reference:08X} (a script's Activate)");
+                crate::__nvf_fast_log_info!("script: the player uses furniture {reference:08X} (a script's Activate)");
                 sit.write(crate::furniture::UseFurniture { reference });
             }
             ScriptEffect::OpenTerminal(reference) => {
-                info!("script: terminal {reference:08X} opens (a script's Activate)");
+                crate::__nvf_fast_log_info!("script: terminal {reference:08X} opens (a script's Activate)");
                 terminals.write(crate::terminal::OpenTerminal { reference });
             }
             ScriptEffect::OpenLockpick(reference) => {
-                info!("script: lock of {reference:08X}: the lockpicking menu is asked for (a script's Activate)");
+                crate::__nvf_fast_log_info!("script: lock of {reference:08X}: the lockpicking menu is asked for (a script's Activate)");
                 lockpicks.write(crate::lockpick::OpenLockpick { reference });
             }
         }
@@ -3900,22 +4149,22 @@ fn sync_locks(mut script: ResMut<ScriptState>, mut locks: ResMut<ControlLocks>, 
     *locks = now;
     let names = now.names();
     if script.before_opening() {
-        info!("player controls: all held until the new game's opening starts");
+        crate::__nvf_fast_log_info!("player controls: all held until the new game's opening starts");
         return;
     }
     if script.rt.as_ref().is_some_and(|rt| rt.game.is_dead(FormId::PLAYER_REF)) {
-        info!("player controls: all held, the player is dead");
+        crate::__nvf_fast_log_info!("player controls: all held, the player is dead");
         return;
     }
     if script.rt.as_ref().is_some_and(|rt| rt.game.knockout(FormId::PLAYER_REF).is_some()) {
-        info!("player controls: all held, the player is knocked down");
+        crate::__nvf_fast_log_info!("player controls: all held, the player is knocked down");
         return;
     }
     stats.changes += 1;
     if names.is_empty() {
-        info!("player controls: all enabled");
+        crate::__nvf_fast_log_info!("player controls: all enabled");
     } else {
-        info!("player controls: {} disabled by scripts", names.join(", "));
+        crate::__nvf_fast_log_info!("player controls: {} disabled by scripts", names.join(", "));
     }
     script.trace_note(serde_json::json!({"kind": "controls", "disabled": names}));
 }
@@ -3930,7 +4179,7 @@ fn walk_player(mut script: ResMut<ScriptState>, mut phys: ResMut<PhysState>, mut
         let hit = phys.place_player(at, 60.0, 1000.0);
         let feet = phys.player.as_ref().map_or(at, |c| c.feet);
         player.feet = feet;
-        info!("test aid: walk to {target} ({:.0}, {:.0}, {:.0}): feet ({:.1}, {:.1}, {:.1}) on {:?}", at[0], at[1], at[2], feet[0], feet[1], feet[2], hit.map(|h| h.owner));
+        crate::__nvf_fast_log_info!("test aid: walk to {target} ({:.0}, {:.0}, {:.0}): feet ({:.1}, {:.1}, {:.1}) on {:?}", at[0], at[1], at[2], feet[0], feet[1], feet[2], hit.map(|h| h.owner));
     }
 }
 
@@ -3994,37 +4243,37 @@ fn hold_player(
 fn log_event(data: &GameData, e: &Event) {
     let n = |f: FormId| data.name(f);
     match &e.kind {
-        EventKind::StageSet { quest, stage, entries } => info!("script: {} stage {stage} set (entries {entries:?})", n(*quest)),
-        EventKind::StageIgnored { quest, stage, reason } => debug!("script: {} stage {stage} ignored ({reason})", n(*quest)),
-        EventKind::QuestCompleted { quest } => info!("script: quest {} completed", n(*quest)),
-        EventKind::QuestStopped { quest } => debug!("script: quest {} stopped", n(*quest)),
-        EventKind::ObjectiveDisplayed { quest, index, on } => info!("script: {} objective {index} displayed {on}", n(*quest)),
-        EventKind::ObjectiveCompleted { quest, index, on, .. } => info!("script: {} objective {index} completed {on}", n(*quest)),
+        EventKind::StageSet { quest, stage, entries } => crate::__nvf_fast_log_info!("script: {} stage {stage} set (entries {entries:?})", n(*quest)),
+        EventKind::StageIgnored { quest, stage, reason } => crate::__nvf_fast_log_debug!("script: {} stage {stage} ignored ({reason})", n(*quest)),
+        EventKind::QuestCompleted { quest } => crate::__nvf_fast_log_info!("script: quest {} completed", n(*quest)),
+        EventKind::QuestStopped { quest } => crate::__nvf_fast_log_debug!("script: quest {} stopped", n(*quest)),
+        EventKind::ObjectiveDisplayed { quest, index, on } => crate::__nvf_fast_log_info!("script: {} objective {index} displayed {on}", n(*quest)),
+        EventKind::ObjectiveCompleted { quest, index, on, .. } => crate::__nvf_fast_log_info!("script: {} objective {index} completed {on}", n(*quest)),
         EventKind::MessageShown { message, text, buttons, hidden } => {
             let hidden = if hidden.is_empty() { String::new() } else { format!(" (hidden by their conditions: {hidden:?})") };
-            info!("script: message {} {:?}{}{hidden}", n(*message), text.as_deref().unwrap_or(""), if buttons.is_empty() { String::new() } else { format!(" buttons {buttons:?}") })
+            crate::__nvf_fast_log_info!("script: message {} {:?}{}{hidden}", n(*message), text.as_deref().unwrap_or(""), if buttons.is_empty() { String::new() } else { format!(" buttons {buttons:?}") })
         }
-        EventKind::RefEnabled { reference, fade } => info!("script: {} enabled{}", n(*reference), if *fade { " (fading in)" } else { "" }),
-        EventKind::RefDisabled { reference, fade } => info!("script: {} disabled{}", n(*reference), if *fade { " (fading out)" } else { "" }),
-        EventKind::Scaled { reference, scale } => info!("script: {} scaled to {scale}", n(*reference)),
-        EventKind::Moved { reference, cell, pos } => info!("script: {} moved to {cell:?} {pos:?}", n(*reference)),
+        EventKind::RefEnabled { reference, fade } => crate::__nvf_fast_log_info!("script: {} enabled{}", n(*reference), if *fade { " (fading in)" } else { "" }),
+        EventKind::RefDisabled { reference, fade } => crate::__nvf_fast_log_info!("script: {} disabled{}", n(*reference), if *fade { " (fading out)" } else { "" }),
+        EventKind::Scaled { reference, scale } => crate::__nvf_fast_log_info!("script: {} scaled to {scale}", n(*reference)),
+        EventKind::Moved { reference, cell, pos } => crate::__nvf_fast_log_info!("script: {} moved to {cell:?} {pos:?}", n(*reference)),
         EventKind::Activated { reference, by, outcome } => {
-            info!("script: {} activated by {}: {}", n(*reference), n(*by), outcome.as_ref().map_or_else(String::new, |o| o.to_string()))
+            crate::__nvf_fast_log_info!("script: {} activated by {}: {}", n(*reference), n(*by), outcome.as_ref().map_or_else(String::new, |o| o.to_string()))
         }
-        EventKind::ActivateChild { parent, child, delay } => info!("script: activate parent {} sets off {} after {delay:.2} s", n(*parent), n(*child)),
-        EventKind::BlockRun { unit, block, on } if block != "OnTrigger" => info!("script: {block} of {unit} ran on {on:?}"),
-        EventKind::MenuOpened { menu } => info!("script: menu {menu} open"),
-        EventKind::MenuClosed { menu } => info!("script: menu {menu} closed"),
-        EventKind::LineStarted { speaker, info, seconds, .. } => info!("script: {} says {} ({seconds:.2} s)", n(*speaker), n(*info)),
-        EventKind::LineEnded { speaker, info, cut } => info!("script: {} {} line {}", n(*speaker), if *cut { "cut" } else { "ended" }, n(*info)),
-        EventKind::ItemAdded { to, item, count, .. } => debug!("script: {count} x {} added to {}", n(*item), n(*to)),
-        EventKind::ItemRemoved { from, item, count, .. } => debug!("script: {count} x {} removed from {}", n(*item), n(*from)),
-        EventKind::Unhandled { name, unit, .. } => debug!("script: unhandled {name} in {unit}"),
-        EventKind::ScriptError { unit, error } => warn!("script error in {unit}: {error}"),
-        EventKind::ScriptPrint { unit, text } => info!("script: print {text:?} ({unit})"),
-        EventKind::CallFailed { name, unit, error, .. } => debug!("script: {name} failed in {unit}: {error}"),
+        EventKind::ActivateChild { parent, child, delay } => crate::__nvf_fast_log_info!("script: activate parent {} sets off {} after {delay:.2} s", n(*parent), n(*child)),
+        EventKind::BlockRun { unit, block, on } if block != "OnTrigger" => crate::__nvf_fast_log_info!("script: {block} of {unit} ran on {on:?}"),
+        EventKind::MenuOpened { menu } => crate::__nvf_fast_log_info!("script: menu {menu} open"),
+        EventKind::MenuClosed { menu } => crate::__nvf_fast_log_info!("script: menu {menu} closed"),
+        EventKind::LineStarted { speaker, info, seconds, .. } => crate::__nvf_fast_log_info!("script: {} says {} ({seconds:.2} s)", n(*speaker), n(*info)),
+        EventKind::LineEnded { speaker, info, cut } => crate::__nvf_fast_log_info!("script: {} {} line {}", n(*speaker), if *cut { "cut" } else { "ended" }, n(*info)),
+        EventKind::ItemAdded { to, item, count, .. } => crate::__nvf_fast_log_debug!("script: {count} x {} added to {}", n(*item), n(*to)),
+        EventKind::ItemRemoved { from, item, count, .. } => crate::__nvf_fast_log_debug!("script: {count} x {} removed from {}", n(*item), n(*from)),
+        EventKind::Unhandled { name, unit, .. } => crate::__nvf_fast_log_debug!("script: unhandled {name} in {unit}"),
+        EventKind::ScriptError { unit, error } => crate::__nvf_fast_log_warn!("script error in {unit}: {error}"),
+        EventKind::ScriptPrint { unit, text } => crate::__nvf_fast_log_info!("script: print {text:?} ({unit})"),
+        EventKind::CallFailed { name, unit, error, .. } => crate::__nvf_fast_log_debug!("script: {name} failed in {unit}: {error}"),
         EventKind::ArgUnread { name, unit, param, got, wanted, .. } => {
-            debug!("script: {name} in {unit} could not read parameter {} ({got} as {wanted}) and went on with a default", param + 1)
+            crate::__nvf_fast_log_debug!("script: {name} in {unit} could not read parameter {} ({got} as {wanted}) and went on with a default", param + 1)
         }
         _ => crate::dialogue::log_event(data, e),
     }
@@ -4082,8 +4331,13 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
     if let (Some(log), Some(rt)) = (st.mod_log.as_mut(), st.rt.as_mut()) {
         crate::mod_log::finish(log, &mut rt.game);
     }
+    if let Some(rt) = st.rt.as_mut() {
+        if let Some(log) = rt.idle_log.take() {
+            log.finish(&mut rt.game);
+        }
+    }
     let Some(rt) = st.rt.as_ref() else {
-        info!("scripts: never ran ({})", st.off.as_deref().unwrap_or("not ready before exit"));
+        crate::__nvf_fast_log_info!("scripts: never ran ({})", st.off.as_deref().unwrap_or("not ready before exit"));
         return;
     };
     let g = &rt.game;
@@ -4108,7 +4362,7 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
         })
         .collect();
     let mean = if s.frames > 0 { s.total_ms / s.frames as f64 } else { 0.0 };
-    info!(
+    crate::__nvf_fast_log_info!(
         "scripts: {} frames, {:.3} ms per frame on average, longest {:.1} ms; {} events; {} quests running; menu {:?}, {} boxes waiting; unhandled calls {}, stubbed {}",
         s.frames,
         mean,
@@ -4127,7 +4381,7 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
             "quests": quests, "player": g.player, "unhandled": counts(&g.unhandled), "stubbed": counts(&g.stubbed)});
         log.write(&v);
         let _ = log.out.flush();
-        info!("script trace: {} lines in {}", log.lines, log.path.display());
+        crate::__nvf_fast_log_info!("script trace: {} lines in {}", log.lines, log.path.display());
     }
 }
 
@@ -4149,6 +4403,19 @@ impl ScriptState {
         Self::over_plugins(&[])
     }
 
+    /// Resolve the same default TES4 location and opening settings without
+    /// importing a developer's local INI overrides into installed-data tests.
+    pub fn default_tes4_start(
+        &mut self,
+        lo: &fnv_esm::LoadOrder,
+        schema: &fnv_esm::Schema,
+        index: &WorldIndex,
+    ) -> Result<NewGameStart, String> {
+        let rt = self.rt.as_mut().expect("loaded test runtime");
+        rt.start = GameStart::parse_for("", true);
+        rt.start.tes4_location(lo, schema, index)
+    }
+
     /// [design, #2652] A runtime over authored plugins, without loading assets or
     /// running scripts; available to downstream engine tests through `test-support`.
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> ScriptState {
@@ -4160,7 +4427,8 @@ impl ScriptState {
     pub(crate) fn over_plugins_with(plugins: &[fnv_esm::Plugin], tweak: impl FnOnce(&mut GameData)) -> ScriptState {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let lo = fnv_esm::LoadOrder::new(plugins).unwrap();
-        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let format = plugins.first().map_or(fnv_esm::HeaderFormat::Fallout, |p| p.format);
+        let schema = fnv_esm::Schema::load_dir(fnv_esm::schema::schema_dir_for(&root, format)).unwrap();
         let functions = root.join("script/functions.json");
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(fnv_sim::FormStore::build(&lo, &schema)));
@@ -4171,6 +4439,7 @@ impl ScriptState {
         let game = Game::new(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,
+            idle_log: None,
             codemods: None,
             player_cell: None,
             inventory: InvView::default(),
@@ -4180,6 +4449,7 @@ impl ScriptState {
             closing: None,
             pause_message_input: false,
             restored_from_save: false,
+            restored_seat: None,
             session_epoch: 0,
             opening_pending: false,
             new_game_files: false,
@@ -4204,7 +4474,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, pending_idle_log: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.
@@ -4632,6 +4902,30 @@ mod exit_script_tests {
     }
 
     #[test]
+    fn t152a_first_script_tick_sees_god_mode() {
+        use bevy::ecs::system::RunSystemOnce;
+        let mut bytes = b"TES4".to_vec();
+        for n in [18u32,1,0,0] {bytes.extend(n.to_le_bytes());}
+        bytes.extend(b"HEDR");bytes.extend(12u16.to_le_bytes());
+        bytes.extend(0.8f32.to_le_bytes());bytes.extend(0u32.to_le_bytes());bytes.extend(2048u32.to_le_bytes());
+        let file=fnv_esm::Plugin::parse(&bytes,"Test.esm".into()).unwrap();
+        let script=ScriptState::over_plugins(&[file]);
+        assert!(script.rt.as_ref().unwrap().game.is_oblivion());
+        let mut app=scripts_app(script);
+        let w=app.world_mut();
+        w.resource_mut::<crate::pause::Paused>().0=false;
+        w.resource_mut::<crate::main_menu::MainMenu>().open=false;
+        let mut phys=w.resource_mut::<PhysState>();
+        phys.player=Some(phys.world.add_character(0,default(),[0.,0.,2.]));
+        let was=crate::combat::god_mode();
+        crate::combat::set_god_mode(true);
+        let ran=w.run_system_once(run_scripts);
+        crate::combat::set_god_mode(was);
+        ran.unwrap();
+        assert!(w.resource::<ScriptState>().rt.as_ref().unwrap().game.toggles.god_mode);
+    }
+
+    #[test]
     fn ready_loader_restores_save_but_holds_load_hooks_under_start_cover() {
         use bevy::ecs::system::RunSystemOnce;
         use crate::loading::{Loading, StartCover};
@@ -4931,5 +5225,375 @@ mod timing_tests {
         report.unfinished = vec!["quest LateMcmQuest (12 of 60 frames)".into()];
         let lines = start_menu_lines(&report);
         assert!(lines[1].contains("LateMcmQuest"), "{lines:?}");
+    }
+}
+
+#[cfg(test)]
+#[path = "chargen/script_menus.rs"]
+mod script_menus;
+
+#[cfg(test)]
+mod game_start_synthetic {
+    use super::*;
+
+    fn field(tag: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        [tag.as_slice(), &(data.len() as u16).to_le_bytes(), data].concat()
+    }
+
+    fn record(tag: &[u8; 4], id: u32, data: Vec<u8>) -> Vec<u8> {
+        [tag.as_slice(), &(data.len() as u32).to_le_bytes(), &[0; 4], &id.to_le_bytes(), &[0; 4], &data].concat()
+    }
+
+    fn group(label: [u8; 4], kind: u32, data: Vec<u8>) -> Vec<u8> {
+        [b"GRUP".as_slice(), &(20 + data.len() as u32).to_le_bytes(), &label, &kind.to_le_bytes(), &[0; 4], &data].concat()
+    }
+
+    #[test]
+    fn journal_provenance_belongs_only_to_its_queued_modal() {
+        let mut header = 1f32.to_le_bytes().to_vec();
+        header.extend([0; 8]);
+        let plugin = record(b"TES4", 0, field(b"HEDR", &header));
+        let plugins = [fnv_esm::Plugin::parse(&plugin, "Tides.esm".into()).unwrap()];
+        let quest = FormId(9102);
+        let mut state = ScriptState::over_plugins_with(&plugins, |data| {
+            let mut def = fnv_game::quest::QuestDef { name: Some("Maree".into()), ..default() };
+            def.stages.insert(18, vec![fnv_game::quest::StageEntry {
+                log: Some("Le passage est libre.".into()), ..default()
+            }]);
+            data.quests.insert(quest, def);
+        });
+        let rt = state.rt.as_mut().unwrap();
+        rt.game.set_stage(quest, 18);
+        let update = rt.game.front_box().unwrap().quest_update.as_ref().unwrap();
+        assert_eq!((update.quest, update.stage), (quest, 18));
+        assert_eq!(update.title, "Maree");
+        assert_eq!(update.log, "Le passage est libre.");
+        rt.game.show_box_buttons(FormId(9103), 1);
+        assert!(rt.answer(Some(0)));
+        rt.finish_answer();
+        assert!(rt.game.front_box().unwrap().quest_update.is_none());
+    }
+
+    #[test]
+    fn only_the_selected_opening_runs() {
+        let mut header = 1f32.to_le_bytes().to_vec();
+        header.extend([0; 8]);
+        let mut plugin = record(b"TES4", 0, field(b"HEDR", &header));
+        let mut data = [0; 36];
+        data[32] = 1;
+        plugin.extend(group(*b"RACE", 0, record(b"RACE", 832, [
+            field(b"FULL", b"Rive\0"), field(b"DATA", &data), field(b"ATTR", &[31; 16]),
+        ].concat())));
+        // Synthetic SetInCharGen 1 and player.MoveTo using two local reference slots.
+        let code = [0xe7, 0x10, 7, 0, 1, 0, b'n', 1, 0, 0, 0,
+                    0x1c, 0, 1, 0, 0x9e, 0x10, 5, 0, 1, 0, b'r', 2, 0];
+        let mut header = [0; 20];
+        header[4] = 2;
+        header[8] = code.len() as u8;
+        let mut quests = record(b"QUST", 810, [
+            field(b"EDID", b"Embark\0"), field(b"DATA", &[0, 20]),
+            field(b"INDX", &37u16.to_le_bytes()), field(b"QSDT", &[0]),
+            field(b"SCHR", &header), field(b"SCDA", &code),
+            field(b"SCRO", &FormId::PLAYER_REF.0.to_le_bytes()), field(b"SCRO", &820u32.to_le_bytes()),
+        ].concat());
+        quests.extend(record(b"QUST", 811, [field(b"EDID", b"Other\0"), field(b"DATA", &[0, 20])].concat()));
+        plugin.extend(group(*b"QUST", 0, quests));
+        let mut cells = record(b"CELL", 830, [field(b"EDID", b"Port\0"), field(b"DATA", &[1])].concat());
+        let marker = record(b"REFR", 820, [field(b"NAME", &840u32.to_le_bytes()), field(b"DATA", &[0; 24])].concat());
+        cells.extend(group(830u32.to_le_bytes(), 6, group(830u32.to_le_bytes(), 8, marker)));
+        cells.extend(record(b"CELL", 831, [field(b"EDID", b"Harbour\0"), field(b"DATA", &[1])].concat()));
+        let spot = record(b"REFR", 821, [field(b"NAME", &crate::player::safe::COC_MARKER.to_le_bytes()), field(b"DATA", &[0; 24])].concat());
+        cells.extend(group(831u32.to_le_bytes(), 6, group(831u32.to_le_bytes(), 8, spot)));
+        plugin.extend(group(*b"CELL", 0, cells));
+        let plugins = [fnv_esm::Plugin::parse(&plugin, "Oblivion.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let schemas = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = fnv_esm::Schema::load_dir(fnv_esm::schema::schema_dir_for(&schemas, plugins[0].format)).unwrap();
+        let index = WorldIndex::build(&lo, &schema);
+        let alternate = GameStart::parse_for("[General]\nSStartingCell=Harbour", true);
+        assert_eq!(alternate.tes4_location(&lo, &schema, &index).unwrap().interior, 831);
+        let missing = GameStart::parse_for("[General]\nSStartingCell=Missing", true);
+        assert!(missing.tes4_location(&lo, &schema, &index).is_err());
+        for (settings, expected, accept) in [
+            ("SStartingCell=Harbour", None, false),
+            ("SStartingCell=\nSStartingWorld=", Some(810), false),
+            ("SStartingCell=Port", Some(810), true),
+            ("SStartingCell=Elsewhere", None, false),
+            ("SCharGenQuest=Other", Some(811), false),
+            ("SCharGenQuest=Missing", None, false),
+        ] {
+            let mut state = ScriptState::over_plugins(&plugins);
+            let rt = state.rt.as_mut().unwrap();
+            rt.start = GameStart::parse_for(&format!("[General]\n{settings}"), true);
+            rt.game.race_menu = fnv_game::game::RaceMenu::Surgeon;
+            rt.game.race_menu_studio = true;
+            rt.start_opening();
+            assert_eq!(rt.game.quest_state(FormId(810)).stages_done.contains(&37), expected == Some(810), "{settings}");
+            assert_eq!(rt.game.quest_state(FormId(811)).running, expected == Some(811), "{settings}");
+            let expected_menus: Vec<&str> = if expected == Some(810) {
+                vec!["RaceMenu"]
+            } else {
+                vec![]
+            };
+            assert_eq!(
+                rt.game.oblivion_scripts.menu_requests,
+                expected_menus,
+                "{settings}: inferred TES4 opening calling SetInCharGen 1 must queue RaceMenu once"
+            );
+            if expected == Some(810) {
+                let game = &mut rt.game;
+                let ctx = fnv_game::functions::Ctx {
+                    unit: "Opening".into(), opcode: 0x1024, on: None, self_ref: None,
+                    action_ref: None, quest: None, inst: None, in_condition: false,
+                };
+                assert_eq!(game.open_menu_code(), Some(menus::RACE));
+                assert_eq!(game.race_menu, fnv_game::game::RaceMenu::Creator);
+                assert!(!game.race_menu_studio);
+                assert!(game.in_menu() && game.time_held());
+                assert_eq!(game.call_function(&ctx, &[]).num(), 1.);
+                let mut menu = crate::chargen::take_chargen_request(game).unwrap();
+                assert!(game.oblivion_scripts.menu_requests.is_empty());
+                assert!(game.time_held());
+                if accept {
+                    game.player.oblivion = Some(Default::default());
+                    assert!(menu.commit(game).unwrap());
+                } else {
+                    menu.cancel(game);
+                }
+                assert_eq!(game.open_menu_code(), None);
+                assert!(!game.in_menu() && !game.time_held());
+                assert_eq!(game.call_function(&ctx, &[]).num(), 0.);
+            }
+        }
+
+        // Negative control: if the inferred opening stage already queues ShowClassMenu (0x10D9),
+        // the engine must NOT append a duplicate ShowRaceMenu.
+        let mut header_p = 1f32.to_le_bytes().to_vec();
+        header_p.extend([0; 8]);
+        let mut plugin2 = record(b"TES4", 0, field(b"HEDR", &header_p));
+        let code2 = [0xe7, 0x10, 7, 0, 1, 0, b'n', 1, 0, 0, 0,
+                     0x1c, 0, 1, 0, 0x9e, 0x10, 5, 0, 1, 0, b'r', 2, 0,
+                     0xd9, 0x10, 2, 0, 0, 0];
+        let mut sh2 = [0; 20];
+        sh2[4] = 2;
+        sh2[8] = code2.len() as u8;
+        let q2 = record(b"QUST", 910, [
+            field(b"EDID", b"AltEmbark\0"), field(b"DATA", &[0, 20]),
+            field(b"INDX", &12u16.to_le_bytes()), field(b"QSDT", &[0]),
+            field(b"SCHR", &sh2), field(b"SCDA", &code2),
+            field(b"SCRO", &FormId::PLAYER_REF.0.to_le_bytes()), field(b"SCRO", &920u32.to_le_bytes()),
+        ].concat());
+        plugin2.extend(group(*b"QUST", 0, q2));
+        let mut c2 = record(b"CELL", 930, [field(b"EDID", b"AltPort\0"), field(b"DATA", &[1])].concat());
+        let m2 = record(b"REFR", 920, [field(b"NAME", &940u32.to_le_bytes()), field(b"DATA", &[0; 24])].concat());
+        c2.extend(group(930u32.to_le_bytes(), 6, group(930u32.to_le_bytes(), 8, m2)));
+        plugin2.extend(group(*b"CELL", 0, c2));
+        let p2 = [fnv_esm::Plugin::parse(&plugin2, "AltStart.esm".into()).unwrap()];
+        let mut st2 = ScriptState::over_plugins(&p2);
+        let rt2 = st2.rt.as_mut().unwrap();
+        rt2.start = GameStart::parse_for("", true);
+        rt2.start_opening();
+        assert_eq!(rt2.game.oblivion_scripts.menu_requests, vec!["ClassMenu"]);
+        assert_eq!(rt2.game.open_menu_code(), Some(menus::OBL_CLASS));
+    }
+}
+
+#[cfg(test)]
+mod corpse_tests;
+
+#[cfg(test)]
+mod idle_sidecar_tests {
+    use super::*;
+    use serde_json::Value as Json;
+
+    fn plugin(id: u32, label: &[u8], master: bool) -> fnv_esm::Plugin {
+        fn sub(sig: &[u8; 4], bytes: &[u8]) -> Vec<u8> {
+            [sig.as_slice(), &(bytes.len() as u16).to_le_bytes(), bytes].concat()
+        }
+        fn rec(sig: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+            [sig.as_slice(), &(body.len() as u32).to_le_bytes(), &[0; 4], &id.to_le_bytes(), &[0; 4], body].concat()
+        }
+        let mut header = sub(b"HEDR", &[0.8f32.to_le_bytes(), 1u32.to_le_bytes(), (id + 1).to_le_bytes()].concat());
+        if !master {
+            header.extend(sub(b"MAST", b"Gesture.esm\0"));
+            header.extend(sub(b"DATA", &[0; 8]));
+        }
+        let mut bytes = rec(b"TES4", 0, &header);
+        let mut body = sub(b"EDID", label);
+        for flag in if master { [0, 0] } else { [0, 2] } {
+            let mut c = [0; 24];
+            c[0] = flag;
+            c[8..10].copy_from_slice(&46u16.to_le_bytes());
+            c[20] = u8::from(flag == 0);
+            body.extend(sub(b"CTDA", &c));
+        }
+        let record = rec(b"IDLE", id, &body);
+        bytes.extend(b"GRUP");
+        bytes.extend(((20 + record.len()) as u32).to_le_bytes());
+        bytes.extend(b"IDLE");
+        bytes.extend([0; 8]);
+        bytes.extend(record);
+        fnv_esm::Plugin::parse(&bytes, if master { "Gesture.esm" } else { "Later.esp" }.into()).unwrap()
+    }
+
+    fn loaded(id: u32, label: &[u8], patch: bool) -> (ScriptState, SimState) {
+        let mut files = vec![plugin(id, label, true)];
+        if patch { files.push(plugin(id, label, false)); }
+        let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(Box::leak(files.into_boxed_slice())).unwrap()));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema = Box::leak(Box::new(fnv_esm::Schema::load_dir(root).unwrap()));
+        let index = Box::leak(Box::<WorldIndex>::default());
+        let mut sim = SimState::new_with_mod_roots(lo, schema, index, &[]);
+        let d = PlayData {
+            lo, schema, index, world: 0, interior: None, eye: [0.0; 3], heading_deg: 0.0, pitch_deg: 0.0,
+            auto_walk: 0.0, start_at_cell_spot: false, packages: false,
+        };
+        let mut state = ScriptState::new(d, sim.refs, false, true, false, Vec::new());
+        let loader = state.loader.take().unwrap().into_inner().unwrap();
+        let (data, _) = loader.recv_timeout(std::time::Duration::from_secs(60)).unwrap().unwrap();
+        state.rt = Some(state.init_runtime(data, &mut sim, false, None, false));
+        (state, sim)
+    }
+
+    fn exit(state: ScriptState) {
+        let mut app = App::new();
+        app.add_message::<AppExit>().insert_resource(state).add_systems(Last, write_final);
+        app.world_mut().write_message(AppExit::Success);
+        app.update();
+    }
+
+    // Use a child test process to exercise the real loader's environment
+    // without changing it for other tests in the same process.
+    #[test]
+    fn idle_sidecar_loaded_winner_and_final_drain() {
+        let Some(dir) = std::env::var_os("NVF_TEST_IDLE_CHILD").map(PathBuf::from) else {
+            let dir = tempfile::tempdir().unwrap();
+            let name = std::thread::current().name().unwrap().to_owned();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", &name, "--nocapture"])
+                .env("NVF_TEST_IDLE_CHILD", dir.path())
+                .env("NVF_PLAY_SCRIPT_TRACE", dir.path().join("events.jsonl"))
+                .env("NVF_PLAY_IDLE_TRACE", dir.path().join("idles.jsonl"))
+                .env_remove("NVF_PLAY_SCRIPTS")
+                .output().unwrap();
+            assert!(result.status.success(), "{result:?}");
+            assert!(dir.path().join("idles.jsonl").is_file());
+            return;
+        };
+        let id = 0x829;
+        let (mut state, mut sim) = loaded(id, b"Salute\0", true);
+        let rt = state.rt.as_mut().unwrap();
+        let actor = FormId::PLAYER_REF;
+        let mut plain = ScriptState::over_plugins(&[plugin(id, b"Salute\0", true), plugin(id, b"Salute\0", false)]);
+        let control = &mut plain.rt.as_mut().unwrap().game;
+        let start = rt.game.events.len();
+        assert_eq!(rt.game.idle_allowed(actor, FormId(id)), control.idle_allowed(actor, FormId(id)));
+        assert_eq!(rt.game.events[start..], control.events);
+        assert!(control.take_idle_trace().is_empty());
+        let save = rt.game.snapshot();
+        rt.restore_save(&mut sim, save).unwrap();
+        rt.game.idle_allowed(actor, FormId(id));
+        // Pilot reload drops the old runtime before the loader sees the save.
+        let pending = PendingGame(Box::new(rt.game.snapshot()), "examine.sav".into(), Default::default());
+        state.queue_pilot_reload(pending).unwrap();
+        let loader = state.loader.take().unwrap().into_inner().unwrap();
+        let (data, _) = loader.recv().unwrap().unwrap();
+        let mut replacement = state.init_runtime(data, &mut sim, false, None, false);
+        replacement.restore_save(&mut sim, *state.pending_game.take().unwrap().0).unwrap();
+        replacement.game.idle_allowed(actor, FormId(id));
+        state.rt = Some(replacement);
+        exit(state);
+        let bytes = std::fs::read_to_string(dir.join("idles.jsonl")).expect("missing IDLE sidecar");
+        let rows: Vec<Json> = bytes.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows.len(), 8);
+        assert_eq!(rows[0], serde_json::json!({"format":"nvf.idle_trace/1","processId":std::process::id()}));
+        assert_eq!(rows[7], serde_json::json!({"kind":"final","rows":6}));
+        for pair in rows[1..7].chunks_exact(2) {
+            assert_eq!(pair[0]["winner"], "Later.esp");
+            assert_eq!(pair[0]["index"], 0);
+            assert_eq!(pair[0]["length"], 24);
+            assert_eq!(pair[0]["type"], 0);
+            assert_eq!(pair[0]["tail"], 1);
+            assert_eq!(pair[0]["run_on"], "subject");
+            assert_eq!(pair[0]["on"], actor.0);
+            assert!(pair[0]["failure"].is_null());
+            assert_eq!(pair[1]["failure"], "no calling reference");
+            assert_eq!(pair[1]["index"], 1);
+            assert_eq!(pair[0]["session"], pair[1]["session"]);
+        }
+        assert!(rows[1]["session"].as_u64().unwrap() < rows[3]["session"].as_u64().unwrap());
+        assert!(rows[3]["session"].as_u64().unwrap() < rows[5]["session"].as_u64().unwrap());
+        let ordinary = std::fs::read_to_string(dir.join("events.jsonl")).unwrap();
+        assert!(!ordinary.contains("nvf.idle_trace"));
+    }
+    #[test]
+    fn idle_sidecar_exclusive_and_tes4_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let normal = dir.path().join("events.jsonl");
+        let extra = dir.path().join("idle.jsonl");
+        let ordinary = TraceLog::create(&normal).unwrap();
+        let open = |p| IdleLog::open(true, Some(&ordinary), Some(p));
+        assert!(IdleLog::open(false, Some(&ordinary), Some(extra.clone())).unwrap().is_none());
+        assert!(IdleLog::open(true, None, Some(extra.clone())).unwrap().is_none());
+        assert!(IdleLog::open(true, Some(&ordinary), None).unwrap().is_none());
+        assert!(open(PathBuf::new()).unwrap().is_none());
+        assert!(!extra.exists());
+        assert!(open(normal.clone()).is_err());
+        assert!(open(normal.join("unwritable")).is_err());
+        std::fs::write(&extra, b"preserve").unwrap();
+        assert!(open(extra.clone()).is_err());
+        assert_eq!(std::fs::read(extra).unwrap(), b"preserve");
+        drop(ordinary);
+        let contents = std::fs::read_to_string(normal).unwrap();
+        assert_eq!(contents.lines().count(), 1);
+        assert!(contents.contains("nvforever.play.script_log/1"));
+    }
+
+    #[test]
+    fn idle_sidecar_event_free_frame_and_repeated_requests() {
+        let dir = tempfile::tempdir().unwrap();
+        let ordinary = TraceLog::create(&dir.path().join("events.jsonl")).unwrap();
+        let path = dir.path().join("idle.jsonl");
+        let id = 0x945;
+        let files = [plugin(id, b"Geste\0", true)];
+        let mut plain = ScriptState::over_plugins(&files);
+        let mut traced = ScriptState::over_plugins(&files);
+        let rt = traced.rt.as_mut().unwrap();
+        let lo = fnv_esm::LoadOrder::new(&files).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema = fnv_esm::Schema::load_dir(root).unwrap();
+        let (json, table) = function_catalogue().unwrap();
+        let data = GameData::build_tracing_idles(&lo, &schema, table, &json, rt.game.world.placed);
+        let world = World::new(rt.game.world.forms, rt.game.world.placed, fnv_sim::SimConfig::default());
+        rt.game = Game::new(Box::leak(Box::new(data)), world, GameConfig::default());
+        rt.idle_log = IdleLog::open(true, Some(&ordinary), Some(path.clone())).unwrap();
+        let control = &mut plain.rt.as_mut().unwrap().game;
+        let actor = FormId::PLAYER_REF;
+        let idle = FormId(id);
+        assert!(!rt.game.idle_allowed(actor, FormId(id + 1)));
+        for expected in [2, 4] {
+            assert_eq!(rt.game.idle_allowed(actor, idle), control.idle_allowed(actor, idle));
+            assert_eq!(rt.game.events, control.events);
+            assert!(rt.game.events.is_empty());
+            rt.drain_idle_trace();
+            assert_eq!(rt.idle_log.as_ref().unwrap().rows, expected);
+            assert!(rt.game.take_idle_trace().is_empty());
+            assert!(control.take_idle_trace().is_empty());
+        }
+        assert_eq!(rt.game.snapshot().rng_word_pos, control.snapshot().rng_word_pos);
+        let mut refused = rt.game.snapshot();
+        refused.rng_word_pos = "bad".into();
+        let forms = rt.game.world.forms;
+        let refs = rt.game.world.placed;
+        let mut sim = SimState { forms, refs, world: World::new(forms, refs, fnv_sim::SimConfig::default()) };
+        assert!(rt.restore_save(&mut sim, refused).is_err());
+        assert_eq!(rt.idle_log.as_ref().unwrap().session, 0);
+        exit(traced);
+        let text = std::fs::read_to_string(path).unwrap();
+        let rows: Vec<Json> = text.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(rows[1]["idle"], id);
+        assert_eq!(rows[1]["source"], "idle_allowed");
+        assert_ne!(rows[1]["request"], rows[3]["request"]);
+        assert_eq!(rows[5]["rows"], 4);
     }
 }

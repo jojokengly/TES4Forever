@@ -663,7 +663,7 @@ pub(crate) fn tick(
                 let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { continue };
                 let Some(i) = *gf.fallback.get_or_insert_with(|| {
                     let found = rt.game.data.by_edid(FALLBACK_BURN);
-                    info!("grass fire: fire weapons without an object effect burn with {FALLBACK_BURN}: {}", found.map_or("not in the load order, they light nothing".to_string(), |f| format!("{:08X}", f.0)));
+                    crate::__nvf_fast_log_info!("grass fire: fire weapons without an object effect burn with {FALLBACK_BURN}: {}", found.map_or("not in the load order, they light nothing".to_string(), |f| format!("{:08X}", f.0)));
                     found
                 }) else {
                     continue;
@@ -691,9 +691,9 @@ pub(crate) fn tick(
                     let c = centre(k);
                     format!("the nearest is {d:.0} units away at ({:.0}, {:.0})", c[0], c[1])
                 });
-                info!("grass fire: a burning landing at ({:.0}, {:.0}, {:.0}) found no grass to light; {near} (said once)", l.point[0], l.point[1], l.point[2]);
+                crate::__nvf_fast_log_info!("grass fire: a burning landing at ({:.0}, {:.0}, {:.0}) found no grass to light; {near} (said once)", l.point[0], l.point[1], l.point[2]);
             }
-            Err(why) => debug!("grass fire: a burning landing at ({:.0}, {:.0}, {:.0}) lit nothing: {why:?}", l.point[0], l.point[1], l.point[2]),
+            Err(why) => crate::__nvf_fast_log_debug!("grass fire: a burning landing at ({:.0}, {:.0}, {:.0}) lit nothing: {why:?}", l.point[0], l.point[1], l.point[2]),
         }
     }
     gf.fires.step(time.delta_secs());
@@ -702,10 +702,10 @@ pub(crate) fn tick(
             FireEvent::Started { fire } => {
                 if let Some(f) = gf.fires.fires().iter().find(|f| f.id == *fire) {
                     let by = f.by.map_or("no one".to_string(), |b| who(script.as_deref(), b));
-                    info!("grass fire {fire}: started at ({:.0}, {:.0}, {:.0}) by {by} with {}", f.origin[0], f.origin[1], f.origin[2], item_name(script.as_deref(), f.item));
+                    crate::__nvf_fast_log_info!("grass fire {fire}: started at ({:.0}, {:.0}, {:.0}) by {by} with {}", f.origin[0], f.origin[1], f.origin[2], item_name(script.as_deref(), f.item));
                 }
             }
-            FireEvent::Ended { fire } => info!(
+            FireEvent::Ended { fire } => crate::__nvf_fast_log_info!(
                 "grass fire {}: out after {:.1} s: {} patches burnt, reached {:.0} units of {:.0}, {} spreads held by the limits, {} actors caught fire",
                 fire.id,
                 gf.fires.now - fire.started,
@@ -752,7 +752,7 @@ fn catch(gf: &mut GrassFires, dt: f32, phys: &PhysState, mut script: Option<&mut
         if let Some(f) = gf.fires.fires.iter_mut().find(|f| f.id == id) {
             if f.caught.insert(target) {
                 gf.fires.stats.actors_caught += 1;
-                info!("grass fire: {} caught fire from fire {id}", who(script.as_deref(), target));
+                crate::__nvf_fast_log_info!("grass fire: {} caught fire from fire {id}", who(script.as_deref(), target));
             }
         }
     }
@@ -781,7 +781,7 @@ fn item_name(script: Option<&ScriptState>, item: FormId) -> String {
 
 fn report(mut exit: MessageReader<AppExit>, gf: Res<GrassFires>) {
     if exit.read().next().is_some() {
-        info!("{}", gf.fires.summary());
+        crate::__nvf_fast_log_info!("{}", gf.fires.summary());
     }
 }
 

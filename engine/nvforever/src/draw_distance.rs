@@ -215,7 +215,7 @@ pub fn set_split(world: &mut World, on: bool) {
     let map = crate::sky::map_side(world.get_resource::<bevy::light::DirectionalLightShadowMap>());
     let d = world.resource::<DrawDistances>();
     let u = d.in_use();
-    info!(
+    crate::__nvf_fast_log_info!(
         "split profile: {}; objects {:.0}%, actors {:.0}%, items {:.0}% of {:.0} units, shadows {:.0}% of {:.0} units, shadow maps {map} x {map} (the settings keep their own values)",
         if on { "on" } else { "off" },
         u.objects * 100.0,
@@ -317,7 +317,7 @@ pub(crate) fn apply_ranges(
     if distances.is_changed() && !distances.is_added() {
         // The parts in use (the split profile's, while split).
         let u = distances.in_use();
-        info!(
+        crate::__nvf_fast_log_info!(
             "draw distances: objects {:.0}%, actors {:.0}%, items {:.0}% of {:.0} units ({} meshes)",
             u.objects * 100.0,
             u.actors * 100.0,

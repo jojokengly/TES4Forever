@@ -244,7 +244,7 @@ pub fn parse_source(value: Option<&str>) -> crate::sun_visibility::CloudSource {
     match value {
         None => CloudSource::Auto,
         Some(v) => CloudSource::parse(v).unwrap_or_else(|| {
-            warn!("cloud shadows: NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE={v} unknown (weather, volume, auto, share or depth); auto");
+            crate::__nvf_fast_log_warn!("cloud shadows: NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE={v} unknown (weather, volume, auto, share or depth); auto");
             CloudSource::Auto
         }),
     }
@@ -267,7 +267,7 @@ fn hand_over_source(sink: Option<ResMut<crate::sun_visibility::SunVisibility>>) 
     let value = crate::dev_aids::var("NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE");
     let source = parse_source(value.as_deref());
     if value.is_some() {
-        info!("cloud shadows: source asked for: {} (NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE)", source.name());
+        crate::__nvf_fast_log_info!("cloud shadows: source asked for: {} (NVF_PLAY_DEBUG_CLOUD_SHADOWS_SOURCE)", source.name());
     }
     let strength = calibration().strength;
     if sink.cloud_source != source || sink.cloud_strength != strength {
@@ -791,7 +791,7 @@ impl Plugin for CloudShadowsPlugin {
     fn build(&self, app: &mut App) {
         let forced = nvf_play::dialogue::debug_switch(std::env::var("NVF_PLAY_DEBUG_CLOUD_SHADOWS").ok().as_deref());
         if forced {
-            info!("cloud shadows: on by NVF_PLAY_DEBUG_CLOUD_SHADOWS, whatever the settings row says");
+            crate::__nvf_fast_log_info!("cloud shadows: on by NVF_PLAY_DEBUG_CLOUD_SHADOWS, whatever the settings row says");
         }
         app.insert_resource(CloudShadows { enabled: forced, forced })
             .init_resource::<CloudShadowPublished>()
@@ -982,7 +982,7 @@ impl CarvedGround {
     fn finished(&mut self, landed: Option<crate::cloud_ground_carve::CarvedMap>) -> Option<crate::cloud_ground_carve::CarvedMap> {
         if landed.is_none() {
             if !self.failed {
-                warn!("cloud shadows: a carved ground map composition failed; the envelope of the archetype maps alone for the rest of the run");
+                crate::__nvf_fast_log_warn!("cloud shadows: a carved ground map composition failed; the envelope of the archetype maps alone for the rest of the run");
             }
             self.failed = true;
             self.schedule.landed(false);
@@ -1063,7 +1063,7 @@ pub(crate) fn override_archetype_cloud_shadows(
         if override_published(published.0.as_ref(), cache.image.as_ref()) || override_published(published.0.as_ref(), cache.carved.image.as_ref()) {
             if cache.source_logged == Some(true) {
                 let fade = sky.as_deref().map_or(1.0, |s| if s.look.prev.is_some() { s.look.fade } else { 1.0 });
-                info!("cloud shadows: the ground map from the weather's layers again (the archetype march stopped; fade {fade:.3})");
+                crate::__nvf_fast_log_info!("cloud shadows: the ground map from the weather's layers again (the archetype march stopped; fade {fade:.3})");
             }
             cache.source_logged = Some(false);
             published.0 = cache.producer.take();
@@ -1236,7 +1236,7 @@ pub(crate) fn override_archetype_cloud_shadows(
     let shown = carved_handle.filter(|_| cache.carved.schedule.ready);
     if shown.is_some() != cache.carved.shown {
         cache.carved.shown = shown.is_some();
-        info!(
+        crate::__nvf_fast_log_info!(
             "cloud shadows: the ground map {}",
             if cache.carved.shown { "carved by the clouds' shape noise near the camera (1024x1024, the envelope beyond)" } else { "is the envelope of the archetype maps alone" }
         );
@@ -1265,7 +1265,7 @@ pub(crate) fn override_archetype_cloud_shadows(
         // and the fade (#5492).
         if !own && cache.source_logged != Some(true) {
             let fade = if sky.look.prev.is_some() { sky.look.fade } else { 1.0 };
-            info!("cloud shadows: the ground map from the archetype maps (cloud amount {mean_cover:.4}, fade {fade:.3})");
+            crate::__nvf_fast_log_info!("cloud shadows: the ground map from the archetype maps (cloud amount {mean_cover:.4}, fade {fade:.3})");
             cache.source_logged = Some(true);
         }
         published.0 = Some(out);
@@ -1276,7 +1276,7 @@ pub(crate) fn override_archetype_cloud_shadows(
 fn note_envelope_time(stats: Option<&mut crate::cloud_ground_carve::GroundComposeStats>, ms: f32) {
     if let Some(s) = stats {
         if s.envelope.add(ms) {
-            info!("cloud shadows: first ground map composed in {ms:.1} ms (the envelope, {MAP_SIZE}x{MAP_SIZE})");
+            crate::__nvf_fast_log_info!("cloud shadows: first ground map composed in {ms:.1} ms (the envelope, {MAP_SIZE}x{MAP_SIZE})");
         }
     }
 }
@@ -1327,7 +1327,7 @@ fn carve_ground(
         if carved && fresh {
             if let Some(s) = stats.as_mut() {
                 if s.carved.add(map.millis) {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "cloud shadows: first carved ground map composed in {:.1} ms on {} workers ({side}x{side}, region {region}x{region}, {} samples a column, depth scale {:.2}, mean transmittance {:.3} against the envelope's {:.3})",
                         map.millis,
                         map.workers,
@@ -1407,7 +1407,7 @@ pub(crate) fn frozen_phase() -> Option<f64> {
     *PHASE.get_or_init(|| {
         let phase = parse_phase(std::env::var("NVF_PLAY_DEBUG_CLOUD_PHASE").ok().as_deref());
         if let Some(p) = phase {
-            info!("clouds: scroll clock frozen at {p} s (NVF_PLAY_DEBUG_CLOUD_PHASE)");
+            crate::__nvf_fast_log_info!("clouds: scroll clock frozen at {p} s (NVF_PLAY_DEBUG_CLOUD_PHASE)");
         }
         phase
     })
@@ -1477,8 +1477,8 @@ fn reference_percentile() -> Option<f32> {
         let pct = parse_reference(value.as_deref());
         if value.is_some() {
             match pct {
-                Some(p) => info!("cloud shadows: reference at the {p} percentile (NVF_PLAY_DEBUG_CLOUD_REFERENCE)"),
-                None => info!("cloud shadows: absolute transmittance, no reference (NVF_PLAY_DEBUG_CLOUD_REFERENCE=off)"),
+                Some(p) => crate::__nvf_fast_log_info!("cloud shadows: reference at the {p} percentile (NVF_PLAY_DEBUG_CLOUD_REFERENCE)"),
+                None => crate::__nvf_fast_log_info!("cloud shadows: absolute transmittance, no reference (NVF_PLAY_DEBUG_CLOUD_REFERENCE=off)"),
             }
         }
         pct
@@ -2259,7 +2259,7 @@ impl CloudShadowWork {
         self.advance_generation();
         self.clear_output(published, images);
         self.ground = None;
-        info!("cloud shadows: another worldspace: output cleared until it is composed again");
+        crate::__nvf_fast_log_info!("cloud shadows: another worldspace: output cleared until it is composed again");
         true
     }
 
@@ -2289,7 +2289,7 @@ impl CloudShadowWork {
             self.ground_scan = None;
         }
         let Some(scan) = self.ground_scan.take().or_else(|| GroundScan::start(world, ws)) else {
-            warn!("cloud shadows: cannot start the worldspace's land read; ground reference from the camera");
+            crate::__nvf_fast_log_warn!("cloud shadows: cannot start the worldspace's land read; ground reference from the camera");
             self.land.insert(ws, None);
             return camera();
         };
@@ -2300,7 +2300,7 @@ impl CloudShadowWork {
         let ms = scan.started.elapsed().as_millis();
         let relief = scan.handle.join().ok().flatten();
         match &relief {
-            Some(r) => info!(
+            Some(r) => crate::__nvf_fast_log_info!(
                 "cloud shadows: ground reference {:.0} from the worldspace's land: median {:.0} of {} cells, range {:.0} to {:.0}, 99th percentile {:.0} (read in {ms} ms)",
                 ground_reference(Some(r), 0.0),
                 r.median,
@@ -2309,7 +2309,7 @@ impl CloudShadowWork {
                 r.max,
                 r.p99
             ),
-            None => info!("cloud shadows: the worldspace has no LAND heights (read in {ms} ms): ground reference from the camera"),
+            None => crate::__nvf_fast_log_info!("cloud shadows: the worldspace has no LAND heights (read in {ms} ms): ground reference from the camera"),
         }
         self.land.insert(ws, relief);
         self.ground_now(Some(ws), Some(world), camera_y)
@@ -2417,7 +2417,7 @@ impl CloudShadowWork {
         }
         if self.off_reason != Some(reason) {
             self.off_reason = Some(reason);
-            info!("cloud shadows: none ({reason})");
+            crate::__nvf_fast_log_info!("cloud shadows: none ({reason})");
         }
     }
 }
@@ -2451,7 +2451,7 @@ fn load_alpha(data: &GameData, path: &str, volume: bool) -> Task<AlphaRead> {
     nvf_assets::read_pool::read_pool().spawn(async move {
         let resolved = nvf_assets::texture::resolved_path(&path, |q| data.vfs.exists(q));
         let Some(bytes) = data.read(&resolved) else {
-            debug!("cloud shadows: {path}: in no archive: no cover");
+            crate::__nvf_fast_log_debug!("cloud shadows: {path}: in no archive: no cover");
             return (None, volume.then_some(false), 0.0);
         };
         // One parse for the alpha and the volume's checks.
@@ -2460,14 +2460,14 @@ fn load_alpha(data: &GameData, path: &str, volume: bool) -> Task<AlphaRead> {
         let dds = match fnv_dds::Dds::parse(&bytes) {
             Ok(dds) => dds,
             Err(e) => {
-                info!("cloud shadows: {path}: refused ({e}): no cover");
+                crate::__nvf_fast_log_info!("cloud shadows: {path}: refused ({e}): no cover");
                 return (None, volume.then_some(false), 0.0);
             }
         };
         let map = nvf_assets::texture::alpha_map_of(&dds);
         let volume = volume.then(|| volume_alpha_of(&dds, map.as_ref()));
         let Some(map) = map else {
-            info!("cloud shadows: {path}: no alpha channel read: no cover");
+            crate::__nvf_fast_log_info!("cloud shadows: {path}: no alpha channel read: no cover");
             return (None, volume, 0.0);
         };
         let alpha = resample_alpha(&map.alpha, map.width, map.height);
@@ -2607,7 +2607,7 @@ pub fn produce_cloud_shadows(
             let (since, told) = work.pending_reads.entry(path.clone()).or_insert((real_now, false));
             if !*told && real_now - *since >= STUCK_READ_SECS {
                 *told = true;
-                info!("cloud shadows: {path}: still being read after {STUCK_READ_SECS:.0} s; the volume shows the weather flat until it is");
+                crate::__nvf_fast_log_info!("cloud shadows: {path}: still being read after {STUCK_READ_SECS:.0} s; the volume shows the weather flat until it is");
             }
         }
     } else if !work.pending_reads.is_empty() {
@@ -2632,13 +2632,13 @@ pub fn produce_cloud_shadows(
     }
     if refused != work.cover_refused {
         if let Some(path) = &refused {
-            info!("cloud shadows: {path}: no plain 2D alpha for the volume and no backdrop (no layer of its weather in front of it that the volume can read): no absolute cover, the weather is shown flat");
+            crate::__nvf_fast_log_info!("cloud shadows: {path}: no plain 2D alpha for the volume and no backdrop (no layer of its weather in front of it that the volume can read): no absolute cover, the weather is shown flat");
         }
         work.cover_refused = refused;
     }
     if left_out != work.cover_left_out {
         if !left_out.is_empty() {
-            info!("cloud shadows: {}: no plain 2D alpha for the volume: left out of its cover as the weather's backdrop (the flat sky keeps it, behind the clouds)", left_out.join(", "));
+            crate::__nvf_fast_log_info!("cloud shadows: {}: no plain 2D alpha for the volume: left out of its cover as the weather's backdrop (the flat sky keeps it, behind the clouds)", left_out.join(", "));
         }
         work.cover_left_out = left_out;
     }
@@ -2687,7 +2687,7 @@ pub fn produce_cloud_shadows(
             if let Some(done) = check_ready(&mut job.task) {
                 if let Some(job) = work.job.take() {
                     if !work.land_shadows(job.landed, done, &mut images) {
-                        debug!("cloud shadows: a composition of an earlier weather or worldspace dropped");
+                        crate::__nvf_fast_log_debug!("cloud shadows: a composition of an earlier weather or worldspace dropped");
                     }
                 }
             }
@@ -2703,7 +2703,7 @@ pub fn produce_cloud_shadows(
         if let Some(done) = check_ready(&mut job.task) {
             if let Some(job) = work.cover_job.take() {
                 if !work.land_cover(job.landed, done) {
-                    debug!("cloud shadows: a cover composition of an earlier weather or worldspace dropped");
+                    crate::__nvf_fast_log_debug!("cloud shadows: a cover composition of an earlier weather or worldspace dropped");
                 }
             }
         }
@@ -2814,7 +2814,7 @@ pub fn produce_cloud_shadows(
         let speeds: Vec<String> = shown.layers.iter().map(|l| format!("{:.5}", l.scroll)).collect();
         let textures: Vec<&str> = shown.layers.iter().map(|l| l.texture.as_str()).collect();
         let reference = shown.reference.map_or_else(|| "off".to_string(), |r| format!("{:.2}", r.used));
-        info!(
+        crate::__nvf_fast_log_info!(
             "cloud shadows: layers {} weights [{}] speeds [{}] offset ({:.4},{:.4}) strength {:.2} reference {} plane {:.0} (ground {:.0}) repeat {:.0} drift ({:.3},{:.3}) textures [{}]",
             shown.layers.len(),
             weights.join(", "),

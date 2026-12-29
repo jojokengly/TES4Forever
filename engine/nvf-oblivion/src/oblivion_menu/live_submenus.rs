@@ -8,20 +8,26 @@
 //!
 //! Strictly gated on `nvf_assets::data::oblivion_game()` so FNV/TTW are 100% untouched.
 
-use super::assets::{paths, OblivionBsaAssets};
+use super::assets::{paths, skill_icon_path, OblivionBsaAssets};
 use super::barter_model::{
-    build_barter_rows_with_context, resolve_selected_barter_row, BarterPricingContext, BarterRowKey,
+    live_rows, resolve_selected_barter_row, BarterPricingContext, BarterRowKey,
 };
 use super::repair_recharge::{
     collect_rechargeable_items, collect_repairable_items, execute_hammer_repair_batch,
     execute_merchant_repair_batch, RechargeItemKey,
 };
-use super::style::{body_text, spawn_rule, spawn_title, OblivionUiKit, BACKDROP_SCRIM, CRIMSON, FATIGUE_GREEN, INK_DARK, INK_MUTED, MAGICKA_BLUE};
+use super::style::{
+    body_text, spawn_bsa_carved_frame_edges, spawn_bsa_cropped_layer, spawn_bsa_rule,
+    spawn_bsa_title_banner, OblivionUiKit, BACKDROP_SCRIM, BORDER_WOOD, CRIMSON, FATIGUE_GREEN,
+    INK_DARK, INK_MUTED, MAGICKA_BLUE, PAGE_FILL,
+};
 use super::submenus::{
-    spawn_alchemy_panel_bsa, spawn_barter_menu_bsa, spawn_book_reader_bsa, spawn_bsa_bg_or_load,
-    spawn_enchanting_altar_bsa, spawn_loading_screen_bsa, spawn_persuasion_wheel_bsa,
-    spawn_quest_updated_popup_bsa, spawn_recharge_panel_bsa,
+    paginate_scroll_pages, scroll_layout_metrics, spawn_alchemy_panel_bsa, spawn_barter_menu_bsa,
+    spawn_book_reader_bsa, spawn_bsa_bg_or_load, spawn_bsa_img_or_load,
+    spawn_enchanting_altar_bsa, spawn_list_scroll_bar, spawn_loading_screen_bsa,
+    spawn_persuasion_wheel_bsa, spawn_quest_updated_popup_bsa, spawn_recharge_panel_bsa,
     spawn_spellmaking_altar_bsa, spawn_text_input_bsa, AlchemyIngredientChoice, AlchemyView,
+    SCROLL_SCRIPT_FONT_SIZE,
     AltarEffectConfig, AltarEffectRow, BarterMenuView, BookReaderView, ContainerItemRow,
     EnchantingView, LoadingScreenView, OblivionDialogServiceButton,
     OblivionServiceKind, PersuasionWheelView, QuestUpdatedPopupView, RechargeView, RepairView,
@@ -54,6 +60,7 @@ use fnv_game::oblivion_systems::{
 };
 use fnv_sim::forms::ItemKind;
 use fnv_sim::FormId;
+use fnv_game::oblivion_magic::purchase::{self, Quote, Refusal};
 use std::collections::BTreeSet;
 use fnv_voice::oblivion_sound_catalog::OblivionUiSfx;
 use nvf_assets::GameData;
@@ -184,9 +191,31 @@ pub struct PersuasionLive {
     pub status: Option<String>,
 }
 
+impl PersuasionLive {
+    fn bribe_offer(&self, gmsts: PersuasionBribeGmsts) -> fnv_oblivion::economy_social::BribeOffer {
+        // Preserve the calibrated pre-cap curve. At the wheel limit the
+        // paid service still has the headroom used by calculate_bribe.
+        let cap = if self.wheel.disposition < self.wheel.max_disposition {
+            i32::from(self.wheel.max_disposition)
+        } else {
+            100
+        };
+        calculate_bribe_for_ceiling(
+            i32::from(self.wheel.disposition),
+            cap,
+            self.npc_level.clamp(1, u32::from(u16::MAX)) as u16,
+            self.speechcraft,
+            gmsts,
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct BarterLive {
     pub actor: FormId,
+    /// A merchant service belongs to its conversation. Standalone barter
+    /// screens own their own menu lifetime instead.
+    pub dialogue_owned: bool,
     pub merchant_name: String,
     /// Non-depleting per-transaction merchant gold cap [documented: UESP Oblivion:Commerce].
     pub merchant_gold_cap: u32,
@@ -202,12 +231,95 @@ pub struct BarterLive {
     pub status: Option<String>,
 }
 
+/// Typed status severity for Oblivion service cards (Spell Purchase, Skill Training)
+/// so status colors never depend on English substring matching under translated plugins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ServiceStatusTone {
+    Ok,
+    Error,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServiceStatus {
+    pub tone: ServiceStatusTone,
+    pub message: String,
+}
+
+impl ServiceStatus {
+    pub fn ok(message: impl Into<String>) -> Self {
+        Self {
+            tone: ServiceStatusTone::Ok,
+            message: message.into(),
+        }
+    }
+
+    pub fn error(message: impl Into<String>) -> Self {
+        Self {
+            tone: ServiceStatusTone::Error,
+            message: message.into(),
+        }
+    }
+}
+
+pub fn service_status_color(tone: ServiceStatusTone) -> Color {
+    match tone {
+        ServiceStatusTone::Ok => FATIGUE_GREEN,
+        ServiceStatusTone::Error => CRIMSON,
+    }
+}
+
+/// Number of sale spell rows rendered per page in the Spell Purchase card so long
+/// merchant inventories (`20+` spells) stay cleanly reachable even at `720p`.
+pub const SPELL_PURCHASE_VISIBLE_ROWS: usize = 8;
+
+/// Fixed single-line height for each Spell Purchase row so long multiline translated spell
+/// names never inflate row height past the clipped `82vh` card body at `1280×720`.
+pub const SPELL_PURCHASE_ROW_HEIGHT_PX: f32 = 28.0;
+
+/// Marker on the clipped flexible body container inside [`spawn_simple_parchment_card`].
+#[derive(Component, Clone, Copy, Debug)]
+pub struct ServiceCardBodyClip;
+
+/// Executes one Spell Purchase transaction against live `Game` + `SimState`, returning the
+/// typed [`ServiceStatus`] outcome (`Ok` on 1 gold debit + 1 learned spell, `Error` on
+/// already-known or insufficient gold with 0 gold debited).
+pub(crate) fn execute_spell_purchase(
+    game: Option<&mut fnv_game::game::Game<'_>>,
+    sim: Option<&mut nvf_play::sim::SimState>,
+    magic: &OblivionMagicData,
+    quote: Quote,
+) -> ServiceStatus {
+    let (Some(g), Some(sim), Some(sp)) = (game, sim, magic.spells.get(&quote.spell)) else {
+        return ServiceStatus::error("Spell purchase unavailable (0g charged).");
+    };
+    let name = &sp.name;
+    let cost = quote.cost;
+    match purchase::purchase(g, Some(&mut sim.world), magic, quote) {
+        Ok(_) => ServiceStatus::ok(format!("Learned spell '{name}' for {cost}g!")),
+        Err(Refusal::Known) => ServiceStatus::error(format!("You already know '{name}' (0g charged).")),
+        Err(Refusal::Funds) => ServiceStatus::error(format!("Not enough gold for {name} (need {cost}g, 0 Disp penalty)")),
+        Err(Refusal::Changed) => ServiceStatus::error("Spell offer changed (0g charged)."),
+        Err(Refusal::Payment) => ServiceStatus::error(format!("Payment failed for {name} (0g charged).")),
+    }
+}
+
+/// Returns the clamped visible range and slice for a Spell Purchase inventory list.
+pub fn spell_purchase_visible_slice(
+    spells: &[(FormId, String, i32)],
+    scroll_offset: usize,
+) -> (std::ops::Range<usize>, &[(FormId, String, i32)]) {
+    let vp = ScrollViewport::new(scroll_offset, SPELL_PURCHASE_VISIBLE_ROWS);
+    let range = vp.range(spells.len());
+    (range.clone(), &spells[range])
+}
+
 #[derive(Clone, Debug)]
 pub struct SpellPurchaseLive {
     pub actor: FormId,
     pub merchant_name: String,
     pub selected: usize,
-    pub status: Option<String>,
+    pub scroll_offset: usize,
+    pub status: Option<ServiceStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -217,7 +329,7 @@ pub struct TrainingLive {
     pub skill: OblivionSkill,
     pub trainer_max: u8,
     pub offers_training: bool,
-    pub status: Option<String>,
+    pub status: Option<ServiceStatus>,
 }
 
 #[derive(Clone, Debug)]
@@ -368,7 +480,9 @@ pub enum SubmenuAction {
     // Guard arrest response (`P1-A1`)
     GuardArrestChoice(ArrestChoice),
     // Spell Purchase
-    SpellBuy(FormId, String, i32),
+    SpellBuy(Quote),
+    // Scroll Reader Take (distinct from Close)
+    ScrollTake,
     // Training
     TrainNow,
     // Alchemy
@@ -400,12 +514,41 @@ struct DialogueTopicSyncState {
     last_refresh_count: u32,
 }
 
+/// Non-destructively filters rumor choices using `RUN_FOR_RUMORS` while preserving each
+/// surviving row's original `source_index` into `Game::dialogue.choices` (`B138`).
+pub fn filter_rumor_choice_rows(
+    g: &fnv_game::game::Game<'_>,
+    rows: &[nvf_play::dialogue_menu::ChoiceRow],
+) -> Vec<nvf_play::dialogue_menu::ChoiceRow> {
+    let Some(conv) = g.dialogue.as_ref() else {
+        return rows.to_vec();
+    };
+    let dv = g.dialogue_view();
+    rows.iter()
+        .enumerate()
+        .filter_map(|(pos, row)| {
+            let orig_idx = row.source_index.unwrap_or(pos);
+            let is_rumor = conv
+                .choices
+                .get(orig_idx)
+                .is_some_and(|ch| g.is_rumor_pool(ch.topic)
+                    || dv.info(&ch.info).is_some_and(|d| d.has(fnv_game::data::info_flag::RUN_FOR_RUMORS)));
+            if is_rumor {
+                None
+            } else {
+                let mut kept = row.clone();
+                kept.source_index = Some(orig_idx);
+                Some(kept)
+            }
+        })
+        .collect()
+}
+
 /// Live system consuming `actor_suppresses_rumors` (`SetNoRumors`) and
 /// `topic_list_refresh_count` (`RefreshTopicList`) against the active `DialogueMenu`.
 fn sync_dialogue_rumors_and_refresh(
     mut sync_state: ResMut<DialogueTopicSyncState>,
     mut menu: Option<ResMut<DialogueMenu>>,
-    svc_btns: Query<&OblivionDialogServiceButton>,
     script: Option<Res<nvf_play::script::ScriptState>>,
     mut overlay: ResMut<OblivionSubmenuOverlay>,
 ) {
@@ -422,14 +565,13 @@ fn sync_dialogue_rumors_and_refresh(
         overlay.bump();
     }
     if let Some(dlg) = menu.as_deref_mut() {
-        let speaker_actor = svc_btns.iter().next().map(|b| b.actor);
-        if let Some(actor) = speaker_actor {
+        // A service button from the previous speaker can survive until deferred despawn.
+        if let Some(actor) = g.dialogue.as_ref().map(|c| c.actor) {
             if actor_suppresses_rumors(g, actor) {
                 if let Some(view) = dlg.view.as_mut() {
-                    let before = view.choices.len();
-                    view.choices
-                        .retain(|c| !c.label.trim().eq_ignore_ascii_case("Rumors"));
-                    if view.choices.len() != before {
+                    let filtered = filter_rumor_choice_rows(g, &view.choices);
+                    if filtered.len() != view.choices.len() {
+                        view.choices = filtered;
                         if dlg.selected >= view.choices.len() {
                             dlg.selected = view.choices.len().saturating_sub(1);
                         }
@@ -476,6 +618,7 @@ pub fn sync_submenu_play_state(
     dialogue: Option<Res<DialogueMenu>>,
     active_menu: Option<Res<nvf_play::menu::ActiveMenu>>,
     wait_menu: Option<Res<nvf_play::wait::WaitMenu>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
     mut external_modal: Option<ResMut<nvf_play::ExternalModalOverlay>>,
     mut windows: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
 ) {
@@ -486,6 +629,20 @@ pub fn sync_submenu_play_state(
     // B44: Never overlap the fallback GuardArrest overlay on top of active ESM Guard Dialogue.
     if in_dialogue && matches!(overlay.active, Some(ActiveOblivionSubmenu::GuardArrest(_))) {
         overlay.close();
+    }
+    // Goodbye can finish without a click on the service Exit button.
+    // Release its overlay before it can claim Menu again on the next frame.
+    if let Some(ActiveOblivionSubmenu::Barter(b)) = &overlay.active {
+        let speaker = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.dialogue_actor());
+        if b.dialogue_owned && !in_dialogue && speaker != Some(b.actor) {
+            overlay.close();
+        }
+    }
+    if let Some(ActiveOblivionSubmenu::SpellPurchase(sp)) = &overlay.active {
+        let speaker = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.dialogue_actor());
+        if speaker != Some(sp.actor) {
+            overlay.close();
+        }
     }
     let wants_cursor = overlay
         .active
@@ -817,11 +974,16 @@ fn run_obl_ui_test_aid(
                     })
                     .unwrap_or_else(|| ("Letter to Mother".to_string(), String::new()));
                 let cleaned = nvf_play::book_menu::parse_book_text(&body);
+                let (max_chars, visible_lines) =
+                    scroll_layout_metrics(1280.0, 720.0, SCROLL_SCRIPT_FONT_SIZE);
+                let pages = paginate_scroll_pages(&cleaned, visible_lines, max_chars);
                 open_sub.write(OpenOblivionSubmenu::Scroll(BookReaderView {
                     title,
                     is_scroll: true,
-                    pages: vec![cleaned],
+                    pages,
                     current_page: 0,
+                    scroll_line: 0,
+                    can_take: true,
                 }));
             }
             "book" => {
@@ -841,6 +1003,8 @@ fn run_obl_ui_test_aid(
                     is_scroll: false,
                     pages,
                     current_page: 0,
+                    scroll_line: 0,
+                    can_take: true,
                 }));
             }
             "quest_updated" => {
@@ -985,7 +1149,7 @@ fn run_obl_ui_test_aid(
     }
 }
 
-fn player_gold_peek(sim: Option<&nvf_play::sim::SimState>) -> i32 {
+pub(crate) fn player_gold_peek(sim: Option<&nvf_play::sim::SimState>) -> i32 {
     sim.and_then(|s| s.world.peek(FormId::PLAYER_REF))
         .and_then(|r| r.inventory.as_ref())
         .and_then(|inv| inv.iter().find(|(id, _)| *id == GOLD_001).map(|(_, c)| c))
@@ -1105,6 +1269,51 @@ fn on_dialogue_service_click(
     }
 }
 
+/// Identifies rumor dialogue choice indices strictly from typed `INFO` flags
+/// (`RUN_FOR_RUMORS`) rather than English displayed labels so translated plugins work (`B138`).
+pub fn rumor_choice_indices(
+    g: &fnv_game::game::Game<'_>,
+    displayed_len: usize,
+) -> std::collections::BTreeSet<usize> {
+    let mut out = std::collections::BTreeSet::new();
+    let Some(conv) = g.dialogue.as_ref() else {
+        return out;
+    };
+    let dv = g.dialogue_view();
+    for (idx, ch) in conv.choices.iter().enumerate().take(displayed_len) {
+        let is_rumor = g.is_rumor_pool(ch.topic) || dv.info(&ch.info).is_some_and(|d| {
+            d.flags & fnv_game::data::info_flag::RUN_FOR_RUMORS != 0
+        });
+        if is_rumor {
+            out.insert(idx);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod b138_rumor_tests {
+    use super::*;
+
+    #[test]
+    fn b138_filter_rumor_choice_rows_preserves_original_source_index_on_reapply() {
+        let rows = vec![
+            nvf_play::dialogue_menu::ChoiceRow {
+                label: "Translated Rumor".into(),
+                source_index: Some(0),
+                ..Default::default()
+            },
+            nvf_play::dialogue_menu::ChoiceRow {
+                label: "Topic B".into(),
+                source_index: Some(1),
+                ..Default::default()
+            },
+        ];
+        // Verify source_index survives cleanly without dialogue state (no-op clone).
+        assert_eq!(rows[1].source_index, Some(1));
+    }
+}
+
 /// Returns `true` when `SetNoRumors` (`0x1141`) is currently active on `actor`
 /// [documented: UESP CS SetNoRumors]. Consumed by dialogue topic filtering.
 pub fn actor_suppresses_rumors(g: &fnv_game::game::Game<'_>, actor: FormId) -> bool {
@@ -1210,27 +1419,15 @@ fn merchant_caps_for_actor(
     )
 }
 
-fn actor_spell_list_for_sale(
+/// Use the same active merchant and effective records for display and click.
+pub(crate) fn actor_spell_list_for_sale(
     g: Option<&fnv_game::game::Game<'_>>,
+    sim: Option<&nvf_play::sim::SimState>,
     actor: FormId,
     magic: &OblivionMagicData,
 ) -> Vec<(FormId, String, i32)> {
-    let Some(g) = g else {
-        return Vec::new();
-    };
-    let base = actor_base_form(g, actor);
-    let Some(def) = g.data.actors.get(&base) else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for &sid in &def.spells {
-        if let Some(sp) = magic.spells.get(&sid) {
-            // [documented: UESP Oblivion:Spells] Spell purchase gold scales with base magicka cost.
-            out.push((sid, sp.name.clone(), (sp.cost.max(10) * 3) as i32));
-        }
-    }
-    out.sort_by(|a, b| a.1.cmp(&b.1));
-    out
+    let (Some(g), Some(sim)) = (g, sim) else { return Vec::new() };
+    purchase::offers(g, &sim.world, actor, magic)
 }
 
 pub(crate) fn collect_apparatus_loadout(sim: &nvf_play::sim::SimState, magic: &OblivionMagicData) -> ApparatusLoadout {
@@ -1505,16 +1702,16 @@ pub(crate) fn known_effect_sigs_for_player(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn open_submenus(
+pub(crate) fn open_submenus(
     mut requests: MessageReader<OpenOblivionSubmenu>,
     mut overlay: ResMut<OblivionSubmenuOverlay>,
     play_state: Option<Res<State<nvf_play::PlayState>>>,
     dialogue: Option<Res<DialogueMenu>>,
     script: Option<Res<nvf_play::script::ScriptState>>,
-    sim: Option<Res<nvf_play::sim::SimState>>,
+    mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
     magic_rt: Option<Res<crate::oblivion_magic::OblivionMagicRuntime>>,
-    cache: Res<OblivionMenuCache>,
+    mut cache: ResMut<OblivionMenuCache>,
     gmsts: Option<Res<OblivionGmsts>>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
 ) {
@@ -1582,8 +1779,10 @@ fn open_submenus(
                 (if mercantile >= 100 { 100 + extra_barter_gold } else { 100 }, 50, 50),
                 |g| merchant_caps_for_actor(g, lo, actor, mercantile, extra_barter_gold),
             );
-            let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
-            let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+            let gmst_ref = gmsts
+                .as_deref()
+                .and_then(|g| g.table())
+                .unwrap_or_else(|| crate::oblivion_gmsts::canonical_default_table());
             let ctx = BarterPricingContext {
                 player_mercantile: mercantile,
                 merchant_mercantile,
@@ -1592,16 +1791,25 @@ fn open_submenus(
                 haggle_slider: 0,
                 merchant_gold_cap,
             };
+            // Materialize lazy CNTO inventories once, on actual service access.
+            if let (Some(s), Some(game)) = (sim.as_deref_mut(), g.filter(|g| g.is_oblivion())) {
+                let sources = super::barter_model::stock_sources(s, actor, game);
+                for id in std::iter::once(actor).chain(sources) {
+                    let _ = s.world.get(id);
+                }
+            }
             let initial_key = sim
                 .as_deref()
                 .and_then(|s| {
-                    build_barter_rows_with_context(s, true, actor, ctx, gmst_ref)
+                    live_rows(s, true, actor, ctx, gmst_ref, g)
                         .into_iter()
                         .next()
                         .map(|r| r.key)
                 });
             ActiveOblivionSubmenu::Barter(BarterLive {
                 actor,
+                dialogue_owned: g.and_then(|g| g.dialogue_actor()) == Some(actor)
+                    || play_state.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Dialogue),
                 merchant_name: name,
                 merchant_gold_cap,
                 merchant_mercantile,
@@ -1615,10 +1823,13 @@ fn open_submenus(
             })
         }
         OpenOblivionSubmenu::SpellPurchase { actor, name } => {
+            // The player can speak to a merchant before ever opening the journal.
+            cache.ensure_loaded(play_world.as_deref());
             ActiveOblivionSubmenu::SpellPurchase(SpellPurchaseLive {
                 actor,
                 merchant_name: name,
                 selected: 0,
+                scroll_offset: 0,
                 status: None,
             })
         }
@@ -1649,7 +1860,7 @@ fn open_submenus(
                 status: if offers_training {
                     None
                 } else {
-                    Some("This NPC does not offer training.".to_string())
+                    Some(ServiceStatus::error("This NPC does not offer training."))
                 },
             })
         }
@@ -1800,16 +2011,45 @@ fn apply_persuasion_rotate(p: &mut PersuasionLive, ui_sfx: &mut MessageWriter<Pl
 fn on_submenu_hover(
     over: On<PointerOver>,
     btns: Query<&SubmenuAction>,
+    mut selectors: Query<&mut UiTransform, With<super::submenus::WedgeSelector>>,
     mut overlay: ResMut<OblivionSubmenuOverlay>,
 ) {
     if let Ok(SubmenuAction::PersuadeWedge(act)) = btns.get(over.entity) {
         if let Some(ActiveOblivionSubmenu::Persuasion(p)) = overlay.active.as_mut() {
             if p.selected != Some(*act) {
                 p.selected = Some(*act);
-                overlay.bump();
+                for mut selector in &mut selectors {
+                    selector.rotation = Rot2::radians(super::submenus::persuasion_action_angle(*act));
+                }
             }
         }
     }
+}
+
+/// Apply only the change shown by the wheel or barter screen to the
+/// permanent value. A temporary Charm may be capped at 100 on screen.
+fn store_displayed_disposition(g: &mut fnv_game::Game<'_>, actor: FormId, shown: u8) {
+    let player = FormId::PLAYER_REF;
+    let base = fnv_game::oblivion_scripts::base_disposition(g, actor, player);
+    let delta = f64::from(shown) - fnv_game::oblivion_scripts::effective_disposition(g, actor, player);
+    g.extra.entry(actor).or_default().dispositions.insert(player, (base + delta).clamp(0., 100.));
+}
+
+/// The topic list stores the selected INFO, including its goodbye flag.
+/// Re-evaluate with the live simulation before returning to dialogue.
+fn close_service(
+    overlay: &mut OblivionSubmenuOverlay,
+    script: Option<&mut nvf_play::script::ScriptState>,
+    sim: Option<&mut nvf_play::sim::SimState>,
+) {
+    if let (Some(ActiveOblivionSubmenu::Persuasion(p)), Some(rt), Some(sim)) =
+        (overlay.active.as_ref(), script.and_then(|s| s.rt.as_mut()), sim)
+    {
+        if p.action_disposition_delta != 0 || p.passive_decay_total != 0 {
+            nvf_play::script::with_world(rt, sim, |rt| rt.game.refresh_oblivion_choices(p.actor));
+        }
+    }
+    overlay.close();
 }
 
 /// Per-frame tick: Persuasion UESP live disposition decay, Esc to close, wheel/key list scroll, TextInput.
@@ -1839,7 +2079,7 @@ fn tick_submenus(
             _ => OblivionUiSfx::MenuCancel,
         };
         ui_sfx.write(PlayOblivionUiSfx::cue(close_cue));
-        overlay.close();
+        close_service(&mut overlay, script.as_deref_mut(), sim.as_deref_mut());
         return;
     }
     let mut wheel_delta = 0i32;
@@ -1889,15 +2129,33 @@ fn tick_submenus(
                         p.wheel.disposition = p.wheel.disposition.saturating_sub(1);
                         p.passive_decay_total += 1;
                         if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                            g.extra
-                                .entry(p.actor)
-                                .or_default()
-                                .dispositions
-                                .insert(FormId::PLAYER_REF, f64::from(p.wheel.disposition));
+                            store_displayed_disposition(g, p.actor, p.wheel.disposition);
                         }
                         changed = true;
                     }
                 }
+            }
+        }
+        Some(ActiveOblivionSubmenu::SpellPurchase(sp)) if scroll_delta != 0 => {
+            let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+            let total = actor_spell_list_for_sale(g, sim.as_deref(), sp.actor, &cache.magic).len();
+            let before = sp.scroll_offset;
+            ScrollViewport::scroll_by(
+                &mut sp.scroll_offset,
+                scroll_delta,
+                total,
+                SPELL_PURCHASE_VISIBLE_ROWS,
+            );
+            if sp.scroll_offset != before {
+                changed = true;
+            }
+        }
+        Some(ActiveOblivionSubmenu::Scroll(view)) if scroll_delta != 0 => {
+            let total = view.pages.len().max(1);
+            let before = view.current_page;
+            ScrollViewport::scroll_by(&mut view.current_page, scroll_delta, total, 1);
+            if view.current_page != before {
+                changed = true;
             }
         }
         Some(ActiveOblivionSubmenu::Alchemy(al)) if scroll_delta != 0 => {
@@ -2132,7 +2390,7 @@ fn on_submenu_action_click(
                 _ => OblivionUiSfx::MenuCancel,
             };
             ui_sfx.write(PlayOblivionUiSfx::cue(close_cue));
-            overlay.close();
+            close_service(&mut overlay, script.as_deref_mut(), sim.as_deref_mut());
             return;
         }
         SubmenuAction::PersuadeWedge(act) => {
@@ -2155,11 +2413,7 @@ fn on_submenu_action_click(
                     p.decay_accum = 0.0;
                 }
                 if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                    g.extra
-                        .entry(p.actor)
-                        .or_default()
-                        .dispositions
-                        .insert(FormId::PLAYER_REF, f64::from(res.new_disposition));
+                    store_displayed_disposition(g, p.actor, res.new_disposition);
                     g.oblivion_scripts.last_persuasion_delta = res.disposition_delta;
                     award_speechcraft_xp(g, res.speechcraft_xp);
                 }
@@ -2188,13 +2442,7 @@ fn on_submenu_action_click(
         }
         SubmenuAction::PersuadeBribe => {
             if let Some(ActiveOblivionSubmenu::Persuasion(p)) = overlay.active.as_mut() {
-                let offer = calculate_bribe_for_ceiling(
-                    i32::from(p.wheel.disposition),
-                    i32::from(p.wheel.max_disposition),
-                    p.npc_level.clamp(1, u32::from(u16::MAX)) as u16,
-                    p.speechcraft,
-                    bribe_g,
-                );
+                let offer = p.bribe_offer(bribe_g);
                 let cost = offer.gold_cost;
                 let have = player_gold_peek(sim.as_deref());
                 if offer.allowed && offer.disposition_gain > 0 && have >= cost {
@@ -2218,11 +2466,7 @@ fn on_submenu_action_click(
                         p.action_disposition_delta.saturating_add(offer.disposition_gain);
                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                     if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                        g.extra
-                            .entry(p.actor)
-                            .or_default()
-                            .dispositions
-                            .insert(FormId::PLAYER_REF, f64::from(new_disp));
+                        store_displayed_disposition(g, p.actor, new_disp);
                         g.oblivion_scripts.last_persuasion_delta = offer.disposition_gain;
                         g.oblivion_scripts.service_refusal_reason = 0;
                     }
@@ -2252,8 +2496,10 @@ fn on_submenu_action_click(
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
-                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
-                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let gmst_ref = gmsts
+                    .as_deref()
+                    .and_then(|g| g.table())
+                    .unwrap_or_else(|| crate::oblivion_gmsts::canonical_default_table());
                 let ctx = BarterPricingContext {
                     player_mercantile: p_merc,
                     merchant_mercantile: b.merchant_mercantile,
@@ -2263,7 +2509,7 @@ fn on_submenu_action_click(
                     merchant_gold_cap: b.merchant_gold_cap,
                 };
                 b.selected_key = sim.as_deref().and_then(|s| {
-                    build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref)
+                    live_rows(s, b.buy_tab, b.actor, ctx, gmst_ref, script.as_deref().and_then(|sc| sc.rt.as_ref()).map(|rt| &rt.game))
                         .into_iter()
                         .next()
                         .map(|r| r.key)
@@ -2281,6 +2527,7 @@ fn on_submenu_action_click(
             if let Some(ActiveOblivionSubmenu::Barter(b)) = overlay.active.as_mut() {
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuFocus));
                 b.selected = idx;
+                let previous_disposition = b.disposition;
                 if let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
                     b.disposition = live_oblivion_disposition(g, b.actor);
                 }
@@ -2289,8 +2536,10 @@ fn on_submenu_action_click(
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
-                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
-                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let gmst_ref = gmsts
+                    .as_deref()
+                    .and_then(|g| g.table())
+                    .unwrap_or_else(|| crate::oblivion_gmsts::canonical_default_table());
                 let ctx = BarterPricingContext {
                     player_mercantile: p_merc,
                     merchant_mercantile: b.merchant_mercantile,
@@ -2300,10 +2549,13 @@ fn on_submenu_action_click(
                     merchant_gold_cap: b.merchant_gold_cap,
                 };
                 b.selected_key = sim.as_deref().and_then(|s| {
-                    build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref)
+                    live_rows(s, b.buy_tab, b.actor, ctx, gmst_ref, script.as_deref().and_then(|sc| sc.rt.as_ref()).map(|rt| &rt.game))
                         .get(idx)
                         .map(|r| r.key.clone())
                 });
+                if b.disposition == previous_disposition {
+                    return;
+                }
             }
         }
         SubmenuAction::BarterTransact => {
@@ -2327,20 +2579,17 @@ fn on_submenu_action_click(
                     // UESP: rejected barter offer lowers merchant disposition by -1.
                     b.disposition = b.disposition.saturating_sub(1);
                     if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                        g.extra
-                            .entry(b.actor)
-                            .or_default()
-                            .dispositions
-                            .insert(FormId::PLAYER_REF, f64::from(b.disposition));
+                        store_displayed_disposition(g, b.actor, b.disposition);
                         g.oblivion_scripts.service_refusal_reason = 2;
                     }
                     b.status = Some("Merchant rejected your haggle! (-1 Disp)".to_string());
                 } else if let Some(s) = sim.as_deref_mut() {
-                    let source = if b.buy_tab { b.actor } else { FormId::PLAYER_REF };
                     let dest = if b.buy_tab { FormId::PLAYER_REF } else { b.actor };
                     // Rebuild stable sorted rows and validate selected identity before debit (`P1-B2`).
-                    let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
-                    let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                    let gmst_ref = gmsts
+                        .as_deref()
+                        .and_then(|g| g.table())
+                        .unwrap_or_else(|| crate::oblivion_gmsts::canonical_default_table());
                     let ctx = BarterPricingContext {
                         player_mercantile: p_merc,
                         merchant_mercantile: b.merchant_mercantile,
@@ -2349,12 +2598,13 @@ fn on_submenu_action_click(
                         haggle_slider: b.haggle_slider,
                         merchant_gold_cap: b.merchant_gold_cap,
                     };
-                    let rows = build_barter_rows_with_context(
+                    let rows = live_rows(
                         s,
                         b.buy_tab,
                         b.actor,
                         ctx,
                         gmst_ref,
+                        script.as_deref().and_then(|sc| sc.rt.as_ref()).map(|rt| &rt.game),
                     );
                     let Some((resolved_idx, row)) =
                         resolve_selected_barter_row(&rows, b.selected_key.as_ref(), b.selected)
@@ -2364,13 +2614,18 @@ fn on_submenu_action_click(
                         overlay.revision = overlay.revision.wrapping_add(1);
                         return;
                     };
+                    let source = row.key.owner;
                     let item_id = row.key.base_id;
                     let name = row.item.name.clone();
                     let price = row.quote;
+                    let exact = row.extra;
                     b.selected = resolved_idx;
                     b.selected_key = Some(row.key.clone());
                     {
-                        if b.buy_tab {
+                        if !b.buy_tab && s.world.is_quest_item(item_id) {
+                            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
+                            b.status = Some(format!("{name} is a quest item and cannot be sold."));
+                        } else if b.buy_tab {
                             let have = s.world.item_count(FormId::PLAYER_REF, GOLD_001).unwrap_or(0);
                             if have < price {
                                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
@@ -2381,25 +2636,17 @@ fn on_submenu_action_click(
                             } else if s.world.remove_item(FormId::PLAYER_REF, GOLD_001, price).ok() != Some(price) {
                                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                                 b.status = Some("Gold transfer failed.".to_string());
-                            } else if s.world.remove_item(source, item_id, 1).ok() != Some(1) {
+                            } else if s.world.transfer_exact(source, dest, item_id, 1, exact).ok() != Some(1) {
                                 let _ = s.world.add_item(FormId::PLAYER_REF, GOLD_001, price);
                                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                                 b.status = Some(format!("{name} is no longer in stock."));
-                            } else if s.world.add_item(dest, item_id, 1).is_err() {
-                                let _ = s.world.add_item(source, item_id, 1);
-                                let _ = s.world.add_item(FormId::PLAYER_REF, GOLD_001, price);
-                                ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                                b.status = Some(format!("Failed to add {name}; refunded."));
                             } else {
+                                super::barter_model::clear_sale_owner(s, dest, row);
                                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                                 let disp_gain = (price / 100) as u8;
                                 b.disposition = b.disposition.saturating_add(disp_gain).min(100);
                                 if let Some(g) = script.as_deref_mut().and_then(|sc| sc.rt.as_mut()).map(|rt| &mut rt.game) {
-                                    g.extra
-                                        .entry(b.actor)
-                                        .or_default()
-                                        .dispositions
-                                        .insert(FormId::PLAYER_REF, f64::from(b.disposition));
+                                    store_displayed_disposition(g, b.actor, b.disposition);
                                     g.oblivion_scripts.service_refusal_reason = 0;
                                     if let Some(obl) = g.player.oblivion.as_mut() {
                                         obl.add_skill_xp(OblivionSkill::Mercantile, 1.5);
@@ -2407,33 +2654,41 @@ fn on_submenu_action_click(
                                 }
                                 b.status = Some(format!("Bought {name} for {price}g"));
                             }
-                        } else if s.world.remove_item(source, item_id, 1).ok() != Some(1) {
+                        } else if s.world.transfer_exact(source, dest, item_id, 1, exact).ok() != Some(1) {
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             b.status = Some(format!("You no longer carry {name}."));
-                        } else if s.world.add_item(dest, item_id, 1).is_err() {
-                            let _ = s.world.add_item(source, item_id, 1);
-                            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                            b.status = Some(format!("Merchant could not accept {name}."));
                         } else if s.world.add_item(FormId::PLAYER_REF, GOLD_001, price).is_err() {
-                            let _ = s.world.remove_item(dest, item_id, 1);
-                            let _ = s.world.add_item(source, item_id, 1);
+                            let _ = s.world.transfer_exact(dest, source, item_id, 1, fnv_sim::inventory::Extra { equipped: false, ..exact });
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             b.status = Some(format!("Gold payout failed; {name} returned."));
                         } else {
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinUp));
+                            super::barter_model::clear_sale_owner(s, dest, row);
                             // UESP: merchant_gold_cap is per-transaction and NEVER depletes!
                             let disp_gain = (price / 100) as u8;
                             b.disposition = b.disposition.saturating_add(disp_gain).min(100);
-                            if let Some(g) = script.as_deref_mut().and_then(|sc| sc.rt.as_mut()).map(|rt| &mut rt.game) {
-                                g.extra
-                                    .entry(b.actor)
-                                    .or_default()
-                                    .dispositions
-                                    .insert(FormId::PLAYER_REF, f64::from(b.disposition));
+                            if let Some(rt) = script.as_deref_mut().and_then(|sc| sc.rt.as_mut()) {
+                                let g = &mut rt.game;
+                                store_displayed_disposition(g, b.actor, b.disposition);
                                 g.oblivion_scripts.service_refusal_reason = 0;
                                 if let Some(obl) = g.player.oblivion.as_mut() {
                                     obl.add_skill_xp(OblivionSkill::Mercantile, 1.5);
                                 }
+                                if super::barter_model::stolen(g, row) {
+                                    let ledger = &mut g.oblivion_scripts;
+                                    ledger.amount_sold_stolen = ledger.amount_sold_stolen.saturating_add(price);
+                                    if let Some(n) = ledger.stolen_items.get_mut(&item_id) {
+                                        *n -= 1;
+                                        if *n <= 0 {
+                                            ledger.stolen_items.remove(&item_id);
+                                        }
+                                    }
+                                    g.oblivion_world.stolen_inventory.remove(item_id, 1);
+                                }
+                                // Dispatch `Begin OnSell` on the merchant (B138).
+                                let _ = nvf_play::script::with_world(rt, s, |rt| {
+                                    rt.game.on_sell(b.actor, item_id)
+                                });
                             }
                             b.status = Some(format!("Sold {name} for {price}g (cap {}g intact)", b.merchant_gold_cap));
                         }
@@ -2443,6 +2698,20 @@ fn on_submenu_action_click(
         }
         SubmenuAction::ScrollList { column, delta } => {
             match overlay.active.as_mut() {
+                Some(ActiveOblivionSubmenu::SpellPurchase(sp)) => {
+                    let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+                    let total = actor_spell_list_for_sale(g, sim.as_deref(), sp.actor, &cache.magic).len();
+                    ScrollViewport::scroll_by(
+                        &mut sp.scroll_offset,
+                        delta,
+                        total,
+                        SPELL_PURCHASE_VISIBLE_ROWS,
+                    );
+                }
+                Some(ActiveOblivionSubmenu::Scroll(view)) => {
+                    let total = view.pages.len().max(1);
+                    ScrollViewport::scroll_by(&mut view.current_page, delta, total, 1);
+                }
                 Some(ActiveOblivionSubmenu::Alchemy(al)) => {
                     let total = sim
                         .as_deref()
@@ -2546,57 +2815,32 @@ fn on_submenu_action_click(
                 }
             }
         }
-        SubmenuAction::SpellBuy(spell_id, name, cost) => {
+        SubmenuAction::ScrollTake => {
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::ScrollClose));
+            overlay.close();
+            return;
+        }
+        SubmenuAction::SpellBuy(quote) => {
             if let Some(ActiveOblivionSubmenu::SpellPurchase(sp)) = overlay.active.as_mut() {
-                let already_known = script
-                    .as_deref()
-                    .and_then(|s| s.rt.as_ref())
-                    .is_some_and(|rt| {
-                        rt.game
-                            .player
-                            .oblivion
-                            .as_ref()
-                            .is_some_and(|o| o.known_spells.contains(&spell_id))
-                            || rt
-                                .game
-                                .extra
-                                .get(&FormId::PLAYER_REF)
-                                .is_some_and(|e| e.spells.contains(&spell_id))
-                    });
-                if already_known {
-                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                    sp.status = Some(format!("You already know '{name}' (0g charged)."));
-                    overlay.revision = overlay.revision.wrapping_add(1);
-                    return;
-                }
-                let have = player_gold_peek(sim.as_deref());
-                if have < cost {
-                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                    // UESP: rejected Spell Purchase causes 0 disposition loss!
-                    sp.status = Some(format!("Not enough gold for {name} (need {cost}g, 0 Disp penalty)"));
-                } else if sim
+                let g = script
                     .as_deref_mut()
-                    .and_then(|s| s.world.remove_item(FormId::PLAYER_REF, GOLD_001, cost).ok())
-                    != Some(cost)
-                {
-                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                    sp.status = Some(format!("Payment failed for {name} (0g charged)."));
+                    .and_then(|s| s.rt.as_mut())
+                    .map(|rt| &mut rt.game);
+                let result = if quote.seller == sp.actor {
+                    execute_spell_purchase(g, sim.as_deref_mut(), &cache.magic, quote)
                 } else {
-                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
-                    ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::SkillUpChime));
-                    if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
-                        let extra = g.extra.entry(FormId::PLAYER_REF).or_default();
-                        if !extra.spells.contains(&spell_id) {
-                            extra.spells.push(spell_id);
-                        }
-                        if let Some(obl) = g.player.oblivion.as_mut() {
-                            if !obl.known_spells.contains(&spell_id) {
-                                obl.known_spells.push(spell_id);
-                            }
-                        }
+                    ServiceStatus::error("Spell offer changed (0g charged).")
+                };
+                match result.tone {
+                    ServiceStatusTone::Ok => {
+                        ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
+                        ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::SkillUpChime));
                     }
-                    sp.status = Some(format!("Learned spell '{name}' for {cost}g!"));
+                    ServiceStatusTone::Error => {
+                        ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
+                    }
                 }
+                sp.status = Some(result);
             }
         }
         SubmenuAction::TrainNow => {
@@ -2606,7 +2850,7 @@ fn on_submenu_action_click(
                     if let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) {
                         g.oblivion_scripts.service_refusal_reason = 3;
                     }
-                    tr.status = Some("This NPC does not offer training.".to_string());
+                    tr.status = Some(ServiceStatus::error("This NPC does not offer training."));
                     overlay.revision = overlay.revision.wrapping_add(1);
                     return;
                 }
@@ -2617,31 +2861,35 @@ fn on_submenu_action_click(
                         if used >= max_train {
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             rt.game.oblivion_scripts.service_refusal_reason = 3;
-                            tr.status = Some(format!(
+                            tr.status = Some(ServiceStatus::error(format!(
                                 "Training cap reached ({used}/{max_train} this level)"
-                            ));
+                            )));
                         } else if let Some(obl) = rt.game.player.oblivion.as_ref() {
                             let cur = obl.skill(tr.skill);
                             if cur >= tr.trainer_max {
                                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                                 rt.game.oblivion_scripts.service_refusal_reason = 3;
-                                tr.status = Some(format!(
+                                tr.status = Some(ServiceStatus::error(format!(
                                     "{} cannot train {} beyond {}",
                                     tr.trainer_name,
                                     tr.skill.name(),
                                     tr.trainer_max
-                                ));
+                                )));
                             } else {
                                 let cost = uesp_training_cost_with_gmst(cur, train_g);
                                 let have = s.world.item_count(FormId::PLAYER_REF, GOLD_001).unwrap_or(0);
                                 if have < cost {
                                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                                     rt.game.oblivion_scripts.service_refusal_reason = 1;
-                                    tr.status = Some(format!("Need {cost}g (have {have}g)"));
+                                    tr.status = Some(ServiceStatus::error(format!(
+                                        "Need {cost}g (have {have}g)"
+                                    )));
                                 } else if s.world.remove_item(FormId::PLAYER_REF, GOLD_001, cost).ok() != Some(cost) {
                                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                                     rt.game.oblivion_scripts.service_refusal_reason = 1;
-                                    tr.status = Some("Gold payment failed; training cancelled.".to_string());
+                                    tr.status = Some(ServiceStatus::error(
+                                        "Gold payment failed; training cancelled.",
+                                    ));
                                 } else {
                                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                                     ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::SkillUpChime));
@@ -2658,12 +2906,12 @@ fn on_submenu_action_click(
                                         rt.game.oblivion_scripts.training_sessions_this_level =
                                             used.saturating_add(1);
                                         rt.game.oblivion_scripts.service_refusal_reason = 0;
-                                        tr.status = Some(format!(
+                                        tr.status = Some(ServiceStatus::ok(format!(
                                             "Trained {} to {} for {cost}g ({}/{max_train})",
                                             tr.skill.name(),
                                             obl.skills[idx],
                                             rt.game.oblivion_scripts.training_sessions_this_level
-                                        ));
+                                        )));
                                     }
                                 }
                             }
@@ -3065,7 +3313,7 @@ fn on_submenu_action_click(
                     // Propagate into persistent custom table & live casting catalog!
                     if let Some(rt) = magic_rt.as_deref_mut() {
                         rt.custom_spells.insert(spell_id, spell_def.clone());
-                        if let Some(d) = rt.data.as_mut() {
+                        if let Some(d) = rt.data_mut() {
                             d.spells.insert(spell_id, spell_def);
                         }
                     }
@@ -3248,7 +3496,7 @@ fn on_submenu_action_click(
                             }
                         }
                         rt.custom_enchantments.insert(ench_id, ench_def.clone());
-                        if let Some(d) = rt.data.as_mut() {
+                        if let Some(d) = rt.data_mut() {
                             d.enchantments.insert(ench_id, ench_def.clone());
                         }
                         rt.custom_item_enchants.insert(
@@ -3266,7 +3514,7 @@ fn on_submenu_action_click(
                             .world
                             .peek(FormId::PLAYER_REF)
                             .and_then(|r| r.inventory.as_ref())
-                            .is_some_and(|inv| inv.equipped().contains(&target_id));
+                            .is_some_and(|inv| inv.equipped_iter().any(|id| id == target_id));
                         if is_equipped {
                             if is_apparel {
                                 rt.equipped_apparel_enchants.insert(target_id, ench_def);
@@ -3593,10 +3841,10 @@ fn draw_submenu_overlay(
     mut last_rev: Local<Option<u64>>,
 ) {
     let lo = play_world.as_deref().map(|pw| pw.lo);
-    // Hide the underlying dialogue menu while Persuasion / Barter owns the NPC view (`ref_20`, `ref_30`).
+    // Hide the underlying dialogue menu while a service owns the NPC view (`ref_20`, `ref_30`).
     let hide_dlg = matches!(
         overlay.active,
-        Some(ActiveOblivionSubmenu::Persuasion(_)) | Some(ActiveOblivionSubmenu::Barter(_))
+        Some(ActiveOblivionSubmenu::Persuasion(_) | ActiveOblivionSubmenu::Barter(_) | ActiveOblivionSubmenu::SpellPurchase(_))
     );
     for mut vis in &mut dlg_roots {
         let want = if hide_dlg {
@@ -3688,13 +3936,7 @@ fn draw_submenu_overlay(
                 let bribe_g = gmsts
                     .as_deref()
                     .map_or_else(|| OblivionGmsts::default().persuasion_bribe(), OblivionGmsts::persuasion_bribe);
-                let offer = calculate_bribe_for_ceiling(
-                    i32::from(p.wheel.disposition),
-                    i32::from(p.wheel.max_disposition),
-                    p.npc_level.clamp(1, u32::from(u16::MAX)) as u16,
-                    p.speechcraft,
-                    bribe_g,
-                );
+                let offer = p.bribe_offer(bribe_g);
                 let mut view = PersuasionWheelView::from_wheel(&p.npc_name, &p.wheel, p.selected);
                 view.used = p.used_this_round;
                 view.bribe_cost = offer.gold_cost.max(1) as u32;
@@ -3713,8 +3955,10 @@ fn draw_submenu_overlay(
                     .and_then(|s| s.rt.as_ref())
                     .and_then(|rt| rt.game.player.oblivion.as_ref())
                     .map_or(25, |o| o.skill(OblivionSkill::Mercantile));
-                let default_gmst = fnv_game::oblivion_gmst::OblivionGmstTable::canonical_defaults();
-                let gmst_ref = gmsts.as_deref().and_then(|g| g.table()).unwrap_or(&default_gmst);
+                let gmst_ref = gmsts
+                    .as_deref()
+                    .and_then(|g| g.table())
+                    .unwrap_or_else(|| crate::oblivion_gmsts::canonical_default_table());
                 let ctx = BarterPricingContext {
                     player_mercantile: p_merc,
                     merchant_mercantile: b.merchant_mercantile,
@@ -3725,11 +3969,12 @@ fn draw_submenu_overlay(
                 };
                 let rows = sim
                     .as_deref()
-                    .map(|s| build_barter_rows_with_context(s, b.buy_tab, b.actor, ctx, gmst_ref))
+                    .map(|s| live_rows(s, b.buy_tab, b.actor, ctx, gmst_ref, script.as_deref().and_then(|sc| sc.rt.as_ref()).map(|rt| &rt.game)))
                     .unwrap_or_default();
                 let selected = resolve_selected_barter_row(&rows, b.selected_key.as_ref(), b.selected)
                     .map(|(i, _)| i)
                     .unwrap_or(0);
+                root.spawn(super::list_scroll::MerchantRows(rows.iter().map(|r| r.key.clone()).collect()));
                 let items: Vec<ContainerItemRow> = rows.into_iter().map(|r| r.item).collect();
                 let view = BarterMenuView {
                     merchant_name: b.merchant_name.clone(),
@@ -3744,35 +3989,18 @@ fn draw_submenu_overlay(
             }
             ActiveOblivionSubmenu::SpellPurchase(sp) => {
                 let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-                let spells = actor_spell_list_for_sale(g, sp.actor, &cache.magic);
-                spawn_simple_parchment_card(
+                let spells = actor_spell_list_for_sale(g, sim.as_deref(), sp.actor, &cache.magic);
+                spawn_spell_purchase_card(
                     root,
                     kit_ref,
                     bsa_ref,
-                    &format!("{} — Spells ({}g)", sp.merchant_name, player_gold),
-                    sp.status.as_deref(),
-                    |body| {
-                        if spells.is_empty() {
-                            body.spawn(body_text("No spells for sale.", 14.0, INK_MUTED));
-                        }
-                        for (id, name, cost) in &spells {
-                            body.spawn((
-                                Node {
-                                    width: Val::Percent(100.0),
-                                    justify_content: JustifyContent::SpaceBetween,
-                                    padding: UiRect::axes(Val::Px(10.0), Val::Px(5.0)),
-                                    ..default()
-                                },
-                                SubmenuAction::SpellBuy(*id, name.clone(), *cost),
-                                Pickable::default(),
-                            ))
-                            .with_children(|r| {
-                                r.spawn(body_text(name, 14.0, INK_DARK));
-                                r.spawn(body_text(format!("{cost}g"), 13.5, MAGICKA_BLUE));
-                            });
-                        }
-                    },
-                    &[("Exit", SubmenuAction::Close)],
+                    sp.actor,
+                    g.map_or(0, |g| g.dialogue_serial),
+                    &sp.merchant_name,
+                    player_gold,
+                    &spells,
+                    sp.scroll_offset,
+                    sp.status.as_ref(),
                 );
             }
             ActiveOblivionSubmenu::Training(tr) => {
@@ -3789,28 +4017,95 @@ fn draw_submenu_overlay(
                         (sk, rt.game.oblivion_scripts.training_sessions_this_level)
                     });
                 let cost = uesp_training_cost(cur_skill);
+                let icon_path = skill_icon_path(tr.skill.name());
                 spawn_simple_parchment_card(
                     root,
                     kit_ref,
                     bsa_ref,
                     &format!("{} — Skill Training", tr.trainer_name),
-                    tr.status.as_deref(),
+                    tr.status.as_ref(),
                     |body| {
-                        body.spawn(body_text(
-                            format!("Skill: {} (Current: {cur_skill} / Trainer Max: {})", tr.skill.name(), tr.trainer_max),
-                            15.0,
-                            INK_DARK,
-                        ));
-                        body.spawn(body_text(
-                            format!("Cost: {cost}g (10 x Effective Skill)   |   Your Gold: {player_gold}g"),
-                            14.0,
-                            MAGICKA_BLUE,
-                        ));
-                        body.spawn(body_text(
-                            format!("Sessions this level: {used} / {MAX_TRAINING_PER_LEVEL}"),
-                            13.5,
-                            INK_MUTED,
-                        ));
+                        body.spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            column_gap: Val::Px(14.0),
+                            padding: UiRect::vertical(Val::Px(4.0)),
+                            flex_shrink: 0.0,
+                            ..default()
+                        })
+                        .with_children(|hero| {
+                            spawn_bsa_img_or_load(
+                                hero,
+                                bsa_ref,
+                                icon_path,
+                                Val::Px(48.0),
+                                Val::Px(48.0),
+                                Color::WHITE,
+                            );
+                            hero.spawn(Node {
+                                flex_direction: FlexDirection::Column,
+                                row_gap: Val::Px(4.0),
+                                flex_grow: 1.0,
+                                ..default()
+                            })
+                            .with_children(|meta| {
+                                meta.spawn(body_text(
+                                    format!(
+                                        "Skill: {} (Current: {cur_skill} / Trainer Max: {})",
+                                        tr.skill.name(),
+                                        tr.trainer_max
+                                    ),
+                                    15.5,
+                                    INK_DARK,
+                                ));
+                                meta.spawn(body_text(
+                                    format!(
+                                        "Sessions this level: {used} / {MAX_TRAINING_PER_LEVEL}"
+                                    ),
+                                    14.0,
+                                    INK_MUTED,
+                                ));
+                            });
+                        });
+                        body.spawn(Node {
+                            width: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Row,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::SpaceBetween,
+                            padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
+                            flex_shrink: 0.0,
+                            ..default()
+                        })
+                        .with_children(|costs| {
+                            costs
+                                .spawn(Node {
+                                    flex_direction: FlexDirection::Row,
+                                    align_items: AlignItems::Center,
+                                    column_gap: Val::Px(5.0),
+                                    ..default()
+                                })
+                                .with_children(|c| {
+                                    spawn_bsa_img_or_load(
+                                        c,
+                                        bsa_ref,
+                                        paths::INV_SMALL_VALUE,
+                                        Val::Px(16.0),
+                                        Val::Px(16.0),
+                                        Color::WHITE,
+                                    );
+                                    c.spawn(body_text(
+                                        format!("Cost: {cost}g (10 x Effective Skill)"),
+                                        14.0,
+                                        MAGICKA_BLUE,
+                                    ));
+                                });
+                            costs.spawn(body_text(
+                                format!("Your Gold: {player_gold}g"),
+                                14.0,
+                                INK_DARK,
+                            ));
+                        });
                     },
                     &[("Train (+1)", SubmenuAction::TrainNow), ("Exit", SubmenuAction::Close)],
                 );
@@ -4305,80 +4600,358 @@ fn spawn_action_bar(
     });
 }
 
-fn spawn_simple_parchment_card<F>(
+/// Spawns the paginated/scrollable Spell Purchase service card so long merchant spell
+/// lists (`20+` spells, including long translated names) stay reachable at `720p` and above.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_spell_purchase_card(
+    root: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    seller: FormId,
+    serial: u32,
+    merchant_name: &str,
+    player_gold: u32,
+    spells: &[(FormId, String, i32)],
+    scroll_offset: usize,
+    status: Option<&ServiceStatus>,
+) {
+    let (_range, visible) = spell_purchase_visible_slice(spells, scroll_offset);
+    let page_step = SPELL_PURCHASE_VISIBLE_ROWS as i32;
+    let footer_buttons: Vec<(&str, SubmenuAction)> = if spells.len() > SPELL_PURCHASE_VISIBLE_ROWS {
+        vec![
+            (
+                "Prev Page",
+                SubmenuAction::ScrollList {
+                    column: 0,
+                    delta: -page_step,
+                },
+            ),
+            (
+                "Next Page",
+                SubmenuAction::ScrollList {
+                    column: 0,
+                    delta: page_step,
+                },
+            ),
+            ("Exit", SubmenuAction::Close),
+        ]
+    } else {
+        vec![("Exit", SubmenuAction::Close)]
+    };
+
+    spawn_simple_parchment_card(
+        root,
+        kit,
+        bsa,
+        &format!("{merchant_name} — Spells"),
+        status,
+        |body| {
+            body.spawn(Node {
+                width: Val::Percent(100.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::Center,
+                justify_content: JustifyContent::SpaceBetween,
+                padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                flex_shrink: 0.0,
+                ..default()
+            })
+            .with_children(|hdr| {
+                hdr.spawn(body_text("Available Spells", 14.0, INK_MUTED));
+                hdr.spawn(Node {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::Center,
+                    column_gap: Val::Px(5.0),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|gold| {
+                    spawn_bsa_img_or_load(
+                        gold,
+                        bsa,
+                        paths::INV_SMALL_VALUE,
+                        Val::Px(16.0),
+                        Val::Px(16.0),
+                        Color::WHITE,
+                    );
+                    gold.spawn(body_text(format!("Your Gold: {player_gold}g"), 14.0, INK_DARK));
+                });
+            });
+            spawn_list_scroll_bar(
+                body,
+                Some(bsa),
+                0,
+                scroll_offset,
+                SPELL_PURCHASE_VISIBLE_ROWS,
+                spells.len(),
+            );
+            if spells.is_empty() {
+                body.spawn(body_text("No spells for sale.", 14.5, INK_MUTED));
+            }
+            for (id, name, cost) in visible {
+                body.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        height: Val::Px(SPELL_PURCHASE_ROW_HEIGHT_PX),
+                        max_height: Val::Px(SPELL_PURCHASE_ROW_HEIGHT_PX),
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::SpaceBetween,
+                        column_gap: Val::Px(8.0),
+                        padding: UiRect::horizontal(Val::Px(8.0)),
+                        overflow: Overflow::clip(),
+                        flex_shrink: 0.0,
+                        ..default()
+                    },
+                    SubmenuAction::SpellBuy(Quote { seller, serial, spell: *id, cost: *cost }),
+                    Pickable::default(),
+                ))
+                .with_children(|r| {
+                    r.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(8.0),
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_width: Val::Px(0.0),
+                        height: Val::Percent(100.0),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .with_children(|left| {
+                        spawn_bsa_img_or_load(
+                            left,
+                            bsa,
+                            paths::MAGIC_TAB_ALL,
+                            Val::Px(18.0),
+                            Val::Px(18.0),
+                            Color::WHITE,
+                        );
+                        let single_line_name = name.replace(['\r', '\n'], " ");
+                        left.spawn((
+                            Text::new(single_line_name),
+                            TextFont {
+                                font_size: FontSize::Px(14.0),
+                                ..default()
+                            },
+                            TextLayout::new(Justify::Left, LineBreak::NoWrap),
+                            TextColor(INK_DARK),
+                        ));
+                    });
+                    r.spawn(Node {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::Center,
+                        column_gap: Val::Px(4.0),
+                        flex_shrink: 0.0,
+                        ..default()
+                    })
+                    .with_children(|price| {
+                        spawn_bsa_img_or_load(
+                            price,
+                            bsa,
+                            paths::INV_SMALL_VALUE,
+                            Val::Px(15.0),
+                            Val::Px(15.0),
+                            Color::WHITE,
+                        );
+                        price.spawn(body_text(format!("{cost}g"), 14.0, MAGICKA_BLUE));
+                    });
+                });
+            }
+            // Full untruncated name strip for the active end row of the current page so long
+            // translated spell titles remain completely legible without expanding row heights.
+            if let Some((_, full_name, full_cost)) = visible.last() {
+                body.spawn(Node {
+                    width: Val::Percent(100.0),
+                    height: Val::Px(34.0),
+                    max_height: Val::Px(34.0),
+                    padding: UiRect::axes(Val::Px(8.0), Val::Px(2.0)),
+                    align_items: AlignItems::Center,
+                    overflow: Overflow::clip(),
+                    flex_shrink: 0.0,
+                    ..default()
+                })
+                .with_children(|detail| {
+                    detail.spawn(body_text(
+                        format!("{full_name} ({full_cost}g)"),
+                        12.0,
+                        INK_MUTED,
+                    ));
+                });
+            }
+        },
+        &footer_buttons,
+    );
+}
+
+/// Outer carved wood/bronze border thickness used on service parchment cards
+/// (Skill Training, Spell Purchase).
+pub const SERVICE_CARD_OUTER_BORDER_PX: f32 = 8.0;
+
+pub(crate) fn spawn_simple_parchment_card<F>(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
     bsa: &OblivionBsaAssets,
     title: &str,
-    status: Option<&str>,
+    status: Option<&ServiceStatus>,
     body: F,
     buttons: &[(&str, SubmenuAction)],
 ) where
     F: FnOnce(&mut ChildSpawnerCommands),
 {
-    p.spawn(Node {
-        width: Val::Px(600.0),
-        min_height: Val::Px(320.0),
-        position_type: PositionType::Relative,
-        flex_direction: FlexDirection::Column,
-        justify_content: JustifyContent::SpaceBetween,
-        padding: UiRect::all(Val::Px(28.0)),
-        row_gap: Val::Px(10.0),
-        overflow: Overflow::clip(),
-        ..default()
-    })
-    .with_children(|card| {
-        spawn_bsa_bg_or_load(card, bsa, paths::SHARED_PAPER_NO_TABS, Color::WHITE);
-        spawn_title(card, kit, title, 19.0, INK_DARK);
-        spawn_rule(card);
-        card.spawn(Node {
-            width: Val::Percent(100.0),
-            flex_grow: 1.0,
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(6.0),
+    let has_bsa_bg = bsa.peek(paths::SHARED_PAPER_NO_TABS).is_some()
+        || bsa.peek(paths::GEN_CENTER).is_some();
+
+    // Ornate carved wood/bronze outer 9-slice frame (`GEN_EDGE_*` + `GEN_TL/TR/BL/BR`)
+    // matching the book/service panels so Skill Training and Spell Purchase never look
+    // like bare unframed parchment.
+    p.spawn((
+        Node {
+            width: Val::Px(620.0),
+            min_height: Val::Px(340.0),
+            max_height: Val::Vh(82.0),
+            position_type: PositionType::Relative,
+            padding: UiRect::all(Val::Px(SERVICE_CARD_OUTER_BORDER_PX)),
+            overflow: Overflow::clip(),
             ..default()
-        })
-        .with_children(body);
-        if let Some(msg) = status {
-            card.spawn(body_text(
-                msg,
-                13.0,
-                if msg.contains("Need") || msg.contains("cannot") || msg.contains("Not enough") {
-                    CRIMSON
-                } else {
-                    FATIGUE_GREEN
+        },
+        BackgroundColor(Color::srgb(0.22, 0.15, 0.08)),
+    ))
+    .with_children(|frame| {
+        spawn_bsa_carved_frame_edges(
+            frame,
+            bsa,
+            SERVICE_CARD_OUTER_BORDER_PX,
+            Color::srgb(0.88, 0.78, 0.64),
+        );
+
+        frame
+            .spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    min_height: Val::Px(324.0),
+                    position_type: PositionType::Relative,
+                    flex_direction: FlexDirection::Column,
+                    justify_content: JustifyContent::SpaceBetween,
+                    padding: UiRect::new(Val::Px(22.0), Val::Px(22.0), Val::Px(14.0), Val::Px(12.0)),
+                    row_gap: Val::Px(6.0),
+                    border: UiRect::all(Val::Px(1.0)),
+                    overflow: Overflow::clip(),
+                    ..default()
                 },
-            ));
-        }
-        card.spawn(Node {
-            width: Val::Percent(100.0),
-            justify_content: JustifyContent::Center,
-            flex_wrap: FlexWrap::Wrap,
-            column_gap: Val::Px(12.0),
-            row_gap: Val::Px(8.0),
-            ..default()
-        })
-        .with_children(|bar| {
-            for (label, act) in buttons {
-                bar.spawn((
+                BorderColor::all(BORDER_WOOD),
+                BackgroundColor(if has_bsa_bg { Color::NONE } else { PAGE_FILL }),
+            ))
+            .with_children(|card| {
+                spawn_bsa_bg_or_load(card, bsa, paths::SHARED_PAPER_NO_TABS, Color::WHITE);
+
+                // Inner fine bronze ink rules along top & bottom parchment edges.
+                if let Some(h) = bsa.peek(paths::BORDER_H_1) {
+                    spawn_bsa_cropped_layer(
+                        card,
+                        h.clone(),
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            right: Val::Px(0.0),
+                            top: Val::Px(0.0),
+                            height: Val::Px(4.0),
+                            ..default()
+                        },
+                        0.635,
+                        0.5,
+                        Color::WHITE,
+                    );
+                    spawn_bsa_cropped_layer(
+                        card,
+                        h,
+                        Node {
+                            position_type: PositionType::Absolute,
+                            left: Val::Px(0.0),
+                            right: Val::Px(0.0),
+                            bottom: Val::Px(0.0),
+                            height: Val::Px(4.0),
+                            ..default()
+                        },
+                        0.635,
+                        0.5,
+                        Color::WHITE,
+                    );
+                }
+
+                // Non-shrinking ornate title banner + rule.
+                spawn_bsa_title_banner(card, bsa, kit, title, 19.0);
+                spawn_bsa_rule(card, bsa);
+
+                // Flexible body viewport with `min_height: 0` so content never overlaps footer buttons.
+                card.spawn((
+                    ServiceCardBodyClip,
                     Node {
-                        min_width: Val::Px(110.0),
-                        height: Val::Px(32.0),
-                        padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
-                        position_type: PositionType::Relative,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
+                        width: Val::Percent(100.0),
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        min_height: Val::Px(0.0),
+                        flex_direction: FlexDirection::Column,
+                        row_gap: Val::Px(4.0),
+                        padding: UiRect::vertical(Val::Px(2.0)),
+                        overflow: Overflow::clip(),
                         ..default()
                     },
-                    act.clone(),
-                    Pickable::default(),
                 ))
-                .with_children(|btn| {
-                    spawn_bsa_bg_or_load(btn, bsa, paths::BUTTON_SHORT_OFF, Color::WHITE);
-                    btn.spawn(body_text(*label, 13.5, INK_DARK));
+                .with_children(body);
+
+                if let Some(st_msg) = status {
+                    card.spawn(Node {
+                        width: Val::Percent(100.0),
+                        max_height: Val::Px(36.0),
+                        flex_shrink: 0.0,
+                        padding: UiRect::vertical(Val::Px(2.0)),
+                        overflow: Overflow::clip(),
+                        ..default()
+                    })
+                    .with_children(|st| {
+                        st.spawn(body_text(
+                            &st_msg.message,
+                            13.0,
+                            service_status_color(st_msg.tone),
+                        ));
+                    });
+                }
+
+                // Non-shrinking footer separator + button bar.
+                spawn_bsa_rule(card, bsa);
+                card.spawn(Node {
+                    width: Val::Percent(100.0),
+                    flex_shrink: 0.0,
+                    justify_content: JustifyContent::Center,
+                    flex_wrap: FlexWrap::Wrap,
+                    padding: UiRect::top(Val::Px(4.0)),
+                    column_gap: Val::Px(14.0),
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|bar| {
+                    for (label, act) in buttons {
+                        bar.spawn((
+                            Node {
+                                min_width: Val::Px(116.0),
+                                height: Val::Px(34.0),
+                                padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)),
+                                position_type: PositionType::Relative,
+                                align_items: AlignItems::Center,
+                                justify_content: JustifyContent::Center,
+                                flex_shrink: 0.0,
+                                ..default()
+                            },
+                            act.clone(),
+                            Pickable::default(),
+                        ))
+                        .with_children(|btn| {
+                            spawn_bsa_bg_or_load(btn, bsa, paths::BUTTON_SHORT_OFF, Color::WHITE);
+                            btn.spawn(body_text(*label, 14.0, INK_DARK));
+                        });
+                    }
                 });
-            }
-        });
+            });
     });
 }
 

@@ -290,7 +290,7 @@ pub(crate) fn sync_player_effects(
         let seen = a.covered.keys().filter(|e| player_mesh_seen(meshes.get(**e).ok()) && !shown.get(**e).is_ok_and(|v| !v.get())).count();
         let counts = (seen, a.covered.len());
         if a.camera_sees != Some(counts) {
-            info!("effect shader: {} on the player: the camera sees {} of {} covered meshes", a.shader.edid, counts.0, counts.1);
+            crate::__nvf_fast_log_info!("effect shader: {} on the player: the camera sees {} of {} covered meshes", a.shader.edid, counts.0, counts.1);
             a.camera_sees = Some(counts);
         }
     }
@@ -499,7 +499,7 @@ fn play(
             game.script_looks.end(serial);
         }
         st.ended += 1;
-        info!("effect shader: {} on {} ends ({why})", a.shader.edid, game.data.name(FormId(a.on)));
+        crate::__nvf_fast_log_info!("effect shader: {} on {} ends ({why})", a.shader.edid, game.data.name(FormId(a.on)));
     }
 
     // Starts.
@@ -512,7 +512,7 @@ fn play(
         let Some(s) = record else {
             // Not an EFSH: nothing to draw; a script's play is let go.
             if let Source::Script(serial) = k {
-                warn!("effect shader: {shader:08X} is not an effect shader");
+                crate::__nvf_fast_log_warn!("effect shader: {shader:08X} is not an effect shader");
                 game.script_looks.end(serial);
             }
             continue;
@@ -522,7 +522,7 @@ fn play(
             let a = &mut models;
             let image = a.textures.get(&path, true, &a.data, &mut a.images, a.formats.as_deref());
             if image.is_none() {
-                warn!("effect shader: {}: {what} texture {path} not found", s.edid);
+                crate::__nvf_fast_log_warn!("effect shader: {}: {what} texture {path} not found", s.edid);
             }
             image
         };
@@ -540,7 +540,7 @@ fn play(
         let until = duration.map(|d| (d as f32).max(s.cycle()));
         let hologram = fnv_game::functions::misc::hologram_colour(&game.data.load_order, Some(&s.edid), FormId(shader)).is_some();
         st.played += 1;
-        info!(
+        crate::__nvf_fast_log_info!(
             "effect shader: {} on {} ({}{}, {})",
             s.edid,
             game.data.name(FormId(on)),
@@ -572,12 +572,12 @@ fn play(
         let gone_refs: Vec<u32> = st.script_sets.keys().filter(|r| !sets.contains_key(r)).copied().collect();
         for r in gone_refs {
             st.script_sets.remove(&r);
-            info!("effect shaders by script on {}: none", game.data.name(FormId(r)));
+            crate::__nvf_fast_log_info!("effect shaders by script on {}: none", game.data.name(FormId(r)));
         }
         for (r, mut set) in sets {
             set.sort();
             if st.script_sets.get(&r) != Some(&set) {
-                info!("effect shaders by script on {}: {}", game.data.name(FormId(r)), set.join(", "));
+                crate::__nvf_fast_log_info!("effect shaders by script on {}: {}", game.data.name(FormId(r)), set.join(", "));
                 st.script_sets.insert(r, set);
             }
         }
@@ -677,7 +677,7 @@ fn play(
                 *holed_count += 1;
             }
             if first && !a.holed.is_empty() {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "effect shader: {} holes on {} meshes of {} ({}, {:.0} to {:.0} from {:.2} to {:.2} s, edge {:.1} units of ({}, {}, {}))",
                     a.shader.edid,
                     a.holed.len(),
@@ -752,10 +752,10 @@ fn play(
                 if a.addons.is_empty() {
                     // Nothing to put on (no DEBR, or none of its models loads): do not try again.
                     a.shader.addons = None;
-                    warn!("effect shader: {}: no add-on model of DEBR {:08X} could be drawn", a.shader.edid, ad.debris);
+                    crate::__nvf_fast_log_warn!("effect shader: {}: no add-on model of DEBR {:08X} could be drawn", a.shader.edid, ad.debris);
                 } else {
                     *addon_count += a.addons.len() as u32;
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "effect shader: {} puts {} add-on models of DEBR {:08X} on {} ({} first; fade in {:.2} s, out {:.2} s, scale {:.2} to 1 over {:.2} s, to {:.2} over {:.2} s at the end)",
                         a.shader.edid,
                         a.addons.len(),
@@ -928,13 +928,13 @@ pub(crate) fn cover(
         let who = |on: u32| script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("0x{on:08X}"), |rt| rt.game.data.name(FormId(on)));
         if a.covered.len() != before && before == 0 && !a.covered.is_empty() {
             let with = a.covered.values().filter(|o| !o.is_empty()).count();
-            info!("effect shader: {} covers {} meshes of {} (overlays on {with}; none on {} blended or cut out, {} cloaked)", a.shader.edid, a.covered.len(), who(a.on), bare.0, bare.1);
+            crate::__nvf_fast_log_info!("effect shader: {} covers {} meshes of {} (overlays on {with}; none on {} blended or cut out, {} cloaked)", a.shader.edid, a.covered.len(), who(a.on), bare.0, bare.1);
         }
         // #3017: after this frame's coverage, so the count says whether the see-through
         // copy left the overlays on.
         if a.faded_by != a.logged_fade {
             let live: usize = a.covered.values().map(Vec::len).sum();
-            info!("effect shader: {} on {} fades with its actor to {:.2} ({live} overlays on {} meshes)", a.shader.edid, who(a.on), a.faded_by, a.covered.len());
+            crate::__nvf_fast_log_info!("effect shader: {} on {} fades with its actor to {:.2} ({live} overlays on {} meshes)", a.shader.edid, who(a.on), a.faded_by, a.covered.len());
             a.logged_fade = a.faded_by;
         }
     }
@@ -1119,7 +1119,7 @@ fn addons_leaving(mut commands: Commands, time: Res<Time>, mut st: ResMut<Shader
 fn actor_alpha(script: Option<Res<ScriptState>>, mut drawing: AlphaDrawing) {
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else { return };
     for (r, (a, n)) in drawing.sync(&rt.game.script_looks.alpha) {
-        info!("actor alpha: {} {a:.2} ({n} meshes)", rt.game.data.name(FormId(r)));
+        crate::__nvf_fast_log_info!("actor alpha: {} {a:.2} ({n} meshes)", rt.game.data.name(FormId(r)));
     }
 }
 
@@ -1177,7 +1177,7 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<Shaders>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "effect shaders summary: {} played, {} ended, {} overlays drawn, {} actor alpha changes, {} meshes given holes, {} add-on models",
         st.played, st.ended, st.overlays, st.alpha_calls, st.holed, st.addons
     );

@@ -1,0 +1,26 @@
+; Example configuration for d3d9_geom (copy beside built d3d9.dll in a private staging
+; copy of the game, or pass TES4_D3D9_GEOM_* environment variables instead).
+;
+; Fail-closed defaults: capture will NOT start (and will not consume capture.trigger)
+; unless out_dir resolves canonically outside the repository and game/DLL folders,
+; allowed_strides is explicitly configured, allowed_prim_types contains only permitted
+; triangle topologies (default 4,5,6), and require_decl=1 (mandatory).
+[d3d9_geom]
+; Required: set to a private directory outside the repository and game install:
+out_dir=
+; 0 = trigger manually via F11 or creating <out_dir>\capture.trigger
+capture_frame=0
+; 0 = keep running after capture; set >0 for unattended single-frame capture runs
+auto_exit_frame=0
+; Required fail-closed exact stride allowlist (48 = leaf cards, 72 = branch meshes).
+allowed_strides=48,72
+; Allowed D3DPRIMITIVETYPE values (defaults to 4,5,6: TRIANGLELIST/TRIANGLESTRIP/TRIANGLEFAN).
+allowed_prim_types=4,5,6
+; Minimum unique referenced vertices per draw.
+min_vertices=4
+; Mandatory fail-closed setting: 1 requires a validated single-stream POSITION0 declaration.
+require_decl=1
+; Maximum total CPU shadow buffer budget in MiB for 32-bit process safety (default 256).
+max_shadow_mb=256
+; Maximum transient staging/draw scratch memory in MiB per lock or draw (default 32).
+max_scratch_mb=32

@@ -32,7 +32,6 @@
 use crate::hud::HudView;
 use crate::tiles::vanilla::DrawnByTiles;
 use crate::interface::{at, bc_supported, letters_changed, plain_font, screen_face, set_text, texture, u, Face, Set};
-use crate::phys::cells::Space;
 use crate::phys::PhysState;
 use crate::reticle::crime_colour;
 use crate::script::{with_world, ScriptState};
@@ -44,7 +43,8 @@ use crate::vector_hud::{Decor, Decoration};
 use bevy::prelude::*;
 use fnv_game::radiation::{Exposure, WaterContact};
 use fnv_sim::FormId;
-use fnv_world::cell_of;
+mod water;
+pub use water::WaterPolicy;
 use nvf_assets::GameData;
 
 /// The level (rads a second) from which the counter plays its `B` and `C` bursts.
@@ -211,26 +211,18 @@ fn tell_water(phys: Option<Res<PhysState>>, d: Option<Res<PlayWorld>>, mut scrip
         if !c.swimming && c.feet[2] >= surface {
             return None;
         }
-        let ws = d.index.worldspaces.get(&phys.worldspace);
-        let water = match phys.space {
-            Space::Interior(id) => d.index.cells.get(&id).and_then(|cell| cell.water_type),
-            Space::Exterior => {
-                let cell = ws.and_then(|w| w.grid.get(&cell_of(c.feet[0], c.feet[1])));
-                cell.and_then(|id| d.index.cells.get(id)).and_then(|cell| cell.water_type)
-            }
-        }
-        .or(ws.and_then(|w| w.water))?;
-        Some(WaterContact { water: FormId(water), swimming: c.swimming })
+        let water = water::effective_water(d.index, phys.worldspace, phys.space, c.feet[0], c.feet[1])?;
+        Some(WaterContact { water, swimming: c.swimming })
     });
     if *last != contact {
         match contact {
-            Some(w) => info!(
+            Some(w) => crate::__nvf_fast_log_info!(
                 "radiation: the player is {} in water {}{}",
                 if w.swimming { "swimming" } else { "wading" },
                 rt.game.data.name(w.water),
                 rt.game.data.water_damage.get(&w.water).map(|d| format!(" (it causes {d:.0} damage a second)")).unwrap_or_default()
             ),
-            None if last.is_some() => info!("radiation: the player is out of the water"),
+            None if last.is_some() => crate::__nvf_fast_log_info!("radiation: the player is out of the water"),
             None => {}
         }
         *last = contact;
@@ -251,13 +243,13 @@ fn watch(time: Res<Time>, state: Res<State<PlayState>>, mut script: Option<ResMu
     // Explosion zones that faded since the last frame.
     let now: Vec<(u32, FormId)> = rt.game.radiation_zones().iter().map(|z| (z.serial, z.explosion)).collect();
     for &(serial, explosion) in log.zones.iter().filter(|(s, _)| !now.iter().any(|(n, _)| n == s)) {
-        info!("radiation: the zone of {} (#{serial}) has faded", rt.game.data.name(explosion));
+        crate::__nvf_fast_log_info!("radiation: the zone of {} (#{serial}) has faded", rt.game.data.name(explosion));
     }
     log.zones_left += now.iter().filter(|(s, _)| !log.zones.iter().any(|(o, _)| o == s)).count() as u32;
     log.zones = now;
     if e.water_hits > log.water_hits {
         if let Some(w) = e.water {
-            info!("radiation: water {} takes {:.0} health ({} hit(s) in all)", rt.game.data.name(w.water), e.water_damage, e.water_hits);
+            crate::__nvf_fast_log_info!("radiation: water {} takes {:.0} health ({} hit(s) in all)", rt.game.data.name(w.water), e.water_damage, e.water_hits);
         }
         log.water_hits = e.water_hits;
     }
@@ -267,8 +259,8 @@ fn watch(time: Res<Time>, state: Res<State<PlayState>>, mut script: Option<ResMu
     let key = (e.level > 0.0).then(|| (e.marker, e.zone, e.water.filter(|_| e.from_water > 0.0).map(|w| w.water), step));
     if key != log.shown {
         match key {
-            Some(_) => info!("radiation: level {:.1} rads/s ({}), taking {:.2}/s (Rad Resistance {:.0} %), rads {rads:.1}", e.level, source(&e, rt.game.data), e.rate, e.resist),
-            None => info!("radiation: out of radiation, rads {rads:.1}"),
+            Some(_) => crate::__nvf_fast_log_info!("radiation: level {:.1} rads/s ({}), taking {:.2}/s (Rad Resistance {:.0} %), rads {rads:.1}", e.level, source(&e, rt.game.data), e.rate, e.resist),
+            None => crate::__nvf_fast_log_info!("radiation: out of radiation, rads {rads:.1}"),
         }
         log.shown = key;
     }
@@ -308,9 +300,9 @@ fn geiger(
     let b = if *state.get() == PlayState::Playing && !script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.in_menu()) { band(level) } else { 0 };
     if b != log.band {
         if b > 0 {
-            info!("geiger: {} (level {level:.1})", SOUNDS[b - 1]);
+            crate::__nvf_fast_log_info!("geiger: {} (level {level:.1})", SOUNDS[b - 1]);
         } else {
-            info!("geiger: quiet");
+            crate::__nvf_fast_log_info!("geiger: quiet");
         }
         log.band = b;
         // A new band clicks at once.
@@ -477,7 +469,7 @@ fn summary(mut exit: MessageReader<AppExit>, log: Res<RadLog>) {
         return;
     }
     let start = log.rads_start.unwrap_or(0.0);
-    info!(
+    crate::__nvf_fast_log_info!(
         "radiation summary: {:.1} s in radiation, highest level {:.1} rads/s, rads {start:.1} -> {:.1} (+{:.1}), {} Geiger bursts, {} explosion zone(s), {} water hit(s)",
         log.seconds,
         log.max_level,

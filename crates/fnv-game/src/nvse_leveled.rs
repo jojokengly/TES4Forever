@@ -82,6 +82,7 @@ impl Game<'_> {
             entries: l.entries.iter().map(|e| (e.0, e.1)).collect(),
             counts: l.entries.iter().map(|e| e.2).collect(),
             flags: l.flags,
+            template: self.data.leveled_actors.get(&f).and_then(|d| d.template),
         })
     }
 
@@ -94,7 +95,7 @@ impl Game<'_> {
             self.actor_source_walks += 1;
         }
         let sources: Vec<_> = self.world.placed.refs.iter()
-            .filter(|(_, p)| matches!(&p.sig, b"ACHR" | b"ACRE"))
+            .filter(|(_, p)| self.data.inventory_actor(p))
             .filter(|(r, _)| include_generated || self.world.peek(**r).and_then(|s| s.inventory.as_ref()).is_none())
             .map(|(&r, p)| {
                 let source = self.template_source_id(p.base, r, |d| d.template_inventory).filter(|&id| id != p.base);

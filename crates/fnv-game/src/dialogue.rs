@@ -440,7 +440,7 @@ impl<'a> Game<'a> {
                 return Err(Blocked::QuestNotRunning(q));
             }
             if let Some(c) = data.quests.get(&q).map(|d| &d.conditions).filter(|c| !c.is_empty()) {
-                let r = self.eval_conditions(c, Some(speaker), listener, &format!("QUST {q} dialogue"));
+                let r = self.eval_conditions_with_speaker(c, Some(speaker), listener, &format!("QUST {q} dialogue"), Some(speaker));
                 if !crate::cond::combine_results(&r) {
                     return Err(Blocked::QuestConditions(q, r));
                 }
@@ -460,7 +460,7 @@ impl<'a> Game<'a> {
                 return Err(Blocked::VoiceType);
             }
         }
-        let r = self.eval_conditions(&def.conditions, Some(speaker), listener, &format!("INFO {info}"));
+        let r = self.eval_conditions_with_speaker(&def.conditions, Some(speaker), listener, &format!("INFO {info}"), Some(speaker));
         if crate::cond::combine_results(&r) {
             Ok(r)
         } else {
@@ -755,6 +755,10 @@ impl<'a> Game<'a> {
     }
 
     fn open_dialogue(&mut self, actor: FormId, topic: Option<FormId>, forced: bool) -> Result<(FormId, Option<u32>), String> {
+        self.open_dialogue_with_lines(actor, topic, forced, None)
+    }
+
+    fn open_dialogue_with_lines(&mut self, actor: FormId, topic: Option<FormId>, forced: bool, openers: Option<&[FormId]>) -> Result<(FormId, Option<u32>), String> {
         let data = self.data;
         let dv = self.dialogue_view();
         if let Some(c) = &self.dialogue {
@@ -827,7 +831,10 @@ impl<'a> Game<'a> {
         let listener = Some(FormId::PLAYER_REF);
         // IsActorTalkingThroughActivator holds while its lines are chosen.
         self.talking_through = through.map(|t| (actor, t));
-        let mut info = self.select_line(actor, listener, topic);
+        let mut info = match openers {
+            Some(lines) => self.select_among(actor, listener, lines, &|_| true, false, Says::Actor),
+            None => self.select_line(actor, listener, topic),
+        };
         self.talking_through = None;
         // A talking activator whose talking actor is dead speaks for itself, and has no
         // line of its own where every line is the actor's (the dam's control panel:
@@ -1229,6 +1236,25 @@ impl<'a> Game<'a> {
             self.speak_from(actor, dv.info(&f).and_then(|d| d.topic).unwrap_or(FormId(0)), f, skip);
             return;
         }
+        self.offer_after_line(actor, topic, def);
+    }
+
+    /// Re-evaluate the last speaker's responses after a TES4 dialogue service.
+    /// No response, follow-up or result script runs a second time.
+    pub fn refresh_oblivion_choices(&mut self, speaker: FormId) {
+        if !self.is_oblivion() || !self.dialogue.as_ref().is_some_and(|c| {
+            c.actor == speaker && c.line.is_none() && !c.ending
+        }) {
+            return;
+        }
+        let Some(info) = self.last_line_said else { return };
+        let dv = self.dialogue_view();
+        let Some(def) = dv.info(&info) else { return };
+        let Some(topic) = def.topic else { return };
+        self.offer_after_line(speaker, topic, def);
+    }
+
+    fn offer_after_line(&mut self, actor: FormId, topic: FormId, def: &InfoDef) {
         let choices = self.build_choices(actor, topic, def);
         if choices.is_empty() {
             self.end_dialogue_as(ended::NO_CHOICES);
@@ -1236,9 +1262,10 @@ impl<'a> Game<'a> {
         }
         self.drop_held_greet();
         self.emit(EventKind::ChoicesOffered { actor, choices: choices.clone() });
+        let topic_list = !self.has_explicit_player_choices(def);
         if let Some(c) = self.dialogue.as_mut() {
             c.choices = choices;
-            c.topic_list = def.choices.is_empty();
+            c.topic_list = topic_list;
         }
         self.dialogue_transition();
     }
@@ -1291,7 +1318,8 @@ impl<'a> Game<'a> {
     fn next_follow_up(&mut self, actor: FormId, def: &InfoDef) -> Option<FormId> {
         let dv = self.dialogue_view();
         let listener = Some(FormId::PLAYER_REF);
-        def.follow_ups.iter().copied().find(|&f| dv.info(&f).is_some_and(|fd| !fd.goodbye || def.choices.is_empty()) && self.can_say(actor, listener, f))
+        let has_choices = self.has_explicit_player_choices(def);
+        def.follow_ups.iter().copied().find(|&f| dv.info(&f).is_some_and(|fd| !fd.goodbye || !has_choices) && self.can_say(actor, listener, f))
     }
 
     /// Whether `def`, said by `actor` as a line of `topic`, ends the player's conversation
@@ -1478,7 +1506,7 @@ impl<'a> Game<'a> {
         let dv = self.dialogue_view();
         let priority = |t: &FormId| dv.topic(t).map_or(50.0, |d| d.priority);
         let mut links = self.player_links(topic, def);
-        if !def.choices.is_empty() {
+        if self.has_explicit_player_choices(def) {
             links.sort_by(|a, b| priority(&b.topic).total_cmp(&priority(&a.topic)));
             let mut out = self.offer(actor, &links);
             // A co-op guest trades, plays and changes chips only (`crate::coop`).
@@ -1487,9 +1515,29 @@ impl<'a> Game<'a> {
             }
             return self.itr_menu(actor, out);
         }
-        let mut listed: Vec<Link> = dv.top_level().iter().map(|&t| Link { topic: t, from: None }).collect();
-        let known = self.player.topics.iter().filter(|t| !dv.top_level().contains(t)).map(|&t| Link { topic: t, from: None });
+        let mut listed: Vec<Link> = dv
+            .top_level()
+            .iter()
+            .copied()
+            .filter(|&t| self.is_eligible_player_topic(t))
+            .map(|t| Link { topic: t, from: None })
+            .collect();
+        let known = self
+            .player
+            .topics
+            .iter()
+            .copied()
+            .filter(|t| !dv.top_level().contains(t) && self.is_eligible_player_topic(*t))
+            .map(|t| Link { topic: t, from: None });
         let mut known: Vec<Link> = known.collect();
+        // [design] A TES4 conversation pool marked by Run For Rumors can
+        // also be asked about. Individual responses need not carry that bit.
+        // Keep explicit TCLT branches and ordinary chatter separate.
+        if self.is_oblivion() {
+            known.extend(data.topic_defs.keys().copied()
+                .filter(|&t| self.is_rumor_pool(t))
+                .map(|topic| Link { topic, from: None }));
+        }
         links.retain(|l| !dv.top_level().contains(&l.topic) && !self.player.topics.contains(&l.topic));
         known.append(&mut links);
         if !known.is_empty() {
@@ -1517,9 +1565,53 @@ impl<'a> Game<'a> {
         self.itr_menu(actor, out)
     }
 
+    pub fn is_rumor_pool(&self, topic: FormId) -> bool {
+        use crate::data::topic_type::CONVERSATION;
+        let dv = self.dialogue_view();
+        dv.topic(&topic).is_some_and(|d| {
+            d.topic_type_known && d.topic_type == CONVERSATION
+                && d.name.as_ref().is_some_and(|n| !n.trim().is_empty())
+                && self.data.form_flags.get(&topic).copied().unwrap_or(0) & fnv_esm::raw::record_flags::DELETED == 0
+                && self.data.topics.get(&topic).is_some_and(|lines| lines.iter().any(|id| {
+                    dv.info(id).is_some_and(|line| line.info_type == CONVERSATION
+                        && line.record_flags & fnv_esm::raw::record_flags::DELETED == 0
+                        && line.has(info_flag::RUN_FOR_RUMORS))
+                }))
+        })
+    }
+
     /// The entry for `topic`, if the actor has a line for it ([`Game::offer`]).
     pub(crate) fn offer_topic(&mut self, actor: FormId, topic: FormId) -> Vec<Choice> {
         self.offer(actor, &[Link { topic, from: None }])
+    }
+
+    /// Eligibility for ordinary learned, linked and top-level topics.
+    ///
+    /// TES4 TCLT can point at ambient conversation. Only type Topic is
+    /// eligible here. Default rumor pools are admitted separately.
+    /// Non-TES4 games preserve existing FNV/FO3 behavior unchanged.
+    fn is_eligible_player_topic(&self, topic: FormId) -> bool {
+        if !self.is_oblivion() {
+            return true;
+        }
+        if self.data.form_flags.get(&topic).copied().unwrap_or(0) & fnv_esm::raw::record_flags::DELETED != 0 {
+            return false;
+        }
+        self.dialogue_view()
+            .topic(&topic)
+            .is_some_and(|d| d.topic_type_known && d.topic_type == crate::data::topic_type::TOPIC)
+    }
+
+    /// Whether `def` defines an explicit player choice branch via its authored `TCLT` links.
+    ///
+    /// In TES4 Oblivion, `TCLT` links that target only non-`Topic` or missing/deleted `DIAL`
+    /// records do not establish an explicit player choice branch, allowing fallback to the
+    /// ordinary topic list and exit policy.
+    fn has_explicit_player_choices(&self, def: &InfoDef) -> bool {
+        if !self.is_oblivion() {
+            return !def.choices.is_empty();
+        }
+        def.choices.iter().any(|&t| self.is_eligible_player_topic(t))
     }
 
     /// The links of a line ([`Game::links_after`]) that can be offered to the player: its
@@ -1534,10 +1626,13 @@ impl<'a> Game<'a> {
         // for the player: its lines' Link From names the challenge it answers, and offered
         // through it the list showed its Editor ID (Megaton's Lucas Simms in TTW, #3024).
         links.retain(|l| {
-            l.from.is_none()
-                || dv.topic(&l.topic).is_some_and(|d| {
+            if self.is_oblivion() || l.from.is_none() {
+                self.is_eligible_player_topic(l.topic)
+            } else {
+                dv.topic(&l.topic).is_some_and(|d| {
                     d.topic_type == crate::data::topic_type::TOPIC && !d.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(SPEECH_CHALLENGE_FAILURE))
                 })
+            }
         });
         links
     }
@@ -1556,8 +1651,31 @@ impl<'a> Game<'a> {
                 continue;
             }
             // A topic linked by Link From answers with a player line (type Topic).
-            let player_line = |d: &InfoDef| link.takes_for_player(d);
+            let pool = self.is_oblivion() && self.is_rumor_pool(topic);
+            let player_line = |d: &InfoDef| link.takes_for_player(d)
+                && (!pool || (d.info_type == crate::data::topic_type::CONVERSATION
+                    && d.record_flags & fnv_esm::raw::record_flags::DELETED == 0));
             let found = match link.from {
+                None if pool => {
+                    // [design] Prefer news this speaker has not yet given. A
+                    // repeatable Random group can otherwise starve every later
+                    // group. Keep authored group boundaries and fall back to
+                    // normal repeat selection once fresh responses run out.
+                    let lines = self.data.lines_tried(topic);
+                    let mut at = 0;
+                    let mut fresh = None;
+                    while at < lines.len() {
+                        let end = group_end(&dv, &lines, at);
+                        let unseen: Vec<_> = lines[at..end].iter().copied()
+                            .filter(|i| !self.said.contains(&(actor, *i))).collect();
+                        fresh = self.select_among(actor, listener, &unseen, &player_line, true, Says::Actor);
+                        if fresh.is_some() {
+                            break;
+                        }
+                        at = end;
+                    }
+                    fresh.or_else(|| self.select_choice_line(actor, listener, topic, player_line))
+                }
                 None => self.select_choice_line(actor, listener, topic, player_line),
                 Some(_) => self.link_line_where(actor, listener, link, player_line, Says::Actor),
             };
@@ -1628,6 +1746,16 @@ impl<'a> Game<'a> {
         self.dialogue.as_ref().map_or(&[], |c| c.choices.as_slice())
     }
 
+    /// Source indices in display order. Keep the VM list intact for Game::choose.
+    pub fn visible_dialogue_choices(&self) -> impl Iterator<Item = (usize, &Choice)> {
+        let suppress = self.is_oblivion() && self.dialogue.as_ref()
+            .is_some_and(|c| self.oblivion_scripts.no_rumors_actors.contains(&c.actor));
+        self.dialogue_choices().iter().enumerate().filter(move |(_, ch)| {
+            !suppress || !(self.is_rumor_pool(ch.topic) || self.dialogue_view().info(&ch.info)
+                .is_some_and(|info| info.has(info_flag::RUN_FOR_RUMORS)))
+        })
+    }
+
     /// The text of a choice: the topic's Dumb Response for a dim player, else the line's
     /// prompt, else the topic's name [documented: Category:Dialogue, "Prompt"; for the
     /// Dumb Response see [`Game::player_dim`]].
@@ -1666,7 +1794,7 @@ impl<'a> Game<'a> {
         let goodbye_topic = data.goodbye == Some(c.topic);
         c.goodbye
             && data.infos.get(&c.info).is_some_and(|d| {
-                d.choices.is_empty() && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(empty))
+                !self.has_explicit_player_choices(d) && d.follow_ups.is_empty() && d.add_topics.is_empty() && (goodbye_topic || d.begin.into_iter().chain(d.end).all(empty))
             })
     }
 
@@ -1706,6 +1834,11 @@ impl<'a> Game<'a> {
             .get(index)
             .cloned()
             .ok_or_else(|| format!("no choice {index} ({} offered)", c.choices.len()))?;
+        if self.is_oblivion() && self.oblivion_scripts.no_rumors_actors.contains(&actor)
+            && !self.visible_dialogue_choices().any(|(source, _)| source == index)
+        {
+            return Err("choice suppressed for speaker".into());
+        }
         self.emit(EventKind::ChoiceMade {
             actor,
             index,
@@ -2144,6 +2277,32 @@ impl<'a> Game<'a> {
     /// is already in a conversation, with the player or another actor [hypothesis], or
     /// when the speaker has no line to say [hypothesis].
     pub fn start_actor_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
+        self.start_actor_conversation_with_lines(speaker, target, topic, None)
+    }
+
+    /// A headless TES4 meeting needs a live opener. Filter before the
+    /// ordinary selection so a deleted INFO cannot run or consume a roll.
+    pub(crate) fn open_meeting(&mut self, speaker: FormId, target: FormId) -> bool {
+        let player = target == FormId::PLAYER_REF;
+        let topic = if player { self.data.greeting } else { self.hello_topic() };
+        let Some(topic) = topic else { return false };
+        let deleted = |id| self.data.form_flags.get(&id).is_some_and(|f| f & fnv_esm::raw::record_flags::DELETED != 0);
+        if deleted(topic) {
+            return false;
+        }
+        let mut lines = self.data.lines_tried(topic);
+        lines.retain(|&id| !deleted(id));
+        if lines.is_empty() {
+            return false;
+        }
+        if player {
+            self.open_dialogue_with_lines(speaker, Some(topic), true, Some(&lines)).is_ok()
+        } else {
+            self.start_actor_conversation_with_lines(speaker, target, Some(topic), Some(&lines)).is_ok()
+        }
+    }
+
+    fn start_actor_conversation_with_lines(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>, openers: Option<&[FormId]>) -> Result<FormId, String> {
         let data = self.data;
         if speaker == target {
             return Err(format!("{} cannot talk to itself", data.name(speaker)));
@@ -2162,7 +2321,11 @@ impl<'a> Game<'a> {
         // [documented: Conversation Tab], and only with a Conversation line
         // ([`between_actors`]).
         let starts = |d: &InfoDef| between_actors(d) && (Some(topic) != hello || d.link_from.is_empty());
-        let Some(info) = self.select_line_where(speaker, Some(target), topic, starts) else {
+        let selected = match openers {
+            Some(lines) => self.select_among(speaker, Some(target), lines, &starts, false, Says::Actor),
+            None => self.select_line_where(speaker, Some(target), topic, starts),
+        };
+        let Some(info) = selected else {
             self.emit(EventKind::NoLine { speaker, topic });
             return Err(format!("{} has no line of {} to say to {}", data.name(speaker), data.name(topic), data.name(target)));
         };
@@ -2320,6 +2483,21 @@ impl<'a> Game<'a> {
         if def.goodbye && def.choices.is_empty() && def.follow_ups.is_empty() {
             return end(self, ended::GOODBYE);
         }
+        // [design] In TES4 Oblivion, generic `GOODBYE` INFOs often carry `Random` (0x02)
+        // without the `Goodbye` flag (0x01) and link back to `GOODBYE` via `TCLF` or
+        // explicit `TCLT`, while their quest allows repeated topics. Allow at most one
+        // `GOODBYE` reply from the other actor (<= 2 closing lines total) and terminate
+        // immediately on a repeated `GOODBYE` self-edge, while preserving explicit `TCLT`
+        // links to distinct topics and genuine multi-turn `follow_ups`.
+        let is_oblivion = self.is_oblivion();
+        let on_goodbye_topic = is_oblivion && self.data.goodbye == Some(said.topic);
+        let goodbye_repeated = on_goodbye_topic && said.earlier_topics.contains(&said.topic);
+        if goodbye_repeated
+            && def.follow_ups.is_empty()
+            && !def.choices.iter().any(|c| Some(*c) != self.data.goodbye)
+        {
+            return end(self, ended::GOODBYE);
+        }
         // The two sides as they stand in the world: a speaker that said its line
         // through a talking activator is that activator (`Speech::through`).
         let speaker = said.through.unwrap_or(speaker);
@@ -2354,21 +2532,43 @@ impl<'a> Game<'a> {
                 }
                 return;
             }
-            let mut linked: Vec<(FormId, FormId)> = Vec::new();
+            let mut explicit: Vec<(FormId, FormId)> = Vec::new();
+            let mut implicit: Vec<(FormId, FormId)> = Vec::new();
             // A talking activator says the lines of its talking actor (`Game::talker`),
             // which are chosen with IsActorTalkingThroughActivator 1.
             let (who, through) = self.talker(who);
             self.talking_through = through.map(|t| (who, t));
             for link in self.links_after(said.topic, def) {
+                // On a TES4 `GOODBYE` line with no explicit links, only permit a single
+                // closing `GOODBYE` reply (never bounce back into `ANY` / radiant chatter).
+                if on_goodbye_topic
+                    && def.choices.is_empty()
+                    && Some(link.topic) != self.data.goodbye
+                {
+                    continue;
+                }
+                // [design] Never follow a repeated `GOODBYE` -> `GOODBYE` self-edge (even
+                // when authored via explicit `TCLT`), capping closing exchanges at 2 lines
+                // while preserving links to distinct topics.
+                if goodbye_repeated && Some(link.topic) == self.data.goodbye {
+                    continue;
+                }
                 if let Some(i) = self.link_line_where(who, Some(to), link, between_actors, Says::Actor) {
                     let repeats_ok = dv.info(&i).and_then(|d| d.quest).and_then(|q| data.quests.get(&q)).is_some_and(|q| q.repeated_topics());
                     if earlier.contains(&link.topic) && !repeats_ok {
                         continue;
                     }
-                    linked.push((link.topic, i));
+                    if is_oblivion && link.from.is_none() {
+                        explicit.push((link.topic, i));
+                    } else {
+                        implicit.push((link.topic, i));
+                    }
                 }
             }
             self.talking_through = None;
+            // In TES4 Oblivion, authored `TCLT` links take precedence over generic `TCLF`
+            // fallbacks so scripted quest conversations are not preempted by radiant chatter.
+            let linked = if !explicit.is_empty() { explicit } else { implicit };
             let (topic, info) = match linked.len() {
                 0 => continue,
                 1 => linked[0],

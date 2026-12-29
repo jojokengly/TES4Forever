@@ -96,7 +96,7 @@ fn watch(time: Res<Time<Real>>, mut next: Local<f32>, mut seen: Local<HashSet<St
     let Some(dir) = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.to_path_buf())) else { return };
     let new: Vec<String> = foreign(&dir, &loaded()).into_iter().filter(|n| seen.insert(n.clone())).collect();
     if !new.is_empty() {
-        warn!("{}", line(&new));
+        crate::__nvf_fast_log_warn!("{}", line(&new));
     }
 }
 

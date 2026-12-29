@@ -79,11 +79,11 @@ fn symbol(mut commands: Commands, hold: Res<CoopHold>, shown: Query<Entity, With
                         r.spawn((at(left, 0.0, 10.0, 30.0), BackgroundColor(amber(1.0))));
                     }
                 });
-            info!("co-op: every player is in a menu: the world is paused, the symbol is up");
+            crate::__nvf_fast_log_info!("co-op: every player is in a menu: the world is paused, the symbol is up");
         }
         (false, Some(e)) => {
             commands.entity(e).despawn();
-            info!("co-op: the world runs again (the symbol is down)");
+            crate::__nvf_fast_log_info!("co-op: the world runs again (the symbol is down)");
         }
         _ => {}
     }

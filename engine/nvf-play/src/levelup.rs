@@ -174,7 +174,7 @@ impl Plugin for LevelUpPlugin {
     fn build(&self, app: &mut App) {
         let aid = match std::env::var("NVF_PLAY_TEST_LEVELUP") {
             Ok(v) => parse_aid(&v).unwrap_or_else(|e| {
-                warn!("NVF_PLAY_TEST_LEVELUP: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_LEVELUP: {e}");
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -226,7 +226,7 @@ fn sync(
     if !open {
         st.open = None;
         with_game(&mut script, &mut sim, |g| g.showoff.b5.levelup = Default::default());
-        info!("levelup: menu closed");
+        crate::__nvf_fast_log_info!("levelup: menu closed");
         sounds.write(UiSound { menu: UiMenu::LevelUp, event: UiEvent::Closed });
         return;
     }
@@ -243,21 +243,21 @@ fn sync(
                 m.perk_due = true;
                 m.perks_only = true;
                 m.to_perks(p);
-                info!("levelup: opened on the perks page alone (ShowPerkMenu), {} to take", ask.count.unwrap_or(1));
+                crate::__nvf_fast_log_info!("levelup: opened on the perks page alone (ShowPerkMenu), {} to take", ask.count.unwrap_or(1));
             } else {
                 m.perk_due = false;
                 if let Some(n) = ask.count {
                     m.skills.points = n.max(0);
                 }
-                info!("levelup: opened on the skills page alone (ShowSkillMenu), {} points", m.skills.points);
+                crate::__nvf_fast_log_info!("levelup: opened on the skills page alone (ShowSkillMenu), {} points", m.skills.points);
             }
         }
         g.showoff.b5.levelup.can_exit_early = false;
         m.preview_perks = g.tweaks.preview_perks && !m.perks_only && !m.perk_due;
-        info!("levelup: menu open, level {level}, {} skill points, perk {}", m.skills.points, if m.perk_due { "due" } else { "not due" });
+        crate::__nvf_fast_log_info!("levelup: menu open, level {level}, {} skill points, perk {}", m.skills.points, if m.perk_due { "due" } else { "not due" });
         // The player's tweak: nothing to spend on skills, so straight to the perks [design: docs/design/tweaks.md].
         if g.tweaks.skip_skill_page_without_points && !m.perks_only && m.skills.points == 0 && m.perk_due {
-            info!("levelup: no skill points to spend, the perks page first (tweak)");
+            crate::__nvf_fast_log_info!("levelup: no skill points to spend, the perks page first (tweak)");
             m.to_perks(rules::PerkSheet::of_player(g, level));
         }
         m
@@ -322,7 +322,7 @@ fn input(
     // The steps wait for the scripts (a new game's take seconds to load).
     while script.rt.is_some() && aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
         let (_, op) = aid.0.remove(0);
-        info!("test aid: levelup {op:?}");
+        crate::__nvf_fast_log_info!("test aid: levelup {op:?}");
         ops.push((op, "test aid NVF_PLAY_TEST_LEVELUP"));
     }
     let live = st.open.is_some() && !st.answered && !console.open;
@@ -436,7 +436,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
     match op {
         Op::Advance => {
             let level = with_game(script, sim, rules::advance)?;
-            info!("levelup: advanced to level {level} ({how})");
+            crate::__nvf_fast_log_info!("levelup: advanced to level {level} ({how})");
             return None;
         }
         Op::Open => {
@@ -460,7 +460,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
         Op::Named(name, then) => {
             let found = with_game(script, sim, |g| m.find(g, &name)).flatten();
             let Some(i) = found else {
-                warn!("test aid: levelup: no row {name:?} on the {:?} page", m.page);
+                crate::__nvf_fast_log_warn!("test aid: levelup: no row {name:?} on the {:?} page", m.page);
                 return None;
             };
             m.select(i);
@@ -484,9 +484,9 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
             event = Some(if ok { UiEvent::Value { up } } else { UiEvent::Refused });
             let name = with_game(script, sim, |g| fnv_game::chargen::skill_name(g, m.skills.skills[i])).unwrap_or_default();
             if ok {
-                info!("levelup: {name} {} -> {}; {} points left", before.skills.value(i), m.skills.value(i), m.skills.remaining());
+                crate::__nvf_fast_log_info!("levelup: {name} {} -> {}; {} points left", before.skills.value(i), m.skills.value(i), m.skills.remaining());
             } else {
-                info!("levelup: {name} {} refused", if up { "raise" } else { "lower" });
+                crate::__nvf_fast_log_info!("levelup: {name} {} refused", if up { "raise" } else { "lower" });
             }
         }
         Op::Raise(_) | Op::Lower(_) => {}
@@ -502,12 +502,12 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
                 event = Some(if ok { UiEvent::Picked } else { UiEvent::Refused });
                 let taken = p.chosen.contains(&perk);
                 let name = with_game(script, sim, |g| g.data.perks.get(&perk).map(|p| p.name.clone())).flatten().unwrap_or_default();
-                info!("levelup: {name} {}", if !ok { "refused" } else if taken { "chosen" } else { "given back" });
+                crate::__nvf_fast_log_info!("levelup: {name} {}", if !ok { "refused" } else if taken { "chosen" } else { "given back" });
             }
         }
         Op::Reset => {
             m.reset();
-            info!("levelup: reset");
+            crate::__nvf_fast_log_info!("levelup: reset");
             event = Some(UiEvent::Reset);
         }
         Op::Back => {
@@ -515,7 +515,7 @@ fn apply(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, op:
                 let skills = m.skills.clone();
                 with_game(script, sim, |g| skills.undo(g));
                 m.back();
-                info!("levelup: back to the skills");
+                crate::__nvf_fast_log_info!("levelup: back to the skills");
                 event = Some(UiEvent::Switch);
             }
         }
@@ -545,8 +545,8 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
     let Some(m) = st.open.as_mut() else { return UiEvent::Refused };
     if !m.can_continue() && !forced && !early {
         match m.page {
-            Page::Skills => info!("levelup: Continue refused: {} points left", m.skills.remaining()),
-            Page::Perks => info!("levelup: Done refused: no perk chosen"),
+            Page::Skills => crate::__nvf_fast_log_info!("levelup: Continue refused: {} points left", m.skills.remaining()),
+            Page::Perks => crate::__nvf_fast_log_info!("levelup: Done refused: no perk chosen"),
         }
         return UiEvent::Refused;
     }
@@ -565,7 +565,7 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
             p
         });
         let Some(perks) = perks else { return UiEvent::Refused };
-        info!("levelup: skills {}; perks page: {} perks listed, {} can be taken", or_none(&gains), perks.perks.len(), perks.available.iter().filter(|&&a| a).count());
+        crate::__nvf_fast_log_info!("levelup: skills {}; perks page: {} perks listed, {} can be taken", or_none(&gains), perks.perks.len(), perks.available.iter().filter(|&&a| a).count());
         m.to_perks(perks);
         st.dirty = true;
         return UiEvent::Switch;
@@ -584,7 +584,7 @@ fn press(st: &mut LevelUpMenu, script: &mut ScriptState, sim: &mut SimState, how
     if !done {
         return UiEvent::Refused;
     }
-    info!("levelup: done, level {level}: skills {}; perk {}", or_none(&gains), or_none(&perk_names));
+    crate::__nvf_fast_log_info!("levelup: done, level {level}: skills {}; perk {}", or_none(&gains), or_none(&perk_names));
     st.answered = true;
     UiEvent::Accepted
 }
@@ -642,7 +642,7 @@ fn oblivion_levelup_test_aid(
     if let Some(ns) = next_state.as_deref_mut() {
         ns.set(crate::PlayState::Menu);
     }
-    info!("test aid NVF_PLAY_TEST_OBL_UI: opening 'levelup' at {:.2}s", now);
+    crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_OBL_UI: opening 'levelup' at {:.2}s", now);
 }
 
 #[derive(Resource, Default)]
@@ -662,22 +662,21 @@ fn commit_oblivion_levelup(
     obl_lu: &mut OblivionLevelUpState,
     st: &mut LevelUpMenu,
     script: Option<&mut ScriptState>,
+    sim: Option<&mut SimState>,
     next_state: Option<&mut NextState<crate::PlayState>>,
     sounds: &mut MessageWriter<UiSound>,
 ) -> bool {
-    if obl_lu.chosen.len() < 3 {
+    let Ok(chosen) = obl_lu.chosen.as_slice().try_into() else { return false };
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return false };
+    let commit = |rt: &mut crate::script::Runtime| fnv_game::oblivion_systems::commit_sleep_level(&mut rt.game, chosen);
+    let accepted = match sim {
+        Some(sim) => crate::script::with_world(rt, sim, commit),
+        None => commit(rt),
+    };
+    if !accepted {
         return false;
     }
-    if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
-        if let Some(obl) = rt.game.player.oblivion.as_mut() {
-            let chosen_arr = [obl_lu.chosen[0], obl_lu.chosen[1], obl_lu.chosen[2]];
-            let _ = obl.apply_level_up(chosen_arr);
-        }
-        fnv_game::oblivion_systems::reset_level_training_cap(&mut rt.game);
-        if rt.game.menu == Some(menus::LEVEL_UP) {
-            rt.game.close_menu();
-        }
-    }
+    rt.game.close_menu();
     obl_lu.chosen.clear();
     obl_lu.revision = obl_lu.revision.wrapping_add(1);
     st.answered = true;
@@ -716,7 +715,7 @@ fn oblivion_levelup_input(
     console: Option<Res<crate::console::Console>>,
     mut obl_lu: ResMut<OblivionLevelUpState>,
     mut st: ResMut<LevelUpMenu>,
-    mut script: Option<ResMut<ScriptState>>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<SimState>>),
     mut next_state: Option<ResMut<NextState<crate::PlayState>>>,
     mut sounds: MessageWriter<UiSound>,
 ) {
@@ -738,6 +737,7 @@ fn oblivion_levelup_input(
             &mut obl_lu,
             &mut st,
             script.as_deref_mut(),
+            sim.as_deref_mut(),
             next_state.as_deref_mut(),
             &mut sounds,
         );
@@ -749,7 +749,7 @@ fn on_oblivion_levelup_click(
     btns: Query<&OblivionLevelUpBtn>,
     mut obl_lu: ResMut<OblivionLevelUpState>,
     mut st: ResMut<LevelUpMenu>,
-    mut script: Option<ResMut<ScriptState>>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<SimState>>),
     mut next_state: Option<ResMut<NextState<crate::PlayState>>>,
     mut sounds: MessageWriter<UiSound>,
 ) {
@@ -771,6 +771,7 @@ fn on_oblivion_levelup_click(
                 &mut obl_lu,
                 &mut st,
                 script.as_deref_mut(),
+                sim.as_deref_mut(),
                 next_state.as_deref_mut(),
                 &mut sounds,
             );
@@ -850,7 +851,7 @@ fn draw_menu(
 /// reaches past its box, kept with the row it was measured for (#7553).
 fn measured(st: &mut LevelUpMenu, page: Page, row: usize, text_scroll: usize, most: usize) {
     if st.text_most.map(|r| r.most) != Some(most) && most > 0 {
-        info!("levelup: description of row {row} runs {most} line(s) past its box; it scrolls (shown from line {})", draw::first_line(text_scroll, most));
+        crate::__nvf_fast_log_info!("levelup: description of row {row} runs {most} line(s) past its box; it scrolls (shown from line {})", draw::first_line(text_scroll, most));
     }
     st.text_most = Some(model::TextReach { page, row, most });
 }
@@ -956,3 +957,6 @@ mod tests {
         assert_eq!(levelup_wheel_ops(0.4, false, false, Some(Part::Text)), vec![]);
     }
 }
+
+#[cfg(test)]
+mod t138a;

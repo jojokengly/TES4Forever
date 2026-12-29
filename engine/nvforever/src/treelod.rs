@@ -37,9 +37,10 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
-use fnv_world::placed::{base_object, tree_billboard};
+use fnv_world::placed::base_object;
 use fnv_world::{cell_of, CELL_SIZE};
 use nvf_assets::model::ModelCtx;
+use nvf_oblivion::landscape::tree_billboard;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -250,12 +251,13 @@ fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut As
     let (size, tex) = tree_billboard(world.lo, world.schema, base)?;
     let a = &mut *models;
     let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
+    let oblivion = nvf_assets::data::oblivion_game();
     let mat = materials.add(BillboardMaterial {
         base: StandardMaterial {
             base_color_texture: Some(image),
-            alpha_mode: AlphaMode::Mask(0.5),
+            alpha_mode: AlphaMode::Mask(if oblivion { 0.42 } else { 0.5 }),
             cull_mode: None,
-            perceptual_roughness: 0.9,
+            perceptual_roughness: if oblivion { 1.0 } else { 0.9 },
             reflectance: 0.1,
             ..default()
         },
@@ -291,7 +293,7 @@ pub fn update_distant_trees(
     let g = bevy_to_game(cam.translation());
     let c = cell_of(g.x, g.y);
     if let Some(was) = trees.follow_reach(dist).filter(|was| *was > 0.0) {
-        info!("distant trees: reach {was:.0} -> {dist:.0} units");
+        crate::__nvf_fast_log_info!("distant trees: reach {was:.0} -> {dist:.0} units");
     }
     if trees.centre != Some(c) {
         trees.centre = Some(c);

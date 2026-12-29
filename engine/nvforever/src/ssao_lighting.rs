@@ -100,7 +100,7 @@ pub fn shadowed_lamps() -> f32 {
     static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SHARE.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_SHADOWED").and_then(|v| v.trim().parse::<f32>().ok()) {
         Some(v) => {
-            bevy::log::info!("ambient occlusion: NVF_PLAY_DEBUG_AO_SHADOWED={v}");
+            crate::__nvf_fast_log_info!("ambient occlusion: NVF_PLAY_DEBUG_AO_SHADOWED={v}");
             v.clamp(0.0, 1.0)
         }
         None => SHADOWED_LAMPS,
@@ -120,7 +120,7 @@ pub fn highlights() -> f32 {
     static WEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *WEIGHT.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_HIGHLIGHTS").and_then(|v| v.trim().parse::<f32>().ok()) {
         Some(v) => {
-            bevy::log::info!("ambient occlusion: NVF_PLAY_DEBUG_AO_HIGHLIGHTS={v}");
+            crate::__nvf_fast_log_info!("ambient occlusion: NVF_PLAY_DEBUG_AO_HIGHLIGHTS={v}");
             v.clamp(0.0, 1.0)
         }
         None => HIGHLIGHTS,

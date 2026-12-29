@@ -103,7 +103,7 @@ pub(super) fn observe(
                 match load() {
                     Ok(aid) => Some(aid),
                     Err(e) => {
-                        error!("sequence pose aid: FAIL manifest {e}");
+                        crate::__nvf_fast_log_error!("sequence pose aid: FAIL manifest {e}");
                         None
                     }
                 }
@@ -141,7 +141,7 @@ pub(super) fn observe(
         return;
     };
     if aid.nodes.is_some_and(|before| before != nodes) {
-        error!("sequence pose aid: FAIL rig identity changed");
+        crate::__nvf_fast_log_error!("sequence pose aid: FAIL rig identity changed");
         aid.failed = true;
         return;
     }
@@ -153,7 +153,7 @@ pub(super) fn observe(
     let request = game.anim_paths.sequences.get(&key);
     if let Some(request) = request {
         if aid.serial.is_some_and(|before| before != request.serial) {
-            error!("sequence pose aid: FAIL request replaced");
+            crate::__nvf_fast_log_error!("sequence pose aid: FAIL request replaced");
             aid.failed = true;
             return;
         }
@@ -290,12 +290,12 @@ pub(super) fn observe(
         })
         && in_first == expected_layer
         && !in_third;
-    info!(
+    crate::__nvf_fast_log_info!(
         "sequence pose aid: measured phase={phase} clock={clock} time={} nodes={nodes:?} local_world={actual:?} first_tag={in_first} third_tag={in_third} measured_share={share}",
         game.time
     );
     if !ok {
-        error!("sequence pose aid: FAIL phase={phase}");
+        crate::__nvf_fast_log_error!("sequence pose aid: FAIL phase={phase}");
         aid.failed = true;
         return;
     }
@@ -304,6 +304,6 @@ pub(super) fn observe(
     }
     aid.nodes = Some(nodes);
     aid.baseline.get_or_insert(actual);
-    info!("sequence pose aid: PASS phase={phase}");
+    crate::__nvf_fast_log_info!("sequence pose aid: PASS phase={phase}");
     aid.next += 1;
 }

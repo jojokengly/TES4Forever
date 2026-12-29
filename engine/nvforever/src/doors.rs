@@ -47,7 +47,7 @@ pub fn script_drawn(mut commands: Commands, mut models: nvf_assets::model::Model
     for (e, d) in &added {
         let Some(model) = models.model(&d.path) else { continue };
         commands.entity(e).insert(DoorRig::new(d.reference, model, &d.path, d.nodes.clone(), d.open_by_default));
-        info!("door: 0x{:08X} drawn at run time, posed as a door", d.reference);
+        crate::__nvf_fast_log_info!("door: 0x{:08X} drawn at run time, posed as a door", d.reference);
     }
 }
 

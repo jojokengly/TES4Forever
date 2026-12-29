@@ -732,8 +732,13 @@ pub(super) fn movement(
     }
     match r.request.steps[r.cursor].id.as_str() {
         "opened" | "door_collision" if (70..105).contains(&r.ticks) => {
-            intent.forward = 1.;
-            intent.walk = false;
+            if matches!(r.paired_door, scene::PairedDoorState::Active { .. })
+                && r.survey.has_active_door()
+                && !r.survey.door_subject_invalidated()
+            {
+                intent.forward = 1.;
+                intent.walk = false;
+            }
         }
         "goodsprings" => {
             let prompted = target

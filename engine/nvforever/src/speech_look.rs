@@ -190,7 +190,7 @@ pub(crate) fn face(
     }
     if !want.is_empty() && !heads_on.enabled && !looks.warned {
         looks.warned = true;
-        info!("speech look: head tracking is off (--no-head-tracking): no head turns to whom it talks to");
+        crate::__nvf_fast_log_info!("speech look: head tracking is off (--no-head-tracking): no head turns to whom it talks to");
     }
     for (&r, &at) in &want {
         let Some(&k) = by_ref.get(&r) else { continue };
@@ -232,7 +232,7 @@ pub(crate) fn face(
             format!("; its head is {:+.0}° to the right of them and {:+.0}° above", y.to_degrees(), p.to_degrees())
         });
         if let Some(off) = off_now(entity, FormId(to)) {
-            info!("speech look: line {info:08X} over: {} has {} {:+.0}° off its front{head}", name(FormId(who)), name(FormId(to)), off.to_degrees());
+            crate::__nvf_fast_log_info!("speech look: line {info:08X} over: {} has {} {:+.0}° off its front{head}", name(FormId(who)), name(FormId(to)), off.to_degrees());
         }
     }
     for f in &facings {
@@ -242,7 +242,7 @@ pub(crate) fn face(
         }
         let Some(&k) = by_ref.get(&f.who.0) else {
             if f.speaking && looks.undrawn.insert(key) {
-                info!("speech look: {} says a line to {} but is not drawn: nobody turns", name(f.who), name(f.to));
+                crate::__nvf_fast_log_info!("speech look: {} says a line to {} but is not drawn: nobody turns", name(f.who), name(f.to));
             }
             continue;
         };
@@ -274,11 +274,11 @@ pub(crate) fn face(
                 } else {
                     *looks.stayed.entry(why).or_default() += 1;
                 }
-                info!("speech look: {who} {role} {to} and turns its head ({to} is {off_deg:+.0}° off its front); the body stays here: {why}");
+                crate::__nvf_fast_log_info!("speech look: {who} {role} {to} and turns its head ({to} is {off_deg:+.0}° off its front); the body stays here: {why}");
             }
             None => match root.zip(off).and_then(|(root, off)| BodyTurn::plan(root.rotation, off).map(|b| (root, b))) {
                 Some((root, b)) => {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "speech look: {who} {role} {to} and turns head and body: {to} is {off_deg:+.0}° off its front, the body turns {:+.0}° in {:.2} s from heading {:.0}°",
                         b.total.to_degrees(),
                         b.seconds,
@@ -287,7 +287,7 @@ pub(crate) fn face(
                     looks.body_turns += 1;
                     looks.bodies.insert(r, (entity, b));
                 }
-                None => info!("speech look: {who} {role} {to} and turns its head ({to} is {off_deg:+.0}° off its front: the body need not turn)"),
+                None => crate::__nvf_fast_log_info!("speech look: {who} {role} {to} and turns its head ({to} is {off_deg:+.0}° off its front: the body need not turn)"),
             },
         }
     }
@@ -330,7 +330,7 @@ fn report(mut exit: MessageReader<AppExit>, looks: Res<SpeechLooks>) {
     }
     let mut stayed: Vec<String> = looks.stayed.iter().map(|(why, n)| format!("{n} ({why})")).collect();
     stayed.sort();
-    info!(
+    crate::__nvf_fast_log_info!(
         "speech look summary: {} lines said to someone turned their speaker; {} heads turned, {} bodies turned on the spot, {} left to the AI, {} stayed{}",
         looks.lines,
         looks.head_turns,

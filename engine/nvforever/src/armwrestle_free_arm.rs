@@ -120,7 +120,7 @@ pub(crate) fn brace(root: Entity, rig: &ActorRig, top: Vec3, toward: Vec3, w: f3
     // Now and then: how near the wrist comes to its spot (an arm too short leaves the hand
     // over the table).
     if LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(240) {
-        info!("arm wrestle free hand: {root:?} weight {w:.2} shoulder {:.0?} wrist to {:.1?} reached {:.1?} (short {:.1}), palm side {}", r.shoulder, r.wrist, r.reached, r.reached.distance(r.wrist), if r.measured { "measured" } else { "not found" });
+        crate::__nvf_fast_log_info!("arm wrestle free hand: {root:?} weight {w:.2} shoulder {:.0?} wrist to {:.1?} reached {:.1?} (short {:.1}), palm side {}", r.shoulder, r.wrist, r.reached, r.reached.distance(r.wrist), if r.measured { "measured" } else { "not found" });
     }
     Ok(())
 }
@@ -372,7 +372,7 @@ pub fn rest(
             continue;
         };
         if st.phase[k] != Some(phase) {
-            info!("arm wrestle rest: seat {k} {phase:?}, weight {:.2}", st.w[k]);
+            crate::__nvf_fast_log_info!("arm wrestle rest: seat {k} {phase:?}, weight {:.2}", st.w[k]);
             st.phase[k] = Some(phase);
         }
         // Coming on once seated; held while getting up (the reach lets go); going while
@@ -400,12 +400,12 @@ pub fn rest(
             match lay_hand(root, &rig, names, palm_mid, along_w, pole, by_reach, &parents, &mut transforms, &globals) {
                 Ok(r) => {
                     if REST_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                        info!("arm wrestle rest: seat {k} {} {phase:?} weight {:.2} span {:.1} of {:.1}, wrist off {:.1}", names.hand, r.w, r.span.0, r.span.1, r.reached.distance(r.wrist));
+                        crate::__nvf_fast_log_info!("arm wrestle rest: seat {k} {} {phase:?} weight {:.2} span {:.1} of {:.1}, wrist off {:.1}", names.hand, r.w, r.span.0, r.span.1, r.reached.distance(r.wrist));
                     }
                 }
                 Err(why) => {
                     if REST_LOGGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed).is_multiple_of(120) {
-                        warn!("arm wrestle rest: seat {k} {}: {why}", names.hand);
+                        crate::__nvf_fast_log_warn!("arm wrestle rest: seat {k} {}: {why}", names.hand);
                     }
                 }
             }

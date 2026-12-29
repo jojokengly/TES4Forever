@@ -69,7 +69,7 @@ fn watch(
     for m in added {
         let name = names.as_ref().and_then(|n| n.get(&m.0)).map(String::as_str);
         let text = line(name, named);
-        info!("marker added: {m} ({text})");
+        crate::__nvf_fast_log_info!("marker added: {m} ({text})");
         rt.game.emit(fnv_game::trace::EventKind::NoteShown { text, icon: None, seconds: SECONDS });
     }
 }

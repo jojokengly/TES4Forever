@@ -81,7 +81,7 @@ impl ScriptHud {
         // the buttons drawn (their indices in the record) close it, so that smoke matches
         // on those rather than on the game's words (#6546).
         let shown = b.shown();
-        info!(
+        crate::__nvf_fast_log_info!(
             "message box shown: {} {:?} [message {:08X}, buttons {:?}]",
             b.text.replace("\r\n", "\n").replace(['\r', '\n'], " / "),
             shown.iter().map(|(_, t)| *t).collect::<Vec<_>>(),
@@ -168,6 +168,11 @@ pub fn menu_name(code: u16) -> String {
         menus::BOOK => "BookMenu".into(),
         c => format!("Menu {c}"),
     }
+}
+
+/// TES4 has its own renderer and input handler for these script menus.
+fn native_chargen(game: &fnv_game::Game<'_>, code: u16) -> bool {
+    game.is_oblivion() && matches!(code, menus::RACE | menus::OBL_CLASS | menus::OBL_BIRTHSIGN)
 }
 
 /// The placeholder panel of a menu a script opened: its name, a text and its one button.
@@ -314,7 +319,7 @@ fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&c
         // The name, S.P.E.C.I.A.L., tag-skill, trait and level-up menus draw themselves,
         // and the race menu with the creator's data (`crate::creator`).
         // The tutorial and book menus draw themselves (`crate::tutorial_menu`, `crate::book_menu`).
-        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && code != menus::BOOK && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
+        Some(code) if crate::script::is_script_menu(code) && !native_chargen(g, code) && code != menus::TUTORIAL && code != menus::BOOK && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
             Some(menu_panel(code))
         }
         _ => None,
@@ -485,7 +490,7 @@ fn draw(
             crate::hud_probe::add(crate::hud_probe::K::SubChanged, 1);
         }
         if let Some(line) = subs.log_change(&shown) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         if (subs.on_screen != shown.on_screen || font_changed) && !rebuilt {
             let _hud = crate::interface::hud_units();
@@ -554,6 +559,18 @@ pub fn menu_keys(
     }
     let clicked = clicks.iter().find(|(i, _)| **i == PointerState::Pressed).map(|(_, b)| b.0).or(tile_click);
     let enter = keys.any_just_pressed([Enter, NumpadEnter]);
+    if game.is_oblivion() {
+        if native_chargen(game, code) {
+            return;
+        }
+        if code == MENU_MESSAGE && keys.just_pressed(Escape)
+            && game.front_box_state().is_some_and(|state| state.waiting() && state.buttons > 1)
+            && game.front_box().is_some_and(|q| q.formless.is_some())
+        {
+            script.answer(None, "Escape");
+            return;
+        }
+    }
     if code == menus::TUTORIAL || code == menus::BOOK || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
         return;
     }
@@ -600,6 +617,39 @@ pub fn menu_keys(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn t81_native_character_menus_never_show_the_placeholder() {
+        let fallout = ScriptState::over_plugins(&[]);
+        assert!(!native_chargen(
+            &fallout.rt.as_ref().unwrap().game,
+            menus::RACE
+        ));
+        let mut bytes = b"TES4".to_vec();
+        bytes.extend(18u32.to_le_bytes());
+        bytes.extend([0; 12]);
+        bytes.extend(b"HEDR");
+        bytes.extend(12u16.to_le_bytes());
+        bytes.extend(1f32.to_le_bytes());
+        bytes.extend([0; 8]);
+        let plugin = fnv_esm::Plugin::parse(&bytes, "Forms.esm".into()).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let g = &script.rt.as_ref().unwrap().game;
+        let sim = SimState {
+            forms: g.world.forms,
+            refs: g.world.placed,
+            world: fnv_sim::World::new(g.world.forms, g.world.placed, Default::default()),
+        };
+        for code in [menus::OBL_BIRTHSIGN, menus::OBL_CLASS, menus::RACE] {
+            script.rt.as_mut().unwrap().game.open_menu(code);
+            assert!(
+                view(&ScriptHud::default(), &script, &sim, None, false)
+                    .0
+                    .is_none(),
+                "{code}"
+            );
+        }
+    }
 
     #[test]
     fn subtitle_log_reports_clearing_once_after_the_line() {

@@ -238,23 +238,23 @@ fn tell(state: &mut RtgiGpu, request: Option<&RtgiRequest>, plan: Plan) {
             let what = if r.solved.is_some() { "a solved texture" } else { "the empty texture" };
             // The exterior window's place is its worldspace.
             let of = if r.exterior { "exterior" } else { "cell" };
-            info!("rtgi: {of} {:08X}, revision {}: {what} of {:?} bound", r.place.cell, r.revision, r.atlas().0);
+            crate::__nvf_fast_log_info!("rtgi: {of} {:08X}, revision {}: {what} of {:?} bound", r.place.cell, r.revision, r.atlas().0);
         }
         (Plan::Stock(why), _) => {
             if state.held.is_some() {
-                info!("rtgi: unbound ({why:?}), the stock light");
+                crate::__nvf_fast_log_info!("rtgi: unbound ({why:?}), the stock light");
             }
             let Some(r) = request.filter(|r| why.ends_visit() && state.ended.is_none_or(|e| e.0 != r.place)) else { return };
             state.ended = Some((r.place, why));
             let refusal = state.asked.as_ref().and_then(|a| a.granted.as_ref().err());
             match (why, refusal) {
-                (Why::Hook, _) => error!("rtgi: the hook is not in the lighting; the stock light"),
-                (Why::Refused, Some(refusal)) => warn!("rtgi: {refusal}; the stock light"),
+                (Why::Hook, _) => crate::__nvf_fast_log_error!("rtgi: the hook is not in the lighting; the stock light"),
+                (Why::Refused, Some(refusal)) => crate::__nvf_fast_log_warn!("rtgi: {refusal}; the stock light"),
                 // Also a request asked for under the screen and kept in play unbound (the entry's
                 // warm texture where the hook or the admission was still waited for as the screen
                 // came down: entry/visit.rs `Visit::stocked`); the words keep their start, which the
                 // smoke scenarios forbid.
-                _ => info!("rtgi: cell {:08X}: asked for with no screen up that waits for its pipelines, or not bound while one was; the stock light", r.place.cell),
+                _ => crate::__nvf_fast_log_info!("rtgi: cell {:08X}: asked for with no screen up that waits for its pipelines, or not bound while one was; the stock light", r.place.cell),
             }
         }
         _ => {}
@@ -383,16 +383,16 @@ fn observe(cache: Res<PipelineCache>, mut state: ResMut<RtgiGpu>) {
     for p in cache.pipelines().filter(|p| reads(&p.descriptor)) {
         n.count(&p.state);
         if let CachedPipelineState::Err(e) = &p.state {
-            debug!("rtgi: a pipeline that reads the volume: {e}");
+            crate::__nvf_fast_log_debug!("rtgi: a pipeline that reads the volume: {e}");
         }
     }
     let ready = n.there > 0 && n.waiting == 0 && n.failed == 0;
     state.ready_pipeline_count = ready.then_some(pipeline_count);
     if n.failed > 0 {
         state.ended = Some((place, Why::Failed));
-        error!("rtgi: {} pipelines that read the volume failed ({} are there); the stock light in this visit", n.failed, n.there);
+        crate::__nvf_fast_log_error!("rtgi: {} pipelines that read the volume failed ({} are there); the stock light in this visit", n.failed, n.there);
     } else if ready && state.told_ready != Some(place) {
         state.told_ready = Some(place);
-        info!("rtgi: pipelines that read the volume: {} there, 0 to come, 0 failed", n.there);
+        crate::__nvf_fast_log_info!("rtgi: pipelines that read the volume: {} there, 0 to come, 0 failed", n.there);
     }
 }

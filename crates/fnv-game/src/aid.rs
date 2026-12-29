@@ -507,14 +507,25 @@ impl Game<'_> {
         Ingested { effects, applied, potency, mods, perks, usage, addiction }
     }
 
-    /// AddSpell: the spell's effects apply at once and last until removed; false when
-    /// the actor already has it.
+    /// [documented: TES4 CS AddSpell] Learning a spell or power is not a cast.
+    /// Admit disease and ability effects, preserving legacy poison admission.
+    /// Check the winning raw SPIT type so absent or unknown types fail closed.
+    pub(crate) fn applies_on_learning(&self, spell: FormId) -> bool {
+        !self.is_oblivion()
+            || self.data.sig(self.unclone(spell)) != Some(*b"SPEL")
+            || matches!(self.spell_type(spell), Some(1 | 4 | 5))
+    }
+
+    /// Add to the actor's spell list, returning false for a duplicate.
     pub fn add_spell(&mut self, actor: FormId, spell: FormId) -> bool {
         let e = self.extra.entry(actor).or_default();
         if e.spells.contains(&spell) {
             return false;
         }
         e.spells.push(spell);
+        if !self.applies_on_learning(spell) {
+            return true;
+        }
         // Conditions may read actor values, which sync listed abilities. The new
         // spell is already listed but has no ActiveEffect until admission completes.
         let syncing = self.syncing_effects;
@@ -610,7 +621,7 @@ impl Game<'_> {
 
     /// Put a modifier in its pool; a negative one on S.P.E.C.I.A.L. or a skill is cut so
     /// the value stays at 0 or more [documented: GECK wiki ActorValue].
-    pub(crate) fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange, id: Option<u32>) {
+    pub fn hold_modifier(&mut self, target: FormId, c: &mut ValueChange, id: Option<u32>) {
         let mut amount = c.amount;
         if amount < 0.0 && floored(c.code) {
             let now = fa::actor_value(self, target, c.code).unwrap_or(0.0).max(0.0);

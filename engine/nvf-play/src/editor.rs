@@ -264,12 +264,12 @@ fn switch(
     }
     if !ed.on && !allowed(file.as_deref()) {
         let line = "Editor mode is locked: add editor=1 under [Settings] in TES4Forever.ini (in TES4Forever's home) and type editor again";
-        info!("editor: {line}");
+        crate::__nvf_fast_log_info!("editor: {line}");
         console.say(line);
         return;
     }
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else {
-        info!("editor: scripts are not running yet; editor mode waits for them");
+        crate::__nvf_fast_log_info!("editor: scripts are not running yet; editor mode waits for them");
         return;
     };
     let cam = &mut rt.game.ui.camera;
@@ -283,7 +283,7 @@ fn switch(
         }
         free.look_on_button = true;
         spawn(&mut commands);
-        info!("editor: on");
+        crate::__nvf_fast_log_info!("editor: on");
         if !std::mem::replace(&mut ed.target_looked, true) && ed.target.is_none() {
             ed.open_asked = remembered(file.as_deref()).map(|n| format!("{LAST}{n}"));
         }
@@ -299,7 +299,7 @@ fn switch(
             commands.entity(e).despawn();
         }
         let (moved, placed) = ed.counts();
-        info!("editor: off; {moved} reference(s) moved, {} deleted, {placed} placed this session", ed.deleted.len());
+        crate::__nvf_fast_log_info!("editor: off; {moved} reference(s) moved, {} deleted, {placed} placed this session", ed.deleted.len());
     }
 }
 
@@ -320,7 +320,7 @@ pub fn why(game: &mut fnv_game::game::Game, speaker: Option<u32>, words: &str) -
     }
     let topic = why_topic(game.data, &w.join(" "))?;
     let lines = game.explain_topic_text(speaker, Some(FormId::PLAYER_REF), topic, every);
-    info!("editor: why {topic} for {speaker}: {} console line(s); {}", lines.len(), lines.last().map(String::as_str).unwrap_or_default());
+    crate::__nvf_fast_log_info!("editor: why {topic} for {speaker}: {} console line(s); {}", lines.len(), lines.last().map(String::as_str).unwrap_or_default());
     Ok(lines)
 }
 
@@ -360,7 +360,7 @@ fn remember(file: Option<&crate::settings::SettingsFile>, name: &str) {
     }
     if fnv_install::guard_write(path, None).is_ok() {
         if let Err(e) = std::fs::write(path, fnv_install::ini_set(&text, INI_SECTION, INI_TARGET, name)) {
-            warn!("editor: could not remember the target in {}: {e}", path.display());
+            crate::__nvf_fast_log_warn!("editor: could not remember the target in {}: {e}", path.display());
         }
     }
 }
@@ -458,17 +458,17 @@ fn open(mut ed: ResMut<Editor>, mut console: ResMut<Console>, play: Res<PlayWorl
     match check_target(&name, &play.0, &home) {
         Ok((name, what)) => {
             let note = if last { "; the last one used, editor open <Name.esp> to change it" } else { "" };
-            info!("editor: target {name} ({what}){note}");
+            crate::__nvf_fast_log_info!("editor: target {name} ({what}){note}");
             console.say(format!("Target plugin: {name} ({what}){note}"));
             remember(file.as_deref(), &name);
             ed.target = Some(name);
         }
         Err(e) if last => {
-            info!("editor: the last target {name} cannot be opened: {e}");
+            crate::__nvf_fast_log_info!("editor: the last target {name} cannot be opened: {e}");
             console.say(format!("The last target plugin, {name}, cannot be opened ({e}): editor open <Name.esp> picks another"));
         }
         Err(e) => {
-            info!("editor: not opened: {e}");
+            crate::__nvf_fast_log_info!("editor: not opened: {e}");
             console.say(format!("Not opened: {e}"));
         }
     }
@@ -660,7 +660,7 @@ fn save_plugin(
         return Err(format!("{} was written but does not read back: {e}", path.display()));
     }
     let ids: Vec<String> = w.new_load_ids.iter().map(|&f| FormId(f).to_string()).collect();
-    info!("editor: saved {} references and {} new ({}) into {} ({} bytes, {} masters)", w.references, w.new_ids.len(), ids.join(" "), path.display(), w.bytes.len(), w.masters.len());
+    crate::__nvf_fast_log_info!("editor: saved {} references and {} new ({}) into {} ({} bytes, {} masters)", w.references, w.new_ids.len(), ids.join(" "), path.display(), w.bytes.len(), w.masters.len());
     let mut lines = vec![format!("Saved {} changed and {} new reference(s) into {} ({} bytes)", w.references, w.new_ids.len(), path.display(), w.bytes.len())];
     for warning in w.warnings.iter().take(10) {
         lines.push(format!("warning: {warning}"));
@@ -781,7 +781,7 @@ fn set_pos(st: &mut ScriptState, id: u32, from: [f32; 3], to: [f32; 3]) {
 fn end_drag(ed: &mut Editor, d: &Drag, to: [f32; 3]) {
     ed.history.push(Step::Placed { id: d.id, pos: d.pos, rot: d.rot });
     ed.moved.insert(d.id);
-    info!("editor: dragged {} by ({:.0}, {:.0}, {:.0})", FormId(d.id), to[0] - d.pos[0], to[1] - d.pos[1], to[2] - d.pos[2]);
+    crate::__nvf_fast_log_info!("editor: dragged {} by ({:.0}, {:.0}, {:.0})", FormId(d.id), to[0] - d.pos[0], to[1] - d.pos[1], to[2] - d.pos[2]);
 }
 
 /// A left press selects the reference under the pointer and may become a drag (module notes).
@@ -816,13 +816,13 @@ fn pick(
         let Op::Drag([x0, y0, x1, y1]) = op else { continue };
         let px = |x: f32, y: f32| Vec2::new(window.width() * x, window.height() * y);
         let (Some(id), Some(st)) = (ed.selected, st.as_deref_mut()) else {
-            info!("editor: nothing selected to drag");
+            crate::__nvf_fast_log_info!("editor: nothing selected to drag");
             continue;
         };
         let Some(place) = live_place(&sim, id) else { continue };
         let (Some(r0), Some(r1)) = (pointer_ray(cam, cam_t, px(x0, y0)), pointer_ray(cam, cam_t, px(x1, y1))) else { continue };
         let Some(d) = press_on(id, px(x0, y0), r0, place, shift, fwd, true) else {
-            info!("editor: the drag's start is off the plane");
+            crate::__nvf_fast_log_info!("editor: the drag's start is off the plane");
             continue;
         };
         match drag_place(&d, r1.0, r1.1, ctrl) {
@@ -830,7 +830,7 @@ fn pick(
                 set_pos(st, id, d.pos, to);
                 end_drag(&mut ed, &d, to);
             }
-            None => info!("editor: the drag's end is off the plane"),
+            None => crate::__nvf_fast_log_info!("editor: the drag's end is off the plane"),
         }
     }
     if !ed.on {
@@ -864,7 +864,7 @@ fn pick(
                 end_drag(&mut ed, &d, to);
             } else if d.was_selected {
                 ed.selected = None;
-                info!("editor: unselected {}", FormId(d.id));
+                crate::__nvf_fast_log_info!("editor: unselected {}", FormId(d.id));
             }
         }
     }
@@ -875,13 +875,13 @@ fn pick(
     let Ok(ray) = cam.viewport_to_world(cam_t, at) else { return };
     let picked = crate::console::pick_under(ray.origin, *ray.direction, REACH, phys.map(|p| p.into_inner()), &visuals, |_| true, place.get(&sim)).picked;
     let Some(id) = picked else {
-        info!("editor: nothing there to select");
+        crate::__nvf_fast_log_info!("editor: nothing there to select");
         return;
     };
     let was_selected = ed.selected == Some(id);
     if !was_selected {
         ed.selected = Some(id);
-        info!("editor: selected {}", FormId(id));
+        crate::__nvf_fast_log_info!("editor: selected {}", FormId(id));
     }
     ed.drag = match (live_place(&sim, id), pointer_ray(cam, cam_t, at)) {
         (Some(place), Some(r)) => press_on(id, at, r, place, shift, fwd, was_selected),
@@ -911,7 +911,7 @@ fn set_down(
         return;
     }
     let Some(id) = ed.selected else {
-        info!("editor: nothing selected to set down");
+        crate::__nvf_fast_log_info!("editor: nothing selected to set down");
         return;
     };
     let (Some(mut st), Some(phys)) = (script.filter(|s| s.rt.is_some()), phys) else { return };
@@ -935,7 +935,7 @@ fn set_down(
     filter.exclude.push(fnv_phys::Key::Ref(id));
     let hits = phys.into_inner().ray_all([pos[0], pos[1], bottom + 1.0], [0.0, 0.0, -1.0], REACH, filter);
     let Some(h) = hits.first() else {
-        info!("editor: nothing below {} to set it down on", FormId(id));
+        crate::__nvf_fast_log_info!("editor: nothing below {} to set it down on", FormId(id));
         return;
     };
     let to = [pos[0], pos[1], pos[2] + h.point[2] - bottom];
@@ -947,7 +947,7 @@ fn set_down(
     set_pos(&mut st, id, pos, to);
     ed.history.push(Step::Placed { id, pos, rot });
     ed.moved.insert(id);
-    info!("editor: set {} down by {:.0} onto {onto}", FormId(id), to[2] - pos[2]);
+    crate::__nvf_fast_log_info!("editor: set {} down by {:.0} onto {onto}", FormId(id), to[2] - pos[2]);
 }
 
 /// The world axis (game space, X or Y, with its sign) nearest to `dir`'s horizontal part.
@@ -986,7 +986,7 @@ fn nudge(
         match op {
             Op::Select(id) => {
                 ed.selected = Some(id);
-                info!("editor: selected {}", FormId(id));
+                crate::__nvf_fast_log_info!("editor: selected {}", FormId(id));
             }
             Op::Move(d) => (0..3).for_each(|i| asked.0[i] += d[i]),
             Op::Turn(t) => asked.1 += t,
@@ -994,7 +994,7 @@ fn nudge(
             Op::Drag(_) | Op::Drop => {}
             Op::Delete => {
                 let Some(id) = ed.selected.take() else {
-                    info!("editor: nothing selected to delete");
+                    crate::__nvf_fast_log_info!("editor: nothing selected to delete");
                     continue;
                 };
                 if let Some(parent) = sim.refs.get(FormId(id)).and_then(|p| p.enable_parent) {
@@ -1003,13 +1003,13 @@ fn nudge(
                         FormId(id),
                         parent.reference
                     );
-                    info!("editor: {line}");
+                    crate::__nvf_fast_log_info!("editor: {line}");
                     console.say(line);
                 }
                 call(&mut st, id, "Disable".into());
                 ed.deleted.insert(id);
                 ed.history.push(Step::Deleted { id });
-                info!("editor: deleted {}", FormId(id));
+                crate::__nvf_fast_log_info!("editor: deleted {}", FormId(id));
             }
             Op::Undo => match ed.history.pop() {
                 Some(Step::Placed { id, pos, rot }) => {
@@ -1017,7 +1017,7 @@ fn nudge(
                         call(&mut st, id, format!("SetPos {axis} {}", pos[i]));
                         call(&mut st, id, format!("SetAngle {axis} {}", rot[i].to_degrees()));
                     }
-                    info!("editor: undid the move of {}", FormId(id));
+                    crate::__nvf_fast_log_info!("editor: undid the move of {}", FormId(id));
                 }
                 Some(Step::Created { id }) => {
                     if sim.world.set_enabled(FormId(id), false).is_ok() {
@@ -1029,7 +1029,7 @@ fn nudge(
                     if ed.selected == Some(id) {
                         ed.selected = None;
                     }
-                    info!("editor: undid the placing of {}", FormId(id));
+                    crate::__nvf_fast_log_info!("editor: undid the placing of {}", FormId(id));
                 }
                 Some(Step::Deleted { id }) => {
                     // Straight back on, not through Enable, which leaves a reference with
@@ -1042,9 +1042,9 @@ fn nudge(
                     }
                     ed.deleted.remove(&id);
                     ed.selected = Some(id);
-                    info!("editor: undid the delete of {}", FormId(id));
+                    crate::__nvf_fast_log_info!("editor: undid the delete of {}", FormId(id));
                 }
-                None => info!("editor: nothing to undo"),
+                None => crate::__nvf_fast_log_info!("editor: nothing to undo"),
             },
         }
     }
@@ -1091,7 +1091,7 @@ fn nudge(
     if turned != 0.0 {
         lines.push(format!("SetAngle Z {}", (rot[2].to_degrees() + turned).rem_euclid(360.0)));
     }
-    info!("editor: moved {} by ({:.0}, {:.0}, {:.0}), turned {turned:.0}°", FormId(id), d[0], d[1], d[2]);
+    crate::__nvf_fast_log_info!("editor: moved {} by ({:.0}, {:.0}, {:.0}), turned {turned:.0}°", FormId(id), d[0], d[1], d[2]);
     for line in lines {
         call(&mut st, id, line);
     }
@@ -1116,7 +1116,7 @@ fn place_new(
     if ed.on && !console.open && free.active && keys.just_pressed(KeyCode::KeyP) {
         match ed.last_base {
             Some(b) => ed.to_place.push((b, true)),
-            None => info!("editor: P places another of the last base; place one first (editor place <base>)"),
+            None => crate::__nvf_fast_log_info!("editor: P places another of the last base; place one first (editor place <base>)"),
         }
     }
     let asked = std::mem::take(&mut ed.to_place);
@@ -1128,7 +1128,7 @@ fn place_new(
     let mut phys = phys.map(|p| p.into_inner());
     for (base, at_pointer) in asked {
         if let Err(e) = play.0.lo.winner(base).ok_or_else(|| format!("{} is no record", FormId(base))).and_then(|(_, r)| placeable(&r.header.sig)) {
-            info!("editor: {} not placed: {e}", FormId(base));
+            crate::__nvf_fast_log_info!("editor: {} not placed: {e}", FormId(base));
             continue;
         }
         let at = if at_pointer { window.cursor_position() } else { None }.unwrap_or(Vec2::new(window.width() / 2.0, window.height() / 2.0));
@@ -1158,9 +1158,9 @@ fn place_new(
                 ed.history.push(Step::Created { id: id.0 });
                 ed.selected = Some(id.0);
                 ed.last_base = Some(base);
-                info!("editor: placed {} as {id} at ({:.0}, {:.0}, {:.0})", FormId(base), pos[0], pos[1], pos[2]);
+                crate::__nvf_fast_log_info!("editor: placed {} as {id} at ({:.0}, {:.0}, {:.0})", FormId(base), pos[0], pos[1], pos[2]);
             }
-            Err(e) => info!("editor: {} cannot be placed: {e}", FormId(base)),
+            Err(e) => crate::__nvf_fast_log_info!("editor: {} cannot be placed: {e}", FormId(base)),
         }
     }
 }
@@ -1218,7 +1218,7 @@ fn find(mut ed: ResMut<Editor>, mut console: ResMut<Console>, index: Res<crate::
         let terms = crate::console::query_terms(&q);
         let hits = find_placeable(ix, &terms);
         ed.found = hits.iter().take(FIND_SHOWN).map(|f| f.id.0).collect();
-        info!("editor: find {q:?}: {} placeable record(s)", hits.len());
+        crate::__nvf_fast_log_info!("editor: find {q:?}: {} placeable record(s)", hits.len());
         if hits.is_empty() {
             console.say(format!("Nothing placeable is named like {q}"));
         } else {
@@ -1236,7 +1236,7 @@ fn find(mut ed: ResMut<Editor>, mut console: ResMut<Console>, index: Res<crate::
         match resolve_place(&what, &ed.found, ix) {
             Ok(base) => ed.to_place.push((base, false)),
             Err(e) => {
-                info!("editor: not placed: {e}");
+                crate::__nvf_fast_log_info!("editor: not placed: {e}");
                 console.say(format!("Not placed: {e}"));
             }
         }

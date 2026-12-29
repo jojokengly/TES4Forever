@@ -366,9 +366,12 @@ impl Game<'_> {
         }
         // Damaging water: a hit of its damage each full second in it (§3.1).
         let water_damage = water.and_then(|w| data.water_damage.get(&w.water).copied()).unwrap_or(0.0);
-        let mut water_clock = if water_damage > 0.0 { before.water_clock + dt.max(0.0) } else { 0.0 };
+        // Keep contact and its raw rate visible. Protected time cannot
+        // contribute to a later hit when god mode ends.
+        let charge_water = water_damage > 0.0 && !(self.is_oblivion() && self.toggles.god_mode);
+        let mut water_clock = if charge_water { before.water_clock + dt.max(0.0) } else { 0.0 };
         let mut water_hits = before.water_hits;
-        while water_damage > 0.0 && water_clock >= 1.0 {
+        while charge_water && water_clock >= 1.0 {
             water_clock -= 1.0;
             water_hits += 1;
             self.effect_health_damage(p, water_damage, None);

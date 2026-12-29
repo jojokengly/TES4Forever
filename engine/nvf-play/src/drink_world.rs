@@ -248,15 +248,15 @@ fn pulled_in(camera: [f32; 3], look_at: [f32; 3], phys: Option<&mut PhysState>) 
 fn activated(mut used: MessageReader<BottleUsed>, mut out: MessageWriter<crate::drink_coop::DrinkActivate>, world: Res<DrinkWorld>, extra: Option<Res<ExtraGames>>) {
     for u in used.read() {
         if !extra_games::enabled(extra.as_deref()) {
-            info!("drink world: bottle {:08X}: the extra co-op games are off", u.bottle);
+            crate::__nvf_fast_log_info!("drink world: bottle {:08X}: the extra co-op games are off", u.bottle);
             continue;
         }
         if world.at.is_some() {
-            info!("drink world: bottle {:08X}: already at a contest", u.bottle);
+            crate::__nvf_fast_log_info!("drink world: bottle {:08X}: already at a contest", u.bottle);
             continue;
         }
         let key = dt::bar_of_bottle(FormId(u.bottle)).map_or("?", |b| b.key);
-        info!("drink world: bottle {:08X} ({key}) activated: the stake page", u.bottle);
+        crate::__nvf_fast_log_info!("drink world: bottle {:08X} ({key}) activated: the stake page", u.bottle);
         out.write(crate::drink_coop::DrinkActivate { bottle: u.bottle });
     }
 }
@@ -279,13 +279,13 @@ fn started(
         // This player's slot: the co-op link's, else (alone) the first player's.
         let slot = if link.on { link.local } else { s.drinkers.iter().position(|d| matches!(d.who, Who::Player(_))) };
         let Some(slot) = slot else {
-            info!("drink world: a contest starts at bottle {:08X} ({}): this player watches", s.bottle, bar.key);
+            crate::__nvf_fast_log_info!("drink world: a contest starts at bottle {:08X} ({}): this player watches", s.bottle, bar.key);
             continue;
         };
         let (feet, heading) = dt::mark(bar, slot);
         match phys.as_deref_mut() {
             Some(p) => crate::slots::seat::stand_player(p, &mut player, [feet[0], feet[1]], feet[2], heading),
-            None => warn!("drink world: no physics: the player is not moved to the mark"),
+            None => crate::__nvf_fast_log_warn!("drink world: no physics: the player is not moved to the mark"),
         }
         let pov = world.at.map_or(control.pov, |a| a.pov);
         control.weapon_out = false;
@@ -297,8 +297,8 @@ fn started(
         let view = contest_view(bar, s.drinkers.len(), phys.as_deref_mut());
         world.shot = Some(view);
         let ([cx, cy, cz], [lx, ly, lz]) = (view.camera, view.look_at);
-        info!("drink world: {}: the contest camera at ({cx:.0}, {cy:.0}, {cz:.0}) looks across the counter at the drinkers ({lx:.0}, {ly:.0}, {lz:.0})", bar.key);
-        info!(
+        crate::__nvf_fast_log_info!("drink world: {}: the contest camera at ({cx:.0}, {cy:.0}, {cz:.0}) looks across the counter at the drinkers ({lx:.0}, {ly:.0}, {lz:.0})", bar.key);
+        crate::__nvf_fast_log_info!(
             "drink world: {}: this player drinks in slot {slot} of {}, at mark ({:.0}, {:.0}, {:.0}) facing {:.0} deg; weapon away, view outside",
             bar.key,
             s.drinkers.len(),
@@ -332,7 +332,7 @@ fn events(
                 let Some(item) = sim.forms.by_edid(dt::BOTTLE_EDID) else { continue };
                 drinks.write(ContestDrink { item: item.0 });
                 w.drinks += 1;
-                info!("drink world: {}: drink {step}: this player drinks", at.bar.key);
+                crate::__nvf_fast_log_info!("drink world: {}: drink {step}: this player drinks", at.bar.key);
             }
             Event::PassedOut { slot, why } if slot == at.slot && !at.held => {
                 let shove = tip(dt::mark(at.bar, at.slot).1);
@@ -343,7 +343,7 @@ fn events(
                     at.held = true;
                     w.passed_out += 1;
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "drink world: {}: this player passes out ({why:?}): {}, tipped ({:.0}, {:.0}, {:.0}) away from the counter",
                     at.bar.key,
                     if down { "laid down and held until the contest is over" } else { "could not be laid down" },
@@ -361,12 +361,12 @@ fn events(
                     rt.game.other.alt_locks.insert(STAGE_LOCK_KEY.to_string(), [false; 7]);
                 }
                 let ([cx, cy, cz], [lx, ly, lz]) = (view.camera, view.look_at);
-                info!("drink world: {}: player slot {winner} wins: the win camera at ({cx:.0}, {cy:.0}, {cz:.0}) looks at the stage ({lx:.0}, {ly:.0}, {lz:.0}), the fill light over it", at.bar.key);
+                crate::__nvf_fast_log_info!("drink world: {}: player slot {winner} wins: the win camera at ({cx:.0}, {cy:.0}, {cz:.0}) looks at the stage ({lx:.0}, {ly:.0}, {lz:.0}), the fill light over it", at.bar.key);
                 if winner != at.slot || at.held {
                     continue;
                 }
                 let Some(emote) = crate::emotes::by_key(WIN_DANCE) else {
-                    warn!("drink world: no emote {WIN_DANCE}: the winner does not dance");
+                    crate::__nvf_fast_log_warn!("drink world: no emote {WIN_DANCE}: the winner does not dance");
                     continue;
                 };
                 stop.write(ContestDrinkStop);
@@ -374,13 +374,13 @@ fn events(
                 let st = dt::stage(at.bar);
                 if let Some(p) = phys.as_deref_mut() {
                     crate::slots::seat::stand_player(p, &mut player, [st.feet[0], st.feet[1]], st.feet[2], st.heading);
-                    info!("drink world: {}: the winner steps onto the stage ({:.0}, {:.0}) facing {:.0} deg, the camera", at.bar.key, st.feet[0], st.feet[1], st.heading.to_degrees());
+                    crate::__nvf_fast_log_info!("drink world: {}: the winner steps onto the stage ({:.0}, {:.0}) facing {:.0} deg, the camera", at.bar.key, st.feet[0], st.feet[1], st.heading.to_degrees());
                 }
                 control.weapon_out = false;
                 emotes.write(crate::emotes::EmoteAsk::Play { emote, cancel_after: None, variant: None });
                 at.dancing = true;
                 w.dances += 1;
-                info!("drink world: {}: this player wins: the drink ends, the {WIN_DANCE} until the contest's end", at.bar.key);
+                crate::__nvf_fast_log_info!("drink world: {}: this player wins: the drink ends, the {WIN_DANCE} until the contest's end", at.bar.key);
             }
             _ => {}
         }
@@ -410,23 +410,23 @@ fn ended(
     // disconnect) without its end.
     *since = if screen.0.as_ref().is_some_and(|d| d.bottle == at.bottle) { 0 } else { *since + 1 };
     if !at.over && *since > 5 && *state.get() == PlayState::Playing {
-        info!("drink world: {}: the contest's screen is gone: treated as over", at.bar.key);
+        crate::__nvf_fast_log_info!("drink world: {}: the contest's screen is gone: treated as over", at.bar.key);
         over = true;
         gone = true;
     }
     if over && !at.over {
         at.over = true;
         if w.shot.take().is_some() {
-            info!("drink world: {}: the contest is over: the contest camera lets go", at.bar.key);
+            crate::__nvf_fast_log_info!("drink world: {}: the contest is over: the contest camera lets go", at.bar.key);
         }
         // A contest gone without its end (a load, a disconnect) takes the win shot with it.
         if gone || *state.get() != PlayState::Playing {
             w.stage_until = 0.0;
         }
         if at.held {
-            info!("drink world: {}: the contest is over: this player stays down until the win shot lets go", at.bar.key);
+            crate::__nvf_fast_log_info!("drink world: {}: the contest is over: this player stays down until the win shot lets go", at.bar.key);
         } else {
-            info!("drink world: {}: the contest is over: this player was still standing", at.bar.key);
+            crate::__nvf_fast_log_info!("drink world: {}: the contest is over: this player was still standing", at.bar.key);
         }
         return;
     }
@@ -443,18 +443,18 @@ fn ended(
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             rt.game.other.alt_locks.remove(STAGE_LOCK_KEY);
         }
-        info!("drink world: {}: the contest is over: the win camera lets go, the messages with it", at.bar.key);
+        crate::__nvf_fast_log_info!("drink world: {}: the contest is over: the win camera lets go, the messages with it", at.bar.key);
     }
     if std::mem::take(&mut at.held) {
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             rt.game.extra.entry(FormId::PLAYER_REF).or_default().unconscious = false;
         }
         w.woke += 1;
-        info!("drink world: {}: the contest is over: this player wakes and gets up", at.bar.key);
+        crate::__nvf_fast_log_info!("drink world: {}: the contest is over: this player wakes and gets up", at.bar.key);
     }
     if std::mem::take(&mut at.dancing) {
         emotes.write(crate::emotes::EmoteAsk::Cancel);
-        info!("drink world: {}: the contest is over: the dance ends, back to standing", at.bar.key);
+        crate::__nvf_fast_log_info!("drink world: {}: the contest is over: the dance ends, back to standing", at.bar.key);
     }
     // Up again (the knockdown over, its get-up clip played): the view comes back.
     let down = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.knockout(FormId::PLAYER_REF).is_some());
@@ -462,7 +462,7 @@ fn ended(
         return;
     }
     control.pov = at.pov;
-    info!("drink world: {}: this player stands again; the view is {:?} again", at.bar.key, at.pov);
+    crate::__nvf_fast_log_info!("drink world: {}: this player stands again; the view is {:?} again", at.bar.key, at.pov);
     w.at = None;
 }
 
@@ -505,7 +505,7 @@ fn props(mut extra: Option<ResMut<ExtraGames>>, mut script: Option<ResMut<Script
             if t > now {
                 return true;
             }
-            info!("drink world: test aid turns the extra co-op games {}", if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("drink world: test aid turns the extra co-op games {}", if on { "on" } else { "off" });
             games.set_own(on);
             false
         });
@@ -519,7 +519,7 @@ fn props(mut extra: Option<ResMut<ExtraGames>>, mut script: Option<ResMut<Script
     }
     *last = Some(key);
     let made = with_world(rt, &mut sim, |rt| dt::ensure(&mut rt.game));
-    info!("drink world: the extra co-op games are {}: {} piece(s) made", if on { "on" } else { "off" }, made.len());
+    crate::__nvf_fast_log_info!("drink world: the extra co-op games are {}: {} piece(s) made", if on { "on" } else { "off" }, made.len());
 }
 
 fn test_aid(time: crate::pause::AidTime, mut done: Local<bool>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, mut start: MessageWriter<DrinkStart>, mut link: ResMut<DrinkLink>, state: Res<State<PlayState>>) {
@@ -558,7 +558,7 @@ fn test_aid(time: crate::pause::AidTime, mut done: Local<bool>, mut script: Opti
     if let Some(k) = skill {
         link.aid_skill = Some(k.clamp(0.0, MAX_AID_SKILL));
     }
-    info!("drink world: test aid starts a contest at bottle {:08X} (seed {seed}, skill {skill:?}, {} NPC(s))", bottle.0, drinkers.len() - 1);
+    crate::__nvf_fast_log_info!("drink world: test aid starts a contest at bottle {:08X} (seed {seed}, skill {skill:?}, {} NPC(s))", bottle.0, drinkers.len() - 1);
     start.write(DrinkStart { bottle: bottle.0, drinkers, seed, stake: 0 });
 }
 
@@ -567,7 +567,7 @@ fn report(mut exit: MessageReader<AppExit>, world: Res<DrinkWorld>) {
         return;
     }
     if world.joined > 0 {
-        info!("drink world summary: {} contest(s) joined, {} drink(s), {} pass-out(s), {} wake-up(s), {} win dance(s){}", world.joined, world.drinks, world.passed_out, world.woke, world.dances, if world.at.is_some_and(|a| a.held) { "; still held down at exit" } else { "" });
+        crate::__nvf_fast_log_info!("drink world summary: {} contest(s) joined, {} drink(s), {} pass-out(s), {} wake-up(s), {} win dance(s){}", world.joined, world.drinks, world.passed_out, world.woke, world.dances, if world.at.is_some_and(|a| a.held) { "; still held down at exit" } else { "" });
     }
 }
 

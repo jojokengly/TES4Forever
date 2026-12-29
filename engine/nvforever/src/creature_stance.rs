@@ -186,7 +186,7 @@ fn attach(
                 .or_insert_with(|| {
                     let s = load(&mut ctx, rig, &folder).map(Arc::new);
                     if let Some(s) = &s {
-                        info!("creature stance: {folder}: clips {:?}", s.clips.keys().collect::<Vec<_>>());
+                        crate::__nvf_fast_log_info!("creature stance: {folder}: clips {:?}", s.clips.keys().collect::<Vec<_>>());
                     }
                     s
                 })
@@ -229,7 +229,7 @@ fn alerted(script: Option<Res<ScriptState>>, coop: Option<Res<crate::coop::Coop>
         };
         if mode != s.mode {
             s.mode = mode;
-            info!("creature stance: {} {}", label(), match mode {
+            crate::__nvf_fast_log_info!("creature stance: {} {}", label(), match mode {
                 Mode::Alerted => "draws (alerted)",
                 Mode::Warning => "draws (warning the player)",
                 Mode::Calm => "puts away (calm)",
@@ -238,7 +238,7 @@ fn alerted(script: Option<Res<ScriptState>>, coop: Option<Res<crate::coop::Coop>
         s.drawn = if s.warn_only { mode == Mode::Warning } else { mode != Mode::Calm };
         if s.anim.stage != s.logged {
             s.logged = s.anim.stage;
-            info!("creature stance: {} {:?}", label(), s.logged);
+            crate::__nvf_fast_log_info!("creature stance: {} {:?}", label(), s.logged);
         }
     }
 }

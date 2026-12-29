@@ -272,7 +272,7 @@ fn drive_rigs(
         } else {
             "its ragdoll was taken out of the physics world"
         };
-        info!("codemod rig: actor {id:08X}: dropped, {why}");
+        crate::__nvf_fast_log_info!("codemod rig: actor {id:08X}: dropped, {why}");
         rigs.rigs.remove(&id);
         if corpse {
             // The engine's ragdoll takes over from the bones' pose (`ragdoll.rs`).
@@ -298,7 +298,7 @@ fn drive_rigs(
         let Some(data) = data.as_deref() else { continue };
         let templates = worn_templates(actor_world.as_deref(), worn);
         let Some(corpse) = ragdolls.corpse(data, rig, &templates) else {
-            info!("codemod rig: actor {id:08X}: its skeleton has no ragdoll; no rig");
+            crate::__nvf_fast_log_info!("codemod rig: actor {id:08X}: its skeleton has no ragdoll; no rig");
             rigs.failed.insert(id);
             continue;
         };
@@ -314,14 +314,14 @@ fn drive_rigs(
         let report = phys.world.add_living_ragdoll(&start);
         if report.bodies == 0 {
             phys.world.remove_ragdoll(id);
-            warn!("codemod rig: actor {id:08X}: no body built ({} shape errors); no rig", report.errors.len());
+            crate::__nvf_fast_log_warn!("codemod rig: actor {id:08X}: no body built ({} shape errors); no rig", report.errors.len());
             rigs.failed.insert(id);
             continue;
         }
         let mut layout = layout_of(&corpse.data);
         layout.masses = phys.world.ragdoll_masses(id).unwrap_or_default();
         let root = root_body(&layout);
-        info!("codemod rig: actor {id:08X}: {} bodies, {} joints, kinematic", report.bodies, report.joints);
+        crate::__nvf_fast_log_info!("codemod rig: actor {id:08X}: {} bodies, {} joints, kinematic", report.bodies, report.joints);
         if let Some(b) = bridge.as_deref() {
             b.set_rig_layout(id, Some(layout));
         }
@@ -360,7 +360,7 @@ fn drive_rigs(
                 let set = phys.world.set_ragdoll_motors(actor, &targets);
                 if let Some(p) = rigs.rigs.get_mut(&actor).filter(|p| !p.motors_told && set < targets.len()) {
                     p.motors_told = true;
-                    info!("codemod rig: actor {actor:08X}: {set} of {} motor targets set (the others' bodies are not powered or their joints have no frames to turn)", targets.len());
+                    crate::__nvf_fast_log_info!("codemod rig: actor {actor:08X}: {set} of {} motor targets set (the others' bodies are not powered or their joints have no frames to turn)", targets.len());
                 }
             }
             RigCommand::Impulse { actor, body, point, impulse } => {
@@ -377,7 +377,7 @@ fn drive_rigs(
             RigCommand::DeathHold { actor, seconds } => {
                 if let Some(p) = rigs.rigs.get_mut(&actor) {
                     if p.death_hold != seconds {
-                        info!("codemod rig: actor {actor:08X}: a killing hit leaves the rig the mod's for {seconds:.1} s");
+                        crate::__nvf_fast_log_info!("codemod rig: actor {actor:08X}: a killing hit leaves the rig the mod's for {seconds:.1} s");
                     }
                     p.death_hold = seconds;
                 }
@@ -411,7 +411,7 @@ fn drive_rigs(
                 let height = impact_height(speed, gravity);
                 if let Some(fell) = fell.as_deref_mut().filter(|_| height > 0.0 && dt > 0.0) {
                     if speed > IMPACT_LOG_SPEED {
-                        info!("codemod rig: actor {id:08X} hits at {speed:.0} units/s (a fall of {height:.0} units)");
+                        crate::__nvf_fast_log_info!("codemod rig: actor {id:08X} hits at {speed:.0} units/s (a fall of {height:.0} units)");
                     }
                     fell.write(nvf_play::falls::Fell { actor: fnv_sim::FormId(id), height, air_time: 0.0, feet: now.translation });
                 }
@@ -466,7 +466,7 @@ fn stand_up(phys: &mut PhysState, player: Option<&mut Player>, actor: u32, root:
     } else if let Ok(feet) = phys.npc_spot(actor, spot) {
         phys.place_npc(actor, feet);
     }
-    info!("codemod rig: actor {actor:08X} stands up at ({:.0}, {:.0}, {:.0})", spot[0], spot[1], spot[2]);
+    crate::__nvf_fast_log_info!("codemod rig: actor {actor:08X} stands up at ({:.0}, {:.0}, {:.0})", spot[0], spot[1], spot[2]);
 }
 
 /// Bones of bodies that are not kinematic, where the bodies are drawn; bones

@@ -169,8 +169,8 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
                 if s.live_wanted {
                     let live = live_writes(adapter.get_texture_format_features(FORMAT), &device.limits());
                     match &live {
-                        Ok(()) => info!("rtgi live: the device: admitted (stores to {FORMAT:?}, a storage texture in a stage)"),
-                        Err(why) => info!("rtgi live: the device: refused, {why}; the entry light alone, no live updates"),
+                        Ok(()) => crate::__nvf_fast_log_info!("rtgi live: the device: admitted (stores to {FORMAT:?}, a storage texture in a stage)"),
+                        Err(why) => crate::__nvf_fast_log_info!("rtgi live: the device: refused, {why}; the entry light alone, no live updates"),
                     }
                     s.live = Some(live);
                 }
@@ -201,7 +201,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
             // The rule's adapter admitted anyway: by the developer aid or the player's key, each
             // its own line (admit.rs `DriverRule::admitted_anyway`).
             if let Some(line) = rule.admitted_anyway().filter(|_| answer.is_ok()) {
-                info!("rtgi entry: the device: {line}");
+                crate::__nvf_fast_log_info!("rtgi entry: the device: {line}");
             }
             // For the settings page (rt_settings.rs): the device's answer (a test aid's refusal as
             // a short one, the known-crash rule's as its own); a hook that failed is none.
@@ -212,10 +212,10 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
             }
             match &answer {
                 Ok(()) => {
-                    info!("rtgi entry: the device: admitted (ray queries, the kernels' limits, the lighting hook, the fullest view's layout and the format)");
+                    crate::__nvf_fast_log_info!("rtgi entry: the device: admitted (ray queries, the kernels' limits, the lighting hook, the fullest view's layout and the format)");
                     s.gpu = Some(Gpu { device: device.wgpu_device().clone(), queue: wgpu::Queue::clone(queue) });
                 }
-                Err(why) => info!("rtgi entry: the device: refused, {why}; stock light in every interior, nothing taken"),
+                Err(why) => crate::__nvf_fast_log_info!("rtgi entry: the device: refused, {why}; stock light in every interior, nothing taken"),
             }
             s.capability = Some(answer);
         }
@@ -224,7 +224,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
     // device's refusal, said once ([`Shared::latch_kernels`]). Made only where the device has ray
     // queries, so the page says the short kind.
     if let Some(why) = s.latch_kernels() {
-        info!("rtgi entry: the device: refused, {why}; stock light in every interior, nothing taken");
+        crate::__nvf_fast_log_info!("rtgi entry: the device: refused, {why}; stock light in every interior, nothing taken");
         if hook_state() != HookState::Failed {
             crate::rt_settings::heard(crate::rt_settings::Feature::Bounce, crate::rt_settings::Answer::Short);
         }
@@ -234,7 +234,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>, mut told: L
     // The visit whose solved request the render world holds, said once: what the smoke keys by visit.
     let held = state.held.as_ref().and_then(|h| word(Some(h.key), true));
     if let Some((place, _)) = held.filter(|h| Some(*h) != *told) {
-        info!("rtgi entry: {:08X} visit {}: its volume bound in the render world", place.cell, place.travels);
+        crate::__nvf_fast_log_info!("rtgi entry: {:08X} visit {}: its volume bound in the render world", place.cell, place.travels);
     }
     *told = held;
 }
@@ -367,7 +367,7 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
             };
             Ok::<_, String>([reach?, moments?])
         });
-        info!("rtgi entry: the kernels: {:.1} ms on a thread of their own ({})", start.elapsed().as_secs_f64() * 1e3, kernels.as_ref().map_or_else(String::as_str, |_| "made"));
+        crate::__nvf_fast_log_info!("rtgi entry: the kernels: {:.1} ms on a thread of their own ({})", start.elapsed().as_secs_f64() * 1e3, kernels.as_ref().map_or_else(String::as_str, |_| "made"));
         if kernels.is_ok() {
             crate::pipeline_disk_cache::outside_pipelines_made();
         }
@@ -381,7 +381,7 @@ fn make_kernels(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCa
                     let _gate = gate();
                     Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
                 };
-                info!("rtgi live: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
+                crate::__nvf_fast_log_info!("rtgi live: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
                 if kernel.is_ok() {
                     crate::pipeline_disk_cache::outside_pipelines_made();
                 }

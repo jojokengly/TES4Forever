@@ -559,7 +559,7 @@ pub fn log_impact(s: &Sfx, hit: Option<u32>, actor: bool, code: Option<u32>, mat
     let sounds: Vec<String> = i
         .map(|i| i.sound_1.into_iter().chain(i.sound_2).map(|x| s.forms.sounds.get(&x).and_then(|x| x.edid.clone()).unwrap_or_else(|| x.to_string())).collect())
         .unwrap_or_default();
-    debug!(
+    crate::__nvf_fast_log_debug!(
         "impact: {} {}: collision material {}, impact material {material}, IPCT {}, sounds [{}]",
         if actor { "actor" } else { "object" },
         hit.map_or("terrain".to_string(), |h| format!("{h:08X}")),
@@ -589,7 +589,7 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
     if se_rep.files_loaded > 0 || se_rep.files_malformed > 0 || sound_extender.interior_len() > 0 {
         let skipped = se_rep.total_skipped();
         if skipped > 0 {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "sound extender: {} file(s) ({} malformed), {} collision override(s) ({} rule(s) applied, {} skipped: missing_plugin={}, unknown_form={}, unknown_sound={}, malformed={}), {} interior weapon sound override(s)",
                 se_rep.files_loaded,
                 se_rep.files_malformed,
@@ -603,7 +603,7 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
                 sound_extender.interior_len(),
             );
         } else {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "sound extender: {} file(s) ({} malformed), {} collision override(s) ({} rule(s) applied, 0 skipped), {} interior weapon sound override(s)",
                 se_rep.files_loaded,
                 se_rep.files_malformed,
@@ -613,7 +613,7 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
             );
         }
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "world sounds: items (records, with a pick-up sound, with a drop sound): {}; {} containers with open or close sounds, {} activators with an activation sound; sounds of their own: {}; read in {:.0} ms",
         forms.counts.iter().map(|(s, c)| format!("{s} {} {} {}", c[0], c[1], c[2])).collect::<Vec<_>>().join(", "),
         forms.containers.len(),
@@ -708,7 +708,7 @@ fn knocks(
         for &k in sfx.forms.actor_impact.values() {
             *n.entry(fnv_combat::fx::IMPACT_MATERIALS[k]).or_default() += 1;
         }
-        info!("world sounds: actors' impact materials (NPC_ and CREA NAM4): {}", n.iter().map(|(m, c)| format!("{m} {c}")).collect::<Vec<_>>().join(", "));
+        crate::__nvf_fast_log_info!("world sounds: actors' impact materials (NPC_ and CREA NAM4): {}", n.iter().map(|(m, c)| format!("{m} {c}")).collect::<Vec<_>>().join(", "));
     }
     let phy = ws.by_edid.get_or_insert_with(|| by_edid(&sfx));
     let sound_extender = &ws.sound_extender;
@@ -753,7 +753,7 @@ fn knocks(
             }
             None => ws.stats.knocks_unsounded += 1,
         }
-        debug!(
+        crate::__nvf_fast_log_debug!(
             "knock: {id:08X} at {speed:.0} units/s ({}), {:.1} s after its collision came, material {}, sound {}{}",
             if hard { "hard" } else { "light" },
             now - t.since,
@@ -825,7 +825,7 @@ fn objects(
             if ws.picked.insert(id) {
                 ws.stats.pickups += 1;
                 let sound = item_sound(ws, sfx, base, true);
-                info!("world sounds: {id:08X} ({base}) picked up, sound {}", sound_name(sfx, sound));
+                crate::__nvf_fast_log_info!("world sounds: {id:08X} ({base}) picked up, sound {}", sound_name(sfx, sound));
                 if let Some(sound) = sound {
                     out.write(PlaySound { sound, at: Some(pos) });
                 }
@@ -833,7 +833,7 @@ fn objects(
         } else if id >= 0xFF00_0000 && ws.dropped.insert(id) {
             ws.stats.drops += 1;
             let sound = item_sound(ws, sfx, base, false);
-            info!("world sounds: {id:08X} ({base}) dropped, sound {}", sound_name(sfx, sound));
+            crate::__nvf_fast_log_info!("world sounds: {id:08X} ({base}) dropped, sound {}", sound_name(sfx, sound));
             if let Some(sound) = sound {
                 out.write(PlaySound { sound, at: Some(pos) });
             }
@@ -866,7 +866,7 @@ fn objects(
             }
             let quiet = take_all && taken;
             ws.stats.taken_quietly += quiet as u32;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "world sounds: {item} {} the container, sound {}{}",
                 if taken { "taken from" } else { "put in" },
                 sound_name(sfx, sound),
@@ -891,7 +891,7 @@ fn objects(
         let mut ui = |edid: &str, what: &str, ws: &mut WorldSounds| {
             let map = ws.by_edid.get_or_insert_with(|| sfx.map(by_edid).unwrap_or_default());
             let sound = map.get(edid).copied();
-            info!("world sounds: message box {what}, sound {edid}{}", if sound.is_some() { "" } else { " (not found)" });
+            crate::__nvf_fast_log_info!("world sounds: message box {what}, sound {edid}{}", if sound.is_some() { "" } else { " (not found)" });
             if let Some(sound) = sound {
                 out.write(PlaySound { sound, at: None });
             }
@@ -939,7 +939,7 @@ fn objects(
             } else {
                 ws.stats.container_closes += 1;
             }
-            info!("world sounds: container {c:08X} {}, sound {}", if opening { "opened" } else { "closed" }, sound_name(sfx, sound));
+            crate::__nvf_fast_log_info!("world sounds: container {c:08X} {}, sound {}", if opening { "opened" } else { "closed" }, sound_name(sfx, sound));
             if let Some(sound) = sound {
                 out.write(PlaySound { sound, at: ref_pos(&sim, c) });
             }
@@ -950,7 +950,7 @@ fn objects(
     for &DoorPassed { door, at } in passed.read() {
         let Some(&sound) = sim.base_of(door).and_then(|b| ws.forms.door_open.get(&b)) else { continue };
         ws.stats.actor_doors += 1;
-        info!("world sounds: an actor passed load door {door:08X}, sound {}", sound_name(sfx, Some(sound)));
+        crate::__nvf_fast_log_info!("world sounds: an actor passed load door {door:08X}, sound {}", sound_name(sfx, Some(sound)));
         by_actors.write(ActorSound { sound, at });
     }
     for &Activated { reference } in activated.read() {
@@ -958,20 +958,20 @@ fn objects(
         let leads_away = sim.refs.get(FormId(reference)).is_some_and(|p| p.teleport.is_some());
         if let Some(&sound) = sim.base_of(reference).and_then(|b| ws.forms.door_open.get(&b)).filter(|_| leads_away) {
             ws.stats.load_doors += 1;
-            info!("world sounds: load door {reference:08X} used, sound {}", sound_name(sfx, Some(sound)));
+            crate::__nvf_fast_log_info!("world sounds: load door {reference:08X} used, sound {}", sound_name(sfx, Some(sound)));
             out.write(PlaySound { sound, at: None });
             continue;
         }
         let Some(&sound) = sim.base_of(reference).and_then(|b| ws.forms.activators.get(&b)) else { continue };
         ws.stats.activations += 1;
-        info!("world sounds: activator {reference:08X} used, sound {}", sound_name(sfx, Some(sound)));
+        crate::__nvf_fast_log_info!("world sounds: activator {reference:08X} used, sound {}", sound_name(sfx, Some(sound)));
         out.write(PlaySound { sound, at: ref_pos(&sim, reference) });
     }
 
     // Items a script gave the player (caps, #3095): their pick-up sound at the listener.
     for item in std::mem::take(&mut script_sounds.items_added) {
         let sound = item_sound(ws, sfx, item, true);
-        info!("world sounds: {item} given by a script, sound {}", sound_name(sfx, sound));
+        crate::__nvf_fast_log_info!("world sounds: {item} given by a script, sound {}", sound_name(sfx, sound));
         if let Some(sound) = sound {
             out.write(PlaySound { sound, at: None });
         }
@@ -1019,7 +1019,7 @@ fn objects(
         } else {
             ws.stats.script_2d += 1;
         }
-        info!("world sounds: a script plays {}{}", r.sound, r.at.map_or(String::new(), |a| format!(" at {a}")));
+        crate::__nvf_fast_log_info!("world sounds: a script plays {}{}", r.sound, r.at.map_or(String::new(), |a| format!(" at {a}")));
         script_sounds.plays.push((r.id, r.sound, at));
     }
     if !held.is_empty() && held.len() != ws.stats.script_held as usize {
@@ -1051,7 +1051,7 @@ fn object_sources(
             by.entry(space).or_default().push((p.id.0, sound, kind, (kind == STATIC_KIND).then_some(p.pos)));
         }
         ws.stats.object_sources = by.values().map(Vec::len).sum();
-        info!("world sounds: {} placed objects with a sound of their own", ws.stats.object_sources);
+        crate::__nvf_fast_log_info!("world sounds: {} placed objects with a sound of their own", ws.stats.object_sources);
         ws.sources = Some(by);
     }
     let eye = player.eye();
@@ -1060,7 +1060,7 @@ fn object_sources(
     let sounds = sfx.forms.sounds.len();
     if ws.index.get(&space).is_none_or(|x| x.sounds != sounds) {
         let built = SourceIndex::build(list, &sim, |s| reach_of(&sfx, s), sounds);
-        debug!("world sounds: {} objects' own sounds in this space, {} indexed", list.len(), built.grid.len());
+        crate::__nvf_fast_log_debug!("world sounds: {} objects' own sounds in this space, {} indexed", list.len(), built.grid.len());
         ws.index.insert(space, built);
     }
     let index = ws.index.get_mut(&space).expect("made above");
@@ -1170,7 +1170,7 @@ fn report(mut exit: MessageReader<AppExit>, ws: Option<Res<WorldSounds>>) {
     } else {
         String::new()
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "world sounds summary: impacts by material: {} ({} on collision without a material); {} knocks ({} hard, {} of a material without a sound{}); {} pick-ups, {} drops; {} items taken from and {} put in containers; containers opened {} and closed {} times; {} activator sounds; {} message boxes opened, {} closed; scripts played {} sounds and {} placed; {} load doors ({} sides passed by other actors); {} objects' own sounds in reach ({}); {} water sounds in reach",
         if impacts.is_empty() { "none".to_string() } else { impacts.join(", ") },
         s.impacts_no_material,
@@ -1310,9 +1310,9 @@ fn sync_script_sounds(game: &fnv_game::Game, sounds: &mut HashMap<FormId, fnv_co
             if state.seen_sources.get(&id) != Some(v) {
                 let label = entry.edid.as_deref().unwrap_or("a sound");
                 if v.trim().is_empty() {
-                    info!("world sounds: {label} cleared sound file (SetSoundSourceFile)");
+                    crate::__nvf_fast_log_info!("world sounds: {label} cleared sound file (SetSoundSourceFile)");
                 } else {
-                    info!("world sounds: {label} plays from {v} (SetSoundSourceFile)");
+                    crate::__nvf_fast_log_info!("world sounds: {label} plays from {v} (SetSoundSourceFile)");
                 }
             }
         }
@@ -1334,9 +1334,9 @@ fn sync_script_sounds(game: &fnv_game::Game, sounds: &mut HashMap<FormId, fnv_co
         if let Some(v) = game.traits.sources.get(&clone_id) {
             if state.seen_sources.get(&clone_id) != Some(v) {
                 if v.trim().is_empty() {
-                    info!("world sounds: {clone_id} (clone of {origin}) cleared sound file (SetSoundSourceFile)");
+                    crate::__nvf_fast_log_info!("world sounds: {clone_id} (clone of {origin}) cleared sound file (SetSoundSourceFile)");
                 } else {
-                    info!("world sounds: {clone_id} (clone of {origin}) plays from {v} (SetSoundSourceFile)");
+                    crate::__nvf_fast_log_info!("world sounds: {clone_id} (clone of {origin}) plays from {v} (SetSoundSourceFile)");
                 }
             }
         }

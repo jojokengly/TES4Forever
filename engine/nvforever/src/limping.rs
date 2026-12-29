@@ -127,7 +127,7 @@ fn limp(
             stats.paces.remove(&rig.reference);
         }
         let why = if reload < 1.0 { "reloading" } else { "its legs" };
-        info!("limping: {} {id} moves at {:.0}% of its speed ({why})", rt.game.data.name(id), pace * 100.0);
+        crate::__nvf_fast_log_info!("limping: {} {id} moves at {:.0}% of its speed ({why})", rt.game.data.name(id), pace * 100.0);
     }
     // Which limping clip a limping actor moves on, once per move: looked at every frame,
     // as a move can be shorter than the interval (a gecko that starts within a few
@@ -139,7 +139,7 @@ fn limp(
         if !upright && stats.played.insert((rig.reference, mv.group(), lo.alerted)) {
             let id = FormId(rig.reference);
             let how = if lo.alerted { " (alerted)" } else { "" };
-            info!("limping: {} {id} moves {} on its limping clip {}{how}", rt.game.data.name(id), mv.group(), clip.bound.clip.name);
+            crate::__nvf_fast_log_info!("limping: {} {id} moves {} on its limping clip {}{how}", rt.game.data.name(id), mv.group(), clip.bound.clip.name);
         }
     }
     stats.since += time.delta_secs();
@@ -177,9 +177,9 @@ fn limp(
                 } else {
                     stats.stopped += 1;
                 }
-                info!("limping: {} {id} {}", game.data.name(id), if want { "limps on a crippled leg" } else { "walks normally again" });
+                crate::__nvf_fast_log_info!("limping: {} {id} {}", game.data.name(id), if want { "limps on a crippled leg" } else { "walks normally again" });
             } else if want && stats.no_clips.insert(rig.reference) {
-                info!("limping: {} {id} has a crippled leg but no limping clips", game.data.name(id));
+                crate::__nvf_fast_log_info!("limping: {} {id} has a crippled leg but no limping clips", game.data.name(id));
             }
         }
     });
@@ -187,7 +187,7 @@ fn limp(
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<LimpStats>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "limping summary: actors started limping {} times and walked normally again {} times; {} crippled without limping clips; slowed by their legs {} times, by a reload {} times",
             stats.started,
             stats.stopped,

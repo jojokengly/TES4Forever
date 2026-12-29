@@ -128,7 +128,7 @@ fn drive(world: &mut World) {
             if let Some(why) = &busy_with {
                 let last = run.settle_note.filter(|t| *t >= since).unwrap_or(since);
                 if now - last >= SETTLE_NOTE {
-                    info!("benchmark sweep: {} still settling after {:.0} s: {why}", run.step_name(), (now - since).as_secs_f64());
+                    crate::__nvf_fast_log_info!("benchmark sweep: {} still settling after {:.0} s: {why}", run.step_name(), (now - since).as_secs_f64());
                     run.settle_note = Some(now);
                 }
             }
@@ -151,10 +151,10 @@ fn drive(world: &mut World) {
                     run.skip_step(world, why);
                 } else if late {
                     // The last baseline past the deadline: the report goes without it.
-                    info!("benchmark sweep: the last baseline {why}; the results go without it");
+                    crate::__nvf_fast_log_info!("benchmark sweep: the last baseline {why}; the results go without it");
                     run.at = run.steps.len();
                 } else {
-                    error!("benchmark sweep: a baseline {why}");
+                    crate::__nvf_fast_log_error!("benchmark sweep: a baseline {why}");
                     world.write_message(AppExit::error());
                     return;
                 }
@@ -183,10 +183,10 @@ fn drive(world: &mut World) {
                 if sweep_report::measure_again(compiled || loading, run.remeasured) && now < run.deadline {
                     run.remeasured += 1;
                     let what = if compiled { "a pipeline compiled" } else { "the world loaded, faded or unloaded something" };
-                    info!("benchmark sweep: {what} during the window of {}; measured again", run.step_name());
+                    crate::__nvf_fast_log_info!("benchmark sweep: {what} during the window of {}; measured again", run.step_name());
                     run.stage = Stage::settle(now);
                 } else {
-                    info!("benchmark sweep: {}: {}", run.step_name(), line(&measurement, compiled, loading));
+                    crate::__nvf_fast_log_info!("benchmark sweep: {}: {}", run.step_name(), line(&measurement, compiled, loading));
                     run.results.push(Step { variant: run.step_variant(), measurement, remeasured: run.remeasured, compiled, loading });
                     run.next_step(world);
                 }
@@ -270,7 +270,7 @@ fn start(world: &mut World) {
     let plan = sweep::plan_rows(nvf_play::settings_layout::SECTIONS, &rows, request.mode, &request.rows);
     let steps = plan.steps();
     let not_measured = plan.skipped.iter().map(|s| NotMeasured { key: s.key.to_owned(), choice: s.choice.clone(), reason: s.reason.clone() }).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "benchmark sweep: {} variants, {} baselines, {} rows or choices left out; each window {} s",
         plan.variants.len(),
         steps.iter().filter(|s| s.is_none()).count(),
@@ -327,7 +327,7 @@ fn apply(world: &mut World, run: &mut SweepRun, now: Instant) {
             if !run.confirming_now() {
                 run.not_measured.push(NotMeasured { key: run.plan.variants[v].row().key.to_owned(), choice: Some(run.plan.variants[v].row().text.clone()), reason: why.clone() });
             }
-            info!("benchmark sweep: {} not measured: {why}", run.step_name());
+            crate::__nvf_fast_log_info!("benchmark sweep: {} not measured: {why}", run.step_name());
             run.at += 1;
             return;
         }
@@ -361,7 +361,7 @@ impl SweepRun {
             let row = self.plan.variants[*v].row();
             self.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: CEILING_REASON.into() });
         }
-        info!("benchmark sweep: {CEILING_REASON}; {} variants left", left.len());
+        crate::__nvf_fast_log_info!("benchmark sweep: {CEILING_REASON}; {} variants left", left.len());
         self.remeasured = 0;
         self.at = last;
         self.stage = Stage::settle(now);
@@ -383,11 +383,11 @@ impl SweepRun {
         }
         let again = sweep_report::to_confirm(&self.plan.variant_infos(), &self.results);
         if again.is_empty() {
-            info!("benchmark sweep: no variant read real; nothing to confirm");
+            crate::__nvf_fast_log_info!("benchmark sweep: no variant read real; nothing to confirm");
             return;
         }
         let names: Vec<String> = again.iter().map(|v| format!("{} = {}", self.plan.variants[*v].row().key, self.plan.variants[*v].row().text)).collect();
-        info!("benchmark sweep: measuring {} variants again to confirm them: {}", again.len(), names.join(", "));
+        crate::__nvf_fast_log_info!("benchmark sweep: measuring {} variants again to confirm them: {}", again.len(), names.join(", "));
         self.main_steps = self.steps.len();
         for group in again.chunks(BASELINE_EVERY) {
             self.steps.extend(group.iter().map(|&v| Some(v)));
@@ -420,7 +420,7 @@ impl SweepRun {
     /// The step's variant is not measured, for `why`: its rows go back and the next step
     /// follows.
     fn skip_step(&mut self, world: &mut World, why: String) {
-        info!("benchmark sweep: {} not measured: {why}", self.step_name());
+        crate::__nvf_fast_log_info!("benchmark sweep: {} not measured: {why}", self.step_name());
         if let (Some(v), false) = (self.step_variant(), self.confirming_now()) {
             let row = self.plan.variants[v].row();
             self.not_measured.push(NotMeasured { key: row.key.to_owned(), choice: Some(row.text.clone()), reason: why });
@@ -446,7 +446,7 @@ fn restore(world: &mut World, rows: &[Row], changes: &[sweep::Change]) {
     for change in changes.iter().rev() {
         let Some(row) = rows.iter().find(|r| r.key == change.key) else { continue };
         if let Err(why) = set_value(world, row.key, &row.baseline) {
-            warn!("benchmark sweep: {} could not be put back to {}: {why}", row.key, change.baseline);
+            crate::__nvf_fast_log_warn!("benchmark sweep: {} could not be put back to {}: {why}", row.key, change.baseline);
         }
     }
 }
@@ -563,7 +563,7 @@ fn finish(world: &mut World, run: SweepRun) {
         confirming: run.confirming,
     };
     let path = path.to_owned();
-    info!(
+    crate::__nvf_fast_log_info!(
         "benchmark sweep: done: {measured} of {} variants measured in {:.0} s, {again} sent to be confirmed",
         run.plan.variants.len(),
         elapsed.as_secs_f64()

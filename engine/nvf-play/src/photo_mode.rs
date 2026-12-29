@@ -5,7 +5,7 @@
 //! small panel sits at the right in the HUD's font and colour over a soft dark backdrop;
 //! it can be hidden for a clean view.
 //!
-//! **The camera** is free by default, not locked to the player [design]: it looks with the mouse and flies anywhere within [`MAX_FREE_RANGE`] of the
+//! **The camera** is free by default, not locked to the player [design]: it looks with the mouse and flies freely in TES4 and within [`MAX_FREE_RANGE`] of the
 //! player, walls stopping it. Its Orbit mode is the first version's camera: it circles the
 //! player and moves a short way off ([`MAX_PAN`]).
 //!
@@ -131,7 +131,7 @@ const STICK_TURN: f32 = 2.2;
 /// Units per second the camera moves (Shift: three times).
 const MOVE_SPEED: f32 = 140.0;
 const MAX_PITCH: f32 = 1.45;
-/// The free camera flies anywhere up to this far from the player (game units, about 57 m
+/// Outside TES4 the free camera flies up to this far from the player (game units, about 57 m
 /// by the Focus text's scale): well inside the cells loaded round the player, so the
 /// view never reaches the edge of the loaded world [design].
 pub const MAX_FREE_RANGE: f32 = 4000.0;
@@ -202,7 +202,7 @@ impl Tab {
 /// The options.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Setting {
-    /// Free (flies anywhere within [`MAX_FREE_RANGE`]) or Orbit (circles the player).
+    /// Free (unbounded in TES4) or Orbit (circles the player).
     Camera,
     Zoom,
     Roll,
@@ -812,13 +812,13 @@ impl PhotoMode {
         let protected = fnv_install::protected_folders();
         let chose = photo_folder::choose(self.folder.as_deref(), picked, default, &protected);
         let keep = |chosen: Option<&Path>| match ini {
-            Some(ini) => photo_folder::store_choice(ini, chosen).map_err(|e| warn!("photo folder: not kept in the settings: {e}")).is_ok(),
+            Some(ini) => photo_folder::store_choice(ini, chosen).map_err(|e| crate::__nvf_fast_log_warn!("photo folder: not kept in the settings: {e}")).is_ok(),
             None => true,
         };
         match chose {
             Chose::Set(dir) => {
                 if keep(Some(&dir)) {
-                    info!("photo folder: photos go to {}", dir.display());
+                    crate::__nvf_fast_log_info!("photo folder: photos go to {}", dir.display());
                     self.say(format!("{}\n{}", tr("Photo folder set"), dir.display()));
                     self.folder = Some(dir);
                 } else {
@@ -827,7 +827,7 @@ impl PhotoMode {
             }
             Chose::Default => {
                 if keep(None) {
-                    info!("photo folder: photos go to the default {}", default.display());
+                    crate::__nvf_fast_log_info!("photo folder: photos go to the default {}", default.display());
                     self.say(format!("{}\n{}", tr("Default photo folder"), default.display()));
                     self.folder = None;
                 } else {
@@ -835,10 +835,10 @@ impl PhotoMode {
                 }
             }
             Chose::Refused(r) => {
-                warn!("photo folder: refused: {}", r.message());
+                crate::__nvf_fast_log_warn!("photo folder: refused: {}", r.message());
                 self.say(format!("{}\n{}", tr("Folder not used"), r.message()));
             }
-            Chose::Same => info!("photo folder: unchanged"),
+            Chose::Same => crate::__nvf_fast_log_info!("photo folder: unchanged"),
         }
     }
 
@@ -860,7 +860,7 @@ impl PhotoMode {
     fn end_light_edit(&mut self) {
         if let Some(h) = self.lights.end_edit() {
             (self.heading, self.pitch, self.dist, self.pan, self.free_at) = (h.heading, h.pitch, h.dist, h.pan, h.free_at);
-            info!("photo mode: light editing ends; the camera is back at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.cam_at[0], self.cam_at[1], self.cam_at[2], h.heading, h.pitch);
+            crate::__nvf_fast_log_info!("photo mode: light editing ends; the camera is back at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.cam_at[0], self.cam_at[1], self.cam_at[2], h.heading, h.pitch);
         }
     }
 
@@ -868,7 +868,7 @@ impl PhotoMode {
         let hold = self.camera_hold();
         self.lights.begin_edit(hold);
         if self.lights.editing.is_some() {
-            info!("photo mode: editing light {}; the camera stands at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.lights.current + 1, self.cam_at[0], self.cam_at[1], self.cam_at[2], hold.heading, hold.pitch);
+            crate::__nvf_fast_log_info!("photo mode: editing light {}; the camera stands at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.lights.current + 1, self.cam_at[0], self.cam_at[1], self.cam_at[2], hold.heading, hold.pitch);
         }
     }
 
@@ -876,16 +876,16 @@ impl PhotoMode {
         let hold = self.camera_hold();
         if self.lights.add(self.cam_at, hold) {
             self.light_row = Row::ALL.iter().position(|&r| r == Row::Edit).unwrap_or(0);
-            info!("photo mode: light {} added at the camera ({:.0}, {:.0}, {:.0}); editing it, the camera stands still", self.lights.lights.len(), self.cam_at[0], self.cam_at[1], self.cam_at[2]);
-            info!("photo mode: editing light {}; the camera stands at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.lights.current + 1, self.cam_at[0], self.cam_at[1], self.cam_at[2], hold.heading, hold.pitch);
+            crate::__nvf_fast_log_info!("photo mode: light {} added at the camera ({:.0}, {:.0}, {:.0}); editing it, the camera stands still", self.lights.lights.len(), self.cam_at[0], self.cam_at[1], self.cam_at[2]);
+            crate::__nvf_fast_log_info!("photo mode: editing light {}; the camera stands at ({:.1}, {:.1}, {:.1}) heading {:.4} pitch {:.4}", self.lights.current + 1, self.cam_at[0], self.cam_at[1], self.cam_at[2], hold.heading, hold.pitch);
         } else {
-            info!("photo mode: no more lights (at most {})", crate::photo_lights::MAX_LIGHTS);
+            crate::__nvf_fast_log_info!("photo mode: no more lights (at most {})", crate::photo_lights::MAX_LIGHTS);
         }
     }
 
     /// Photo mode's notice, logged as shown.
     fn say(&mut self, line: String) {
-        info!("photo mode: notice: {line}");
+        crate::__nvf_fast_log_info!("photo mode: notice: {line}");
         self.notice = Some((line, NOTICE_SECONDS));
     }
 
@@ -896,19 +896,19 @@ impl PhotoMode {
         match self.path.add(self.camera_view(), lens, here) {
             Added::Key(n) => {
                 let k = self.path.file.keys[n - 1];
-                info!("photo path: key {n} added at ({:.1}, {:.1}, {:.1}) heading {:.1} pitch {:.1}, step {:.1} s, zoom {:.1}", k.x, k.y, k.z, k.yaw, k.pitch, k.duration_secs, lens.fov);
+                crate::__nvf_fast_log_info!("photo path: key {n} added at ({:.1}, {:.1}, {:.1}) heading {:.1} pitch {:.1}, step {:.1} s, zoom {:.1}", k.x, k.y, k.z, k.yaw, k.pitch, k.duration_secs, lens.fov);
                 self.say(trf("Key {n} added", &[("n", &n)]));
             }
             Added::Full => {
-                info!("photo path: no key added: the path is full ({} keys, {:.1} s)", self.path.len(), self.path.file.duration());
+                crate::__nvf_fast_log_info!("photo path: no key added: the path is full ({} keys, {:.1} s)", self.path.len(), self.path.file.duration());
                 self.say(tr("The path is full").to_string());
             }
             Added::Elsewhere => {
-                info!("photo path: no key added: the path was made elsewhere");
+                crate::__nvf_fast_log_info!("photo path: no key added: the path was made elsewhere");
                 self.say(tr("The path was made elsewhere").to_string());
             }
             Added::OutOfReach => {
-                info!("photo path: no key added: the camera is out of reach of the player");
+                crate::__nvf_fast_log_info!("photo path: no key added: the camera is out of reach of the player");
                 self.say(tr("The path is out of reach").to_string());
             }
         }
@@ -918,12 +918,12 @@ impl PhotoMode {
     /// with a notice, with fewer than two keys or from a place the path cannot be played.
     fn start_replay(&mut self, looping: bool, here: Here) -> bool {
         if !self.path.can_play() {
-            info!("photo path: not played: {} keys (a path plays with {} or more)", self.path.len(), photo_path::KEYS.start());
+            crate::__nvf_fast_log_info!("photo path: not played: {} keys (a path plays with {} or more)", self.path.len(), photo_path::KEYS.start());
             self.say(tr("Add two keys to play").to_string());
             return false;
         }
         if let Some(why) = photo_path::refusal(&self.path.file, here) {
-            info!("photo path: not played: {why}");
+            crate::__nvf_fast_log_info!("photo path: not played: {why}");
             let line = if photo_path::made_here(&self.path.file, here) { tr("The path is out of reach") } else { tr("The path was made elsewhere") };
             self.say(line.to_string());
             return false;
@@ -931,7 +931,7 @@ impl PhotoMode {
         self.end_light_edit();
         if !self.settings.free_camera() {
             self.settings.set(Setting::Camera, 0.0);
-            info!("photo path: the camera is Free for the replay (it was Orbit)");
+            crate::__nvf_fast_log_info!("photo path: the camera is Free for the replay (it was Orbit)");
         }
         if let Some(a) = self.path.file.aperture {
             self.settings.set(Setting::Aperture, aperture_choice(a));
@@ -943,7 +943,7 @@ impl PhotoMode {
             crate::camera_path::Motion::Smooth => "smooth",
             crate::camera_path::Motion::Eased => "eased",
         };
-        info!("photo path: playing {} keys over {:.2} s ({motion}, {})", self.path.len(), self.path.file.duration(), if looping { "looping" } else { "once" });
+        crate::__nvf_fast_log_info!("photo path: playing {} keys over {:.2} s ({motion}, {})", self.path.len(), self.path.file.duration(), if looping { "looping" } else { "once" });
         true
     }
 
@@ -951,7 +951,7 @@ impl PhotoMode {
     fn stop_replay(&mut self, aid: &mut PathAid) {
         let Some(play) = self.path_play.take() else { return };
         (self.path_swallow, self.path_settle, self.look_eased) = (true, true, Vec2::ZERO);
-        info!("photo path: stopped at {:.2} s; the camera stays there", play.replay.elapsed);
+        crate::__nvf_fast_log_info!("photo path: stopped at {:.2} s; the camera stays there", play.replay.elapsed);
         aid.replay_over(play.number);
     }
 
@@ -967,14 +967,14 @@ impl PhotoMode {
             }
             PathRow::Remove => {
                 if self.path.remove_last() {
-                    info!("photo path: last key removed, {} left", self.path.len());
+                    crate::__nvf_fast_log_info!("photo path: last key removed, {} left", self.path.len());
                     self.say(tr("Last key removed").to_string());
                 }
             }
             PathRow::Clear => {
                 if !self.path.is_empty() {
                     self.path.clear();
-                    info!("photo path: cleared");
+                    crate::__nvf_fast_log_info!("photo path: cleared");
                     self.say(tr("Path cleared").to_string());
                 }
             }
@@ -1051,7 +1051,7 @@ impl PathAid {
         for (t, slot) in self.samples.iter().zip(self.taken.iter_mut()) {
             if slot.is_none() && elapsed >= *t {
                 *slot = Some(cam);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "photo path: replay {number} at {t:.2} s: camera ({:.2}, {:.2}, {:.2}) heading {:.3} pitch {:.3} zoom {:.1} roll {:.1}",
                     cam.eye[0], cam.eye[1], cam.eye[2], cam.heading, cam.pitch, cam.fov, cam.roll
                 );
@@ -1064,7 +1064,7 @@ impl PathAid {
         if number != self.number {
             return;
         }
-        info!("photo path: replay {number}: the camera followed the path (largest difference {:.4} units, {:.4} degrees)", self.worst, self.worst_turn);
+        crate::__nvf_fast_log_info!("photo path: replay {number}: the camera followed the path (largest difference {:.4} units, {:.4} degrees)", self.worst, self.worst_turn);
         if self.samples.is_empty() {
             return;
         }
@@ -1082,8 +1082,8 @@ impl PathAid {
                 }
             }
             match apart {
-                None => info!("photo path: replay {number} matches replay {before} at {same} times"),
-                Some((t, d)) => info!("photo path: replay {number} differs from replay {before} at {t:.2} s by {d:.4}"),
+                None => crate::__nvf_fast_log_info!("photo path: replay {number} matches replay {before} at {same} times"),
+                Some((t, d)) => crate::__nvf_fast_log_info!("photo path: replay {number} differs from replay {before} at {t:.2} s by {d:.4}"),
             }
         }
         self.last = Some((number, taken));
@@ -1323,11 +1323,11 @@ impl Plugin for PhotoModePlugin {
         let aid = match std::env::var("NVF_PLAY_TEST_PHOTO") {
             Ok(v) => match parse_aid(&v) {
                 Ok(a) => {
-                    info!("test aid NVF_PLAY_TEST_PHOTO: {} actions", a.len());
+                    crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: {} actions", a.len());
                     a
                 }
                 Err(e) => {
-                    warn!("test aid NVF_PLAY_TEST_PHOTO: {e}");
+                    crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_PHOTO: {e}");
                     Vec::new()
                 }
             },
@@ -1410,7 +1410,7 @@ fn toggle(
     if photo.on && photo.typing.is_some() && input.pad_just_pressed(GamepadButton::East) {
         // B stops typing a path (Esc is read with the typed keys), and does nothing else.
         photo.typing = None;
-        info!("photo folder: typing cancelled; nothing changes");
+        crate::__nvf_fast_log_info!("photo folder: typing cancelled; nothing changes");
         return;
     }
     if photo.on {
@@ -1453,7 +1453,7 @@ fn toggle(
     let free = *state.get() == PlayState::Playing && !console.open && !paused.0 && menu.0.is_none() && !loading.active() && !free_cam.is_some_and(|f| f.on) && !kill_cam.is_some_and(|k| k.active());
     let (Some(p), Ok((t, proj))) = (player, cams.single()) else { return };
     if !free {
-        info!("photo mode: not now (a menu, the console, a loading screen or a camera of its own has the view)");
+        crate::__nvf_fast_log_info!("photo mode: not now (a menu, the console, a loading screen or a camera of its own has the view)");
         return;
     }
     let vfov = match proj {
@@ -1489,7 +1489,7 @@ fn toggle(
         next.set(PlayState::Menu);
     }
     let what = if coop { "co-op: the view holds, the world goes on" } else { "the game pauses" };
-    info!("photo mode: open ({what}), zoom {:.0}°", f.settings.fov);
+    crate::__nvf_fast_log_info!("photo mode: open ({what}), zoom {:.0}°", f.settings.fov);
 }
 
 fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut NextState<PlayState>) {
@@ -1501,16 +1501,16 @@ fn close_photo(photo: &mut PhotoMode, control: &mut PlayerControl, next: &mut Ne
     }
     photo.settings.reset();
     if !photo.lights.lights.is_empty() {
-        info!("photo mode: {} photo lights removed", photo.lights.lights.len());
+        crate::__nvf_fast_log_info!("photo mode: {} photo lights removed", photo.lights.lights.len());
     }
     photo.lights.clear();
     photo.light_row = 0;
     // The path is kept for the next time photo mode opens [our choice, #6182]; a replay ends.
     (photo.path_play, photo.path_swallow) = (None, false);
     if !photo.path.is_empty() {
-        info!("photo path: {} keys kept for the next time Photo Mode opens", photo.path.len());
+        crate::__nvf_fast_log_info!("photo path: {} keys kept for the next time Photo Mode opens", photo.path.len());
     }
-    info!("photo mode: closed, the view is back on the player");
+    crate::__nvf_fast_log_info!("photo mode: closed, the view is back on the player");
 }
 
 /// A press stops a replay (`photo_path_tab::stops_replay`, any mouse button,
@@ -1551,9 +1551,13 @@ fn hold_world(photo: Res<PhotoMode>, console: Res<crate::console::Console>, paus
     }
 }
 
-/// `at` brought within [`MAX_FREE_RANGE`] of `pivot` along the line between them (the free
-/// camera's range).
+/// TES4 free flight is untethered. Other games retain their original radius.
 fn within_range(at: [f32; 3], pivot: [f32; 3]) -> [f32; 3] {
+    free_position(at,pivot,nvf_assets::data::oblivion_game())
+}
+
+fn free_position(at: [f32; 3], pivot: [f32; 3], tes4: bool) -> [f32; 3] {
+    if tes4 { return if at.iter().all(|v| v.is_finite()) {at} else {pivot}; }
     let off = [at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]];
     let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
     if len > MAX_FREE_RANGE {
@@ -1634,13 +1638,13 @@ fn place(
             return true;
         }
         if replaying_now && (a.starts_with("orbit=") || a.starts_with("near=")) {
-            info!("test aid NVF_PLAY_TEST_PHOTO: {a} during a replay: ignored");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: {a} during a replay: ignored");
         } else if let Some(d) = a.strip_prefix("orbit=").and_then(|d| d.parse::<f32>().ok()) {
             f.heading += d.to_radians();
-            info!("test aid NVF_PLAY_TEST_PHOTO: orbit {d}°");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: orbit {d}°");
         } else if let Some(d) = a.strip_prefix("near=").and_then(|d| d.parse::<f32>().ok()) {
             f.dist = d.clamp(MIN_DIST, MAX_DIST);
-            info!("test aid NVF_PLAY_TEST_PHOTO: distance {:.0}", f.dist);
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: distance {:.0}", f.dist);
         } else if let Some(d) = a.strip_prefix("fly=").and_then(|d| d.parse::<f32>().ok()) {
             fly += d;
         } else if let Some(d) = a.strip_prefix("lift=").and_then(|d| d.parse::<f32>().ok()) {
@@ -1662,11 +1666,11 @@ fn place(
         if play.replay.elapsed >= at {
             path_aid.poke = None;
             (aid_lock, aid_bump, fly) = (true, aid_bump + 30.0, fly + 200.0);
-            info!("test aid NVF_PLAY_TEST_PHOTO: replay {} at {:.2} s: the hands press the lock, bump the mouse 30 degrees and fly 200 units", play.number, play.replay.elapsed);
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: replay {} at {:.2} s: the hands press the lock, bump the mouse 30 degrees and fly 200 units", play.number, play.replay.elapsed);
         }
     }
     if replaying && (aid_lock || aid_bump != 0.0 || fly != 0.0 || lift != 0.0 || face || aid_light.is_some()) {
-        info!("test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: the hands during a replay: ignored, the camera stays on the path");
     }
     let free = f.settings.free_camera();
     let pivot = body.pivot.unwrap_or(p.eye());
@@ -1678,7 +1682,7 @@ fn place(
             let kept = within_range(at, pivot);
             if kept != at {
                 f.free_at = Some(kept);
-                info!("photo path: the stopped camera is brought back within {MAX_FREE_RANGE:.0} units of the player");
+                crate::__nvf_fast_log_info!("photo path: the stopped camera is brought back within {MAX_FREE_RANGE:.0} units of the player");
             }
         }
     }
@@ -1701,7 +1705,7 @@ fn place(
     if let (Some(i), Some(e), false) = (aid_light, f.lights.editing, replaying) {
         if let Some(l) = f.lights.lights.get_mut(e) {
             crate::photo_lights::drive(l, i, f.heading, 1.0);
-            info!("test aid NVF_PLAY_TEST_PHOTO: light {} now at ({:.0}, {:.0}, {:.0}) direction {:+.0} tilt {:+.0}", e + 1, l.at[0], l.at[1], l.at[2], l.yaw, l.pitch);
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: light {} now at ({:.0}, {:.0}, {:.0}) direction {:+.0} tilt {:+.0}", e + 1, l.at[0], l.at[1], l.at[2], l.yaw, l.pitch);
         }
     }
     // The camera's inputs: to the camera, or to the light being edited (the camera then
@@ -1710,7 +1714,7 @@ fn place(
     let lock_pressed = keys.just_pressed(KeyCode::KeyL) || pads.iter().any(|g| g.just_pressed(GamepadButton::RightThumb));
     if !replaying && f.active && !f.capturing() && (lock_pressed || aid_lock) {
         f.locked = !f.locked;
-        info!("photo mode: the camera is {}", if f.locked { "locked" } else { "free again" });
+        crate::__nvf_fast_log_info!("photo mode: the camera is {}", if f.locked { "locked" } else { "free again" });
     }
     if !replaying && f.active && !f.capturing() {
         let stick_r = crate::pad::stick(&pads, false);
@@ -1721,7 +1725,7 @@ fn place(
         let raw = raw + Vec2::new(aid_bump.to_radians(), 0.0);
         let look = eased_look(f.look_eased, raw, dt);
         if f.locked && aid_bump != 0.0 {
-            info!("photo mode: the camera is locked: a {aid_bump:.0} degree bump of the mouse leaves the view where it is");
+            crate::__nvf_fast_log_info!("photo mode: the camera is locked: a {aid_bump:.0} degree bump of the mouse leaves the view where it is");
         }
         f.look_eased = if f.locked { Vec2::ZERO } else { look };
         let k = |c: KeyCode| if keys.pressed(c) { 1.0f32 } else { 0.0 };
@@ -1784,7 +1788,7 @@ fn place(
     // The aid's flight: straight up, then along the view, walls stopping it; `face` turns
     // the free camera to the player.
     if f.lights.editing.is_some() && (fly != 0.0 || lift != 0.0 || face) {
-        info!("test aid NVF_PLAY_TEST_PHOTO: the camera stands still while a light is edited");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: the camera stands still while a light is edited");
         (fly, lift, face) = (0.0, 0.0, false);
     }
     if let Some(at) = f.free_at.filter(|_| !replaying && free && (fly != 0.0 || lift != 0.0)) {
@@ -1792,14 +1796,14 @@ fn place(
         let up = reach(at, [at[0], at[1], at[2] + lift]);
         let to = reach(up, [0, 1, 2].map(|i| up[i] + dir[i] * fly));
         let gone = [0, 1, 2].map(|i| to[i] - pivot[i]);
-        info!("test aid NVF_PLAY_TEST_PHOTO: the free camera flies {fly:.0}, now {:.0} from the player", (gone[0] * gone[0] + gone[1] * gone[1] + gone[2] * gone[2]).sqrt());
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: the free camera flies {fly:.0}, now {:.0} from the player", (gone[0] * gone[0] + gone[1] * gone[1] + gone[2] * gone[2]).sqrt());
         f.free_at = Some(to);
     }
     if let Some(at) = f.free_at.filter(|_| !replaying && free && face) {
         let v = [pivot[0] - at[0], pivot[1] - at[1], pivot[2] - at[2]];
         let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-3);
         (f.heading, f.pitch) = (v[0].atan2(v[1]), (v[2] / len).asin().clamp(-MAX_PITCH, MAX_PITCH));
-        info!("test aid NVF_PLAY_TEST_PHOTO: the free camera faces the player from {len:.0}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: the free camera faces the player from {len:.0}");
     }
     let out = match f.free_at.filter(|_| free) {
         Some(at) => at,
@@ -1841,7 +1845,7 @@ fn place(
 /// replay played once (the camera stays at the last key, Photo Mode's own again).
 fn replay_frame(f: &mut PhotoMode, aid: &mut PathAid, play: PathPlay, step: photo_path::ReplayStep, wrapped: bool) {
     if wrapped {
-        info!("photo path: loop {} begins", play.laps + 1);
+        crate::__nvf_fast_log_info!("photo path: loop {} begins", play.laps + 1);
     }
     let cam = Sample { eye: f.cam_at, heading: f.heading, pitch: f.pitch, fov: f.settings.fov, roll: f.settings.roll() };
     let wanted = photo_path::pose_at(&f.path.file, play.replay.elapsed);
@@ -1850,7 +1854,7 @@ fn replay_frame(f: &mut PhotoMode, aid: &mut PathAid, play: PathPlay, step: phot
         (f.path_play, f.look_eased) = (None, Vec2::ZERO);
         if let Some(last) = f.path.file.keys.last() {
             let d = (0..3).map(|i| (f.cam_at[i] - [last.x, last.y, last.z][i]).powi(2)).sum::<f32>().sqrt();
-            info!("photo path: played to the end; the camera stands at key {} ({d:.3} units from it)", f.path.len());
+            crate::__nvf_fast_log_info!("photo path: played to the end; the camera stands at key {} ({d:.3} units from it)", f.path.len());
         }
         aid.replay_over(play.number);
     }
@@ -1871,7 +1875,7 @@ fn lift(mut photo: ResMut<PhotoMode>, mut cams: Query<&mut Projection, With<Play
         photo.vfov = p.fov;
     }
     if !photo.on {
-        info!("photo mode: the field of view is back at vertical {:.1}°", photo.vfov.to_degrees());
+        crate::__nvf_fast_log_info!("photo mode: the field of view is back at vertical {:.1}°", photo.vfov.to_degrees());
     }
 }
 
@@ -1907,7 +1911,7 @@ fn light_row_press(f: &mut PhotoMode, row: Row, dir: f32) {
             let before = f.lights.lights.len();
             f.lights.remove();
             if f.lights.lights.len() < before {
-                info!("photo mode: light removed, {} left", f.lights.lights.len());
+                crate::__nvf_fast_log_info!("photo mode: light removed, {} left", f.lights.lights.len());
             }
         }
         Row::Pin => {
@@ -1992,26 +1996,26 @@ impl PhotoMode {
 fn path_aid_action(f: &mut PhotoMode, aid: &mut PathAid, act: &str, here: Here) {
     if let Some(v) = act.strip_prefix("step=").and_then(|v| v.trim().parse::<f64>().ok()) {
         f.path.set_step(v);
-        info!("test aid NVF_PLAY_TEST_PHOTO: path step {:.1} s", f.path.step);
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: path step {:.1} s", f.path.step);
     } else if let Some(m) = act.strip_prefix("motion=") {
         let want = if m.trim().eq_ignore_ascii_case("eased") { crate::camera_path::Motion::Eased } else { crate::camera_path::Motion::Smooth };
         f.path.file.motion = want;
-        info!("test aid NVF_PLAY_TEST_PHOTO: path motion {}", f.path.text(PathRow::Motion));
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: path motion {}", f.path.text(PathRow::Motion));
     } else if let Some(v) = act.strip_prefix("clock=").and_then(|v| v.trim().parse::<f64>().ok()) {
         aid.clock = (v.is_finite() && v > 0.0).then_some(v);
-        info!("test aid NVF_PLAY_TEST_PHOTO: a replay moves {v} s a frame");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: a replay moves {v} s a frame");
     } else if let Some(v) = act.strip_prefix("poke=").and_then(|v| v.trim().parse::<f64>().ok()) {
         aid.poke = Some(v);
-        info!("test aid NVF_PLAY_TEST_PHOTO: the hands act {v} s into the next replay");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: the hands act {v} s into the next replay");
     } else if let Some(v) = act.strip_prefix("samples=") {
         aid.samples = v.split(':').filter_map(|t| t.trim().parse::<f64>().ok()).collect();
-        info!("test aid NVF_PLAY_TEST_PHOTO: replays sampled at {:?} s", aid.samples);
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: replays sampled at {:?} s", aid.samples);
     } else if act == "stop" {
-        info!("test aid NVF_PLAY_TEST_PHOTO: no replay to stop");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: no replay to stop");
     } else if let Some(row) = PathRow::by_name(act) {
         f.path_row_press(row, 1.0, here);
     } else {
-        warn!("test aid NVF_PLAY_TEST_PHOTO: path={act}: not an action");
+        crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_PHOTO: path={act}: not an action");
     }
 }
 
@@ -2031,14 +2035,14 @@ fn adjust(
     // is taken at once, during a replay too (a frame of the take), and only once.
     let (shots, acts): (Vec<String>, Vec<String>) = due(&mut aid, time.elapsed_secs()).into_iter().partition(|a| a.starts_with("screen="));
     for a in shots.iter().filter_map(|a| a.strip_prefix("screen=")) {
-        info!("test aid NVF_PLAY_TEST_PHOTO: screenshot {a}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: screenshot {a}");
         commands.spawn(Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk(PathBuf::from(a)));
     }
     // Closed: the actions taken have nothing to act on, and the log says so (one closed the
     // same frame, say, by a `close` due with them).
     if !photo.on {
         for a in &acts {
-            info!("test aid NVF_PLAY_TEST_PHOTO: {a}: photo mode is closed, not done");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: {a}: photo mode is closed, not done");
         }
         return;
     }
@@ -2179,7 +2183,7 @@ fn adjust(
         if let Some(rest) = a.strip_prefix("set=") {
             if let Some((s, v)) = rest.split_once('=').and_then(|(s, v)| Some((Setting::by_name(s)?, v.trim().parse::<f32>().ok()?))) {
                 f.settings.set(s, v);
-                info!("test aid NVF_PLAY_TEST_PHOTO: {} {}", s.label(), f.settings.text(s));
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: {} {}", s.label(), f.settings.text(s));
             }
         } else if let Some(rest) = a.strip_prefix("light=") {
             // `light=<row>=<value>` sets the current light's slider; `light=<row>` presses
@@ -2188,13 +2192,13 @@ fn adjust(
                 Some((r, v)) => {
                     if let (Some(r), Ok(v)) = (Row::by_name(r), v.trim().parse::<f32>()) {
                         f.lights.set(r, v);
-                        info!("test aid NVF_PLAY_TEST_PHOTO: light {} {}", r.label(), f.lights.text(r));
+                        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: light {} {}", r.label(), f.lights.text(r));
                     }
                 }
                 None => {
                     if let Some(r) = Row::by_name(rest) {
                         light_row_press(f, r, 1.0);
-                        info!("test aid NVF_PLAY_TEST_PHOTO: light {} pressed: {}", r.label(), f.lights.text(r));
+                        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: light {} pressed: {}", r.label(), f.lights.text(r));
                     }
                 }
             }
@@ -2202,11 +2206,11 @@ fn adjust(
             // `folder=<row>` presses a Save tab row (`choose` opens the picker or the
             // typing); `folder=set=<path>` chooses a folder as the picker would.
             if let Some(dir) = rest.strip_prefix("set=") {
-                info!("test aid NVF_PLAY_TEST_PHOTO: folder set {dir}");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: folder set {dir}");
                 f.folder_ask = None;
                 f.folder_aid = Some(PathBuf::from(dir));
             } else if let Some(r) = FolderRow::by_name(rest) {
-                info!("test aid NVF_PLAY_TEST_PHOTO: folder {} pressed", r.key());
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PHOTO: folder {} pressed", r.key());
                 f.folder_ask = Some(r);
             }
         } else if a == "light-done" {
@@ -2225,15 +2229,15 @@ fn adjust(
     let act = |name: &str| acts.iter().any(|a| a == name);
     if keys.just_pressed(PhotoKey::Hide) || act("hide") || (act("show") && f.panel_hidden) {
         f.panel_hidden = !f.panel_hidden;
-        info!("photo mode: panel {}", if f.panel_hidden { "hidden" } else { "shown" });
+        crate::__nvf_fast_log_info!("photo mode: panel {}", if f.panel_hidden { "hidden" } else { "shown" });
     }
     if keys.just_pressed(PhotoKey::Reset) && !lights_tab && !path_tab && !save_tab {
         f.settings.reset();
-        info!("photo mode: sliders reset");
+        crate::__nvf_fast_log_info!("photo mode: sliders reset");
     }
     if keys.just_pressed(PhotoKey::Take) || act("shot") {
         f.shot = Shot::Hiding;
-        info!("photo mode: taking a photo");
+        crate::__nvf_fast_log_info!("photo mode: taking a photo");
     }
 }
 
@@ -2309,8 +2313,8 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
         let picked = f.picking.take().and_then(|j| j.join().ok()).flatten();
         match (picked, &default) {
             (Some(dir), Some(default)) => f.take_folder(Some(&dir), default, ini.as_deref()),
-            (None, _) => info!("photo folder: the picker was closed; nothing changes"),
-            (Some(_), None) => warn!("photo folder: no TES4Forever home folder (set TES4FOREVER_HOME)"),
+            (None, _) => crate::__nvf_fast_log_info!("photo folder: the picker was closed; nothing changes"),
+            (Some(_), None) => crate::__nvf_fast_log_warn!("photo folder: no TES4Forever home folder (set TES4FOREVER_HOME)"),
         }
     }
     if !f.on {
@@ -2341,7 +2345,7 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
             }
             Some(Typed::Cancel) => {
                 f.typing = None;
-                info!("photo folder: typing cancelled; nothing changes");
+                crate::__nvf_fast_log_info!("photo folder: typing cancelled; nothing changes");
             }
             _ => {}
         }
@@ -2362,11 +2366,11 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
             }
             match open_picker(&window, current.clone()) {
                 Some(job) => {
-                    info!("photo folder: the folder picker is open");
+                    crate::__nvf_fast_log_info!("photo folder: the folder picker is open");
                     f.picking = Some(job);
                 }
                 None => {
-                    info!("photo folder: typing a path (no folder picker here)");
+                    crate::__nvf_fast_log_info!("photo folder: typing a path (no folder picker here)");
                     f.typing = Some(Typing::from(&current));
                 }
             }
@@ -2376,13 +2380,13 @@ fn folder_work(mut photo: ResMut<PhotoMode>, window: PickerWindow, mut typed: Me
             // The default folder is made on its first photo; made here so it can be opened.
             if f.folder.is_none() {
                 if let Err(e) = fnv_install::guard_write(&current, None).map_err(|e| e.to_string()).and_then(|_| std::fs::create_dir_all(&current).map_err(|e| e.to_string())) {
-                    warn!("photo folder: {}: {e}", current.display());
+                    crate::__nvf_fast_log_warn!("photo folder: {}: {e}", current.display());
                 }
             }
             match photo_folder::open_in_file_manager(&current) {
-                Ok(()) => info!("photo folder: opened {}", current.display()),
+                Ok(()) => crate::__nvf_fast_log_info!("photo folder: opened {}", current.display()),
                 Err(e) => {
-                    warn!("photo folder: could not open {}: {e}", current.display());
+                    crate::__nvf_fast_log_warn!("photo folder: could not open {}: {e}", current.display());
                     f.say(format!("{}\n{}", tr("Could not open the folder"), current.display()));
                 }
             }
@@ -2418,12 +2422,12 @@ fn developed(
     for a in answers {
         match a {
             Ok((path, fell_back)) => {
-                info!("photo mode: photo saved: {}", path.display());
-                info!("photo mode: notice: Photo saved");
+                crate::__nvf_fast_log_info!("photo mode: photo saved: {}", path.display());
+                crate::__nvf_fast_log_info!("photo mode: notice: Photo saved");
                 photo.notice = Some((saved_notice(&path, fell_back.is_some()), NOTICE_SECONDS));
             }
             Err(e) => {
-                warn!("photo mode: the photo was not saved: {e}");
+                crate::__nvf_fast_log_warn!("photo mode: the photo was not saved: {e}");
                 photo.notice = Some(("Photo not saved".to_string(), NOTICE_SECONDS));
             }
         }
@@ -2450,7 +2454,7 @@ fn developed(
     let to = photo_folder::save_folder(&default, photo.folder.as_deref(), &fnv_install::protected_folders(), photo_folder::writable);
     let fell_back = match &to {
         SaveTo::Fallback { chosen, why, .. } => {
-            warn!("photo folder: {} cannot be used ({why}); this photo goes to {}", chosen.display(), default.display());
+            crate::__nvf_fast_log_warn!("photo folder: {} cannot be used ({why}); this photo goes to {}", chosen.display(), default.display());
             Some(why.clone())
         }
         _ => None,
@@ -2461,7 +2465,7 @@ fn developed(
     let format = image.texture_descriptor.format;
     let data = image.data.unwrap_or_default();
     let hdr = crate::window_shot::HdrScale::now();
-    info!("photo mode: captured {w}x{h}, writing {}", path.display());
+    crate::__nvf_fast_log_info!("photo mode: captured {w}x{h}, writing {}", path.display());
     std::thread::spawn(move || {
         let r = fnv_install::guard_write(&path, None).map_err(|e| e.to_string()).and_then(|_| rgb_rows(&data, w, h, format, hdr)).and_then(|rgb| write_png(&path, w, h, &rgb)).map(|_| (path, fell_back));
         let _ = send.send(r);
@@ -2522,13 +2526,13 @@ fn keep_start(photo: Res<PhotoMode>, mut held: ResMut<HeldView>, all: Query<(Ent
     }
     held.on = want;
     if !want {
-        info!("photo mode: the view goes live again");
+        crate::__nvf_fast_log_info!("photo mode: the view goes live again");
         return;
     }
     let skip: std::collections::HashSet<Entity> = cams.iter().flat_map(|c| std::iter::once(c).chain(children.iter_descendants(c))).collect();
     held.frozen = all.iter().filter(|(e, _)| !skip.contains(e)).map(|(e, g)| (e, *g)).collect();
     held.skip = skip;
-    info!("photo mode: the view holds ({} things drawn as they are now; the world goes on)", held.frozen.len());
+    crate::__nvf_fast_log_info!("photo mode: the view holds ({} things drawn as they are now; the world goes on)", held.frozen.len());
 }
 
 /// Co-op: draw what moved where it was kept; the live place is put back at the next
@@ -3649,6 +3653,14 @@ mod tests {
         assert_eq!(done, ["path=loop", "path=stop", "hide"]);
         assert!(f.path_play.is_none());
         assert_eq!(now, ["hide"], "an action after a replay started waits for it");
+    }
+
+    #[test]
+    fn t130_free_range_only_in_tes4(){
+        let far=[20000.,0.,0.];
+        assert_eq!(free_position(far,[0.;3],true),far);
+        assert_eq!(free_position(far,[0.;3],false),[MAX_FREE_RANGE,0.,0.]);
+        assert_eq!(free_position([f32::NAN;3],[0.;3],true),[0.;3]);
     }
 
     #[test]

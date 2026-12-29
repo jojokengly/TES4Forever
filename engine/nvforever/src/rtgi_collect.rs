@@ -182,11 +182,11 @@ impl Plugin for RtgiCollectPlugin {
         let dump = crate::dev_aids::var(DUMP).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|folder| {
             let allowed = fnv_install::guard_write(folder, None);
             if let Err(e) = &allowed {
-                error!("rtgi collect: {DUMP}: {e}; nothing is written");
+                crate::__nvf_fast_log_error!("rtgi collect: {DUMP}: {e}; nothing is written");
             }
             allowed.is_ok()
         });
-        info!("rtgi collect: on, each interior once, {QUIET} s after nothing of it is spawned; dump {dump:?}; nothing is solved or bound");
+        crate::__nvf_fast_log_info!("rtgi collect: on, each interior once, {QUIET} s after nothing of it is spawned; dump {dump:?}; nothing is solved or bound");
         app.insert_resource(Aid { dump, ..default() }).add_systems(Last, look);
     }
 }
@@ -201,7 +201,7 @@ fn look(mut aid: ResMut<Aid>, time: Res<Time<Real>>, streamer: Option<Res<Stream
     let here = place(streamer.as_deref(), script.as_deref());
     match aid.worker.poll(here) {
         Polled::Done(Ok(report)) => say(&aid, report, here),
-        Polled::Done(Err(panic)) => error!("rtgi collect: {}: a panic in the worker, {panic}; stock light", visit(aid.visit)),
+        Polled::Done(Err(panic)) => crate::__nvf_fast_log_error!("rtgi collect: {}: a panic in the worker, {panic}; stock light", visit(aid.visit)),
         // Another place, a load or the exit: no result, no line.
         Polled::Stale | Polled::Idle | Polled::Busy => {}
     }
@@ -224,7 +224,7 @@ fn look(mut aid: ResMut<Aid>, time: Res<Time<Real>>, streamer: Option<Res<Stream
     aid.quiet = if spawning { 0.0 } else { aid.quiet + dt };
     if spawning && aid.waited >= GIVE_UP {
         aid.done = true;
-        return info!("rtgi collect: {}: refused, still spawning after {GIVE_UP} s; stock light for the visit", visit(Some(here)));
+        return crate::__nvf_fast_log_info!("rtgi collect: {}: refused, still spawning after {GIVE_UP} s; stock light for the visit", visit(Some(here)));
     }
     let Some(interior) = interior.filter(|_| aid.quiet >= QUIET) else { return };
     aid.done = true;
@@ -233,7 +233,7 @@ fn look(mut aid: ResMut<Aid>, time: Res<Time<Real>>, streamer: Option<Res<Stream
     aid.capture_ms = ms(start);
     let (observed, census) = match taken {
         Ok(t) => t,
-        Err(why) => return info!("rtgi collect: {}: refused in the capture, {why}; {:.2} ms; stock light for the visit", visit(Some(here)), aid.capture_ms),
+        Err(why) => return crate::__nvf_fast_log_info!("rtgi collect: {}: refused in the capture, {why}; {:.2} ms; stock light for the visit", visit(Some(here)), aid.capture_ms),
     };
     aid.census = census;
     aid.started = Some(Instant::now());
@@ -256,7 +256,7 @@ fn look(mut aid: ResMut<Aid>, time: Res<Time<Real>>, streamer: Option<Res<Stream
         Report { outcome, collected, navmeshes_ms, assembly_ms }
     };
     if let Err(why) = aid.worker.start(here, work) {
-        info!("rtgi collect: {}: refused, {why}; stock light for the visit", visit(Some(here)));
+        crate::__nvf_fast_log_info!("rtgi collect: {}: refused, {why}; stock light for the visit", visit(Some(here)));
     }
 }
 
@@ -275,7 +275,7 @@ fn say(aid: &Aid, report: Report, here: Option<Place>) {
     match &report.outcome {
         Ok(got) => {
             let t = &got.tally;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rtgi collect: {at}: {} instances ({} left out as actors by record; of {} shapes: {} actors and effects, {} unseen, {} elsewhere, {} see-through), {} meshes ({} files, {} copied), {} materials, {} textures ({} grey, {} white), {} lamps, {} directionals, {} rooms, {} floor triangles, {} seeds, {} triangles, {:.1} MiB; {times}",
                 got.instances,
                 t.actors,
@@ -300,16 +300,16 @@ fn say(aid: &Aid, report: Report, here: Option<Place>) {
                 t.bytes as f64 / f64::from(1 << 20),
             );
         }
-        Err(Stop::Refused(why)) => info!("rtgi collect: {at}: refused, {why}; {times}; stock light for the visit"),
+        Err(Stop::Refused(why)) => crate::__nvf_fast_log_info!("rtgi collect: {at}: refused, {why}; {times}; stock light for the visit"),
         Err(Stop::Cancelled) => {}
     }
     let (Some(collected), Some(folder), Some(place)) = (report.collected, aid.dump.clone(), here) else { return };
     let write = move || match dump::publish(&folder, place, &collected) {
-        Ok(line) => info!("rtgi collect: dump: {line}"),
-        Err(e) => error!("rtgi collect: dump: {e}; none is written"),
+        Ok(line) => crate::__nvf_fast_log_info!("rtgi collect: dump: {line}"),
+        Err(e) => crate::__nvf_fast_log_error!("rtgi collect: dump: {e}; none is written"),
     };
     if let Err(e) = std::thread::Builder::new().name("rtgi collect dump".into()).spawn(write) {
-        error!("rtgi collect: dump: no thread, {e}; none is written");
+        crate::__nvf_fast_log_error!("rtgi collect: dump: no thread, {e}; none is written");
     }
 }
 

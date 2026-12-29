@@ -111,7 +111,7 @@ pub struct Repeats {
 
 fn warn_once(warned: &mut HashSet<String>, path: &str, why: &str) {
     if warned.insert(path.to_string()) {
-        warn!("repeat: {path}: {why}; not baked");
+        crate::__nvf_fast_log_warn!("repeat: {path}: {why}; not baked");
     }
 }
 

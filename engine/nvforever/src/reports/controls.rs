@@ -458,7 +458,7 @@ pub(super) fn detect(
         let running = owner.and_then(|q| g.quests.get(&q)).is_some_and(|q| q.running && !q.completed);
         let other_hold = menu.is_some() || dialogue.is_some() || g.other.alt_locks.values().any(|f| f.iter().any(|x| *x));
         if opening_lock(&g.data.load_order, owner, running, c.here.cell.as_deref(), other_hold) {
-            debug!("reports: controls held {held_s:.0} s by the opening's own lock: not reported (#6071)");
+            crate::__nvf_fast_log_debug!("reports: controls held {held_s:.0} s by the opening's own lock: not reported (#6071)");
             return;
         }
     }

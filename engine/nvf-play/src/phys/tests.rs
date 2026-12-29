@@ -11,6 +11,7 @@ use fnv_world::WorldIndex;
 use prepare::{Entry, RefShapes};
 
 mod travel;
+mod t145e_tests;
 
 fn sim() -> SimState {
     let forms: &'static FormStore = Box::leak(Box::default());
@@ -126,7 +127,12 @@ fn centre(gx: i32, gy: i32) -> [f32; 3] {
 
 /// Bit-identical worlds: every body's state in handle order, and what is loaded.
 fn fingerprint(p: &PhysState) -> (u64, Vec<PhysCell>, fnv_phys::Stats) {
-    (p.world.state_digest(), p.cells.keys().copied().collect(), p.world.stats())
+    // The unified engine build enables solver timers. Wall time and CPU
+    // placement vary even for identical worlds (the same fields Stats skips during serialization).
+    let mut stats = p.world.stats();
+    stats.solver_us = Default::default();
+    stats.step_cores = Default::default();
+    (p.world.state_digest(), p.cells.keys().copied().collect(), stats)
 }
 
 /// FormID of made-up reference `i` of cell (`gx`, `gy`) ([`fake_cell`]).
@@ -1835,4 +1841,20 @@ fn standing_drawn_yields_only_actors_drawn_this_frame() {
     // Next frame: an actor not marked again drops out of `standing_drawn`.
     p.begin_standing_drawn();
     assert_eq!(p.standing_drawn().count(), 0);
+}
+
+#[test]
+fn t91_shaft_is_fixed_while_loose_ammo_falls() {
+    let mut p = state(false);
+    let loose = object(3., Motion::Dynamic);
+    let fixed = lodged_shaft(&loose);
+    let pose = |form_id, x| RefPose {
+        form_id, position: [x, 0., 250.], rotation: Iso::IDENTITY.rotation, scale: 1.,
+    };
+    p.world.add_ref(&pose(81, 0.), &[fixed]);
+    p.world.add_ref(&pose(82, 60.), &[loose]);
+    for _ in 0..60 { p.world.step(); }
+    assert!((p.world.ref_bodies(81)[0].translation[1] + 22.).abs() < 0.01);
+    assert!((p.world.ref_bodies(81)[0].translation[2] - 250.).abs() < 0.01);
+    assert!(p.world.ref_bodies(82)[0].translation[2] < 240.);
 }

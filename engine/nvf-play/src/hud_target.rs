@@ -409,8 +409,8 @@ fn aim(
     let selected = found.map(|f| Selected { form_id: f.0, why: f.4, since_hit: hit_ago.get(&f.0).copied() });
     if selected.map(|s| (s.form_id, s.why)) != trace.last.map(|s| (s.form_id, s.why)) {
         match selected {
-            Some(s) => debug!("hud: enemy health on 0x{:08X} for {:?} (hit {:?} s ago)", s.form_id, s.why, s.since_hit),
-            None => debug!("hud: enemy health on no one"),
+            Some(s) => crate::__nvf_fast_log_debug!("hud: enemy health on 0x{:08X} for {:?} (hit {:?} s ago)", s.form_id, s.why, s.since_hit),
+            None => crate::__nvf_fast_log_debug!("hud: enemy health on no one"),
         }
     }
     trace.last = selected;
@@ -436,23 +436,23 @@ fn aim(
     let sight = |t: &Option<TargetHealth>| t.as_ref().and_then(|t| t.after.map(|a| (t.form_id, (a * 100.0).round() as i32)));
     if sight(&target.0) != sight(&now) {
         if let Some((t, a)) = now.as_ref().and_then(|t| t.after.map(|a| (t, a))) {
-            info!("hud: enemy health {} 0x{:08X}: {:.0} % left if the attacks in sight land", t.name, t.form_id, a * 100.0);
+            crate::__nvf_fast_log_info!("hud: enemy health {} 0x{:08X}: {:.0} % left if the attacks in sight land", t.name, t.form_id, a * 100.0);
         }
     }
     if key(&target.0) != key(&now) {
         match &now {
             Some(t) => match t.anatomy {
-                Some(_) => info!("hud: enemy health {} 0x{:08X} {:.0} % (See Enemy Health: \"{}\")", t.name, t.form_id, t.health * 100.0, t.anatomy_line().unwrap_or_default()),
-                None => info!("hud: enemy health {} 0x{:08X} {:.0} %", t.name, t.form_id, t.health * 100.0),
+                Some(_) => crate::__nvf_fast_log_info!("hud: enemy health {} 0x{:08X} {:.0} % (See Enemy Health: \"{}\")", t.name, t.form_id, t.health * 100.0, t.anatomy_line().unwrap_or_default()),
+                None => crate::__nvf_fast_log_info!("hud: enemy health {} 0x{:08X} {:.0} %", t.name, t.form_id, t.health * 100.0),
             },
-            None => info!("hud: enemy health off"),
+            None => crate::__nvf_fast_log_info!("hud: enemy health off"),
         }
     }
     // Once when a bar comes to be held by the linger alone.
     let linger = found.filter(|f| f.4 == Why::Linger).map(|f| f.0);
     if linger != *lingering {
         if let Some(t) = now.as_ref().filter(|_| linger.is_some()) {
-            info!("hud: enemy health {} 0x{:08X} held by the linger (the crosshair left it; {LINGER_SECONDS} s)", t.name, t.form_id);
+            crate::__nvf_fast_log_info!("hud: enemy health {} 0x{:08X} held by the linger (the crosshair left it; {LINGER_SECONDS} s)", t.name, t.form_id);
         }
         *lingering = linger;
     }

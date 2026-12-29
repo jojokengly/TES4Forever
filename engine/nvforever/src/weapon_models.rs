@@ -70,7 +70,7 @@ impl WeaponModelSync {
             }
         }
         if !(now.is_empty() && self.changes.is_empty()) {
-            info!("weapon models: {} weapon(s) drawn with models scripts set", now.len());
+            crate::__nvf_fast_log_info!("weapon models: {} weapon(s) drawn with models scripts set", now.len());
         }
         self.changes = now;
     }

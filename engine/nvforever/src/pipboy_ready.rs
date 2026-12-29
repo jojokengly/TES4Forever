@@ -73,7 +73,7 @@ pub fn setup(app: &mut App) {
             .add_systems(Render, observe.in_set(RenderSystems::Cleanup));
         if diagnostic {
             render.add_systems(Render, report.after(observe).in_set(RenderSystems::Cleanup));
-            info!("test aid NVF_PLAY_TEST_PIPBOY_DRAW: first visible frame and queue changes logged");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PIPBOY_DRAW: first visible frame and queue changes logged");
         }
     }
 }
@@ -176,7 +176,7 @@ fn report(input: Res<Input>, shared: Res<PipBoyReady>, mut last: Local<Option<St
         return;
     }
     let first = last.is_none();
-    info!("pipboy draw: first={first}, shapes={}, queued={}, opaque={}, prepared={}, bound={}, ready={}, missing={} gpu_meshes={}, slabs={}, specialized={} pipelines={:?}", status.shapes, status.queued, status.opaque, status.prepared, status.bound, status.ready, status.shapes.saturating_sub(status.ready), status.gpu_meshes, status.slabs, status.specialized, status.pipelines);
+    crate::__nvf_fast_log_info!("pipboy draw: first={first}, shapes={}, queued={}, opaque={}, prepared={}, bound={}, ready={}, missing={} gpu_meshes={}, slabs={}, specialized={} pipelines={:?}", status.shapes, status.queued, status.opaque, status.prepared, status.bound, status.ready, status.shapes.saturating_sub(status.ready), status.gpu_meshes, status.slabs, status.specialized, status.pipelines);
     *last = Some(status);
 }
 

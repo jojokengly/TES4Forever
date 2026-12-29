@@ -182,15 +182,15 @@ pub(crate) fn switch(world: &mut World) {
         return;
     }
     let Some(i) = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index(KEY)) else {
-        info!("full screen key: Alt+Enter: no Full screen row in this run");
+        crate::__nvf_fast_log_info!("full screen key: Alt+Enter: no Full screen row in this run");
         return;
     };
     if world.contains_resource::<crate::settings::PendingKeep>() {
         crate::settings::keep(world);
     }
     match crate::settings::flip(world, i) {
-        Some(on) => info!("full screen key: Alt+Enter: full screen {}", if on { "on" } else { "off" }),
-        None => info!("full screen key: Alt+Enter: the Full screen row cannot be switched now"),
+        Some(on) => crate::__nvf_fast_log_info!("full screen key: Alt+Enter: full screen {}", if on { "on" } else { "off" }),
+        None => crate::__nvf_fast_log_info!("full screen key: Alt+Enter: the Full screen row cannot be switched now"),
     }
 }
 

@@ -411,10 +411,10 @@ pub(super) fn update(
         if !ok {
             // The pause menu, a conversation, a script's lock...: the arm goes down.
             active.0 = None;
-            info!("pipboy glance: down (it gives way)");
+            crate::__nvf_fast_log_info!("pipboy glance: down (it gives way)");
         } else if pressed {
             active.0 = None;
-            info!("pipboy glance: down");
+            crate::__nvf_fast_log_info!("pipboy glance: down");
         } else if input.just_pressed(Control::MenuMode) {
             // Tab: the full Pip-Boy, paused, the arm on up to the full hold.
             live.0 = false;
@@ -433,7 +433,7 @@ pub(super) fn update(
                 control.pov = crate::control::Pov::First;
                 control.orbit = default();
             }
-            info!("pipboy glance: the full Pip-Boy");
+            crate::__nvf_fast_log_info!("pipboy glance: the full Pip-Boy");
         }
         return;
     }
@@ -449,9 +449,9 @@ pub(super) fn update(
                 fresh.0 = true;
                 live.0 = true;
                 pip.live = true;
-                info!("pipboy glance: up, {} {}", pip.page.title(), pip.page.tabs()[pip.tab()]);
+                crate::__nvf_fast_log_info!("pipboy glance: up, {} {}", pip.page.title(), pip.page.tabs()[pip.tab()]);
             }
-            Err(e) => warn!("pipboy glance: the inventory cannot be read: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("pipboy glance: the inventory cannot be read: {e}"),
         }
     }
 }
@@ -469,7 +469,7 @@ pub(super) fn lower_on_events(mut travel: MessageReader<FastTravelGo>, mut activ
     }
     if going {
         active.0 = None;
-        info!("pipboy glance: down (fast travel)");
+        crate::__nvf_fast_log_info!("pipboy glance: down (fast travel)");
     }
 }
 
@@ -509,7 +509,7 @@ pub(super) fn refresh_inventory(sim: Option<ResMut<SimState>>, script: Option<Re
                 crate::menu::sync_ysi_model(m, &mut rt.game);
             }
         }
-        Err(e) => warn!("pipboy glance: the inventory cannot be read again: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("pipboy glance: the inventory cannot be read again: {e}"),
     }
 }
 
@@ -672,7 +672,7 @@ pub(super) fn page_buttons(
         return;
     }
     if let Some(p) = under.filter(|_| mouse.as_ref().is_some_and(|m| m.just_pressed(MouseButton::Left))) {
-        info!("pipboy glance: page button {}", p.title());
+        crate::__nvf_fast_log_info!("pipboy glance: page button {}", p.title());
         out.write(PipBoyInput::Page(p));
     }
 }

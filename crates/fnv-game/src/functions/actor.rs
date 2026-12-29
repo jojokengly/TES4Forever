@@ -31,7 +31,14 @@ use fnv_script::vm::Value;
 use fnv_sim::forms::SPECIAL;
 use fnv_sim::FormId;
 
-fn special(code: u16) -> Option<&'static str> {
+fn special(g: &Game, code: u16) -> Option<&'static str> {
+    if g.is_oblivion() {
+        use crate::oblivion_rpg::OblivionAv;
+        return match OblivionAv::from_game_av_code(code) {
+            Some(OblivionAv::Attribute(a)) => Some(fnv_sim::forms::TES4_ATTRIBUTES[a.index()]),
+            _ => None,
+        };
+    }
     (5..=11).contains(&code).then(|| SPECIAL[(code - 5) as usize])
 }
 
@@ -93,11 +100,12 @@ fn modifier(g: &Game, actor: FormId, code: u16) -> f64 {
 
 /// The world's run-time value of an attribute: its permanent value, when it holds one.
 fn world_special(g: &Game, actor: FormId, code: u16) -> Option<f64> {
-    g.world.peek(actor)?.actor_values.get(special(code)?).map(|v| *v as f64)
+    g.world.peek(actor)?.actor_values.get(special(g, code)?).map(|v| *v as f64)
 }
 
 /// The base value: SetActorValue's number, else the record's or the formula's.
 fn base(g: &mut Game, actor: FormId, code: u16) -> Result<f64, String> {
+    check_blindness_actor(g, actor, code)?;
     if actor == FormId::PLAYER_REF {
         if let Some(v) = crate::oblivion_systems::read_oblivion_player_base_av(g, code) {
             return Ok(v);
@@ -115,7 +123,34 @@ fn base_override(g: &Game, actor: FormId, code: u16) -> Option<f64> {
         .or_else(|| g.extra.get(&actor)?.actor_values.get(&code).copied())
 }
 
+fn check_blindness_actor(g: &Game, actor: FormId, code: u16) -> Result<(), String> {
+    if !g.is_oblivion() {
+        return Ok(());
+    }
+    if code == crate::oblivion_systems::TES4_AV_BLINDNESS
+        && actor != FormId::PLAYER_REF
+        && !super::base_of(g, actor).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base))
+    {
+        return Err("Blindness requires an actor reference".into());
+    }
+    if code == crate::oblivion_systems::TES4_AV_VAMPIRISM && actor != FormId::PLAYER_REF {
+        let deleted = g.world.peek(actor).is_some_and(|s| s.deleted())
+            || g.world.placed.get(actor).is_some_and(|p| p.flags & fnv_esm::raw::record_flags::DELETED != 0)
+            || g.world.deleted_base(actor).is_some();
+        if deleted || !super::base_of(g, actor).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base)) {
+            return Err("Vampirism requires a live actor reference".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn inspect_actor_value_base(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    check_blindness_actor(g, actor, code)?;
+    if actor == FormId::PLAYER_REF {
+        if let Some(value) = crate::oblivion_systems::read_oblivion_player_base_av(g, code) {
+            return Ok(value);
+        }
+    }
     match base_override(g, actor, code) {
         Some(v) => Ok(v),
         None => g.inspect_base_actor_value(actor, code),
@@ -127,16 +162,23 @@ fn damage_signed(code: u16, d: f64) -> f64 {
 }
 
 pub fn inspect_actor_value(g: &Game, actor: FormId, code: u16) -> Result<f64, String> {
+    check_blindness_actor(g, actor, code)?;
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
     }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    if actor == FormId::PLAYER_REF {
-        if let Some(v) = crate::oblivion_systems::read_oblivion_player_av(g, code) {
-            return Ok(g.fold_codemod_av_layers(actor, code, v));
+    if let Some(v) = crate::oblivion_systems::read_oblivion_actor_av(g, actor, code) {
+        if actor != FormId::PLAYER_REF
+            && matches!(
+                code,
+                crate::oblivion_systems::TES4_AV_FAME | crate::oblivion_systems::TES4_AV_INFAMY
+            )
+        {
+            return Ok(v);
         }
+        return Ok(g.fold_codemod_av_layers(actor, code, v));
     }
     let raw = inspect_actor_value_base(g, actor, code)? + modifier(g, actor, code)
         + temporary(g, actor, code) + damage_signed(code, damage(g, actor, code));
@@ -275,7 +317,7 @@ fn set_damage_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
 /// Strength or Carry Weight changes, and every frame for the player (its Get Max Carry
 /// Weight perks: Hoarder + 25 [documented: GECK wiki Entry Point, "run when the actor's max
 /// carry weight is calculated"], `Game::sync_perk_weights`).
-pub(crate) fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
+pub fn sync_carry(g: &mut Game, actor: FormId, code: u16) {
     use crate::actor_values::{CARRY_WEIGHT, STRENGTH};
     if code != STRENGTH && code != CARRY_WEIGHT {
         return;
@@ -318,6 +360,7 @@ fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
     } else {
         e.av_temporary.remove(&code);
     }
+    crate::oblivion_systems::clamp_oblivion_temp_damage(g, actor, code);
     sync_carry(g, actor, code);
 }
 
@@ -325,6 +368,39 @@ fn add_temporary_untold(g: &mut Game, actor: FormId, code: u16, d: f64) {
 pub fn restore(g: &mut Game, actor: FormId, code: u16, amount: f64) {
     let d = damage(g, actor, code) - amount.max(0.0);
     set_damage(g, actor, code, d);
+}
+
+/// Commit a resolved TES4 Restore Health effect once. Combat wounds are
+/// represented in both the damage ledger and the player's character. The
+/// damage setter already restores that part, including temporary absorption.
+/// Only the unspent balance can heal wounds taken directly on the character.
+pub fn restore_oblivion_health(g: &mut Game, actor: FormId, amount: f32) {
+    use crate::actor_values::HEALTH;
+    if !g.is_oblivion() || !amount.is_finite() || amount <= 0.0 || g.is_dead(actor) {
+        return;
+    }
+    let debt = damage(g, actor, HEALTH);
+    if actor != FormId::PLAYER_REF {
+        if debt > 0.0 && g.present(actor)
+            && super::base_of(g, actor).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base))
+        {
+            restore(g, actor, HEALTH, f64::from(amount));
+        }
+        return;
+    }
+    if g.player.oblivion.is_none() || !underlying_current(g, actor, HEALTH).is_ok_and(|hp| hp > 0.0) {
+        return;
+    }
+    told(g, actor, HEALTH, |g| {
+        let tracked = f64::from(amount).min(debt);
+        if tracked > 0.0 {
+            set_damage_untold(g, actor, HEALTH, debt - tracked);
+        }
+        let remaining = f64::from(amount) - tracked;
+        if let Some(ch) = g.player.oblivion.as_mut().filter(|ch| remaining > 0.0 && ch.health < ch.max_health) {
+            ch.restore_av(crate::oblivion_rpg::OblivionAv::Health, remaining as f32);
+        }
+    });
 }
 
 /// The current value: the permanent value and the temporary modifier, minus the damage.
@@ -340,16 +416,24 @@ fn underlying_current(g: &mut Game, actor: FormId, code: u16) -> Result<f64, Str
 }
 
 fn current_value(g: &mut Game, actor: FormId, code: u16, include_codemods: bool) -> Result<f64, String> {
+    check_blindness_actor(g, actor, code)?;
     if let Some(v) = acting_value(g, actor, code) {
         return Ok(v);
     }
     if actor == FormId::PLAYER_REF && code == crate::actor_values::XP {
         return Ok(g.player.xp);
     }
-    if actor == FormId::PLAYER_REF {
-        if let Some(v) = crate::oblivion_systems::read_oblivion_player_av(g, code) {
-            return Ok(if include_codemods { g.fold_codemod_av_layers(actor, code, v) } else { v });
-        }
+    if let Some(v) = crate::oblivion_systems::read_oblivion_actor_av(g, actor, code) {
+        let non_player_rep = actor != FormId::PLAYER_REF
+            && matches!(
+                code,
+                crate::oblivion_systems::TES4_AV_FAME | crate::oblivion_systems::TES4_AV_INFAMY
+            );
+        return Ok(if include_codemods && !non_player_rep {
+            g.fold_codemod_av_layers(actor, code, v)
+        } else {
+            v
+        });
     }
     let permanent = permanent(g, actor, code)?;
     let temp = if include_codemods {
@@ -376,11 +460,12 @@ pub fn actor_value_parts(g: &mut Game, actor: FormId, code: u16) -> Result<[f64;
 /// Put `v` in the base's place (as SetActorValue). An attribute's permanent value goes
 /// to the world when the world holds attributes for the actor.
 fn set_base(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(), String> {
+    check_blindness_actor(g, actor, code)?;
     told(g, actor, code, |g| set_base_untold(g, actor, code, v))
 }
 
 fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(), String> {
-    if let Some(name) = special(code) {
+    if let Some(name) = special(g, code) {
         // Something that has no attributes takes none.
         base(g, actor, code)?;
         if g.world.set_actor_value(actor, name, (v + modifier(g, actor, code)) as f32).is_ok() {
@@ -398,6 +483,7 @@ fn set_base_untold(g: &mut Game, actor: FormId, code: u16, v: f64) -> Result<(),
 
 /// Add `d` to the permanent modifier (as ModActorValue).
 pub(crate) fn add_modifier(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result<(), String> {
+    check_blindness_actor(g, actor, code)?;
     told(g, actor, code, |g| add_modifier_untold(g, actor, code, d))
 }
 
@@ -414,7 +500,7 @@ fn add_modifier_untold(g: &mut Game, actor: FormId, code: u16, d: f64) -> Result
     } else {
         e.av_permanent.remove(&code);
     }
-    if let Some(name) = special(code) {
+    if let Some(name) = special(g, code) {
         // The world's number is the permanent value; without one the base stays the
         // record's and the modifier is added on reading.
         let _ = g.world.set_actor_value(actor, name, (before + d) as f32);
@@ -491,11 +577,14 @@ pub fn set_actor_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     // o26_setav 2026-11-06, nvfdoc: `player.setav repair 35` from the console and from a
     // script read 52 with Repair 17 from the attributes, issue #1575].
     let v = a.num(1)?;
-    // The tag bonus stays too, the points spent go [observed: o26_setav, nvfLanius at
-    // level 50, 27 from the attributes: Repair 127 read 62 after SetAV 35 and Science 127
-    // read 27 after SetAV 0, Guns 142 read 92 after SetAV 50, 15 above; that the 15 is
-    // Guns' tag bonus (fAVDTagSkillBonus) is a hypothesis, the save's tags were not read].
-    let v = if !g.is_oblivion() && r == FormId::PLAYER_REF && crate::actor_values::SKILLS.contains(&code) {
+    // [observed: 2006 GOG 1.2.0416 P2_117_AV69_VAMPIRISM, Model A] SetAV(69, v) while a
+    // VAMP modifier is active sets base = v - (perm + temp) so GetAV == v and removing
+    // the ability leaves zero phantom negative modifier.
+    let v = if g.is_oblivion() && code == crate::oblivion_systems::TES4_AV_VAMPIRISM {
+        check_blindness_actor(g, r, code)?;
+        g.sync_actor_effects(r);
+        v - modifier(g, r, code) - temporary(g, r, code)
+    } else if !g.is_oblivion() && r == FormId::PLAYER_REF && crate::actor_values::SKILLS.contains(&code) {
         v + g.derived_skill(r, code) + g.tag_bonus(code)
     } else {
         v
@@ -807,6 +896,7 @@ pub fn weapon_anim_code(record_type: i64) -> i64 {
 }
 
 /// `actor.GetWeaponAnimType`: the animation type of the equipped weapon as
+/// TES4 classifies it (hands/staff 0, one-handed 1, two-handed 2, bow 3). In Fallout,
 /// [`weapon_anim_code`] numbers it; an actor with no weapon equipped fights with its
 /// hands, Hand to Hand, 1 [hypothesis: scripts treat `<= 1` as unarmed and `!= 1` as
 /// armed].
@@ -821,6 +911,13 @@ impl Game<'_> {
     /// (`Game::set_held_weapon`: NPCs' weapons are not equipped in the inventories here).
     pub fn weapon_anim_type(&mut self, actor: FormId) -> i64 {
         let held = self.extra.get(&actor).and_then(|e| e.held_weapon);
+        if self.is_oblivion() {
+            // TES4 WEAP.DATA is already classified at load. Only NPCs need the
+            // appearance fallback. An unequipped player fights bare-handed.
+            let weapon = super::items::equipped_weapon(self, actor)
+                .or_else(|| held.filter(|_| actor != FormId::PLAYER_REF));
+            return weapon.and_then(|w| self.data.weapon_anim_types.get(&self.unclone(w)).copied()).unwrap_or(0);
+        }
         // A co-op guest's shot, run as the player's: its weapon.
         if let Some(w) = self.shot_for_player.filter(|w| actor == FormId::PLAYER_REF && w.0 != 0) {
             return self.data.weapon_anim_types.get(&w).copied().map_or(1, weapon_anim_code);
@@ -1408,7 +1505,7 @@ pub fn faction_relation(g: &Game, r: FormId, o: FormId) -> i64 {
 
 /// Factions, faction reactions or the player's faction enemies changed: the kept faction
 /// relations go ([`FactionKeep`]).
-pub(crate) fn forget_relations(g: &Game) {
+pub fn forget_relations(g: &Game) {
     for keep in keeps(g) {
         if let Ok(mut k) = keep.relations.write() {
             k.clear();
@@ -1613,7 +1710,7 @@ fn faction_arg(g: &Game, a: &Args, i: usize) -> Result<FormId, String> {
 /// `GetPCExpelled faction`: 1 when the player has been expelled from `faction`
 /// [documented: GECK wiki GetPCExpelled; `schemas/script/functions.json`, 0x10C1 / CTDA 193].
 pub fn get_pc_expelled(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    yes(g.player.expelled_from.contains(&faction_arg(g, a, 0)?))
+    yes(g.is_pc_expelled(faction_arg(g, a, 0)?))
 }
 
 /// `SetPCExpelled faction flag`: sets the player's expelled flag for `faction` when
@@ -1626,8 +1723,14 @@ pub(crate) fn set_pc_expelled(g: &mut Game, a: &Args) -> Result<(), String> {
     let expel = a.int(1)? != 0;
     if expel {
         g.player.expelled_from.insert(f);
+        if g.is_oblivion() {
+            g.oblivion_scripts.expelled_factions.insert(f);
+        }
     } else {
         g.player.expelled_from.remove(&f);
+        if g.is_oblivion() {
+            g.oblivion_scripts.expelled_factions.remove(&f);
+        }
     }
     Ok(())
 }
@@ -1672,6 +1775,10 @@ pub fn set_level(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         let now = g.player_level();
         if crate::revision::keeps(ctx, r, || format!("the level ({now})")) {
             return none();
+        }
+        if let Some(sheet) = g.player.oblivion.as_mut() {
+            // A future sleep must advance from the script-assigned level.
+            sheet.level = level.max(1) as u32;
         }
         g.player.level = Some(level);
         g.player.xp = crate::experience::xp_for_level(g, level);
@@ -1737,6 +1844,7 @@ pub fn add_script_package(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
     let restart = e.current_package == Some(p) && e.package_goal_met;
     if restart {
         e.package_goal_met = false;
+        e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
         e.package_reached = false;
         e.ai_reset = true;
         // Begun afresh here: `set_package` does not restart a finished errand a second time.

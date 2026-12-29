@@ -198,6 +198,47 @@ pub const DIALOG_MAX_DISTANCE: f32 = 2000.0;
 /// The speaker's mouth above its feet, game units [design: about a standing head].
 pub const MOUTH_HEIGHT: f32 = 110.0;
 
+/// [observed: 2006 GOG GOTY v1.2.0416 voice oracle] Dialogue loudness and stereo correlation.
+/// [design] Linear trim calibrated to the measured dialogue level.
+pub const OBLIVION_VOICE_BASE_GAIN: f32 = 0.776;
+/// [design] Radius in game units before spatial voice attenuation.
+pub const OBLIVION_DIALOG_MIN_DISTANCE: f32 = 250.0;
+/// [design] Fraction of the stereo signal mixed toward the channel mean.
+pub const OBLIVION_VOICE_STEREO_CENTER_BLEND: f32 = 0.50;
+
+/// [hypothesis] Inverse square root with linear fade to the audible limit.
+pub fn oblivion_voice_distance_gain(distance: f32) -> f32 {
+    if !distance.is_finite() { return 0.0; }
+    if distance <= OBLIVION_DIALOG_MIN_DISTANCE {
+        return 1.0;
+    }
+    if distance >= DIALOG_MAX_DISTANCE {
+        return 0.0;
+    }
+    let min = OBLIVION_DIALOG_MIN_DISTANCE;
+    let max = DIALOG_MAX_DISTANCE;
+    let t = (distance - min) / (max - min);
+    ((min / distance).sqrt() * (1.0 - t)).clamp(0.0, 1.0)
+}
+
+/// Applies Oblivion's softer stereo spread (`~0.86` L/R correlation) to a 3D speaker's
+/// `[left, right]` pan gains and scales by `distance_gain`.
+pub fn oblivion_voice_pan_gains(raw_pan: [f32; 2], distance_gain: f32) -> [f32; 2] {
+    let g = if distance_gain.is_finite() { distance_gain.clamp(0.0, 1.0) } else { 0.0 };
+    let mean = 0.5 * (raw_pan[0] + raw_pan[1]);
+    let b = OBLIVION_VOICE_STEREO_CENTER_BLEND;
+    let l = raw_pan[0] * (1.0 - b) + mean * b;
+    let r = raw_pan[1] * (1.0 - b) + mean * b;
+    [l * g, r * g]
+}
+
+/// Effective linear voice playback volume for the active game (`OBLIVION_VOICE_BASE_GAIN`
+/// trim on Oblivion; `1.0x` untouched on FNV/TTW).
+pub fn effective_voice_volume(settings_volume: f32, oblivion: bool) -> f32 {
+    let base = settings_volume.max(0.0);
+    if oblivion { base * OBLIVION_VOICE_BASE_GAIN } else { base }
+}
+
 /// The gain of dialogue said `distance` units from the listener: 1 within
 /// [`DIALOG_MIN_DISTANCE`], minimum ÷ distance beyond it, faded linearly to 0 at
 /// [`DIALOG_MAX_DISTANCE`] [design: dialogue has no SOUN curve; this is the shape sound
@@ -610,13 +651,13 @@ fn load(mut state: ResMut<VoiceState>, play: Option<Res<PlayWorld>>, assets: Opt
         });
         match spawned {
             Ok(_) => state.loader = Some(Mutex::new(rx)),
-            Err(e) => warn!("voice is off: cannot start the index thread: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("voice is off: cannot start the index thread: {e}"),
         }
         return;
     }
     let got = state.loader.as_ref().and_then(|rx| rx.lock().ok().and_then(|r| r.try_recv().ok()));
     if let Some((bank, secs)) = got {
-        info!(
+        crate::__nvf_fast_log_info!(
             "voice ready in {secs:.2} s: {} lines, {} voice types, {} speakers with a voice type",
             bank.index.lines.len(),
             bank.index.voice_types.len(),
@@ -638,20 +679,42 @@ fn hook(state: Res<VoiceState>, settings: Res<VoiceSettings>, mut script: ResMut
     }
     if let Some(rt) = script.rt.as_mut() {
         rt.game.voice = Some(bank.clone());
-        info!("voice: lines last as long as their sound (fitted length without one)");
+        crate::__nvf_fast_log_info!("voice: lines last as long as their sound (fitted length without one)");
     }
 }
 
 /// The left and right gains of a line heard from where its speaker is now (0 out of
 /// hearing), for the nearer listener (split screen's player 2 too:
 /// `crate::sfx::SecondListener`).
+/// [design] Dialogue is centered while spatial playback follows the listener.
+/// A held TES4 line resumes from silence through the mixer pan ramp.
+pub fn playback_pan(oblivion: bool, held: bool, conversation: bool, spatial: impl FnOnce() -> [f32; 2]) -> [f32; 2] {
+    if oblivion && held {
+        [0.0; 2]
+    } else if oblivion && conversation {
+        [1.0; 2]
+    } else {
+        spatial()
+    }
+}
+
 fn placed_gains(sim: &SimState, player: Option<&Player>, second: Option<&SecondListener>, speaker: FormId, through: bool) -> [f32; 2] {
     let Some(p) = player else { return [1.0, 1.0] };
     match hearing(sim, p, speaker) {
         Some((at, _)) => {
-            let g = heard_by(p.eye(), second, at, |d| line_gain(d, through));
-            let [l, r] = heard_pan(p.eye(), p.heading, second, at);
-            [l * g, r * g]
+            if nvf_assets::data::oblivion_game() {
+                let g = if through {
+                    1.0
+                } else {
+                    heard_by(p.eye(), second, at, oblivion_voice_distance_gain)
+                };
+                let raw = heard_pan(p.eye(), p.heading, second, at);
+                oblivion_voice_pan_gains(raw, g)
+            } else {
+                let g = heard_by(p.eye(), second, at, |d| line_gain(d, through));
+                let [l, r] = heard_pan(p.eye(), p.heading, second, at);
+                [l * g, r * g]
+            }
         }
         None => [0.0, 0.0],
     }
@@ -691,15 +754,18 @@ fn play(
             if let Some(e) = p.entity.take() {
                 stop_sound(&mut commands, e, StopReason::Voice);
             }
-            info!("voice: stopped {} line {} ({:.2} s before its end)", g.data.name(*speaker), g.data.name(p.info), p.ends_at - now);
+            crate::__nvf_fast_log_info!("voice: stopped {} line {} ({:.2} s before its end)", g.data.name(*speaker), g.data.name(p.info), p.ends_at - now);
         }
         said
     });
     // A line heard where it is said follows its speaker and the listener.
     let cover_now = std::time::Instant::now();
+    let oblivion = nvf_assets::data::oblivion_game();
     for (speaker, p) in st.playing.iter() {
         if let Some(pan) = &p.pan {
-            pan.set(placed_gains(&sim, player, second, p.place, p.through));
+            pan.set(playback_pan(oblivion, p.held, p.conversation, || {
+                placed_gains(&sim, player, second, p.place, p.through)
+            }));
             // Muffled by what stands between (crate::occlusion); not a line said through a
             // talking activator, heard from its speaker.
             if let (Some(o), Some(pl), false) = (occlusion.as_deref_mut(), player, p.through) {
@@ -729,13 +795,25 @@ fn play(
         }
         if hold != p.held {
             p.held = hold;
-            info!("voice: {} line {} {}", g.data.name(*speaker), g.data.name(p.info), if hold { "held (its timer stands still)" } else { "goes on" });
+            crate::__nvf_fast_log_info!("voice: {} line {} {}", g.data.name(*speaker), g.data.name(p.info), if hold { "held (its timer stands still)" } else { "goes on" });
         }
         // The sink appears a frame or two after the sound was spawned.
         if let Some(sink) = p.entity.and_then(|e| sinks.get(e).ok()) {
             if hold && !sink.is_paused() {
+                if oblivion {
+                    if let Some(pan) = &p.pan {
+                        pan.set([0.0, 0.0]);
+                    }
+                }
                 sink.pause();
             } else if !hold && sink.is_paused() {
+                if oblivion {
+                    if let Some(pan) = &p.pan {
+                        pan.set(playback_pan(oblivion, false, p.conversation, || {
+                            placed_gains(&sim, player, second, p.place, p.through)
+                        }));
+                    }
+                }
                 sink.play();
             }
         }
@@ -779,8 +857,12 @@ fn play(
         let file = own.or_else(|| fixed.and_then(|f| bank.file(s.info.0, k, f.0)));
         // A line outside the conversation is heard from where it is said, or not at all;
         // a 2D one (Say's is2D) as the conversation's.
+        // In Oblivion, active dialogue with the player (including SayTo lines spoken
+        // by the active dialogue partner) stays dead-center mono (L/R r = 1.000).
+        let obl_active_dialogue = oblivion
+            && (s.conversation || g.dialogue.as_ref().is_some_and(|c| c.actor == s.speaker));
         // How far: from the nearer listener (`crate::sfx::heard_distance`).
-        let heard = if s.conversation || s.two_d { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place).map(|(at, _)| (at, heard_distance(p.eye(), second, at))))) };
+        let heard = if s.conversation || s.two_d || obl_active_dialogue { None } else { Some(player.and_then(|p| hearing(&sim, p, s.place).map(|(at, _)| (at, heard_distance(p.eye(), second, at))))) };
         let out_of_hearing = match heard {
             Some(Some((_, d))) if !in_reach(d, s.through, None) => Some(format!("{d:.0} units away")),
             Some(None) if player.is_some() => {
@@ -789,7 +871,13 @@ fn play(
             }
             _ => None,
         };
-        let pan = heard.map(|_| Pan::new(placed_gains(&sim, player, second, s.place, s.through)));
+        let pan = if heard.is_some() {
+            Some(Pan::new(placed_gains(&sim, player, second, s.place, s.through)))
+        } else if oblivion {
+            Some(Pan::new([1.0, 1.0]))
+        } else {
+            None
+        };
         // A response with a sound of its own plays it instead of the voice (creatures'
         // and robots' combat lines; docs/spec-notes/combat-dialogue.md §3).
         let own_sound = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).and_then(|r| r.sound);
@@ -812,7 +900,7 @@ fn play(
             }
             st.started += 1;
             st.unheard += u64::from(out_of_hearing.is_some());
-            info!("voice: {who} line {} response {number} plays its sound {}{}", g.data.name(s.info), g.data.name(sound), if out_of_hearing.is_some() { " [out of hearing]" } else { "" });
+            crate::__nvf_fast_log_info!("voice: {who} line {} response {number} plays its sound {}{}", g.data.name(s.info), g.data.name(sound), if out_of_hearing.is_some() { " [out of hearing]" } else { "" });
             st.playing.insert(
                 s.speaker,
                 Playing { info: s.info, place: s.place, through: s.through, response: k, entity: None, ends_at: now + fitted, remaining: s.remaining, path: None, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset: 0.0 },
@@ -841,7 +929,7 @@ fn play(
                         Some((k, n)) => format!("cry {} of {n}", k + 1),
                         None => "a stretch (no silence found)".to_string(),
                     };
-                    info!("voice: one cry of {path}: {which}, {:.2}-{:.2} s of its {total:.2} s; {who} line {} ends with it", cut.span.start, cut.span.end, g.data.name(s.info));
+                    crate::__nvf_fast_log_info!("voice: one cry of {path}: {which}, {:.2}-{:.2} s of its {total:.2} s; {who} line {} ends with it", cut.span.start, cut.span.end, g.data.name(s.info));
                 }
                 // Played also out of hearing, silent: it is heard if the speaker comes
                 // near (or the player does) while it lasts.
@@ -900,11 +988,11 @@ fn play(
                         (Some(commands.spawn((AudioPlayer::<Panned<PcmSound>>(handle), playback, VoiceSound, SoundCategory::Voice, crate::audio_decide::SoundEntityId(sound_id))).id()), Some(pan))
                     }
                     _ => {
-                        let is_obl_mp3 = nvf_assets::data::oblivion_game()
+                        let is_obl_mp3 = oblivion
                             && path.to_ascii_lowercase().ends_with(".mp3");
                         if settings.play && is_obl_mp3 {
                             if let (Some(bytes), Some(cut_sounds)) = (bank.read(path), cut_sounds.as_mut()) {
-                                let volume = Volume::Linear(settings.volume.max(0.0));
+                                let volume = Volume::Linear(effective_voice_volume(settings.volume, true));
                                 let playback = PlaybackSettings::DESPAWN.with_volume(volume);
                                 let pan = pan.clone().unwrap_or_else(|| Pan::new([1.0, 1.0]));
                                 let decoded = nvf_assets::guard::guarded(|| {
@@ -935,7 +1023,7 @@ fn play(
                         } else {
                             match (settings.play, sounds.as_mut(), bank.read(path).and_then(|b| crate::sfx::checked(path, b))) {
                                 (true, Some(assets), Some(bytes)) => {
-                                    let volume = Volume::Linear(settings.volume.max(0.0));
+                                    let volume = Volume::Linear(effective_voice_volume(settings.volume, oblivion));
                                     let playback = PlaybackSettings::DESPAWN.with_volume(volume);
                                     // The conversation's line, filtered, at both ears whole.
                                     let pan = pan.clone().or_else(|| (filtered || intercom || needs_voice_ctrl).then(|| Pan::new([1.0, 1.0])));
@@ -981,25 +1069,25 @@ fn play(
                 } else {
                     ""
                 };
-                info!("voice: playing {path} ({seconds:.2} s) {who} line {} response {number}{place}{filter}{silent}", g.data.name(s.info));
+                crate::__nvf_fast_log_info!("voice: playing {path} ({seconds:.2} s) {who} line {} response {number}{place}{filter}{silent}", g.data.name(s.info));
                 if let Some(r) = reverb {
-                    info!("voice: {who} line {} response {number} in the room's reverb: {} (send {:.2}, cut at its end)", g.data.name(s.info), r.preset.name, r.send);
+                    crate::__nvf_fast_log_info!("voice: {who} line {} response {number} in the room's reverb: {} (send {:.2}, cut at its end)", g.data.name(s.info), r.preset.name, r.send);
                 }
                 (entity, seconds)
             }
             None => {
                 let text = g.data.infos.get(&s.info).and_then(|d| d.responses.get(k)).map_or("", |r| r.text.as_str());
                 if let Some(why) = &out_of_hearing {
-                    info!("voice: {who} line {} response {number} is out of hearing ({why}): no subtitle", g.data.name(s.info));
+                    crate::__nvf_fast_log_info!("voice: {who} line {} response {number} is out of hearing ({why}): no subtitle", g.data.name(s.info));
                 }
                 let vt = own_voice.map(|v| v.0).or_else(|| base.and_then(|b| bank.index.voice_of(b.0)));
                 let line = MissingLine::new(&bank.index, s.speaker, base, s.info, k, vt);
                 if !bank.recorded(s.info.0, k) {
                     // No voice has a file of it: never recorded, nothing to find (#6810).
                     st.unrecorded += 1;
-                    info!("voice: {who} line {} response {number} has no recording in any voice (said silent, for its text's length)", g.data.name(s.info));
+                    crate::__nvf_fast_log_info!("voice: {who} line {} response {number} has no recording in any voice (said silent, for its text's length)", g.data.name(s.info));
                 } else {
-                    info!("voice: no file for {who} line {} response {number} (voice type {}; tried {})", g.data.name(s.info), line.voice_type.as_deref().unwrap_or("none"), line.tried.as_deref().unwrap_or("no path"));
+                    crate::__nvf_fast_log_info!("voice: no file for {who} line {} response {number} (voice type {}; tried {})", g.data.name(s.info), line.voice_type.as_deref().unwrap_or("none"), line.tried.as_deref().unwrap_or("no path"));
                     if !silent_text(text) {
                         st.missing += 1;
                         st.last_missing = Some(line);
@@ -1016,7 +1104,7 @@ fn play(
         st.unheard += u64::from(out_of_hearing.is_some());
         st.playing.insert(
             s.speaker,
-            Playing { info: s.info, place: s.place, through: s.through, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation, held: false, pan, offset },
+            Playing { info: s.info, place: s.place, through: s.through, response: k, entity, ends_at: now + seconds, remaining: s.remaining, path: file, started_at: now, held_secs: 0.0, conversation: s.conversation || obl_active_dialogue, held: false, pan, offset },
         );
     }
     // The lines cut to one cry end with it (and DeathResponse comes then).
@@ -1085,7 +1173,7 @@ impl Plugin for VoicePlugin {
 /// At exit: how many responses were played and how many were out of hearing.
 fn report(mut exit: MessageReader<AppExit>, state: Res<VoiceState>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "voice summary: {} responses started with a file, {} without one, {} started out of the player's hearing (silent, no subtitle while out of it), {} through the voice filter, {} through the room's reverb, {} long generic death files cut to one cry, {} with no recording in any voice",
             state.started, state.missing, state.unheard, state.filtered, state.reverbed, state.one_cry, state.unrecorded
         );

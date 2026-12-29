@@ -7,10 +7,10 @@ use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    execute_effect, BirthsignKind, BoundSlot, CastDelivery, EffectActorSnapshot,
-    EffectExecOutcome, EffectItemDef, EnchantmentDef, EnchantmentType, MagicSchool,
-    OblivionMagicData, OblivionMagicEffectDef, PlayableRace, PotionDef, ResistKind, SpellDef,
-    SpellType, SummonTargetKind, ARMOR_SPELL_EFFECTIVENESS_MAX, ARMOR_SPELL_EFFECTIVENESS_MIN,
+    execute_effect, resolve_origin_profile_from_load_order, BoundSlot, CastDelivery,
+    EffectActorSnapshot, EffectExecOutcome, EffectItemDef, EnchantmentDef, EnchantmentType,
+    LoadedOriginProfile, MagicSchool, OblivionMagicData, OblivionMagicEffectDef,
+    PotionDef, ResistKind, SpellDef, SpellType, SummonTargetKind, ARMOR_SPELL_EFFECTIVENESS_MAX, ARMOR_SPELL_EFFECTIVENESS_MIN,
     DEFAULT_PROJECTILE_SPEED, DEFAULT_TOUCH_REACH, GREATER_POWER_COOLDOWN_SECS,
     MAX_ACTIVE_POTIONS, MGEF_FLAG_NO_AREA, MGEF_FLAG_NO_DURATION, MGEF_FLAG_NO_MAGNITUDE,
     MIN_SPELL_COST_MULT, POISON_APPLY_SOUND_VFS, POTION_DRINK_SOUND_VFS, SPELL_CAST_FATIGUE_COST,
@@ -107,7 +107,7 @@ pub fn spell_dominant_school_and_base_cost(
         }
     }
     let no_auto_calc = (spell.flags & SPEL_FLAG_NO_AUTO_CALC) != 0;
-    let base_cost = if (no_auto_calc && spell.cost > 0) || total_base_cost <= 0.0 {
+    let base_cost = if (no_auto_calc && (spell.cost > 0 || spell.spell_type == SpellType::LesserPower)) || total_base_cost <= 0.0 {
         spell.cost as f32
     } else {
         total_base_cost
@@ -474,6 +474,10 @@ pub struct ActiveEffectRevert {
 /// One active timed or permanent Oblivion magic effect on an actor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ActiveMagicEffect {
+    /// Original self spell/power EFIT ordinal. Old saves and unrelated
+    /// effect families have no such key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect_index: Option<usize>,
     pub id: u64,
     pub source: FormId,
     pub effect_sig: [u8; 4],
@@ -610,7 +614,7 @@ pub struct MagicTickReport {
 }
 
 /// Previously applied racial and birthsign passive bonuses, tracked so
-/// [`OblivionMagicState::apply_race_and_birthsign`] is idempotent `[design]`.
+/// [`OblivionMagicState::apply_origin_from_load_order`] is idempotent `[design]`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct OriginBonusSummary {
     pub magicka_bonus: f32,
@@ -859,7 +863,7 @@ impl OblivionMagicState {
         if let Some(existing) = self
             .active_effects
             .iter_mut()
-            .find(|e| e.source == source && e.effect_sig == effect_sig && e.permanent == permanent)
+            .find(|e| e.effect_index.is_none() && e.source == source && e.effect_sig == effect_sig && e.permanent == permanent)
         {
             existing.magnitude = existing.magnitude.max(magnitude);
             existing.remaining_secs = existing.remaining_secs.max(duration_secs.max(0.0));
@@ -868,8 +872,30 @@ impl OblivionMagicState {
             }
             return existing.id;
         }
+        self.append_effect(
+            source, effect_sig, school, magnitude, duration_secs, permanent,
+            is_hostile, resist_value, actual_cast_cost, source_kind, revert,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn append_effect(
+        &mut self,
+        source: FormId,
+        effect_sig: [u8; 4],
+        school: MagicSchool,
+        magnitude: f32,
+        duration_secs: f32,
+        permanent: bool,
+        is_hostile: bool,
+        resist_value: i32,
+        actual_cast_cost: f32,
+        source_kind: ActiveEffectSourceKind,
+        revert: ActiveEffectRevert,
+    ) -> u64 {
         let id = self.alloc_id();
         self.active_effects.push(ActiveMagicEffect {
+            effect_index: None,
             id,
             source,
             effect_sig,
@@ -942,6 +968,12 @@ impl OblivionMagicState {
         eff: &ActiveMagicEffect,
         character: Option<&mut OblivionCharacterState>,
     ) {
+        if eff.indexed_attribute() {
+            if let Some(ch) = character {
+                self.rebase_removed_attributes(ch, std::slice::from_ref(eff));
+            }
+            return;
+        }
         let r = &eff.revert;
         if let Some(ch) = character {
             if r.max_health_delta != 0.0 {
@@ -962,8 +994,7 @@ impl OblivionMagicState {
                 ch.fatigue = (ch.fatigue - r.temp_fatigue_delta).clamp(0.0, ch.max_fatigue());
             }
             for &(attr, delta) in &r.attribute_deltas {
-                let cur = f32::from(ch.attribute(attr));
-                ch.set_attribute(attr, (cur - delta).round().clamp(0.0, 255.0) as u8);
+                super::apply_attribute_delta(ch, attr, -delta);
             }
             for &(skill, delta) in &r.skill_deltas {
                 if let Some(slot) = ch.skills.get_mut(skill.index()) {
@@ -1082,27 +1113,9 @@ impl OblivionMagicState {
             .iter()
             .map(|e| e.duration as f32)
             .fold(0.0f32, f32::max);
+        self.reserve_live_ids();
         let id = self.alloc_id();
-        let mut immediate_effect_ids = Vec::with_capacity(potion.effects.len());
-        for eff in &potion.effects {
-            let mgef = magic_data.effect_by_sig(eff.effect_sig);
-            let school = mgef.map_or(MagicSchool::Restoration, |m| m.school);
-            let is_hostile = mgef.is_some_and(OblivionMagicEffectDef::is_harmful);
-            let resist_value = mgef.map_or(-1, |m| m.resist_value);
-            immediate_effect_ids.push(self.add_or_refresh_effect_detailed(
-                potion.form_id,
-                eff.effect_sig,
-                school,
-                eff.magnitude as f32,
-                eff.duration as f32,
-                false,
-                is_hostile,
-                resist_value,
-                0.0,
-                ActiveEffectSourceKind::Potion,
-                ActiveEffectRevert::default(),
-            ));
-        }
+        let immediate_effect_ids = self.append_potion_effects(potion, magic_data);
         self.active_potions.push(ActivePotion {
             id,
             potion_id: potion.form_id,
@@ -1116,6 +1129,45 @@ impl OblivionMagicState {
             sound_path: POTION_DRINK_SOUND_VFS.to_owned(),
             immediate_effect_ids,
         })
+    }
+
+    fn reserve_live_ids(&mut self) {
+        // Older saves can contain disease rows allocated independently
+        // of the saved counter. Keep the whole new batch above live IDs.
+        for row in &self.active_effects {
+            self.next_effect_id = self.next_effect_id.max(row.id);
+        }
+    }
+
+    /// An effect-only application has no dose or inventory transaction.
+    pub fn standalone_potion_effects(&mut self, potion: &PotionDef, magic_data: &OblivionMagicData) -> Vec<u64> {
+        self.reserve_live_ids();
+        self.append_potion_effects(potion, magic_data)
+    }
+
+    /// Allocate a row per authored EFIT, even for identical signatures.
+    fn append_potion_effects(&mut self, potion: &PotionDef, magic_data: &OblivionMagicData) -> Vec<u64> {
+        let mut immediate_effect_ids = Vec::with_capacity(potion.effects.len());
+        for eff in &potion.effects {
+            let mgef = magic_data.effect_by_sig(eff.effect_sig);
+            let school = mgef.map_or(MagicSchool::Restoration, |m| m.school);
+            let is_hostile = mgef.is_some_and(OblivionMagicEffectDef::is_harmful);
+            let resist_value = mgef.map_or(-1, |m| m.resist_value);
+            immediate_effect_ids.push(self.append_effect(
+                potion.form_id,
+                eff.effect_sig,
+                school,
+                eff.magnitude as f32,
+                eff.duration as f32,
+                false,
+                is_hostile,
+                resist_value,
+                0.0,
+                ActiveEffectSourceKind::Potion,
+                ActiveEffectRevert::default(),
+            ));
+        }
+        immediate_effect_ids
     }
 
     /// Applies a poison (`ALCH` with harmful effects) to the active weapon with 1 charge.
@@ -1251,6 +1303,7 @@ impl OblivionMagicState {
                 let is_hostile = mgef.is_some_and(OblivionMagicEffectDef::is_harmful);
                 let id = self.alloc_id();
                 self.apparel_enchant_effects.push(ActiveMagicEffect {
+                    effect_index: None,
                     id,
                     source: item_id,
                     effect_sig: eff.effect_sig,
@@ -1364,7 +1417,14 @@ impl OblivionMagicState {
         let outcomes = weapon_enchant
             .effects
             .iter()
-            .map(|eff| execute_effect(eff, magic_data, caster, target, 1.0))
+            .enumerate()
+            .map(|(idx, eff)| {
+                let mut out = execute_effect(eff, magic_data, caster, target, 1.0);
+                if out.script_effect_pending {
+                    out.script_effect_index = Some(idx);
+                }
+                out
+            })
             .collect();
         Ok(EnchantedWeaponStrikeOutcome {
             charge_consumed: cost,
@@ -1373,17 +1433,16 @@ impl OblivionMagicState {
         })
     }
 
-    /// Applies verified passive racial bonuses and birthsign bonuses (including
-    /// Atronach `stunted_magicka = true`, `50%` Spell Absorption, `+150` Magicka)
-    /// `[observed: Oblivion.esm RACE/BSGN/SPLO]`.
-    ///
-    /// Idempotent: subtracts the previously applied origin bonus before applying
-    /// the new selection so repeated calls never double-stack `[design]`.
-    pub fn apply_race_and_birthsign(
+    /// Applies record-decoded passive racial and birthsign profiles (from winning loaded
+    /// `RACE`/`BSGN`/`SPEL` records) idempotently, reverting any previously applied origin
+    /// bonuses before applying the new selection `[design]`.
+    pub fn apply_origin_profiles(
         &mut self,
         character: &mut OblivionCharacterState,
-        race: Option<PlayableRace>,
-        birthsign: Option<BirthsignKind>,
+        race_id: Option<FormId>,
+        race_profile: Option<&LoadedOriginProfile>,
+        birthsign_id: Option<FormId>,
+        birthsign_profile: Option<&LoadedOriginProfile>,
     ) {
         // Revert prior origin bonus before applying the new race/birthsign.
         let prev = std::mem::take(&mut self.applied_origin_bonus);
@@ -1404,13 +1463,11 @@ impl OblivionMagicState {
                 character.attributes[idx] = character.attributes[idx].saturating_sub(delta);
             }
         }
-        self.race_id = None;
-        self.birthsign_id = None;
+        self.race_id = race_id;
+        self.birthsign_id = birthsign_id;
 
         let mut next = OriginBonusSummary::default();
-        if let Some(r) = race {
-            self.race_id = Some(r.form_id());
-            let p = r.profile();
+        for p in [race_profile, birthsign_profile].into_iter().flatten() {
             next.magicka_bonus += p.magicka_bonus;
             next.resists.magic += p.resist_magic;
             next.resists.fire += p.resist_fire;
@@ -1418,24 +1475,14 @@ impl OblivionMagicState {
             next.resists.shock += p.resist_shock;
             next.resists.disease += p.resist_disease;
             next.resists.poison += p.resist_poison;
-            next.weaknesses.fire += p.weakness_fire;
-            next.weaknesses.frost += p.weakness_frost;
-            next.weaknesses.shock += p.weakness_shock;
-            if p.water_breathing {
-                next.water_breathing = true;
-            }
-        }
-        if let Some(b) = birthsign {
-            self.birthsign_id = Some(b.form_id());
-            let p = b.profile();
-            next.magicka_bonus += p.magicka_bonus;
             next.resists.spell_absorb += p.spell_absorb;
             next.weaknesses.magic += p.weakness_magic;
             next.weaknesses.fire += p.weakness_fire;
-            if p.stunted_magicka {
-                next.stunted_magicka = true;
-            }
-            for &(attr, bonus) in p.attribute_bonuses {
+            next.weaknesses.frost += p.weakness_frost;
+            next.weaknesses.shock += p.weakness_shock;
+            next.water_breathing |= p.water_breathing;
+            next.stunted_magicka |= p.stunted_magicka;
+            for &(attr, bonus) in &p.attribute_bonuses {
                 let idx = attr.index();
                 let before = character.attribute(attr);
                 let after = before.saturating_add(bonus);
@@ -1470,6 +1517,26 @@ impl OblivionMagicState {
         self.applied_origin_bonus = next;
         character.magicka = character.max_magicka();
         character.clamp_pools();
+    }
+
+    /// Resolves winning `RACE` and `BSGN` passive Ability profiles directly from `lo`
+    /// and applies them idempotently via [`Self::apply_origin_profiles`].
+    pub fn apply_origin_from_load_order(
+        &mut self,
+        character: &mut OblivionCharacterState,
+        lo: &fnv_esm::LoadOrder<'_>,
+        race_id: Option<FormId>,
+        birthsign_id: Option<FormId>,
+    ) {
+        let race_prof = race_id.and_then(|id| resolve_origin_profile_from_load_order(lo, id));
+        let bsgn_prof = birthsign_id.and_then(|id| resolve_origin_profile_from_load_order(lo, id));
+        self.apply_origin_profiles(
+            character,
+            race_id,
+            race_prof.as_ref(),
+            birthsign_id,
+            bsgn_prof.as_ref(),
+        );
     }
 
     /// Advances character Magicka and Fatigue regen, blocking passive Magicka
@@ -1542,6 +1609,26 @@ impl OblivionMagicState {
         self.bound_items.values().any(|b| b.item_id == item_id && b.unbreakable)
     }
 
+    fn elapse_effects(&mut self, dt: f32, eligible: impl Fn(&ActiveMagicEffect) -> bool) -> Vec<ActiveMagicEffect> {
+        self.active_effects
+            .extract_if(.., |row| {
+                if row.permanent || !eligible(row) {
+                    return false;
+                }
+                row.remaining_secs -= dt;
+                row.remaining_secs <= 0.
+            })
+            .collect()
+    }
+
+    /// Headless attribute-only ticks must leave unrelated native timers alone.
+    pub fn tick_timed_attributes(&mut self, dt: f32) -> Vec<ActiveMagicEffect> {
+        if !dt.is_finite() || dt <= 0. {
+            return Vec::new();
+        }
+        self.elapse_effects(dt, ActiveMagicEffect::timed_spell_attribute)
+    }
+
     /// Advances active effect, summon, and bound-gear timers by `dt_secs`.
     pub fn tick_timers(&mut self, dt_secs: f32) -> MagicTickReport {
         let mut report = MagicTickReport::default();
@@ -1549,20 +1636,7 @@ impl OblivionMagicState {
             return report;
         }
 
-        let mut kept_effects = Vec::with_capacity(self.active_effects.len());
-        for mut eff in self.active_effects.drain(..) {
-            if eff.permanent {
-                kept_effects.push(eff);
-                continue;
-            }
-            eff.remaining_secs -= dt_secs;
-            if eff.remaining_secs <= 0.0 {
-                report.expired_effects.push(eff);
-            } else {
-                kept_effects.push(eff);
-            }
-        }
-        self.active_effects = kept_effects;
+        report.expired_effects = self.elapse_effects(dt_secs, |_| true);
 
         if let Some(mut summon) = self.active_summon.take() {
             summon.remaining_secs -= dt_secs;

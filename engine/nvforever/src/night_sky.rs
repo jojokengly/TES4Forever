@@ -382,7 +382,7 @@ fn update_detail(
                 state.logged = None;
                 state.derived = None;
                 state.applied = false;
-                info!("night sky: detail off{}", if wanted && indoors { " indoors" } else { "" });
+                crate::__nvf_fast_log_info!("night sky: detail off{}", if wanted && indoors { " indoors" } else { "" });
             }
             if !state.shown {
                 return;
@@ -395,12 +395,12 @@ fn update_detail(
                 let text = if cfg!(test) { None } else { std::env::var(DEBUG_VAR).ok() };
                 match debug_multiplier(text.as_deref()) {
                     Ok(Some(m)) => {
-                        info!("debug switch {DEBUG_VAR}: the night sky detail x{m}");
+                        crate::__nvf_fast_log_info!("debug switch {DEBUG_VAR}: the night sky detail x{m}");
                         m
                     }
                     Ok(None) => 1.0,
                     Err(e) => {
-                        warn!("{e}; the night sky detail as designed");
+                        crate::__nvf_fast_log_warn!("{e}; the night sky detail as designed");
                         1.0
                     }
                 }
@@ -435,7 +435,7 @@ fn update_detail(
                     notable.then(|| format!("night sky: {}", describe(name, has_moon, phase, &d, m)))
                 };
                 if let Some(line) = line {
-                    info!("{line}");
+                    crate::__nvf_fast_log_info!("{line}");
                     state.logged = Some(Logged { weather: name.map(str::to_string), haze: d.haze, lit: d.lit });
                 }
                 state.derived = Some((key, d));
@@ -482,7 +482,7 @@ fn update_detail(
         }
         if twinkling > 0 && glow > 0.0 {
             state.applied = true;
-            info!("night sky: applied: {twinkling} star material(s) twinkling (amplitude {amplitude:.2}), the dome's glow {glow:.3}, {moonlit} cloud material(s) moonlit");
+            crate::__nvf_fast_log_info!("night sky: applied: {twinkling} star material(s) twinkling (amplitude {amplitude:.2}), the dome's glow {glow:.3}, {moonlit} cloud material(s) moonlit");
         }
     }
 }

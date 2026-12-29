@@ -517,7 +517,7 @@ fn apply_property(file: &NifFile, dec: &Decoded, r: i32, p: &mut Props) {
             if let Some(f) = src.and_then(|t| t.text("file_name")) {
                 p.textures = vec![f.to_string()];
                 p.eye |= is_eye_shape(0, &p.textures);
-                p.oblivion_texturing = !p.shader;
+                p.oblivion_texturing = !p.shader && crate::data::oblivion_game();
             }
         }
         "NiSpecularProperty" => {
@@ -1714,10 +1714,21 @@ pub(crate) fn sibling_texture_path(diffuse: &str, suffix: &str) -> Option<String
 /// `env_map::aids`, except in tests, which pass their own so that a developer's
 /// environment cannot change them).
 fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl TextureSource, tangents: Tangents, aids: &crate::env_map::EnvAids) -> (NifMaterial, Option<String>) {
+    shape_material_for_game(props, mesh, textures, tangents, aids, crate::data::oblivion_game())
+}
+
+fn shape_material_for_game(
+    props: &Props,
+    mesh: &mut Mesh,
+    textures: &mut impl TextureSource,
+    tangents: Tangents,
+    aids: &crate::env_map::EnvAids,
+    is_oblivion: bool,
+) -> (NifMaterial, Option<String>) {
     fix_vertex_colors(mesh, props.vertex_alpha);
     let diffuse = props.textures.first().filter(|t| !t.is_empty());
     let base = diffuse.and_then(|t| textures.texture(t, true));
-    let implicit_oblivion = props.oblivion_texturing && !props.shader;
+    let implicit_oblivion = is_oblivion && props.oblivion_texturing && !props.shader;
     let implicit_normal = if implicit_oblivion && props.textures.get(1).is_none_or(|t| t.is_empty()) {
         diffuse.and_then(|d| sibling_texture_path(d, "_n")).filter(|p| textures.exists(p))
     } else {
@@ -1839,18 +1850,29 @@ fn shape_material_inner(props: &Props, mesh: &mut Mesh, textures: &mut impl Text
     // Emitted light × glow map, or uniform without a glow map. Not scaled by the camera
     // exposure (Bevy's default emissive_exposure_weight 0).
     let emissive = shape_emissive(props, alpha_mode);
-    let bind_glow = props.tes4.is_some() || emissive.is_some() || props.animated_emissive;
-    let implicit_glow = if implicit_oblivion && props.glow.is_none() && bind_glow {
+    // Only bind/probe implicit sibling `_g.dds` glow maps when the NIF explicitly declares
+    // a `NiTexturingProperty.glow_texture` slot, a non-black emissive color, or an
+    // animated emissive controller. Probing `_g.dds` unconditionally on black-emissive
+    // shaderless TES4 shapes (e.g. gems with sibling `*_g.dds` files) makes them glow
+    // flat full-bright (`B125`).
+    let has_emissive_intent = emissive.is_some() || props.animated_emissive;
+    let bind_glow = (props.tes4.is_some() && props.glow.is_some()) || has_emissive_intent;
+    let implicit_glow = if implicit_oblivion && props.glow.is_none() && has_emissive_intent {
         diffuse.and_then(|d| sibling_texture_path(d, "_g")).filter(|p| textures.exists(p))
     } else {
         None
     };
+    // TES4 `NiTexturingProperty` glow maps (`_g.dds`, often 8-bit `L8` luminance masks)
+    // author linear glow intensity directly; decoding them as sRGB crushes mid-range
+    // masks by >10x when multiplied with linear emissive and diffuse albedo.
+    // Strictly gated on TES4 (`is_oblivion`) so FNV/FO3 shaderless emissive NIFs stay sRGB.
+    let glow_srgb = !implicit_oblivion;
     let glow = props
         .glow
         .as_deref()
         .or(implicit_glow.as_deref())
         .filter(|_| bind_glow)
-        .and_then(|t| textures.texture(t, true));
+        .and_then(|t| textures.texture(t, glow_srgb));
     let (mut reflectance, mut masked) = specular(props, normal.is_some(), unmasked);
     let physical = crate::authored::physical_pbr();
     let sss = crate::authored::sss_enabled();

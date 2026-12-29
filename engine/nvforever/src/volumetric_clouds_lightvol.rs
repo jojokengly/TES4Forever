@@ -846,20 +846,7 @@ fn lv_start(i: usize, set: usize, u: &CloudVolumeUniform, (cam, field): (Vec3, D
 /// whole)].
 pub const LVR_ARRIVAL_SECS: f32 = 1.0;
 
-/// light_volume_reader.wesl `LightVolumeWindow`, field for field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, bevy::render::render_resource::ShaderType)]
-pub struct LightVolumeWindow {
-    /// Per level: xy the camera's position in nodes from the front's lowest node, z the spacing
-    /// across, w the spacing up (units).
-    pub near: Vec4,
-    pub far: Vec4,
-    /// x, y: nodes across (near, far); z, w: layers.
-    pub size: Vec4,
-    /// xyz: the camera (world); w: the bend's radius.
-    pub cam: Vec4,
-    /// x: the slab floor (Bevy y), y: the guard band (cells), z, w: the levels' presence (0..1).
-    pub floor: Vec4,
-}
+pub use nvf_shader_types::LightVolumeWindow;
 
 /// One level as the reader sees it this frame: the set to bind, its window vector (the trace's
 /// `lv_near`/`lv_far` for that front: the camera's position in nodes from its corner, across, up),
@@ -1055,7 +1042,7 @@ pub(crate) mod gpu {
     use bevy::render::render_resource::binding_types::{sampler, texture_2d_array, texture_3d, uniform_buffer};
     use bevy::render::render_resource::{
         BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedRenderPipelineId, ColorTargetState, ColorWrites, DynamicUniformBuffer, Extent3d, FragmentState,
-        LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerId, ShaderStages, ShaderType,
+        LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerId, ShaderStages,
         StoreOp, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension, TextureViewId, UniformBuffer,
     };
     use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -1068,13 +1055,7 @@ pub(crate) mod gpu {
     /// The trace's shader def for its light-volume variant.
     pub const LV_DEF: &str = "LIGHT_VOLUME";
 
-    /// volumetric_clouds_lightvol.wesl `LvSlice`: the same field.
-    #[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-    pub struct LvSliceUniform {
-        /// x: the level (0 near, 1 far), y: the layer written, z: the footprint (units), w: 1 to
-        /// take the far level beyond the window (when the sweep's snapshot has a far set, `lv.z`).
-        pub slot: Vec4,
-    }
+pub use nvf_shader_types::LvSliceUniform;
 
     /// One set of a level: its texture and views: one attachment view and one sampled one-layer
     /// array view per layer, and the whole array for the readers.
@@ -1229,7 +1210,7 @@ pub(crate) mod gpu {
         pub(crate) fn clear(&mut self) {
             self.1 = false;
             if self.0.take().is_some() {
-                info!("volumetric clouds: light volume off (textures released)");
+                crate::__nvf_fast_log_info!("volumetric clouds: light volume off (textures released)");
             }
         }
     }
@@ -1466,7 +1447,7 @@ pub(crate) mod gpu {
             let bytes: u64 = levels.iter().flatten().flatten().map(|l| u64::from(l.layers) * u64::from(LV_NODES) * u64::from(LV_NODES) * 2).sum();
             let sun = clouds.light_dir.y.max(0.05);
             let per_frame = |on: bool, g: &LvGrid, spread: u32| if on { lv_sweep_evaluations(g, sun) as f64 / 1e6 / f64::from(spread.max(1)) } else { 0.0 };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "volumetric clouds: light volume on ({}; near {}x{}x{} at {:.0} across, far {}x{}x{} at {:.0} across, {:.0} up; {:.2} MB in R16Float (two sets a level); write route: 2D array layers, one render pass a layer, top down; sweeps over {} and {} frames; {} near taps; at this sun {:.2}M + {:.2}M density evaluations a frame)",
                 cfg.levels.word(),
                 gn.nodes,
@@ -1515,7 +1496,7 @@ pub(crate) mod gpu {
         let taps = lv_near_taps(clouds, cfg.taps);
         if state.told_taps != taps {
             state.told_taps = taps;
-            info!("volumetric clouds: light volume: {taps} near taps now (LIGHT_TAPS {})", cfg.taps);
+            crate::__nvf_fast_log_info!("volumetric clouds: light volume: {taps} near taps now (LIGHT_TAPS {})", cfg.taps);
         }
         // The producer is asked for while the volume is on, before any plan needs it.
         pipelines.want_producer(|| cx.cache.queue_render_pipeline(producer_pipeline(&state.producer_layout, cx.assets.load(LV_SHADER), cx.fullscreen)));
@@ -1541,7 +1522,7 @@ pub(crate) mod gpu {
             }
         }
         if let Some(why) = plan.event {
-            info!("volumetric clouds: light volume sets dropped ({why}); the legacy light where no level is ready until the sweeps finish");
+            crate::__nvf_fast_log_info!("volumetric clouds: light volume sets dropped ({why}); the legacy light where no level is ready until the sweeps finish");
         }
         let trace = plan.trace;
         state.plan = Some(plan);

@@ -134,13 +134,13 @@ impl WorldData {
         let mut built = WorldIndex::build(lo, schema);
         if merge_region_lists {
             built.set_merge_region_lists(true);
-            info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
+            crate::__nvf_fast_log_info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
         }
         if !bos_sources.is_empty() {
             let bos = build_bos_table(lo, &bos_sources, bos_seed.unwrap_or_else(bos_session_seed));
             let rep = bos.report();
             if rep.files_loaded > 0 {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "base object swapper: {} file(s), {} form rule(s), {} reference rule(s), {} skipped",
                     rep.files_loaded,
                     rep.form_rules,
@@ -805,10 +805,10 @@ fn stream_cells(
         streamer.settled = true;
         streamer.arrival = None;
         if let Some(line) = streamer.ahead.start.settled_line() {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         if let Some(line) = streamer.ahead.travel.travel_line() {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
     }
 }
@@ -1018,7 +1018,7 @@ fn stream_pool_wait() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("NVF_STREAM_POOL_WAIT").ok().as_deref().map(str::trim) != Some("0");
         if !on {
-            info!("test aid NVF_STREAM_POOL_WAIT=0: a travel's cells are drawn at once, their models and textures prepared on the main thread; the start's wait for the read pool is capped at {MAX_WAIT_SECS} s");
+            crate::__nvf_fast_log_info!("test aid NVF_STREAM_POOL_WAIT=0: a travel's cells are drawn at once, their models and textures prepared on the main thread; the start's wait for the read pool is capped at {MAX_WAIT_SECS} s");
         }
         on
     })
@@ -1788,11 +1788,11 @@ fn upload_bytes_per_frame() -> usize {
     static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| match std::env::var("NVF_PLAY_TEST_UPLOAD_BYTES").map(|v| v.trim().parse::<usize>()) {
         Ok(Ok(n)) => {
-            info!("test aid NVF_PLAY_TEST_UPLOAD_BYTES: {n} bytes sent to the GPU a frame while playing");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_UPLOAD_BYTES: {n} bytes sent to the GPU a frame while playing");
             n
         }
         Ok(Err(e)) => {
-            warn!("NVF_PLAY_TEST_UPLOAD_BYTES: {e}");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_UPLOAD_BYTES: {e}");
             UPLOAD_BYTES_PER_FRAME
         }
         Err(_) => UPLOAD_BYTES_PER_FRAME,
@@ -2088,14 +2088,14 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
         return;
     }
     let s = &streamer.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks ({} meshes replaced under the upload limit watched; peak_waiting={}, peak_per_frame={}, deferred_frames={}, remaining={})",
         s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.total_marked(), late.replaced, late.peak_waiting(), late.peak_marked_in_frame(), late.deferred_frames(), late.waiting_len()
     );
     // How long the streaming reads waited for a read-pool thread since the last such line
     // (the cell listings, read-ahead and model reads: `read_pool::spawn_at`).
     let pool = nvf_assets::read_pool::take_stats();
-    info!(
+    crate::__nvf_fast_log_info!(
         "read pool: {} streaming reads began, waited {:.1} ms on average and {:.1} ms at worst; at most {} queued, {} now; {}; {}",
         pool.started, pool.wait_ms_mean, pool.wait_ms_worst, pool.queued_peak, pool.queued_now,
         // From a model being asked for to its being prepared, wait included.
@@ -2103,26 +2103,26 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
         // The jobs given up before a thread took them, and each class's jobs and waits.
         pool.class_summary()
     );
-    info!("{}", nvf_assets::tangents::summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::tangents::summary());
     // The textures whose larger levels the Texture size setting left unread on disk.
-    info!("{}", nvf_assets::texture::ranged_summary());
-    info!("{}", nvf_assets::tangents::actor_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::texture::ranged_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::tangents::actor_summary());
     // Shapes that asked to be blended and are drawn opaque (#3230).
-    info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
     // Unlit shapes without a NiAlphaProperty that are blended all the same (#3443).
-    info!("{}", nvf_assets::nif_spawn::vertex_alpha_blended_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::nif_spawn::vertex_alpha_blended_summary());
     // What the two readers of each model file cost (#3149).
-    info!("{}", nvf_assets::load_times::summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::load_times::summary());
     // The smoke scenario `terrain-smoothing` reads it (#2149).
     if let Some(t) = terrain {
         // Cell draws counted over the run (a cell drawn again after it unloaded counts
         // again), not the cells loaded now.
         // Under 4 x 4 near, after the recipe: its redraws (terrain_lod.rs, #2676).
         let levels = t.lod.as_ref().map_or(String::new(), |l| format!("; {}", l.summary()));
-        info!("terrain summary: {} cells drawn smoothed, {} on the stored triangles ({}){levels}", t.smoothed_cells, t.stored_cells, nvf_play::smooth_terrain::spec().describe());
+        crate::__nvf_fast_log_info!("terrain summary: {} cells drawn smoothed, {} on the stored triangles ({}){levels}", t.smoothed_cells, t.stored_cells, nvf_play::smooth_terrain::spec().describe());
     }
     if s.billboards > 0 {
-        info!("world: {} placed billboard nodes turn to the camera ({} references)", s.billboards, s.refs_billboards);
+        crate::__nvf_fast_log_info!("world: {} placed billboard nodes turn to the camera ({} references)", s.billboards, s.refs_billboards);
     }
 }
 
@@ -2149,7 +2149,7 @@ pub fn start_pool_prep() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("NVF_START_POOL_PREP").ok().as_deref().map(str::trim) != Some("0");
         if !on {
-            info!("test aid NVF_START_POOL_PREP=0: the start's cells are read ahead after the picture hold and drawn at once, their models prepared on the main thread");
+            crate::__nvf_fast_log_info!("test aid NVF_START_POOL_PREP=0: the start's cells are read ahead after the picture hold and drawn at once, their models prepared on the main thread");
         }
         on
     })
@@ -2187,7 +2187,7 @@ pub fn read_ahead_under_hold(
     let ahead = &mut streamer.ahead;
     let cells = ahead.listing.len() + ahead.listed.len();
     if ahead.start.held == 0 && cells > 0 {
-        info!("world: the start's read-ahead begins under the loading screen's picture hold: {cells} cells around ({}, {}) read on the read pool", centre.0, centre.1);
+        crate::__nvf_fast_log_info!("world: the start's read-ahead begins under the loading screen's picture hold: {cells} cells around ({}, {}) read on the read pool", centre.0, centre.1);
     }
     ahead.start.held = ahead.start.held.max(cells);
 }
@@ -2291,7 +2291,7 @@ fn loading_gate_with(
             models_in_flight,
         );
         if let Some(cap) = cap {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "world: android load drain cap reached ({cap:?} after {:.2}s total, {:.2}s stalled; pending_uploads={pending_uploads}, prewarm_pending={prewarm_pending}, models_in_flight={models_in_flight}, late_meshes={late_waiting}); continuing",
                 drain_state.elapsed_secs,
                 drain_state.stalled_secs,
@@ -2462,7 +2462,7 @@ pub fn note_other_cameras(
 ) {
     let other = others.iter().find(|(c, _)| c.is_active).map(|(_, n)| n.map_or("unnamed", Name::as_str));
     if let Some(line) = state.step(streamer.stats.frames, other) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 
@@ -2489,7 +2489,7 @@ type TravelMemory<'w> = (Option<ResMut<'w, crate::memory_budget::MemoryBudget>>,
 #[allow(clippy::too_many_arguments)]
 pub fn travel(
     mut commands: Commands,
-    mut msgs: MessageReader<nvf_play::Travel>,
+    (mut msgs, mut preview): (MessageReader<nvf_play::Travel>, Option<ResMut<crate::benchmark::live::RenderTravel>>),
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
     mut sky: ResMut<crate::sky::SkyState>,
@@ -2502,7 +2502,9 @@ pub fn travel(
     mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
     mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
 ) {
-    let Some(t) = msgs.read().last().copied() else { return };
+    // Options preview travels belong to rendering only. Gameplay, save, quest
+    // and physics travel consumers must never see a benchmark destination.
+    let Some(t) = msgs.read().last().copied().or_else(|| preview.as_deref_mut()?.0.take()) else { return };
     streamer.travels += 1;
     streamer.ahead.interior = None;
     streamer.ahead.interior_deadline = None;
@@ -2775,12 +2777,12 @@ pub fn cell_image_space(
                 Some(grade) => {
                     if sky.interior_grade != Some(grade) {
                         if scripted {
-                            info!("cell image space: {cell:#010x} graded with {id:#010x} (SetCellImageSpace)");
+                            crate::__nvf_fast_log_info!("cell image space: {cell:#010x} graded with {id:#010x} (SetCellImageSpace)");
                         }
                         sky.interior_grade = Some(grade);
                     }
                 }
-                None => warn!("cell image space: {id:#010x} for {cell:#010x} is not an image space the grade reads"),
+                None => crate::__nvf_fast_log_warn!("cell image space: {id:#010x} for {cell:#010x} is not an image space the grade reads"),
             },
             None => sky.interior_grade = None,
         }
@@ -2871,7 +2873,7 @@ pub fn apply_place_swap(
     sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
     sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
     lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
-    info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
+    crate::__nvf_fast_log_info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
 }
 
 /// [design, #5771] Follow the staged place's life on the render side
@@ -2914,7 +2916,7 @@ pub fn stage_events(
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 let exterior = link.dest.interior.is_none();
                 if exterior && link.dest.world != world.world {
-                    info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
+                    crate::__nvf_fast_log_info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
                     unstage(&mut commands, staged_root, &mut slots, &mut render);
                     render.declined = Some(link.dest);
                     continue;
@@ -3024,7 +3026,7 @@ pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless:
     if render.settled != s.settled {
         render.settled = s.settled;
         if s.settled {
-            info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
+            crate::__nvf_fast_log_info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
         }
     }
 }
@@ -3339,7 +3341,7 @@ fn spawn_placed_water(
     let reflects = fnv_world::sky::placeable_water_reflects(world.lo, world.schema, base.form_id);
     let Some(mat) = water_material(world, wid, reflects, true, exterior_position, models, water) else { return false };
     if !reflects {
-        info!("placed water {r:08X}: its PWAT {:08X} does not set Reflects, drawn without reflection", base.form_id);
+        crate::__nvf_fast_log_info!("placed water {r:08X}: its PWAT {:08X} does not set Reflects, drawn without reflection", base.form_id);
     }
     for s in &model.shapes {
         commands.entity(cell_e).with_child((
@@ -3397,7 +3399,7 @@ pub fn spawn_model(
         if scenery {
             return false;
         }
-        info!("world: 0x{r:08X} {}: armour only ever worn (Non-Playable, no world model), not drawn on its own", base.edid.as_deref().unwrap_or("?"));
+        crate::__nvf_fast_log_info!("world: 0x{r:08X} {}: armour only ever worn (Non-Playable, no world model), not drawn on its own", base.edid.as_deref().unwrap_or("?"));
         return false;
     }
     let Some(path) = base.world_model_path() else {
@@ -3420,7 +3422,7 @@ pub fn spawn_model(
             // Once per model: a broken mod can place hundreds of one missing model.
             static TOLD: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
             if TOLD.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(path.clone()) {
-                info!("world: 0x{r:08X} {path}: its model did not load; drawn as the error marker (each reference of it)");
+                crate::__nvf_fast_log_info!("world: 0x{r:08X} {path}: its model did not load; drawn as the error marker (each reference of it)");
             }
         }
         return false;
@@ -3569,7 +3571,7 @@ pub fn spawn_model(
     // with (issue #2339).
     let posed = if scenery { None } else { nvf_play::clutter_pose::drawn(world.lo, &base.sig, r, &path, &model.nodes, || nvf_play::clutter_pose::body_nodes(&models.data, &path)) };
     if let Some(p) = &posed {
-        info!("clutter pose: 0x{r:08X} {path} drawn in its stored pose ({} bodies)", p.bodies);
+        crate::__nvf_fast_log_info!("clutter pose: 0x{r:08X} {path} drawn in its stored pose ({} bodies)", p.bodies);
     }
     stats.refs_posed += usize::from(posed.is_some());
     // [design] Census of every STAT and SCOL shape while the blend is on, before any
@@ -3762,7 +3764,7 @@ pub(crate) fn blend_backfill(
             tracked += 1;
         }
     }
-    info!("mesh terrain blend: backfill tracked-shapes={tracked} convertible-shapes={convertible}");
+    crate::__nvf_fast_log_info!("mesh terrain blend: backfill tracked-shapes={tracked} convertible-shapes={convertible}");
 }
 
 /// A placed model's own particle systems (a fire's flames: Gomorrah's roof,
@@ -3976,7 +3978,7 @@ pub(crate) fn billboard(world: &WorldData, tree: u32, models: &mut ModelCtx) -> 
         return b;
     }
     let made = (|| {
-        let ([w, h], tex) = fnv_world::placed::tree_billboard(world.lo, world.schema, tree)?;
+        let ([w, h], tex) = nvf_oblivion::landscape::tree_billboard(world.lo, world.schema, tree)?;
         let a = &mut *models;
         let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
         let hw = w / 2.0;
@@ -4065,7 +4067,7 @@ pub fn script_markers(script: Option<Res<nvf_play::script::ScriptState>>) {
             // Moved on while the write lock is held: a reader that sees the new generation
             // reads the new markers.
             SCRIPT_MARKERS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            info!("render: {} base form(s) made markers or drawn by a script (SetInternalMarker)", m.len());
+            crate::__nvf_fast_log_info!("render: {} base form(s) made markers or drawn by a script (SetInternalMarker)", m.len());
         }
     }
 }

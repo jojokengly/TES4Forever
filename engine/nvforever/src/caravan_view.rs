@@ -586,7 +586,7 @@ fn place_money(commands: &mut Commands, models: &mut ModelCtx, b: &mut Built, po
         }
         drawn.push((holder, note));
     }
-    info!("caravan view: the pot of {pot} on the table as {} pieces, falling in", pieces.len());
+    crate::__nvf_fast_log_info!("caravan view: the pot of {pot} on the table as {} pieces, falling in", pieces.len());
     b.pot = Some(PotDrawn { sim, pieces: drawn, pot, told: false });
 }
 
@@ -599,7 +599,7 @@ fn move_money(models: &mut ModelCtx, b: &mut Built, transforms: &mut Query<&mut 
     pot.sim.advance(dt);
     if pot.sim.settled() && !pot.told {
         pot.told = true;
-        info!("caravan view: the pot of {} settled: {}", pot.pot, pot.sim.report());
+        crate::__nvf_fast_log_info!("caravan view: the pot of {} settled: {}", pot.pot, pot.sim.report());
     }
     for k in 0..pot.pieces.len() {
         let Some(sh) = pot.sim.shown(k, dt) else { continue };
@@ -658,7 +658,7 @@ fn spawn_piece(commands: &mut Commands, models: &mut ModelCtx, b: &mut Built, ho
         commands.entity(s.node.map_or(root, |n| nodes[n])).add_child(e);
     }
     static NAMED: std::sync::Once = std::sync::Once::new();
-    NAMED.call_once(|| info!("caravan view: {path}: shapes {:?}, {:.1} tall at {across:.1} across, drawn {thick:.1} tall", pm.shapes.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), (hi.z - lo.z) * k));
+    NAMED.call_once(|| crate::__nvf_fast_log_info!("caravan view: {path}: shapes {:?}, {:.1} tall at {across:.1} across, drawn {thick:.1} tall", pm.shapes.iter().map(|s| s.name.clone()).collect::<Vec<_>>(), (hi.z - lo.z) * k));
     Some(())
 }
 
@@ -789,7 +789,7 @@ fn material(models: &mut ModelCtx, cache: &mut HashMap<String, Handle<NifMateria
     let m = match models.textures.get(&full, true, &models.data, &mut models.images, models.formats.as_deref()) {
         Some(t) => models.materials.add(nif_material(StandardMaterial { base_color_texture: Some(t), perceptual_roughness: 0.8, reflectance: 0.25, alpha_mode: AlphaMode::Mask(0.5), ..default() })),
         None => {
-            warn!("caravan view: no card picture {full}; that card is drawn plain");
+            crate::__nvf_fast_log_warn!("caravan view: no card picture {full}; that card is drawn plain");
             models.materials.add(nif_material(StandardMaterial { base_color: Color::srgb(0.85, 0.82, 0.74), perceptual_roughness: 0.8, ..default() }))
         }
     };
@@ -816,7 +816,7 @@ fn show(
                 commands.entity(e).despawn();
             }
             commands.remove_resource::<CaravanView>();
-            info!("caravan view: the table put away");
+            crate::__nvf_fast_log_info!("caravan view: the table put away");
         }
         return;
     };
@@ -825,7 +825,7 @@ fn show(
             Some(b) => drawn.built = Some(b),
             None => {
                 if !drawn.warned {
-                    warn!("caravan view: the table's planks are not in the archives; the flat screen is shown");
+                    crate::__nvf_fast_log_warn!("caravan view: the table's planks are not in the archives; the flat screen is shown");
                     drawn.warned = true;
                 }
                 return;
@@ -992,7 +992,7 @@ fn build(commands: &mut Commands, models: &mut ModelCtx, window: Option<&Window>
         ))
         .id();
     commands.insert_resource(CaravanView { image });
-    info!("caravan view: the table built ({PLANKS}, normal map {}), view {view_w:.0} wide", if has_normal { "found" } else { "missing" });
+    crate::__nvf_fast_log_info!("caravan view: the table built ({PLANKS}, normal map {}), view {view_w:.0} wide", if has_normal { "found" } else { "missing" });
     Some(Built { entities: vec![holder, camera, lamp], space, camera, planks, layer, card_mesh, cards: HashMap::new(), leaving: Vec::new(), materials: HashMap::new(), view_w, pot: None, money_pot: None })
 }
 

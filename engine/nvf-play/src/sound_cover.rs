@@ -190,7 +190,7 @@ fn report(mut exit: MessageReader<AppExit>, cover: Res<SoundCover>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "sound cover summary: on {}, {} sounds noted, {} as the player's own, {} measurements, {} with the player's noise covered, most cover {:.0}",
         cover.on, cover.notes, cover.own, cover.measured, cover.covered, cover.most
     );

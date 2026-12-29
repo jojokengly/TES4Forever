@@ -19,6 +19,7 @@ test = false
 [dependencies]
 bevy.workspace = true
 nvf-assets.workspace = true
+nvf-play-core.workspace = true
 fnv-nif.workspace = true
 fnv-esm.workspace = true
 fnv-world.workspace = true
@@ -27,6 +28,7 @@ fnv-phys.workspace = true
 fnv-collide.workspace = true
 fnv-script.workspace = true
 fnv-game.workspace = true
+fnv-save-convert.workspace = true
 fnv-codemod = { path = "../../crates/fnv-codemod" }
 nvf-coop = { path = "../nvf-coop" }
 semver = "1"
@@ -67,17 +69,12 @@ png = "0.18"
 # Photo mode names its pictures by the local date and time (photo_mode.rs); the version
 # fnv-game already builds (docs/design/dependencies.md), no second copy.
 jiff = "1"
-# The tool kit for live in-game tools (src/tool_kit/): the egui version nvforever
-# already builds its tool panel with (docs/design/dependencies.md), no second copy.
-bevy_egui.workspace = true
-# Co-op proximity voice chat (coop_voice/, #5224): the Opus codec as libopus 1.3.1 translated
-# to Rust, so no C toolchain or system library (BSD-3-Clause; docs/design/dependencies.md).
-unsafe-libopus = "0.2"
 
 # Reuse fnv-install's known-folder lookup dependency and the engine's tempfile
 # for atomic, no-replace publication of imported saves.
 directories = "6"
 tempfile = "3"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # The console's paste (clipboard.rs) reads the Windows clipboard directly, as Bevy's
 # clipboard is off: the version nvforever already builds (docs/design/dependencies.md).
@@ -90,11 +87,6 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # winit and wgpu-hal's Metal backend already build. MIT.
 [target.'cfg(target_os = "macos")'.dependencies]
 rfd = { version = "0.15", default-features = false }
-
-# Linux: the same crate Bevy's clipboard builds (X11, and Wayland through its data-control
-# feature), no second copy (docs/design/dependencies.md). Text only: no image-data.
-[target.'cfg(target_os = "linux")'.dependencies]
-arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
 
 [features]
 # nvforever's `dev-aids`: the developer aids kept out of release builds

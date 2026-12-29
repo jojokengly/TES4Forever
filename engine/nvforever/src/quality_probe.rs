@@ -115,7 +115,7 @@ fn edit_probe(world: &mut World, key: &str, phase: EditPhase) {
             }
             let edit = Edit { key: key.to_string(), started: Instant::now(), before: counts(world), depth: 1 };
             world.resource_mut::<Probe>().edit = Some(edit);
-            info!("quality measure begin: key={key} main_menu=true follow_secs={FOLLOW_SECS:.0}");
+            crate::__nvf_fast_log_info!("quality measure begin: key={key} main_menu=true follow_secs={FOLLOW_SECS:.0}");
         }
         EditPhase::End { applied } => {
             let edit = {
@@ -128,7 +128,7 @@ fn edit_probe(world: &mut World, key: &str, phase: EditPhase) {
                 probe.edit.take().unwrap()
             };
             if !applied {
-                info!("quality measure cancelled: key={}", edit.key);
+                crate::__nvf_fast_log_info!("quality measure cancelled: key={}", edit.key);
                 return;
             }
             let settings = world.resource::<Settings>();
@@ -234,7 +234,7 @@ fn frame(world: &mut World) {
         let a = &after;
         let delta = |a: u64, b: u64| a.saturating_sub(b);
         let assets = |kind: usize| -> Vec<u64> { (0..3).map(|i| delta(a.work.assets[kind][i], b.work.assets[kind][i])).collect() };
-        info!(
+        crate::__nvf_fast_log_info!(
             "quality measure: key={} value={} main_menu={} elapsed_secs={:.3} frames={} longest_frame_ms={:.3} setter_ms={:.3} cell_starts={} reference_attempts={} world_roots={} visual_parts={} camera_spawns={} shadow_updates={} graphics_applies={} range_passes={} range_meshes={} range_materials={} pipelines_asked={} pipelines_pending_peak={} render_frames={} mesh_events={:?} image_events={:?} window_changes={} ini_write_attempts={}",
             window.key, window.value, window.menu_remained_open, now.duration_since(window.started).as_secs_f64(), window.frames,
             window.longest_ms, window.setter_ms, delta(a.cells, b.cells), delta(a.references, b.references),
@@ -262,7 +262,7 @@ pub(crate) fn register(app: &mut App) {
     if !std::env::var_os(MEASURE_ENV).is_some_and(|v| !v.is_empty() && v != "0") {
         return;
     }
-    info!("test aid {MEASURE_ENV}: main-menu quality edits measured");
+    crate::__nvf_fast_log_info!("test aid {MEASURE_ENV}: main-menu quality edits measured");
     add(app);
 }
 

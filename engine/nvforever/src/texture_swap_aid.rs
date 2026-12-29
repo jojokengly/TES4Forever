@@ -48,10 +48,10 @@ impl Plugin for TextureSwapAidPlugin {
     fn build(&self, app: &mut App) {
         let Ok(v) = std::env::var("NVF_PLAY_TEST_TEXTURE_SWAP") else { return };
         let Some((count, secs)) = parse(&v) else {
-            warn!("NVF_PLAY_TEST_TEXTURE_SWAP={v}: expected <textures>[,<seconds>], a whole number over 0");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TEXTURE_SWAP={v}: expected <textures>[,<seconds>], a whole number over 0");
             return;
         };
-        info!("test aid NVF_PLAY_TEST_TEXTURE_SWAP: {count} textures, {secs} s after the place settles");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TEXTURE_SWAP: {count} textures, {secs} s after the place settles");
         app.insert_resource(Swap { count, secs, stage: Stage::Settling { since: None } }).add_systems(Update, run);
     }
 }
@@ -125,7 +125,7 @@ fn sample(label: &str, device: Option<&RenderDevice>, adapter: Option<&RenderAda
         |r| format!("gpu allocated {:.1} MB, gpu reserved {:.1} MB, blocks {}", r.total_allocated_bytes as f64 / MB, r.total_reserved_bytes as f64 / MB, r.blocks.len()),
     );
     let driver = crate::memory_budget::driver_use_mb(device, adapter).map_or_else(|| "driver ? of ? MB".to_string(), |(used, budget)| format!("driver {used} of {budget} MB"));
-    info!("texture swap: at {label}: {allocator}, {driver}");
+    crate::__nvf_fast_log_info!("texture swap: at {label}: {allocator}, {driver}");
 }
 
 /// Ask each pick's reload at its level for `way` (one smaller down, its own up); the picks
@@ -136,7 +136,7 @@ fn ask(way: Way, picks: Vec<Pick>, cache: &mut TextureCache, images: &Assets<Ima
         let level = if way == Way::Down { pick.level + 1 } else { pick.level };
         match cache.reload_at(&pick.path, pick.usage, level, data, images, formats) {
             Ok(_) => asked.push(pick),
-            Err(why) => info!("texture swap: {} not reloaded: {why}", pick.path),
+            Err(why) => crate::__nvf_fast_log_info!("texture swap: {} not reloaded: {why}", pick.path),
         }
     }
     asked
@@ -171,7 +171,7 @@ fn run(
             candidates.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.path.cmp(&b.path)));
             let picks: Vec<Pick> = candidates.into_iter().take(count).map(|c| Pick { path: c.path, usage: c.usage, level: c.top_level }).collect();
             if picks.is_empty() {
-                info!("texture swap: no texture in use can be reloaded smaller; done");
+                crate::__nvf_fast_log_info!("texture swap: no texture in use can be reloaded smaller; done");
                 swap.stage = Stage::Done;
                 return;
             }
@@ -186,12 +186,12 @@ fn run(
             }
             let ok = landed.iter().filter(|r| r.result.is_ok()).count();
             for r in landed.iter().filter(|r| r.result.is_err()) {
-                info!("texture swap: {} not reloaded: {}", r.path, r.result.as_ref().err().map_or("", String::as_str));
+                crate::__nvf_fast_log_info!("texture swap: {} not reloaded: {}", r.path, r.result.as_ref().err().map_or("", String::as_str));
             }
             let after = ledger_bytes(&cache, &images);
-            info!("texture swap: {ok} textures {}, {:.1} MB before -> {:.1} MB after (ledger)", way.name(), *before as f64 / MB, after as f64 / MB);
+            crate::__nvf_fast_log_info!("texture swap: {ok} textures {}, {:.1} MB before -> {:.1} MB after (ledger)", way.name(), *before as f64 / MB, after as f64 / MB);
             let (read, decode) = landed.iter().fold((0.0, 0.0), |(r, d), t| (r + t.read.as_secs_f64() * 1000.0, d + t.decode.as_secs_f64() * 1000.0));
-            info!("texture swap: read {read:.1} ms, decode {decode:.1} ms");
+            crate::__nvf_fast_log_info!("texture swap: read {read:.1} ms, decode {decode:.1} ms");
             // The way back takes only what went down.
             let kept: Vec<Pick> = picks.iter().filter(|p| landed.iter().any(|r| r.result.is_ok() && r.path == p.path && r.usage == p.usage)).cloned().collect();
             swap.stage = Stage::Landed { way: *way, picks: kept, at: now, frames: 0, two_secs: false };
@@ -199,7 +199,7 @@ fn run(
         Stage::Landed { way, picks, at, frames, two_secs } => {
             *frames += 1;
             if *frames <= TIMED_FRAMES + 1 {
-                info!("texture swap: frame {} {:.2} ms", *frames - 1, real.delta_secs_f64() * 1000.0);
+                crate::__nvf_fast_log_info!("texture swap: frame {} {:.2} ms", *frames - 1, real.delta_secs_f64() * 1000.0);
             }
             if *frames == 3 {
                 sample("+3 frames", device, adapter);
@@ -212,9 +212,9 @@ fn run(
                 return;
             }
             sample("+10 s", device, adapter);
-            info!("texture swap: {} material slots took the new view", cache.view_swaps().take_slots_changed());
+            crate::__nvf_fast_log_info!("texture swap: {} material slots took the new view", cache.view_swaps().take_slots_changed());
             if *way == Way::Up || picks.is_empty() {
-                info!("texture swap: done");
+                crate::__nvf_fast_log_info!("texture swap: done");
                 swap.stage = Stage::Done;
                 return;
             }
@@ -243,7 +243,7 @@ fn start(
     cache.view_swaps().take_slots_changed();
     let picks = ask(way, picks, cache, images, data, formats);
     if picks.is_empty() {
-        info!("texture swap: nothing reloaded {}; done", way.name());
+        crate::__nvf_fast_log_info!("texture swap: nothing reloaded {}; done", way.name());
         return Stage::Done;
     }
     Stage::Asked { way, picks, before }

@@ -92,7 +92,7 @@ pub(super) fn add(app: &mut App) {
     let Ok(v) = std::env::var(VAR) else { return };
     let (aid, bad) = parse(&v);
     for why in bad {
-        warn!("{VAR}: {why}; ignored");
+        crate::__nvf_fast_log_warn!("{VAR}: {why}; ignored");
     }
     app.insert_resource(aid).add_systems(Update, run.before(super::toggle));
 }
@@ -106,7 +106,7 @@ fn run(time: nvf_play::pause::AidTime, mut aid: ResMut<EditorAid>, mut editor: R
     let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut aid.0).into_iter().partition(|(t, _)| *t <= now);
     aid.0 = rest;
     for (_, intent) in due {
-        info!("test aid {VAR}: {intent:?}");
+        crate::__nvf_fast_log_info!("test aid {VAR}: {intent:?}");
         editor.intents.push(intent);
     }
 }

@@ -2,6 +2,7 @@
 //! `--benchmark-process shared`, each preset starts one for all of its world routes.
 
 mod battle;
+pub(crate) mod live;
 mod folder;
 mod path;
 mod report;
@@ -12,9 +13,9 @@ mod sweep_run;
 mod torture;
 mod upload;
 
+pub(crate) use nvf_oblivion::oblivion_options::benchmark::is_tes4;
 pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
-pub(crate) use sweep::{Baseline as SweepBaseline, Mode as SweepMode};
 pub(crate) use torture::Pool;
 
 use crate::{graphics::Preset, Args};
@@ -45,74 +46,10 @@ fn ttw_loaded(plugins: &[String]) -> bool {
 const TTW_REQUIRED: &str =
     "TTW requires Fallout3.esm and TaleOfTwoWastelands.esm in the active load order";
 
-/// `--benchmark-settings`: where a run's look comes from beyond its preset.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum SettingsSource {
-    /// The preset and the command line alone, with the benchmark's own choices per scene.
-    #[default]
-    Flags,
-    /// The Graphics and Display rows of the player's `TES4Forever.ini` over the preset, as the
-    /// game applies them; the file is only read (settings.rs `register_for_benchmark`).
-    Stored,
-}
+pub(crate) use nvf_cli::{BenchmarkOverlay as Overlay, BenchmarkSettingsSource as SettingsSource, QualityArg};
 
-/// `--benchmark-overlay`: whether the scene processes draw the performance overlay.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum Overlay {
-    /// The frame rate row and the frame-time graph in every scene process, from its first
-    /// frame, whatever `--fps` and the settings say [design: #5086].
-    #[default]
-    On,
-    /// Drawn without it: the same build's A/B for what the overlay costs.
-    Off,
-}
 
-/// `--benchmark-quality`: the install's quality preset a run applies over each look
-/// (quality.rs, docs/spec-notes/quality-presets.md) [design: #5085].
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum QualityArg {
-    Low,
-    Medium,
-    High,
-    #[value(alias = "veryhigh")]
-    VeryHigh,
-    /// High's file without sun shadows or smooth terrain (quality.rs `STEAM_DECK`).
-    SteamDeck,
-}
 
-impl QualityArg {
-    /// The preset's name as the Quality row shows it (quality.rs `PRESETS`, `STEAM_DECK`).
-    fn label(self) -> &'static str {
-        match self {
-            Self::Low => crate::quality::PRESETS[0].0,
-            Self::Medium => crate::quality::PRESETS[1].0,
-            Self::High => crate::quality::PRESETS[2].0,
-            Self::VeryHigh => crate::quality::PRESETS[3].0,
-            Self::SteamDeck => crate::quality::STEAM_DECK,
-        }
-    }
-
-    /// The preset of the file it is read from (Steam Deck: High's), as `PRESETS` names it.
-    fn file(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Low => crate::quality::PRESETS[0],
-            Self::Medium => crate::quality::PRESETS[1],
-            Self::High | Self::SteamDeck => crate::quality::PRESETS[2],
-            Self::VeryHigh => crate::quality::PRESETS[3],
-        }
-    }
-
-    /// The option's value as given on the command line.
-    fn arg(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::VeryHigh => "very-high",
-            Self::SteamDeck => "steam-deck",
-        }
-    }
-}
 
 /// The quality preset every scene process of a run applies: its name and the folder its
 /// files are read from, which the driver found (the scene processes do not see the test
@@ -336,6 +273,8 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         );
     }
     let ttw = is_ttw(selection);
+    let tes4 = is_tes4(selection);
+    let actors = args.benchmark_actors || tes4;
     if torture::selection(selection) && args.benchmark_actors {
         return Err("torture scenes use their own procedural rigs".into());
     }
@@ -345,6 +284,12 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         return Err("torture scenes bring their own graphics; --benchmark-settings stored is for world routes".into());
     }
     let install = crate::setup::game_install(args.data.as_deref(), true)?;
+    if tes4 && !install.is_oblivion() {
+        return Err("Oblivion benchmark requires an original Oblivion installation".into());
+    }
+    if tes4 {
+        nvf_oblivion::oblivion_options::benchmark::check_master(&install.data)?;
+    }
     let quality = quality_job(
         args.benchmark_quality,
         stored,
@@ -373,7 +318,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         engine_revision: revision.as_ref().ok().cloned(),
         revision_unavailable: revision.err().map(str::to_owned),
         builtin,
-        actors: args.benchmark_actors,
+        actors,
         weather_seed: WEATHER_SEED,
         suite_version: path::suite_version(selection, builtin),
         skipped: Vec::new(),
@@ -384,7 +329,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     let process = process_mode(
         requested,
         torture::selection(selection),
-        args.benchmark_actors,
+        actors,
         from_folder,
     );
     if process != requested {
@@ -448,7 +393,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 stored,
                 overlay: true,
                 quality: quality.clone(),
-                skip_data_errors: from_folder,
+                skip_data_errors: from_folder || tes4,
                 sweep: None,
             };
             run_job(&executable, &line[1..], &job, &label)?;
@@ -599,6 +544,8 @@ impl Job {
             .map_err(|e| e.to_string())?;
         let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
+        let tes4 = args.benchmark.as_deref().is_some_and(is_tes4);
+        args.benchmark_actors |= tes4;
         job.check(args.benchmark_actors)?;
         job.stored =
             args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep.is_some();
@@ -633,8 +580,9 @@ impl Job {
         // Both modes: the play mode's start, which a stored Sun shadows row then changes like
         // any row (it keeps this state only for a shadow switch given on the command line).
         args.sun_shadows = sun_shadows_at_start(args.no_sun_shadows, args.sun_shadows);
-        if job.builtin {
-            args.plugins = vec!["FalloutNV.esm".into()];
+        if job.builtin || tes4 {
+            let master = if tes4 { "Oblivion.esm" } else { "FalloutNV.esm" };
+            args.plugins = vec![master.into()];
             args.mo2 = None;
             args.mod_layers.clear();
         }
@@ -951,9 +899,9 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
         rows: OVERLAY_ROWS,
     });
     if job.overlay {
-        info!("benchmark: performance overlay on (frame rate, frame-time graph)");
+        crate::__nvf_fast_log_info!("benchmark: performance overlay on (frame rate, frame-time graph)");
     } else {
-        info!("benchmark: performance overlay off (--benchmark-overlay off)");
+        crate::__nvf_fast_log_info!("benchmark: performance overlay off (--benchmark-overlay off)");
     }
     if let Some(quality) = &job.quality {
         // The preset files read again, as the game reads them (the driver checked them); the

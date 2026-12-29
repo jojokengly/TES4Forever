@@ -1,0 +1,28 @@
+[package]
+name = "nvf-play-core"
+description = "NVForever: Phase-A decoupled foundation & leaf modules extracted from nvf-play so nvf-play edits do not recompile them"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+nvf-assets.workspace = true
+nvf-coop = { path = "../nvf-coop" }
+fnv-codemod = { path = "../../crates/fnv-codemod" }
+fnv-esm.workspace = true
+fnv-game.workspace = true
+fnv-ui.workspace = true
+fnv-util.workspace = true
+fnv-vfs.workspace = true
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }

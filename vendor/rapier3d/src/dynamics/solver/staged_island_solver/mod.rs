@@ -164,6 +164,8 @@ struct GroupJointRanges {
 /// workers, sound only under [`run_worker`]'s stage/color discipline — slots reached only via
 /// claimed indices, same-color body writes disjoint, worker 0 alone mutates joints/bodies/multibodies.
 struct SharedCtx<'a> {
+    #[cfg(all(feature = "std", feature = "dim3"))]
+    recorder: Option<crate::dynamics::MotionRecorder>,
     sync: &'a StageSync,
     /// The SIMD chunk layout as segments over the persistent bucket slices (and
     /// the overflow grouper's output); resolve with [`chunk_at`].

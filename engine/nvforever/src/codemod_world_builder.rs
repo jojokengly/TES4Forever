@@ -402,7 +402,7 @@ pub(crate) fn sync_runtime_navmesh_regions(
                         );
                     }
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "world-builder: baked navmesh region {:?} (0x{:08X}, {} walkable tris)",
                     spec.region_key, form_id, accepted
                 );
@@ -412,7 +412,7 @@ pub(crate) fn sync_runtime_navmesh_regions(
                     if let Some(ref mut da) = destruct_assets {
                         da.unregister_runtime_nav_region_bounds(form_id);
                     }
-                    info!("world-builder: removed navmesh region 0x{:08X}", form_id);
+                    crate::__nvf_fast_log_info!("world-builder: removed navmesh region 0x{:08X}", form_id);
                 }
             }
         }
@@ -545,7 +545,7 @@ fn sync_world_builder_visuals(
                                     ) {
                                         Ok(entry) => entry,
                                         Err(err) => {
-                                            warn!("world-builder: failed to cache interior shell {shell:?}: {err}");
+                                            crate::__nvf_fast_log_warn!("world-builder: failed to cache interior shell {shell:?}: {err}");
                                             p3b.report_load_failed(cell.token);
                                             return;
                                         }
@@ -574,7 +574,7 @@ fn sync_world_builder_visuals(
                                 }
                             }
                             Err(err) => {
-                                warn!("world-builder: failed to load interior shell {shell:?}: {err}");
+                                crate::__nvf_fast_log_warn!("world-builder: failed to load interior shell {shell:?}: {err}");
                                 p3b.report_load_failed(cell.token);
                                 return;
                             }
@@ -617,7 +617,7 @@ fn sync_world_builder_visuals(
                             .0
                         }
                         Err(err) => {
-                            warn!("world-builder: failed to load interior shell {shell:?}: {err}");
+                            crate::__nvf_fast_log_warn!("world-builder: failed to load interior shell {shell:?}: {err}");
                             p3b.report_load_failed(cell.token);
                             return;
                         }
@@ -656,7 +656,7 @@ fn sync_world_builder_visuals(
                         state.spawned_interior_audio = Some(audio_e);
                     }
                     Err(err) => {
-                        warn!(
+                        crate::__nvf_fast_log_warn!(
                             "world-builder: failed to load interior ambient_audio {audio_path:?}: {err}"
                         );
                     }
@@ -725,7 +725,7 @@ fn sync_world_builder_visuals(
                 state.spawned_portal_roots.push(root);
             }
             Err(err) => {
-                warn!("world-builder: failed to load portal visual {visual:?}: {err}");
+                crate::__nvf_fast_log_warn!("world-builder: failed to load portal visual {visual:?}: {err}");
                 p3b.report_load_failed(portal.token);
             }
         }

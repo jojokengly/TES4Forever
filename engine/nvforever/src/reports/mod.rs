@@ -418,7 +418,7 @@ pub fn folders() -> Option<(PathBuf, PathBuf)> {
     let (pending, sent) = (root.join("pending"), root.join("sent"));
     for d in [&pending, &sent] {
         if let Err(e) = fnv_install::guard_write(d, None).map_err(|e| e.to_string()).and_then(|()| std::fs::create_dir_all(d).map_err(|e| e.to_string())) {
-            warn!("reports: {}: {e}", d.display());
+            crate::__nvf_fast_log_warn!("reports: {}: {e}", d.display());
             return None;
         }
     }
@@ -560,8 +560,8 @@ impl Plugin for ReportsPlugin {
                     if let Some(h) = EngineHome::user() {
                         if Reports::load(&h).send != Some(on) {
                             match store_choice(&h, on) {
-                                Ok(_) => info!("reports: turned {} in the settings (from the next start)", if on { "on" } else { "off" }),
-                                Err(e) => warn!("reports: the choice could not be stored: {e}"),
+                                Ok(_) => crate::__nvf_fast_log_info!("reports: turned {} in the settings (from the next start)", if on { "on" } else { "off" }),
+                                Err(e) => crate::__nvf_fast_log_warn!("reports: the choice could not be stored: {e}"),
                             }
                         }
                     }
@@ -581,11 +581,11 @@ impl Plugin for ReportsPlugin {
         let Some((pending, sent)) = folders() else { return };
         if active.may_send {
             if self.handoff {
-                info!("reports: a load handed over to this run; earlier sessions are sent from here");
+                crate::__nvf_fast_log_info!("reports: a load handed over to this run; earlier sessions are sent from here");
             }
             upload::spawn(active.clone(), pending.clone(), sent, std::process::id());
         } else if !active.may_send {
-            info!("reports: sending skipped in this test run (no NVF_REPORTS_ENDPOINT)");
+            crate::__nvf_fast_log_info!("reports: sending skipped in this test run (no NVF_REPORTS_ENDPOINT)");
         }
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
         let file = pending.join(format!("session-{}-{}.json", crate::crash::stamp(now), std::process::id()));
@@ -1118,7 +1118,7 @@ fn write_summary(mut exit: MessageReader<AppExit>, script: Option<Res<nvf_play::
     // Never in the world (the main menu, then a load handed to a new run): nothing to say.
     if c.summary.places.iter().all(|p| p.histogram.iter().sum::<u64>() == 0) {
         if exiting {
-            info!("reports: no summary for this run (it never reached the world)");
+            crate::__nvf_fast_log_info!("reports: no summary for this run (it never reached the world)");
         }
         return;
     }
@@ -1131,9 +1131,9 @@ fn write_summary(mut exit: MessageReader<AppExit>, script: Option<Res<nvf_play::
     bring_up_to_date(c, script.as_deref(), exiting);
     let bytes = c.summary.to_bytes(redact);
     match fnv_install::guard_write(&c.file, None).map_err(|e| e.to_string()).and_then(|()| std::fs::write(&c.file, &bytes).map_err(|e| e.to_string())) {
-        Ok(()) if exiting => info!("reports: session summary written to {}", c.file.display()),
-        Ok(()) => debug!("reports: session summary written to {}", c.file.display()),
-        Err(e) => warn!("reports: the session summary could not be written to {}: {e}", c.file.display()),
+        Ok(()) if exiting => crate::__nvf_fast_log_info!("reports: session summary written to {}", c.file.display()),
+        Ok(()) => crate::__nvf_fast_log_debug!("reports: session summary written to {}", c.file.display()),
+        Err(e) => crate::__nvf_fast_log_warn!("reports: the session summary could not be written to {}: {e}", c.file.display()),
     }
 }
 

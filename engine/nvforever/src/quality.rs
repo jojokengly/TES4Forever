@@ -772,9 +772,9 @@ pub fn apply_preset(world: &mut World, name: &str, keep: impl Fn(&World, &str) -
         set += 1;
         if settings::pick(world, i, name) && *key == nvf_play::smooth_terrain::KEY {
             if this_run {
-                info!("quality presets: {}: Smooth terrain {name}, for this run", preset.label);
+                crate::__nvf_fast_log_info!("quality presets: {}: Smooth terrain {name}, for this run", preset.label);
             } else {
-                info!("quality presets: {}: Smooth terrain {name}, from the next start", preset.label);
+                crate::__nvf_fast_log_info!("quality presets: {}: Smooth terrain {name}, from the next start", preset.label);
             }
         }
     }
@@ -799,9 +799,9 @@ pub fn apply_preset(world: &mut World, name: &str, keep: impl Fn(&World, &str) -
         }
     }
     if !lowered.is_empty() {
-        info!("quality presets: {} ({look:?} look): lowered {}", preset.label, lowered.join(", "));
+        crate::__nvf_fast_log_info!("quality presets: {} ({look:?} look): lowered {}", preset.label, lowered.join(", "));
     }
-    info!("quality presets: {} from {}: {set} row(s) set, {} lowered", preset.label, dir.display(), lowered.len());
+    crate::__nvf_fast_log_info!("quality presets: {} from {}: {set} row(s) set, {} lowered", preset.label, dir.display(), lowered.len());
     Some(kept)
 }
 
@@ -887,7 +887,7 @@ fn mark_started(path: &Path) {
         .and_then(|t| fnv_install::guard_write(path, None).map(|_| t).map_err(|e| e.to_string()))
         .and_then(|t| fnv_install::write_whole(path, fnv_install::after_first_start(&t).as_bytes()).map_err(|e| e.to_string()));
     if let Err(e) = done {
-        warn!("first start: {} not marked as started with: {e}", path.display());
+        crate::__nvf_fast_log_warn!("first start: {} not marked as started with: {e}", path.display());
     }
 }
 
@@ -930,9 +930,9 @@ fn take_deck_settings(world: &mut World, path: &Path, first: bool, marked: bool)
     if preset.is_some() && named.is_empty() && kept.is_empty() && apply_preset(world, STEAM_DECK, keep, false).is_some() {
         took.push(format!("the {STEAM_DECK} quality preset"));
     } else if !named.is_empty() {
-        info!("steam deck: first start; the {STEAM_DECK} preset not taken: the command line sets {}", named.join(", "));
+        crate::__nvf_fast_log_info!("steam deck: first start; the {STEAM_DECK} preset not taken: the command line sets {}", named.join(", "));
     } else if !kept.is_empty() {
-        info!("steam deck: first start; the {STEAM_DECK} preset not taken: {} already sets {}", path.display(), kept.join(", "));
+        crate::__nvf_fast_log_info!("steam deck: first start; the {STEAM_DECK} preset not taken: {} already sets {}", path.display(), kept.join(", "));
     }
     if let (Some(i), false) = (aa_row, aa_given) {
         // Taken, or held already (a pick of the chosen name takes nothing).
@@ -946,7 +946,7 @@ fn take_deck_settings(world: &mut World, path: &Path, first: bool, marked: bool)
         (true, true) => format!("{} not started with yet", path.display()),
         (true, false) => format!("no {} yet", path.display()),
     };
-    info!("steam deck: first start ({why}): {}", if took.is_empty() { "nothing taken".to_string() } else { took.join(" and ") });
+    crate::__nvf_fast_log_info!("steam deck: first start ({why}): {}", if took.is_empty() { "nothing taken".to_string() } else { took.join(" and ") });
 }
 
 /// The test aid's folder ([`PRESETS_ENV`]), when it is set.
@@ -964,7 +964,7 @@ pub fn preset_folder(root: &Path) -> PathBuf {
 /// install's root, `--data`'s parent).
 fn presets_dir(args: &Args) -> PathBuf {
     if let Some(d) = aid_folder() {
-        info!("test aid {PRESETS_ENV}: the quality presets from {}", d.display());
+        crate::__nvf_fast_log_info!("test aid {PRESETS_ENV}: the quality presets from {}", d.display());
         return d;
     }
     let data = args.data();
@@ -982,7 +982,7 @@ fn log_reading(world: &mut World) {
     let mut last = world.get_resource_or_insert_with(LastReading::default);
     if let Some(q) = quality.filter(|q| last.0 != Some(*q)) {
         last.0 = Some(q);
-        info!("quality presets: the Quality row reads {q}");
+        crate::__nvf_fast_log_info!("quality presets: the Quality row reads {q}");
     }
 }
 
@@ -998,7 +998,7 @@ pub fn register(app: &mut App, group: &'static str) {
     app.add_systems(PostStartup, log_reading.after(settings::apply_stored).after(deck_first_start));
     let first_aid = std::env::var(STEAM_DECK_ENV).is_ok_and(|v| v.trim() == "first");
     if let Ok(v) = std::env::var(STEAM_DECK_ENV) {
-        info!("test aid {STEAM_DECK_ENV}: {}", v.trim());
+        crate::__nvf_fast_log_info!("test aid {STEAM_DECK_ENV}: {}", v.trim());
     }
     app.insert_resource(SteamDeck(steam_deck(), first_aid));
     app.add_systems(PostStartup, deck_first_start.after(settings::apply_stored).before(nvf_play::settings::fix_smooth_terrain));
@@ -1007,19 +1007,19 @@ pub fn register(app: &mut App, group: &'static str) {
     let (files, missing) = read_files(&dir);
     if files.is_empty() {
         let names: Vec<&str> = PRESETS.iter().map(|(_, f)| *f).collect();
-        info!("quality presets: none of {} in {}: the Quality row is not shown", names.join(", "), dir.display());
+        crate::__nvf_fast_log_info!("quality presets: none of {} in {}: the Quality row is not shown", names.join(", "), dir.display());
         return;
     }
     for (label, why) in &missing {
-        info!("quality presets: {label} is not offered: {why} in {}", dir.display());
+        crate::__nvf_fast_log_info!("quality presets: {label} is not offered: {why} in {}", dir.display());
     }
     let (presets, problems) = build(&files);
     for p in &problems {
-        warn!("quality presets: {p}");
+        crate::__nvf_fast_log_warn!("quality presets: {p}");
     }
     let offered: Vec<&str> = presets.iter().map(|p| p.label).collect();
-    info!("quality presets: {} from {}; {} key(s) set rows, {} not used", offered.join(", "), dir.display(), MAPPED.len(), UNUSED.len());
-    info!("quality presets: the Look by Quality table gives {} Graphics row(s) a value or a most per tier; {} left out", TABLE.len(), LEFT_OUT.len());
+    crate::__nvf_fast_log_info!("quality presets: {} from {}; {} key(s) set rows, {} not used", offered.join(", "), dir.display(), MAPPED.len(), UNUSED.len());
+    crate::__nvf_fast_log_info!("quality presets: the Look by Quality table gives {} Graphics row(s) a value or a most per tier; {} left out", TABLE.len(), LEFT_OUT.len());
     app.insert_resource(QualityPresets { dir, presets });
     add_choice_list(
         app,

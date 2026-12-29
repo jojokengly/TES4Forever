@@ -34,13 +34,18 @@ impl JumpEvents<'_> {
 pub(super) fn dispatch(mut jumps: MessageReader<JumpStarted>, mut script: Option<ResMut<ScriptState>>, mut sim: Option<ResMut<SimState>>) {
     for &JumpStarted(actor) in jumps.read() {
         if let (Some(rt), Some(sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim.as_deref_mut()) {
-            // B42: Oblivion player jump drains fatigue (30.0 base, halved at Acrobatics >= 75).
+            // Oblivion player jump drains fatigue once on real physics takeoff
+            // (30.0 base, halved at Acrobatics >= 75) and awards Acrobatics jump XP.
             if nvf_assets::data::oblivion_game() && actor == FormId::PLAYER_REF {
                 if let Some(obl) = rt.game.player.oblivion.as_mut() {
                     let cost = fnv_game::oblivion_living_world::acrobatics_jump_fatigue_cost(
                         obl.skill(fnv_game::oblivion_rpg::OblivionSkill::Acrobatics),
                     );
                     obl.fatigue = (obl.fatigue - cost).max(0.0);
+                    let _ = fnv_game::oblivion_living_world::apply_skill_use_event(
+                        obl,
+                        fnv_game::oblivion_living_world::SkillUseEvent::AcrobaticsJump,
+                    );
                 }
             }
             if rt.game.has_itr_jump_start_handlers() {

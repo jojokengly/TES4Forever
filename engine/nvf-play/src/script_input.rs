@@ -386,11 +386,11 @@ fn script_moves(
         } else if let Some(b) = phys.as_deref_mut().and_then(|p| p.npcs.get_mut(&who.0)) {
             b.jump = true;
         }
-        info!("script moves: {who} jumps");
+        crate::__nvf_fast_log_info!("script moves: {who} jumps");
     }
     if let (Some(on), Some(c)) = (st.auto_move.take(), control.as_deref_mut()) {
         c.auto_move = on;
-        info!("script moves: auto move {}", if on { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("script moves: auto move {}", if on { "on" } else { "off" });
     }
     // The flags as the keys: forward and back, left and right, walking, running and
     // sneaking, jumping (SetPlayerMovementFlags' page lists them).
@@ -407,7 +407,7 @@ fn script_moves(
     }
     for (who, v) in std::mem::take(&mut st.velocities) {
         let line = set_vel_ex(who, v, phys.as_deref_mut(), knocks.as_deref_mut());
-        info!("script moves: {line}");
+        crate::__nvf_fast_log_info!("script moves: {line}");
     }
     let (moves, stat, perk) = speeds;
     if let Some(m) = moves {

@@ -343,7 +343,7 @@ pub fn keys(
     let items = pip.open() && pip.page == Page::Items && active.0.as_ref().is_some_and(|m| m.mode == Mode::Inventory);
     if !items {
         if menu.0.take().is_some() {
-            info!("pipboy mod: closed with the Pip-Boy");
+            crate::__nvf_fast_log_info!("pipboy mod: closed with the Pip-Boy");
         }
         return;
     }
@@ -390,7 +390,7 @@ pub fn keys(
             }
         }
         if let ModInput::Click(i) = step {
-            info!("pipboy mod: clicked row {i}");
+            crate::__nvf_fast_log_info!("pipboy mod: clicked row {i}");
         }
         let step = resolve(menu.0.as_ref().map(|s| s.selected), step);
         match (menu.0.as_mut(), step) {
@@ -402,12 +402,12 @@ pub fn keys(
                 if let (Some((skill, req)), Some(rt)) = (need, script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.tweaks.modding_needs_skill)) {
                     let has = crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, skill));
                     if has < f64::from(req) {
-                        info!("pipboy mod: {} needs skill {req} to mod (the player has {has:.0}, tweak)", o.name);
+                        crate::__nvf_fast_log_info!("pipboy mod: {} needs skill {req} to mod (the player has {has:.0}, tweak)", o.name);
                         sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Refused });
                         continue;
                     }
                 }
-                info!("pipboy mod: open {} (flags {}): {}", o.name, o.extra.mods, o.choices.iter().map(|c| format!("{} (slot {}{})", c.name, c.slot, if c.attached { ", on" } else { "" })).collect::<Vec<_>>().join(", "));
+                crate::__nvf_fast_log_info!("pipboy mod: open {} (flags {}): {}", o.name, o.extra.mods, o.choices.iter().map(|c| format!("{} (slot {}{})", c.name, c.slot, if c.attached { ", on" } else { "" })).collect::<Vec<_>>().join(", "));
                 menu.0 = Some(Session { offer: o, first: 0, selected: 0 });
             }
             (None, _) => {}
@@ -422,7 +422,7 @@ pub fn keys(
             (Some(s), ModInput::Hover(i)) => s.selected = i.min(s.offer.choices.len()),
             (Some(_), ModInput::Click(_) | ModInput::Open) => {}
             (Some(_), ModInput::Cancel) => {
-                info!("pipboy mod: cancel");
+                crate::__nvf_fast_log_info!("pipboy mod: cancel");
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Back });
                 menu.0 = None;
             }
@@ -434,15 +434,15 @@ pub fn keys(
                 let sign = if ch.attached { '-' } else { '+' };
                 let done = sim.world.inventory_mut(FormId::PLAYER_REF).is_ok_and(|inv| if ch.attached { detach(inv, o.item, o.extra, ch.item, flags) } else { attach(inv, o.item, o.extra, ch.item, flags) });
                 if done {
-                    info!("pipboy mod: {} {sign} {} (slot {}, flags {flags})", o.name, ch.name, ch.slot);
+                    crate::__nvf_fast_log_info!("pipboy mod: {} {sign} {} (slot {}, flags {flags})", o.name, ch.name, ch.slot);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Picked });
                 } else {
-                    info!("pipboy mod: {} {sign} {}: the items are gone", o.name, ch.name);
+                    crate::__nvf_fast_log_info!("pipboy mod: {} {sign} {}: the items are gone", o.name, ch.name);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                 }
                 if let Some(m) = active.0.as_mut() {
                     if let Err(e) = m.refresh(&mut sim.world) {
-                        warn!("pipboy mod: the list: {e:?}");
+                        crate::__nvf_fast_log_warn!("pipboy mod: the list: {e:?}");
                     } else if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                         crate::menu::sync_ysi_model(m, &mut rt.game);
                     }
@@ -457,7 +457,7 @@ pub fn keys(
                         s.first = crate::menu::model::keep_in_view(s.first, s.selected, s.offer.choices.len() + 1, SHOWN);
                     }
                     None => {
-                        info!("pipboy mod: the weapon is gone");
+                        crate::__nvf_fast_log_info!("pipboy mod: the weapon is gone");
                         menu.0 = None;
                     }
                 }

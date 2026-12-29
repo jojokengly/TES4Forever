@@ -306,7 +306,10 @@ pub fn set_hardcore(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String>
 
 /// `ShowMap marker [canTravel]`: the marker goes on the world map, and with canTravel
 /// becomes a fast-travel target [documented: GECK wiki ShowMap].
-pub fn show_map(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+///
+/// Revealing a map marker must NOT release active `DisablePlayerControls` holds owned
+/// by the calling quest (`B133`).
+pub fn show_map(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let m = a.form(0)?;
     g.player.map_markers.insert(m);
     if g.marker_flag_override(m, crate::nvse_lu2::MARKER_VISIBLE) == Some(false) {
@@ -316,14 +319,6 @@ pub fn show_map(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         g.player.travel_markers.insert(m);
         if g.marker_flag_override(m, crate::nvse_lu2::MARKER_TRAVEL) == Some(false) {
             g.clear_marker_flag_override(m, crate::nvse_lu2::MARKER_TRAVEL);
-        }
-    }
-    if g.is_oblivion() {
-        // Revealing a world-map travel destination from an Oblivion quest stage means the
-        // player is expected to travel; release any earlier cutscene lock owned by that
-        // same quest (e.g. SE10 stage 3 -> stages 5/10/15) [design].
-        if let Some(q) = ctx.quest {
-            g.player.release_quest_holds(&mut g.story_locked, q);
         }
     }
     none()

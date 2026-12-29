@@ -552,13 +552,13 @@ impl State {
 
     fn failed(&mut self, path: &str, what: &str, who: &str, why: &str) {
         if self.told_failed.insert(path.to_string()) {
-            warn!("tiles: {who}: the {what} {path} could not be read; the tile is drawn without it (SetUITexOffset / SetUIAlphaMap: {why})");
+            crate::__nvf_fast_log_warn!("tiles: {who}: the {what} {path} could not be read; the tile is drawn without it (SetUITexOffset / SetUIAlphaMap: {why})");
         }
     }
 
     fn told(&mut self, tile: TileId, line: impl FnOnce() -> String) {
         if self.told_drawn.insert(tile) {
-            info!("{}", line());
+            crate::__nvf_fast_log_info!("{}", line());
         }
     }
 

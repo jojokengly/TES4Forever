@@ -86,7 +86,7 @@ pub fn log_keys(inertia: Option<Res<MovementInertia>>, bindings: Option<Res<Bind
     let now = m.sprint_on();
     if *last != Some(now) {
         *last = Some(now);
-        info!("controls: Sprint {}; Sprint's key {}, Run's {}", if now { "on" } else { "off" }, b.get(Control::Sprint).text(), b.get(Control::Run).text());
+        crate::__nvf_fast_log_info!("controls: Sprint {}; Sprint's key {}, Run's {}", if now { "on" } else { "off" }, b.get(Control::Sprint).text(), b.get(Control::Run).text());
     }
 }
 

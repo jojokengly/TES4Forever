@@ -192,7 +192,7 @@ pub fn draw(
     }
     // The hints, logged as they change (the device's names, #1662).
     if let Some(line) = screen.0.as_ref().map(|s| s.hint_line()).filter(|l| *l != *hints) {
-        info!("caravan: hints: {line}");
+        crate::__nvf_fast_log_info!("caravan: hints: {line}");
         *hints = line;
     }
     for e in &roots {
@@ -274,7 +274,7 @@ fn help_clear(c: &mut Ctx, s: &Session, view_w: f32) -> crate::lockpick::help::C
     let labels = s.buttons().iter().map(|(label, ..)| BUTTONS_RIGHT - HINT_GAP - 34.0 - c.text_width(FontKind::Menu, label)).fold(BUTTONS_RIGHT, f32::min);
     let clear = crate::lockpick::help::Clear { bottom: y(BET_BRACKET.1 - HELP_GAP), right: x(labels - HELP_GAP) };
     let (bottom, right) = crate::lockpick::help::frame_lines(crate::lockpick::help::box_rect(view_w, clear));
-    info!(
+    crate::__nvf_fast_log_info!(
         "caravan: help box on the bet screen ({view_w:.0} wide): {:.0} above the bet box, {:.0} left of the buttons",
         y(BET_BRACKET.1) - bottom,
         x(labels) - right
@@ -877,7 +877,7 @@ fn guide_lines(p: &mut ChildSpawnerCommands, c: &mut Ctx, set: &GuideSet) {
         return;
     }
     if set.bottom() > GUIDE_FLOOR + 1.0 {
-        warn!("caravan guide: {} lines reach {:.0}, past the box's floor at {GUIDE_FLOOR:.0}", set.lines.len(), set.bottom());
+        crate::__nvf_fast_log_warn!("caravan guide: {} lines reach {:.0}, past the box's floor at {GUIDE_FLOOR:.0}", set.lines.len(), set.bottom());
     }
     let w = set.lines.iter().map(|l| c.text_width(set.kind, l)).fold(0.0, f32::max);
     crate::casino_hud::glass(p, GUIDE_X, GUIDE_TOP + 2.0, w, set.step * set.lines.len() as f32 + 2.0);

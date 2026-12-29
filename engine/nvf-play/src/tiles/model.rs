@@ -78,11 +78,11 @@ impl Models {
                 let read = data.read(path).ok_or_else(|| "not found".to_string()).and_then(|bytes| nvf_assets::guard::guarded(|| MeterModel::read_sequence(&bytes, &data.schema, sequence.as_deref())));
                 match read {
                     Ok(m) => {
-                        info!("tiles: model {path} read: {} pieces, sequence {} {:.3} s", m.pieces.len(), sequence.as_deref().unwrap_or("none"), m.length);
+                        crate::__nvf_fast_log_info!("tiles: model {path} read: {} pieces, sequence {} {:.3} s", m.pieces.len(), sequence.as_deref().unwrap_or("none"), m.length);
                         Some(Arc::new(m))
                     }
                     Err(e) => {
-                        warn!("tiles: model {path}: {e}; its tile draws nothing");
+                        crate::__nvf_fast_log_warn!("tiles: model {path}: {e}; its tile draws nothing");
                         None
                     }
                 }
@@ -140,7 +140,7 @@ pub(crate) fn animate(script: Res<ScriptState>, models: Query<(&TileModel, &Chil
             total += 1;
         }
         if told.get(&drawn.tile) != Some(&shown) {
-            info!("tiles: model {}: {shown} of {total} pieces shown ({t:.3} of {:.3} s)", ui.tile(drawn.tile).name, drawn.model.length);
+            crate::__nvf_fast_log_info!("tiles: model {}: {shown} of {total} pieces shown ({t:.3} of {:.3} s)", ui.tile(drawn.tile).name, drawn.model.length);
             told.insert(drawn.tile, shown);
         }
         seen.push(drawn.tile);

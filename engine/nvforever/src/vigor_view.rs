@@ -192,7 +192,7 @@ fn show(
         drawn.picture = Some((node, image));
         drawn.opened = now;
         drawn.closed = None;
-        info!("vigor view: on (key {KEY}, fill {FILL}, ambient {AMBIENT}, room blur {ROOM_BLUR}, dark {ROOM_DARK})");
+        crate::__nvf_fast_log_info!("vigor view: on (key {KEY}, fill {FILL}, ambient {AMBIENT}, room blur {ROOM_BLUR}, dark {ROOM_DARK})");
     }
     if !open {
         if let Some(camera) = drawn.camera.take() {
@@ -215,7 +215,7 @@ fn show(
     if drawn.closed.is_some() && level <= 0.0 {
         commands.entity(node).despawn();
         drawn.picture = None;
-        info!("vigor view: off");
+        crate::__nvf_fast_log_info!("vigor view: off");
         return;
     }
     if !open {

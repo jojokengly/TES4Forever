@@ -156,7 +156,7 @@ fn parse(v: &str) -> Vec<(f32, Step)> {
             let (t, s) = item.split_once(':')?;
             let parsed = t.trim().parse().ok().zip(step(s));
             if parsed.is_none() {
-                warn!("NVF_PLAY_TEST_PIPBOY: cannot read {item:?}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_PIPBOY: cannot read {item:?}");
             }
             parsed
         })
@@ -190,7 +190,7 @@ fn run(
             break;
         }
         script.0.remove(0);
-        info!("test aid: pipboy {s:?} at {now:.1} s");
+        crate::__nvf_fast_log_info!("test aid: pipboy {s:?} at {now:.1} s");
         match s {
             Step::Open => {
                 open.write(OpenInventory);
@@ -230,7 +230,7 @@ fn run(
                 Some(m) => {
                     ask.write(FastTravelAsk(m.reference));
                 }
-                None => warn!("NVF_PLAY_TEST_PIPBOY: travel=mate: no other player"),
+                None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_PIPBOY: travel=mate: no other player"),
             },
             Step::Note(n) => {
                 aid.note = Some(n);

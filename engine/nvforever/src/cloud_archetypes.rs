@@ -33,8 +33,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
-    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat,
+    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, TextureViewDimension,
     UniformBuffer,
 };
@@ -875,94 +874,7 @@ fn build_gpu_images(images: &mut Assets<Image>, baked: &BakedCloudArchetypes) ->
 const MARCH_SHADER_HANDLE: Handle<Shader> = uuid_handle!("e4a7c812-3f91-4b6e-9d2a-5c18f0e23a64");
 const SHADOW_SHADER_HANDLE: Handle<Shader> = uuid_handle!("b7c3e904-2d18-4f5a-8e31-9a40d6f2c1b8");
 
-/// Uniform uploaded to `@group(2) @binding(0)` of `medium_trace.wesl` (via
-/// `cloud_archetype_march.wesl`) under Physical lighting. Layout: 576 bytes (36 × vec4: 14
-/// the look's, 22 the lab's).
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct CloudArchetypeUniform {
-    pub weights: Vec4,
-    pub map_xform: Vec4,
-    pub domain: Vec4,
-    pub light_dir: Vec4,
-    pub sun_color: Vec4,
-    pub sky_upper: Vec4,
-    pub sky_horizon: Vec4,
-    pub ground_bounce: Vec4,
-    /// rgb: linear lightning flash radiance from `SkyState::flash` (zero when not flashing);
-    /// w: overcast/storm billow contrast gain.
-    pub flash: Vec4,
-    /// xyz: world-space (Bevy) center of the active lightning strike inside the cloud shell
-    /// (Bauer 2019 slide 40); w: inverse falloff radius (`1.0 / LIGHTNING_STRIKE_RADIUS`).
-    pub flash_pos: Vec4,
-    /// xy: [`archetype_wind`], the drift in world units for the noise and the curl;
-    /// z: detail mip bias offset (default -1.0); w: low-sun underside grazing gain (`sunset`, default 1.0).
-    pub wind: Vec4,
-    /// [`ShapeParams`] for the fair and broken layers: y the threshold `t` on their percentile,
-    /// z the window; x (1.0); w body curl-warp floor (`bodywarp`, default 0.25).
-    pub shape: Vec4,
-    /// xy: the column's top at vigour 0 and 1; zw: the cloud type at vigour 0 and 1.
-    pub shape2: Vec4,
-    /// The fair and broken layers: x the shape noise's carve, y and z the detail volume's
-    /// measured means as wisps and as billows ([`CloudArchetypeAssets::detail_means`]), w the
-    /// stops of the mantle ([`mantle_extinction`]).
-    pub carve: Vec4,
-    /// LAB ([`cloud_lab`]): light model, edge ramp, sun reach, second octave's depth share.
-    pub lab0: Vec4,
-    /// LAB: detail carve gain, ambient gain, direct gain, height bend gain.
-    pub lab1: Vec4,
-    /// LAB: back-scatter floor, up/down tap reach, curl displacement gain, sky light floor.
-    pub lab2: Vec4,
-    /// LAB light 2: the two lobes, the second octave's weight, the cap on a lobe's peak.
-    pub lab3: Vec4,
-    /// LAB light 2: gains on the zenith, the horizon ring, the ground and the low-sun veil.
-    pub lab4: Vec4,
-    /// LAB: in-cloud step share, ambient dimming by sun depth, detail carve rescale, cirrus strength.
-    pub lab5: Vec4,
-    /// LAB: x cirrus mip delta, y cirrus bend gain, z shadow mode (0 legacy 6-tap, 1 blurred shadow
-    /// field + 2 local taps, 2 blurred shadow field + 1 local tap), w local billow shadow gain.
-    pub lab6: Vec4,
-    /// LAB: x 3rd deep diffusion octave attenuation (`att2`), y 3rd octave weight (`w2`),
-    /// z crown edge ramp (`edgetop`), w base edge ramp (`edgebot`).
-    pub lab7: Vec4,
-    /// LAB: x vigour tower exponent (`tower`), y shape-volume vertical stretch (`yshape`),
-    /// z phase mode (`phase`: 0 dual HG, 1 Draine + soft g1), w far horizon haze assist (`farhaze`).
-    pub lab8: Vec4,
-    /// LAB edges ([`EdgeLab`]): x `feather`, y `vapour`, z `toe`; w unused (0).
-    pub lab9: Vec4,
-    /// LAB variety: xy unused (0), z `carvevar`, w `shapewarp`.
-    pub lab10: Vec4,
-    /// LAB variety: x `shapemix`, y `shapescale`; zw unused (0).
-    pub lab11: Vec4,
-    /// LAB per-cloud range ([`EdgeLab`]): x `varsoft`; yzw unused (0).
-    pub lab12: Vec4,
-    /// LAB x `softshade` ([`EdgeLab::uniform_soft_shade`]), y `fringe`
-    /// ([`EdgeLab::uniform_fringe`]), z `overhaze` ([`EdgeLab::uniform_over_haze`], read by
-    /// medium_trace.wesl), w `highbreak` ([`EdgeLab::uniform_high_break`]). The slot keeps the
-    /// slots after it in their places.
-    pub pad13: Vec4,
-    /// LAB per-cloud body ([`EdgeLab::uniform_cloud`]): x the depth of the thinning (`vardens`),
-    /// y `varcarve`, z `varwarp`, w `varmix`.
-    pub lab14: Vec4,
-    /// LAB day deal ([`day_deal_terms`]): x the day's deal, y the next day's, z the turn toward it.
-    pub lab15: Vec4,
-    /// LAB thickness ([`EdgeLab::uniform_thin`]): x `thinfade`, y `thinstart`; zw 0.
-    pub lab16: Vec4,
-    /// LAB form ([`EdgeLab::uniform_form`]): x `varsize`, y `tufts`, z `varflat`, w `fragments`.
-    pub lab17: Vec4,
-    /// LAB deck ([`EdgeLab::uniform_deck`]): x `relief`, y `deckshade`, z `storm`, w `lidcap`.
-    pub lab18: Vec4,
-    /// LAB: x `varheight` ([`EdgeLab::uniform_height`]); the high layer ([`high_layer_terms`]):
-    /// y its amount (0 off), z its scale, w its wispiness.
-    pub lab19: Vec4,
-    /// LAB high layer: xy its own drift in world units ([`high_drift`]), z the shipped cirrus
-    /// veil's fade (`high`, less while the layer's amount is small: [`high_layer_terms`]), xyz all
-    /// 0 with the layer off; w `deckfog` ([`EdgeLab::uniform_deck_fog`], read by medium_trace.wesl).
-    pub lab20: Vec4,
-    /// LAB: x the high layer's form centre for the day ([`high_day_terms`]: 0 cirrocumulus cells
-    /// .. 0.5 mixed cells dissolving downwind into fibres .. 1 cirrus fibres; 0 with the layer
-    /// off); y `underlight` by the storm weight ([`EdgeLab::uniform_under_light`]); zw unused (0).
-    pub lab21: Vec4,
-}
+pub use nvf_shader_types::CloudArchetypeUniform;
 
 /// LAB: look experiments without a rebuild. `NVF_CLOUD_LAB="dens=0.8,stops=2,light=1"`;
 /// unset keys keep the shipped values. Read once. `dens`, `detail`, `amb`, `sun`, `bend`,
@@ -1486,7 +1398,7 @@ pub fn forced_cloud_day() -> Option<f64> {
             .and_then(|v| v.trim().parse::<f64>().ok())
             .filter(|d| d.is_finite() && *d >= 0.0);
         if let Some(d) = day {
-            info!("clouds: day keys on day {d} (NVF_PLAY_DEBUG_CLOUD_DAY)");
+            crate::__nvf_fast_log_info!("clouds: day keys on day {d} (NVF_PLAY_DEBUG_CLOUD_DAY)");
         }
         day
     })
@@ -1985,7 +1897,7 @@ pub fn upper_layer_presence(weathers: &[Option<crate::cloud_shadows::WeatherCove
         sum += w * (s / (1.0 - m + s).max(0.05)).clamp(0.0, 1.0);
         total += w;
     }
-    (total > 1e-6).then(|| sum / total)
+    (total > 1e-6).then_some(sum / total)
 }
 
 /// The high layer's own drift, world units per second of the cloud clock [design: slow, and across
@@ -2325,7 +2237,7 @@ fn cloud_lab_from(text: Option<&str>) -> CloudLab {
     let mut lab = CloudLab::shipped();
     if let Some(text) = text {
         lab.apply(text);
-        info!("cloud archetypes: LAB {lab:?}");
+        crate::__nvf_fast_log_info!("cloud archetypes: LAB {lab:?}");
     }
     lab
 }
@@ -2540,7 +2452,7 @@ fn follow_cloud_march(
         // With the amount it was chosen at and the weather fade's fraction (1 with none under
         // way), so a handover in a fade can be placed in it (#5492).
         let fade = sky.as_deref().map_or(1.0, |s| if s.look.prev.is_some() { s.look.fade } else { 1.0 });
-        info!("volumetric clouds: drawn by {} (cloud amount {amount:.4}, fade {fade:.3})", now.line());
+        crate::__nvf_fast_log_info!("volumetric clouds: drawn by {} (cloud amount {amount:.4}, fade {fade:.3})", now.line());
         *march = now;
     }
     let baked = assets.is_some_and(|a| a.shape.is_some() && a.detail.is_some());
@@ -3061,7 +2973,7 @@ fn ensure_cloud_archetypes(
     }
     *attempts += 1;
     if *attempts > 1 {
-        info!("cloud archetypes: baking again (attempt {} of {BAKE_ATTEMPTS})", *attempts);
+        crate::__nvf_fast_log_info!("cloud archetypes: baking again (attempt {} of {BAKE_ATTEMPTS})", *attempts);
     }
     let task = std::thread::Builder::new().name("nvf-cloud-bake".into()).spawn(|| {
         let t0 = std::time::Instant::now();
@@ -3083,7 +2995,7 @@ fn ensure_cloud_archetypes(
     });
     match task {
         Ok(handle) => commands.insert_resource(PendingCloudVolumes(Some(handle))),
-        Err(e) => warn!("cloud archetypes: the bake thread did not start ({e}; attempt {} of {BAKE_ATTEMPTS}); no archetype clouds until a bake finishes", *attempts),
+        Err(e) => crate::__nvf_fast_log_warn!("cloud archetypes: the bake thread did not start ({e}; attempt {} of {BAKE_ATTEMPTS}); no archetype clouds until a bake finishes", *attempts),
     }
 }
 
@@ -3121,12 +3033,12 @@ fn adopt_cloud_volumes(
     let done = pending.0.take().and_then(|h| h.join().ok());
     commands.remove_resource::<PendingCloudVolumes>();
     let Some(done) = done else {
-        warn!("cloud archetypes: the bake thread failed; no archetype clouds until a bake finishes (started again up to {BAKE_ATTEMPTS} times a run)");
+        crate::__nvf_fast_log_warn!("cloud archetypes: the bake thread failed; no archetype clouds until a bake finishes (started again up to {BAKE_ATTEMPTS} times a run)");
         return;
     };
     let cpu_maps = CloudArchetypeCpuMaps::from_baked(&done.maps).with_carve(crate::cloud_ground_carve::CarveInputs::new(&done.maps, done.shape_cpu));
     let mut assets = build_gpu_images(&mut images, &done.maps);
-    info!(
+    crate::__nvf_fast_log_info!(
         "cloud archetypes: baked {}x{}x{} weather maps ({} mips), {}x{} height LUT, {}x{} curl map in {:.1} ms; shape ({}x{}x{} R8) and detail ({}x{}x{} RGBA8) in {:.0} ms on {} threads (means shape {:.3}, wisp {:.3}, billow {:.3})",
         ARCHETYPE_SIZE,
         ARCHETYPE_SIZE,
@@ -3748,9 +3660,9 @@ fn advance_cloud_atmosphere(
             let covers = c.weathers.map(|w| w.map(|w| (format!("{:08X}", w.id), w.mean)));
             let live = shaped_contributors(&sky, c, curve).map(|(id, w)| (id.map(|id| format!("{id:08X}")), w));
             if from_mean {
-                debug!("cloud archetypes: the amount's target from the composed mean cover {:.3} (a live weather's own cover missing or out of order; fade {fade:.3}, live {live:?}, covers {covers:?})", c.mean_cover);
+                crate::__nvf_fast_log_debug!("cloud archetypes: the amount's target from the composed mean cover {:.3} (a live weather's own cover missing or out of order; fade {fade:.3}, live {live:?}, covers {covers:?})", c.mean_cover);
             } else {
-                debug!("cloud archetypes: the amount's target from the live weathers' own covers (fade {fade:.3}, live {live:?}, covers {covers:?})");
+                crate::__nvf_fast_log_debug!("cloud archetypes: the amount's target from the live weathers' own covers (fade {fade:.3}, live {live:?}, covers {covers:?})");
             }
         }
     }
@@ -4141,9 +4053,9 @@ fn update_cloud_archetype_uniform(
             sky.look.stretched
         );
         if coarse {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         } else {
-            debug!("{line}");
+            crate::__nvf_fast_log_debug!("{line}");
         }
     }
 

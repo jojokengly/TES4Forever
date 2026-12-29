@@ -677,7 +677,7 @@ impl Scene {
         let bottoms: Vec<(BuildSizes, Measure)> = statics.iter().chain(&fixtures).chain(&movables).map(|g| sized(g)).collect();
         let top = nvf_rtgi_live::sizes(device, FLAGS, Asked::Top(rows.len().max(1) as u32));
         let bytes = Bytes::of(&bottoms, top, rows.len(), 4 * (layout.firsts.len() + table.len()) as u64);
-        bevy::log::info!("{}", bytes_line(&parts, &classes, bottoms.len(), rows.len(), &bytes));
+        crate::__nvf_fast_log_info!("{}", bytes_line(&parts, &classes, bottoms.len(), rows.len(), &bytes));
         // The bounce light keeps its room: all three under one lock, refused unless the headroom stays
         // free beside them.
         let mut held = budget

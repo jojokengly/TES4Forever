@@ -10,10 +10,12 @@ autotests = false
 [dependencies]
 fnv-esm = { path = "../fnv-esm" }
 fnv-nav = { path = "../fnv-nav" }
+fnv-combat = { path = "../fnv-combat" }
 fnv-sim = { path = "../fnv-sim" }
 fnv-world = { path = "../fnv-world" }
 fnv-script = { path = "../fnv-script" }
 fnv-oblivion = { path = "../fnv-oblivion" }
+fnv-game-core = { path = "../fnv-game-core" }
 fnv-util = { path = "../fnv-util" }
 fnv-ui = { path = "../fnv-ui" }
 fnv-vfs = { path = "../fnv-vfs" }
@@ -21,6 +23,7 @@ fnv-vfs = { path = "../fnv-vfs" }
 fnv-install = { path = "../fnv-install" }
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error = "0.1"
 thiserror.workspace = true
 rand_core = "0.9"
 rand_chacha = "0.9"
@@ -42,6 +45,7 @@ nvf_capture = { path = "../../tools/capture/nvf_capture", default-features = fal
 [dev-dependencies]
 # Finds the game data for the game-data tests: a counted skip line without it, a failure
 # with NVF_REQUIRE_GAME_DATA=1 (docs/game-data-tests.md).
+fnv-save-convert = { path = "../fnv-save-convert" }
 nvf-test-data = { path = "../nvf-test-data" }
 proptest = "1"
 tracing-subscriber = "0.3"
@@ -243,3 +247,43 @@ path = "tests/oblivion_w13_pilot_fixes.rs"
 [[test]]
 name = "oblivion_w14_p1"
 path = "tests/oblivion_w14_p1.rs"
+
+[[test]]
+name = "oblivion_generic_world_events"
+path = "tests/oblivion_generic_world_events.rs"
+
+[[test]]
+name = "tes4_base_ref_instance"
+path = "tests/tes4_base_ref_instance.rs"
+
+[[test]]
+name = "sweep_speaker_ctda"
+path = "tests/sweep_speaker_ctda.rs"
+
+[[test]]
+name = "oblivion_generic_jail"
+path = "tests/oblivion_generic_jail.rs"
+
+[[test]]
+name = "tes4_npc_personality_disposition"
+path = "tests/tes4_npc_personality_disposition.rs"
+
+[[test]]
+name = "tes4_npc_stats_and_av_codes"
+path = "tests/tes4_npc_stats_and_av_codes.rs"
+
+[[test]]
+name = "tes4_dialogue_tclt_topic_filter"
+path = "tests/tes4_dialogue_tclt_topic_filter.rs"
+
+[[test]]
+name = "oblivion_lvlc_tnam"
+path = "tests/oblivion_lvlc_tnam.rs"
+
+[[test]]
+name = "oblivion_lowproc_travel"
+path = "tests/oblivion_lowproc_travel.rs"
+
+[[test]]
+name = "oblivion_b104_b105"
+path = "tests/oblivion_b104_b105.rs"

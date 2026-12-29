@@ -52,7 +52,7 @@ fn strike(
             }
         }
         if let Some(r) = r {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "swing traps: {} hit {}: {:.0} damage, {:.1} dealt, health {:.0}/{:.0}{}",
                 h.trap,
                 h.actor,

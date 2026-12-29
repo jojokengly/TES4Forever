@@ -36,7 +36,7 @@ pub(crate) fn notices(mut script: Option<ResMut<ScriptState>>, mut corner: Optio
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     for n in rt.game.take_challenge_notices() {
         let note = notice_note(&rt.game, &n);
-        info!("challenge notice: {}", note.text);
+        crate::__nvf_fast_log_info!("challenge notice: {}", note.text);
         if let Some(c) = corner.as_deref_mut() {
             c.push(note);
         }

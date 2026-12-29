@@ -100,7 +100,7 @@ impl StressSamplePlugin {
 impl Plugin for StressSamplePlugin {
     fn build(&self, app: &mut App) {
         let Some(every) = Self::interval() else { return };
-        info!("test aid NVF_PLAY_TEST_SAMPLE: a stress sample every {every} s");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_SAMPLE: a stress sample every {every} s");
         // One frame boundary per frame, in `First`: the frame's time (the sampler's own
         // instants), the state it is judged by and its counts all come from the same two
         // boundaries (issue #1415). After the clock's update only so that a line's `t`
@@ -135,9 +135,9 @@ fn render_census(
     let mut labels: Vec<_> = by_label.into_iter().collect();
     labels.sort_by_key(|&(_, n)| std::cmp::Reverse(n));
     let listed: Vec<String> = labels.iter().map(|(l, n)| format!("{l} {n}")).collect();
-    info!("stress render: gpu images {}; {}", images.iter().count(), listed.join("; "));
+    crate::__nvf_fast_log_info!("stress render: gpu images {}; {}", images.iter().count(), listed.join("; "));
     if let Some(a) = allocators.as_deref().and_then(|a| a.get(&std::any::TypeId::of::<nvf_assets::NifMaterial>())) {
-        info!("stress render: nif material slabs {}, resources in them {}", a.slab_count(), a.allocations());
+        crate::__nvf_fast_log_info!("stress render: nif material slabs {}, resources in them {}", a.slab_count(), a.allocations());
     }
 }
 
@@ -216,7 +216,7 @@ fn cache_census(real: Res<Time<Real>>, c: Caches, mut last: Local<f32>) {
         c.trees.as_deref().map_or(0, crate::tree::TreeCache::len),
         c.water.as_deref().map_or(0, crate::water::WaterCache::len)
     );
-    info!("stress caches: {}; {counts}", listed.join("; "));
+    crate::__nvf_fast_log_info!("stress caches: {}; {counts}", listed.join("; "));
 }
 
 /// Seconds between entity censuses ([`census`]).
@@ -260,7 +260,7 @@ fn census(world: &World, mut last: Local<f32>) {
     let mut list: Vec<(String, usize)> = kinds.into_iter().collect();
     list.sort_by_key(|k| std::cmp::Reverse(k.1));
     let shown: Vec<String> = list.iter().take(CENSUS_LISTED).map(|(k, n)| format!("{n} {k}")).collect();
-    info!("stress census: {total} entities; {}", shown.join("; "));
+    crate::__nvf_fast_log_info!("stress census: {total} entities; {}", shown.join("; "));
 }
 
 /// A frame slower than this (milliseconds) after start-up is logged as a hitch.
@@ -591,7 +591,7 @@ fn sample(
         place: crate::crash::place_text(),
     };
     for line in s.step(read) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
     if s.window.secs < s.every {
         return;
@@ -632,7 +632,7 @@ fn sample(
     let read_now = fnv_vfs::read_stats();
     let reads = read_fields(&s.reads, &read_now);
     s.reads = read_now;
-    info!(
+    crate::__nvf_fast_log_info!(
         "stress sample: t {:.1} s, frames {frames}, frame mean {mean:.2} ms, frame worst {worst:.2} ms, entities {}, refs drawn {}, meshes {}, images {}, materials {}, models cached {}, textures cached {}, audio {}, cells {cells}, bodies {bodies}, actors {}, nan actors {nan}, ragdolls {ragdolls}, projectiles {}{ring}{gpu}{mesh}{reads}{ledger}{window}, at {}",
         t,
         loaded.entities,
@@ -681,7 +681,7 @@ fn gpu_memory(device: &bevy::render::renderer::RenderDevice) -> String {
     let mut labels: Vec<_> = by_label.into_iter().collect();
     labels.sort_by_key(|&(_, (bytes, _))| std::cmp::Reverse(bytes));
     let listed: Vec<String> = labels.iter().take(40).map(|(l, (b, n))| format!("{l} {:.0} MB in {n}", *b as f64 / MB)).collect();
-    info!("stress gpu labels: {}", listed.join("; "));
+    crate::__nvf_fast_log_info!("stress gpu labels: {}", listed.join("; "));
     format!(
         ", gpu allocated {:.0}, gpu reserved {:.0}, gpu blocks {}",
         r.total_allocated_bytes as f64 / MB,
@@ -715,7 +715,7 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<Samples>) {
     }
     let (mean, low, worst) = frame_stats(&s.all);
     let fps = if low > 0.0 { 1000.0 / low } else { 0.0 };
-    info!(
+    crate::__nvf_fast_log_info!(
         "stress frames: {} frames, mean {mean:.2} ms, 1% low {low:.2} ms ({fps:.1} fps), worst {worst:.2} ms; {} behind loading screens left out, {} across a phase change left out",
         s.all.len(),
         s.hidden,
@@ -727,7 +727,7 @@ fn report(mut exit: MessageReader<AppExit>, s: Res<Samples>) {
     let frame_ms: Vec<f32> = f.iter().map(|x| x.0).collect();
     let (mean, _, worst) = frame_stats(&frame_ms);
     let slow = frame_ms.iter().filter(|&&m| m > 100.0).count();
-    info!(
+    crate::__nvf_fast_log_info!(
         "stress actors: {drawn} drawn in {} frames ({ms:.0} ms, most in a frame {most:.1} ms); those frames mean {mean:.1} ms, worst {worst:.0} ms, {slow} over 100 ms",
         f.len()
     );

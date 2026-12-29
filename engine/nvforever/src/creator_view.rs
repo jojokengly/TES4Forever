@@ -138,7 +138,7 @@ fn studio(
             for (name, part, mesh, colour) in set {
                 commands.spawn((Name::new(name), part, Mesh3d(mesh), MeshMaterial3d(materials.add(plain(colour))), studio_place(part, feet), RenderLayers::layer(STUDIO_LAYER)));
             }
-            info!("creator view: studio up round the player at ({:.0}, {:.0}, {:.0}); the room is not drawn", feet[0], feet[1], feet[2]);
+            crate::__nvf_fast_log_info!("creator view: studio up round the player at ({:.0}, {:.0}, {:.0}); the room is not drawn", feet[0], feet[1], feet[2]);
         }
         (Some(feet), true) => {
             // The player does not move, but the set follows them if a script does.
@@ -153,7 +153,7 @@ fn studio(
             if let (Ok(mut layers), Some(before)) = (cameras.single_mut(), state.0.take()) {
                 *layers = before;
             }
-            info!("creator view: studio down; the room is drawn again");
+            crate::__nvf_fast_log_info!("creator view: studio down; the room is drawn again");
         }
         (None, false) => {}
     }
@@ -191,7 +191,7 @@ fn lights(
             for (e, _) in &rig {
                 commands.entity(e).despawn();
             }
-            info!("creator view: lights off");
+            crate::__nvf_fast_log_info!("creator view: lights off");
         }
         return;
     };
@@ -222,7 +222,7 @@ fn lights(
                 RenderLayers::from_layers(&[0, crate::sky::BODY_LAYER]),
             ));
         }
-        info!("creator view: lights on (key {key}, fill {fill}, reach {range})");
+        crate::__nvf_fast_log_info!("creator view: lights on (key {key}, fill {fill}, reach {range})");
         return;
     }
     for (i, (_, mut t)) in rig.iter_mut().enumerate() {
@@ -258,12 +258,12 @@ fn clear_view(control: Option<Res<PlayerControl>>, player: Option<Res<Player>>, 
             (true, None) => {
                 hidden.0.push((e, *v));
                 *v = Visibility::Hidden;
-                info!("creator view: {:08X} hidden (in the way)", rig.reference);
+                crate::__nvf_fast_log_info!("creator view: {:08X} hidden (in the way)", rig.reference);
             }
             (false, Some(i)) => {
                 let (_, before) = hidden.0.remove(i);
                 *v = before;
-                info!("creator view: {:08X} shown again", rig.reference);
+                crate::__nvf_fast_log_info!("creator view: {:08X} shown again", rig.reference);
             }
             _ => {}
         }

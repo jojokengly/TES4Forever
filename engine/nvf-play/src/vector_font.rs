@@ -73,7 +73,7 @@ pub fn letters() -> u32 {
 pub fn set_sharp(on: bool) {
     if SHARP.swap(on, Ordering::Relaxed) != on {
         LETTERS.fetch_add(1, Ordering::Relaxed);
-        info!("interface: the HUD, menus and minigames in the {} font", if on { "sharp (Roboto Condensed)" } else { "game's own" });
+        crate::__nvf_fast_log_info!("interface: the HUD, menus and minigames in the {} font", if on { "sharp (Roboto Condensed)" } else { "game's own" });
     }
 }
 
@@ -592,7 +592,7 @@ pub fn metrics() -> Option<&'static Metrics> {
     READ.get_or_init(|| match read(FONT_BYTES) {
         Ok(m) => Some(m),
         Err(e) => {
-            warn!("interface: the menus' font does not read: {e}");
+            crate::__nvf_fast_log_warn!("interface: the menus' font does not read: {e}");
             None
         }
     })

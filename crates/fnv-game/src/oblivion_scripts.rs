@@ -13,349 +13,51 @@ use crate::trace::EventKind;
 use fnv_script::oblivion as op;
 use fnv_script::vm::{ArgValue, Value};
 use fnv_sim::FormId;
-use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
 
-/// Oblivion `Gold001` base item FormID (shared with FNV `Caps001`).
-pub const GOLD_001: FormId = FormId(0x0000_000F);
+pub use fnv_oblivion::script_state::{
+    OblivionMessage, OblivionQuestUpdate, OblivionScriptState, PersistedCustomEffect,
+    PersistedCustomEnchant, PersistedCustomSpell, GOLD_001,
+};
 
 /// Default radius (game units) within which the player counts as "near" for
 /// `IsContinuingPackagePCNear` when `fAIPackageContinueIfPCNearRadius` is absent.
 const DEFAULT_CONTINUE_PC_NEAR_RADIUS: f32 = 512.0;
 
-/// A structured Oblivion `"Quest Updated"` banner emitted when `SetStage` executes a
-/// stage entry with non-empty `CNAM` log text.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OblivionQuestUpdate {
-    pub quest: FormId,
-    pub stage: i32,
-    pub title: String,
-    pub log: String,
+fn modify_reputation(value: &mut i32, delta: i32) {
+    *value = value.saturating_add(delta).max(0);
 }
 
-/// A single persisted effect entry for a player-created Oblivion custom spell or enchantment.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
-pub struct PersistedCustomEffect {
-    pub sig: [u8; 4],
-    pub magnitude_bits: u32,
-    pub area: u32,
-    pub duration: u32,
-    pub range: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub actor_value: Option<u32>,
-}
-
-impl Eq for PersistedCustomEffect {}
-
-/// Persistent definition of a player-created Oblivion custom spell stored on
-/// [`OblivionScriptState`] so it survives save/reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PersistedCustomSpell {
-    pub form_id: FormId,
-    pub name: String,
-    pub magicka_cost: u32,
-    pub gold_cost: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<PersistedCustomEffect>,
-}
-
-/// Persistent definition of a player-created Oblivion custom enchantment stored on
-/// [`OblivionScriptState`] so it survives save/reload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PersistedCustomEnchant {
-    pub form_id: FormId,
-    pub item_form_id: FormId,
-    pub name: String,
-    pub max_charge_bits: u32,
-    pub charge_bits: u32,
-    pub gold_cost: u32,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<PersistedCustomEffect>,
-}
-
-/// A message emitted by Oblivion `MessageBox` (`0x1000`), `Message` (`0x1059`),
-/// or `EssentialDeathReload` (`0x114D`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OblivionMessage {
-    pub text: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub buttons: Vec<String>,
-    pub is_box: bool,
-    pub owner: String,
-}
-
-/// Runtime state for Oblivion-only OBScript commands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OblivionScriptState {
-    pub messages: Vec<OblivionMessage>,
-    pub menu_requests: Vec<String>,
-    pub fame: i32,
-    pub infamy: i32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub crime_gold: i32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub jailed_count: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub fines_paid: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub stolen_fines_paid: u32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub amount_sold_stolen: i32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub investment_gold: i32,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub in_se_world: bool,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub closed_gates: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub current_gate_closed_count: u32,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub expelled_factions: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub faction_murder: BTreeMap<FormId, i32>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub faction_attack: BTreeMap<FormId, i32>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub faction_steal: BTreeMap<FormId, i32>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub riding_horse: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_ridden_horse: Option<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub actor_copies: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub force_run_actors: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub door_default_open: BTreeMap<FormId, bool>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub active_magic_shaders: BTreeMap<FormId, FormId>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub is_vampire: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub vampire_has_fed: bool,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub vampire_feed_count: u32,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub vampire_actors: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub show_quest_items: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub show_dialog_subtitles: bool,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub no_rumors_actors: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub rigid_body_mass_bits: BTreeMap<FormId, u32>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub actor_refraction_bits: BTreeMap<FormId, u32>,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub refresh_topic_list_count: u32,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pos_world_targets: BTreeMap<FormId, FormId>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub linked_pathpoints_enabled: BTreeMap<FormId, bool>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub stolen_items: BTreeMap<FormId, i32>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub hostile_guards: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "is_zero_u8")]
-    pub training_sessions_this_level: u8,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub owned_horses: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub completed_daily_packages: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub actor_class_overrides: BTreeMap<FormId, FormId>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub known_crimes: BTreeSet<(i32, FormId, FormId)>,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub diseased_actors: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub player_in_jail: bool,
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub turn_arrest: bool,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub last_bribe_amount: i32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub last_persuasion_delta: i32,
-    #[serde(default, skip_serializing_if = "is_zero_i32")]
-    pub service_refusal_reason: i32,
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub yielding_actors: BTreeSet<FormId>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub quest_updates: Vec<OblivionQuestUpdate>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub jail_cell_override: Option<FormId>,
-    /// Independent chargen/runtime Magicka bonus sources (stored as `f32::to_bits`
-    /// to preserve `Eq` on `OblivionScriptState`) so Race, Birthsign, and active
-    /// effects never clobber one another [documented: UESP Oblivion:Magicka].
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub race_magicka_bonus_bits: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub birthsign_magicka_bonus_bits: u32,
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub effect_magicka_bonus_bits: u32,
-    /// Independent racial base attributes (before class `+5` favored bonuses) so
-    /// re-picking Race or Class at the sewer exit recomputes cleanly without
-    /// stacking or clobbering.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub race_base_attributes: Option<[u8; 8]>,
-    /// Whether the `CGSewerExitGate01` final review prompt is currently active.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub sewer_exit_review_open: bool,
-    /// Whether class favored-attribute bonuses have already been applied (covers
-    /// both named standard classes and custom classes where `state.class` is `None`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub class_bonuses_applied: bool,
-    /// Persistent player-created custom spells (Spellmaking Altar).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_spells: Vec<PersistedCustomSpell>,
-    /// Persistent player-created custom enchantments (Enchanting Altar).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub custom_enchants: Vec<PersistedCustomEnchant>,
-    /// Set when a scripted `Cast` (`AltarNine` / `CUDI`) or Chapel Altar activation cures
-    /// active Oblivion diseases on the player; consumed by `sync_player_passive_diseases` (`B59`).
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub pending_disease_cure: bool,
-    /// Pending prison sentence length (in game days, `>= 1`) recorded when sent to jail
-    /// and advanced on `GameDaysPassed` when serving the sentence on the jail bedroll (`B44`).
-    #[serde(default, skip_serializing_if = "is_zero_u32")]
-    pub pending_jail_days: u32,
-}
-
-fn is_zero_u8(v: &u8) -> bool {
-    *v == 0
-}
-
-fn is_zero_i32(v: &i32) -> bool {
-    *v == 0
-}
-
-fn is_zero_u32(v: &u32) -> bool {
-    *v == 0
-}
-
-fn is_false(v: &bool) -> bool {
-    !*v
-}
-
-impl OblivionScriptState {
-    pub fn is_empty(&self) -> bool {
-        self.messages.is_empty()
-            && self.menu_requests.is_empty()
-            && self.fame == 0
-            && self.infamy == 0
-            && self.crime_gold == 0
-            && self.jailed_count == 0
-            && self.fines_paid == 0
-            && self.stolen_fines_paid == 0
-            && self.amount_sold_stolen == 0
-            && self.investment_gold == 0
-            && !self.in_se_world
-            && self.closed_gates.is_empty()
-            && self.current_gate_closed_count == 0
-            && self.expelled_factions.is_empty()
-            && self.faction_murder.is_empty()
-            && self.faction_attack.is_empty()
-            && self.faction_steal.is_empty()
-            && !self.riding_horse
-            && self.last_ridden_horse.is_none()
-            && self.actor_copies.is_empty()
-            && self.force_run_actors.is_empty()
-            && !self.pending_disease_cure
-            && self.pending_jail_days == 0
-            && self.door_default_open.is_empty()
-            && self.active_magic_shaders.is_empty()
-            && !self.is_vampire
-            && !self.vampire_has_fed
-            && self.vampire_feed_count == 0
-            && self.vampire_actors.is_empty()
-            && !self.show_quest_items
-            && !self.show_dialog_subtitles
-            && self.no_rumors_actors.is_empty()
-            && self.rigid_body_mass_bits.is_empty()
-            && self.actor_refraction_bits.is_empty()
-            && self.refresh_topic_list_count == 0
-            && self.pos_world_targets.is_empty()
-            && self.linked_pathpoints_enabled.is_empty()
-            && self.stolen_items.is_empty()
-            && self.hostile_guards.is_empty()
-            && self.training_sessions_this_level == 0
-            && self.owned_horses.is_empty()
-            && self.completed_daily_packages.is_empty()
-            && self.actor_class_overrides.is_empty()
-            && self.known_crimes.is_empty()
-            && self.diseased_actors.is_empty()
-            && !self.player_in_jail
-            && !self.turn_arrest
-            && self.last_bribe_amount == 0
-            && self.last_persuasion_delta == 0
-            && self.service_refusal_reason == 0
-            && self.yielding_actors.is_empty()
-            && self.quest_updates.is_empty()
-            && self.jail_cell_override.is_none()
-            && self.race_magicka_bonus_bits == 0
-            && self.birthsign_magicka_bonus_bits == 0
-            && self.effect_magicka_bonus_bits == 0
-            && self.race_base_attributes.is_none()
-            && !self.sewer_exit_review_open
-            && !self.class_bonuses_applied
-            && self.custom_spells.is_empty()
-            && self.custom_enchants.is_empty()
+/// [observed: TES4 result scripts] ModAV uses player Fame and Infamy operands.
+/// [proposed] Share ModPC integer semantics pending original-game confirmation.
+/// Leave other receivers and unsupported amounts to the normal wire error path.
+pub(crate) fn wire_reputation_mod(
+    g: &mut Game,
+    ctx: &Ctx,
+    args: &[ArgValue],
+) -> Option<Result<Value, String>> {
+    use crate::oblivion_gmst::OblivionActorValue;
+    if ctx.opcode != 0x1010 || !g.is_oblivion() || ctx.subject().ok()? != FormId::PLAYER_REF {
+        return None;
     }
-
-    /// Inserts or replaces a persisted custom spell definition keyed by `form_id`.
-    pub fn record_custom_spell(&mut self, def: PersistedCustomSpell) {
-        if let Some(existing) = self.custom_spells.iter_mut().find(|s| s.form_id == def.form_id) {
-            *existing = def;
-        } else {
-            self.custom_spells.push(def);
+    let [ArgValue::Enum(raw), amount] = args else {
+        return None;
+    };
+    let delta = match amount {
+        ArgValue::Int32(n) => *n,
+        ArgValue::Value(Value::Num(n))
+            if n.fract() == 0.0 && (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(n) =>
+        {
+            *n as i32
         }
-    }
-
-    /// Inserts or replaces a persisted custom enchantment definition keyed by `form_id`.
-    pub fn record_custom_enchant(&mut self, def: PersistedCustomEnchant) {
-        if let Some(existing) = self.custom_enchants.iter_mut().find(|e| e.form_id == def.form_id) {
-            *existing = def;
-        } else {
-            self.custom_enchants.push(def);
-        }
-    }
-
-    pub fn race_magicka_bonus(&self) -> f32 {
-        f32::from_bits(self.race_magicka_bonus_bits)
-    }
-
-    pub fn set_race_magicka_bonus(&mut self, value: f32) {
-        self.race_magicka_bonus_bits = if value.is_finite() { value.max(0.0) } else { 0.0 }.to_bits();
-    }
-
-    pub fn birthsign_magicka_bonus(&self) -> f32 {
-        f32::from_bits(self.birthsign_magicka_bonus_bits)
-    }
-
-    pub fn set_birthsign_magicka_bonus(&mut self, value: f32) {
-        self.birthsign_magicka_bonus_bits = if value.is_finite() { value.max(0.0) } else { 0.0 }.to_bits();
-    }
-
-    pub fn effect_magicka_bonus(&self) -> f32 {
-        f32::from_bits(self.effect_magicka_bonus_bits)
-    }
-
-    pub fn set_effect_magicka_bonus(&mut self, value: f32) {
-        self.effect_magicka_bonus_bits = if value.is_finite() { value.max(0.0) } else { 0.0 }.to_bits();
-    }
-
-    pub fn total_magicka_bonus(&self) -> f32 {
-        self.race_magicka_bonus() + self.birthsign_magicka_bonus() + self.effect_magicka_bonus()
-    }
-
-    pub fn rigid_body_mass(&self, reference: FormId) -> Option<f32> {
-        self.rigid_body_mass_bits.get(&reference).copied().map(f32::from_bits)
-    }
-
-    pub fn actor_refraction(&self, reference: FormId) -> Option<f32> {
-        self.actor_refraction_bits.get(&reference).copied().map(f32::from_bits)
-    }
+        _ => return None,
+    };
+    let value = match OblivionActorValue::from_tes4_code(*raw)? {
+        OblivionActorValue::Fame => &mut g.oblivion_scripts.fame,
+        OblivionActorValue::Infamy => &mut g.oblivion_scripts.infamy,
+        _ => return None,
+    };
+    modify_reputation(value, delta);
+    Some(Ok(Value::ZERO))
 }
 
 fn arg_form(args: &[ArgValue], index: usize) -> Option<FormId> {
@@ -626,11 +328,7 @@ fn take_has_vampire_fed(g: &mut Game, on: Option<FormId>) -> f64 {
 /// TES4 `GetWeaponAnimType` (`0x106D` / `CI 109`): 0=H2H/Staff, 1=1H, 2=2H, 3=Bow
 /// [documented: UESP CS GetWeaponAnimType].
 fn get_weapon_anim_type(g: &mut Game, on: Option<FormId>) -> f64 {
-    let who = on.unwrap_or(FormId::PLAYER_REF);
-    let Some(weapon) = crate::functions::items::equipped_weapon(g, who) else {
-        return 0.0;
-    };
-    g.data.weapon_anim_types.get(&weapon).copied().unwrap_or(0) as f64
+    g.weapon_anim_type(on.unwrap_or(FormId::PLAYER_REF)) as f64
 }
 
 fn faction_murder_of(g: &Game, faction: Option<FormId>) -> f64 {
@@ -719,6 +417,27 @@ fn resolve_world_cell(g: &Game, world: FormId, pos: [f32; 3]) -> Option<FormId> 
     })
 }
 
+// [design] Prefer the script owner. A separate controller can identify
+// a portal only when a single live XTEL from this cell leads to the plane.
+fn departure_gate(g: &Game<'_>, owner: Option<FormId>, cell: FormId, plane: FormId) -> Option<FormId> {
+    let refs = g.world.placed;
+    let eligible = |id: &FormId| {
+        refs.get(*id).is_some_and(|p| p.cell == Some(cell)
+            && crate::oblivion_gates::is_oblivion_gate_door_in(g.data, p.base))
+            && !g.oblivion_world.gates.closed_gates.contains(id)
+            && !g.oblivion_scripts.closed_gates.contains(id)
+            && g.world.is_enabled(*id).unwrap_or(false)
+    };
+    if owner.is_some() {
+        return owner.filter(eligible);
+    }
+    let mut links = refs.by_cell.get(&cell)?.iter().copied().filter(eligible).filter(|&id| {
+        refs.door_link(id).and_then(|link| refs.world_of(link.to_cell)) == Some(plane)
+    });
+    let first = links.next()?;
+    links.next().is_none().then_some(first)
+}
+
 fn pay_fine(g: &mut Game, thief: bool) {
     let owed = g.oblivion_scripts.crime_gold.max(0);
     if owed > 0 {
@@ -764,6 +483,11 @@ pub(crate) fn condition_value(g: &mut Game, c: &Condition, on: Option<FormId>, _
         return None;
     }
     match c.function {
+        // [observed: 2006 GOG GOTY v1.2.0416] INFO GetDisposition often omits
+        // the reference. [design] Use the condition listener only for a null operand.
+        76 if matches!(c.params.first(), None | Some(ArgValue::Value(Value::Ref(0)))) => {
+            on.zip(g.condition_target).map(|(actor, listener)| effective_disposition(g, actor, listener))
+        }
         op::CTDA_GET_DISEASE => Some(is_diseased(g, on)),
         op::CTDA_GET_VAMPIRE => Some(is_vampire_actor(g, on)),
         op::CTDA_GET_CLOTHING_VALUE => Some(clothing_value(g, on)),
@@ -772,7 +496,9 @@ pub(crate) fn condition_value(g: &mut Game, c: &Condition, on: Option<FormId>, _
         op::CTDA_IS_TORCH_OUT => Some(is_torch_out(g, on)),
         op::CTDA_IS_SHIELD_OUT => Some(is_shield_out(g, on)),
         op::CTDA_IS_YIELDING => Some(is_yielding(g, on)),
-        op::CTDA_GET_WEAPON_ANIM_TYPE => Some(get_weapon_anim_type(g, on)),
+        // [observed: TES4 1.2.0416] SCDA 0x106C / IDLE CI 108. Keep the
+        // existing overlay index as a compatibility alias.
+        108 | op::CTDA_GET_WEAPON_ANIM_TYPE => Some(get_weapon_anim_type(g, on)),
         op::CTDA_GET_CRIME_GOLD => Some(f64::from(g.oblivion_scripts.crime_gold)),
         op::CTDA_GET_CRIME => Some(get_crime(g, arg_form(&c.params, 0), arg_i32(&c.params, 1))),
         op::CTDA_IS_GUARD => Some(is_guard(g, on)),
@@ -782,6 +508,7 @@ pub(crate) fn condition_value(g: &mut Game, c: &Condition, on: Option<FormId>, _
         op::CTDA_IS_PLAYER_IN_JAIL => Some(if g.oblivion_scripts.player_in_jail { 1.0 } else { 0.0 }),
         op::CTDA_GET_AMOUNT_SOLD_STOLEN => Some(f64::from(g.oblivion_scripts.amount_sold_stolen)),
         op::CTDA_GET_PC_FACTION_MURDER => Some(faction_murder_of(g, arg_form(&c.params, 0))),
+        op::CTDA_GET_PC_FACTION_ATTACK => Some(faction_attack_of(g, arg_form(&c.params, 0))),
         op::CTDA_GET_PC_FACTION_STEAL => Some(faction_steal_of(g, arg_form(&c.params, 0))),
         op::CTDA_GET_IS_BIRTHSIGN => Some(is_birthsign(g, arg_form(&c.params, 0))),
         op::CTDA_GET_BRIBE_AMOUNT => Some(f64::from(g.oblivion_scripts.last_bribe_amount)),
@@ -888,10 +615,12 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             Some(Ok(Value::ZERO))
         }
         op::OP_SHOW_CLASS_MENU => {
+            g.open_menu(crate::game::menus::OBL_CLASS);
             g.oblivion_scripts.menu_requests.push("ClassMenu".into());
             Some(Ok(Value::ZERO))
         }
         op::OP_SHOW_BIRTHSIGN_MENU => {
+            g.open_menu(crate::game::menus::OBL_BIRTHSIGN);
             g.oblivion_scripts.menu_requests.push("BirthsignMenu".into());
             Some(Ok(Value::ZERO))
         }
@@ -914,6 +643,10 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
                 if who == FormId::PLAYER_REF {
                     if let Some(obl) = g.player.oblivion.as_mut() {
                         obl.class = Some(class);
+                        if let Some(def) = g.data.chargen_records.skill_classes.get(&class) {
+                            obl.major_skills = def.major_skills;
+                            obl.specialization = def.specialization;
+                        }
                     }
                 }
             }
@@ -969,12 +702,11 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             let world = arg_form(args, 4);
             let prev_anchor = if who == FormId::PLAYER_REF {
                 let prev_world = g.world.worldspace_of(FormId::PLAYER_REF);
-                g.world.peek(FormId::PLAYER_REF).map(|pc| crate::oblivion_gates::GateReturnAnchor {
-                    world: prev_world,
-                    cell: pc.cell,
-                    pos: pc.pos,
-                    rot_z: pc.rot[2],
-                })
+                g.world.peek(who).map(|pc| (pc.cell, pc.pos, pc.rot[2]))
+                    .or_else(|| g.world.placed.get(who).map(|pc| (pc.cell, pc.pos, pc.rot[2])))
+                    .map(|(cell, pos, rot_z)| crate::oblivion_gates::GateReturnAnchor {
+                        world: prev_world, cell, pos, rot_z,
+                    })
             } else {
                 None
             };
@@ -998,40 +730,13 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
                 g.oblivion_scripts.pos_world_targets.insert(who, w);
                 if who == FormId::PLAYER_REF {
                     g.oblivion_scripts.in_se_world = is_se_worldspace(w);
-                    if moved
-                        && crate::oblivion_gates::is_oblivion_plane_world(w)
+                    if moved && dest_cell.is_some() && g.cell_of(who) == dest_cell
+                        && crate::oblivion_gates::is_oblivion_plane_world_in(g.data, w)
                         && g.oblivion_world.gates.return_anchor.is_none()
                     {
                         if let Some(anchor) = prev_anchor {
-                            g.oblivion_world.gates.active_world = Some(w);
-                            g.oblivion_world.gates.return_anchor = Some(anchor);
-                            if g.oblivion_world.gates.active_gate_ref.is_none() {
-                                // Previously checked `subject.filter(|s| s != PLAYER_REF)` inside
-                                // `who == PLAYER_REF`, which was unreachable. Resolve the nearest
-                                // unclosed Oblivion Gate portal door in the departure cell instead.
-                                let nearest_gate = g
-                                    .world
-                                    .placed
-                                    .iter()
-                                    .filter(|(rid, placed)| {
-                                        anchor.cell.is_some_and(|c| placed.cell == Some(c))
-                                            && crate::oblivion_gates::is_oblivion_gate_door(placed.base)
-                                            && !g.oblivion_world.gates.closed_gates.contains(rid)
-                                            && !g.oblivion_scripts.closed_gates.contains(rid)
-                                    })
-                                    .min_by(|(_, a), (_, b)| {
-                                        let dist_sq = |p: [f32; 3]| {
-                                            let dx = p[0] - anchor.pos[0];
-                                            let dy = p[1] - anchor.pos[1];
-                                            let dz = p[2] - anchor.pos[2];
-                                            dx * dx + dy * dy + dz * dz
-                                        };
-                                        dist_sq(a.pos).total_cmp(&dist_sq(b.pos))
-                                    })
-                                    .map(|(&rid, _)| rid);
-                                if let Some(gate_ref) = nearest_gate {
-                                    g.oblivion_world.gates.active_gate_ref = Some(gate_ref);
-                                }
+                            if let Some(id) = anchor.cell.and_then(|cell| departure_gate(g, ctx.self_ref, cell, w)) {
+                                crate::oblivion_gates::record_gate_entry_anchor_on_game(g, id, w, anchor);
                             }
                         }
                     }
@@ -1058,7 +763,7 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
         }
         op::OP_GET_PC_FAME => Some(Ok(Value::Num(f64::from(g.oblivion_scripts.fame)))),
         op::OP_MOD_PC_FAME => {
-            g.oblivion_scripts.fame = g.oblivion_scripts.fame.saturating_add(arg_i32(args, 0)).max(0);
+            modify_reputation(&mut g.oblivion_scripts.fame, arg_i32(args, 0));
             Some(Ok(Value::ZERO))
         }
         op::OP_SET_PC_FAME => {
@@ -1067,7 +772,7 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
         }
         op::OP_GET_PC_INFAMY => Some(Ok(Value::Num(f64::from(g.oblivion_scripts.infamy)))),
         op::OP_MOD_PC_INFAMY => {
-            g.oblivion_scripts.infamy = g.oblivion_scripts.infamy.saturating_add(arg_i32(args, 0)).max(0);
+            modify_reputation(&mut g.oblivion_scripts.infamy, arg_i32(args, 0));
             Some(Ok(Value::ZERO))
         }
         op::OP_SET_PC_INFAMY => {
@@ -1121,8 +826,10 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             if let Some(f) = arg_form(args, 0) {
                 if arg_i32(args, 1) != 0 {
                     g.oblivion_scripts.expelled_factions.insert(f);
+                    g.player.expelled_from.insert(f);
                 } else {
                     g.oblivion_scripts.expelled_factions.remove(&f);
+                    g.player.expelled_from.remove(&f);
                 }
             }
             Some(Ok(Value::ZERO))
@@ -1183,26 +890,12 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
         op::OP_IS_RIDING_HORSE => Some(Ok(Value::Num(is_riding_horse(g, subject)))),
         op::OP_IS_PLAYERS_LAST_RIDDEN_HORSE => Some(Ok(Value::Num(is_players_last_ridden_horse(g, subject)))),
         op::OP_CREATE_FULL_ACTOR_COPY => {
-            let Some(who) = subject else {
-                return Some(Ok(Value::NONE));
-            };
-            let snapshot = g.world.peek(who).map(|s| (s.base, s.cell, s.pos, s.rot));
-            if let Some((base, cell, pos, rot)) = snapshot {
-                if let Ok(copy) = g.world.place(base, cell, pos, rot, 1) {
-                    g.oblivion_scripts.actor_copies.insert(copy);
-                    return Some(Ok(Value::Ref(copy.0)));
-                }
-            }
-            Some(Ok(Value::NONE))
+            let copy = subject.and_then(|r| crate::oblivion_actor_copy::create(g, r));
+            Some(Ok(copy.map_or(Value::NONE, |id| Value::Ref(id.0))))
         }
         op::OP_DELETE_FULL_ACTOR_COPY => {
-            if let Some(who) = subject {
-                if g.oblivion_scripts.actor_copies.remove(&who) {
-                    let _ = g.world.set_enabled(who, false);
-                    let _ = g.world.set_deleted(who, true);
-                }
-            }
-            Some(Ok(Value::ZERO))
+            let result = subject.map_or(Ok(()), |r| crate::oblivion_actor_copy::delete(g, r));
+            Some(result.map(|()| Value::ZERO))
         }
         op::OP_SET_NO_RUMORS => {
             if let Some(r) = subject {
@@ -1219,7 +912,10 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             Some(Ok(Value::ZERO))
         }
         op::OP_SET_SHOW_QUEST_ITEMS => {
-            g.oblivion_scripts.show_quest_items = arg_i32(args, 0) != 0;
+            let show = arg_i32(args, 0) != 0;
+            g.oblivion_scripts.show_quest_items = show;
+            g.oblivion_scripts.show_quest_items_override = Some(show);
+            g.player.show_quest_items = Some(show);
             Some(Ok(Value::ZERO))
         }
         op::OP_SET_ACTOR_REFRACTION => {
@@ -1237,7 +933,9 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
             Some(Ok(Value::ZERO))
         }
         op::OP_SHOW_DIALOG_SUBTITLES => {
-            g.oblivion_scripts.show_dialog_subtitles = arg_i32(args, 0) != 0;
+            let show = arg_i32(args, 0) != 0;
+            g.oblivion_scripts.show_dialog_subtitles = show;
+            g.oblivion_scripts.show_dialog_subtitles_override = Some(show);
             Some(Ok(Value::ZERO))
         }
         op::OP_IS_GUARD => Some(Ok(Value::Num(is_guard(g, subject)))),
@@ -1266,41 +964,29 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
                 // Executes both TES4 `SCIT` (`SEFF` `Begin ScriptEffectStart`/`Finish`),
                 // `Begin OnMagicEffectHit`, and standard non-SEFF `SPEL` MGEF actor-value
                 // effects (`DGHE`/`FIDG`/`FRDG`/`SHDG`/`REHE`/`PARA`) on `target`.
+                let recipients = g.cast_recipients(target, spell);
                 let _ = g.apply_magic_item(target, spell, subject, false);
+                g.deliver_area(recipients, target, spell, subject, false);
             } else {
                 let _ran = g.on_magic_effect_hit_code(target, spell, subject);
             }
-            // B59: Scripted Oblivion `Cast` spells containing Cure Disease (`CUDI`, e.g.
-            // Chapel `AltarNine` `0x00064C9D` / Wayshrines) must cure active Oblivion diseases
-            // and restore player vitals via `sync_player_passive_diseases`.
+            // B133: Drive Cure Disease purely from the resolved magic effects on the
+            // winning spell/enchantment record — never key on a specific FormID or
+            // EditorID substring (`AltarNine` / `"curedisease"`).
             if target == FormId::PLAYER_REF {
-                let is_altar_nine = spell == crate::oblivion_living_world::FORM_ALTAR_NINE_BLESSING;
-                let has_cudi = is_altar_nine
-                    || g.data
-                        .edid_of
-                        .get(&spell)
-                        .is_some_and(|e| {
-                            e.eq_ignore_ascii_case("AltarNine")
-                                || e.to_ascii_lowercase().contains("curedisease")
-                        })
-                    || g.data.effect_items.get(&spell).is_some_and(|items| {
-                        items.iter().any(|it| {
-                            g.data
-                                .edid_of
-                                .get(&it.effect)
-                                .is_some_and(|e| e.eq_ignore_ascii_case("CUDI"))
-                        })
-                    });
+                let has_cudi = g.data.effect_items.get(&spell).is_some_and(|items| {
+                    items.iter().any(|it| {
+                        g.data
+                            .edid_of
+                            .get(&it.effect)
+                            .is_some_and(|e| e.eq_ignore_ascii_case("CUDI"))
+                    })
+                });
                 if has_cudi {
                     g.oblivion_scripts.pending_disease_cure = true;
                     let _ = crate::oblivion_living_world::cure_all_diseases(
                         &mut g.oblivion_world.vampirism,
                     );
-                    if let Some(obl) = g.player.oblivion.as_mut() {
-                        obl.health = obl.max_health;
-                        obl.magicka = obl.max_magicka();
-                        obl.fatigue = obl.max_fatigue();
-                    }
                 }
             }
             Some(Ok(Value::Num(1.0)))
@@ -1382,27 +1068,36 @@ pub(crate) fn dispatch_function(g: &mut Game, ctx: &Ctx, args: &[ArgValue]) -> O
 /// Dialogue / Persuasion / Barter UI so greeting mood (`< 35` curt vs `>= 35` neutral)
 /// and UI disposition stay 1:1 aligned.
 pub fn effective_disposition(g: &Game<'_>, actor: FormId, target: FormId) -> f64 {
+    let bonus = g.oblivion_charms.get(&actor)
+        .filter(|(caster, _)| *caster == target)
+        .map_or(0., |&(_, bonus)| f64::from(bonus));
+    (base_disposition(g, actor, target) + bonus).clamp(0., 100.)
+}
+
+/// A permanent change must never capture the active Charm bonus.
+pub fn base_disposition(g: &Game<'_>, actor: FormId, target: FormId) -> f64 {
     if let Some(&saved) = g.extra.get(&actor).and_then(|x| x.dispositions.get(&target)) {
         return saved.clamp(0.0, 100.0).round();
     }
     let def = g.traits_def(actor);
     let raw_base = def.map_or(50, |d| d.disposition_base);
-    let base = if raw_base <= 0 || (def.is_some_and(|d| d.autocalc) && raw_base < 35) {
-        50.0
-    } else {
-        raw_base as f64
-    };
-    let npc_pers = if base > 0.0 { base } else { 40.0 };
+    // [documented: TES4 NPC_.DATA] Auto-calculation preserves authored personality.
+    let base = if raw_base <= 0 { 50.0 } else { raw_base as f64 };
+    let npc_pers = base;
     let target_pers = if target == FormId::PLAYER_REF {
         g.player
             .oblivion
             .as_ref()
-            .map_or(40.0, |o| f64::from(o.attribute(crate::oblivion_rpg::OblivionAttribute::Personality)))
+            .map_or(50.0, |o| f64::from(o.attribute(crate::oblivion_rpg::OblivionAttribute::Personality)))
     } else {
         g.traits_def(target)
             .map_or(40.0, |d| if d.disposition_base > 0 { d.disposition_base as f64 } else { 40.0 })
     };
     let pers_offset = ((target_pers - npc_pers) / 4.0).floor();
+    // [design] Use current races, including player creation and script changes.
+    let reaction = g.actor_race(actor).zip(g.actor_race(target))
+        .and_then(|pair| g.data.race_reactions.get(&pair))
+        .map_or(0.0, |&modifier| f64::from(modifier));
     let resp = def.and_then(|d| d.responsibility).unwrap_or(50);
     let (fame_bonus, infamy_mod, bounty_pen) = if target == FormId::PLAYER_REF {
         let fame = (((g.oblivion_scripts.fame.max(0) / 10) * 3).min(20)) as f64;
@@ -1423,7 +1118,7 @@ pub fn effective_disposition(g: &Game<'_>, actor: FormId, target: FormId) -> f64
     } else {
         (0.0, 0.0, 0.0)
     };
-    (base + pers_offset + fame_bonus + infamy_mod + bounty_pen)
+    (base + pers_offset + reaction + fame_bonus + infamy_mod + bounty_pen)
         .clamp(0.0, 100.0)
         .round()
 }

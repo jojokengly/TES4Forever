@@ -82,7 +82,7 @@ pub fn update(
         added += 1;
     }
     let names: Vec<&str> = key.1.iter().map(|&i| rs[i].edid.as_deref().unwrap_or("?")).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "imposters: {} drawn ({} added, {} removed) for regions [{}]",
         state.drawn.len(),
         added,

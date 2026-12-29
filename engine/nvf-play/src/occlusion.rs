@@ -133,7 +133,7 @@ pub fn blocked_share(q: &Queries<'_>, filter: &Filter, eye: [f32; 3], at: [f32; 
         cast += 1;
         if let Some(h) = q.ray(eye, v, reach, filter) {
             blocked += 1;
-            debug!("occlusion: ray to {p:?} from {eye:?} stopped at {:.0} of {reach:.0} units by {:?}", h.distance, h.owner);
+            crate::__nvf_fast_log_debug!("occlusion: ray to {p:?} from {eye:?} stopped at {:.0} of {reach:.0} units by {:?}", h.distance, h.owner);
         }
     }
     (blocked as f32 / RAYS as f32, cast)
@@ -260,7 +260,7 @@ pub(crate) fn occlude(
 fn report(mut exit: MessageReader<AppExit>, occ: Res<Occlusion>) {
     if exit.read().last().is_some() && occ.was_on {
         let mean_us = if occ.frames > 0 { occ.seconds / occ.frames as f64 * 1e6 } else { 0.0 };
-        info!(
+        crate::__nvf_fast_log_info!(
             "sound occlusion summary: {} checks, {} rays, {} at least half blocked, {} wholly blocked, {} frames casting (mean {mean_us:.0} us)",
             occ.checked, occ.rays, occ.half, occ.whole, occ.frames
         );

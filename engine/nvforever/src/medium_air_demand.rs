@@ -139,7 +139,7 @@ impl Plugin for AirDemandPlugin {
 fn read_aid(mut aid: ResMut<AirAid>) {
     let on = wanted_from_aid(crate::dev_aids::var(AID).as_deref());
     if on {
-        info!("volumetric medium: light in the air wanted (debug aid {AID})");
+        crate::__nvf_fast_log_info!("volumetric medium: light in the air wanted (debug aid {AID})");
     }
     // Written once even when unchanged, so `follow_demand` sees it as changed and decides.
     *aid = AirAid(on);
@@ -169,7 +169,7 @@ pub(crate) fn follow_demand(
     }
     let row = graphics.is_some_and(|g| g.volumetric_light);
     if row_was.is_some_and(|was| was != row) || (row_was.is_none() && row) {
-        info!("volumetric medium: light in the air {} (the Volumetric light row)", if row { "wanted" } else { "no longer wanted by the row" });
+        crate::__nvf_fast_log_info!("volumetric medium: light in the air {} (the Volumetric light row)", if row { "wanted" } else { "no longer wanted by the row" });
     }
     *row_was = Some(row);
     let next = AirWanted(granted(wanted(row, aid), || {
@@ -178,7 +178,7 @@ pub(crate) fn follow_demand(
             let (Some(device), Some(adapter)) = (device, adapter) else { return None };
             let answer = crate::medium_air_grid::format_supported(&adapter, &device.limits());
             if let Err(reason) = &answer {
-                warn!("volumetric medium: light in the air not drawn: {reason}");
+                crate::__nvf_fast_log_warn!("volumetric medium: light in the air not drawn: {reason}");
             }
             support.0 = Some(answer.is_ok());
         }

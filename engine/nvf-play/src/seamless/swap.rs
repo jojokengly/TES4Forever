@@ -65,24 +65,24 @@ type Swapping = (
 pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, state: &mut SystemState<Swapping>) {
     let Some(swap) = world.get_resource::<Messages<PlaceSwap>>().and_then(|m| seen.read(m).last().copied()) else { return };
     let Ok((mut events, time, mut staged, mut count, mut phys, mut staged_phys, (mut player, mut control, mut seat, mut location), (mut sim, mut script), mut cams)) = state.get_mut(world) else {
-        warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
+        crate::__nvf_fast_log_warn!("seamless: the crossing of door 0x{:08X} was not applied: the play resources are missing", swap.door);
         return;
     };
     let mut send = |e| {
         events.write(e);
     };
     let Some(link) = staged.place.as_ref().map(|s| s.link).filter(|l| l.door == swap.door) else {
-        warn!("seamless: a crossing of door 0x{:08X}, which is not the staged door; nothing moved", swap.door);
+        crate::__nvf_fast_log_warn!("seamless: a crossing of door 0x{:08X}, which is not the staged door; nothing moved", swap.door);
         return;
     };
     let Some(other) = staged_phys.as_mut().and_then(|p| p.0.as_deref_mut()) else {
-        warn!("seamless: no staged physics for {:?}; the crossing of door 0x{:08X} is dropped", swap.to, swap.door);
+        crate::__nvf_fast_log_warn!("seamless: no staged physics for {:?}; the crossing of door 0x{:08X} is dropped", swap.to, swap.door);
         staged.release("no staged physics to cross into", &mut send);
         return;
     };
     // 1. Physics.
     if seat.hold.is_some() || seat.on.is_some() {
-        info!("seamless: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        crate::__nvf_fast_log_info!("seamless: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
         seat.travelled();
     }
     let feet = phys.swap_place(other, SwapArrival { feet: swap.feet, heading_deg: swap.heading_deg });
@@ -106,7 +106,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
             (s.pos, s.cell) = (feet, Some(FormId(swap.cell)));
             (s.rot[2], s.rot[0]) = (heading, sim_pitch(pitch));
         }
-        Err(e) => warn!("seamless: the simulation's player reference: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("seamless: the simulation's player reference: {e}"),
     }
     let completed = staged.crossing.is_some_and(|c| c.completed);
     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
@@ -116,7 +116,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
             }
             rt.crossed_into(FormId(swap.cell));
             if let Some(speaker) = rt.game.dialogue.as_ref().map(|c| c.through.unwrap_or(c.actor)).filter(|&s| speaker_left_behind(&rt.game.world, s, swap.to)) {
-                info!("seamless: the conversation with {} ends: its speaker stays in the place left", rt.game.data.name(speaker));
+                crate::__nvf_fast_log_info!("seamless: the conversation with {} ends: its speaker stays in the place left", rt.game.data.name(speaker));
                 rt.game.end_dialogue();
             }
         });
@@ -125,7 +125,7 @@ pub fn apply_swap(world: &mut World, mut seen: Local<MessageCursor<PlaceSwap>>, 
     count.0 += 1;
     let now = time.elapsed_secs();
     let (frames, secs) = staged.crossing.map_or((0, 0.0), |c| (c.frames, now - c.began));
-    info!("seamless: crossed 0x{:08X} into {:?} ({:?}, {frames} frames and {secs:.2} s from E)", swap.door, swap.to, swap.mode);
+    crate::__nvf_fast_log_info!("seamless: crossed 0x{:08X} into {:?} ({:?}, {frames} frames and {secs:.2} s from E)", swap.door, swap.to, swap.mode);
     // 6. The place left, staged behind the door arrived at. Its XTEL lands in front of the
     // door used, in the cell `teleport_cell` gives it (a mutual link has it).
     let back = sim.refs.get(FormId(link.partner)).and_then(|q| q.teleport).and_then(|tq| Some((sim.refs.teleport_cell(&tq)?.0, (tq.pos, heading_deg(tq.rot)))));

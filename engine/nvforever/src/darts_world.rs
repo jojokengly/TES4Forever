@@ -92,18 +92,18 @@ fn stage(mut st: ResMut<Stage>, screen: Res<DartsScreen>, mut control: ResMut<Pl
     if screen.0.as_ref().filter(|d| d.frame.is_some()).is_none() {
         if let Some(pov) = st.pov.take() {
             control.pov = pov;
-            info!("darts stage: the view is the player's again");
+            crate::__nvf_fast_log_info!("darts stage: the view is the player's again");
         }
         return;
     }
     if st.pov.is_none() {
         st.pov = Some(control.pov);
-        info!("darts stage: the weapon away; first person on this player's turn, third otherwise");
+        crate::__nvf_fast_log_info!("darts stage: the weapon away; first person on this player's turn, third otherwise");
     }
     let own = screen.0.as_ref().is_some_and(nvf_play::minigames::first_person);
     let pov = if own { Pov::First } else { Pov::Third };
     if control.pov != pov {
-        info!("darts stage: {}", if own { "first person, this player's turn" } else { "third person behind the line" });
+        crate::__nvf_fast_log_info!("darts stage: {}", if own { "first person, this player's turn" } else { "third person behind the line" });
     }
     control.pov = pov;
     control.weapon_out = false;
@@ -130,7 +130,7 @@ fn opponent(
         let body = rigs.iter().find(|(r, _, _)| r.reference == o.actor.0);
         let seated = body.is_some_and(|(_, _, on)| on);
         if seated != o.seated {
-            info!("darts opponent: 0x{:08X} {}", o.actor.0, if seated { "gets up first" } else { "is on its feet" });
+            crate::__nvf_fast_log_info!("darts opponent: 0x{:08X} {}", o.actor.0, if seated { "gets up first" } else { "is on its feet" });
         }
         o.seated = seated;
         if let Some((_, t, true)) = body {
@@ -153,7 +153,7 @@ fn opponent(
             if let Some(mut v) = weapon.and_then(|w| shown.get_mut(w).ok()) {
                 *v = Visibility::Inherited;
             }
-            info!("darts opponent: 0x{id:08X} is its AI's again");
+            crate::__nvf_fast_log_info!("darts opponent: 0x{id:08X} is its AI's again");
             *held = None;
         }
     }
@@ -162,7 +162,7 @@ fn opponent(
         r.hold_pose(o.actor.0, crate::residents::RemotePose { feet: o.feet, heading: o.heading, moving: o.moving, furniture: None, space: 0 });
     }
     if held.is_none() {
-        info!("darts opponent: 0x{:08X} ({}) is walked by the game", o.actor.0, o.name);
+        crate::__nvf_fast_log_info!("darts opponent: 0x{:08X} ({}) is walked by the game", o.actor.0, o.name);
         *held = Some((o.actor.0, None));
     }
     // Its weapon's node, hidden once its body is drawn.
@@ -193,15 +193,15 @@ fn way(o: &nvf_play::darts_foes::Opponent, nav: Option<&crate::nav::NavState>, w
             // It ends on the spot itself, not where the navmesh put it.
             pts.pop();
             pts.push(o.target);
-            debug!("darts opponent: a way of {} corners, {:.0} units (straight {straight:.0})", pts.len(), p.length);
+            crate::__nvf_fast_log_debug!("darts opponent: a way of {} corners, {:.0} units (straight {straight:.0})", pts.len(), p.length);
             pts
         }
         Ok(p) => {
-            debug!("darts opponent: the way is {:.0} units against {straight:.0} straight: straight", p.length);
+            crate::__nvf_fast_log_debug!("darts opponent: the way is {:.0} units against {straight:.0} straight: straight", p.length);
             Vec::new()
         }
         Err(e) => {
-            debug!("darts opponent: no way on the navmesh ({e:?}): straight");
+            crate::__nvf_fast_log_debug!("darts opponent: no way on the navmesh ({e:?}): straight");
             Vec::new()
         }
     }
@@ -324,8 +324,8 @@ fn place(
         st.tried = true;
         st.model = models.model(DART);
         match &st.model {
-            Some(pm) => info!("darts world: {DART}: {} shapes, bounds {:?}", pm.shapes.len(), pm.bounds),
-            None => warn!("darts world: {DART} not found; the darts are not drawn"),
+            Some(pm) => crate::__nvf_fast_log_info!("darts world: {DART}: {} shapes, bounds {:?}", pm.shapes.len(), pm.bounds),
+            None => crate::__nvf_fast_log_warn!("darts world: {DART} not found; the darts are not drawn"),
         }
     }
     let (Some(pm), Ok(root)) = (st.model.clone(), root.single()) else { return };
@@ -355,7 +355,7 @@ fn place(
 
 fn report(mut exit: MessageReader<AppExit>, st: Res<DartModels>) {
     if exit.read().last().is_some() {
-        info!("darts world summary: {} dart models made, at most {} shown at once", st.holders.len(), st.shown_most);
+        crate::__nvf_fast_log_info!("darts world summary: {} dart models made, at most {} shown at once", st.holders.len(), st.shown_most);
     }
 }
 

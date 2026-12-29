@@ -487,7 +487,7 @@ pub(crate) fn automatic(world: &mut World) {
     let switch = switch_on_use(current, (enabled || touch_fallback || tweak_switch) && !listening, activity);
     if let Some((device, cause)) = switch {
         crate::bindings::set_device(world, device);
-        info!("controller: input device switched to {} ({cause})", device.name());
+        crate::__nvf_fast_log_info!("controller: input device switched to {} ({cause})", device.name());
         if device == InputDevice::KeyboardMouse {
             held.keys.extend(held.physical_keys.get_just_pressed().copied());
             held.mouse.extend(world.resource::<ButtonInput<MouseButton>>().get_just_pressed().copied());

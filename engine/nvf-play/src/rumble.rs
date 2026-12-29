@@ -175,7 +175,7 @@ fn rumble(
     for (kind, p) in &pulses {
         let i = Kind::ALL.iter().position(|k| k == kind).unwrap_or(0);
         if !std::mem::replace(&mut logged[i], true) {
-            info!("rumble: first {} (strong {:.2}, weak {:.2}, {:.2} s) on {} controller(s)", kind.name(), p.strong, p.weak, p.secs, pads.iter().count());
+            crate::__nvf_fast_log_info!("rumble: first {} (strong {:.2}, weak {:.2}, {:.2} s) on {} controller(s)", kind.name(), p.strong, p.weak, p.secs, pads.iter().count());
         }
     }
     let intensity = GamepadRumbleIntensity { strong_motor: one.strong.clamp(0.0, 1.0), weak_motor: one.weak.clamp(0.0, 1.0) };

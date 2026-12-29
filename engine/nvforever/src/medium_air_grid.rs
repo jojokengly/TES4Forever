@@ -54,7 +54,6 @@ use crate::fly::FlyCam;
 use crate::medium_air::{self, AirFog, AirGrid, AirTune, AirView, AirWalkAid, NormedPhase};
 use crate::medium_air_demand::{AirDemandPlugin, AirWanted};
 use crate::sun_visibility::{CloudSourceInUse, CloudVolumeFrame, SunVisibilityUniform, MASK_CLOUD_VOLUME, MASK_CLOUD_VOLUME_ONLY};
-use crate::volumetric_clouds_lightvol::LightVolumeWindow;
 use bevy::camera::MainPassResolutionOverride;
 use bevy::core_pipeline::{Core3d, Core3dSystems};
 use bevy::pbr::{DistanceFog, FogFalloff, GpuLights, LightMeta, ShadowSamplers, ViewLightsUniformOffset, ViewShadowBindings};
@@ -545,14 +544,7 @@ const CLOUD_MEAN_BYTES: u64 = 16;
 /// its x, which the grid reads.
 pub const CLOUD_MEAN_COPY: u64 = 8;
 
-/// medium_air_grid.wesl `AirLightVolume` (binding 8), field for field.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct AirLightVolume {
-    /// x the strength, y and z the low-sun band, w 1 for the volume alone.
-    pub cloud: Vec4,
-    /// The surfaces' window.
-    pub window: LightVolumeWindow,
-}
+pub use nvf_shader_types::AirLightVolume;
 
 /// The light volume as the surfaces' uniform has it this frame (the same strength, band, window and
 /// presences), or none while they read the weather's layers. Their debug views (the reader's share
@@ -760,7 +752,7 @@ pub(crate) fn follow_air(
     }
     if main.is_none() && !cams.is_empty() && !*told_projection {
         *told_projection = true;
-        warn!("volumetric medium: light in the air not drawn: the main camera's projection is not a perspective");
+        crate::__nvf_fast_log_warn!("volumetric medium: light in the air not drawn: the main camera's projection is not a perspective");
     }
     // The main pass's render aspect: the perspective's own (the upscalers keep it).
     let Some((entity, aspect, fog, was)) = main else { return };
@@ -949,7 +941,7 @@ impl AirVolumeState {
                 CachedPipelineState::Err(e) => {
                     if !self.told_failed {
                         self.told_failed = true;
-                        warn!("volumetric medium: light in the air: a pipeline of the light volume failed, the weather's layers are read: {e}");
+                        crate::__nvf_fast_log_warn!("volumetric medium: light in the air: a pipeline of the light volume failed, the weather's layers are read: {e}");
                     }
                     return VolumePipelines::Failed;
                 }
@@ -995,7 +987,7 @@ impl AirState {
     pub(crate) fn tell(&mut self, reason: &str) {
         if !self.told.iter().any(|r| r == reason) {
             self.told.push(reason.to_string());
-            warn!("volumetric medium: light in the air not drawn: {reason}");
+            crate::__nvf_fast_log_warn!("volumetric medium: light in the air not drawn: {reason}");
         }
     }
 
@@ -1362,7 +1354,7 @@ fn prepare_air(
         state.walk = walk;
         if state.told_walk != Some(walk) {
             state.told_walk = Some(walk);
-            info!("volumetric medium: light in the air: grid walk {} ({why})", walk.name());
+            crate::__nvf_fast_log_info!("volumetric medium: light in the air: grid walk {} ({why})", walk.name());
         }
         if state.grid_pipelines[walk as usize].is_none() {
             let layout = grid_layout();
@@ -1416,9 +1408,9 @@ fn prepare_air(
         if state.told_terrain != Some(in_use) {
             state.told_terrain = Some(in_use);
             match (in_use, publication) {
-                (true, _) => info!("volumetric medium: light in the air: terrain map in use ({} texels of {:.0} units)", block.terrain.w, block.terrain.z),
-                (false, None) => info!("volumetric medium: light in the air: terrain map not in use (none published)"),
-                (false, Some(p)) => info!(
+                (true, _) => crate::__nvf_fast_log_info!("volumetric medium: light in the air: terrain map in use ({} texels of {:.0} units)", block.terrain.w, block.terrain.z),
+                (false, None) => crate::__nvf_fast_log_info!("volumetric medium: light in the air: terrain map not in use (none published)"),
+                (false, Some(p)) => crate::__nvf_fast_log_info!(
                     "volumetric medium: light in the air: terrain map not in use (on the GPU {}, side {}, texel {:.0}, its light against the current {:.4})",
                     p.on_gpu, p.side, p.texel, block.terrain.y
                 ),
@@ -1447,12 +1439,12 @@ fn prepare_air(
         if state.told_cloud.as_ref() != Some(&why) {
             if clouds.mode.x > 0.5 {
                 let source = if state.cloud_mean.is_some() { "from the image" } else { "a stand-in: the image's data not read" };
-                info!(
+                crate::__nvf_fast_log_info!(
                     "volumetric medium: light in the air: cloud shadow in use (plane {:.0} units up, strength {:.2}, mean transmittance {:.2}, {source})",
                     clouds.cloud.x, clouds.cloud.y, clouds.mode.y
                 );
             } else {
-                info!("volumetric medium: light in the air: cloud shadow not in use ({why})");
+                crate::__nvf_fast_log_info!("volumetric medium: light in the air: cloud shadow not in use ({why})");
             }
             state.told_cloud = Some(why);
         }
@@ -1478,7 +1470,7 @@ fn prepare_air(
                 let volume_view = filter_target.clone().unwrap_or_else(|| grid_view.clone());
                 let volumes = 1 + u64::from(cam.tune.filter);
                 let mib = (grid.bytes(AIR_TEXEL_BYTES) * volumes) as f64 / (1024.0 * 1024.0);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "volumetric medium: light in the air: grid {}x{}x{} to {:.0} units ({mib:.1} MiB in {volumes} volume{}, filter {}), view {}",
                     grid.nx,
                     grid.ny,
@@ -1599,7 +1591,7 @@ fn prepare_air_volume(
         let source = air_cloud_source(frame.source, pipelines);
         if volume.told != Some(source) {
             if source != AirCloudSource::Surfaces(CloudSourceInUse::Off) || volume.told.is_some() {
-                info!("volumetric medium: light in the air: cloud shadow source {}", source.line());
+                crate::__nvf_fast_log_info!("volumetric medium: light in the air: cloud shadow source {}", source.line());
             }
             volume.told = Some(source);
         }
@@ -1847,11 +1839,11 @@ pub(crate) fn air_grid_pass(
     state.drawn = true;
     if !state.told_drawn {
         state.told_drawn = true;
-        info!("volumetric medium: light in the air: grid pass drawn");
+        crate::__nvf_fast_log_info!("volumetric medium: light in the air: grid pass drawn");
     }
     if volume.is_some() && !state.volume.told_drawn {
         state.volume.told_drawn = true;
-        info!(
+        crate::__nvf_fast_log_info!(
             "volumetric medium: light in the air: grid drawn from the clouds' light volume ({})",
             if mean_copied { "its mean transmittance copied into the reference" } else { "no mean: nothing reads it" }
         );

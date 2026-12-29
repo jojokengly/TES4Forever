@@ -67,7 +67,7 @@ fn drive(mut commands: Commands, time: Res<Time>, script: Option<Res<ScriptState
         let who = || format!("{} {:08X}", name.and_then(|n| n.as_str().split_whitespace().nth(2)).unwrap_or(""), rig.reference).trim().to_string();
         let (weight, was) = own.as_ref().map_or((0.0, None), |o| (o.weight, Some(o.target)));
         if was != Some(target) {
-            info!("face: {} mood {LABEL} {}", who(), if target > weight { "rises" } else { "falls" });
+            crate::__nvf_fast_log_info!("face: {} mood {LABEL} {}", who(), if target > weight { "rises" } else { "falls" });
         }
         let next = step(weight, target, dt);
         match own {
@@ -89,7 +89,7 @@ fn drive(mut commands: Commands, time: Res<Time>, script: Option<Res<ScriptState
             }
         }
         if next == target && weight != target {
-            info!("face: {} mood {LABEL} {next:.2}", who());
+            crate::__nvf_fast_log_info!("face: {} mood {LABEL} {next:.2}", who());
         }
         if next == 0.0 && target == 0.0 {
             commands.entity(e).remove::<CombatFace>();

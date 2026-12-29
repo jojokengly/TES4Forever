@@ -532,7 +532,7 @@ pub fn pump(real: Res<Time<Real>>, tables: Option<ResMut<Tables>>, mut net: ResM
     for (table, view) in net.host.tells() {
         match Tell::State(view.clone()).encode() {
             Some(blob) => tables.send(table, game::BLACKJACK, blob),
-            None => warn!("co-op tables: the table {table:08X} is too big to tell"),
+            None => crate::__nvf_fast_log_warn!("co-op tables: the table {table:08X} is too big to tell"),
         }
         net.hear(table, Tell::State(view), me);
     }

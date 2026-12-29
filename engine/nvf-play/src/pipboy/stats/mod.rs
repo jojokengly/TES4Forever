@@ -502,12 +502,12 @@ pub fn prepare(
     let mut long = false;
     while let Some(now) = now.filter(|&now| aid.first().is_some_and(|a| a.0 <= now)) {
         let (_, s) = aid.remove(0);
-        info!("test aid: pipboy stats {s:?} at {now:.1} s");
+        crate::__nvf_fast_log_info!("test aid: pipboy stats {s:?} at {now:.1} s");
         let game = src.script.as_mut().and_then(|s| s.bypass_change_detection().rt.as_mut()).map(|rt| &mut rt.game);
         match (s, game) {
             (AidStep::Perk(f), Some(g)) => *g.player.perks.entry(fnv_sim::FormId(f)).or_default() += 1,
             (AidStep::Fame(f, n), Some(g)) => g.player.reputation.entry(fnv_sim::FormId(f)).or_default()[1] += n,
-            (AidStep::Perk(_) | AidStep::Fame(..), None) => warn!("NVF_PLAY_TEST_PIPBOY_STATS: {s:?} needs the scripts' game"),
+            (AidStep::Perk(_) | AidStep::Fame(..), None) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_PIPBOY_STATS: {s:?} needs the scripts' game"),
             (AidStep::Use(hint), game) => {
                 let hardcore = game.as_ref().is_some_and(|g| g.hardcore());
                 let limb = if hint == model::STIMPAK || (hint == model::DOCTORS_BAG && hardcore) { view.limb } else { None };
@@ -640,7 +640,7 @@ pub fn prepare(
 fn log_page(view: &StatsView, snap: &Snapshot, tab: usize, new: bool, mem: &mut StateMemory) {
     if new {
         let f = figures;
-        info!(
+        crate::__nvf_fast_log_info!(
             "pipboy stats: LVL {}, HP {}, AP {}, XP {}; {} S.P.E.C.I.A.L., {} skills, {} perks, {} effects, {} reputations, karma title {}{}",
             snap.level.map_or("--".into(), |l| l.to_string()),
             f(snap.hp),
@@ -658,11 +658,11 @@ fn log_page(view: &StatsView, snap: &Snapshot, tab: usize, new: bool, mem: &mut 
     // What the CND bars show, when it changes (the smoke checks them against combat's).
     if tab == 0 && view.status == 0 && (new || mem.last.as_ref().is_none_or(|l| l.limbs != snap.limbs)) {
         let bars: Vec<String> = model::LIMB_NAMES.iter().zip(snap.limbs).map(|(n, c)| format!("{n} {:.0}%", c * 100.0)).collect();
-        info!("pipboy stats: CND bars {}", bars.join(", "));
+        crate::__nvf_fast_log_info!("pipboy stats: CND bars {}", bars.join(", "));
     }
     let says = describe(view, snap, tab);
     if says != mem.logged {
-        info!("pipboy stats: {says}");
+        crate::__nvf_fast_log_info!("pipboy stats: {says}");
         mem.logged = says;
     }
 }
@@ -808,7 +808,7 @@ pub(crate) fn hint_pressed(view: &StatsView, hint: usize, hardcore: bool) -> Opt
         model::RADAWAY => Some(UseHint { hint, limb: None }),
         SWITCH_LIMBS => None,
         _ => {
-            info!("pipboy stats: {} (using it from the STATS page is not built)", HINT_KEYS[hint]);
+            crate::__nvf_fast_log_info!("pipboy stats: {} (using it from the STATS page is not built)", HINT_KEYS[hint]);
             None
         }
     }
@@ -1368,7 +1368,7 @@ pub fn use_hints(
     let mut active_forms = sync_forms(&mut forms, play.as_deref());
     for &UseHint { hint, limb } in asks.read() {
         let Some(item) = read::hint_item(active_forms.as_deref_mut(), &sim, hint) else {
-            warn!("pipboy stats: hint {hint} names no item in the plugins");
+            crate::__nvf_fast_log_warn!("pipboy stats: hint {hint} names no item in the plugins");
             continue;
         };
         let name = sim.name(item).as_deref().unwrap_or("?").to_string();
@@ -1376,7 +1376,7 @@ pub fn use_hints(
         // The player's tweak: no healing aid in a fight [design: docs/design/tweaks.md].
         if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
             if crate::tweaks::healing_barred(rt, &mut sim, item, fighting) {
-                info!("pipboy stats: {name} not used: healing in combat (tweak)");
+                crate::__nvf_fast_log_info!("pipboy stats: {name} not used: healing in combat (tweak)");
                 sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Refused });
                 continue;
             }
@@ -1387,20 +1387,20 @@ pub fn use_hints(
             (count <= 0).then(|| "none carried".to_string())
         } else {
             let Some((hp, limbs, hardcore, at_full)) = read::condition(&mut sim, script.as_mut().map(|s| s.bypass_change_detection())) else {
-                info!("pipboy stats: {name} not used: the scripts' game is not running");
+                crate::__nvf_fast_log_info!("pipboy stats: {name} not used: the scripts' game is not running");
                 continue;
             };
             model::refusal_with(hint, limb, count, hp, &limbs, hardcore, at_full)
         };
         if let Some(why) = why {
-            info!("pipboy stats: {name} not used: {why}");
+            crate::__nvf_fast_log_info!("pipboy stats: {name} not used: {why}");
             sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Refused });
             continue;
         }
         if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
             let allowed = crate::script::with_world(rt, &mut sim, |rt| rt.game.pre_activate_inventory_item(FormId::PLAYER_REF, item, 0, true));
             if !allowed {
-                info!("pipboy stats: {name} not used: activation prevented by script");
+                crate::__nvf_fast_log_info!("pipboy stats: {name} not used: activation prevented by script");
                 if let Some(m) = active.0.as_mut().filter(|m| m.mode == crate::menu::model::Mode::Inventory) {
                     if m.refresh(&mut sim.world).is_ok() {
                         crate::menu::sync_ysi_model(m, &mut rt.game);
@@ -1410,17 +1410,17 @@ pub fn use_hints(
             }
         }
         if let Err(e) = sim.world.remove_item(FormId::PLAYER_REF, item, 1) {
-            warn!("pipboy stats: {name} not used: {e}");
+            crate::__nvf_fast_log_warn!("pipboy stats: {name} not used: {e}");
             continue;
         }
         let on = limb.map_or("on the body".to_string(), |i| format!("on the {}", model::LIMB_NAMES[i]));
-        info!("pipboy stats: used {name} {on} ({} left)", count - 1);
+        crate::__nvf_fast_log_info!("pipboy stats: used {name} {on} ({} left)", count - 1);
         used.write(crate::ItemUsed { item: item.0, limb: limb.map(|i| model::LIMBS[i]) });
         sounds.write(UiSound { menu: UiMenu::Inventory, event: UiEvent::Used { item } });
         // The ITEMS list counts it at once.
         if let Some(m) = active.0.as_mut().filter(|m| m.mode == crate::menu::model::Mode::Inventory) {
             if let Err(e) = m.refresh(&mut sim.world) {
-                warn!("pipboy stats: the inventory's lists: {e}");
+                crate::__nvf_fast_log_warn!("pipboy stats: the inventory's lists: {e}");
             } else if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                 crate::menu::sync_ysi_model(m, &mut rt.game);
             }
@@ -1484,7 +1484,7 @@ fn parse_aid(v: &str) -> Vec<(f32, AidStep)> {
             };
             let parsed = t.trim().parse().ok().zip(step);
             if parsed.is_none() {
-                warn!("NVF_PLAY_TEST_PIPBOY_STATS: cannot read {item:?}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_PIPBOY_STATS: cannot read {item:?}");
             }
             parsed
         })

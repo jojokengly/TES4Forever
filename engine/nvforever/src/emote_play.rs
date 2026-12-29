@@ -145,17 +145,17 @@ impl EmoteGround {
         let (Some(reference), Some((low, bone))) = (reference, lowest(&skel, &[&stand, &raw])) else { return raw };
         let lift = reference - low;
         if lift.abs() < SNAP_MIN {
-            info!("emotes: ground: {path}: lowest bone {bone} at {low:.1} ({lift:+.1} from the standing idle's): left as it is");
+            crate::__nvf_fast_log_info!("emotes: ground: {path}: lowest bone {bone} at {low:.1} ({lift:+.1} from the standing idle's): left as it is");
             return raw;
         }
         match raised(&raw, NON_ACCUM, lift) {
             Some(c) => {
-                info!("emotes: ground: {path}: lowest bone {bone} at {low:.1}: moved {lift:+.1} to the standing idle's {reference:.1}");
+                crate::__nvf_fast_log_info!("emotes: ground: {path}: lowest bone {bone} at {low:.1}: moved {lift:+.1} to the standing idle's {reference:.1}");
                 self.moved.push((path.to_string(), lift));
                 Arc::new(c)
             }
             None => {
-                info!("emotes: ground: {path}: lowest bone {bone} at {low:.1} ({lift:+.1}), no {NON_ACCUM} translation to move: left as it is");
+                crate::__nvf_fast_log_info!("emotes: ground: {path}: lowest bone {bone} at {low:.1} ({lift:+.1}), no {NON_ACCUM} translation to move: left as it is");
                 raw
             }
         }
@@ -179,7 +179,7 @@ fn ground_audit(mut done: Local<bool>, data: Option<Res<nvf_assets::GameData>>, 
         }
     }
     let moved: Vec<String> = ground.moved.iter().map(|(p, dz)| format!("{} {dz:+.1}", p.rsplit('\\').next().unwrap_or(p))).collect();
-    info!("test aid NVF_PLAY_TEST_EMOTE_GROUND: {n} clips measured, {} moved: {}", moved.len(), moved.join(", "));
+    crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_EMOTE_GROUND: {n} clips measured, {} moved: {}", moved.len(), moved.join(", "));
 }
 
 /// The lowest `Bip01 …` bone of the body (its height and name) of `clips` at their first frames, each
@@ -246,11 +246,11 @@ fn sane(path: &str, clip: Arc<Clip>) -> Arc<Clip> {
         }
         let mut t = (**track).clone();
         if let Some(s) = bad_scale {
-            warn!("emotes: ground: {path}: {name} scale {s} is out of bounds: left out");
+            crate::__nvf_fast_log_warn!("emotes: ground: {path}: {name} scale {s} is out of bounds: left out");
             t.scale = Channel::Static(None);
         }
         if let Some(r) = far {
-            warn!("emotes: ground: {path}: {name} reaches {r:.0} units from the actor: its translation left out");
+            crate::__nvf_fast_log_warn!("emotes: ground: {path}: {name} reaches {r:.0} units from the actor: its translation left out");
             t.translation = Channel::Static(None);
         }
         out.get_or_insert_with(|| (*clip).clone()).tracks[i].1 = Arc::new(t);
@@ -383,7 +383,7 @@ fn drive(
                 let furniture = seat.on.is_some() || (seat.hold.is_some() && st.run.is_none());
                 if let Some(why) = refusal(playing, combat, swimming, airborne, furniture, book.available(emote)) {
                     st.refused += 1;
-                    info!("emotes: {} refused: {why}", e.key);
+                    crate::__nvf_fast_log_info!("emotes: {} refused: {why}", e.key);
                     hud.show(why.to_string());
                     continue;
                 }
@@ -400,7 +400,7 @@ fn drive(
                     Shape::Loop { enter, .. } => (if enter.is_some() { phase::ENTER } else { phase::STAY }, 0),
                 };
                 let Some((path, clip)) = clip_path(emote, variant, ph, 0).and_then(|p| Some((p.clone(), ground.clip(&mut ctx, &p)?))) else {
-                    warn!("emotes: {} has no clip to play", e.key);
+                    crate::__nvf_fast_log_warn!("emotes: {} has no clip to play", e.key);
                     continue;
                 };
                 // Held where an emote under way had the player, else at the feet.
@@ -413,7 +413,7 @@ fn drive(
                 if let Some(old) = st.run.take() {
                     // Another emote over one under way: the old one ends where it is (the
                     // view stays third person for the new one).
-                    info!("emotes: end {} (another emote) after {:.2}s; the view stays for the next", CATALOG[old.emote].key, old.age);
+                    crate::__nvf_fast_log_info!("emotes: end {} (another emote) after {:.2}s; the view stays for the next", CATALOG[old.emote].key, old.age);
                     frame = old.frame;
                 }
                 if control.pov == Pov::First && st.restore.is_none() {
@@ -426,7 +426,7 @@ fn drive(
                 st.started += 1;
                 cancel = None;
                 let [x, y, z] = frame.pos;
-                info!("emotes: start {} (id {}, {}, variant {variant}): {path} ({:.2}s) at ({x:.0}, {y:.0}, {z:.0}){}", e.key, nvf_play::emotes::Emote::id(emote), phase_name(ph), clip.length(), if st.restore.is_some() { "; the view goes to third person" } else { "" });
+                crate::__nvf_fast_log_info!("emotes: start {} (id {}, {}, variant {variant}): {path} ({:.2}s) at ({x:.0}, {y:.0}, {z:.0}){}", e.key, nvf_play::emotes::Emote::id(emote), phase_name(ph), clip.length(), if st.restore.is_some() { "; the view goes to third person" } else { "" });
                 st.run = Some(Run { emote, variant, phase: ph, step: 0, t: 0.0, clip, path, frame, stand, age: 0.0, cancel_at: cancel_after });
             }
         }
@@ -469,7 +469,7 @@ fn drive(
         match r.phase {
             phase::ENTER | phase::STAY => match clip_path(r.emote, u8::from(fast), phase::EXIT, 0).and_then(|p| Some((p.clone(), ground.clip(&mut ctx, &p)?))) {
                 Some((path, clip)) if playing => {
-                    info!("emotes: {key} exit ({why}{}): {path} ({:.2}s)", if fast { ", fast" } else { "" }, clip.length());
+                    crate::__nvf_fast_log_info!("emotes: {key} exit ({why}{}): {path} ({:.2}s)", if fast { ", fast" } else { "" }, clip.length());
                     (r.phase, r.variant, r.step, r.t, r.clip, r.path) = (phase::EXIT, u8::from(fast), 0, 0.0, clip, path);
                     st.serial += 1;
                 }
@@ -489,7 +489,7 @@ fn drive(
         };
         match next.and_then(|(ph, step)| clip_path(r.emote, 0, ph, step).and_then(|p| Some((ph, step, p.clone(), ground.clip(&mut ctx, &p)?)))) {
             Some((ph, step, path, clip)) => {
-                info!("emotes: {key} {} {}: {path} ({:.2}s)", phase_name(ph), step, clip.length());
+                crate::__nvf_fast_log_info!("emotes: {key} {} {}: {path} ({:.2}s)", phase_name(ph), step, clip.length());
                 (r.phase, r.step, r.t, r.clip, r.path) = (ph, step, 0.0, clip, path);
                 st.serial += 1;
             }
@@ -507,7 +507,7 @@ fn drive(
             control.pov = p;
         }
         let [x, y, z] = r.frame.pos;
-        info!("emotes: end {key} ({why}) after {:.2}s at ({x:.0}, {y:.0}, {z:.0}){}", r.age, if control.pov == Pov::First { "; first person again" } else { "" });
+        crate::__nvf_fast_log_info!("emotes: end {key} ({why}) after {:.2}s at ({x:.0}, {y:.0}, {z:.0}){}", r.age, if control.pov == Pov::First { "; first person again" } else { "" });
         *local = LocalEmote::default();
         return;
     }
@@ -550,7 +550,7 @@ fn puppets(
                 _ => e.variant,
             };
             let Some((path, clip)) = clip_path(emote, variant, e.phase, e.step).and_then(|p| Some((p.clone(), ground.clip(&mut ctx, &p)?))) else {
-                debug!("emotes: puppet {reference:08X}: no clip for emote {} phase {}", e.id, e.phase);
+                crate::__nvf_fast_log_debug!("emotes: puppet {reference:08X}: no clip for emote {} phase {}", e.id, e.phase);
                 continue;
             };
             let bound = bind_clip(&rig.skel, clip.clone());
@@ -571,9 +571,9 @@ fn puppets(
                 }
             };
             if let Some(old) = known.filter(|p| p.key.0 != e.id) {
-                info!("emotes: puppet {reference:08X} ended emote {} (another emote)", CATALOG.get(old.key.0 as usize - 1).map_or("?", |c| c.key));
+                crate::__nvf_fast_log_info!("emotes: puppet {reference:08X} ended emote {} (another emote)", CATALOG.get(old.key.0 as usize - 1).map_or("?", |c| c.key));
             }
-            info!("emotes: puppet {reference:08X} plays {} {}{}: {path}{}", CATALOG.get(emote).map_or("?", |c| c.key), phase_name(e.phase), if e.phase == phase::STAY { format!(" {}", e.step) } else { String::new() }, if late { format!(" from {:.2}s (under way)", e.t) } else { String::new() });
+            crate::__nvf_fast_log_info!("emotes: puppet {reference:08X} plays {} {}{}: {path}{}", CATALOG.get(emote).map_or("?", |c| c.key), phase_name(e.phase), if e.phase == phase::STAY { format!(" {}", e.step) } else { String::new() }, if late { format!(" from {:.2}s (under way)", e.t) } else { String::new() });
             st.puppets.insert(reference, Puppet { key, serial });
         }
     }
@@ -586,7 +586,7 @@ fn puppets(
                 c.play.stop();
             }
         }
-        info!("emotes: puppet {reference:08X} ended emote {}", CATALOG.get(p.key.0 as usize - 1).map_or("?", |c| c.key));
+        crate::__nvf_fast_log_info!("emotes: puppet {reference:08X} ended emote {}", CATALOG.get(p.key.0 as usize - 1).map_or("?", |c| c.key));
     }
 }
 
@@ -595,7 +595,7 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<EmotePlay>, ground: Res<Emot
         return;
     }
     let moved: Vec<String> = ground.moved.iter().map(|(p, dz)| format!("{} {dz:+.1}", p.rsplit('\\').next().unwrap_or(p))).collect();
-    info!("emotes summary: {} started, {} refused; {} clips set on the ground ({} moved: {})", st.started, st.refused, ground.clips.len(), moved.len(), moved.join(", "));
+    crate::__nvf_fast_log_info!("emotes summary: {} started, {} refused; {} clips set on the ground ({} moved: {})", st.started, st.refused, ground.clips.len(), moved.len(), moved.join(", "));
 }
 
 #[cfg(test)]

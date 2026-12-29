@@ -116,14 +116,14 @@ fn shake(
         let d = Vec3::from(feet).distance(Vec3::from(e.point));
         let Some(radius) = felt_radius(e, combat.as_deref().map(|c| &c.forms), sfx.as_deref().map(|s| &s.forms)) else {
             if crate::rumble::explosion(d, 0.0).is_some() && !std::mem::replace(&mut *push_logged, true) {
-                info!("shake: {} {d:.0} units away is a push only (no damage, model or sound): the view stays still", e.explosion);
+                crate::__nvf_fast_log_info!("shake: {} {d:.0} units away is a push only (no damage, model or sound): the view stays still", e.explosion);
             }
             continue;
         };
         let Some(p) = crate::rumble::explosion(d, radius) else { continue };
         let shakes_it = shakes_view(e, *gore);
         if e.gore {
-            info!("shake: a body part's blast {} {d:.0} units away {}", e.explosion, if shakes_it { "shakes the view (Gore Shake on)" } else { "leaves the view still (Gore Shake off)" });
+            crate::__nvf_fast_log_info!("shake: a body part's blast {} {d:.0} units away {}", e.explosion, if shakes_it { "shakes the view (Gore Shake on)" } else { "leaves the view still (Gore Shake off)" });
         }
         if shakes_it {
             shakes.0.push((p.strong, p.secs, p.secs));

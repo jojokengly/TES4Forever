@@ -75,7 +75,7 @@ impl MeleeKnockbackAid {
     /// Log the failure, once; nothing more is pressed.
     pub fn fail(&mut self, why: &str) {
         if self.stage != Stage::Failed {
-            warn!("melee knockback aid: FAIL target={:08X} reason={why}", self.target.0);
+            crate::__nvf_fast_log_warn!("melee knockback aid: FAIL target={:08X} reason={why}", self.target.0);
             self.stage = Stage::Failed;
         }
     }
@@ -83,7 +83,7 @@ impl MeleeKnockbackAid {
     /// What the keys wait for, logged when it changes.
     fn wait_for(&mut self, why: &'static str) {
         if self.told != Some(why) {
-            info!("melee knockback aid: waiting for {why}");
+            crate::__nvf_fast_log_info!("melee knockback aid: waiting for {why}");
             self.told = Some(why);
         }
     }
@@ -114,7 +114,7 @@ pub(super) fn setup(app: &mut App) {
         Ok(aid) => {
             app.insert_resource(aid).add_systems(Update, press.in_set(PlaySet::Input).after(read_controls));
         }
-        Err(e) => warn!("melee knockback aid: FAIL invalid {}: {e}", MeleeKnockbackAid::ENV),
+        Err(e) => crate::__nvf_fast_log_warn!("melee knockback aid: FAIL invalid {}: {e}", MeleeKnockbackAid::ENV),
     }
 }
 
@@ -152,13 +152,13 @@ fn press(
             let playing = *state.get() == PlayState::Playing;
             if playing && !locks.fighting && !control.weapon_out {
                 control.weapon_out = true;
-                info!("melee knockback aid: the weapon drawn");
+                crate::__nvf_fast_log_info!("melee knockback aid: the weapon drawn");
             }
             let gate = keys_gate(playing, locks.fighting, control.lowered, anim.ready, melee, swing.is_some());
             let Err(why) = gate.and(aid.arranged) else {
-                info!("melee knockback aid: ready target={target:08X}");
+                crate::__nvf_fast_log_info!("melee knockback aid: ready target={target:08X}");
                 aim_at_ref(&phys, &mut player, control.crosshair.as_ref(), target);
-                info!("melee knockback aid: Use held");
+                crate::__nvf_fast_log_info!("melee knockback aid: Use held");
                 control.trigger = control.weapon_out;
                 aid.stage = Stage::Holding { since: now };
                 return;
@@ -176,7 +176,7 @@ fn press(
                 aid.fail("a normal swing started instead of a power attack");
             } else if swing == Some(true) {
                 // Not held any more: `read_controls` set the trigger to the real key's state.
-                info!("melee knockback aid: the power swing started, Use let go");
+                crate::__nvf_fast_log_info!("melee knockback aid: the power swing started, Use let go");
                 aid.stage = Stage::Released { since: now };
             } else if now - since > SWING_SECONDS {
                 aid.fail("no power swing started while Use was held");
@@ -188,7 +188,7 @@ fn press(
             [] if now - since > SWING_SECONDS => aid.fail("the swing landed no knockback"),
             [] => {}
             [k] if k.attacker == FormId::PLAYER_REF.0 && k.power => {
-                info!("melee knockback aid: blow={} landed target={target:08X} asked={:.3} units", k.blow, k.distance());
+                crate::__nvf_fast_log_info!("melee knockback aid: blow={} landed target={target:08X} asked={:.3} units", k.blow, k.distance());
                 aid.stage = Stage::Landed;
             }
             _ => aid.fail("the first knockback on the target is not one player power blow"),

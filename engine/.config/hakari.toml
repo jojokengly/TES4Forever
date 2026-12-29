@@ -1,0 +1,50 @@
+hakari-package = "workspace-hack"
+dep-format-version = "4"
+resolver = "2"
+platforms = ["x86_64-pc-windows-msvc"]
+
+[traversal-excludes]
+workspace-members = [
+    "nvf-android",
+    "nvf-shader-tests",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_render",
+    "bevy_transform",
+    "bevy_winit",
+    "naga",
+]
+third-party = [
+    { name = "tracy-client" },
+    { name = "tracy-client-sys" },
+    { name = "tracing-tracy" },
+    { name = "mimalloc" },
+    { name = "libmimalloc-sys" },
+    { name = "bevy_dylib" },
+]
+
+[final-excludes]
+workspace-members = [
+    "nvf-android",
+    "nvf-shader-tests",
+    "bevy_core_pipeline",
+    "bevy_pbr",
+    "bevy_post_process",
+    "bevy_render",
+    "bevy_transform",
+    "bevy_winit",
+    "naga",
+]
+third-party = [
+    { name = "tracy-client" },
+    { name = "tracy-client-sys" },
+    { name = "tracing-tracy" },
+    { name = "mimalloc" },
+    { name = "libmimalloc-sys" },
+    { name = "bevy_dylib" },
+    { name = "bevy" },
+    { name = "bevy_internal" },
+    { name = "bevy_log" },
+    { name = "bevy_diagnostic" },
+]

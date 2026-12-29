@@ -234,16 +234,16 @@ pub fn check_notes(settings: Option<Res<Settings>>) {
     for s in settings.list() {
         if let Some(reason) = note_over_budget(s.note) {
             bad += 1;
-            warn!("settings: note of `{}` over the budget: {reason}", s.key);
+            crate::__nvf_fast_log_warn!("settings: note of `{}` over the budget: {reason}", s.key);
         }
     }
-    info!("settings: {} notes checked, {bad} over the budget ({NOTE_BUDGET} characters)", settings.list().len());
+    crate::__nvf_fast_log_info!("settings: {} notes checked, {bad} over the budget ({NOTE_BUDGET} characters)", settings.list().len());
     let sliders: Vec<&Setting> = settings.list().iter().filter(|s| s.slider.is_some()).collect();
     let few: Vec<&str> = sliders.iter().filter(|s| few_step_slider(s)).map(|s| s.key).collect();
     for k in &few {
-        warn!("settings: `{k}` is a slider of {LIST_MOST} or fewer values: make it a list (docs/design/settings-page.md)");
+        crate::__nvf_fast_log_warn!("settings: `{k}` is a slider of {LIST_MOST} or fewer values: make it a list (docs/design/settings-page.md)");
     }
-    info!("settings: {} sliders checked, {} with {LIST_MOST} or fewer values", sliders.len(), few.len());
+    crate::__nvf_fast_log_info!("settings: {} sliders checked, {} with {LIST_MOST} or fewer values", sliders.len(), few.len());
 }
 
 /// One on/off switch of the settings page.
@@ -485,7 +485,7 @@ impl Settings {
     /// Add a switch, after the last one of its group. A key added twice is kept once.
     pub fn add(&mut self, s: Setting) {
         if self.index(s.key).is_some() {
-            warn!("settings: {} is already listed", s.key);
+            crate::__nvf_fast_log_warn!("settings: {} is already listed", s.key);
             return;
         }
         let at = self.0.iter().rposition(|o| o.group == s.group).map_or(self.0.len(), |i| i + 1);
@@ -844,7 +844,7 @@ pub fn pick_alias(world: &mut World, key: &str, name: &str) -> bool {
         return false;
     }
     if let Some(reason) = (alias.unavailable)(world, name) {
-        info!("settings: {key} {name} not taken: {reason}");
+        crate::__nvf_fast_log_info!("settings: {key} {name} not taken: {reason}");
         return false;
     }
     let rows: Vec<(usize, &'static str, String)> = alias
@@ -859,7 +859,7 @@ pub fn pick_alias(world: &mut World, key: &str, name: &str) -> bool {
     hold_store(world);
     if !(alias.pick)(world, name) {
         release_store(world);
-        warn!("settings: {key} has no such choice");
+        crate::__nvf_fast_log_warn!("settings: {key} has no such choice");
         return false;
     }
     for (i, row, before) in rows {
@@ -867,7 +867,7 @@ pub fn pick_alias(world: &mut World, key: &str, name: &str) -> bool {
         pipeline_change(world, row, now.as_ref() != Some(&before));
         own(world, i);
     }
-    info!("settings: {key} {}", (alias.chosen)(world));
+    crate::__nvf_fast_log_info!("settings: {key} {}", (alias.chosen)(world));
     store(world);
     release_store(world);
     true
@@ -903,7 +903,7 @@ pub fn pick(world: &mut World, i: usize, name: &str) -> bool {
         let listed = names.iter().find(|n| *n == name).or_else(|| names.iter().find(|n| n.eq_ignore_ascii_case(name))).map_or(name, String::as_str);
         if let Some(reason) = settings.choice_unavailable(world, i, listed) {
             let key = settings.list()[i].key;
-            info!("settings: {key} {listed} not taken: {reason}");
+            crate::__nvf_fast_log_info!("settings: {key} {listed} not taken: {reason}");
             return false;
         }
     }
@@ -913,9 +913,9 @@ pub fn pick(world: &mut World, i: usize, name: &str) -> bool {
         let key = settings.list()[i].key;
         let done = pick(world, name);
         if done {
-            info!("settings: {key} {name} (an action; nothing kept)");
+            crate::__nvf_fast_log_info!("settings: {key} {name} (an action; nothing kept)");
         } else {
-            info!("settings: {key} {name} not taken");
+            crate::__nvf_fast_log_info!("settings: {key} {name} not taken");
         }
         return done;
     }
@@ -958,7 +958,7 @@ fn take(world: &mut World, i: usize, apply: impl FnOnce(&mut World) -> bool) -> 
         // What those rows changed before the refusal is still written.
         release_store(world);
         probe(world, s.key, EditPhase::End { applied: false });
-        warn!("settings: {} has no such choice", s.key);
+        crate::__nvf_fast_log_warn!("settings: {} has no such choice", s.key);
         return false;
     }
     pipeline_change(world, s.key, (c.save)(world) != before);
@@ -967,10 +967,10 @@ fn take(world: &mut World, i: usize, apply: impl FnOnce(&mut World) -> bool) -> 
         // Chosen again while waiting: the one before the first goes back.
         let before = world.get_resource::<PendingKeep>().filter(|p| p.row == i).map_or(before, |p| p.before.clone());
         let since = world.get_resource::<Time<Real>>().map_or(0.0, |t| t.elapsed_secs_f64());
-        info!("settings: {} {name}, until kept (back in {KEEP_SECS:.0} s)", s.key);
+        crate::__nvf_fast_log_info!("settings: {} {name}, until kept (back in {KEEP_SECS:.0} s)", s.key);
         world.insert_resource(PendingKeep { row: i, before, since });
     } else {
-        info!("settings: {} {name}", s.key);
+        crate::__nvf_fast_log_info!("settings: {} {name}", s.key);
         own(world, i);
     }
     store(world);
@@ -984,7 +984,7 @@ pub fn keep(world: &mut World) {
     let Some(p) = world.remove_resource::<PendingKeep>() else { return };
     own(world, p.row);
     let key = world.resource::<Settings>().list().get(p.row).map_or("", |s| s.key);
-    info!("settings: {key} kept");
+    crate::__nvf_fast_log_info!("settings: {key} kept");
     store(world);
 }
 
@@ -996,7 +996,7 @@ pub fn revert(world: &mut World) {
     let before = (c.save)(world);
     (c.load)(world, &p.before);
     pipeline_change(world, s.key, (c.save)(world) != before);
-    info!("settings: {} back to {} (not kept)", s.key, (c.chosen)(world));
+    crate::__nvf_fast_log_info!("settings: {} back to {} (not kept)", s.key, (c.chosen)(world));
     store(world);
 }
 
@@ -1020,7 +1020,7 @@ pub fn flip(world: &mut World, i: usize) -> Option<bool> {
     probe(world, s.key, EditPhase::Begin);
     (s.set)(world, on);
     pipeline_change(world, s.key, (s.get)(world) == on);
-    info!("settings: {} {}", s.key, if on { "on" } else { "off" });
+    crate::__nvf_fast_log_info!("settings: {} {}", s.key, if on { "on" } else { "off" });
     own(world, i);
     store(world);
     probe(world, s.key, EditPhase::End { applied: true });
@@ -1049,7 +1049,7 @@ pub fn set_slider(world: &mut World, i: usize, v: f32) -> Option<f32> {
         probe(world, s.key, EditPhase::Begin);
         (slider.set)(world, v);
         pipeline_change(world, s.key, (slider.get)(world) != before);
-        info!("settings: {} {}", s.key, slider.text(v));
+        crate::__nvf_fast_log_info!("settings: {} {}", s.key, slider.text(v));
         own(world, i);
         store(world);
         probe(world, s.key, EditPhase::End { applied: true });
@@ -1191,7 +1191,7 @@ pub fn texts_now(world: &World) -> Vec<(&'static str, String)> {
 /// (`crate::smooth_terrain`): before the first cell loads, for drawing and collision alike.
 pub fn fix_smooth_terrain() {
     crate::smooth_terrain::fix();
-    info!("{}", crate::smooth_terrain::describe());
+    crate::__nvf_fast_log_info!("{}", crate::smooth_terrain::describe());
 }
 
 /// The UI scale is fixed for the run once the INI is read (`crate::interface::fix_ui_scale`);
@@ -1273,7 +1273,7 @@ pub fn apply_stored(world: &mut World) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
         Err(e) => {
-            warn!("settings: {} not read: {e}", path.display());
+            crate::__nvf_fast_log_warn!("settings: {} not read: {e}", path.display());
             return;
         }
     };
@@ -1307,12 +1307,12 @@ pub fn apply_stored(world: &mut World) {
             listed += 1;
             kept += 1;
             kept_rows.push((i, v.to_string()));
-            info!("settings: {key} kept at {} as {f} on the command line set it; [{SECTION}] {key}={v} of {} is not applied in a test run", (c.chosen)(world), path.display());
+            crate::__nvf_fast_log_info!("settings: {key} kept at {} as {f} on the command line set it; [{SECTION}] {key}={v} of {} is not applied in a test run", (c.chosen)(world), path.display());
         } else if (c.load)(world, v) {
             listed += 1;
             changed.push(format!("{key} {}", (c.chosen)(world)));
             if let Some(f) = flags {
-                warn!("settings: [{SECTION}] {key}={v} of {} overrides {f} on the command line: {key} {}", path.display(), (c.chosen)(world));
+                crate::__nvf_fast_log_warn!("settings: [{SECTION}] {key}={v} of {} overrides {f} on the command line: {key} {}", path.display(), (c.chosen)(world));
             }
         } else {
             bad.push(format!("{key}={v}"));
@@ -1332,24 +1332,24 @@ pub fn apply_stored(world: &mut World) {
         if let Some(f) = given.keeping(s.switches) {
             kept += 1;
             kept_rows.push((i, s.stored_text(v)));
-            info!("settings: {} kept at {} as {f} on the command line set it; [{SECTION}] {}={} of {} is not applied in a test run", s.key, shown(&s, now), s.key, s.stored_text(v), path.display());
+            crate::__nvf_fast_log_info!("settings: {} kept at {} as {f} on the command line set it; [{SECTION}] {}={} of {} is not applied in a test run", s.key, shown(&s, now), s.key, s.stored_text(v), path.display());
             continue;
         }
         s.put(world, v);
         changed.push(format!("{} {}", s.key, shown(&s, v)));
         if let Some(f) = flags {
-            warn!("settings: [{SECTION}] {}={} of {} overrides {f} on the command line: {} {}", s.key, s.stored_text(v), path.display(), s.key, shown(&s, v));
+            crate::__nvf_fast_log_warn!("settings: [{SECTION}] {}={} of {} overrides {f} on the command line: {} {}", s.key, s.stored_text(v), path.display(), s.key, shown(&s, v));
         }
     }
     if !kept_rows.is_empty() {
         world.insert_resource(KeptRows(kept_rows));
     }
     for b in &bad {
-        warn!("settings: [{SECTION}] {b} in {} is not 1 or 0 (a slider's: a number, a list's: one of its choices); left as it is", path.display());
+        crate::__nvf_fast_log_warn!("settings: [{SECTION}] {b} in {} is not 1 or 0 (a slider's: a number, a list's: one of its choices); left as it is", path.display());
     }
     let what = if changed.is_empty() { String::new() } else { format!(": {}", changed.join(", ")) };
     let kept = if kept == 0 { String::new() } else { format!(", {kept} kept as the command line set them") };
-    info!("settings: {} of {} switch(es) read from {}, {} changed{what}{kept}", found.len() + listed, list.len(), path.display(), changed.len());
+    crate::__nvf_fast_log_info!("settings: {} of {} switch(es) read from {}, {} changed{what}{kept}", found.len() + listed, list.len(), path.display(), changed.len());
 }
 
 /// Rows set inside another row's change (a preset's rows, an older list's rows) ask for
@@ -1411,8 +1411,8 @@ fn store_now(world: &World) {
         attempts.0.fetch_add(1, Relaxed);
     }
     match write(&path, &states) {
-        Ok(()) => debug!("settings: {} switch(es) written to {}", states.len(), path.display()),
-        Err(e) => warn!("settings: not saved: {e}"),
+        Ok(()) => crate::__nvf_fast_log_debug!("settings: {} switch(es) written to {}", states.len(), path.display()),
+        Err(e) => crate::__nvf_fast_log_warn!("settings: not saved: {e}"),
     }
 }
 

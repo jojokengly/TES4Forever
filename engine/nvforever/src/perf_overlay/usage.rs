@@ -282,21 +282,21 @@ pub fn start() -> Arc<Shared> {
     {
         let s = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("fps-usage".into()).spawn(move || windows::run(&s)) {
-            bevy::log::warn!("fps counter: no CPU/GPU usage thread: {e}");
+            crate::__nvf_fast_log_warn!("fps counter: no CPU/GPU usage thread: {e}");
         }
     }
     #[cfg(target_os = "linux")]
     {
         let s = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("fps-usage".into()).spawn(move || linux::run(&s)) {
-            bevy::log::warn!("fps counter: no CPU/GPU usage thread: {e}");
+            crate::__nvf_fast_log_warn!("fps counter: no CPU/GPU usage thread: {e}");
         }
     }
     #[cfg(target_os = "android")]
     {
         let s = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("fps-usage".into()).spawn(move || android::run(&s)) {
-            bevy::log::warn!("fps counter: no CPU/GPU usage thread: {e}");
+            crate::__nvf_fast_log_warn!("fps counter: no CPU/GPU usage thread: {e}");
         }
     }
     // macOS: Mach, libproc and IOKit readings (`macos`).
@@ -304,7 +304,7 @@ pub fn start() -> Arc<Shared> {
     {
         let s = shared.clone();
         if let Err(e) = std::thread::Builder::new().name("fps-usage".into()).spawn(move || macos::run(&s)) {
-            bevy::log::warn!("fps counter: no CPU/GPU usage thread: {e}");
+            crate::__nvf_fast_log_warn!("fps counter: no CPU/GPU usage thread: {e}");
         }
     }
     shared
@@ -341,9 +341,9 @@ mod windows {
         let mut src =
             Counters { cpu: Counter::open(&["\\Processor Information(_Total)\\% Processor Utility", "\\Processor(_Total)\\% Processor Time"]), gpu: Counter::open(&["\\GPU Engine(*)\\Utilization Percentage"]), start: Instant::now() };
         if src.cpu.is_none() && src.gpu.is_none() {
-            bevy::log::warn!("fps counter: no performance counters, CPU/GPU use Not available");
+            crate::__nvf_fast_log_warn!("fps counter: no performance counters, CPU/GPU use Not available");
         } else {
-            bevy::log::info!("fps counter: usage counters cpu {} gpu {}", src.cpu.is_some(), src.gpu.is_some());
+            crate::__nvf_fast_log_info!("fps counter: usage counters cpu {} gpu {}", src.cpu.is_some(), src.gpu.is_some());
         }
         let mut baselines = Baselines::default();
         loop {
@@ -635,9 +635,9 @@ mod macos {
         let cpu_ok = cpu_ticks().is_some();
         let gpu_ok = src.gpu.as_ref().and_then(Gpu::read).is_some();
         if cpu_ok || gpu_ok {
-            bevy::log::info!("fps counter: usage sources cpu {} (host_statistics) gpu {} (IOAccelerator Device Utilization %)", cpu_ok, gpu_ok);
+            crate::__nvf_fast_log_info!("fps counter: usage sources cpu {} (host_statistics) gpu {} (IOAccelerator Device Utilization %)", cpu_ok, gpu_ok);
         } else {
-            bevy::log::warn!("fps counter: no CPU or GPU source, CPU/GPU use Not available");
+            crate::__nvf_fast_log_warn!("fps counter: no CPU or GPU source, CPU/GPU use Not available");
         }
         let mut baselines = Baselines::default();
         loop {
@@ -762,9 +762,9 @@ mod linux {
     pub fn run(shared: &Shared) {
         let mut src = Counters { cpu: None, gpu: None, start: Instant::now() };
         if fs::read_to_string("/proc/stat").ok().and_then(|s| cpu_ticks(&s)).is_some() {
-            bevy::log::info!("fps counter: CPU source /proc/stat");
+            crate::__nvf_fast_log_info!("fps counter: CPU source /proc/stat");
         } else {
-            bevy::log::warn!("fps counter: CPU source Not available");
+            crate::__nvf_fast_log_warn!("fps counter: CPU source Not available");
         }
         let mut baselines = Baselines::default();
         loop {
@@ -816,14 +816,14 @@ mod linux {
                 match kind {
                     GpuKind::Nvml => {
                         if let Some(reader) = Nvml::open() {
-                            bevy::log::info!("fps counter: GPU source NVML (whole device)");
+                            crate::__nvf_fast_log_info!("fps counter: GPU source NVML (whole device)");
                             return Self::Nvml(reader);
                         }
                     }
                     GpuKind::Amdgpu => {
                         let cards = gpu_cards();
                         if amdgpu_read(&cards).is_some() {
-                            bevy::log::info!("fps counter: GPU source amdgpu gpu_busy_percent (whole device)");
+                            crate::__nvf_fast_log_info!("fps counter: GPU source amdgpu gpu_busy_percent (whole device)");
                             return Self::Amdgpu(cards);
                         }
                     }
@@ -831,9 +831,9 @@ mod linux {
                 }
             }
             if fdinfo().iter().any(|text| DrmUsage::supports(text)) {
-                bevy::log::info!("fps counter: GPU source DRM fdinfo (game)");
+                crate::__nvf_fast_log_info!("fps counter: GPU source DRM fdinfo (game)");
             } else {
-                bevy::log::warn!("fps counter: GPU source Not available; retrying DRM fdinfo (game)");
+                crate::__nvf_fast_log_warn!("fps counter: GPU source Not available; retrying DRM fdinfo (game)");
             }
             Self::Drm(DrmUsage::default())
         }

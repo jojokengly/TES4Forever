@@ -153,9 +153,9 @@ fn drive(
                                     st.injected += 1;
                                     st.healed += after - before;
                                     let speed = lo.map_or(0.0, |l| l.velocity[0].hypot(l.velocity[1]));
-                                    info!("npc stimpak: {name} {me:08X} injects {}: health {before:.0} -> {after:.0}, moving at {speed:.0} units/s", g.data.name(u.item));
+                                    crate::__nvf_fast_log_info!("npc stimpak: {name} {me:08X} injects {}: health {before:.0} -> {after:.0}, moving at {speed:.0} units/s", g.data.name(u.item));
                                 }
-                                None => info!("npc stimpak: {name} {me:08X} no longer carries {} or cannot use it", g.data.name(u.item)),
+                                None => crate::__nvf_fast_log_info!("npc stimpak: {name} {me:08X} no longer carries {} or cannot use it", g.data.name(u.item)),
                             }
                         }
                         if p.play.ended() {
@@ -166,7 +166,7 @@ fn drive(
                     None if u.seen || u.waited >= START_FRAMES => {
                         if g.npc_stimpaks.using.get(&a).is_some_and(|x| !x.injected) {
                             st.stopped += 1;
-                            info!("npc stimpak: {name} {me:08X} stopped before the injection: {} not used", g.data.name(u.item));
+                            crate::__nvf_fast_log_info!("npc stimpak: {name} {me:08X} stopped before the injection: {} not used", g.data.name(u.item));
                         }
                         g.end_stimpak(a);
                         st.using.remove(&me);
@@ -179,7 +179,7 @@ fn drive(
             let free = !staggered && !fighters.busy(me) && shown.is_none_or(|p| p.play.ended() || gives_way(p.source));
             let Some((item, idle_form)) = g.stimpak_wanted(a, free) else { continue };
             let (health, max) = g.health_of(a);
-            info!("npc stimpak: {} {me:08X} uses {} (health {health:.0}/{max:.0}): {}", g.data.name(a), g.data.name(item), g.data.name(idle_form));
+            crate::__nvf_fast_log_info!("npc stimpak: {} {me:08X} uses {} (health {health:.0}/{max:.0}): {}", g.data.name(a), g.data.name(item), g.data.name(idle_form));
             g.begin_stimpak(a, item, idle_form);
             st.started += 1;
             st.using.insert(me, Using { idle: idle_form.0, item, seen: false, waited: 0 });
@@ -193,7 +193,7 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<NpcStimpaks>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!("npc stimpaks summary: {} stimpak idles started, {} injected ({:.0} health restored), {} stopped before the injection", st.started, st.injected, st.healed, st.stopped);
+    crate::__nvf_fast_log_info!("npc stimpaks summary: {} stimpak idles started, {} injected ({:.0} health restored), {} stopped before the injection", st.started, st.injected, st.healed, st.stopped);
 }
 
 #[cfg(test)]

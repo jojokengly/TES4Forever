@@ -94,9 +94,9 @@ fn watch(time: Res<Time>, state: Res<State<PlayState>>, script: Option<Res<Scrip
     };
     let playing = *state.get() == PlayState::Playing && !g.in_menu();
     match after.step(fighting, if playing { time.delta_secs() } else { 0.0 }) {
-        Some(Change::Started) => info!("after combat: in a fight, boxes wait"),
-        Some(Change::Over) => info!("after combat: the fight is over"),
-        Some(Change::Settled) => info!("after combat: settled, boxes may come up ({AFTER_COMBAT_DELAY:.1} s of play after the fight)"),
+        Some(Change::Started) => crate::__nvf_fast_log_info!("after combat: in a fight, boxes wait"),
+        Some(Change::Over) => crate::__nvf_fast_log_info!("after combat: the fight is over"),
+        Some(Change::Settled) => crate::__nvf_fast_log_info!("after combat: settled, boxes may come up ({AFTER_COMBAT_DELAY:.1} s of play after the fight)"),
         None => {}
     }
 }

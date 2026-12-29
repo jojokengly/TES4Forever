@@ -28,8 +28,7 @@ use bevy::render::render_resource::binding_types::{
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries,
     CachedComputePipelineId, ComputePassDescriptor, ComputePipelineDescriptor, Extent3d,
-    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat,
+    FilterMode, PipelineCache, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, StorageTextureAccess, TextureDescriptor, TextureDimension, TextureFormat,
     TextureSampleType, TextureUsages, TextureView, TextureViewDescriptor, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue};
@@ -69,30 +68,7 @@ pub fn shader_in_place() -> bool {
     PATCH_STATE.load(Ordering::Relaxed) == PATCH_IN_PLACE
 }
 
-/// Uniform uploaded for both the compute pass (`physical_aerial_lut.wesl`) and fragment/cloud
-/// readers (`physical_aerial.wesl`, `medium_trace.wesl`). Layout: 224 bytes (std140).
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-pub struct PhysicalAerialUniform {
-    pub world_from_clip: Mat4,
-    pub unjittered_clip_from_world: Mat4,
-    pub sun_dir: Vec4,
-    /// x: the march's farthest distance (game units); y: km per game unit
-    /// ([`effective_km_per_unit`]); z: physical weight [0, 1]; w: weather fog alpha. The LUT
-    /// shader uses y both for each step's optical length and for the sampled position along the
-    /// ray (`mid_km`, hence the altitude and density profile), holding y at least `1e-7`.
-    pub params: Vec4,
-    pub weather_fog: Vec4,
-    pub weather_range: Vec4,
-    /// x: overcast [0, 1], y: rain/precip [0, 1], z: mist extinction (km^-1), w: mist scale height (km).
-    pub mist: Vec4,
-    /// A visual preset's sky terms (`tone_presets.rs`): x its lighting `sky` multiplier for the
-    /// time of day outdoors, y its atmosphere `sky_saturation` (both 1 unchanged); z the twilight
-    /// gate's lower edge for the half of the day (sky.rs `SkyState::twilight_gate_low`, #8403;
-    /// not a preset term, carried in a spare component); w unused. The LUT shader grades the
-    /// air's light by x and y as sky.rs grades the fog colour it replaces
-    /// (`apply_sky_color_preset`); the transmittance is left as it is.
-    pub preset: Vec4,
-}
+pub use nvf_shader_types::PhysicalAerialUniform;
 
 /// The main world's side of the LUT: `active` outdoors under Physical lighting with the
 /// atmosphere LUT and the camera's atmospheric fog (cloud_archetypes.rs `CloudMarch` reads it:
@@ -162,13 +138,13 @@ fn patch_pbr_functions(
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!("{PBR_FUNCTIONS}: not WESL; physical aerial perspective LUT disabled");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: not WESL; physical aerial perspective LUT disabled");
         PATCH_STATE.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };
     let source = crate::lights::unix_lines(source);
     let Some(patched) = aerial_lut_patched(&source) else {
-        warn!("{PBR_FUNCTIONS}: aerial anchor not found; physical aerial perspective LUT disabled");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: aerial anchor not found; physical aerial perspective LUT disabled");
         PATCH_STATE.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };

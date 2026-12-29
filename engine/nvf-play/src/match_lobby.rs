@@ -282,7 +282,7 @@ fn prompt(keys: crate::bindings::ModeInput, state: Res<State<PlayState>>, tables
     inv.answered.retain(|a| found.is_none_or(|f| f.0 != a.0 || f.1 != a.1) || t.view(a.0).is_some());
     if found != inv.shown {
         if let Some((p, _, g, m, s)) = found {
-            info!("match lobby: {} ({s:?})", invite_line(&t.name(p), g, m));
+            crate::__nvf_fast_log_info!("match lobby: {} ({s:?})", invite_line(&t.name(p), g, m));
         }
         inv.shown = found;
     }
@@ -297,7 +297,7 @@ fn prompt(keys: crate::bindings::ModeInput, state: Res<State<PlayState>>, tables
     if yes || keys.just_pressed(crate::bindings::Control::Decline) {
         if let Some(b) = answer_blob(g, yes) {
             t.send(table, g, b);
-            info!("match lobby: {} {}'s invitation", if yes { "accepted" } else { "declined" }, t.name(p));
+            crate::__nvf_fast_log_info!("match lobby: {} {}'s invitation", if yes { "accepted" } else { "declined" }, t.name(p));
         }
         inv.answered.push((p, table));
         inv.shown = None;
@@ -432,7 +432,7 @@ fn draw_waiting(
         crate::weapon_wheel::draw::text(r, &kit.large, tr("Waiting for all players..."), cx, y, 0, bright);
         crate::weapon_wheel::draw::text(r, &kit.small, &who, cx, y + kit.large.font.size + 2.0, 0, bright.with_alpha(0.75));
     });
-    info!("match lobby: waiting screen ({who})");
+    crate::__nvf_fast_log_info!("match lobby: waiting screen ({who})");
 }
 
 // ---- the table script's hold on the controls ------------------------------------------
@@ -505,7 +505,7 @@ fn release_table_hold(
     if !crate::coop_tables::native_on(tables.as_deref(), extra.as_deref()) {
         activated.clear();
         if screens.0 .0.is_some() || screens.1 .0.is_some() || screens.2 .0.is_some() {
-            info!("match lobby: the co-op session or the extra games ended: the table screen is closed");
+            crate::__nvf_fast_log_info!("match lobby: the co-op session or the extra games ended: the table screen is closed");
             (screens.0 .0, screens.1 .0, screens.2 .0) = (None, None, None);
         }
         *held = None;
@@ -517,7 +517,7 @@ fn release_table_hold(
     // A screen the game has left behind (the state is back to play): closed, or the player
     // would stand in front of keys nothing reads.
     if orphaned(&mut stuck, open, *state.get() == PlayState::Menu, now) {
-        warn!("match lobby: a table screen was left open outside the menu state: closed");
+        crate::__nvf_fast_log_warn!("match lobby: a table screen was left open outside the menu state: closed");
         (screens.0 .0, screens.1 .0, screens.2 .0) = (None, None, None);
         open = false;
     }
@@ -529,7 +529,7 @@ fn release_table_hold(
     let Some(g) = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &mut rt.game) else { return };
     let story = g.story_locked;
     if g.player.release_controls_of(fnv_sim::FormId(r), &story) {
-        info!("match lobby: the table 0x{r:08X}'s hold on the controls is given back");
+        crate::__nvf_fast_log_info!("match lobby: the table 0x{r:08X}'s hold on the controls is given back");
     }
 }
 

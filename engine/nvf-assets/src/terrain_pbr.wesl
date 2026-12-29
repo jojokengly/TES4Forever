@@ -36,7 +36,8 @@ import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex
 // of its own). Call it where every fragment of the quad still runs (before any discard or
 // branch): screen derivatives.
 fn terrain_footprint(world: vec4<f32>, world_normal: vec3<f32>, repeat: f32, uv_transform: mat3x3<f32>) -> TerrainFootprint {
-    let uv = (uv_transform * vec3(terrain_slope_uv(world.xyz, world_normal, repeat), 1.0)).xy;
+    @if(TERRAIN_PLANAR_LAND) let uv = (uv_transform * vec3(terrain_world_uv(world.xyz, repeat), 1.0)).xy;
+    @if(!TERRAIN_PLANAR_LAND) let uv = (uv_transform * vec3(terrain_slope_uv(world.xyz, world_normal, repeat), 1.0)).xy;
     let mip_scale = exp2(view.mip_bias);
     return TerrainFootprint(uv, dpdx(uv) * mip_scale, dpdy(uv) * mip_scale);
 }

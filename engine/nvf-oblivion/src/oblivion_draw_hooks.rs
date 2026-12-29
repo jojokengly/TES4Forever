@@ -10,6 +10,8 @@ use nvf_play::{PlaySet, PlayState};
 pub(crate) use dialogue_hook::live_oblivion_disposition;
 
 pub(crate) fn install(app: &mut App) {
+    app.init_resource::<crate::oblivion_menu::style::OblivionUiKit>()
+        .init_resource::<crate::oblivion_menu::assets::OblivionBsaAssets>();
     app.add_systems(
         Update,
         (
@@ -49,9 +51,10 @@ pub(crate) fn install(app: &mut App) {
     );
 }
 
-mod book_hook {
+pub(crate) mod book_hook {
     use bevy::image::CompressedImageFormatSupport;
     use bevy::prelude::*;
+    use bevy::window::PrimaryWindow;
     use fnv_game::game::{menus, OpenBook};
     use nvf_assets::GameData;
     use nvf_play::book_menu::{parse_book_text, BookButton, BookMenuRoot, BookView};
@@ -59,24 +62,41 @@ mod book_hook {
     use nvf_play::ui_pointer::Button;
     use std::sync::Arc;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ShownBookState {
+    serial: u64,
+    page: usize,
+    total_pages: usize,
+    layout_chars: usize,
+    layout_lines: usize,
+}
+
 /// Oblivion-mode BSA Book & Scroll parchment reader (leaves FNV `draw` untouched).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_oblivion(
+pub(crate) fn draw_oblivion(
     mut commands: Commands,
     script: Res<ScriptState>,
     mut view: ResMut<BookView>,
     roots: Query<Entity, With<BookMenuRoot>>,
+    windows: Query<&Window, With<PrimaryWindow>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
-    mut shown: Local<Option<(u64, usize)>>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
+    mut shown: Local<Option<ShownBookState>>,
 ) {
     use crate::oblivion_menu::assets::paths;
     use crate::oblivion_menu::style::{body_text, BACKDROP_SCRIM, INK_DARK};
     use crate::oblivion_menu::submenus::{
-        spawn_book_reader_bsa, spawn_bsa_bg_or_load, BookReaderView,
+        paginate_scroll_pages, scroll_layout_metrics, spawn_book_reader_bsa_with_actions,
+        spawn_bsa_bg_or_load, BookReaderView, SCROLL_SCRIPT_FONT_SIZE,
     };
 
     let open: Option<&Arc<OpenBook>> = script
@@ -95,7 +115,27 @@ pub(super) fn draw_oblivion(
         return;
     };
 
-    let book_changed = shown.is_none_or(|(s, _)| s != book.serial);
+    let (layout_chars, layout_lines) = if book.is_scroll {
+        let (vp_w, vp_h) = windows
+            .iter()
+            .next()
+            .map_or((1280.0, 720.0), |w| (w.width(), w.height()));
+        scroll_layout_metrics(vp_w, vp_h, SCROLL_SCRIPT_FONT_SIZE)
+    } else {
+        (520usize, 0usize)
+    };
+    let book_changed = shown.is_none_or(|s| s.serial != book.serial);
+    if !book_changed
+        && !roots.is_empty()
+        && shown.is_some_and(|s| {
+            s.page == view.page
+                && s.layout_chars == layout_chars
+                && s.layout_lines == layout_lines
+        })
+    {
+        return;
+    }
+
     let step = if book.is_scroll { 1 } else { 2 };
     let cleaned = parse_book_text(&book.text);
     let body = if cleaned.is_empty() {
@@ -103,18 +143,25 @@ pub(super) fn draw_oblivion(
     } else {
         cleaned
     };
-    let chars_per_page = if book.is_scroll { 950 } else { 520 };
-    let mut pages: Vec<String> = Vec::new();
-    let mut cur = String::new();
-    for word in body.split_inclusive(|c: char| c.is_whitespace()) {
-        if !cur.is_empty() && cur.len() + word.len() > chars_per_page {
-            pages.push(std::mem::take(&mut cur));
+    let pages: Vec<String> = if book.is_scroll {
+        // Single unified line-window model for rolled scrolls computed from actual window
+        // dimensions and script font metrics so every wrapped line up to the final line is
+        // reachable via Next/Prev/wheel without skipping or clipping.
+        paginate_scroll_pages(&body, layout_lines, layout_chars)
+    } else {
+        let mut out: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        for word in body.split_inclusive(|c: char| c.is_whitespace()) {
+            if !cur.is_empty() && cur.len() + word.len() > layout_chars {
+                out.push(std::mem::take(&mut cur));
+            }
+            cur.push_str(word);
         }
-        cur.push_str(word);
-    }
-    if !cur.is_empty() || pages.is_empty() {
-        pages.push(cur);
-    }
+        if !cur.is_empty() || out.is_empty() {
+            out.push(cur);
+        }
+        out
+    };
     if book_changed {
         view.active_serial = Some(book.serial);
         view.page = 0;
@@ -127,7 +174,13 @@ pub(super) fn draw_oblivion(
         view.page = max_page;
     }
 
-    let now = Some((book.serial, view.page));
+    let now = Some(ShownBookState {
+        serial: book.serial,
+        page: view.page,
+        total_pages: pages.len(),
+        layout_chars,
+        layout_lines,
+    });
     if now == *shown && !roots.is_empty() {
         return;
     }
@@ -136,6 +189,8 @@ pub(super) fn draw_oblivion(
         commands.entity(e).despawn();
     }
 
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     for tex in [
@@ -155,6 +210,8 @@ pub(super) fn draw_oblivion(
         is_scroll: book.is_scroll,
         pages,
         current_page: view.page,
+        scroll_line: 0,
+        can_take: book.can_take,
     };
     let can_take = book.can_take;
     let can_prev = view.can_prev();
@@ -180,7 +237,16 @@ pub(super) fn draw_oblivion(
             Name::new("Oblivion real-BSA book/scroll reader"),
         ))
         .with_children(|root| {
-            spawn_book_reader_bsa(root, kit_ref, bsa_ref, &reader_view);
+            spawn_book_reader_bsa_with_actions(
+                root,
+                kit_ref,
+                bsa_ref,
+                &reader_view,
+                can_prev.then_some(BookButton::Previous),
+                can_next.then_some(BookButton::Next),
+                can_take.then_some(BookButton::Take),
+                Some(BookButton::Close),
+            );
             root.spawn(Node {
                 flex_direction: FlexDirection::Row,
                 column_gap: Val::Px(10.0),
@@ -267,7 +333,6 @@ mod chargen_hook {
     use bevy::prelude::*;
     use nvf_assets::GameData;
     use nvf_play::chargen::{
-        canonical_oblivion_birthsigns, canonical_oblivion_classes, canonical_oblivion_races,
         with_game, ChargenMenus, ChargenRoot, OpenMenu,
     };
     use nvf_play::script::ScriptState;
@@ -344,15 +409,21 @@ pub(super) fn draw_oblivion_chargen(
     mut st: ResMut<ChargenMenus>,
     roots: Query<Entity, With<ChargenRoot>>,
     mut hud_view: Option<ResMut<nvf_play::hud::HudView>>,
-    data: Option<Res<GameData>>,
+    (data, play_world): (Option<Res<GameData>>, Option<Res<nvf_play::PlayWorld>>),
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
 ) {
     use crate::oblivion_menu::style::BACKDROP_SCRIM;
     use crate::oblivion_menu::submenus::{
-        spawn_chargen_panel_bsa, spawn_text_input_bsa, ChargenCardView, TextInputView,
+        spawn_text_input_bsa, ChargenCardView, TextInputView,
     };
 
     if let Some(ctrl) = control.as_deref_mut() {
@@ -427,6 +498,8 @@ pub(super) fn draw_oblivion_chargen(
         return;
     };
 
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     let kit_ref = &*kit;
@@ -459,6 +532,25 @@ pub(super) fn draw_oblivion_chargen(
         }
         OpenMenu::Oblivion(m) => {
             let sel_race = m.races.get(m.selected_race);
+            let sel_birthsign = m.birthsigns.get(m.selected_birthsign);
+            let (race_description, race_linked_spells) = play_world
+                .as_deref()
+                .zip(sel_race)
+                .map_or((None, Vec::new()), |(pw, r)| {
+                    crate::oblivion_menu::submenus::read_record_description_and_spells(
+                        pw.0.lo,
+                        r.form_id,
+                    )
+                });
+            let (birthsign_description, birthsign_linked_spells) = play_world
+                .as_deref()
+                .zip(sel_birthsign)
+                .map_or((None, Vec::new()), |(pw, b)| {
+                    crate::oblivion_menu::submenus::read_record_description_and_spells(
+                        pw.0.lo,
+                        b.form_id,
+                    )
+                });
             let hair_name = m
                 .hair_options
                 .get(m.hair_idx)
@@ -473,7 +565,18 @@ pub(super) fn draw_oblivion_chargen(
             for (dst, &src) in face_sliders_pct.iter_mut().zip(m.face_sliders.iter()) {
                 *dst = (src * 100.0).round().clamp(-100.0, 100.0) as i16;
             }
+            let specialization_icons = crate::oblivion_menu::submenus::resolve_specialization_icons(&m.classes);
             let view = ChargenCardView {
+                selected_class_details: m.classes.get(m.selected_class).cloned(),
+                race_description: race_description
+                    .unwrap_or_else(|| sel_race.map(|r| r.description.clone()).unwrap_or_default()),
+                sign_description: birthsign_description.unwrap_or_else(|| {
+                    sel_birthsign
+                        .map(|s| s.description.clone())
+                        .unwrap_or_default()
+                }),
+                sign_icon: sel_birthsign.and_then(|s| s.icon.clone()),
+                specialization_icons,
                 draft: m.draft.clone(),
                 player_name: m.player_name.clone(),
                 female: m.female,
@@ -490,18 +593,17 @@ pub(super) fn draw_oblivion_chargen(
                 eye_name,
                 face_sliders_pct,
                 race_attributes: sel_race
-                    .map_or([40, 40, 40, 40, 40, 40, 40, 50], |r| r.base_attributes),
+                    .map_or([0; 8], |r| if m.female { r.female_attributes } else { r.base_attributes }),
                 magicka_bonus: sel_race.map_or(0, |r| r.magicka_bonus.round() as i32),
+                race_linked_spells,
+                birthsign_linked_spells,
             };
             let menu_label = match m.kind {
                 fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu => "Race",
                 fnv_game::oblivion_chargen::OblivionMenuKind::ClassMenu => preview.0.as_deref().unwrap_or("Class"),
                 fnv_game::oblivion_chargen::OblivionMenuKind::BirthsignMenu => "Birthsign",
-                fnv_game::oblivion_chargen::OblivionMenuKind::SewerExitReview => "Sewer Exit Review",
                 _ => "Character Chronicle",
             };
-            let sewer_cursor = (m.kind == fnv_game::oblivion_chargen::OblivionMenuKind::SewerExitReview)
-                .then_some(m.sewer_choice_idx);
             let race = menu_label == "Race";
             commands
                 .spawn((
@@ -525,45 +627,10 @@ pub(super) fn draw_oblivion_chargen(
                         bsa_ref,
                         &view,
                         Some(menu_label),
-                        sewer_cursor,
                     );
                 });
         }
-        _ => {
-            let races = canonical_oblivion_races();
-            let classes = canonical_oblivion_classes();
-            let birthsigns = canonical_oblivion_birthsigns();
-            let view = ChargenCardView {
-                draft: None,
-                player_name: "Prisoner".into(),
-                female: false,
-                races: races.into_iter().map(|r| r.name).collect(),
-                classes: classes.into_iter().map(|c| c.name).collect(),
-                birthsigns: birthsigns.into_iter().map(|b| b.name).collect(),
-                selected_race: 0,
-                selected_class: 0,
-                selected_birthsign: 0,
-                ..Default::default()
-            };
-            commands
-                .spawn((
-                    ChargenRoot,
-                    Node {
-                        position_type: PositionType::Absolute,
-                        width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    BackgroundColor(BACKDROP_SCRIM),
-                    GlobalZIndex(nvf_play::interface::TOP_MENU_Z),
-                    Name::new("Oblivion real-BSA chargen"),
-                ))
-                .with_children(|r| {
-                    spawn_chargen_panel_bsa(r, kit_ref, bsa_ref, &view);
-                });
-        }
+        _ => {}
     }
 }
 }
@@ -584,8 +651,14 @@ pub(super) fn draw_oblivion(
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
 ) {
     use crate::oblivion_menu::{
         assets::{paths, spawn_bsa_nine_slice},
@@ -609,6 +682,8 @@ pub(super) fn draw_oblivion(
         st.clear_hits();
         return;
     };
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     let kit_ref = &*kit;
@@ -695,10 +770,30 @@ pub(super) fn draw_oblivion(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<crate::oblivion_menu::submenus::OblivionDialogueRoot>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
     mut last_key: Local<Option<(MenuView, usize, u8, u8)>>,
+    mut screen: Local<Option<nvf_play::dialogue::ListId>>,
+    mut topics: Query<(&crate::oblivion_menu::submenus::TopicRow, &mut Node)>,
+    mut thumb: Query<&mut Node, (With<crate::oblivion_menu::submenus::TopicThumb>, Without<crate::oblivion_menu::submenus::TopicRow>)>,
+    mut ink: Query<(&crate::oblivion_menu::submenus::TopicInk, &mut crate::oblivion_menu::style::SerifLabel)>,
 ) {
+    let Some(view) = menu.view.as_ref() else {
+        if last_key.is_some() || !roots.is_empty() {
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+            *last_key = None;
+        }
+        return;
+    };
+
     let actor = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
@@ -736,18 +831,37 @@ pub(super) fn draw_oblivion(
             )
         });
 
-    let key = menu
-        .view
-        .as_ref()
-        .map(|v| (v.clone(), menu.selected, disposition, services.bitmask()));
-    if key == *last_key {
+    let svc_mask = services.bitmask();
+    if let Some((_, selected, _, _)) = last_key.as_mut().filter(|(old, _, disp, mask)| {
+        old == view && *disp == disposition && *mask == svc_mask
+            && *screen == menu.list && !roots.is_empty()
+    })
+    {
+        if *selected != menu.selected {
+            *selected = menu.selected;
+            let start = selected.saturating_sub(4);
+            for (index, mut node) in &mut topics {
+                let show = (start..start + 6).contains(&index.0);
+                let display = if show { Display::Flex } else { Display::None };
+                if node.display != display { node.display = display; }
+            }
+            for (index, mut label) in &mut ink {
+                let color = index.color(index.0 == *selected);
+                if label.color != color { label.color = color; }
+            }
+            for mut node in &mut thumb {
+                if view.choices.len() > 6 { node.top = percent(82. * *selected as f32 / (view.choices.len() - 1) as f32); }
+            }
+        }
         return;
     }
+    *screen = menu.list.clone();
     for e in &roots {
         commands.entity(e).despawn();
     }
-    *last_key = key;
-    let Some(view) = menu.view.as_ref() else { return };
+    *last_key = Some((view.clone(), menu.selected, disposition, svc_mask));
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     use crate::oblivion_menu::assets::paths;
@@ -774,7 +888,7 @@ pub(super) fn draw_oblivion(
     }
     crate::oblivion_menu::submenus::spawn_dialogue_parchment_services_bsa(
         &mut commands,
-        &kit,
+        kit,
         Some(&*bsa),
         view,
         menu.selected,
@@ -799,12 +913,18 @@ pub(super) fn draw_oblivion(
     st: Res<LevelUpMenu>,
     obl_lu: Res<OblivionLevelUpState>,
     roots: Query<Entity, With<LevelUpRoot>>,
-    script: Option<Res<ScriptState>>,
+    (script, gmsts): (Option<Res<ScriptState>>, Option<Res<crate::oblivion_gmsts::OblivionGmsts>>),
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
     mut last_key: Local<Option<(bool, u64)>>,
 ) {
     use crate::oblivion_menu::assets::paths;
@@ -828,6 +948,8 @@ pub(super) fn draw_oblivion(
         return;
     }
 
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     for tex in [
@@ -846,10 +968,15 @@ pub(super) fn draw_oblivion(
         .and_then(|rt| rt.game.player.oblivion.as_ref())
         .map_or((2, [0; 8]), |o| (o.level + 1, o.level_attr_skill_ups));
 
+    let message = fnv_game::oblivion_living_world::resolve_level_up_message(
+        next_level,
+        gmsts.as_deref().and_then(crate::oblivion_gmsts::OblivionGmsts::table),
+    );
     let view = LevelUpView {
         next_level,
         attr_skill_ups,
         chosen: obl_lu.chosen.clone(),
+        message,
     };
     let kit_ref = &*kit;
     let bsa_ref = &*bsa;
@@ -979,7 +1106,7 @@ pub(super) fn draw_oblivion(
 }
 }
 
-mod menu_hook {
+pub(crate) mod menu_hook {
     use bevy::image::CompressedImageFormatSupport;
     use bevy::prelude::*;
     use nvf_assets::GameData;
@@ -989,7 +1116,7 @@ mod menu_hook {
     use nvf_play::sim::SimState;
 
 #[derive(Component, Clone, Copy)]
-struct OblivionMenuCmdBtn(Command);
+pub(crate) struct OblivionMenuCmdBtn(pub Command);
 
 fn on_oblivion_menu_cmd_click(
     click: On<PointerClick>,
@@ -1001,7 +1128,7 @@ fn on_oblivion_menu_cmd_click(
     }
 }
 
-type OblivionMenuDrawKey = (usize, usize, usize, usize, i64, bool);
+type OblivionMenuDrawKey = (usize, Mode, usize, usize, i64, bool);
 
 /// Oblivion-mode BSA Container / Corpse Loot & Barter parchment drawer
 /// (leaves FNV `draw` completely untouched; Inventory is handled by `oblivion_menu::draw_journal`).
@@ -1014,8 +1141,14 @@ pub(super) fn draw_oblivion_container_barter(
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
     mut last_key: Local<Option<OblivionMenuDrawKey>>,
 ) {
     use crate::oblivion_menu::assets::paths;
@@ -1050,7 +1183,7 @@ pub(super) fn draw_oblivion_container_barter(
     };
     let key = (
         side_idx,
-        sel,
+        m.mode,
         active_list.rows.len(),
         active_list.rows.iter().map(|row| row.count.max(0) as usize).sum(),
         m.list(Side::Player).rows.len() as i64,
@@ -1064,6 +1197,8 @@ pub(super) fn draw_oblivion_container_barter(
         commands.entity(e).despawn();
     }
 
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     for tex in [
@@ -1084,14 +1219,7 @@ pub(super) fn draw_oblivion_container_barter(
         .rows
         .iter()
         .map(|row| {
-            let section = match row.kind {
-                Some(fnv_sim::forms::ItemKind::Weapon | fnv_sim::forms::ItemKind::Ammo) => {
-                    ContainerSection::Weapons
-                }
-                Some(fnv_sim::forms::ItemKind::Armor) => ContainerSection::Armor,
-                Some(fnv_sim::forms::ItemKind::Aid) => ContainerSection::Alchemy,
-                _ => ContainerSection::Misc,
-            };
+            let section = ContainerSection::of(row.kind);
             let icon_raw = row.icon.clone().or_else(|| {
                 sim.forms.get(row.item).and_then(|b| match &b.data {
                     fnv_sim::forms::BaseData::Item(it) => it.icon.clone(),
@@ -1275,31 +1403,68 @@ mod message_hook {
 pub(super) fn draw_oblivion(
     mut commands: Commands,
     panel: Res<MessagePanel>,
+    bindings: Option<Res<nvf_play::bindings::Bindings>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
     sim: Option<Res<nvf_play::sim::SimState>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     roots: Query<Entity, With<BoxRoot>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
-    mut shown: Local<Option<(PanelView, usize)>>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
+    mut shown: Local<Option<(PanelView, usize, Option<u64>)>>,
+    buttons_ui: Query<(&BoxButton, &Children)>,
+    mut plates: Query<&mut ImageNode>,
 ) {
     use crate::oblivion_menu::assets::{format_tamrielic_date, paths, quest_fallback_icon_path};
     use crate::oblivion_menu::style::{body_text, BACKDROP_SCRIM, INK_DARK};
     use crate::oblivion_menu::submenus::{
-        spawn_bsa_bg_or_load, spawn_message_box_bsa, spawn_quest_updated_popup_bsa,
+        spawn_bsa_bg_or_load, spawn_message_box_bsa_with_buttons, spawn_quest_updated_popup_bsa,
         MessageBoxView,
     };
 
-    let key = panel.view.as_ref().map(|v| (v.clone(), panel.selected));
-    if key == *shown && (!roots.is_empty() || key.is_none()) {
+    let Some(view) = panel.view.as_ref() else {
+        if shown.is_some() || !roots.is_empty() {
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+            *shown = None;
+        }
+        return;
+    };
+    let front = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.front_box());
+    let front_serial = front.map(|q| q.serial);
+    if let Some((_, selected, _)) = shown.as_mut().filter(|(old, _, serial)| {
+        old == view && *serial == front_serial && !roots.is_empty()
+    }) {
+        if *selected != panel.selected {
+            *selected = panel.selected;
+            let bsa = shared_bsa.as_deref().unwrap_or(&local_bsa);
+            for (button, children) in &buttons_ui {
+                let texture = if button.0 == *selected { paths::BUTTON_SHORT_ON } else { paths::BUTTON_SHORT_OFF };
+                if let Some(handle) = bsa.peek(texture) {
+                    for child in children.iter() {
+                        if let Ok(mut plate) = plates.get_mut(child) {
+                            plate.image = handle.clone();
+                        }
+                    }
+                }
+            }
+        }
         return;
     }
-    *shown = key;
+    *shown = Some((view.clone(), panel.selected, front_serial));
     for e in &roots {
         commands.entity(e).despawn();
     }
-    let Some(view) = panel.view.as_ref() else { return };
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     for tex in [
@@ -1318,12 +1483,32 @@ pub(super) fn draw_oblivion(
         view.buttons.clone()
     };
 
-    // Centered modal Quest Updated / Tutorial parchment dialog matching original 2006 (`B37` / `T240`).
-    let quest_updated_view = parse_quest_updated_modal(&view.text, sim.as_deref(), &mut bsa, data.as_deref(), &mut images, formats.as_deref(), &format_tamrielic_date, &quest_fallback_icon_path);
+    let world = sim.as_deref().map(|s| &s.world)
+        .or_else(|| script.as_deref()?.rt.as_ref().map(|rt| &rt.game.world));
+    let expand = |text: &str| nvf_play::lockpick::help::expand_oblivion_text(text, bindings.as_deref(), world);
+    let quest_updated_view = front
+        .filter(|q| q.buttons == Some(1) && buttons.len() == 1)
+        .and_then(|q| q.quest_update.as_ref())
+        .map(|entry| {
+            let icon = quest_fallback_icon_path(&entry.title);
+            let _ = bsa.get(icon, data.as_deref(), &mut images, formats.as_deref());
+            let date_label = sim.as_deref().and_then(|s| s.world.calendar().ok())
+                .map(|cal| format_tamrielic_date(
+                    cal.year as i32, (cal.month as i32).max(0) as u32 + 1,
+                    (cal.day as i32).max(1) as u32, cal.hour,
+                ))
+                .unwrap_or_default();
+            crate::oblivion_menu::submenus::QuestUpdatedPopupView {
+                quest_title: expand(&entry.title),
+                date_label,
+                body: expand(&entry.log),
+                icon_path: Some(icon.to_string()),
+            }
+        });
     let msg_view = MessageBoxView {
-        title: view.title.clone().unwrap_or_default(),
-        body: view.text.clone(),
-        buttons: buttons.clone(),
+        title: expand(view.title.as_deref().unwrap_or_default()),
+        body: expand(&view.text),
+        buttons: buttons.iter().map(|s| expand(s)).collect(),
         selected: panel.selected,
     };
     let kit_ref = &*kit;
@@ -1351,15 +1536,7 @@ pub(super) fn draw_oblivion(
                 spawn_quest_updated_popup_bsa(root, kit_ref, bsa_ref, qview);
                 return;
             }
-            spawn_message_box_bsa(root, kit_ref, bsa_ref, &msg_view);
-            root.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
-                justify_content: JustifyContent::Center,
-                column_gap: Val::Px(8.0),
-                ..default()
-            })
-            .with_children(|bar| {
+            spawn_message_box_bsa_with_buttons(root, kit_ref, bsa_ref, &msg_view, |bar| {
                 for (i, label) in buttons.iter().enumerate() {
                     let tex = if i == panel.selected {
                         paths::BUTTON_SHORT_ON
@@ -1370,7 +1547,7 @@ pub(super) fn draw_oblivion(
                         Button,
                         BoxButton(i),
                         Node {
-                            min_width: Val::Px(96.0),
+                            min_width: Val::Px(114.0),
                             height: Val::Px(32.0),
                             padding: UiRect::axes(Val::Px(12.0), Val::Px(4.0)),
                             position_type: PositionType::Relative,
@@ -1387,55 +1564,44 @@ pub(super) fn draw_oblivion(
             });
         });
 }
-
-#[allow(clippy::too_many_arguments)]
-fn parse_quest_updated_modal(
-    raw: &str,
-    sim: Option<&nvf_play::sim::SimState>,
-    bsa: &mut crate::oblivion_menu::assets::OblivionBsaAssets,
-    data: Option<&GameData>,
-    images: &mut Assets<Image>,
-    formats: Option<&CompressedImageFormatSupport>,
-    fmt_date: &dyn Fn(i32, u32, u32, f32) -> String,
-    icon_for: &dyn Fn(&str) -> &'static str,
-) -> Option<crate::oblivion_menu::submenus::QuestUpdatedPopupView> {
-    let trimmed = raw.trim();
-    let rest = trimmed.strip_prefix("Quest Updated:")?;
-    let (quest_title, body) = if let Some((head, tail)) = rest.split_once('\n') {
-        (head.trim().to_string(), tail.trim().to_string())
-    } else {
-        ("Tutorial".to_string(), rest.trim().to_string())
-    };
-    if body.is_empty() {
-        return None;
-    }
-    let icon = icon_for(&quest_title);
-    let _ = bsa.get(icon, data, images, formats);
-    let date_label = sim
-        .and_then(|s| s.world.calendar().ok())
-        .map(|cal| {
-            let year = cal.year as i32;
-            let month1 = (cal.month as i32).max(0) as u32 + 1;
-            let day1 = (cal.day as i32).max(1) as u32;
-            fmt_date(year, month1, day1, cal.hour)
-        })
-        .unwrap_or_else(|| "Last Seed, 27th, 3E 433".to_string());
-    Some(crate::oblivion_menu::submenus::QuestUpdatedPopupView {
-        quest_title,
-        date_label,
-        body,
-        icon_path: Some(icon.to_string()),
-    })
-}
 }
 
 mod quick_loot_hook {
+    #[derive(Component)]
+    pub(super) struct LootRow(usize);
+    #[derive(Component)]
+    pub(super) enum LootText { Count, Name(usize), Value(usize) }
     use bevy::image::CompressedImageFormatSupport;
     use bevy::prelude::*;
     use nvf_assets::GameData;
     use nvf_play::quick_loot::{OblivionQuickLootRoot, QuickLoot, VISIBLE};
     use nvf_play::PlayState;
 
+
+/// Minimum safe height for the Oblivion parchment Quick Loot card covering the 9-slice
+/// border (18px top + bottom), inner padding (10px top + bottom), title + counter row,
+/// two horizontal divider rules, four inter-section gaps, fixed 26px item rows with 3px
+/// row gaps, and the bottom prompt footer. Kept in sync with `draw_oblivion` (which uses
+/// `Val::Auto` so font scaling never clips a row).
+pub(crate) fn quick_loot_card_min_height(visible_rows: usize) -> f32 {
+    let rows = visible_rows.max(1) as f32;
+    const NINE_SLICE_BORDER: f32 = 36.0;
+    const INNER_PADDING: f32 = 20.0;
+    const HEADER_H: f32 = 26.0;
+    const RULES_H: f32 = 4.0;
+    const SECTION_GAPS_H: f32 = 16.0;
+    const FOOTER_H: f32 = 20.0;
+    const ROW_H: f32 = 26.0;
+    const ROW_GAP: f32 = 3.0;
+    NINE_SLICE_BORDER
+        + INNER_PADDING
+        + HEADER_H
+        + RULES_H
+        + SECTION_GAPS_H
+        + FOOTER_H
+        + rows * ROW_H
+        + (rows - 1.0) * ROW_GAP
+}
 
 /// Oblivion-mode parchment Quick Loot overlay (leaves FNV amber `draw` untouched).
 #[allow(clippy::too_many_arguments)]
@@ -1448,9 +1614,17 @@ pub(super) fn draw_oblivion(
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
     mut last_key: Local<Option<(u32, usize, usize, bool)>>,
+    mut rows: Query<(&LootRow, &mut Node, &mut BackgroundColor)>,
+    mut labels: Query<(&LootText, &mut crate::oblivion_menu::style::SerifLabel)>,
 ) {
     use crate::oblivion_menu::assets::{paths, spawn_bsa_nine_slice};
     use crate::oblivion_menu::style::{
@@ -1463,11 +1637,36 @@ pub(super) fn draw_oblivion(
     if key == *last_key {
         return;
     }
+    if let (Some(s), Some((target, _, count, crime))) = (shown, *last_key) {
+        if target == s.target && count == s.rows().len() && crime == s.crime && !roots.is_empty() {
+            let first = s.first();
+            for (slot, mut node, mut bg) in &mut rows {
+                let on = first + slot.0 == s.selected();
+                node.border.left = px(if on { 3. } else { 0. });
+                bg.0 = if on { Color::srgba(0.56, 0.34, 0.14, 0.24) } else { Color::NONE };
+            }
+            for (part, mut label) in &mut labels {
+                let text = match *part {
+                    LootText::Count => format!("{}/{}", s.selected() + 1, count),
+                    LootText::Name(offset) => {
+                        let row = &s.rows()[first + offset];
+                        if row.count > 1 { format!("{} ({})", row.name, row.count) } else { row.name.clone() }
+                    }
+                    LootText::Value(offset) => s.rows()[first + offset].value.map_or_else(String::new, |v| format!("{v}g")),
+                };
+                if label.text != text { label.text = text; }
+            }
+            *last_key = key;
+            return;
+        }
+    }
     *last_key = key;
     for e in &roots {
         commands.entity(e).despawn();
     }
     let Some(s) = shown else { return };
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     for p in [
         paths::GEN_CENTER,
@@ -1487,7 +1686,7 @@ pub(super) fn draw_oblivion(
     let first = s.first();
     let visible_rows = s.rows().len().saturating_sub(first).clamp(1, VISIBLE);
     let card_w = 344.0f32;
-    let card_h = 98.0 + visible_rows as f32 * 30.0;
+    let _card_h_estimate = quick_loot_card_min_height(visible_rows);
     let kit_ref = &*kit;
     let bsa_ref = &*bsa;
 
@@ -1499,7 +1698,7 @@ pub(super) fn draw_oblivion(
                 left: Val::Percent(55.0),
                 top: Val::Percent(40.0),
                 width: Val::Px(card_w),
-                height: Val::Px(card_h),
+                height: Val::Auto,
                 ..default()
             },
             GlobalZIndex(70),
@@ -1511,18 +1710,17 @@ pub(super) fn draw_oblivion(
                 root,
                 bsa_ref,
                 Val::Px(card_w),
-                Val::Px(card_h),
+                Val::Auto,
                 18.0,
                 Color::WHITE.with_alpha(0.97),
                 |card| {
                     card.spawn(Node {
                         width: Val::Percent(100.0),
-                        height: Val::Percent(100.0),
+                        height: Val::Auto,
                         flex_direction: FlexDirection::Column,
-                        justify_content: JustifyContent::SpaceBetween,
+                        justify_content: JustifyContent::FlexStart,
                         padding: UiRect::new(Val::Px(14.0), Val::Px(14.0), Val::Px(10.0), Val::Px(10.0)),
                         row_gap: Val::Px(4.0),
-                        overflow: Overflow::clip(),
                         ..default()
                     })
                     .with_children(|inner| {
@@ -1546,11 +1744,11 @@ pub(super) fn draw_oblivion(
                                     if s.crime { CRIMSON } else { INK_DARK },
                                 );
                                 if !s.rows().is_empty() {
-                                    hdr.spawn(body_text(
+                                    hdr.spawn((LootText::Count, body_text(
                                         format!("{}/{}", sel + 1, s.rows().len()),
                                         11.5,
                                         INK_MUTED,
-                                    ));
+                                    )));
                                 }
                             });
                         spawn_rule(inner);
@@ -1559,11 +1757,10 @@ pub(super) fn draw_oblivion(
                         inner
                             .spawn(Node {
                                 width: Val::Percent(100.0),
-                                flex_grow: 1.0,
-                                min_height: Val::Px(0.0),
+                                height: Val::Auto,
+                                flex_shrink: 0.0,
                                 flex_direction: FlexDirection::Column,
                                 row_gap: Val::Px(3.0),
-                                overflow: Overflow::clip(),
                                 ..default()
                             })
                             .with_children(|list| {
@@ -1575,6 +1772,7 @@ pub(super) fn draw_oblivion(
                                     {
                                         let is_sel = idx == sel;
                                         list.spawn((
+                                            LootRow(idx - first),
                                             Node {
                                                 width: Val::Percent(100.0),
                                                 height: Val::Px(26.0),
@@ -1608,25 +1806,16 @@ pub(super) fn draw_oblivion(
                                                 ..default()
                                             })
                                             .with_children(|left| {
-                                                left.spawn(body_text(
+                                                left.spawn((LootText::Name(idx - first), body_text(
                                                     label,
                                                     13.0,
                                                     if s.crime { CRIMSON } else { INK_DARK },
-                                                ));
+                                                )));
                                             });
-                                            if let Some(v) = row.value {
-                                                r.spawn(Node {
-                                                    flex_shrink: 0.0,
-                                                    ..default()
-                                                })
-                                                .with_children(|right| {
-                                                    right.spawn(body_text(
-                                                        format!("{v}g"),
-                                                        12.0,
-                                                        INK_MUTED,
-                                                    ));
-                                                });
-                                            }
+                                            r.spawn((LootText::Value(idx - first),
+                                                Node { flex_shrink: 0., ..default() },
+                                                body_text(row.value.map_or_else(String::new, |v| format!("{v}g")), 12.0, INK_MUTED),
+                                            ));
                                         });
                                     }
                                 }
@@ -1678,11 +1867,20 @@ pub(super) fn draw_oblivion(
     mut sim: ResMut<SimState>,
     combat: Option<Res<nvf_play::combat::Combat>>,
     roots: Query<Entity, With<RepairRoot>>,
+    children: Query<&Children>,
+    mut rows: Query<(&crate::oblivion_menu::submenus::RepairLine, &mut Node, &mut BorderColor, &mut BackgroundColor)>,
+    mut captions: Query<&mut crate::oblivion_menu::style::SerifLabel, With<crate::oblivion_menu::submenus::ScrollCaption>>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<crate::oblivion_menu::style::OblivionUiKit>,
-    mut bsa: Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    (mut shared_kit, mut local_kit): (
+        Option<ResMut<crate::oblivion_menu::style::OblivionUiKit>>,
+        Local<crate::oblivion_menu::style::OblivionUiKit>,
+    ),
+    (mut shared_bsa, mut local_bsa): (
+        Option<ResMut<crate::oblivion_menu::assets::OblivionBsaAssets>>,
+        Local<crate::oblivion_menu::assets::OblivionBsaAssets>,
+    ),
 ) {
     use crate::oblivion_menu::assets::paths;
     use crate::oblivion_menu::style::{body_text, BACKDROP_SCRIM, INK_DARK};
@@ -1700,12 +1898,33 @@ pub(super) fn draw_oblivion(
         return;
     };
     let v = view(rt, &mut sim, combat.as_deref(), open);
-    if open.drawn.as_ref() == Some(&v) && !roots.is_empty() {
-        return;
+    if let (Some(old), Ok(root)) = (open.drawn.as_mut(), roots.single()) {
+        if *old == v { return; }
+        old.selected = v.selected;
+        old.first = v.first;
+        if *old == v {
+            let first = v.selected.saturating_sub(6);
+            let end = (first + 7).min(v.rows.len());
+            for e in children.iter_descendants(root) {
+                if let Ok((line, mut node, mut border, mut bg)) = rows.get_mut(e) {
+                    let selected = line.0 == v.selected;
+                    node.display = if (first..end).contains(&line.0) { Display::Flex } else { Display::None };
+                    node.border = UiRect::all(px(if selected { 1.5 } else { 0. }));
+                    *border = BorderColor::all(if selected { Color::srgb(0.45, 0.34, 0.18) } else { Color::NONE });
+                    bg.0 = if selected { Color::srgba(0.98, 0.96, 0.88, 0.85) } else { Color::NONE };
+                }
+                if let Ok(mut text) = captions.get_mut(e) {
+                    text.text = format!("{}-{} / {}", first+1, end, v.rows.len());
+                }
+            }
+            return;
+        }
     }
     for e in &roots {
         commands.entity(e).despawn();
     }
+    let kit = shared_kit.as_deref_mut().unwrap_or(&mut *local_kit);
+    let bsa = shared_bsa.as_deref_mut().unwrap_or(&mut *local_bsa);
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
     bsa.preload_core(data.as_deref(), &mut images, formats.as_deref());
     for tex in [
@@ -1816,5 +2035,175 @@ mod tab_sfx_hook {
         } else {
             *last_obl_tab = None;
         }
+    }
+}
+
+#[cfg(test)]
+mod message_box_tests {
+    use super::*;
+    use nvf_play::message_menu::{BoxRoot, MessagePanel, PanelView};
+    use nvf_play::script_hud::BoxButton;
+    use nvf_play::ui_pointer::Button;
+
+    #[test]
+    fn script_choices_survive_prompt_text_and_pointer_delivery() {
+        use fnv_script::vm::ArgValue;
+        use nvf_play::script::ScriptState;
+        use nvf_play::script_hud::{ScriptHud, menu_keys};
+        use nvf_play::ui_pointer::PointerState;
+
+        let mut bytes = b"TES4".to_vec();
+        bytes.extend(18u32.to_le_bytes());
+        bytes.extend([0; 12]);
+        bytes.extend(b"HEDR");
+        bytes.extend(12u16.to_le_bytes());
+        bytes.extend(1f32.to_le_bytes());
+        bytes.extend([0; 8]);
+        let plugins = [fnv_esm::Plugin::parse(&bytes, "Lantern.esm".into()).unwrap()];
+        let ctx = |opcode| fnv_game::functions::Ctx {
+            unit: "Lantern".into(), opcode, on: None, self_ref: None, action_ref: None,
+            quest: None, inst: None, in_condition: false,
+        };
+        for (prompt, labels) in [
+            ("Signal", vec![]),
+            ("Journal actualise : Rivage\nChoisir", vec!["Est", "Ouest", "Sud"]),
+            ("Quest Updated: Shore\nChoose", vec!["East", "West", "South"]),
+        ] {
+            let buttons: Vec<String> = labels.iter().map(|s| s.to_string()).collect();
+            for pick in 0..buttons.len().max(1) {
+                let mut script = ScriptState::over_plugins(&plugins);
+                let game = &mut script.rt.as_mut().unwrap().game;
+                assert!(game.is_oblivion());
+                let mut args = vec![ArgValue::Str(prompt.into()), ArgValue::Vars(vec![])];
+                args.extend(buttons.iter().cloned().map(ArgValue::Str));
+                game.call_function(&ctx(0x1000), &args);
+                assert!(game.in_menu());
+                let mut app = App::new();
+                app.init_resource::<Assets<Image>>()
+                    .init_resource::<ButtonInput<KeyCode>>()
+                    .init_resource::<ScriptHud>()
+                    .insert_resource(script)
+                    .insert_resource(MessagePanel {
+                        view: Some(PanelView {
+                            title: None, text: prompt.into(), buttons: buttons.clone(), icon: None,
+                        }),
+                        ..default()
+                    })
+                    .add_systems(Update, (message_hook::draw_oblivion, menu_keys).chain());
+                app.update();
+                let world = app.world_mut();
+                let mut query = world.query_filtered::<(&BoxButton, &mut PointerState), With<Button>>();
+                let mut rows = query.iter_mut(world).collect::<Vec<_>>();
+                assert_eq!(rows.len(), buttons.len().max(1), "{prompt}");
+                let (_, state) = rows.iter_mut().find(|(b, _)| b.0 == pick).unwrap();
+                **state = PointerState::Pressed;
+                app.update();
+                let mut script = app.world_mut().resource_mut::<ScriptState>();
+                let rt = script.rt.as_mut().unwrap();
+                rt.finish_answer();
+                assert!(!rt.game.in_menu());
+                assert_eq!(rt.game.call_function(&ctx(0x101f), &[]).num(), pick as f64);
+                assert_eq!(rt.game.call_function(&ctx(0x101f), &[]).num(), -1.);
+            }
+        }
+    }
+
+    #[test]
+    fn oblivion_message_box_renders_single_clickable_button_set_inside_frame() {
+        for (input_buttons, expected_labels) in [
+            (vec![], vec!["OK"]),
+            (vec!["OK".to_string()], vec!["OK"]),
+            (vec!["Accept".to_string(), "Leave".to_string()], vec!["Accept", "Leave"]),
+        ] {
+            let mut app = App::new();
+            app.init_resource::<Assets<Image>>()
+                .insert_resource(MessagePanel {
+                    view: Some(PanelView {
+                        title: Some("Synth Altar".to_string()),
+                        text: "Synth message text.".to_string(),
+                        buttons: input_buttons,
+                        icon: None,
+                    }),
+                    selected: 0,
+                    ..default()
+                })
+                .add_systems(Update, message_hook::draw_oblivion);
+            app.update();
+
+            let world = app.world_mut();
+            let roots: Vec<Entity> = world.query_filtered::<Entity, With<BoxRoot>>().iter(world).collect();
+            assert_eq!(roots.len(), 1);
+            let root = roots[0];
+
+            let btns: Vec<(Entity, usize)> = world
+                .query_filtered::<(Entity, &BoxButton), With<Button>>()
+                .iter(world)
+                .map(|(e, b)| (e, b.0))
+                .collect();
+            assert_eq!(btns.len(), expected_labels.len(), "exactly one clickable button per label");
+            for (btn_ent, idx) in &btns {
+                let parent = world.entity(*btn_ent).get::<ChildOf>().unwrap().parent();
+                let bar_parent = world.entity(parent).get::<ChildOf>().unwrap().parent();
+                assert_ne!(
+                    bar_parent, root,
+                    "clickable button bar must live inside the parchment frame, not as a sibling under BoxRoot (idx={idx})"
+                );
+            }
+
+            let all_texts: Vec<String> = world
+                .query::<&crate::oblivion_menu::style::SerifLabel>()
+                .iter(world)
+                .map(|t| t.text.clone())
+                .collect();
+            for label in expected_labels {
+                let count = all_texts.iter().filter(|t| t.as_str() == label).count();
+                assert_eq!(count, 1, "button label {label:?} must appear exactly once, got texts={all_texts:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn quick_loot_card_uses_auto_height_and_fits_all_visible_rows_without_clipping() {
+        use crate::oblivion_draw_hooks::quick_loot_hook::quick_loot_card_min_height;
+        for rows in 1..=8 {
+            let min_h = quick_loot_card_min_height(rows);
+            let old_h = 98.0 + rows as f32 * 30.0;
+            // Fixed card_h = 98 + 30*rows was too short for 9-slice border (36px) +
+            // padding (20px) + header + rules + gaps + footer + rows (`B118`).
+            assert!(
+                min_h >= old_h,
+                "row count {rows}: min_h={min_h} must cover chrome + rows (old clipped formula was {old_h})"
+            );
+        }
+        // Verify incremental growth per row matches row height (26px) + row gap (3px).
+        assert!((quick_loot_card_min_height(4) - quick_loot_card_min_height(3) - 29.0).abs() < 1e-4);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn t100_dialogue_hover_retains_name_topics_and_glyphs() {
+    use bevy::prelude::*;
+    use nvf_play::dialogue_menu::{ChoiceRow, DialogueMenu, MenuView};
+    use crate::oblivion_menu::{style::identity_tests::*, submenus::OblivionDialogueRoot};
+    let mut app = App::new();
+    bitmap(&mut app);
+    let mut menu = DialogueMenu::default();
+    menu.view = Some(MenuView {
+        speaker: "Voyageur".into(),
+        choices: (0..8).map(|i| ChoiceRow { label: format!("Choix {i}"), source_index: Some(i+2), ..default() }).collect(),
+        ..default()
+    });
+    app.insert_resource(menu).add_systems(Update, dialogue_hook::draw_oblivion);
+    app.update();
+    let root = app.world_mut().query_filtered::<Entity, With<OblivionDialogueRoot>>().single(app.world()).unwrap();
+    let labels = ids(app.world_mut());
+    let images = glyphs(app.world_mut());
+    for i in [1, 2, 6, 7, 0] {
+        app.world_mut().resource_mut::<DialogueMenu>().selected = i;
+        app.update();
+        assert!(app.world().get::<OblivionDialogueRoot>(root).is_some());
+        assert_eq!(labels, ids(app.world_mut()));
+        assert_eq!(images, glyphs(app.world_mut()));
     }
 }

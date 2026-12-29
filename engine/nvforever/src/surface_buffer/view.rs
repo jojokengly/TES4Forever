@@ -166,7 +166,7 @@ pub(super) fn build_main(app: &mut App, channel: Channel) {
             let mut buffer = ShaderBuffer::from(vec![0u32; STATS_BYTES / 4]);
             buffer.buffer_usage |= BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
             commands.insert_resource(StatsBuffer(buffers.add(buffer)));
-            info!("surface buffer view: {channel_name} (developer aid {AID}); stats every {STATS_EVERY} s");
+            crate::__nvf_fast_log_info!("surface buffer view: {channel_name} (developer aid {AID}); stats every {STATS_EVERY} s");
         })
         .add_systems(Update, ask_stats);
 }
@@ -210,8 +210,8 @@ fn ask_stats(mut commands: Commands, buffer: Option<Res<StatsBuffer>>, time: Res
     commands.spawn((Name::new("Surface buffer stats readback"), ReadbackOnce::buffer(buffer.0.clone()))).observe(
         |ev: On<ReadbackComplete>, mut commands: Commands| {
             match Stats::decode(&ev.data) {
-                Some(stats) => info!("{}", stats.line()),
-                None => warn!("surface buffer stats: a readback of {} bytes, not {STATS_BYTES}", ev.data.len()),
+                Some(stats) => crate::__nvf_fast_log_info!("{}", stats.line()),
+                None => crate::__nvf_fast_log_warn!("surface buffer stats: a readback of {} bytes, not {STATS_BYTES}", ev.data.len()),
             }
             commands.entity(ev.entity).despawn();
         },

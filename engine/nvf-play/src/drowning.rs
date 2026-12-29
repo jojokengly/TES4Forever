@@ -136,7 +136,7 @@ fn breathe(
         }
     }
     if under && !was_under {
-        info!(
+        crate::__nvf_fast_log_info!(
             "drowning: head under water ({:.1} below the surface), breath {:.1} of {:.1} s, {:.1} health a second without{}",
             surface.unwrap_or(eye[2]) - eye[2],
             pb.breath.left,
@@ -145,11 +145,11 @@ fn breathe(
             if breathes { ", breathes water" } else { "" }
         );
     } else if !under && was_under {
-        info!("drowning: head above water, breath {had:.1} s");
+        crate::__nvf_fast_log_info!("drowning: head above water, breath {had:.1} s");
         pb.owed = 0.0;
     }
     if had > 0.0 && pb.breath.left <= 0.0 && under {
-        info!("drowning: out of breath, drowning ({:.0} health a second)", pb.rules.damage);
+        crate::__nvf_fast_log_info!("drowning: out of breath, drowning ({:.0} health a second)", pb.rules.damage);
     }
     pb.owed += dmg;
     // The drowning sound while the breath is gone.
@@ -161,10 +161,10 @@ fn breathe(
                 let form = *gasp.get_or_insert_with(|| sfx.forms.sounds.iter().find(|(_, s)| s.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(GASP))).map(|(f, _)| *f));
                 match form {
                     Some(sound) => {
-                        info!("drowning: sound {GASP}");
+                        crate::__nvf_fast_log_info!("drowning: sound {GASP}");
                         sounds.write(PlaySound { sound, at: None });
                     }
-                    None => warn!("drowning: no sound {GASP} in the plugins"),
+                    None => crate::__nvf_fast_log_warn!("drowning: no sound {GASP} in the plugins"),
                 }
             }
         }
@@ -177,7 +177,7 @@ fn breathe(
         let info = fnv_game::combat::HitInfo { location: -1, ..Default::default() };
         let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { break };
         if crate::combat::god_mode() {
-            info!("drowning: {hit:.1} damage (immune: god mode)");
+            crate::__nvf_fast_log_info!("drowning: {hit:.1} damage (immune: god mode)");
             continue;
         }
         // The player's tweak: Action Points go before health [design: docs/design/tweaks.md].
@@ -185,13 +185,13 @@ fn breathe(
             let ap = with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::ACTION_POINTS).unwrap_or(0.0));
             if ap > 0.0 {
                 with_world(rt, &mut sim, |rt| fnv_game::functions::add_actor_value_damage(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::ACTION_POINTS, (hit as f64).min(ap)));
-                info!("drowning: {hit:.1} taken from Action Points ({ap:.0} left before, tweak)");
+                crate::__nvf_fast_log_info!("drowning: {hit:.1} taken from Action Points ({ap:.0} left before, tweak)");
                 continue;
             }
         }
         let r = with_world(rt, &mut sim, |rt| rt.game.hit_without_lines(FormId::PLAYER_REF, hit as f64, info));
         stats.player_damage += r.dealt as f32;
-        info!("drowning: {hit:.1} damage, health {:.0}/{:.0}{}", r.health, r.max_health, if r.immune { " (immune)" } else if r.died { ", dead" } else { "" });
+        crate::__nvf_fast_log_info!("drowning: {hit:.1} damage, health {:.0}/{:.0}{}", r.health, r.max_health, if r.immune { " (immune)" } else if r.died { ", dead" } else { "" });
         if r.died {
             stats.player_died = true;
             if let Some(h) = hud.as_deref_mut() {

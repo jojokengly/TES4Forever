@@ -104,6 +104,6 @@ pub fn fade(
 /// The counts when the app exits.
 pub fn report(mut exit: MessageReader<AppExit>, fades: Res<DoorFades>) {
     if exit.read().next().is_some() {
-        info!("door fade summary: {} actors faded out at a door, {} faded in at the other side", fades.outs, fades.ins);
+        crate::__nvf_fast_log_info!("door fade summary: {} actors faded out at a door, {} faded in at the other side", fades.outs, fades.ins);
     }
 }

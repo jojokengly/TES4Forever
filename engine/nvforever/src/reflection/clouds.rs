@@ -133,7 +133,7 @@ fn follow(
         let has_flats = layers.intersects(&RenderLayers::layer(FLAT_CLOUD_LAYER));
         if drawing && has_flats {
             **layers = layers.clone().without(FLAT_CLOUD_LAYER);
-            info!("water reflection: volumetric clouds ready");
+            crate::__nvf_fast_log_info!("water reflection: volumetric clouds ready");
         } else if !drawing && !has_flats {
             **layers = layers.clone().with(FLAT_CLOUD_LAYER);
         }

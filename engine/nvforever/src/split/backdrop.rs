@@ -99,12 +99,12 @@ impl Backdrop {
             None if self.failed => return,
             None => {
                 let Some(h) = imp::create(look.screen) else {
-                    warn!("split: no backdrop: the desktop may show while the windows move and player 2's game loads");
+                    crate::__nvf_fast_log_warn!("split: no backdrop: the desktop may show while the windows move and player 2's game loads");
                     self.failed = true;
                     FRAMES_UP.store(FAILED, Ordering::Relaxed);
                     return;
                 };
-                info!("split: backdrop up under the halves ({}x{} at {:?})", look.screen.1.x, look.screen.1.y, look.screen.0);
+                crate::__nvf_fast_log_info!("split: backdrop up under the halves ({}x{} at {:?})", look.screen.1.x, look.screen.1.y, look.screen.0);
                 self.hwnd = Some(h);
                 self.hidden = false;
                 self.look = None;
@@ -116,7 +116,7 @@ impl Backdrop {
                 imp::place(h, look.screen);
             }
             if self.look.is_some_and(|l| l.joining != look.joining) {
-                info!("split: backdrop: {}", if look.joining { "player 2 is joining (their window isn't showing)" } else { "player 2's window shows over their half" });
+                crate::__nvf_fast_log_info!("split: backdrop: {}", if look.joining { "player 2 is joining (their window isn't showing)" } else { "player 2's window shows over their half" });
             }
             imp::set_text(h, look.joining.then_some(look.p2_half), look.screen.0);
             self.look = Some(look);
@@ -199,7 +199,7 @@ impl Backdrop {
             self.restacked_at = Some(std::time::Instant::now());
             self.restacks += 1;
             if self.restacks <= 2 || self.restacks.is_power_of_two() {
-                info!("split: backdrop: the halves and the backdrop stacked again ({} windows, {}; {why}; {} times)", order.len(), if on_top { "over the taskbar" } else { "under the focused program" }, self.restacks);
+                crate::__nvf_fast_log_info!("split: backdrop: the halves and the backdrop stacked again ({} windows, {}; {why}; {} times)", order.len(), if on_top { "over the taskbar" } else { "under the focused program" }, self.restacks);
             }
         }
     }
@@ -208,7 +208,7 @@ impl Backdrop {
     pub fn hide(&mut self, why: &str) {
         if let Some(h) = self.hwnd.take() {
             imp::destroy(h);
-            info!("split: backdrop gone ({why})");
+            crate::__nvf_fast_log_info!("split: backdrop gone ({why})");
         }
         self.look = None;
         self.hidden = false;

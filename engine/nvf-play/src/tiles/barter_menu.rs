@@ -348,7 +348,7 @@ pub(super) fn write_system(
     let game = &rt.game;
     if model.is_some() && game.ui_files.is_some() && game.menu == Some(crate::script::MENU_BARTER) && !st.view.warned {
         if let Tiled::No(reason) = built(&game.ui_tree) {
-            warn!("{BARTER_MENU} drawn by hand: {reason}");
+            crate::__nvf_fast_log_warn!("{BARTER_MENU} drawn by hand: {reason}");
             st.view.warned = true;
         }
     }
@@ -408,7 +408,7 @@ pub(super) fn write_system(
         let picked = s.common.lists[s.common.focus as usize].selected;
         let selected = picked.and_then(|i| s.common.lists[s.common.focus as usize].rows.get(i));
         let price = picked.and_then(|i| s.rows[s.common.focus as usize].get(i)).map_or("--", |r| r.0.as_str());
-        info!("tiles: {BARTER_MENU} drawn from tiles: player {} rows, merchant {} rows; balance {}; offered {}; affordable {}; headings {:?}; purses {:?}; selected {:?} price {:?}; figures: {}",
+        crate::__nvf_fast_log_info!("tiles: {BARTER_MENU} drawn from tiles: player {} rows, merchant {} rows; balance {}; offered {}; affordable {}; headings {:?}; purses {:?}; selected {:?} price {:?}; figures: {}",
             s.common.lists[1].rows.len(), s.common.lists[0].rows.len(), s.balance, s.chosen, s.affordable,
             s.common.titles, s.purses, selected.map_or("none", |r| r.text.as_str()), price, super::item_card::describe(ui, CARD));
     }

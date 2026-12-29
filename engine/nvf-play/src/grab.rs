@@ -197,7 +197,7 @@ fn parse_aid(v: &str) -> Vec<AidGrab> {
         .filter_map(|item| {
             let f: Vec<&str> = item.trim().split(':').collect();
             if f.len() < 4 {
-                warn!("NVF_PLAY_TEST_GRAB: '{item}' is not <seconds>:<z|e>:<hold seconds>:<turn degrees>[:throw]");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_GRAB: '{item}' is not <seconds>:<z|e>:<hold seconds>:<turn degrees>[:throw]");
                 return None;
             }
             Some(AidGrab {
@@ -301,10 +301,10 @@ fn tell_scripts(script: Option<&mut crate::script::ScriptState>, sim: &mut SimSt
     let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return };
     let (released, grabbed) = crate::script::with_world(rt, sim, |rt| rt.game.set_player_grab(now.map(FormId)));
     if released {
-        info!("grab: the released object's OnRelease ran");
+        crate::__nvf_fast_log_info!("grab: the released object's OnRelease ran");
     }
     if grabbed {
-        info!("grab: the grabbed object's OnGrab ran");
+        crate::__nvf_fast_log_info!("grab: the grabbed object's OnGrab ran");
     }
 }
 
@@ -329,7 +329,7 @@ fn grab(
     let g = &mut *grab;
     let Some(mut phys) = phys else {
         if let Some(h) = g.held.take() {
-            info!("grab: dropped {} after {:.1} s (physics gone)", h.name, h.seconds);
+            crate::__nvf_fast_log_info!("grab: dropped {} after {:.1} s (physics gone)", h.name, h.seconds);
             tell_scripts(script.as_deref_mut(), &mut sim, None);
         }
         g.candidate = None;
@@ -341,7 +341,7 @@ fn grab(
     // body flying at the last target: let it go (#6943).
     if g.held.is_none() {
         if let Some(gr) = phys.world.release_grip(None) {
-            warn!("grab: let go of {:?}, held by the physics with no grab of the player's", gr.on);
+            crate::__nvf_fast_log_warn!("grab: let go of {:?}, held by the physics with no grab of the player's", gr.on);
         }
         g.let_go = false;
     }
@@ -349,7 +349,7 @@ fn grab(
     let playing = *state.get() == PlayState::Playing && seat.is_none_or(|s| s.hold.is_none()) && !vats.is_some_and(|v| v.holds_input());
     if g.weights.is_none() {
         let w = weights(&sim);
-        info!("grab: picks up up to {:.0} kg, runs with up to {:.0} kg (fGrabMaxWeightWalking, fGrabMaxWeightRunning or the guesses)", w.0, w.1);
+        crate::__nvf_fast_log_info!("grab: picks up up to {:.0} kg, runs with up to {:.0} kg (fGrabMaxWeightWalking, fGrabMaxWeightRunning or the guesses)", w.0, w.1);
         g.weights = Some(w);
     }
     let (max_walk, max_run) = g.weights.unwrap_or((MAX_WEIGHT_WALKING, MAX_WEIGHT_RUNNING));
@@ -360,7 +360,7 @@ fn grab(
     if g.aid_now.is_none() && playing {
         if let Some(i) = world_now.and_then(|n| g.aid.iter().position(|a| a.at <= n)) {
             let a = g.aid.remove(i);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "test aid NVF_PLAY_TEST_GRAB: {} held {:.1} s, the view turning {:.0}°{}",
                 if a.activate { "Activate" } else { "Grab" },
                 a.hold,
@@ -383,7 +383,7 @@ fn grab(
                 let len = dist(c, e).max(1e-3);
                 player.heading = d[0].atan2(d[1]);
                 player.pitch = (d[2] / len).clamp(-1.0, 1.0).asin();
-                info!("test aid NVF_PLAY_TEST_GRAB: aimed at {:08X}, {len:.0} units away", a.aim.unwrap_or(0));
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_GRAB: aimed at {:08X}, {len:.0} units away", a.aim.unwrap_or(0));
             }
         }
         // E must be held past the hold time before the turn starts.
@@ -423,7 +423,7 @@ fn grab(
         }
     }
     if aid_press == Some(true) && (g.candidate.is_none() || !playing) {
-        info!("grab: nothing under the crosshair to pick up ({})", if playing { found.as_ref().err().map_or("", |e| e.as_str()) } else { "not playing" });
+        crate::__nvf_fast_log_info!("grab: nothing under the crosshair to pick up ({})", if playing { found.as_ref().err().map_or("", |e| e.as_str()) } else { "not playing" });
     }
     let mut start: Option<(Candidate, By)> = None;
     if let Some(tap) = g.tap.as_mut() {
@@ -443,13 +443,13 @@ fn grab(
     if g.held.is_none() && start.is_none() && playing && input.bindings.split_moved(Control::ActivateGrab) && input.just_pressed(Control::ActivateGrab) && !crate::quick_loot::holds_input() {
         match g.candidate {
             Some(c) => start = Some((c, By::ActivateGrab)),
-            None => info!("grab: nothing under the crosshair to pick up ({})", found.as_ref().err().map_or("", |e| e.as_str())),
+            None => crate::__nvf_fast_log_info!("grab: nothing under the crosshair to pick up ({})", found.as_ref().err().map_or("", |e| e.as_str())),
         }
     }
     if g.held.is_none() && playing && (input.just_pressed(Control::Grab) || aid_press == Some(false)) {
         match g.candidate {
             Some(c) => start = Some((c, if aid_press.is_some() { By::Aid } else { By::GrabKey })),
-            None => info!("grab: nothing under the crosshair to pick up ({})", found.as_ref().err().map_or("", |e| e.as_str())),
+            None => crate::__nvf_fast_log_info!("grab: nothing under the crosshair to pick up ({})", found.as_ref().err().map_or("", |e| e.as_str())),
         }
     }
     if let Some((c, by)) = start {
@@ -470,21 +470,21 @@ fn grab(
                         rt.game.grab_triggers_theft(base, count).then(|| rt.game.player_stole(Some(FormId(id)), None, base, count as i32))
                     });
                     if let Some(seen) = stolen {
-                        info!("grab: {name} is someone else's: stolen (tweak){}", if seen { ", seen" } else { "" });
+                        crate::__nvf_fast_log_info!("grab: {name} is someone else's: stolen (tweak){}", if seen { ", seen" } else { "" });
                     }
                 }
             }
         }
         let mass = phys.world.grip_mass(c.on, c.at).unwrap_or(0.0);
         if mass > max_walk {
-            info!("grab: {name} is too heavy to pick up ({mass:.1} kg, the limit {max_walk:.0})");
+            crate::__nvf_fast_log_info!("grab: {name} is too heavy to pick up ({mass:.1} kg, the limit {max_walk:.0})");
         } else if let Some(mass) = phys.world.grab(c.on, c.at, HoldParams::default()) {
             let walks = mass > max_run;
             let what = match c.on {
                 GripOn::Ref(_) => "loose object",
                 GripOn::Ragdoll(_) => "corpse",
             };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "grab: picked up {what} {name} by {:?}: {mass:.1} kg at {}, held {:.0} units from the eye{}",
                 by,
                 fmt3(c.at),
@@ -532,7 +532,7 @@ fn grab(
     };
     if let (false, true, Some(p)) = (h.carry_logged, h.seconds >= 0.5, point) {
         h.carry_logged = true;
-        info!("grab: carrying {} at {}, {:.1} units from where it is held, {:.1} from where it was picked up", h.name, fmt3(p), gap.unwrap_or(0.0), dist(p, h.from));
+        crate::__nvf_fast_log_info!("grab: carrying {} at {}, {:.1} units from where it is held, {:.1} from where it was picked up", h.name, fmt3(p), gap.unwrap_or(0.0), dist(p, h.from));
     }
     let Some(why) = why else { return };
     let h = g.held.take().expect("held");
@@ -542,7 +542,7 @@ fn grab(
     });
     phys.world.release_grip(velocity);
     let at = point.unwrap_or(h.from);
-    info!(
+    crate::__nvf_fast_log_info!(
         "grab: {} {} after {:.1} s ({why}) at {}, {:.1} units from where it was picked up{}",
         if throw { "threw" } else { "dropped" },
         h.name,
@@ -575,14 +575,14 @@ fn watch_falling(g: &mut GrabState, phys: &PhysState, dt: f32) {
     let at = body_at(phys, f.on);
     if rest || f.seconds > 10.0 {
         match at {
-            Some(p) if rest => info!(
+            Some(p) if rest => crate::__nvf_fast_log_info!(
                 "grab: {} came to rest at {}, {:.1} units from where it was picked up, {:.1} s after it was let go",
                 f.name,
                 fmt3(p),
                 f.from.map_or(0.0, |q| dist(p, q)),
                 f.seconds
             ),
-            _ => info!("grab: {} not at rest {:.1} s after it was let go", f.name, f.seconds),
+            _ => crate::__nvf_fast_log_info!("grab: {} not at rest {:.1} s after it was let go", f.name, f.seconds),
         }
         g.falling = None;
     }

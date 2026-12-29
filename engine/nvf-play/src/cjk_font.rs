@@ -124,7 +124,7 @@ impl FontFile {
     fn read(path: &Path) -> Option<Self> {
         let bytes = std::fs::read(path).ok()?;
         let font = Self::from_bytes(bytes)?;
-        info!("interface: CJK fallback font {}", path.display());
+        crate::__nvf_fast_log_info!("interface: CJK fallback font {}", path.display());
         Some(font)
     }
 
@@ -246,7 +246,7 @@ impl SourcePaths {
             Self::Remaining(paths) => paths,
             Self::Explicit(path) => {
                 let Some(font) = FontFile::read(&path) else {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "interface: CjkFontPath cannot be read as a font: {}",
                         path.display()
                     );

@@ -301,7 +301,7 @@ const BACKGROUND: &str = "textures\\interface\\shared\\background\\pipboy.dds";
 pub fn load_faces(data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) -> Faces {
     let soft = data.and_then(|d| soft_faces(FONT, d, images));
     if data.is_some() && soft.is_none() {
-        warn!("terminal: {FONT} drawn with hard edges (its texture could not be softened)");
+        crate::__nvf_fast_log_warn!("terminal: {FONT} drawn with hard edges (its texture could not be softened)");
     }
     let (text, lit) = soft.unwrap_or_else(|| {
         let hard = face(FONT, plain_font(25.0, CHAR), data, images, bc);
@@ -365,6 +365,11 @@ pub struct Soft {
 /// and keep their advances, so the letters stand where they did and lines keep their
 /// widths. `None` when a glyph lies outside the texture or will not fit.
 pub fn soften(font: &Font, alpha: &[f32], w: usize, h: usize, sigma: f32, bend: impl Fn(f32) -> f32) -> Option<Soft> {
+    soften_dyn(font, alpha, w, h, sigma, &bend)
+}
+
+#[inline(never)]
+fn soften_dyn(font: &Font, alpha: &[f32], w: usize, h: usize, sigma: f32, bend: &dyn Fn(f32) -> f32) -> Option<Soft> {
     const ACROSS: usize = 512;
     let pad = SOFT_PAD;
     if alpha.len() != w * h {
@@ -472,7 +477,7 @@ fn soft_faces(path: &str, data: &GameData, images: &mut Assets<Image>) -> Option
         let (ink, under) = (ink.to_srgba().green, under.to_srgba().green);
         let soft = soften(&font, &alpha, w as usize, h as usize, SOFT_SIGMA, |a| display_blend(a, ink, under))?;
         let format = bevy::render::render_resource::TextureFormat::Rgba8UnormSrgb;
-        let mut image = nvf_assets::texture::checked_image(soft.width as u32, soft.height as u32, 1, format, soft.rgba).map_err(|e| warn!("terminal: {path}: {e}")).ok()?;
+        let mut image = nvf_assets::texture::checked_image(soft.width as u32, soft.height as u32, 1, format, soft.rgba).map_err(|e| crate::__nvf_fast_log_warn!("terminal: {path}: {e}")).ok()?;
         image.asset_usage = bevy::asset::RenderAssetUsages::default();
         image.sampler = bevy::image::ImageSampler::linear();
         let size = Vec2::new(soft.width as f32, soft.height as f32);
@@ -520,7 +525,7 @@ fn scanline_image(data: &GameData, images: &mut Assets<Image>) -> Option<(Handle
     let column = scanline_column(&band, CANVAS.y as usize, SCANLINE_PITCH);
     let (rgba, kept) = scanline_pixels(&column);
     let format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
-    let mut image = nvf_assets::texture::checked_image(1, column.len() as u32, 1, format, rgba).map_err(|e| warn!("terminal: {SCANLINES}: {e}")).ok()?;
+    let mut image = nvf_assets::texture::checked_image(1, column.len() as u32, 1, format, rgba).map_err(|e| crate::__nvf_fast_log_warn!("terminal: {SCANLINES}: {e}")).ok()?;
     image.asset_usage = bevy::asset::RenderAssetUsages::default();
     image.sampler = bevy::image::ImageSampler::linear();
     Some((images.add(image), kept))

@@ -204,33 +204,26 @@ fn spawn_real_arrow_nif(
     vel: Vec3,
 ) -> Option<Entity> {
     if !is_verified_arrow_nif(nif_path) {
-        warn!("oblivion combat render: rejected unverified arrow NIF path {nif_path}");
+        crate::__nvf_fast_log_warn!("oblivion combat render: rejected unverified arrow NIF path {nif_path}");
         return None;
     }
     let path = fnv_actor::resolve::mesh_path(nif_path);
     let Some(pm) = models.model(&path) else {
-        warn!("oblivion combat render: failed to load arrow NIF {path}");
+        crate::__nvf_fast_log_warn!("oblivion combat render: failed to load arrow NIF {path}");
         return None;
     };
     let place = Transform::from_translation(Vec3::from_array(pos))
         .with_rotation(arrow_flight_rotation(vel));
     // Oblivion `AMMO.MODL` NIFs (`arrow.nif`) bundle both the flying `Arrow:0` shaft and the
     // hip `ArrowQuiver` container; spawn only the flying arrow shapes so arrows fly cleanly.
-    let has_non_quiver = pm.shapes.iter().any(|s| {
-        let is_q = |n: &str| n.to_ascii_lowercase().contains("quiver");
-        !s.name.as_deref().is_some_and(is_q) && !s.ancestors.iter().any(|a| is_q(a))
-    });
-    if !has_non_quiver {
-        return Some(crate::shot_fx::spawn_model(commands, world_root, &pm, place));
-    }
+    let mut shapes = pm.shapes.iter().filter(|s|
+        nvf_play::dropped::visible_ammo_shape(true, s.name.as_deref(), &s.ancestors)
+    ).peekable();
+    shapes.peek()?;
     let holder = commands
         .spawn((place, Visibility::Inherited, ChildOf(world_root)))
         .id();
-    for s in &pm.shapes {
-        let is_q = |n: &str| n.to_ascii_lowercase().contains("quiver");
-        if s.name.as_deref().is_some_and(is_q) || s.ancestors.iter().any(|a| is_q(a)) {
-            continue;
-        }
+    for s in shapes {
         let shape_e = commands
             .spawn((
                 Mesh3d(s.mesh.clone()),
@@ -385,7 +378,7 @@ fn handle_arrow_spawns(
             vel: req.velocity,
             age_secs: 0.0,
         });
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion combat render: spawned arrow NIF {} (ammo={}, transferred={})",
             req.nif_path,
             req.ammo_id,
@@ -417,7 +410,7 @@ fn handle_arrow_impacts(
             if let (Some(target_raw), Some(ae)) = (req.target, actor_effects.as_deref_mut()) {
                 let entry = ae.paralyzed.entry(fnv_sim::FormId(target_raw)).or_insert(0.0);
                 *entry = entry.max(5.0);
-                info!("oblivion combat render: arrow paralyzed actor 0x{target_raw:08X} (5.0s)");
+                crate::__nvf_fast_log_info!("oblivion combat render: arrow paralyzed actor 0x{target_raw:08X} (5.0s)");
             }
         }
         let norm_path = normalize_arrow_nif(&req.nif_path);
@@ -440,7 +433,7 @@ fn handle_arrow_impacts(
                 let arrow = active.in_flight.remove(idx);
                 commands.entity(arrow.entity).try_despawn();
             }
-            info!(
+            crate::__nvf_fast_log_info!(
                 "oblivion combat render: arrow lodged as interactive ref {:?} nif={} pos=({:.1}, {:.1}, {:.1})",
                 req.placed_ref, req.nif_path, req.position[0], req.position[1], req.position[2]
             );
@@ -450,7 +443,7 @@ fn handle_arrow_impacts(
             let arrow = active.in_flight.remove(idx);
             if let Ok(mut tr) = transforms.get_mut(arrow.entity) {
                 tr.translation = Vec3::from_array(req.position);
-                tr.rotation = arrow_flight_rotation(Vec3::from_array(arrow.vel));
+                tr.rotation = arrow_flight_rotation(Vec3::from_array(req.velocity));
             }
             Some(arrow.entity)
         } else if let Some(wr) = world_root {
@@ -460,7 +453,7 @@ fn handle_arrow_impacts(
                 wr,
                 &req.nif_path,
                 req.position,
-                Vec3::new(0.0, 1.0, -0.35),
+                Vec3::from_array(req.velocity),
             )
         } else {
             None
@@ -478,7 +471,7 @@ fn handle_arrow_impacts(
                 commands.entity(old).try_despawn();
             }
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion combat render: arrow impact nif={} target={:?} pos=({:.1}, {:.1}, {:.1}) recoverable={}",
             req.nif_path, req.target, req.position[0], req.position[1], req.position[2], req.recoverable
         );
@@ -547,7 +540,7 @@ fn spawn_shield_sparks(
             Transform::from_translation(Vec3::from_array(req.at)),
             ChildOf(world_root),
         ));
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion combat render: shield spark at=({:.1}, {:.1}, {:.1}) heavy={} bash={}",
             req.at[0], req.at[1], req.at[2], req.heavy, req.bash
         );

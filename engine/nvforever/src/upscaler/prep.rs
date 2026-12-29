@@ -400,7 +400,7 @@ pub(crate) fn prepare(
             // Met every frame while it lasts: said once. The view renders natively, without
             // the upscaler's jitter and mip bias, as for an unsupported size below.
             if !warned {
-                warn!("{} requires a single-sampled HDR view with no viewport offset; rendering natively until it is one", camera.settings.upscaler().name());
+                crate::__nvf_fast_log_warn!("{} requires a single-sampled HDR view with no viewport offset; rendering natively until it is one", camera.settings.upscaler().name());
                 commands.entity(entity).insert(UnsuitableViewWarned);
             }
             jitter.offset = Vec2::ZERO;

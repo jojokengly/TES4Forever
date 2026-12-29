@@ -88,6 +88,7 @@ use crate::sky::{Sun, ARMS_LAYER, BODY_LAYER, SHADOW_LAYER};
 use crate::world::WorldRoot;
 use crate::view_sway::{SwayInput, SwayPose, ViewSway};
 use crate::weapon_lower::{LowerInput, WeaponLower};
+use nvf_oblivion::riding::WeaponPose;
 use crate::third_motion::{ThirdMotion, ThirdMotionInput, ThirdMotionPose, ThirdMotionSettings};
 use bevy::camera::visibility::{NoFrustumCulling, RenderLayers, VisibilitySystems};
 use bevy::light::CascadeShadowConfigBuilder;
@@ -135,7 +136,7 @@ const TAG_ATTACK: u32 = 70; // + 0 level, + 1 up, + 2 down
 const TAG_RELOAD: u32 = 75;
 const TAG_FURNITURE: u32 = 80;
 /// Oblivion mounted-horse seated rider animation (`meshes\creatures\horse\*.kf` `Bip01` tracks, `B58`).
-const TAG_HORSE_MOUNT: u32 = 85;
+const TAG_HORSE_MOUNT: u32 = nvf_oblivion::riding::RIDER_TAG;
 /// How far a clip over another is lifted in priority, so it takes the bones it keys.
 const OVER_LIFT: i32 = 1000;
 /// The Pip-Boy coming up (`pipboy_arm.rs`).
@@ -614,7 +615,7 @@ fn shade_light(
     let illuminance = sun_light.illuminance * ARMS_SHADE_SHARE;
     if let Ok((e, mut light)) = shade.single_mut() {
         if !on {
-            debug!("arms shade light off");
+            crate::__nvf_fast_log_debug!("arms shade light off");
             commands.entity(e).despawn();
         } else if light.color != sun_light.color || light.illuminance != illuminance {
             light.color = sun_light.color;
@@ -629,7 +630,7 @@ fn shade_light(
             overlap_proportion: 0.0,
         }
         .build();
-        debug!("arms shade light on");
+        crate::__nvf_fast_log_debug!("arms shade light on");
         commands.spawn((
             Name::new("Arms shade light"),
             ArmsShade,
@@ -664,7 +665,7 @@ enum ClipKey {
     /// mirror images of each other (`mirror_legs::NOT_MIRRORED`); else `None`, and the set's
     /// own clips play.
     MoveMirrored(Stance, bool, bool, Dir, Option<&'static str>, bool, bool),
-    Aim(Stance, &'static str, Aim, bool),
+    Aim(Stance, &'static str, Aim, bool, WeaponPose),
     Block(Stance, &'static str),
     Holster(Stance, &'static str),
     Equip(Stance, &'static str, bool),
@@ -704,7 +705,7 @@ impl ClipKey {
             ClipKey::Move(Stance::Stand, female, fast, d, w, true, false) => limping_move_clips(female, fast, d, w),
             ClipKey::Move(s, female, fast, d, w, _, _) => move_clips(s, female, fast, d, w),
             ClipKey::MoveMirrored(s, female, fast, d, w, limping, toddler) => ClipKey::Move(s, female, fast, other_side(d), w, limping, toddler).candidates(),
-            ClipKey::Aim(s, p, a, sights) => aim_clips(s, p, a, sights),
+            ClipKey::Aim(s, p, a, sights, _) => aim_clips(s, p, a, sights),
             ClipKey::Block(s, p) => block_clips(s, p),
             ClipKey::Holster(s, p) => holster_clips(s, p),
             ClipKey::Equip(s, p, e) => equip_clips(s, p, e),
@@ -762,7 +763,7 @@ fn oblivion_clip_candidates(key: ClipKey) -> Option<Vec<String>> {
             }
             Some(out)
         }
-        ClipKey::Aim(stance, prefix, _aim, _sights) => {
+        ClipKey::Aim(stance, prefix, _aim, _sights, _) => {
             let obl = oblivion_stance_prefix(prefix).unwrap_or("handtohand");
             let out = match stance {
                 Stance::Stand => vec![format!("{obl}idle.kf"), "idle.kf".to_string()],
@@ -1105,7 +1106,7 @@ impl ClipInfo {
     fn motion(&self, skel: &PreparedSkeleton) -> &ClipMotion {
         self.motion.get_or_init(|| {
             let m = ClipMotion::of(&self.clip, skel);
-            debug!("player rig: {} played by its motion, jumps of its pose at {:?}", self.path, m.jumps);
+            crate::__nvf_fast_log_debug!("player rig: {} played by its motion, jumps of its pose at {:?}", self.path, m.jumps);
             m
         })
     }
@@ -1169,6 +1170,9 @@ struct WeaponPart {
     on_bone: bool,
     /// Never shown: a mine's lit light while the mine is a held weapon.
     never: bool,
+    /// [design] Oblivion third-person scabbard shape (`Scb` / `Scb:*`), hidden whenever the
+    /// weapon is drawn in hand (`m.hands.in_hand`) and shown while sheathed on the hip/back.
+    scabbard: bool,
     /// The visibility last written to the entity.
     shown: Option<bool>,
 }
@@ -1702,7 +1706,7 @@ impl Rig {
         if self.overrides.is_empty() || !self.sights_clips(true) {
             return false;
         }
-        let Some(c) = self.clip(ctx, ClipKey::Aim(f.stance, f.prefix, Aim::Level, true)) else { return false };
+        let Some(c) = self.clip(ctx, ClipKey::Aim(f.stance, f.prefix, Aim::Level, true, WeaponPose::Original)) else { return false };
         is_replacement(&self.overrides, &c.path) && self.animator.layers.iter().any(|l| Arc::ptr_eq(&l.clip, &c.clip) && l.ease > 0.0)
     }
 
@@ -1720,7 +1724,7 @@ impl Rig {
     fn keep_sights_ahead(&mut self, t: usize, view: Vec3, live: (&Query<&ChildOf>, &Query<&mut Transform>, &ScriptEditedQuery)) {
         if !self.clip_moves_gun() {
             if let Some(k) = self.sights_line.kept_out.take() {
-                info!("true iron sights: a clip's kick kept {k:.1} units off the eye");
+                crate::__nvf_fast_log_info!("true iron sights: a clip's kick kept {k:.1} units off the eye");
             }
             return;
         }
@@ -1777,9 +1781,9 @@ impl Rig {
             if self.sight_relief.is_none_or(|r| (r - relief).abs() > 0.5) {
                 let authored = if replaced { crate::iron_sights::authored_share(eye, view, sight, barrel) } else { 0.0 };
                 if authored > 0.0 {
-                    info!("true iron sights: the clip holds the sights on the eye's line ({authored:.2}); kept {relief:.1} units out");
+                    crate::__nvf_fast_log_info!("true iron sights: the clip holds the sights on the eye's line ({authored:.2}); kept {relief:.1} units out");
                 } else {
-                    debug!("true iron sights: eye relief {relief:.1} units");
+                    crate::__nvf_fast_log_debug!("true iron sights: eye relief {relief:.1} units");
                 }
             }
             self.sight_relief = Some(relief);
@@ -1852,16 +1856,16 @@ impl Rig {
             let found = match &apart {
                 Some((a, left)) if *a > mirror_legs::NOT_MIRRORED => self.clip(ctx, set(other_side(dir))).and_then(|c| {
                     let clip = mirror_legs::mirrored_clip(&c.clip, &self.animator.skel)?;
-                    info!("player {:?} rig: {key:?} plays {} mirrored, the arms its own ({left} faces {a:.0}° off its mirror image)", self.view, c.path);
+                    crate::__nvf_fast_log_info!("player {:?} rig: {key:?} plays {} mirrored, the arms its own ({left} faces {a:.0}° off its mirror image)", self.view, c.path);
                     Some(Arc::new(ClipInfo::new(c.path.clone(), Arc::new(clip), c.speed)))
                 }),
                 _ => None,
             };
             if found.is_none() {
                 match (&apart, w) {
-                    (_, Some(_)) => info!("player {:?} rig: {key:?}: a weapon drawn, the way's own plays", self.view),
-                    (Some((a, left)), None) if *a <= mirror_legs::NOT_MIRRORED => info!("player {:?} rig: {key:?}: {left} faces within {a:.0}° of the way to the right mirrored: the way's own plays", self.view),
-                    _ => info!("player {:?} rig: {key:?}: no mirrored clip, the way's own plays", self.view),
+                    (_, Some(_)) => crate::__nvf_fast_log_info!("player {:?} rig: {key:?}: a weapon drawn, the way's own plays", self.view),
+                    (Some((a, left)), None) if *a <= mirror_legs::NOT_MIRRORED => crate::__nvf_fast_log_info!("player {:?} rig: {key:?}: {left} faces within {a:.0}° of the way to the right mirrored: the way's own plays", self.view),
+                    _ => crate::__nvf_fast_log_info!("player {:?} rig: {key:?}: no mirrored clip, the way's own plays", self.view),
                 }
             }
             self.clips.insert(key, found.clone());
@@ -1899,6 +1903,10 @@ impl Rig {
         let found = path.and_then(|path| {
             // The check keeps to the upper body: the legs walk on. Cache that
             // filtered clip by ClipKey below, since other keys can use the same file.
+            if let ClipKey::Aim(_, _, _, _, role @ (WeaponPose::Grip | WeaponPose::Seated)) = key {
+                let clip = ctx.clip(&path)?;
+                return Some(Arc::new(ClipInfo::new(path, role.clip(&clip), None)));
+            }
             if matches!(key, ClipKey::PipBoyCheck) {
                 let clip = ctx.clip(&path)?;
                 let clip = Arc::new(crate::pipboy_check::upper_clip(&clip));
@@ -1909,7 +1917,7 @@ impl Rig {
             if matches!(key, ClipKey::WeaponParts(..)) {
                 let full: Arc<Clip> = ctx.clip(&path)?;
                 let clip = weapon_parts_clip(full.as_ref())?;
-                debug!("player rig: {path} moves {} weapon parts while the weapon is in hand", clip.tracks.len());
+                crate::__nvf_fast_log_debug!("player rig: {path} moves {} weapon parts while the weapon is in hand", clip.tracks.len());
                 return Some(Arc::new(ClipInfo::new(path, Arc::new(clip), None)));
             }
             let norm = fnv_vfs::normalize(&path);
@@ -1921,18 +1929,18 @@ impl Rig {
             info
         });
         match &found {
-            Some(c) if measuring => info!("player {:?} rig: {key:?} read to measure the mirrored way: {}", self.view, c.path),
-            Some(c) if key.limping() => info!("player {:?} rig: limping {key:?} plays {}", self.view, c.path),
-            Some(c) if matches!(key, ClipKey::Grip(..)) => info!("player {:?} rig: hand grip {}", self.view, c.path),
+            Some(c) if measuring => crate::__nvf_fast_log_info!("player {:?} rig: {key:?} read to measure the mirrored way: {}", self.view, c.path),
+            Some(c) if key.limping() => crate::__nvf_fast_log_info!("player {:?} rig: limping {key:?} plays {}", self.view, c.path),
+            Some(c) if matches!(key, ClipKey::Grip(..)) => crate::__nvf_fast_log_info!("player {:?} rig: hand grip {}", self.view, c.path),
             Some(c) if matches!(key, ClipKey::Move(..) | ClipKey::PipBoy(_) | ClipKey::PipBoyCheck)
-                || (self.view == View::First && matches!(key, ClipKey::Aim(_, _, Aim::Level, true) | ClipKey::Attack(_, _, _, true))) =>
+                || (self.view == View::First && matches!(key, ClipKey::Aim(_, _, Aim::Level, true, _) | ClipKey::Attack(_, _, _, true))) =>
             {
-                info!("player {:?} rig: {key:?} plays {}", self.view, c.path)
+                crate::__nvf_fast_log_info!("player {:?} rig: {key:?} plays {}", self.view, c.path)
             }
             // Without it the arm never comes up (#1330): said where a player's log shows it.
-            None if matches!(key, ClipKey::PipBoy(_)) => warn!("player {:?} rig: {key:?}: none of {:?} in {} could be read; the Pip-Boy cannot come up", self.view, key.candidates(), self.folder),
-            Some(c) => debug!("player {:?} rig: {key:?} plays {} ({:.3} s, shot at {:?}, repeats to {:?})", self.view, c.path, c.clip.length(), c.keys.hit, c.keys.loop_end),
-            None => debug!("player {:?} rig: {key:?}: none of {:?} in {}", self.view, key.candidates(), self.folder),
+            None if matches!(key, ClipKey::PipBoy(_)) => crate::__nvf_fast_log_warn!("player {:?} rig: {key:?}: none of {:?} in {} could be read; the Pip-Boy cannot come up", self.view, key.candidates(), self.folder),
+            Some(c) => crate::__nvf_fast_log_debug!("player {:?} rig: {key:?} plays {} ({:.3} s, shot at {:?}, repeats to {:?})", self.view, c.path, c.clip.length(), c.keys.hit, c.keys.loop_end),
+            None => crate::__nvf_fast_log_debug!("player {:?} rig: {key:?}: none of {:?} in {}", self.view, key.candidates(), self.folder),
         }
         self.clips.insert(key, found.clone());
         found
@@ -1946,7 +1954,7 @@ impl Rig {
             return v.clone();
         }
         let found = if ctx.models.data.vfs.exists(&path) { ctx.clip(&path) } else { None }.map(|clip| Arc::new(ClipInfo::new(path.clone(), clip, None)));
-        debug!("player {:?} rig: {aim:?} form of {}: {}", self.view, c.path, if found.is_some() { &path } else { "none" });
+        crate::__nvf_fast_log_debug!("player {:?} rig: {aim:?} form of {}: {}", self.view, c.path, if found.is_some() { &path } else { "none" });
         self.variants.insert(path, found.clone());
         found
     }
@@ -2024,6 +2032,7 @@ impl StepCount {
 
 /// State kept across body rebuilds (an outfit change rebuilds the body).
 struct Motion {
+    rider_lower: nvf_oblivion::riding::SeatClip,
     weapon: Option<FormId>,
     /// The weapon's mod flags: its model is the one for them (`Weapon::model_for`,
     /// docs/spec-notes/weapon-mods.md §2).
@@ -2161,6 +2170,7 @@ impl Motion {
 impl Default for Motion {
     fn default() -> Self {
         Motion {
+            rider_lower: default(),
             weapon: None,
             weapon_mods: 0,
             weapon_models: [None, None],
@@ -2245,6 +2255,7 @@ pub struct PlayerBody {
     /// lower indoors (`third_motion.rs`; `--third-person-motion`, the settings page's NVF
     /// Features › Visual Only rows; off by default, owner 2026-12-07, #6536).
     pub third_motion: ThirdMotionSettings,
+    suppress_gaze: bool,
     /// A minigame's close camera wants the player's own body out of its view: the slot
     /// machine's camera in on the reels (`slots_view.rs`), where the seated body's head
     /// and arms came between it and the reels [observed 2026-11-11, test run]. The
@@ -2332,6 +2343,17 @@ impl PlayerBody {
                 b.third.weapon_materials = clip;
             }
         }
+    }
+
+    pub(crate) fn pose_torch(
+        &mut self, first: bool, clip: &nvf_assets::anim_play::Clip, seconds: f32,
+        transforms: &mut Query<&mut Transform>,
+    ) -> Option<Entity> {
+        let body = self.body.as_mut()?;
+        let rig = if first { body.first.as_mut()? } else { &mut body.third };
+        let socket = nvf_oblivion::torch::pose(&mut rig.animator, clip, seconds)?;
+        rig.animator.apply(transforms);
+        Some(socket)
     }
 
     /// Whether the first-person rig is drawn (`pipboy_arm.rs`).
@@ -2694,11 +2716,11 @@ impl MotionTrace {
                     Ok(f) => {
                         let mut w = std::io::BufWriter::new(f);
                         let _ = std::io::Write::write_all(&mut w, b"t,dt,heading,pitch,eye_x,eye_y,eye_z,hand_x,hand_y,hand_z,hand_rx,hand_ry,hand_rz,sway_x,sway_y,sway_z,sway_yaw,sway_pitch,sway_roll,sights,aiming,falling,sneaking,speed,drawn,feet_z,airborne,lhand_x,lhand_y,lhand_z,lens,rgrip_x,rgrip_y,rgrip_z,rgrip_turn,lgrip_x,lgrip_y,lgrip_z,sights_turn,gun_off_hold,arms_off_hold,relbow_x,relbow_y,relbow_z\n");
-                        info!("motion trace: writing {path}");
+                        crate::__nvf_fast_log_info!("motion trace: writing {path}");
                         self.file = Some(w);
                         self.layers = std::fs::File::create(format!("{path}.layers")).ok().map(std::io::BufWriter::new);
                     }
-                    Err(e) => warn!("NVF_PLAY_TEST_MOTION_TRACE: {path}: {e}"),
+                    Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_MOTION_TRACE: {path}: {e}"),
                 }
             }
         }
@@ -2790,13 +2812,14 @@ pub struct PlayerBodyPlugin {
     pub true_iron_sights: bool,
     /// `--third-person-motion`.
     pub third_motion: bool,
+    pub suppress_gaze: bool,
 }
 
 /// The Tweaks tab's key turns true iron sights on and off [design: docs/design/tweaks.md].
 fn toggle_iron_sights(input: nvf_play::bindings::ControlInput, mut body: ResMut<PlayerBody>) {
     if !input.suppressed() && input.just_pressed(nvf_play::bindings::Control::ToggleIronSights) {
         body.true_iron_sights = !body.true_iron_sights;
-        info!("player body: true iron sights {} (key)", if body.true_iron_sights { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("player body: true iron sights {} (key)", if body.true_iron_sights { "on" } else { "off" });
     }
 }
 
@@ -2885,11 +2908,17 @@ fn oblivion_r_pov_toggle(
 impl Plugin for PlayerBodyPlugin {
     fn build(&self, app: &mut App) {
         crate::idles::install_inspect_cancellation(app);
+        nvf_play::save::add_reset_hook(app, crate::furniture::reset_player_use);
         // Furniture (`furniture.rs`) says what the body plays before it is posed.
-        app.insert_resource(PlayerBody { first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, third_motion: ThirdMotionSettings { on: self.third_motion, ..default() }, ..default() })
+        app.insert_resource(PlayerBody { suppress_gaze: self.suppress_gaze, first_person_body: self.first_person_body, weapon_sway: self.weapon_sway, head_bob: self.head_bob, weapon_lower: self.weapon_lower, true_iron_sights: self.true_iron_sights, third_motion: ThirdMotionSettings { on: self.third_motion, ..default() }, ..default() })
             .init_resource::<OblivionPovOrbit>()
             .init_resource::<crate::furniture::BodyOverride>()
             .init_resource::<crate::furniture::PlayerUse>()
+            .add_systems(Update, crate::furniture::restore_chair_exit
+                .in_set(nvf_play::PlaySet::Physics)
+                .after(nvf_play::phys::PhysSystems)
+                .before(nvf_play::player::InitialPlacement)
+                .run_if(nvf_assets::data::oblivion_game))
             .init_resource::<crate::weapon_lower::Ahead>()
             .init_resource::<WarmPose>()
             .init_resource::<PlayerBlows>()
@@ -2946,64 +2975,24 @@ fn consume_oblivion_combat_anim_and_attachments(
     mut shield_holds: Query<(Entity, &mut crate::weapons::ShieldHold), With<crate::oblivion_combat_render::PlayerShield>>,
     mut transforms: Query<&mut Transform>,
     player: Option<Res<Player>>,
-    horse: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
-    (mut last_sheathe, mut bow_pose, mut bow_pose_third, mut shield_block_loop_active, mut horse_rider_clip): (
+    (bow_mounts, staff_mounts): (
+        Query<&nvf_oblivion::equipment_pose::BowMount>,
+        Query<&nvf_oblivion::equipment_pose::StaffMount>,
+    ),
+    (mut last_sheathe, mut bow_pose, mut bow_pose_third, mut shield_block_loop_active): (
         Local<Option<(Entity, bool, fnv_combat::oblivion::OblivionWeaponKind)>>,
         Local<Option<Arc<Clip>>>,
         Local<Option<Arc<Clip>>>,
         Local<bool>,
-        Local<Option<(&'static str, Arc<Clip>)>>,
     ),
 ) {
     let third_layer = body.third_person_layer();
+    let in_hand = body.motion.hands.in_hand;
+    let equipped = body.motion.weapon;
+    let equipped_kind = crate::weapons::oblivion_weapon_kind_for_prefix(body.motion.prefix);
     let Some(b) = body.body.as_mut() else {
         return;
     };
-
-    // B58: When mounted on an Oblivion horse, release `Bip01` from the identity-held
-    // accumulation root, drive the 3P rig with `meshes\creatures\horse\*.kf` at priority > 0,
-    // and seat the 3P rig root at `ActorParent` (`+55.06u` Z from `horse/skeleton.nif`) so
-    // `Bip01 NonAccum` (`+71.51u`) lands squarely in the saddle (`126.57u`) while keeping
-    // `Player::feet` equal to `horse_origin` (`0.0u` actor delta).
-    if let Some(h) = horse.as_deref().filter(|h| h.mounted) {
-        b.third.animator.set_accum_root_held(None);
-        let first_mount_frame = horse_rider_clip.is_none();
-        let want_kf = h.active_kf;
-        let clip_opt = match horse_rider_clip.as_ref() {
-            Some((cached_path, clip)) if *cached_path == want_kf => Some(clip.clone()),
-            _ => {
-                let loaded = parts.as_deref_mut().and_then(|cache| {
-                    let mut ctx = ActorCtx { cache, models: &mut models };
-                    ctx.clip(want_kf)
-                });
-                if let Some(ref c) = loaded {
-                    *horse_rider_clip = Some((want_kf, c.clone()));
-                }
-                loaded
-            }
-        };
-        if let Some(clip) = clip_opt {
-            let fade = if first_mount_frame { 0.0 } else { 0.12 };
-            let idx = b.third.animator.want(&clip, TAG_HORSE_MOUNT, 1.0, Mode::Loop, fade);
-            b.third.animator.layers[idx].sequence_priority = 1;
-            let active_clip = clip.clone();
-            b.third.animator.layers.retain(|l| l.tag != TAG_HORSE_MOUNT || Arc::ptr_eq(&l.clip, &active_clip));
-            if first_mount_frame {
-                b.third.animator.pose();
-                b.third.animator.apply(&mut transforms);
-            }
-        }
-        if let Ok(mut root_tf) = transforms.get_mut(b.third.root) {
-            let saddle_offset = root_tf.rotation * Vec3::from_array(nvf_oblivion::world::HORSE_ACTOR_PARENT_OFFSET);
-            root_tf.translation += saddle_offset;
-            if let Some(posed) = b.third.posed_root.as_mut() {
-                posed.translation += saddle_offset;
-            }
-        }
-    } else if horse_rider_clip.take().is_some() {
-        b.third.animator.cut(TAG_HORSE_MOUNT);
-        b.third.animator.set_accum_root_held(Some("Bip01"));
-    }
 
     let shield_active = combat_state
         .as_deref()
@@ -3012,6 +3001,15 @@ fn consume_oblivion_combat_anim_and_attachments(
         .as_deref()
         .is_some_and(|obl| obl.blocking && obl.shield_is_active_for_combat());
 
+    // Equipment can be changed in a menu while combat input is paused.
+    // Never let a stale combat frame rotate the newly spawned holder.
+    let synced = combat_state.as_deref().is_some_and(|s| s.weapon.as_ref().map(|w| w.form_id) == equipped);
+    let using_bow = synced && combat_state.as_deref().is_some_and(|s|
+        s.active_weapon_kind() == fnv_combat::oblivion::OblivionWeaponKind::Bow);
+    if !using_bow {
+        *bow_pose = None;
+        *bow_pose_third = None;
+    }
     // 1. Drain PendingOblivionCombatAnims and bind onto 1P/3P Rig animators (`C5` + `M6`).
     //    When a shield is actively equipped, remap 1H weapon-only `onehandblockidle.kf` to
     //    Oblivion's shield-guard `blockidle.kf` so the left forearm & shield raise cleanly
@@ -3020,6 +3018,11 @@ fn consume_oblivion_combat_anim_and_attachments(
         let mut ctx = ActorCtx { cache, models: &mut models };
         while let Some(req) = crate::oblivion_combat_render::take_pending_anim(pending) {
             let lower = req.clip_path.to_ascii_lowercase();
+            if req.weapon_kind.is_some_and(|kind| !synced ||
+                combat_state.as_deref().is_none_or(|s| s.active_weapon_kind() != kind))
+            {
+                continue;
+            }
             // Let the held attack play its release tail before the normal
             // aim layer resumes. The gameplay idle request would replace it.
             if bow_pose.is_some() && req.looping && lower.ends_with("bowidle.kf")
@@ -3082,7 +3085,7 @@ fn consume_oblivion_combat_anim_and_attachments(
     };
 
     if let Some(first) = b.first.as_mut() {
-        if let (Some(seconds), Some(cache)) = (obl.bow_draw_secs, parts.as_deref_mut()) {
+        if let (Some(seconds), Some(cache)) = (obl.bow_draw_secs.filter(|_| using_bow), parts.as_deref_mut()) {
             let mut ctx = ActorCtx { cache, models: &mut models };
             let path = if control.as_deref().is_some_and(|c| c.sneak) {
                 r"meshes\characters\_1stperson\sneakbowattack.kf"
@@ -3114,7 +3117,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                 }
             }
         }
-        if obl.active_weapon_kind() == fnv_combat::oblivion::OblivionWeaponKind::Bow {
+        if using_bow {
             if let (Some(holder), Some(root), Some(player), Some(&hand)) = (
                 first.weapon_model, first.posed_root, player.as_deref(),
                 first.animator.skel.by_name.get("Bip01 L Hand"),
@@ -3129,9 +3132,9 @@ fn consume_oblivion_combat_anim_and_attachments(
         }
     }
 
-    // 1b. Drive 3P bow draw pose (`_male\bowattack.kf`) & orient drawn 3P bow identically
-    //     on `Bip01 L Hand` upright along aim forward (`B14`, `B15`, `B18`).
-    if let (Some(seconds), Some(cache)) = (obl.bow_draw_secs, parts.as_deref_mut()) {
+    // 1b. Drive the third-person draw clip. The holder follows the
+    // animated palm after resolving the drawn or sheathed parent below.
+    if let (Some(seconds), Some(cache)) = (obl.bow_draw_secs.filter(|_| using_bow), parts.as_deref_mut()) {
         let mut ctx = ActorCtx { cache, models: &mut models };
         let path = if control.as_deref().is_some_and(|c| c.sneak) {
             r"meshes\characters\_male\sneakbowattack.kf"
@@ -3159,27 +3162,8 @@ fn consume_oblivion_combat_anim_and_attachments(
             }
         }
     }
-    let portrait_idle_bow =
-        nvf_assets::data::oblivion_game() && control.as_deref().is_some_and(|c| c.portrait.is_some());
-    let third_bow_drawn = control.as_deref().is_some_and(|c| c.weapon_out) || portrait_idle_bow;
-    if obl.active_weapon_kind() == fnv_combat::oblivion::OblivionWeaponKind::Bow && third_bow_drawn {
-        if let (Some(holder), Some(root), Some(player), Some(&hand)) = (
-            b.third.weapon_model, b.third.posed_root, player.as_deref(),
-            b.third.animator.skel.by_name.get("Bip01 L Hand"),
-        ) {
-            let palm = (affine(root) * b.third.animator.model_space(hand)).to_scale_rotation_translation().1;
-            let forward = Vec3::from_array(player.look_dir()).normalize_or(Vec3::Y);
-            if let Ok(mut tr) = transforms.get_mut(holder) {
-                tr.translation = nvf_oblivion::combat_render::oblivion_bow_grip_translation(&b.third.animator.skel);
-                tr.rotation = nvf_oblivion::combat_render::oblivion_bow_drawn_rotation(palm, forward);
-            }
-        }
-    }
-
     // 2. Attach / detach PlayerShield on BOTH 3P and 1P rigs honoring GAP-01 visibility suppression.
     let active_weapon_kind = obl.active_weapon_kind();
-    let portrait_idle =
-        nvf_assets::data::oblivion_game() && control.as_deref().is_some_and(|c| c.portrait.is_some());
     let want_shield = if obl.shield_is_active_for_combat() {
         obl.shield.as_ref().map(|s| (s.form_id, s.heavy))
     } else {
@@ -3246,7 +3230,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                             commands
                                 .entity(third_root)
                                 .insert((hold, crate::oblivion_combat_render::PlayerShield));
-                            info!("oblivion shield: attached 3P shield {shield_id} ({mesh_path})");
+                            crate::__nvf_fast_log_info!("oblivion shield: attached 3P shield {shield_id} ({mesh_path})");
                         }
                     }
                     if need_first {
@@ -3283,7 +3267,7 @@ fn consume_oblivion_combat_anim_and_attachments(
                                 commands
                                     .entity(first.root)
                                     .insert((hold, crate::oblivion_combat_render::PlayerShield));
-                                info!(
+                                crate::__nvf_fast_log_info!(
                                     "oblivion shield: attached 1P shield {shield_id} ({mesh_path}) to bone={bone_name} shapes={shape_count}"
                                 );
                             }
@@ -3300,9 +3284,11 @@ fn consume_oblivion_combat_anim_and_attachments(
     }
 
     // 3. Sync drawn vs sheathed weapon mount bone (`Weapon` / `WeaponHip` / `WeaponBack`).
-    if let Some(ctrl) = control.as_deref() {
+    // During an inventory/hotkey transition the new model can arrive
+    // before the combat snapshot. Still parent it by its own stance.
+    if let Some(active_weapon_kind) = synced.then_some(active_weapon_kind).or(equipped_kind) {
         let Some(holder) = b.third.weapon_model else { return };
-        let state_key = (holder, ctrl.weapon_out || portrait_idle, active_weapon_kind);
+        let state_key = (holder, in_hand, active_weapon_kind);
         if *last_sheathe != Some(state_key) {
             let _ = crate::weapons::sync_oblivion_weapon_sheathe(
                 &mut commands,
@@ -3312,18 +3298,20 @@ fn consume_oblivion_combat_anim_and_attachments(
                 active_weapon_kind,
                 state_key.1,
             );
-            if active_weapon_kind == fnv_combat::oblivion::OblivionWeaponKind::Bow {
-                if let Ok(mut tr) = transforms.get_mut(holder) {
-                    if state_key.1 {
-                        tr.translation = nvf_oblivion::combat_render::oblivion_bow_grip_translation(&b.third.animator.skel);
-                        tr.rotation = nvf_oblivion::combat_render::oblivion_3p_bow_rotation();
-                    } else {
-                        tr.translation = Vec3::ZERO;
-                        tr.rotation = Quat::IDENTITY;
-                    }
-                }
-            }
             *last_sheathe = Some(state_key);
+        }
+        // Resolve the pose after the mount transition, including its first frame.
+        if active_weapon_kind == fnv_combat::oblivion::OblivionWeaponKind::Staff {
+            if let (Ok(mount), Ok(mut tr)) = (staff_mounts.get(holder), transforms.get_mut(holder)) {
+                *tr = if in_hand { mount.drawn } else { mount.back };
+            }
+        } else if active_weapon_kind == fnv_combat::oblivion::OblivionWeaponKind::Bow {
+            if let (Ok(mount), Ok(mut tr)) = (bow_mounts.get(holder), transforms.get_mut(holder)) {
+                let aim = obl.bow_draw_secs.filter(|_| using_bow).and_then(|_| {
+                    Some(b.third.posed_root?.rotation.inverse() * Vec3::from_array(player.as_deref()?.look_dir()))
+                });
+                *tr = mount.pose(&b.third.animator, state_key.1, aim);
+            }
         }
     }
 }
@@ -3420,7 +3408,7 @@ fn draw_warm_pose(
     };
     let next_timing = pipboy_clip_timing(&clip.clip);
     if pip.timing != next_timing {
-        info!("pipboy: clip timing raise {:.3} s, lower {:.3} s ({})", next_timing.raise_seconds, next_timing.lower_seconds, clip.path);
+        crate::__nvf_fast_log_info!("pipboy: clip timing raise {:.3} s, lower {:.3} s ({})", next_timing.raise_seconds, next_timing.lower_seconds, clip.path);
         pip.timing = next_timing;
     }
     // [design: this file] Capture descendants, including extra weapon nodes and the lens.
@@ -3475,9 +3463,9 @@ fn draw_warm_pose(
 fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
     if exit.read().next().is_some() {
         let m = &body.motion;
-        info!("player body summary: {} falls (the jump loop), {} landings", m.falls, m.landings);
-        info!("player first-person steps summary: {}", m.steps.summary());
-        info!(
+        crate::__nvf_fast_log_info!("player body summary: {} falls (the jump loop), {} landings", m.falls, m.landings);
+        crate::__nvf_fast_log_info!("player first-person steps summary: {}", m.steps.summary());
+        crate::__nvf_fast_log_info!(
             "player body summary: weapon sway {}, most turn lag {:.2} degrees sideways and {:.2} up or down, deepest bob {:.2} units, deepest jump or landing dip {:.2} units, weapon weight {}",
             if body.weapon_sway { "on" } else { "off" },
             m.sway.peak_lag.x.to_degrees(),
@@ -3487,16 +3475,16 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
             if body.weapon_sway { "on" } else { "off" }
         );
         let (head, pivot) = m.head.pivot_rms();
-        info!("player body summary: head bob {}, deepest first-person dip {:.2} units; third-person pivot over {} frames moved {pivot:.3} units a frame (rms) against the head's {head:.3}, pivot/head {:.2}", if body.head_bob { "on" } else { "off" }, m.head.peak_dip, m.head.frames, pivot / head.max(1e-3));
-        info!("player body summary: head inertia, deepest take-off or landing dip {:.2} units; breathing camera {}, highest rise {:.2} units", m.head.peak_land.max(0.0) + 0.0, if body.head_bob { "on" } else { "off" }, m.head.peak_breath.max(0.0) + 0.0);
-        info!("player body summary: most gun recoil back {:.2} units, most out of breath {:.2}", m.sway.peak_recoil.max(0.0) + 0.0, m.head.peak_exertion);
-        info!(
+        crate::__nvf_fast_log_info!("player body summary: head bob {}, deepest first-person dip {:.2} units; third-person pivot over {} frames moved {pivot:.3} units a frame (rms) against the head's {head:.3}, pivot/head {:.2}", if body.head_bob { "on" } else { "off" }, m.head.peak_dip, m.head.frames, pivot / head.max(1e-3));
+        crate::__nvf_fast_log_info!("player body summary: head inertia, deepest take-off or landing dip {:.2} units; breathing camera {}, highest rise {:.2} units", m.head.peak_land.max(0.0) + 0.0, if body.head_bob { "on" } else { "off" }, m.head.peak_breath.max(0.0) + 0.0);
+        crate::__nvf_fast_log_info!("player body summary: most gun recoil back {:.2} units, most out of breath {:.2}", m.sway.peak_recoil.max(0.0) + 0.0, m.head.peak_exertion);
+        crate::__nvf_fast_log_info!(
             "player body summary: off the clips' pose, the arms last moved by Weapon Inertia {}, the view by the head's springs (Camera Motion, Movement Inertia's landing dip) {}",
             m.moved_at[0].map_or("never".to_string(), |t| format!("at {t:.1} s")),
             m.moved_at[1].map_or("never".to_string(), |t| format!("at {t:.1} s"))
         );
-        info!("player body summary: weapon lowering {}, lowered {} times, most {:.2}", if body.weapon_lower { "on" } else { "off" }, m.lower.times, m.lower.peak);
-        info!(
+        crate::__nvf_fast_log_info!("player body summary: weapon lowering {}, lowered {} times, most {:.2}", if body.weapon_lower { "on" } else { "off" }, m.lower.times, m.lower.peak);
+        crate::__nvf_fast_log_info!(
             "player body summary: true iron sights {}; while a clip moved the gun down the sights it turned it up to {:.1} degrees off its hold, and the sights turned the arms up to {:.1} degrees off the held gun's line-up",
             if body.true_iron_sights { "on" } else { "off" },
             m.sights_peak[0],
@@ -3504,13 +3492,13 @@ fn report(mut exit: MessageReader<AppExit>, body: Res<PlayerBody>) {
         );
         let p = m.third.peaks();
         if p.frames > 0 {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "third-person motion summary: {} frames, most lean {:.1} degrees, most diagonal {:.1} degrees, most turn sway {:.1} degrees, most lag {:.1} units, most camera offset {:.1} units, most head pitch {:.1} degrees, {} bobs, most head turn {:.1} degrees",
                 p.frames, p.lean_deg, p.diagonal_deg, p.turn_sway_deg, p.lag_units, p.camera_units, p.head_pitch_deg, p.bobs, p.head_yaw_deg
             );
         }
         if p.accel_frames > 0 {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "detached camera lean summary: {} frames, most lean ahead {:.1} degrees, back {:.1} degrees, to the side {:.1} degrees, in all {:.1} degrees",
                 p.accel_frames, p.accel_ahead_deg, p.accel_back_deg, p.accel_side_deg, p.total_lean_deg
             );
@@ -3591,7 +3579,7 @@ fn oblivion_equip_starting_apparel(
         }
     }
     if !equipped_ids.is_empty() {
-        info!("player body: Oblivion starting apparel equipped: {equipped_ids:?}");
+        crate::__nvf_fast_log_info!("player body: Oblivion starting apparel equipped: {equipped_ids:?}");
     }
 }
 
@@ -3677,6 +3665,7 @@ fn default_eye(skel: &PreparedSkeleton, head: usize) -> Vec3 {
 #[allow(clippy::too_many_arguments)]
 fn ensure_body(
     mut commands: Commands,
+    tes4_combat: Option<Res<nvf_oblivion::oblivion_combat::OblivionCombatState>>,
     world: Option<Res<ActorWorld>>,
     sim: Res<SimState>,
     mut state: ResMut<PlayerBody>,
@@ -3729,11 +3718,11 @@ fn ensure_body(
     if state.body.as_ref().is_none_or(|b| b.worn != worn || b.biped_models != biped_models) || look_due || force_body {
         if look_due {
             *last_look = real.elapsed_secs();
-            debug!("player body: the look changed; rebuilt");
+            crate::__nvf_fast_log_debug!("player body: the look changed; rebuilt");
         } else if update_3d {
-            debug!("player body: rebuilt for UpdatePlayer3D");
+            crate::__nvf_fast_log_debug!("player body: rebuilt for UpdatePlayer3D");
         } else if force_body {
-            debug!("player body: rebuilt for ReloadEquippedModels ({equip_mask:#x})");
+            crate::__nvf_fast_log_debug!("player body: rebuilt for ReloadEquippedModels ({equip_mask:#x})");
         }
         let old = state.body.take();
         if let Some(old) = &old {
@@ -3749,12 +3738,12 @@ fn ensure_body(
                 // is t posing"].
                 if let Some(old) = &old {
                     b.third.animator.continue_from(&old.third.animator);
-                    info!("player body: rebuilt; it goes on with the old body's {} clips and pose", b.third.animator.layers.len());
+                    crate::__nvf_fast_log_info!("player body: rebuilt; it goes on with the old body's {} clips and pose", b.third.animator.layers.len());
                     if let (Some(n), Some(o)) = (b.first.as_mut(), old.first.as_ref()) {
                         n.animator.continue_from(&o.animator);
                     }
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "player body: third-person rig {} nodes (eye {:.1?} in the head's space), first-person rig {}, wearing {:?} with the addons {:?}",
                     b.third.animator.nodes.len(),
                     b.third.eye_local,
@@ -3769,7 +3758,7 @@ fn ensure_body(
                 rebuilt = true;
             }
             Err(e) => {
-                warn!("player body: {e}; playing without one");
+                crate::__nvf_fast_log_warn!("player body: {e}; playing without one");
                 state.failed = Some(e);
                 return;
             }
@@ -3779,19 +3768,40 @@ fn ensure_body(
     let m = &mut state.motion;
     let w = weapon.and_then(|id| world.actors.weapons.get(&id));
     let drawn = [false, true].map(|first| w.and_then(|w| w.model_for(first, weapon_mods)));
-    if !rebuilt && !force_weapon && m.weapon == weapon && m.weapon_mods == weapon_mods && m.weapon_models.iter().zip(drawn).all(|(a, b)| a.as_deref() == b) {
+    let prefix = w.and_then(|w| w.anim_type.as_deref()).and_then(AnimType::from_name).map_or(UNARMED, AnimType::prefix);
+    let prefix = if nvf_assets::data::oblivion_game() {
+        let snapshot = tes4_combat.as_deref().and_then(|s| s.weapon.as_ref()).map(|w| (w.form_id, w.kind));
+        nvf_oblivion::equipment_pose::weapon_stance(weapon, snapshot, prefix)
+    } else {
+        prefix
+    };
+    if !rebuilt && !force_weapon && m.weapon == weapon && m.prefix == prefix && m.weapon_mods == weapon_mods && m.weapon_models.iter().zip(drawn).all(|(a, b)| a.as_deref() == b) {
         return;
+    }
+    let switched = nvf_assets::data::oblivion_game() && (m.weapon != weapon || m.prefix != prefix);
+    if switched {
+        m.hands = nvf_oblivion::equipment_pose::resolved_hands(m.hands, m.hands.in_hand, true);
+        m.events.clear();
     }
     m.weapon = weapon;
     m.weapon_mods = weapon_mods;
     m.weapon_models = drawn.map(|d| d.map(str::to_string));
-    m.prefix = w.and_then(|w| w.anim_type.as_deref()).and_then(AnimType::from_name).map_or(UNARMED, AnimType::prefix);
+    m.prefix = prefix;
     m.grip = w.and_then(|w| w.grip);
-    info!("player weapon: {}, animations {}", weapon.map_or("none (fists)".to_string(), |w| w.to_string()), m.prefix);
+    crate::__nvf_fast_log_info!("player weapon: {}, animations {}", weapon.map_or("none (fists)".to_string(), |w| w.to_string()), m.prefix);
     if weapon.is_some() {
-        info!("player weapon: mods {weapon_mods} on, models {:?} and {:?} (first person)", w.and_then(|w| w.model_for(false, weapon_mods)), w.and_then(|w| w.model_for(true, weapon_mods)));
+        crate::__nvf_fast_log_info!("player weapon: mods {weapon_mods} on, models {:?} and {:?} (first person)", w.and_then(|w| w.model_for(false, weapon_mods)), w.and_then(|w| w.model_for(true, weapon_mods)));
     }
     for rig in std::iter::once(&mut body.third).chain(body.first.as_mut()) {
+        if switched {
+            nvf_oblivion::equipment_pose::reset_weapon_pose(
+                &mut rig.animator, TAG_AIM, TAG_ATTACK,
+                &[TAG_GRIP, TAG_WEAPON_PARTS, TAG_HOLSTER, TAG_EQUIP, TAG_RELOAD],
+            );
+            rig.attack_loop = None;
+            rig.attack_eject = None;
+            rig.holstered_weapon = None;
+        }
         if let Some(e) = rig.weapon_model.take() {
             commands.entity(e).despawn();
         }
@@ -3820,7 +3830,7 @@ fn ensure_body(
         let worn_as_addon = w.zip(model).is_some_and(|(w, m)| fnv_actor::first_person::is_own_addon_model(&world.actors, w, m));
         let model = model.filter(|_| !worn_as_addon);
         if worn_as_addon {
-            info!("player weapon model ({:?} person): not drawn, its model is one of its own addons the {}", rig.view, if rig.view == View::First { "arms wear" } else { "body wears" });
+            crate::__nvf_fast_log_info!("player weapon model ({:?} person): not drawn, its model is one of its own addons the {}", rig.view, if rig.view == View::First { "arms wear" } else { "body wears" });
         }
         let (Some(path), Some(node)) = (model.map(fnv_actor::resolve::mesh_path), rig.weapon_node) else { continue };
         // In the arms rig's hands the weapon wears its `1stperson` textures where it has
@@ -3851,13 +3861,33 @@ fn ensure_body(
                     rig.weapon_root = Transform::IDENTITY;
                 }
                 let holder = commands.spawn((Name::new(format!("Player weapon {path}")), rig.weapon_root, Visibility::Inherited)).id();
+                if rig.view == View::Third && nvf_assets::data::oblivion_game()
+                    && crate::weapons::oblivion_weapon_kind_for_prefix(m.prefix) == Some(fnv_combat::oblivion::OblivionWeaponKind::Staff)
+                {
+                    let back = crate::weapons::oblivion_sheathe_mount(
+                        &rig.animator.skel, fnv_combat::oblivion::OblivionWeaponKind::Staff, false,
+                    );
+                    if let Some(pose) = back.bone_index.zip(pm.bounds).and_then(|(bone, bounds)| {
+                        nvf_oblivion::equipment_pose::StaffMount::new(&rig.animator.skel, bone, pm.root, bounds)
+                    }) {
+                        commands.entity(holder).insert(pose);
+                    }
+                }
+                if bow && rig.view == View::Third {
+                    let back = crate::weapons::oblivion_sheathe_mount(
+                        &rig.animator.skel, fnv_combat::oblivion::OblivionWeaponKind::Bow, false,
+                    );
+                    commands.entity(holder).insert(nvf_oblivion::equipment_pose::BowMount::from_nodes(
+                        &rig.animator.skel, back.bone_index, &pm.nodes,
+                    ));
+                }
                 if bow && rig.view == View::First {
                     commands.entity(holder).insert(crate::oblivion_combat_render::FirstBow::default());
                 }
                 commands.entity(rig.animator.nodes[mount]).add_child(holder);
                 if rig.weapon_root != Transform::IDENTITY {
                     let t = rig.weapon_root;
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "player weapon model ({:?} person): {path}: its root's own transform kept under the Weapon node: ({:.2}, {:.2}, {:.2}), {:.1} degrees, scale {:.3}",
                         rig.view, t.translation.x, t.translation.y, t.translation.z, t.rotation.angle_between(Quat::IDENTITY).to_degrees(), t.scale.x
                     );
@@ -3868,13 +3898,13 @@ fn ensure_body(
                 if pm.particles {
                     let names: Vec<String> = models.particles(&path).map(|pp| pp.systems.iter().map(|d| d.name.clone()).collect()).unwrap_or_default();
                     if !names.is_empty() {
-                        info!("player weapon model ({:?} person): particle systems {names:?}, emitting as the clips say", rig.view);
+                        crate::__nvf_fast_log_info!("player weapon model ({:?} person): particle systems {names:?}, emitting as the clips say", rig.view);
                         commands.entity(holder).insert(crate::particles::ModelEmitter::held(path.clone()));
                         rig.weapon_emitter = Some((holder, names));
                     }
                 }
                 if let Some(idle) = pm.rig.as_ref().and_then(|r| r.idle.as_ref()).filter(|c| !c.materials.is_empty()) {
-                    info!("player weapon model ({:?} person): {} idle material track(s)", rig.view, idle.materials.len());
+                    crate::__nvf_fast_log_info!("player weapon model ({:?} person): {} idle material track(s)", rig.view, idle.materials.len());
                     rig.weapon_materials = Some((Arc::new(idle.clone()), 0.0));
                 }
                 // A node of the model whose `UPB` string names a bone hangs its shapes
@@ -3925,23 +3955,19 @@ fn ensure_body(
                         let turn = Quat::from_mat3(&Mat3::from_cols(Vec3::Z, Vec3::Y, Vec3::NEG_X));
                         let mount = commands.spawn((Name::new("Scope lens mount"), crate::scope_lens::LensMount { radius: e.radius }, Transform::from_translation(e.centre).with_rotation(turn), Visibility::Inherited)).id();
                         commands.entity(holder).add_child(mount);
-                        info!("scope lens: {path} eyepiece at ({:.2}, {:.2}, {:.2}), radius {:.2}", e.centre.x, e.centre.y, e.centre.z, e.radius);
+                        crate::__nvf_fast_log_info!("scope lens: {path} eyepiece at ({:.2}, {:.2}, {:.2}), radius {:.2}", e.centre.x, e.centre.y, e.centre.z, e.radius);
                     }
-                    info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
+                    crate::__nvf_fast_log_info!("player weapon model (First person): {}", if rig.sighting.is_some() { "a sighting node: aimed with the down-the-sights clips" } else { "no sighting node: aimed with the hip clips, the view zoomed" });
                 }
                 let mut shapes = 0usize;
-                let hide_oblivion_scb = nvf_assets::data::oblivion_game() && (rig.view == View::First || m.hands.in_hand);
+                let oblivion = nvf_assets::data::oblivion_game();
                 for s in &pm.shapes {
-                    if hide_oblivion_scb {
-                        let is_scb = |n: &str| {
-                            let l = n.to_ascii_lowercase();
-                            l == "scb" || l.starts_with("scb:")
-                        };
-                        if s.name.as_deref().is_some_and(is_scb)
-                            || s.ancestors.iter().any(|a| is_scb(a))
-                        {
-                            continue;
-                        }
+                    use nvf_assets::actor::scabbard_node as is_scb;
+                    let scabbard = oblivion
+                        && (s.name.as_deref().is_some_and(is_scb)
+                            || s.ancestors.iter().any(|a| is_scb(a)));
+                    if scabbard && rig.view == View::First {
+                        continue;
                     }
                     let bone = s.ancestors.iter().find_map(|a| nvf_assets::actor::upb_bone(&bones, a, &skel.by_name));
                     if bone.is_some() && rig.view == View::First {
@@ -3951,7 +3977,7 @@ fn ensure_body(
                     let tags: Vec<(String, bool)> =
                         s.ancestors.iter().chain(s.name.as_ref()).filter(|n| n.starts_with("##")).map(|n| (n.clone(), true)).collect();
                     let never = mine && nvf_play::mines::lit_part(s.name.as_deref(), &s.ancestors);
-                    let shown = !never && (tags.is_empty() || in_hand);
+                    let shown = nvf_assets::actor::weapon_part_visible(never, scabbard, in_hand, tags.is_empty() || in_hand);
                     let visibility = if shown { Visibility::Inherited } else { Visibility::Hidden };
                     // On a bone of its own the shape keeps its place in the whole model;
                     // else it sits under its node, which the clips may move.
@@ -3983,11 +4009,11 @@ fn ensure_body(
                         extra.push(ExtraNode { name: name.clone(), entity: e, bind: place });
                     }
                     shapes += 1;
-                    rig.weapon_parts.push(WeaponPart { entity: e, tags, on_bone: bone.is_some(), never, shown: Some(shown) });
+                    rig.weapon_parts.push(WeaponPart { entity: e, tags, on_bone: bone.is_some(), never, scabbard, shown: Some(shown) });
                 }
                 rig.weapon_model = Some(holder);
                 rig.seen = None;
-                info!("{}", weapon_model_summary(rig.view, &path, pm.nodes.len(), shapes, extra.len(), rig.muzzle.as_ref().map(Vec::len)));
+                crate::__nvf_fast_log_info!("{}", weapon_model_summary(rig.view, &path, pm.nodes.len(), shapes, extra.len(), rig.muzzle.as_ref().map(Vec::len)));
                 // The shapes hung from a bone of their own (the flamer's tank on the
                 // spine), said apart: a held model without that node hangs all from the
                 // hand (#6040).
@@ -4003,15 +4029,15 @@ fn ensure_body(
                     }
                     if !on_bones.is_empty() {
                         let list: Vec<String> = on_bones.iter().map(|(n, k)| format!("{k} on {n}")).collect();
-                        info!("player weapon model (Third person): {path}: shape(s) hung from bones of their own: {}", list.join(", "));
+                        crate::__nvf_fast_log_info!("player weapon model (Third person): {path}: shape(s) hung from bones of their own: {}", list.join(", "));
                     }
                 }
                 if let Some(warning) = weapon_zero_shapes_warning(rig.view, &path, shapes) {
-                    warn!("{warning}");
+                    crate::__nvf_fast_log_warn!("{warning}");
                 }
                 rig.animator.set_extra(extra);
             }
-            None => warn!("player weapon {path}: model not loaded"),
+            None => crate::__nvf_fast_log_warn!("player weapon {path}: model not loaded"),
         }
     }
 }
@@ -4064,7 +4090,7 @@ fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut 
             drawn.push(name);
         }
     }
-    info!("player body: armour drawn {drawn:?}");
+    crate::__nvf_fast_log_info!("player body: armour drawn {drawn:?}");
     let scale = a.race_height as f32;
     let third = build_rig(commands, parent, world, ctx, &a, View::Third, None)?;
     let vfs = ctx.models.data.vfs.clone();
@@ -4080,7 +4106,7 @@ fn build(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &mut 
     let first = match build_rig(commands, parent, world, ctx, &fa, View::First, Some(&shows)) {
         Ok(r) => Some(r),
         Err(e) => {
-            warn!("player body: no first-person rig ({e}); the third-person body's head gives the view");
+            crate::__nvf_fast_log_warn!("player body: no first-person rig ({e}); the third-person body's head gives the view");
             None
         }
     };
@@ -4375,7 +4401,7 @@ fn sync_hidden_biped_slots(
         return;
     }
     if mask != *previous {
-        debug!("player body: hidden biped slots {mask:#07x}");
+        crate::__nvf_fast_log_debug!("player body: hidden biped slots {mask:#07x}");
         *previous = mask;
     }
     // New meshes must also take an already active mask.
@@ -4414,7 +4440,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     let mut stats = crate::actors::ActorStats::default();
     let mut uses = part_uses(a, world, ctx, &mut stats);
     if stats.parts_missing > 0 {
-        warn!("player {view:?} rig: {} parts not loaded", stats.parts_missing);
+        crate::__nvf_fast_log_warn!("player {view:?} rig: {} parts not loaded", stats.parts_missing);
     }
     if view == View::Third {
         // The Pip-Boy light's glow (`PipboyLightEffect`), left out of every other actor,
@@ -4436,7 +4462,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                     // A worn sleeve named for something else, beside `Arms…` shapes: drawn
                     // whole (#5442: Leather Armor, Reinforced's left sleeve `body:0`).
                     if !by_partition && p.role == "armor" && !s.cap && arm_only(name, &s.partitions) {
-                        info!("player First rig part {} {}: {name} is a sleeve by its arm partitions alone: drawn whole", p.form, p.model);
+                        crate::__nvf_fast_log_info!("player First rig part {} {}: {name} is a sleeve by its arm partitions alone: drawn whole", p.form, p.model);
                         cut.push(name.to_string());
                         continue;
                     }
@@ -4462,18 +4488,18 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
                     };
                     if was_limb {
                         let kept: Vec<u16> = s.partitions.iter().zip(&is_arm).filter(|&(_, &a)| a).map(|(q, _)| q.body_part).collect();
-                        info!("player First rig part {} {}: {name} keeps a sleeve beside other pieces: its arm partition(s) {kept:?} alone are drawn", p.form, p.model);
+                        crate::__nvf_fast_log_info!("player First rig part {} {}: {name} keeps a sleeve beside other pieces: its arm partition(s) {kept:?} alone are drawn", p.form, p.model);
                     }
                     let by_weight: Vec<u16> = s.partitions.iter().zip(&is_arm).filter(|&(q, &a)| a && !first_person::is_arm_body_part(q.body_part)).map(|(q, _)| q.body_part).collect();
                     if !by_weight.is_empty() {
-                        info!("player First rig part {} {}: {name}'s body part(s) {by_weight:?} weighted to the arms: drawn as arms", p.form, p.model);
+                        crate::__nvf_fast_log_info!("player First rig part {} {}: {name}'s body part(s) {by_weight:?} weighted to the arms: drawn as arms", p.form, p.model);
                     }
                     let mesh = arm_partition_mesh(cpu, &s.partitions, &is_arm, true);
                     u.meshes[si] = Some(ctx.models.meshes.add(mesh));
                     cut.push(name.to_string());
                 }
                 if by_partition {
-                    info!("player First rig part {} {}: no Arms shape, the arm partitions of {cut:?} are drawn", p.form, p.model);
+                    crate::__nvf_fast_log_info!("player First rig part {} {}: no Arms shape, the arm partitions of {cut:?} are drawn", p.form, p.model);
                 }
                 let oblivion = nvf_assets::data::oblivion_game();
                 let mut obl_torso_stripped: Vec<String> = Vec::new();
@@ -4515,7 +4541,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
     for (i, u) in &uses {
         let p = &a.parts[*i];
         let drawn: Vec<&str> = u.part.shapes.iter().filter_map(|s| s.name.as_deref()).filter(|n| !u.hidden_shapes.iter().any(|h| h == n)).collect();
-        debug!("player {view:?} rig part {} {} {}: shapes {drawn:?}", p.role, p.form, p.model);
+        crate::__nvf_fast_log_debug!("player {view:?} rig part {} {} {}: shapes {drawn:?}", p.role, p.form, p.model);
     }
     let head = skel.by_name.get("Bip01 Head").copied();
     let eye_local = match view {
@@ -4547,7 +4573,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let head = body_head_shapes(u, &mut ctx.models.meshes, whole, by_shape);
             if by_shape {
                 let kept: Vec<&str> = u.part.shapes.iter().zip(&head).filter(|(s, &h)| !h && !s.cap).filter_map(|(s, _)| s.name.as_deref()).collect();
-                info!("player {view:?} rig part {} {}: covers the head and the upper body; with the head hidden, {kept:?} stay", p.form, p.model);
+                crate::__nvf_fast_log_info!("player {view:?} rig part {} {}: covers the head and the upper body; with the head hidden, {kept:?} stay", p.form, p.model);
             }
             head
         })
@@ -4708,6 +4734,7 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
 
 /// What both rigs play this frame.
 struct Frame {
+    mounted: bool,
     /// Smooth weapon animations are on. In the first-person rig ([`pose_rig`]): every
     /// clip's fade follows the settling curve (`anim_blend::Layer::smooth`: quick first,
     /// slow at the end, never straight); and the turning-on-the-spot clips are left out
@@ -4949,7 +4976,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     rig.carry = None;
     let pipboy = pipboy.filter(|_| rig.view == View::First).and_then(|t| Some((rig.clip(ctx, ClipKey::PipBoy(f.female))?, t)));
     let fist = pipboy.as_ref().filter(|_| glance).and_then(|(_, t)| {
-        let hold = rig.clip(ctx, ClipKey::Aim(Stance::Stand, "h2h", Aim::Level, false))?;
+        let hold = rig.clip(ctx, ClipKey::Aim(Stance::Stand, "h2h", Aim::Level, false, WeaponPose::Original))?;
         Some((hold, glance_ease(*t)))
     });
     let check = check.filter(|_| rig.view == View::Third).and_then(|(want, play)| {
@@ -4963,13 +4990,13 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         let before = *play;
         let step = play.step(want, f.dt, keys);
         if play.closing && !before.closing {
-            info!("player {:?} rig: Pip-Boy check {:?} put away {:.2} s into its clip (arm up at {:.2} s), going on from {:.2} s", rig.view, play.kind, before.t, keys.up, play.t);
+            crate::__nvf_fast_log_info!("player {:?} rig: Pip-Boy check {:?} put away {:.2} s into its clip (arm up at {:.2} s), going on from {:.2} s", rig.view, play.kind, before.t, keys.up, play.t);
         }
         if before.kind != play.kind {
             if play.kind == Check::None && before.closing {
-                info!("player {:?} rig: Pip-Boy check {:?} gone {:.2} s after it was put away", rig.view, before.kind, before.out + f.dt);
+                crate::__nvf_fast_log_info!("player {:?} rig: Pip-Boy check {:?} gone {:.2} s after it was put away", rig.view, before.kind, before.out + f.dt);
             } else {
-                info!("player {:?} rig: Pip-Boy check {:?} -> {:?}", rig.view, before.kind, play.kind);
+                crate::__nvf_fast_log_info!("player {:?} rig: Pip-Boy check {:?} -> {:?}", rig.view, before.kind, play.kind);
             }
         }
         let (t, w) = step?;
@@ -5065,8 +5092,9 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // blends the hanging-down unarmed arm 50/50 with the weapon pose, twisting melee blades
     // backwards/upside-down into the wrist (`B19`, `B20`, `B21`). Omit unarmed `TAG_IDLE` when
     // Oblivion holds a drawn weapon!
+    let portrait_drawn = portrait_idle && rig.view == View::Third && f.hands.in_hand;
     let skip_oblivion_unarmed_idle =
-        nvf_assets::data::oblivion_game() && (holding || (portrait_idle && rig.view == View::Third));
+        nvf_assets::data::oblivion_game() && (holding || portrait_drawn);
     if !skip_oblivion_unarmed_idle {
         if let Some(c) = rig.clip(ctx, ClipKey::Idle(f.stance, f.limping, f.toddler)) {
             want.push((c, TAG_IDLE, 1.0, Mode::Loop));
@@ -5123,17 +5151,25 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     // Asked for only after it, it was still fading in as the draw clip faded out, and the
     // arms-down idle showed through: the gun went down and came up again (seventh playtest).
     // Putting the weapon away the arms go to the arms-down pose under the clip instead (below).
-    let oblivion_moving_drawn =
-        nvf_assets::data::oblivion_game() && f.dirs.is_some() && !f.aiming && want.iter().any(|(_, t, _, _)| (TAG_MOVE..TAG_MOVE + 4).contains(t));
-    if portrait_idle && rig.view == View::Third {
+    let moving_clip = f.dirs.is_some() && want.iter().any(|(_, t, _, _)| (TAG_MOVE..TAG_MOVE + 4).contains(t));
+    let pose_role = WeaponPose::select(nvf_assets::data::oblivion_game(), rig.view == View::Third,
+        f.mounted, moving_clip, f.aiming);
+    if portrait_drawn {
         for tag in TAG_ATTACK..TAG_ATTACK + 3 {
             rig.animator.cut(tag);
         }
         // Keep the weapon-specific idle level in the inventory camera.
-        if let Some(c) = rig.clip(ctx, ClipKey::Aim(Stance::Stand, f.prefix, Aim::Level, false)) {
+        if let Some(c) = rig.clip(ctx, ClipKey::Aim(Stance::Stand, f.prefix, Aim::Level, false, WeaponPose::Original)) {
             want.push((c, TAG_AIM, 1.0, Mode::Loop));
         }
-    } else if holding && !oblivion_moving_drawn {
+    } else if let Some(role) = pose_role.filter(|_| holding) {
+        // Grip excludes the spine and lower body. Supply the base idle only
+        // for this split pose, below the arm tracks, never over a full hold.
+        if role == WeaponPose::Grip {
+            if let Some(c) = rig.clip(ctx, ClipKey::Idle(f.stance, f.limping, f.toddler)) {
+                want.push((c, TAG_IDLE, 1.0, Mode::Loop));
+            }
+        }
         if f.aiming && blocks(f.prefix) {
             if let Some(c) = rig.clip(ctx, ClipKey::Block(f.stance, f.prefix)) {
                 want.push((c, TAG_AIM, 1.0, Mode::Loop));
@@ -5147,7 +5183,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
                 if w <= 0.0 && aim != Aim::Level {
                     continue;
                 }
-                if let Some(c) = rig.clip(ctx, ClipKey::Aim(f.stance, f.prefix, aim, sights_clips)) {
+                if let Some(c) = rig.clip(ctx, ClipKey::Aim(f.stance, f.prefix, aim, sights_clips, role)) {
                     want.push((c, TAG_AIM + i as u32, w, Mode::Loop));
                 }
             }
@@ -5167,7 +5203,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     }
     // With movement inertia in first person the arms-down pose is under the put-away clip all
     // through it, so the clip hands over to it as it ends (below).
-    if (!f.hands.in_hand && !(portrait_idle && rig.view == View::Third))
+    if !f.hands.in_hand
         || (first_inertia && f.hands.phase == WeaponPhase::Holstering)
     {
         if let Some(c) = &holster {
@@ -5191,7 +5227,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             if f.wind_now {
                 rig.wound_up = Some(c.clip.clone());
                 rig.wound_hit = c.keys.hit.map(|h| h - c.clip.start);
-                info!("player {:?} rig: {} starts at the pull; the shot leaves at its Hit key", rig.view, c.path);
+                crate::__nvf_fast_log_info!("player {:?} rig: {} starts at the pull; the shot leaves at its Hit key", rig.view, c.path);
             }
             if !going {
                 // At the attack's rate: the weapon's multipliers and the Modify Attack Speed
@@ -5205,7 +5241,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
                     rig.animator.smooth_jump();
                 }
                 rig.animator.layers[l].rate = f.attack_rate;
-                debug!("player {:?} rig: {} moves the weapon's {:?}", rig.view, c.path, rig.animator.extra_driven(&c.clip));
+                crate::__nvf_fast_log_debug!("player {:?} rig: {} moves the weapon's {:?}", rig.view, c.path, rig.animator.extra_driven(&c.clip));
                 // The attack's own up and down forms keep the body bent with the pitch while
                 // it plays, as the aim's do [observed: `2hrattackleftup.kf`, §9.6].
                 for (i, (aim, w)) in aim_w.into_iter().enumerate().skip(1) {
@@ -5245,7 +5281,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             rig.animator.layers[layer].rate = f.reload_rate;
             // The weapon shapes whose material it drives (That Gun's `##Lights:0` glow, #5822).
             let colours: Vec<&str> = c.clip.materials.iter().map(|m| m.shape.as_str()).collect();
-            info!("player {:?} rig: {} moves the weapon's {:?} and drives the material of {colours:?} (reload at x{:.2})", rig.view, c.path, rig.animator.extra_driven(&c.clip), f.reload_rate);
+            crate::__nvf_fast_log_info!("player {:?} rig: {} moves the weapon's {:?} and drives the material of {colours:?} (reload at x{:.2})", rig.view, c.path, rig.animator.extra_driven(&c.clip), f.reload_rate);
         }
     }
     // A jam: the weapon's jam clip (`1hpjama.kf`), played once on the reload layer as a
@@ -5256,7 +5292,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
             if first_inertia {
                 rig.animator.smooth_jump();
             }
-            debug!("player {:?} rig: jam clip {}", rig.view, c.path);
+            crate::__nvf_fast_log_debug!("player {:?} rig: jam clip {}", rig.view, c.path);
         }
     }
     if matches!(f.hands.phase, WeaponPhase::Drawing | WeaponPhase::Holstering) {
@@ -5282,7 +5318,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         let on = rig.weapon_parent.and_then(|b| skel.names.get(b).cloned().flatten()).unwrap_or_default();
         let rest = rig.animator.rest_pose(n);
         let place = if rest.is_some() && rest == rig.holstered_weapon { "at the holster clip's place" } else { "at its bind transform" };
-        info!("player {:?} rig: during an idle, the holstered weapon hangs from {on} {place}", rig.view);
+        crate::__nvf_fast_log_info!("player {:?} rig: during an idle, the holstered weapon hangs from {on} {place}", rig.view);
     }
     let a = &mut rig.animator;
     a.begin();
@@ -5478,7 +5514,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         (l.rate, l.time) = (0.0, *t);
     }
     // Keep an active Oblivion mounted-horse rider layer alive across `pose_rig`'s
-    // begin/end cycle (`B58`); `consume_oblivion_combat_anim_and_attachments` owns
+    // begin/end cycle (`B58`); `drive_body` owns
     // starting, switching, and cutting `TAG_HORSE_MOUNT` based on `OblivionHorseMountState`.
     a.keep_tag(TAG_HORSE_MOUNT);
     a.end();
@@ -5619,7 +5655,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     match (turned, rig.sights_turned) {
         (Some(t), m) => rig.sights_turned = Some(m.unwrap_or(0.0).max(t)),
         (None, Some(m)) => {
-            info!("player sights: upper body turned back to the sights clip's facing by up to {m:.1}° while down the sights");
+            crate::__nvf_fast_log_info!("player sights: upper body turned back to the sights clip's facing by up to {m:.1}° while down the sights");
             rig.sights_turned = None;
         }
         (None, None) => {}
@@ -5635,7 +5671,7 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     let idle = f.hands.in_hand && rig.weapon_model.is_some() && !a.layers.iter().any(|l| busy(l.tag) && l.ease > 0.0);
     if idle && !rig.idle_logged {
         let parts: Vec<String> = a.extra_moved().filter(|p| p.1 > 0.01 || p.2 > 0.1).map(|(n, d, turn)| format!("{n} {d:.1} units {turn:.0}°")).collect();
-        info!("player {:?} rig: weapon at rest in the hand, parts away from their place: {}", rig.view, if parts.is_empty() { "none".to_string() } else { parts.join(", ") });
+        crate::__nvf_fast_log_info!("player {:?} rig: weapon at rest in the hand, parts away from their place: {}", rig.view, if parts.is_empty() { "none".to_string() } else { parts.join(", ") });
     }
     rig.idle_logged = idle;
     if let Some(l) = rig.looking {
@@ -5666,6 +5702,15 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
     }
     let a = &mut rig.animator;
     a.apply(transforms);
+    let offset = rig.camera.and_then(|c| script_offset(a, c, parents, transforms));
+    let root = if rig.view == View::First {
+        let camera = offset.unwrap_or(Affine3A::IDENTITY) * a.model_space(rig.camera?);
+        nvf_oblivion::equipment_pose::pitched_arms(
+            root, camera.translation.into(), look_pitch, nvf_assets::data::oblivion_game(), rig.looking.is_some(),
+        )
+    } else {
+        root
+    };
     if let Ok(mut t) = transforms.get_mut(rig.root) {
         *t = root;
     }
@@ -5675,7 +5720,6 @@ fn pose_rig(rig: &mut Rig, f: &Frame, events: &[HandEvent], posed: Posed, ctx: &
         View::First => {
             let c = rig.camera?;
             // With the nodes a script put above the camera: their move and turn too.
-            let offset = script_offset(a, c, parents, transforms);
             let m = root_m * offset.unwrap_or(Affine3A::IDENTITY) * a.model_space(c);
             rig.script_turn = offset.map(|o| root.rotation * o.to_scale_rotation_translation().1 * root.rotation.inverse());
             rig.script_used = offset.map(|o| (o, root_m, a.model_space(c)));
@@ -5741,23 +5785,7 @@ fn keep_sights_facing(a: &mut Animator, spine: usize) -> f32 {
 /// clips' own, square to the view, so the gun stays on the crosshair while the hips and the
 /// legs lean, turn and sway [design].
 fn turn_upper_body(a: &mut Animator, m: &ThirdMotionPose, square: f32) {
-    let root = m.root_rotation;
-    // A turn about the body frame's axes, in the rig's model space.
-    let in_rig = |q: Quat| root.inverse() * q * root;
-    let keep = 1.0 - square;
-    let turns = [
-        ("Bip01 Spine", Quat::from_rotation_z(m.spine_yaw).slerp(root.inverse(), square)),
-        ("Bip01 Spine2", in_rig(Quat::from_rotation_x(m.spine2_pitch * keep))),
-        ("Bip01 Neck1", {
-            let aside = Quat::from_rotation_z(m.neck_look_yaw * keep);
-            in_rig(aside * Quat::from_rotation_x(m.neck_pitch * keep) * aside.inverse()) * Quat::from_rotation_z(m.neck_yaw * keep)
-        }),
-    ];
-    for (name, turn) in turns {
-        let Some(&b) = a.skel.by_name.get(name) else { continue };
-        let parent = a.skel.parents[b].map_or(Quat::IDENTITY, |p| a.model_space(p).to_scale_rotation_translation().1);
-        a.locals[b].rotation = (parent.inverse() * turn * parent * a.locals[b].rotation).normalize();
-    }
+    crate::third_motion::apply_upper_turns(a, m, square, nvf_assets::data::oblivion_game());
 }
 
 #[cfg(test)]
@@ -5847,7 +5875,7 @@ mod upper_body_tests {
 
 /// The bones whose turn or place a script holding stands the third-person body motion
 /// down ([`script_moves_body`]), with every node of the rig above them.
-const SCRIPT_HELD_BONES: [&str; 6] = ["Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 Neck1", "Bip01 Head"];
+const SCRIPT_HELD_BONES: [&str; 6] = crate::third_motion::UPPER_BONES;
 
 /// The script's own nodes in the world: the nodes a script put (InsertNode) and those whose
 /// turn or place a script holds ([`script_moves_body`]).
@@ -5889,7 +5917,12 @@ fn script_moves_body(a: &Animator, parents: &Query<&ChildOf>, (inserted, held): 
         }
         false
     };
-    ["Bip01 Spine", "Bip01 Neck1"].into_iter().filter_map(bone).any(put_above) || SCRIPT_HELD_BONES.into_iter().filter_map(bone).any(held_on)
+    let watched = if nvf_assets::data::oblivion_game() {
+        &SCRIPT_HELD_BONES[..]
+    } else {
+        &["Bip01 Spine", "Bip01 Neck1"][..]
+    };
+    watched.iter().copied().filter_map(bone).any(put_above) || SCRIPT_HELD_BONES.into_iter().filter_map(bone).any(held_on)
 }
 
 #[cfg(test)]
@@ -5990,7 +6023,7 @@ fn pose_furniture(rig: &mut Rig, o: &crate::furniture::BodyClip, special: &IdleS
             rig.furniture_logged = Some(o.serial);
             let on = rig.weapon_parent.and_then(|b| a.skel.names.get(b).cloned().flatten()).unwrap_or_default();
             let place = if rig.holstered_weapon.is_some() { "at the holster clip's place" } else { "at its bind transform" };
-            info!("player body: on furniture, the weapon hangs from {on} {place}");
+            crate::__nvf_fast_log_info!("player body: on furniture, the weapon hangs from {on} {place}");
         }
     }
     a.begin();
@@ -6024,7 +6057,7 @@ fn pose_furniture(rig: &mut Rig, o: &crate::furniture::BodyClip, special: &IdleS
         }
     }
     // Keep an active Oblivion mounted-horse rider layer alive across `pose_rig`'s
-    // begin/end cycle (`B58`); `consume_oblivion_combat_anim_and_attachments` owns
+    // begin/end cycle (`B58`); `drive_body` owns
     // starting, switching, and cutting `TAG_HORSE_MOUNT` based on `OblivionHorseMountState`.
     a.keep_tag(TAG_HORSE_MOUNT);
     a.end();
@@ -6287,7 +6320,7 @@ fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&m
             }
         }
         third.seen = Some(seen);
-        debug!("player body: the camera sees {seen:?} of the body");
+        crate::__nvf_fast_log_debug!("player body: the camera sees {seen:?} of the body");
     }
     if let Some(f) = body.first.as_mut() {
         let want = if first { Visibility::Inherited } else { Visibility::Hidden };
@@ -6297,7 +6330,7 @@ fn show_rigs(body: &mut Body, commands: &mut Commands, visibility: &mut Query<&m
             }
         }
         if f.shown != Some(first) {
-            debug!("player body: first-person rig {}", if first { "shown" } else { "hidden" });
+            crate::__nvf_fast_log_debug!("player body: first-person rig {}", if first { "shown" } else { "hidden" });
             f.shown = Some(first);
         }
     }
@@ -6311,7 +6344,7 @@ fn sync_dialogue_rig_visibility(body: Res<PlayerBody>, script: Option<Res<Script
     let Ok(mut visible) = visibility.get_mut(lens) else { return };
     let talking = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.dialogue.is_some());
     if visible.set_if_neq(if talking { Visibility::Hidden } else { Visibility::Inherited }) {
-        debug!("player body: dialogue {} first-person rig (weapon {:?})", if talking { "hides" } else { "releases" }, body.motion.hands.phase);
+        crate::__nvf_fast_log_debug!("player body: dialogue {} first-person rig (weapon {:?})", if talking { "hides" } else { "releases" }, body.motion.hands.phase);
     }
 }
 
@@ -6461,7 +6494,7 @@ impl TalkZoom {
 fn note_own_hidden(was: &mut bool, hidden: bool) {
     if *was != hidden {
         *was = hidden;
-        info!("player body: {}", if hidden { "the dialogue zoom hides the body drawn in first person" } else { "the dialogue zoom no longer hides the body drawn in first person" });
+        crate::__nvf_fast_log_info!("player body: {}", if hidden { "the dialogue zoom hides the body drawn in first person" } else { "the dialogue zoom no longer hides the body drawn in first person" });
     }
 }
 
@@ -6566,7 +6599,7 @@ fn apply_anim_overrides(
                     parts.prefetch_clip(data, &format!("meshes\\{p}"));
                 }
             }
-            info!("player {} rig: {} kNVSE replacement file(s){}", if i == 1 { "First" } else { "Third" }, paths.len(), if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) });
+            crate::__nvf_fast_log_info!("player {} rig: {} kNVSE replacement file(s){}", if i == 1 { "First" } else { "Third" }, paths.len(), if paths.is_empty() { String::new() } else { format!(": {}", paths.join(", ")) });
             current.paths = paths;
             current.pending = Some(Arc::new(map));
         }
@@ -6701,7 +6734,7 @@ fn drive_weapon_emitters(state: Res<PlayerBody>, mut emitters: Query<&mut crate:
         let was = em.driven.as_ref().map_or(0, HashMap::len);
         if was != on.len() {
             // Smoke tests read it (`thrown-dynamite`): the fuse lit in the hand.
-            info!("player {:?} rig weapon particles: {}", rig.view, if on.is_empty() { "off".to_string() } else { format!("{:?} on", on.keys().collect::<Vec<_>>()) });
+            crate::__nvf_fast_log_info!("player {:?} rig weapon particles: {}", rig.view, if on.is_empty() { "off".to_string() } else { format!("{:?} on", on.keys().collect::<Vec<_>>()) });
         }
         if em.driven.as_ref() != Some(&on) {
             em.driven = Some(on);
@@ -6721,7 +6754,7 @@ type TimeAndReal<'w> = (Res<'w, Time>, Option<Res<'w, Time<Real>>>);
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn drive_body(
     mut commands: Commands,
-    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion): (TimeAndReal, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>),
+    (time, play_clock, paused, turbo, sim, mut told_scale, sequences, mut trace, stance_motion, mount): (TimeAndReal, Option<Res<nvf_play::pause::PlayClock>>, Option<Res<nvf_play::pause::Paused>>, Option<Res<nvf_play::script::PlayerTimeScale>>, Option<Res<nvf_play::sim::SimState>>, Local<Option<f32>>, Res<crate::script_sequences::PlayerSequences>, Local<MotionTrace>, Option<Res<nvf_play::stance::StanceMotion>>, Option<Res<nvf_oblivion::world::OblivionHorseMountState>>),
     d: Res<PlayWorld>,
     intent: Res<MoveIntent>,
     control: Res<PlayerControl>,
@@ -6750,16 +6783,18 @@ fn drive_body(
 ) {
     let state = &mut *state;
     // Third-person body motion's main switch, said at the start and when it changes.
+    let tes4_view = nvf_assets::data::oblivion_game();
+    let gaze_enabled = tes4_view && !state.suppress_gaze;
     let motion_on = state.third_motion.on;
     if state.motion.third_told != Some(motion_on) {
         state.motion.third_told = Some(motion_on);
-        info!("third-person motion: {}", if motion_on { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("third-person motion: {}", if motion_on { "on" } else { "off" });
     }
     // The body in first person, said at the start and when it changes: what the view
     // shows of the worn armour depends on it (#5839).
     if state.motion.first_body_told != Some(state.first_person_body) {
         state.motion.first_body_told = Some(state.first_person_body);
-        info!("first-person body: {}", if state.first_person_body { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("first-person body: {}", if state.first_person_body { "on" } else { "off" });
     }
     // Photo mode's Hide Player: no rig is drawn (the shadow stays).
     let hidden = photo.as_deref().is_some_and(|p| p.hides_player());
@@ -6884,14 +6919,14 @@ fn drive_body(
     m.falling = m.airborne > 0.0 && (m.falling || (m.airborne >= AIRBORNE_LOOP && ground_gap.is_none_or(|g| g > FALL_GAP)));
     let landing = was_falling && airborne_before >= AIRBORNE_LAND && m.airborne == 0.0 && m.fall_speed > LAND_MIN_FALL;
     if was_falling && airborne_before >= AIRBORNE_LAND && m.airborne == 0.0 && !landing {
-        info!("player view: down again after {airborne_before:.2}s off the ground without a fall ({:.0} units/s): no landing", m.fall_speed);
+        crate::__nvf_fast_log_info!("player view: down again after {airborne_before:.2}s off the ground without a fall ({:.0} units/s): no landing", m.fall_speed);
     }
     if m.airborne > 0.0 {
         m.fall_speed = m.fall_speed.max(-vertical);
     } else {
         if landing {
             m.landed_speed = m.fall_speed;
-            info!("player view: landed at {:.0} units/s", m.landed_speed);
+            crate::__nvf_fast_log_info!("player view: landed at {:.0} units/s", m.landed_speed);
         }
         m.fall_speed = 0.0;
     }
@@ -6899,7 +6934,7 @@ fn drive_body(
     m.landings += u32::from(landing);
     if m.falling != was_falling {
         let gap = ground_gap.map_or("out of reach".to_string(), |g| format!("{g:.1} units"));
-        debug!("player body: {} after {:.2}s in the air (ground {gap} below)", if m.falling { "falling" } else { "down again" }, airborne_before.max(m.airborne));
+        crate::__nvf_fast_log_debug!("player body: {} after {:.2}s in the air (ground {gap} below)", if m.falling { "falling" } else { "down again" }, airborne_before.max(m.airborne));
     }
 
     let script_scale = sim.as_deref().and_then(|s| s.script_scale(FormId::PLAYER_REF.0)).unwrap_or(1.0).max(nvf_play::sim::MIN_DRAWN_SCALE);
@@ -6995,7 +7030,7 @@ fn drive_body(
                 let hits = phys.ray_all(from.to_array(), d.to_array(), len + crate::death_cam::WALL_MARGIN, bed_eye_filter());
                 let cleared = clear_eye(from, *e, hits.iter().map(|h| h.distance), crate::death_cam::WALL_MARGIN);
                 if cleared != *e && !m.bed_eye_pulled {
-                    debug!("player view: getting on or off a bed, the eye pulled {:.1} units towards the pelvis, clear of the bed", (cleared - *e).length());
+                    crate::__nvf_fast_log_debug!("player view: getting on or off a bed, the eye pulled {:.1} units towards the pelvis, clear of the bed", (cleared - *e).length());
                 }
                 m.bed_eye_pulled = cleared != *e;
                 *e = cleared;
@@ -7009,7 +7044,12 @@ fn drive_body(
         view.pivot = eye.map(|e| [o.pos[0], o.pos[1], e.z + 5.0 + lift]);
         m.head.pivot_reset();
         // The third-person body motion stands aside on furniture (lying down too) and fades.
-        m.third.update(&state.third_motion, &ThirdMotionInput { dt, heading: player.heading, pitch: player.pitch, footstep: third_step, ..default() });
+        let seated = ThirdMotionInput { dt, heading: player.heading, pitch: player.pitch, footstep: third_step, ..default() };
+        if tes4_view {
+            m.third.update_tes4(&state.third_motion, &seated, false);
+        } else {
+            m.third.update(&state.third_motion, &seated);
+        }
         anim.ready = false;
         anim.muzzle = None;
         anim.casing = None;
@@ -7053,6 +7093,9 @@ fn drive_body(
     let (draw_t, away_t) = (quick(draw_t, draw_c.as_ref()), quick(away_t, away_c.as_ref()));
     let want_out = control.weapon_out && stance != Stance::Swim;
     let mut events = std::mem::take(&mut m.events);
+    m.hands = nvf_oblivion::equipment_pose::resolved_hands(
+        m.hands, want_out, nvf_assets::data::oblivion_game() && control.portrait.is_some(),
+    );
     m.hands.update(want_out, dt, draw_t, away_t, &mut events);
     let equip_at = match m.hands.phase {
         WeaponPhase::Drawing if warped && draw_t.length > 0.0 => Some(equip_curve(m.hands.time / draw_t.length)),
@@ -7070,7 +7113,7 @@ fn drive_body(
             m.crouch.retarget(goal, t, 1.0);
             m.crouch.step(dt);
             if m.crouch.value == goal && was != goal {
-                info!("player view: {} (eased crouch)", if crouching { "crouched" } else { "standing" });
+                crate::__nvf_fast_log_info!("player view: {} (eased crouch)", if crouching { "crouched" } else { "standing" });
             }
             (m.crouch.value != goal || was != goal).then_some(t)
         }
@@ -7137,7 +7180,7 @@ fn drive_body(
             // so the view steps aside by that much (22 units in the opening).
             let hit = phys.place_player(h.free, 60.0, 200.0);
             let stood = phys.player.as_ref().map_or(h.free, |c| c.feet);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "player view: idle over; the character stands at ({:.0}, {:.0}, {:.0}), {:.0} units from where it was held{}",
                 stood[0],
                 stood[1],
@@ -7152,7 +7195,7 @@ fn drive_body(
     // The game put the player somewhere else while held (a script's move landing after
     // the idle began): the scene plays there.
     if let Some(h) = idles.held.and_then(|h| h.moved(player.placed, player.heading, player.pitch)) {
-        info!("player view: the game moved the player while an idle holds them: held at ({:.0}, {:.0}, {:.0}) now", h.feet[0], h.feet[1], h.feet[2]);
+        crate::__nvf_fast_log_info!("player view: the game moved the player while an idle holds them: held at ({:.0}, {:.0}, {:.0}) now", h.feet[0], h.feet[1], h.feet[2]);
         idles.held = Some(h);
     }
     // A second later: where the collision has left the character (a smoke check).
@@ -7161,14 +7204,14 @@ fn drive_body(
         if *t <= 0.0 {
             m.after_idle = None;
             let at = player.feet;
-            info!("player view: a second after the idle the character stands at ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
+            crate::__nvf_fast_log_info!("player view: a second after the idle the character stands at ({:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
         }
     }
     if driven.0 != idles.held.is_some() {
         driven.0 = idles.held.is_some();
-        info!("player view: {}", if driven.0 { "driven by an idle's camera node; mouse look and movement ignored" } else { "back to the player" });
+        crate::__nvf_fast_log_info!("player view: {}", if driven.0 { "driven by an idle's camera node; mouse look and movement ignored" } else { "back to the player" });
         if own_body {
-            info!("player body: {} in first person", if driven.0 { "not drawn while the idle drives the view" } else { "drawn again" });
+            crate::__nvf_fast_log_info!("player body: {} in first person", if driven.0 { "not drawn while the idle drives the view" } else { "drawn again" });
         }
     }
     // The switches of Advanced movement (`nvf_play::inertia::MovementInertia`, the main
@@ -7189,6 +7232,7 @@ fn drive_body(
         };
     }
     let frame = Frame {
+        mounted: mount.as_deref().is_some_and(|h| h.mounted && h.mounted_entity.is_some()),
         inertia: smooth,
         pipboy_manual: pip.manual_pose(),
         crouch_jump: inertia.as_deref().is_some_and(|i| i.eased_crouch()),
@@ -7252,7 +7296,7 @@ fn drive_body(
     // decompile; owner's TTW run 2026-11-02, the baby was drawn full size].
     if *told_scale != Some(script_scale) {
         if told_scale.is_some() || script_scale != 1.0 {
-            info!("player body: drawn at scale {script_scale:.2} (SetScale), race height {:.2}", body.scale);
+            crate::__nvf_fast_log_info!("player body: drawn at scale {script_scale:.2} (SetScale), race height {:.2}", body.scale);
         }
         *told_scale = Some(script_scale);
     }
@@ -7273,45 +7317,58 @@ fn drive_body(
     // into starts, stops and turns stands aside (`nvf_play::codemod_p4a::PlayerPosedByMod`).
     let mut settings = state.third_motion;
     settings.accel_lean &= !posed_by_mod.as_deref().is_some_and(|m| m.0);
-    let scripted = (settings.on || settings.accel_lean) && script_moves_body(&body.third.animator, &parents, &script_nodes);
+    let scripted = (gaze_enabled || settings.on || settings.accel_lean) && script_moves_body(&body.third.animator, &parents, &script_nodes);
     let stood_down = settings.on && scripted;
     if stood_down != m.third_stood_down {
         m.third_stood_down = stood_down;
         if stood_down {
-            info!("third-person motion: standing down, a script drives the body's own control nodes");
+            crate::__nvf_fast_log_info!("third-person motion: standing down, a script drives the body's own control nodes");
         }
     }
     let pipboy_up = pipboy.is_some() || check.0.kind != nvf_play::pipboy::glance::Check::None;
     let own = !talk.close_up() && idles.held.is_none() && !idles.third.covers() && !pipboy_up && sequences.third.is_empty() && control.portrait.is_none();
-    let body_motion = m.third.update(
-        &settings,
-        &ThirdMotionInput {
-            dt,
-            active: settings.on && advanced && third_view && own && !stood_down,
-            velocity: m.velocity,
-            vertical_speed: vertical,
-            airborne: m.falling,
-            heading: player.heading,
-            pitch: player.pitch,
-            // Where the camera looks off the body's heading (the Detached camera, Toggle POV
-            // circling): the head turns toward it (#7805).
-            look_yaw: control.view_heading(player.heading) - player.heading,
-            aiming: control.aiming,
-            weapon_out: m.hands.phase == WeaponPhase::Drawn,
-            moving: (d.auto_walk > 0.0 || intent.forward != 0.0 || intent.right != 0.0) && m.speed > THIRD_MOVING,
-            interior: location.as_deref().is_some_and(|l| l.interior.is_some()),
-            // The forward clip leads the blend (a diagonal mixes it with a sideways one) and
-            // no jump plays; a strafe, its sideways clip leading, keeps the hips square.
-            diagonal_allowed: !m.falling && frame.dirs.is_some_and(|[(along, ahead), (_, aside)]| along == Dir::Forward && ahead >= aside),
-            // The Detached camera's 360-degree movement already turns the body to the way it
-            // goes, the weapon away or out (not while it holds still for a special idle).
-            turns_to_travel: free_turn.is_some_and(|t| t.mode == nvf_play::control::FreeMode::Travel),
-            running: fast,
-            body_own: third_view && own && !scripted,
-            footstep: third_step,
-        },
-    );
-    let body_motion = if third_view { body_motion } else { ThirdMotionPose::NONE };
+    let motion_input = ThirdMotionInput {
+        dt,
+        active: settings.on && advanced && third_view && own && !stood_down,
+        velocity: m.velocity,
+        vertical_speed: vertical,
+        airborne: m.falling,
+        heading: player.heading,
+        pitch: if tes4_view && third_view { player.pitch + control.orbit.pitch } else { player.pitch },
+        // Where the camera looks off the body's heading (the Detached camera, Toggle POV
+        // circling): the head turns toward it (#7805).
+        look_yaw: control.view_heading(player.heading) - player.heading,
+        aiming: control.aiming,
+        weapon_out: m.hands.phase == WeaponPhase::Drawn,
+        moving: (d.auto_walk > 0.0 || intent.forward != 0.0 || intent.right != 0.0) && m.speed > THIRD_MOVING,
+        interior: location.as_deref().is_some_and(|l| l.interior.is_some()),
+        // The forward clip leads the blend (a diagonal mixes it with a sideways one) and
+        // no jump plays; a strafe, its sideways clip leading, keeps the hips square.
+        diagonal_allowed: !m.falling && frame.dirs.is_some_and(|[(along, ahead), (_, aside)]| along == Dir::Forward && ahead >= aside),
+        // The Detached camera's 360-degree movement already turns the body to the way it
+        // goes, the weapon away or out (not while it holds still for a special idle).
+        turns_to_travel: free_turn.is_some_and(|t| t.mode == nvf_play::control::FreeMode::Travel),
+        running: fast,
+        body_own: third_view && own && !scripted,
+        footstep: third_step,
+    };
+    // Select the riding pose before this frame's skeleton and cameras are
+    // sampled. The horse and rider share one normalized animation clock.
+    let riding = mount.as_deref().filter(|h| h.mounted && h.mounted_entity.is_some());
+    let riding_horse = riding.is_some();
+    let attacking = body.third.animator.layers.iter().any(|l|
+        (TAG_ATTACK..TAG_ATTACK + 3).contains(&l.tag) && !l.finished());
+    let body_motion = if tes4_view {
+        let available = gaze_enabled && advanced && !riding_horse && !attacking
+            && !frame.attack_now && !frame.spin_now && !frame.wind_now
+            && !posed_by_mod.as_deref().is_some_and(|p| p.0);
+        m.third.update_tes4(&settings, &motion_input, available)
+    } else {
+        m.third.update(&settings, &motion_input)
+    };
+    let rider_clip = m.rider_lower.pose(&mut body.third.animator, riding.map(|h| &h.ride),
+        m.hands.in_hand || attacking, |path| ctx.clip(path));
+    let body_motion = if third_view && !riding_horse { body_motion } else { ThirdMotionPose::NONE };
     let (motion_gain, lean_gain) = (m.third.gain(), m.third.accel_gain());
     if motion_gain > 0.0 || lean_gain > 0.0 {
         m.third_log += dt;
@@ -7319,13 +7376,13 @@ fn drive_body(
             m.third_log = 0.0;
             let r = m.third.readout();
             if motion_gain > 0.0 {
-                debug!(
+                crate::__nvf_fast_log_debug!(
                     "third-person motion: lean {:.1} {:.1} deg, diagonal {:.1} deg, sway {:.1} deg, lag {:.1} units, camera {:.1} units, head {:.1} deg, head turn {:.1} deg",
                     r.lean_forward_deg, r.lean_side_deg, r.diagonal_deg, r.turn_sway_deg, r.lag_units, r.camera_units, r.head_deg, r.head_yaw_deg
                 );
             }
             if lean_gain > 0.0 {
-                debug!("detached camera lean: {:.1} deg ahead, {:.1} deg to the right", r.accel_forward_deg, r.accel_side_deg);
+                crate::__nvf_fast_log_debug!("detached camera lean: {:.1} deg ahead, {:.1} deg to the right", r.accel_forward_deg, r.accel_side_deg);
             }
         }
     } else {
@@ -7342,11 +7399,30 @@ fn drive_body(
     // Sprint (`sprint_view.rs`): its share, how out of breath it left the player, and in
     // third person the body's lean about its feet.
     let (sprint_share, winded) = stance_motion.as_deref().map_or((0.0, 0.0), |s| (s.sprint_share, s.winded));
-    let lean = if third_view { crate::sprint_view::lean(sprint_share) } else { Quat::IDENTITY };
+    let lean = if third_view && !riding_horse { crate::sprint_view::lean(sprint_share) } else { Quat::IDENTITY };
     // The body motion's lean and turns after the heading's turn and the sprint's lean, about
-    // the feet, and its lag in the heading's frame.
-    let heading_turn = Quat::from_rotation_z(-player.heading);
-    let root = Transform { translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset, rotation: heading_turn * lean * body_motion.root_rotation, scale: Vec3::splat(body.scale * script_scale) };
+    // the feet, and its lag in the heading's frame. When riding an Oblivion horse, apply the
+    // authored `ActorParent` saddle offset (`+55.06u` Z) cleanly once here (never accumulating)
+    // and zero ground sink/lift so the 3P rider sits squarely in the saddle and `third_eye` /
+    // `view.pivot` track the seated head height.
+    let body_heading = riding.and_then(|h| h.last_mounted_pose.map(|(_,yaw)| yaw)).unwrap_or(player.heading);
+    let heading_turn = Quat::from_rotation_z(-body_heading);
+    let horse_offset = riding.map_or(Vec3::ZERO, |h| {
+        nvf_oblivion::riding::rider_offset(&h.ride, body_heading, body.scale * script_scale, rider_clip.as_deref())
+    });
+    let root = if riding_horse {
+        Transform {
+            translation: Vec3::from_array(player.feet) + horse_offset,
+            rotation: heading_turn,
+            scale: Vec3::splat(body.scale * script_scale),
+        }
+    } else {
+        Transform {
+            translation: Vec3::from_array(feet) - sink + heading_turn * body_motion.root_offset,
+            rotation: heading_turn * lean * body_motion.root_rotation,
+            scale: Vec3::splat(body.scale * script_scale),
+        }
+    };
     let portrait_idle = nvf_assets::data::oblivion_game() && control.portrait.is_some();
     let real_dt = real.as_ref().map_or(0.0, |r| r.delta_secs());
     let third_root = if portrait_idle {
@@ -7360,20 +7436,28 @@ fn drive_body(
         root
     };
     let third = Posed { root: third_root, look_pitch: if portrait_idle { 0.0 } else { player.pitch }, special: &idles.third, sequences: &sequences.third, sequence_dt: if portrait_idle { dt.max(real_dt) } else { dt }, pipboy_dt: 0.0, pipboy: None, glance: false, pipboy_seek: None, check: Some((want, &mut check.0)), sway: SwayPose::NONE, sights: None, motion: (!body_motion.is_none()).then_some((body_motion, m.third_square)), portrait_idle };
-    let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + eye_sink);
+    let third_eye = pose_rig(&mut body.third, &frame, &events, third, &mut ctx, (&mut transforms, &parents, &script_edited)).map(|(e, _)| e + if riding_horse { Vec3::ZERO } else { eye_sink });
     // The third-person body's melee attack clip carries the player by its root's travel
     // (actors.md §8.13), turned by the heading and scaled with the body.
     if let Some(d) = body.third.carry.filter(|_| dt > 0.0) {
-        let (s, c) = player.heading.sin_cos();
-        let k = body.scale * script_scale;
-        lunge.owed[0] += (d.x * c + d.y * s) * k;
-        lunge.owed[1] += (-d.x * s + d.y * c) * k;
-        if !was_carrying {
-            info!("player: the body's attack clip carries the player");
+        lunge.queue_melee_carry(d, player.heading, body.scale * script_scale, riding_horse);
+        if !riding_horse && !was_carrying {
+            crate::__nvf_fast_log_info!("player: the body's attack clip carries the player");
         }
-        lunge.carrying = true;
     }
-    let (held, pitch, mut at) = idles.held.map_or((player.heading, player.pitch, [feet[0], feet[1], feet[2] - ground_lift]), |h| (h.heading, player.pitch - h.pitch, h.feet));
+    let (held, pitch, mut at) = if riding_horse {
+        (
+            player.heading,
+            player.pitch,
+            [
+                player.feet[0] + horse_offset.x,
+                player.feet[1] + horse_offset.y,
+                player.feet[2] + horse_offset.z,
+            ],
+        )
+    } else {
+        idles.held.map_or((player.heading, player.pitch, [feet[0], feet[1], feet[2] - ground_lift]), |h| (h.heading, player.pitch - h.pitch, h.feet))
+    };
     if let Some(h) = idles.held {
         // The character stays where the scene plays (and collides with nothing there).
         seat.hold = Some(h.feet);
@@ -7487,7 +7571,7 @@ fn drive_body(
     }
     if mod_view.is_some() != m.mod_view_told {
         m.mod_view_told = mod_view.is_some();
-        info!("player view: {}", if m.mod_view_told { "a code mod dips the first-person view" } else { "the code mod's dip is over" });
+        crate::__nvf_fast_log_info!("player view: {}", if m.mod_view_told { "a code mod dips the first-person view" } else { "the code mod's dip is over" });
     }
     // Under the full Pip-Boy the sway and the bob fade out on its clock: say once when
     // they are out, and how far into the raise (#6141; smoke `pipboy-raise-rig-out`).
@@ -7496,7 +7580,7 @@ fn drive_body(
         let secs = secs + rig_dt;
         let out = !moved[0] && !moved[1];
         if out && !told {
-            info!("pipboy: the arms' sway and bob are out {secs:.2} s after it came up");
+            crate::__nvf_fast_log_info!("pipboy: the arms' sway and bob are out {secs:.2} s after it came up");
         }
         Some((secs, told || out))
     } else {
@@ -7526,7 +7610,7 @@ fn drive_body(
     });
     if m.lower.down != m.lower_told {
         m.lower_told = m.lower.down;
-        info!("weapon lowering: {}", if m.lower.down { if control.lowered { "lowered by hand" } else if ahead.friendly { "lowered for a friendly actor ahead" } else { "lowered against a surface ahead" } } else { "raised" });
+        crate::__nvf_fast_log_info!("weapon lowering: {}", if m.lower.down { if control.lowered { "lowered by hand" } else if ahead.friendly { "lowered for a friendly actor ahead" } else { "lowered against a surface ahead" } } else { "raised" });
     }
     let sway = crate::weapon_lower::then(sway, crate::weapon_lower::pose(lowered, crate::weapon_lower::weight(prefix)));
     // Sprinting lowers the gun further (`sprint_view.rs`), faded where the arms are not the
@@ -7601,7 +7685,7 @@ fn drive_body(
             (t.0, t.1) = (t.0 + aim_dt, t.1 + dt);
             if up {
                 t.2 = true;
-                info!("vats mode: sights up while marking in {:.2} s real time ({:.3} s game time, {})", t.0, t.1, if third_view { "third person" } else { "first person" });
+                crate::__nvf_fast_log_info!("vats mode: sights up while marking in {:.2} s real time ({:.3} s game time, {})", t.0, t.1, if third_view { "third person" } else { "first person" });
             }
         }
     } else {
@@ -7622,7 +7706,7 @@ fn drive_body(
     }
     if (m.sights_share >= 1.0) != m.sights_told {
         m.sights_told = !m.sights_told;
-        info!("true iron sights: {}", if m.sights_told { "the sights are on the eye" } else { "off the eye" });
+        crate::__nvf_fast_log_info!("true iron sights: {}", if m.sights_told { "the sights are on the eye" } else { "off the eye" });
     }
     let pipboy_seek = game.filter(|_| pip.phase == nvf_play::pipboy::Phase::Up && !pip.manual_pose())
         .and_then(fnv_game::Game::pipboy_sequence_seek);
@@ -7637,7 +7721,7 @@ fn drive_body(
     if let Some(clip) = body.first.as_ref().and_then(|f| f.clips.get(&ClipKey::PipBoy(body.female))).and_then(|c| c.as_ref()) {
         let next_timing = pipboy_clip_timing(&clip.clip);
         if pip.timing != next_timing {
-            info!("pipboy: clip timing raise {:.3} s, lower {:.3} s ({})", next_timing.raise_seconds, next_timing.lower_seconds, clip.path);
+            crate::__nvf_fast_log_info!("pipboy: clip timing raise {:.3} s, lower {:.3} s ({})", next_timing.raise_seconds, next_timing.lower_seconds, clip.path);
             pip.timing = next_timing;
         }
     }
@@ -7794,7 +7878,8 @@ fn drive_body(
 
     // The body in first person stands where its eyes are under the camera (and a little
     // behind), feet on the ground: the view is the arms rig's, the body is moved to it.
-    if let (true, Some(cam), Some(head)) = (frame.upright, first_eye, third_eye) {
+    // Skip shifting the 3P body off the saddle while riding an Oblivion horse.
+    if let (true, Some(cam), Some(head)) = (frame.upright && !riding_horse, first_eye, third_eye) {
         // Further back still where a wide view would show the open neck (#5328).
         let vfov = cams.single().ok().and_then(|p| match p {
             Projection::Perspective(p) => Some(p.fov),
@@ -7804,7 +7889,7 @@ fn drive_body(
         // Smoke tests read it (`first-person-body-neck-female`).
         if (clear > curve) != m.neck_clear_told {
             m.neck_clear_told = clear > curve;
-            info!("player body: first person, {} units behind the camera{}", clear.max(curve).round(), if clear > curve { " for the wide view's open neck" } else { "" });
+            crate::__nvf_fast_log_info!("player body: first person, {} units behind the camera{}", clear.max(curve).round(), if clear > curve { " for the wide view's open neck" } else { "" });
         }
         let back_by = curve.max(clear) * root.scale.x;
         let back = root.rotation * Vec3::new(0.0, back_by, 0.0);
@@ -7822,7 +7907,9 @@ fn drive_body(
                     *on = v;
                 }
             }
-            let shown = !p.never && p.tags.iter().all(|(_, on)| *on);
+            let shown = nvf_assets::actor::weapon_part_visible(
+                p.never, p.scabbard, m.hands.in_hand, p.tags.iter().all(|(_, on)| *on),
+            );
             if p.shown != Some(shown) {
                 if let Ok(mut v) = visibility.get_mut(p.entity) {
                     *v = if shown { Visibility::Inherited } else { Visibility::Hidden };
@@ -7830,12 +7917,14 @@ fn drive_body(
                 }
             }
         }
-        if rig.attached != rig.weapon_parent {
+        // TES4 has distinct socket nodes. Only the model changes parent,
+        // never the skeleton's Weapon node (even for a bow equip PRN key).
+        if !nvf_assets::data::oblivion_game() && rig.attached != rig.weapon_parent {
             if let (Some(w), Some(p)) = (rig.weapon_node, rig.weapon_parent) {
                 commands.entity(rig.animator.nodes[w]).insert(ChildOf(rig.animator.nodes[p]));
                 // Smoke tests read it (`varmint-after-fists`): the weapon drawn hangs from
                 // its own draw clip's bone.
-                info!(
+                crate::__nvf_fast_log_info!(
                     "player {:?} rig weapon {}: now on {:?}",
                     rig.view,
                     m.weapon.filter(|_| rig.weapon_model.is_some()).map_or("none".to_string(), |w| w.to_string()),
@@ -7902,7 +7991,7 @@ fn drive_body(
                 format!("{playing}; weapon parts {}", parts.join(", "))
             }
         };
-        debug!(
+        crate::__nvf_fast_log_debug!(
             "player body: {stance:?} speed {:.0} weapon {:?} {} in hand {} airborne {:.2}s view {} eye z {:.1} (feet {:.1}); third [{}]; first [{}]",
             m.speed,
             m.hands.phase,
@@ -7994,7 +8083,7 @@ mod tests {
             Some(vec!["swimidle.kf".to_string(), "idle.kf".to_string()])
         );
         assert_eq!(
-            oblivion_clip_candidates(ClipKey::Aim(Stance::Stand, "h2h", Aim::Level, false)),
+            oblivion_clip_candidates(ClipKey::Aim(Stance::Stand, "h2h", Aim::Level, false, WeaponPose::Original)),
             Some(vec!["handtohandidle.kf".to_string(), "idle.kf".to_string()])
         );
         assert_eq!(

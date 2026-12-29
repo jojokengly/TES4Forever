@@ -136,7 +136,16 @@ fn tick_death_trigger(
     save_cfg: Option<Res<SaveConfig>>,
     mut death: ResMut<OblivionDeathMenuState>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
+    mut cursors: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
 ) {
+    if death.open {
+        if let Ok(mut cursor) = cursors.single_mut() {
+            if !cursor.visible || cursor.grab_mode != bevy::window::CursorGrabMode::None {
+                cursor.visible = true;
+                cursor.grab_mode = bevy::window::CursorGrabMode::None;
+            }
+        }
+    }
     let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else {
         return;
     };
@@ -158,6 +167,10 @@ fn tick_death_trigger(
         death.latest_save = saves.into_iter().next().map(|(p, _)| p);
         paused.0 = true;
         next_state.set(PlayState::Menu);
+        if let Ok(mut cursor) = cursors.single_mut() {
+            cursor.visible = true;
+            cursor.grab_mode = bevy::window::CursorGrabMode::None;
+        }
         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
         info!(
             "oblivion death menu: opened after {:.1}s (latest_save={})",

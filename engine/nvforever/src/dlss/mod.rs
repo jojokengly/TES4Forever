@@ -481,7 +481,7 @@ fn resize_aid(mut plan: ResMut<ResizePlan>, mut windows: Query<&mut Window, With
     plan.next += 1;
     for mut window in &mut windows {
         window.resolution.set_physical_resolution(size.x, size.y);
-        info!("test aid: window resized to {}x{} ({RESIZE_ENV}, {at} s)", size.x, size.y);
+        crate::__nvf_fast_log_info!("test aid: window resized to {}x{} ({RESIZE_ENV}, {at} s)", size.x, size.y);
     }
 }
 
@@ -606,16 +606,16 @@ fn drain_log() {
     let lines = std::mem::take(&mut *PENDING.lock().unwrap_or_else(PoisonError::into_inner));
     for (level, text) in lines {
         if level == Level::ERROR {
-            error!("{text}");
+            crate::__nvf_fast_log_error!("{text}");
         } else if level == Level::WARN {
-            warn!("{text}");
+            crate::__nvf_fast_log_warn!("{text}");
         } else {
-            info!("{text}");
+            crate::__nvf_fast_log_info!("{text}");
         }
     }
     let dropped = std::mem::take(&mut *DROPPED.lock().unwrap_or_else(PoisonError::into_inner));
     if dropped > 0 {
-        warn!("DLSS: {dropped} log lines dropped (more than {PENDING_MAX} between two frames)");
+        crate::__nvf_fast_log_warn!("DLSS: {dropped} log lines dropped (more than {PENDING_MAX} between two frames)");
     }
 }
 
@@ -891,7 +891,7 @@ impl Plugin for DlssPassPlugin {
                 Ok(steps) => {
                     app.insert_resource(ResizePlan { steps, next: 0 }).add_systems(Update, resize_aid);
                 }
-                Err(line) => warn!("{line}"),
+                Err(line) => crate::__nvf_fast_log_warn!("{line}"),
             }
         }
         let Some(render_app) = app.get_sub_app_mut(RenderApp) else { return };

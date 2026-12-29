@@ -298,7 +298,7 @@ fn observe(mut p: Observe) {
     let skin = count(&p.snapshot.skins, |s| p.flags(s));
     let rigid = count(&p.snapshot.rigid, |s| p.flags(s));
     let message = line(&p.snapshot, &skin, &rigid);
-    info!("{message}");
+    crate::__nvf_fast_log_info!("{message}");
 }
 
 #[cfg(test)]

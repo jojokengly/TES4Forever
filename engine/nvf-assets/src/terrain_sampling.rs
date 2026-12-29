@@ -61,6 +61,17 @@ pub fn terrain_slope_uv(world: [f32; 3], world_normal: [f32; 3], repeat: f32) ->
     [u / repeat, v / repeat]
 }
 
+/// The LAND mesh derives UVs from horizontal position. Varying a projection by
+/// absolute altitude times a changing normal makes its gradients grow with
+/// elevation. Select the same planar basis for all reads and derivatives.
+pub fn land_projection_def(descriptor: &mut RenderPipelineDescriptor, tes4: bool) {
+    if tes4 && !descriptor.vertex.shader_defs.contains(&ShaderDefVal::from("PREPASS_PIPELINE")) {
+        if let Some(fragment) = descriptor.fragment.as_mut() {
+            fragment.shader_defs.push("TERRAIN_PLANAR_LAND".into());
+        }
+    }
+}
+
 /// The main-pass fragment definitions of an anti-tiled landscape pipeline:
 /// `TERRAIN_ANTI_TILING` and
 /// `TERRAIN_SEPARATE` for the terrain's own NifMaterial draws (`separate`), which the
@@ -74,6 +85,7 @@ pub fn anti_tiling_defs(descriptor: &mut RenderPipelineDescriptor, separate: boo
     fragment.shader_defs.push("TERRAIN_ANTI_TILING".into());
     if separate {
         fragment.shader_defs.push("TERRAIN_SEPARATE".into());
+        land_projection_def(descriptor, crate::data::oblivion_game());
     }
 }
 
@@ -481,6 +493,21 @@ mod tests {
         assert_eq!(normal_tap([1.0, 1.0, 0.0], true, false, IDENTITY)[2], 0.0);
         // A three-component map keeps its own z.
         assert!((normal_tap([0.5, 0.5, 0.75], false, false, IDENTITY)[2] - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn t102_planar_projection_is_tes4_fragment_only() {
+        use bevy::render::render_resource::FragmentState;
+        for tes4 in [false, true] {
+            for prepass in [false, true] {
+                let mut d = RenderPipelineDescriptor { fragment: Some(FragmentState::default()), ..default() };
+                if prepass {
+                    d.vertex.shader_defs.push("PREPASS_PIPELINE".into());
+                }
+                land_projection_def(&mut d, tes4);
+                assert_eq!(d.fragment.unwrap().shader_defs.contains(&"TERRAIN_PLANAR_LAND".into()), tes4 && !prepass);
+            }
+        }
     }
 
     #[test]

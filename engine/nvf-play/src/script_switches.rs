@@ -98,23 +98,23 @@ pub(crate) fn sync(
     if *switches != now {
         let was = *switches;
         if was.hud_cursor != now.hud_cursor {
-            info!("script switches: HUD cursor {}", if now.hud_cursor { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("script switches: HUD cursor {}", if now.hud_cursor { "on" } else { "off" });
         }
         if was.mouse_axes != now.mouse_axes {
-            info!("script switches: mouse movement {}", now.mouse_axes);
+            crate::__nvf_fast_log_info!("script switches: mouse movement {}", now.mouse_axes);
         }
         if was.vanity_wheel != now.vanity_wheel {
-            info!("script switches: vanity wheel {}", if now.vanity_wheel { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("script switches: vanity wheel {}", if now.vanity_wheel { "on" } else { "off" });
         }
         if was.camera_collision != now.camera_collision {
-            info!("script switches: camera collision {}", if now.camera_collision { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("script switches: camera collision {}", if now.camera_collision { "on" } else { "off" });
         }
         *switches = now;
     }
     // The volumes: the scripts' changes first, then what is heard told back.
     if let Some(v) = volumes.as_deref() {
         for (t, level) in std::mem::take(&mut j.volume_sets) {
-            info!("script switches: volume {t} {level:.0}");
+            crate::__nvf_fast_log_info!("script switches: volume {t} {level:.0}");
             let part = level / 100.0;
             match t {
                 0 => v.set_master(part),
@@ -133,7 +133,7 @@ pub(crate) fn sync(
     // The HUD's and the Pip-Boy's colours; the other three interfaces keep theirs (their
     // colours are not separate in NVForever yet, jip-ui-9.md §6).
     for (id, rgb) in std::mem::take(&mut j.colour_sets) {
-        info!("script switches: colour {id} {} {} {}", rgb[0], rgb[1], rgb[2]);
+        crate::__nvf_fast_log_info!("script switches: colour {id} {} {} {}", rgb[0], rgb[1], rgb[2]);
         match id {
             1 => crate::interface::set_hud_rgb(rgb),
             4 => crate::interface::set_pipboy_rgb(rgb),

@@ -3,26 +3,27 @@ use fnv_esm::{LoadOrder, Plugin};
 use fnv_game::actor_values as fnv_av;
 use fnv_game::oblivion_economy_social::{
     auto_attempt_probability, barter_price_multipliers, brew_oblivion_mixture, calculate_bribe,
-    compute_disposition, disease_contraction_chance, effective_alchemy_skill, effective_mercantile,
-    enchant_apparel_constant_effect, enchant_weapon_on_strike, fatigue_factor,
-    find_oblivion_disease, haggle_acceptance_value, haggle_is_accepted, is_hostile_by_disposition,
-    max_accepted_haggle_slider, merchant_can_buy_item, race_disposition_modifier,
-    select_soul_gem_for_trap, training_gold_cost, tumblers_kept_on_break,
+    compute_disposition, decode_disease_spell, decode_vampirism_spell, effective_alchemy_skill,
+    effective_mercantile, enchant_apparel_constant_effect, enchant_weapon_on_strike,
+    fatigue_factor, haggle_acceptance_value, haggle_is_accepted, is_hostile_by_disposition,
+    load_disease_spells, max_accepted_haggle_slider, merchant_can_buy_item,
+    race_disposition_modifier, resolve_lockpick_equipment_bonus, select_soul_gem_for_trap,
+    training_gold_cost, tumblers_kept_on_break, vampirism_sun_damage_per_sec,
     visible_ingredient_effects, ActivePotionTracker, AlchemyApparatusKit, AlchemyEffectInput,
-    AlchemyEffectKind, ApparatusTier, BrewKind, DiseaseSource, DispositionInputs,
-    LockpickActionOutcome, MerchantItemCategory, MerchantRefusalReason, OblivionLockTier,
+    AlchemyEffectKind, ApparatusTier, BrewKind, DispositionInputs, LockpickActionOutcome,
+    LockpickEquipmentBonus, MerchantItemCategory, MerchantRefusalReason, OblivionLockTier,
     OblivionLockpickSim, OblivionMerchantSession, OblivionPersuasionWheel, OblivionRace,
     PersuasionQuadrant, PersuasionReaction, SigilStoneTier, SoulGemTier, TrainerTier,
     TrainingError, TrainingTracker, TumblerAudioCue, TumblerPhase, TumblerSpeed, VampirismStage,
-    WeaponEnchantError, FORM_SKELETON_KEY, OBLIVION_DISEASES, VAMPIRISM_BONUS_ATTRIBUTES,
-    VAMPIRISM_BONUS_SKILLS, VAMPIRISM_STAGES,
+    WeaponEnchantError,
 };
 use fnv_game::oblivion_gmst::{
-    canonical_oblivion_default, GmstValue, OblivionActorValue, OblivionAvCategory,
-    OblivionGmstTable,
+    canonical_oblivion_default, GmstDefaultOrigin, GmstLookup, GmstValue, OblivionActorValue,
+    OblivionAvCategory, OblivionGmstTable,
 };
 use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill};
-use std::collections::{BTreeMap, BTreeSet};
+use fnv_sim::FormId;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 fn approx(a: f32, b: f32, eps: f32) {
@@ -131,27 +132,26 @@ fn synthetic_fnv_plugin(name: &str) -> Plugin {
 
 #[test]
 fn gmst_registry_defaults_layering_and_tes4_gating() {
-    assert!(OblivionGmstTable::default_count() >= 180);
+    assert!(OblivionGmstTable::default_count() > 0 && OblivionGmstTable::default_count() <= 32);
 
     let defaults = OblivionGmstTable::canonical_defaults();
-    // Spot-check every major gameplay domain against UESP CS Wiki defaults.
+    // Individually cited engine defaults report EngineDefault { Documented }.
     approx(defaults.get_float("fDamageWeaponMult").unwrap(), 0.5, 1e-6);
-    approx(defaults.get_float("fFatigueReturnBase").unwrap(), 10.0, 1e-6);
-    approx(defaults.get_float("fMoveCharWalkMin").unwrap(), 90.0, 1e-6);
     approx(defaults.get_float("fMaxArmorRating").unwrap(), 85.0, 1e-6);
-    approx(defaults.get_float("fMagicCEEnchantMagOffset").unwrap(), 5.0, 1e-6);
-    approx(defaults.get_float("fEnchantGrandLimit").unwrap(), 85.0, 1e-6);
     approx(defaults.get_float("fPotionGoldValueMult").unwrap(), 0.45, 1e-6);
-    approx(defaults.get_float("fBarterBuyBase").unwrap(), 300.0, 1e-6);
-    approx(defaults.get_float("fBarterSellBase").unwrap(), -20.0, 1e-6);
-    approx(defaults.get_float("fBribeCostCurve").unwrap(), 1.5, 1e-6);
-    approx(defaults.get_float("fLockPickAutoBase").unwrap(), 45.0, 1e-6);
     assert_eq!(defaults.get_int("iTrainingSkills"), Some(5));
     assert_eq!(defaults.get_int("iActorLuckSkillBase"), Some(-20));
-    assert_eq!(defaults.get_int("iSoulLevelValueGrand"), Some(1600));
-    assert_eq!(defaults.get_int("iCrimeGoldMurder"), Some(1000));
+    assert!(matches!(
+        defaults.lookup("fDamageWeaponMult"),
+        GmstLookup::EngineDefault {
+            origin: GmstDefaultOrigin::Documented,
+            ..
+        }
+    ));
+    // Non-default settings stay explicitly Missing when not loaded from plugins.
+    assert_eq!(defaults.lookup("fSneakMaxDistance"), GmstLookup::Missing);
 
-    // All 17 Stealth detection GMSTs populated accurately.
+    // Domain views still return safe formula fallbacks when settings are unloaded.
     let s = defaults.stealth_gmsts();
     approx(s.max_distance, 1500.0, 1e-6);
     approx(s.exterior_distance_mult, 2.0, 1e-6);
@@ -181,7 +181,7 @@ fn gmst_registry_defaults_layering_and_tes4_gating() {
     approx(layered.get_float("fbarterhagglebase").unwrap(), 0.40, 1e-6);
     assert_eq!(layered.get_int("ITRAININGSKILLS"), Some(10));
     assert_eq!(layered.get_str("scustomnotice").as_deref(), Some("Cyrodiil"));
-    // Non-overridden GMST stays at Oblivion default (0.5), never FNV (1.0).
+    // Non-overridden documented engine default stays at Oblivion default (0.5), never FNV (1.0).
     approx(layered.get_float("fDamageWeaponMult").unwrap(), 0.5, 1e-6);
     assert_eq!(canonical_oblivion_default("fDamageWeaponMult"), Some(GmstValue::Float(0.5)));
 
@@ -502,10 +502,11 @@ fn tumbler_lockpicking_speed_persistence_mastery_retention_and_skeleton_key() {
     assert_eq!(tumblers_kept_on_break(50), 2);
     assert_eq!(tumblers_kept_on_break(75), 3);
     assert_eq!(tumblers_kept_on_break(100), 5);
-    assert_eq!(FORM_SKELETON_KEY.0, 0x0000_000B);
+
+    let plain_pick = LockpickEquipmentBonus::default();
 
     // Speed-persistence rule: pushing before hitting bottom retains exact speed!
-    let mut sim = OblivionLockpickSim::new(OblivionLockTier::Hard, 30, 50, 10, false, 42);
+    let mut sim = OblivionLockpickSim::new(OblivionLockTier::Hard, 30, 50, 10, plain_pick, 42);
     let first_speed = sim.push_tumbler(0, &gmst).expect("push 0");
     // Step until DwellingAtTop, verify audio cue emitted.
     let mut cues = Vec::new();
@@ -548,7 +549,7 @@ fn tumbler_lockpicking_speed_persistence_mastery_retention_and_skeleton_key() {
     }
 
     // Pin 3 tumblers, then break pick at Journeyman (50) -> keeps 2, drops 1!
-    let mut sim_j = OblivionLockpickSim::new(OblivionLockTier::Hard, 50, 50, 5, false, 7);
+    let mut sim_j = OblivionLockpickSim::new(OblivionLockTier::Hard, 50, 50, 5, plain_pick, 7);
     for i in 0..3 {
         sim_j.tumblers[i].phase = TumblerPhase::DwellingAtTop;
         let out = sim_j.attempt_set_tumbler(i);
@@ -565,12 +566,16 @@ fn tumbler_lockpicking_speed_persistence_mastery_retention_and_skeleton_key() {
         }
     );
 
-    // Skeleton Key: +40 Security bonus, never breaks/consumes picks on fail or Auto-Attempt!
-    let p_no_key = auto_attempt_probability(OblivionLockTier::Hard, 20, 50.0, false, &gmst);
-    let p_key = auto_attempt_probability(OblivionLockTier::Hard, 20, 50.0, true, &gmst);
-    assert!(p_key > p_no_key);
+    // Record-decoded Fortify Security bonus (+40) + unbreakable pick never breaks or consumes picks!
+    let p_no_bonus = auto_attempt_probability(OblivionLockTier::Hard, 20, 0, 50.0, &gmst);
+    let p_with_bonus = auto_attempt_probability(OblivionLockTier::Hard, 20, 40, 50.0, &gmst);
+    assert!(p_with_bonus > p_no_bonus);
 
-    let mut sim_sk = OblivionLockpickSim::new(OblivionLockTier::VeryHard, 20, 50, 0, true, 99);
+    let unbreakable_bonus = LockpickEquipmentBonus {
+        security_bonus: 40,
+        unbreakable_pick: true,
+    };
+    let mut sim_sk = OblivionLockpickSim::new(OblivionLockTier::VeryHard, 20, 50, 0, unbreakable_bonus, 99);
     sim_sk.tumblers[0].phase = TumblerPhase::Rising;
     assert_eq!(
         sim_sk.attempt_set_tumbler(0),
@@ -580,14 +585,14 @@ fn tumbler_lockpicking_speed_persistence_mastery_retention_and_skeleton_key() {
             remaining_picks: 0,
         }
     );
-    // Auto-attempt works even with 0 regular lockpicks when Skeleton Key is held, and gives 1.5 XP even on fail.
+    // Auto-attempt works even with 0 regular lockpicks when an unbreakable pick is held, and gives 1.5 XP even on fail.
     let aa = sim_sk.auto_attempt(&gmst);
     match aa {
         LockpickActionOutcome::AutoAttemptSucceeded { security_xp }
         | LockpickActionOutcome::AutoAttemptFailed { pick_consumed: false, security_xp, .. } => {
             approx(security_xp, 1.5, 1e-5);
         }
-        other => panic!("unexpected Skeleton Key auto-attempt outcome: {other:?}"),
+        other => panic!("unexpected unbreakable pick auto-attempt outcome: {other:?}"),
     }
 }
 
@@ -736,40 +741,106 @@ fn alchemy_enchanting_sigil_stones_diseases_and_vampirism() {
     assert_eq!(SigilStoneTier::Transcendent.spell_absorption_apparel(), 15);
     assert_eq!(SigilStoneTier::Transcendent.fortify_health_apparel(), 30);
 
-    // 4. All 34 Oblivion Diseases
-    assert_eq!(OBLIVION_DISEASES.len(), 34);
-    let base_count = OBLIVION_DISEASES.iter().filter(|d| d.source == DiseaseSource::BaseGame).count();
-    let si_count = OBLIVION_DISEASES.iter().filter(|d| d.source == DiseaseSource::ShiveringIsles).count();
-    let mr_count = OBLIVION_DISEASES.iter().filter(|d| d.source == DiseaseSource::MehrunesRazor).count();
-    assert_eq!((base_count, si_count, mr_count), (28, 4, 2));
-    let unique_edids: BTreeSet<_> = OBLIVION_DISEASES.iter().map(|d| d.editor_id).collect();
-    assert_eq!(unique_edids.len(), 34);
+    // 4. Record-driven Diseases, Vampirism & Security Equipment Bonus (synthetic TES4 plugin)
+    let make_spit = |spell_type: u32, flags: u32| {
+        let mut d = Vec::with_capacity(16);
+        d.extend_from_slice(&spell_type.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&flags.to_le_bytes());
+        d
+    };
+    let make_efit = |sig: &[u8; 4], mag: u32, av: i32| {
+        let mut d = Vec::with_capacity(24);
+        d.extend_from_slice(sig);
+        d.extend_from_slice(&mag.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&av.to_le_bytes());
+        d
+    };
+    let mut spels = Vec::new();
+    // Auto-calc disease (flags=0 -> bypasses 100% Resist Disease)
+    spels.extend_from_slice(&rec20(
+        b"SPEL",
+        0x0000_7001,
+        &fnv_esm::raw::write_subrecords(&[
+            sub(b"FULL", b"SynthAutoCalcDisease\0"),
+            sub(b"SPIT", &make_spit(1, 0)),
+            sub(b"EFIT", &make_efit(b"DRFA", 5, -1)),
+        ]),
+    ));
+    // Non-auto-calc disease (flags=1 -> blocked by 100% Resist Disease)
+    spels.extend_from_slice(&rec20(
+        b"SPEL",
+        0x0000_7002,
+        &fnv_esm::raw::write_subrecords(&[
+            sub(b"FULL", b"SynthResistibleDisease\0"),
+            sub(b"SPIT", &make_spit(1, 1)),
+            sub(b"EFIT", &make_efit(b"DRAT", 5, OblivionAttribute::Agility.index() as i32)),
+        ]),
+    ));
+    // Vampirism stage Ability with VAMP + SUDG=8 + FOAT Strength +20 + FOSK Sneak +20
+    spels.extend_from_slice(&rec20(
+        b"SPEL",
+        0x0000_7003,
+        &fnv_esm::raw::write_subrecords(&[
+            sub(b"FULL", b"SynthVampStage4\0"),
+            sub(b"SPIT", &make_spit(4, 0)),
+            sub(b"EFIT", &make_efit(b"VAMP", 100, -1)),
+            sub(b"EFIT", &make_efit(b"FOAT", 20, OblivionAttribute::Strength.index() as i32)),
+            sub(b"EFIT", &make_efit(b"FOSK", 20, i32::from(OblivionSkill::Sneak.as_av()))),
+            sub(b"EFIT", &make_efit(b"SUDG", 8, -1)),
+        ]),
+    ));
+    // Fortify Security +40 Ability (generic replacement for hardcoded Skeleton Key bonus)
+    spels.extend_from_slice(&rec20(
+        b"SPEL",
+        0x0000_7004,
+        &fnv_esm::raw::write_subrecords(&[
+            sub(b"SPIT", &make_spit(4, 0)),
+            sub(b"EFIT", &make_efit(b"FOSK", 40, i32::from(OblivionSkill::Security.as_av()))),
+        ]),
+    ));
+    let mut hedr = Vec::new();
+    hedr.extend_from_slice(&1.0f32.to_le_bytes());
+    hedr.extend_from_slice(&4i32.to_le_bytes());
+    hedr.extend_from_slice(&0x800u32.to_le_bytes());
+    let mut synth_bytes = rec20(b"TES4", 0, &fnv_esm::raw::write_subrecords(&[sub(b"HEDR", &hedr)]));
+    synth_bytes.extend_from_slice(&grp20(b"SPEL", &spels));
+    let synth_plugin = Plugin::parse(&synth_bytes, "SynthEconParity.esm".into()).expect("parse synth");
+    let synth_lo = LoadOrder::new(std::slice::from_ref(&synth_plugin)).expect("synth lo");
 
-    let ph = find_oblivion_disease("Porphyric Hemophilia").unwrap();
-    let av_dis = find_oblivion_disease("Astral Vapors").unwrap();
-    let rock = find_oblivion_disease("Rockjoint").unwrap();
-    assert!(ph.bypasses_resist_disease);
-    assert!(av_dis.bypasses_resist_disease);
-    assert!(!rock.bypasses_resist_disease);
-    // Porphyric Hemophilia bypasses 100% Resist Disease; Rockjoint is blocked!
-    approx(disease_contraction_chance(ph, 0.15, 100.0, 0.0), 0.15, 1e-6);
-    approx(disease_contraction_chance(rock, 0.15, 100.0, 0.0), 0.0, 1e-6);
+    let all_diseases = load_disease_spells(&synth_lo);
+    assert_eq!(all_diseases.len(), 2);
+    let d_bypass = decode_disease_spell(&synth_lo, FormId(0x0000_7001)).expect("bypass disease");
+    let d_normal = decode_disease_spell(&synth_lo, FormId(0x0000_7002)).expect("normal disease");
+    assert!(d_bypass.bypasses_resist_disease);
+    assert!(!d_normal.bypasses_resist_disease);
+    approx(d_bypass.contraction_chance(0.15, 100.0, 0.0), 0.15, 1e-6);
+    approx(d_normal.contraction_chance(0.15, 100.0, 0.0), 0.0, 1e-6);
 
-    // 5. Vampirism Stages 1-4 (25/50/75/100)
-    assert_eq!(VAMPIRISM_STAGES.len(), 4);
-    assert_eq!(VAMPIRISM_BONUS_ATTRIBUTES, [OblivionAttribute::Strength, OblivionAttribute::Willpower, OblivionAttribute::Speed]);
-    assert_eq!(VAMPIRISM_BONUS_SKILLS.len(), 7);
+    let eq = resolve_lockpick_equipment_bonus(&synth_lo, &[FormId(0x0000_7004)], &[], true);
+    assert_eq!(eq.security_bonus, 40);
+    assert!(eq.unbreakable_pick);
+
+    // 5. Vampirism Stages 1-4 (25/50/75/100) + record-decoded SUDG diurnal sun damage
     assert_eq!(VampirismStage::from_hours_unfed(0), VampirismStage::Stage1);
     assert_eq!(VampirismStage::from_hours_unfed(24), VampirismStage::Stage2);
     assert_eq!(VampirismStage::from_hours_unfed(48), VampirismStage::Stage3);
     assert_eq!(VampirismStage::from_hours_unfed(72), VampirismStage::Stage4);
 
+    let vamp = decode_vampirism_spell(&synth_lo, FormId(0x0000_7003)).expect("vamp spell");
+    assert_eq!(vamp.attribute_bonuses, vec![(OblivionAttribute::Strength, 20)]);
+    assert_eq!(vamp.skill_bonuses, vec![(OblivionSkill::Sneak, 20)]);
+    approx(vamp.base_sun_damage_per_sec, 8.0, 1e-5);
     // Stage 4 midday sun damage = 8.0 * 2.0 = 16.0 HP/s; 0 indoors / night / Oblivion gate.
-    approx(VampirismStage::Stage4.sun_damage_per_sec(13.0, true, false, false, false, &gmst), 16.0, 1e-4);
-    approx(VampirismStage::Stage4.sun_damage_per_sec(13.0, false, false, false, false, &gmst), 0.0, 1e-4);
-    approx(VampirismStage::Stage4.sun_damage_per_sec(13.0, true, true, false, false, &gmst), 0.0, 1e-4);
-    approx(VampirismStage::Stage4.sun_damage_per_sec(22.0, true, false, false, false, &gmst), 0.0, 1e-4);
-    approx(VampirismStage::Stage1.sun_damage_per_sec(13.0, true, false, false, false, &gmst), 0.0, 1e-4);
+    approx(vampirism_sun_damage_per_sec(vamp.base_sun_damage_per_sec, 13.0, true, false, false, false, &gmst), 16.0, 1e-4);
+    approx(vampirism_sun_damage_per_sec(vamp.base_sun_damage_per_sec, 13.0, false, false, false, false, &gmst), 0.0, 1e-4);
+    approx(vampirism_sun_damage_per_sec(vamp.base_sun_damage_per_sec, 13.0, true, true, false, false, &gmst), 0.0, 1e-4);
+    approx(vampirism_sun_damage_per_sec(vamp.base_sun_damage_per_sec, 22.0, true, false, false, false, &gmst), 0.0, 1e-4);
+    approx(vampirism_sun_damage_per_sec(0.0, 13.0, true, false, false, false, &gmst), 0.0, 1e-4);
     assert!(VampirismStage::Stage4.refuses_dialogue(99));
     assert!(!VampirismStage::Stage4.refuses_dialogue(100));
     assert!(VampirismStage::Stage4.guards_refuse_yield());
@@ -865,25 +936,18 @@ fn oblivion_esm_live_gmst_and_crafting_disease_verification() {
     assert!(alch_count >= 250, "expected >= 250 ALCH, got {alch_count}");
     assert!(spel_count >= 1100, "expected >= 1100 SPEL, got {spel_count}");
 
-    // Cross-check every BaseGame + ShiveringIsles disease in OBLIVION_DISEASES against live Oblivion.esm!
-    for def in OBLIVION_DISEASES
-        .iter()
-        .filter(|d| matches!(d.source, DiseaseSource::BaseGame | DiseaseSource::ShiveringIsles))
-    {
-        let (edid, bypasses) = esm_diseases
-            .get(&def.local_form_id)
-            .unwrap_or_else(|| panic!("disease {} (0x{:08X}) missing from Oblivion.esm", def.editor_id, def.local_form_id));
-        assert!(
-            edid.eq_ignore_ascii_case(def.editor_id),
-            "disease EDID mismatch for 0x{:08X}: expected {}, got {edid}",
-            def.local_form_id,
-            def.editor_id
-        );
-        assert_eq!(
-            *bypasses, def.bypasses_resist_disease,
-            "disease {} AutoCalc resist-bypass mismatch",
-            def.editor_id
-        );
+    // Verify record-driven disease decoder decodes live Oblivion.esm Disease records cleanly!
+    let loaded_diseases = load_disease_spells(&lo);
+    assert!(
+        loaded_diseases.len() >= 25,
+        "expected >= 25 Disease SPEL records in Oblivion.esm, got {}",
+        loaded_diseases.len()
+    );
+    for d in &loaded_diseases {
+        let (_, bypasses) = esm_diseases
+            .get(&d.form_id.0)
+            .unwrap_or_else(|| panic!("decoded disease 0x{:08X} missing from census", d.form_id.0));
+        assert_eq!(d.bypasses_resist_disease, *bypasses);
     }
 
     println!(

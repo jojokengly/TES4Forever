@@ -134,7 +134,7 @@ pub fn grid_on() -> bool {
     *ON.get_or_init(|| {
         let off = std::env::var("NVF_LIGHT_SHADOW_CASTER_GRID").is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("light shadows: NVF_LIGHT_SHADOW_CASTER_GRID=0, Bevy searches every shadow caster");
+            crate::__nvf_fast_log_info!("light shadows: NVF_LIGHT_SHADOW_CASTER_GRID=0, Bevy searches every shadow caster");
         }
         !off
     })

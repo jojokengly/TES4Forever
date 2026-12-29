@@ -16,7 +16,7 @@
 //! 13. MessageBox / TextInput (`MSG_BG`, `MSG_FRAME_TOP/BOTTOM`, `BUTTON_SHORT_OFF/ON`)
 
 use super::assets::{
-    attribute_icon_path, birthsign_large_icon_path, class_small_icon_path, magic_effect_icon_path,
+    attribute_icon_path, magic_effect_icon_path,
     normalize_icon_path, paths, spawn_bsa_bg_layer, spawn_bsa_image, spawn_bsa_ribbon_meter,
     OblivionBsaAssets,
 };
@@ -38,16 +38,17 @@ use nvf_assets::GameData;
 /// Deferred BSA texture request resolved at the end of the frame against `GameData`
 /// and cached inside `OblivionBsaAssets`.
 #[derive(Component, Clone, Debug)]
-struct BsaImgSlot {
-    path: String,
-    tint: Color,
+pub(crate) struct BsaImgSlot {
+    pub(crate) path: String,
+    pub(crate) fallbacks: Vec<String>,
+    pub(crate) tint: Color,
 }
 
-fn hydrate_bsa_img_slots(world: &mut World) {
+pub(crate) fn hydrate_bsa_img_slots(world: &mut World) {
     let mut query = world.query::<(Entity, &BsaImgSlot)>();
-    let pending: Vec<(Entity, String, Color)> = query
+    let pending: Vec<(Entity, String, Vec<String>, Color)> = query
         .iter(world)
-        .map(|(e, s)| (e, s.path.clone(), s.tint))
+        .map(|(e, s)| (e, s.path.clone(), s.fallbacks.clone(), s.tint))
         .collect();
     if pending.is_empty() {
         return;
@@ -60,9 +61,16 @@ fn hydrate_bsa_img_slots(world: &mut World) {
         world.resource_scope(|world, mut images: Mut<Assets<Image>>| {
             let data = world.get_resource::<GameData>();
             let formats = world.get_resource::<CompressedImageFormatSupport>();
-            for (entity, path, tint) in pending {
-                let handle = bsa.get(&path, data, &mut images, formats);
-                resolved.push((entity, handle, tint, super::assets::button_rect(&path)));
+            for (entity, path, fallbacks, tint) in pending {
+                let chosen = super::journal_map::resolve_first_map_texture(
+                    std::iter::once(path.as_str()).chain(fallbacks.iter().map(String::as_str)),
+                    |p| bsa.get(p, data, &mut images, formats),
+                );
+                let (handle, rect) = match chosen {
+                    Some((chosen_path, h)) => (Some(h), super::assets::button_rect(chosen_path)),
+                    None => (None, None),
+                };
+                resolved.push((entity, handle, tint, rect));
             }
         });
     });
@@ -79,6 +87,41 @@ fn hydrate_bsa_img_slots(world: &mut World) {
             }
         }
     }
+}
+
+/// Spawn a full-bleed real BSA background layer trying `candidates` in priority order
+/// during hydration (fast-pathing only when `candidates[0]` is already cached so a
+/// cached fallback never shadows an uncached primary texture).
+pub(crate) fn spawn_bsa_bg_with_fallbacks(
+    p: &mut ChildSpawnerCommands,
+    bsa: &OblivionBsaAssets,
+    candidates: &[&str],
+    tint: Color,
+) {
+    let Some(&primary) = candidates.first() else {
+        return;
+    };
+    if bsa.peek(primary).is_some() || candidates.len() == 1 {
+        spawn_bsa_bg_or_load(p, bsa, primary, tint);
+        return;
+    }
+    p.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        BsaImgSlot {
+            path: primary.to_string(),
+            fallbacks: candidates[1..].iter().map(|s| (*s).to_string()).collect(),
+            tint,
+        },
+        Pickable::IGNORE,
+    ));
+    p.commands().queue(hydrate_bsa_img_slots);
 }
 
 /// Spawn a full-bleed real BSA background layer (`ImageNode` immediately if cached,
@@ -139,6 +182,7 @@ fn queue_bsa_bg(p: &mut ChildSpawnerCommands, path: &str, tint: Color) {
         },
         BsaImgSlot {
             path: path.to_string(),
+            fallbacks: Vec::new(),
             tint,
         },
         Pickable::IGNORE,
@@ -157,6 +201,7 @@ fn queue_bsa_img(p: &mut ChildSpawnerCommands, path: &str, width: Val, height: V
         },
         BsaImgSlot {
             path: path.to_string(),
+            fallbacks: Vec::new(),
             tint,
         },
         Pickable::IGNORE,
@@ -176,6 +221,24 @@ fn spawn_gen_nine_slice<F>(
 ) where
     F: FnOnce(&mut ChildSpawnerCommands),
 {
+    let mut content = Some(content);
+    spawn_gen_nine_slice_inner(p, bsa, width, height, border_px, center_tint, &mut |root| {
+        if let Some(f) = content.take() {
+            f(root);
+        }
+    });
+}
+
+#[inline(never)]
+fn spawn_gen_nine_slice_inner(
+    p: &mut ChildSpawnerCommands,
+    bsa: Option<&OblivionBsaAssets>,
+    width: Val,
+    height: Val,
+    border_px: f32,
+    center_tint: Color,
+    content: &mut dyn FnMut(&mut ChildSpawnerCommands),
+) {
     if let Some(cache) = bsa {
         return super::assets::spawn_bsa_nine_slice(p, cache, width, height, border_px, center_tint, content);
     }
@@ -270,7 +333,7 @@ fn spawn_gen_nine_slice<F>(
 /// Spawn a full-bleed real BSA background layer cropped to its painted top-left UV
 /// sub-rect `(0..u_frac, 0..v_frac)` so DDS textures with power-of-2 transparent
 /// padding fill their container cleanly with zero drift.
-fn spawn_bsa_bg_cropped(
+pub(super) fn spawn_bsa_bg_cropped(
     p: &mut ChildSpawnerCommands,
     bsa: Option<&OblivionBsaAssets>,
     path: &str,
@@ -424,7 +487,7 @@ impl ScrollViewport {
 }
 
 /// Spawns compact clickable Up/Down scroll controls when a list exceeds `page_size`.
-fn spawn_list_scroll_bar(
+pub(crate) fn spawn_list_scroll_bar(
     p: &mut ChildSpawnerCommands,
     bsa: Option<&OblivionBsaAssets>,
     column: u8,
@@ -458,6 +521,7 @@ fn spawn_list_scroll_bar(
             Some(super::live_submenus::SubmenuAction::ScrollList { column, delta: -1 }),
         );
         bar.spawn((
+            ScrollCaption,
             body_text(format!("{}-{} / {total}", r.start + 1, r.end), 11.0, INK_MUTED),
             Pickable::IGNORE,
         ));
@@ -741,49 +805,6 @@ fn spawn_real_ribbon(
     });
 }
 
-/// Spawn a clean section header banner with ornamental rule and shared numeric column
-/// icons (removes the stretched `INV_HEADER_*` background that distorted icons behind
-/// `"Apparel"` — `ref_05/06/30`, `T107`).
-fn spawn_section_header(
-    p: &mut ChildSpawnerCommands,
-    bsa: &OblivionBsaAssets,
-    _header_path: &str,
-    label: &str,
-) {
-    p.spawn((
-        Node {
-            width: Val::Percent(100.0),
-            height: Val::Px(28.0),
-            position_type: PositionType::Relative,
-            flex_direction: FlexDirection::Row,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::SpaceBetween,
-            padding: UiRect::axes(Val::Px(10.0), Val::Px(2.0)),
-            border: UiRect::bottom(Val::Px(1.0)),
-            ..default()
-        },
-        BorderColor::all(Color::srgba(0.42, 0.27, 0.12, 0.45)),
-        BackgroundColor(Color::srgba(0.32, 0.20, 0.08, 0.10)),
-    ))
-    .with_children(|hdr| {
-        hdr.spawn(body_text(label, 14.5, MAGICKA_BLUE));
-        hdr.spawn(Node {
-            width: Val::Px(168.0),
-            flex_direction: FlexDirection::Row,
-            justify_content: JustifyContent::SpaceAround,
-            align_items: AlignItems::Center,
-            flex_shrink: 0.0,
-            ..default()
-        })
-        .with_children(|cols| {
-            spawn_bsa_img_or_load(cols, bsa, paths::INV_SMALL_VALUE, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
-            spawn_bsa_img_or_load(cols, bsa, paths::INV_SMALL_WEIGHT, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
-            spawn_bsa_img_or_load(cols, bsa, paths::INV_SMALL_DAMAGE, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
-            spawn_bsa_img_or_load(cols, bsa, paths::INV_SMALL_HEALTH, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
-        });
-    });
-}
-
 // =============================================================================
 // 1. Container / Corpse Loot (`ref_05`, `ref_06`)
 // =============================================================================
@@ -799,6 +820,10 @@ pub enum ContainerSection {
 }
 
 impl ContainerSection {
+    pub(crate) fn of(kind: Option<fnv_sim::forms::ItemKind>) -> Self {
+        [Self::Weapons, Self::Armor, Self::Alchemy, Self::Misc][nvf_play::menu::model::tes4_section(kind)]
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Weapons => "Weapons",
@@ -838,6 +863,17 @@ pub struct ContainerItemRow {
     pub condition: Option<u32>,
     pub section: ContainerSection,
     pub icon_raw: Option<String>,
+}
+
+/// Exchange books use fixed-height sheets. Reserve their chrome and the
+/// section dividers, then fit whole item rows including the three-pixel gap.
+fn exchange_page(items: &[ContainerItemRow], list_height: usize, row_height: usize) -> usize {
+    let mut groups = [false; 4];
+    for item in items {
+        groups[item.section as usize] = true;
+    }
+    let headers = groups.into_iter().filter(|&used| used).count();
+    (list_height.saturating_sub(headers * 35) / (row_height + 3)).max(1)
 }
 
 /// View model for Container / Corpse Loot (`ref_05`, `ref_06`).
@@ -887,7 +923,6 @@ pub fn spawn_container_menu_bsa(
                 });
 
             // Item rows grouped by section header (`INV_HEADER_*`).
-            let mut last_sec: Option<ContainerSection> = None;
             sheet
                 .spawn(Node {
                     width: Val::Percent(100.0),
@@ -897,22 +932,28 @@ pub fn spawn_container_menu_bsa(
                     align_items: AlignItems::Stretch,
                     row_gap: Val::Px(3.0),
                     overflow: Overflow::clip(),
+                    padding: UiRect::right(Val::Px(20.0)),
                     ..default()
                 })
                 .with_children(|list| {
-                    for (idx, item) in view.items.iter().enumerate().take(9) {
-                        if last_sec != Some(item.section) {
-                            last_sec = Some(item.section);
-                            spawn_section_header(list, bsa, item.section.header_path(), item.section.label());
-                        }
+                    let visible = exchange_page(&view.items, 460, 38);
+                    let start = (view.selected + 1)
+                        .saturating_sub(visible)
+                        .min(view.items.len().saturating_sub(visible));
+                    super::exchange::register(list, &view.items, visible, view.selected, false);
+                    if view.items.len() > visible {
+                        list.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            top: Val::Px(0.), right: Val::Px(0.), bottom: Val::Px(0.),
+                            width: Val::Px(18.), ..default()
+                        }).with_children(|p| super::style::spawn_bsa_scrollbar(p, bsa, view.items.len(), visible, start));
+                    }
+                    for (idx, item) in view.items.iter().enumerate().skip(start).take(visible) {
+                        let slot = super::exchange::slot(list, bsa, &view.items, idx, start);
                         let is_sel = idx == view.selected;
-                        let icon_path = item
-                            .icon_raw
-                            .as_deref()
-                            .map(normalize_icon_path)
-                            .unwrap_or_else(|| item.section.fallback_icon().to_string());
                         list.spawn((
                             SackAction::Row(view.showing_container,idx), Pickable::default(),
+                            slot,
                             Node {
                                 width: Val::Percent(100.0),
                                 min_height: Val::Px(38.0),
@@ -950,20 +991,7 @@ pub fn spawn_container_menu_bsa(
                                 ..default()
                             })
                             .with_children(|left| {
-                                spawn_bsa_img_or_load(
-                                    left,
-                                    bsa,
-                                    &icon_path,
-                                    Val::Px(26.0),
-                                    Val::Px(26.0),
-                                    Color::WHITE,
-                                );
-                                let label = if item.count > 1 {
-                                    format!("{} ({})", item.name, item.count)
-                                } else {
-                                    item.name.clone()
-                                };
-                                left.spawn(body_text(label, 13.5, INK_DARK));
+                                super::exchange::name(left, item, false);
                             });
                             row.spawn(Node {
                                 width: Val::Px(168.0),
@@ -973,12 +1001,7 @@ pub fn spawn_container_menu_bsa(
                                 ..default()
                             })
                             .with_children(|nums| {
-                                for cell in [
-                                    format!("{}", item.value),
-                                    format!("{:.1}", item.weight),
-                                    item.power.map_or_else(String::new, |v| format!("{v}")),
-                                    item.condition.map_or_else(String::new, |v| format!("{v}")),
-                                ] {
+                                for (col, cell) in super::exchange::columns(item).into_iter().enumerate() {
                                     nums.spawn(Node {
                                         width: Val::Px(42.0),
                                         justify_content: JustifyContent::Center,
@@ -987,7 +1010,7 @@ pub fn spawn_container_menu_bsa(
                                         ..default()
                                     })
                                     .with_children(|c| {
-                                        c.spawn(body_text(cell, 12.5, INK_BODY));
+                                        c.spawn((super::exchange::Column(col), body_text(cell, 12.5, INK_BODY), Pickable::IGNORE));
                                     });
                                 }
                             });
@@ -1099,6 +1122,184 @@ pub struct BookReaderView {
     pub is_scroll: bool,
     pub pages: Vec<String>,
     pub current_page: usize,
+    /// First visible wrapped line on rolled parchment scrolls (`is_scroll == true`).
+    pub scroll_line: usize,
+    /// Whether the `Take` action is available on this book/scroll.
+    pub can_take: bool,
+}
+
+/// Sheet padding for rolled parchment scrolls: clears the top ribbon bow and
+/// guarantees generous bottom margin above the wooden roller so the last line
+/// never clips (`[design]`).
+pub const SCROLL_SHEET_PADDING_TOP_PX: f32 = 128.0;
+pub const SCROLL_SHEET_PADDING_BOTTOM_PX: f32 = 48.0;
+pub const SCROLL_SCRIPT_FONT_SIZE: f32 = 22.5;
+pub const SCROLL_SCRIPT_WRAP_WIDTH: f32 = 520.0;
+pub const SCROLL_VISIBLE_LINES: usize = 12;
+pub const SCROLL_MAX_CHARS_PER_LINE: usize = 48;
+
+/// Computes `(max_chars_per_line, visible_lines)` for a rolled parchment scroll from the
+/// live viewport size and script font metrics so line wrapping and page window capacity
+/// always agree (single unified scroll pagination model).
+pub fn scroll_layout_metrics(viewport_w: f32, viewport_h: f32, font_size: f32) -> (usize, usize) {
+    let vw = if viewport_w.is_finite() && viewport_w > 0.0 {
+        viewport_w
+    } else {
+        1280.0
+    };
+    let vh = if viewport_h.is_finite() && viewport_h > 0.0 {
+        viewport_h
+    } else {
+        720.0
+    };
+    let fs = if font_size.is_finite() && font_size > 0.0 {
+        font_size
+    } else {
+        SCROLL_SCRIPT_FONT_SIZE
+    };
+    let outer_w = (vw * 0.64).min(780.0);
+    let sheet_w = outer_w * 0.94;
+    // Left 82 + right 56 + scrollbar 22 + gap 12 = 172 px chrome inside sheet; cap by
+    // SCROLL_SCRIPT_WRAP_WIDTH so bitmap wrapping never introduces extra unexpected lines.
+    let text_col_w = (sheet_w - 172.0).clamp(120.0, SCROLL_SCRIPT_WRAP_WIDTH);
+    let avg_char_w = (fs * 0.56).max(6.0);
+    let max_chars = (text_col_w / avg_char_w).floor().clamp(16.0, 64.0) as usize;
+
+    let outer_h = (vh * 0.88).min(vh * 0.90);
+    // Roller 86 px + top/bottom sheet padding.
+    let text_col_h =
+        (outer_h - 86.0 - SCROLL_SHEET_PADDING_TOP_PX - SCROLL_SHEET_PADDING_BOTTOM_PX)
+            .max(fs * 2.0);
+    let line_h = (fs * 1.24).max(16.0);
+    let visible_lines = (text_col_h / line_h).floor().clamp(4.0, 24.0) as usize;
+    (max_chars, visible_lines)
+}
+
+/// Paginates an entire rolled scroll into contiguous, non-overlapping wrapped line windows
+/// of `visible_lines` lines (at `max_chars` characters per line). Every single wrapped line
+/// up to the final line appears in exactly one page — zero lines skipped or dropped.
+pub fn paginate_scroll_pages(text: &str, visible_lines: usize, max_chars: usize) -> Vec<String> {
+    let lines = scroll_wrapped_lines(text, max_chars);
+    let step = visible_lines.max(1);
+    lines
+        .chunks(step)
+        .map(|chunk| chunk.join("\n"))
+        .collect()
+}
+
+pub fn scroll_reader_sheet_padding() -> UiRect {
+    UiRect::new(
+        Val::Px(82.0),
+        Val::Px(56.0),
+        Val::Px(SCROLL_SHEET_PADDING_TOP_PX),
+        Val::Px(SCROLL_SHEET_PADDING_BOTTOM_PX),
+    )
+}
+
+/// Wraps scroll body text into display lines bounded by `max_chars` characters per line so
+/// long scrolls and narrow viewports can scroll cleanly all the way to the final line.
+pub fn scroll_wrapped_lines(text: &str, max_chars: usize) -> Vec<String> {
+    let limit = max_chars.max(12);
+    let mut lines = Vec::new();
+    for para in text.split('\n') {
+        let trimmed = para.trim();
+        if trimmed.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut cur = String::new();
+        let mut cur_len = 0usize;
+        for word in trimmed.split_whitespace() {
+            let wlen = word.chars().count();
+            if cur_len > 0 && cur_len + 1 + wlen > limit {
+                lines.push(std::mem::take(&mut cur));
+                cur_len = 0;
+            }
+            if wlen > limit {
+                let mut chunk = String::new();
+                for ch in word.chars() {
+                    chunk.push(ch);
+                    if chunk.chars().count() >= limit {
+                        lines.push(std::mem::take(&mut chunk));
+                    }
+                }
+                if !chunk.is_empty() {
+                    cur_len = chunk.chars().count();
+                    cur = chunk;
+                }
+            } else {
+                if cur_len > 0 {
+                    cur.push(' ');
+                    cur_len += 1;
+                }
+                cur.push_str(word);
+                cur_len += wlen;
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(cur);
+        }
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+/// Computes the clamped `(start_line, total_lines, visible_text)` window for a rolled scroll.
+pub fn scroll_visible_window(
+    text: &str,
+    scroll_line: usize,
+    visible_lines: usize,
+    max_chars: usize,
+) -> (usize, usize, String) {
+    let lines = scroll_wrapped_lines(text, max_chars);
+    let total = lines.len();
+    let vp = ScrollViewport::new(scroll_line, visible_lines.max(1));
+    let range = vp.range(total);
+    let visible = lines[range.clone()].join("\n");
+    (range.start, total, visible)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_generic_action_button<A: Component + Clone>(
+    p: &mut ChildSpawnerCommands,
+    bsa: Option<&OblivionBsaAssets>,
+    tex_path: &str,
+    label: &str,
+    width_px: f32,
+    height_px: f32,
+    text_color: Color,
+    action: Option<A>,
+) {
+    let pickable = if action.is_some() {
+        Pickable::default()
+    } else {
+        Pickable::IGNORE
+    };
+    let mut ec = p.spawn((
+        Node {
+            width: Val::Px(width_px),
+            height: Val::Px(height_px),
+            position_type: PositionType::Relative,
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            flex_shrink: 0.0,
+            ..default()
+        },
+        pickable,
+    ));
+    if let Some(act) = action {
+        ec.insert((nvf_play::ui_pointer::Button, act));
+    }
+    ec.with_children(|btn| {
+        if let Some(cache) = bsa {
+            spawn_bsa_bg_or_load(btn, cache, tex_path, Color::WHITE);
+        } else {
+            queue_bsa_bg(btn, tex_path, Color::WHITE);
+        }
+        btn.spawn((body_text(label, 15.0, text_color), ZIndex(1), Pickable::IGNORE));
+    });
 }
 
 pub fn spawn_book_reader_bsa(
@@ -1107,12 +1308,69 @@ pub fn spawn_book_reader_bsa(
     bsa: &OblivionBsaAssets,
     view: &BookReaderView,
 ) {
+    use super::live_submenus::SubmenuAction;
+    spawn_book_reader_bsa_with_actions(
+        p,
+        kit,
+        bsa,
+        view,
+        Some(SubmenuAction::ScrollList {
+            column: 0,
+            delta: -1,
+        }),
+        Some(SubmenuAction::ScrollList {
+            column: 0,
+            delta: 1,
+        }),
+        view.can_take.then_some(SubmenuAction::ScrollTake),
+        Some(SubmenuAction::Close),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_book_reader_bsa_with_actions<A: Component + Clone>(
+    p: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    view: &BookReaderView,
+    on_scroll_up: Option<A>,
+    on_scroll_down: Option<A>,
+    on_take: Option<A>,
+    on_exit: Option<A>,
+) {
     if view.is_scroll {
-        // Rolled parchment scroll (`ref_26.jpg` / `D125`): widen parchment & roller, reserve
-        // Viewport-constrained parchment scroll (`ref_26.jpg` / `T107`): outer height stays
-        // inside the viewport, the middle writing viewport uses `min_height: 0` with top
-        // clearance below the baked ribbon bow and rule, and the bottom roller never shrinks
-        // so `Take`/`Exit` remain permanently visible.
+        let raw_txt = view.pages.get(view.current_page).map_or("", String::as_str);
+        // Single unified line-window model: pre-paginated pages (including single-page scrolls
+        // whose capacity exceeds 12 lines at 1280×720+) render verbatim without applying a
+        // second fixed 12-line window. Only slice by `scroll_line` if a caller explicitly sets
+        // a non-zero `scroll_line` on an unpaginated single-page view.
+        let (visible_txt, show_thumb, thumb_top) = if view.pages.len() > 1 {
+            let max_page = view.pages.len().saturating_sub(1).max(1);
+            let top = (view.current_page.min(max_page) as f32 / max_page as f32) * 82.0;
+            (raw_txt.to_string(), true, top)
+        } else if view.scroll_line > 0 {
+            let (_start_line, total_lines, win_txt) = scroll_visible_window(
+                raw_txt,
+                view.scroll_line,
+                SCROLL_VISIBLE_LINES,
+                SCROLL_MAX_CHARS_PER_LINE,
+            );
+            let show = total_lines > SCROLL_VISIBLE_LINES;
+            let top = if show {
+                let max_off = (total_lines - SCROLL_VISIBLE_LINES).max(1);
+                (view.scroll_line.min(max_off) as f32 / max_off as f32) * 82.0
+            } else {
+                0.0
+            };
+            (win_txt, show, top)
+        } else {
+            (raw_txt.to_string(), false, 0.0)
+        };
+        // Viewport-constrained parchment scroll: outer height stays inside the
+        // viewport, the middle writing viewport uses `min_height: 0` with top
+        // clearance below the baked ribbon bow, generous bottom margin above
+        // the roller, real line-windowed overflow scrolling, and live clickable
+        // scroll arrows + `Take`/`Exit` actions.
         p.spawn(Node {
             width: Val::Percent(64.0),
             max_width: Val::Px(780.0),
@@ -1133,7 +1391,7 @@ pub fn spawn_book_reader_bsa(
                     min_height: Val::Px(0.0),
                     position_type: PositionType::Relative,
                     flex_direction: FlexDirection::Row,
-                    padding: UiRect::new(Val::Px(82.0), Val::Px(56.0), Val::Px(156.0), Val::Px(28.0)),
+                    padding: scroll_reader_sheet_padding(),
                     column_gap: Val::Px(12.0),
                     overflow: Overflow::clip(),
                     ..default()
@@ -1153,47 +1411,103 @@ pub fn spawn_book_reader_bsa(
                             ..default()
                         })
                         .with_children(|body| {
-                            let txt = view.pages.get(view.current_page).map_or("", String::as_str);
                             super::style::spawn_script_block(
                                 body,
                                 kit,
-                                txt,
-                                21.0,
-                                500.0,
+                                &visible_txt,
+                                SCROLL_SCRIPT_FONT_SIZE,
+                                SCROLL_SCRIPT_WRAP_WIDTH,
                                 Color::srgb(0.24, 0.11, 0.045),
                             );
                         });
-                    // Visible right scroll control (`ref_26.jpg`).
+                    // Interactive right scroll control wired to live scroll actions.
                     sheet
-                        .spawn((
-                            Node {
-                                width: Val::Px(20.0),
-                                height: Val::Percent(100.0),
-                                flex_direction: FlexDirection::Column,
-                                align_items: AlignItems::Center,
-                                justify_content: JustifyContent::SpaceBetween,
-                                flex_shrink: 0.0,
-                                ..default()
-                            },
-                            Pickable::IGNORE,
-                        ))
+                        .spawn(Node {
+                            width: Val::Px(22.0),
+                            height: Val::Percent(100.0),
+                            flex_direction: FlexDirection::Column,
+                            align_items: AlignItems::Center,
+                            justify_content: JustifyContent::SpaceBetween,
+                            flex_shrink: 0.0,
+                            ..default()
+                        })
                         .with_children(|sb| {
-                            spawn_bsa_img_or_load(sb, bsa, paths::SCROLL_UP, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
-                            sb.spawn(Node {
-                                width: Val::Px(8.0),
-                                flex_grow: 1.0,
-                                min_height: Val::Px(0.0),
-                                position_type: PositionType::Relative,
-                                ..default()
-                            })
+                            let mut up_ec = sb.spawn((
+                                Node {
+                                    width: Val::Px(20.0),
+                                    height: Val::Px(20.0),
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::Center,
+                                    ..default()
+                                },
+                                if on_scroll_up.is_some() {
+                                    Pickable::default()
+                                } else {
+                                    Pickable::IGNORE
+                                },
+                            ));
+                            if let Some(act) = on_scroll_up {
+                                up_ec.insert((nvf_play::ui_pointer::Button, act));
+                            }
+                            up_ec.with_children(|b| {
+                                spawn_bsa_img_or_load(b, bsa, paths::SCROLL_UP, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
+                            });
+
+                            sb.spawn((
+                                Node {
+                                    width: Val::Px(10.0),
+                                    flex_grow: 1.0,
+                                    min_height: Val::Px(0.0),
+                                    position_type: PositionType::Relative,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
                             .with_children(|tr| {
                                 spawn_bsa_bg_or_load(tr, bsa, paths::SCROLL_VERT, Color::WHITE);
+                                if show_thumb {
+                                    tr.spawn((
+                                        Node {
+                                            position_type: PositionType::Absolute,
+                                            top: Val::Percent(thumb_top),
+                                            left: Val::Px(-2.0),
+                                            width: Val::Px(14.0),
+                                            height: Val::Px(16.0),
+                                            ..default()
+                                        },
+                                        Pickable::IGNORE,
+                                    ))
+                                    .with_children(|m| {
+                                        spawn_bsa_bg_or_load(m, bsa, paths::SCROLL_MARKER, Color::WHITE);
+                                    });
+                                }
                             });
-                            spawn_bsa_img_or_load(sb, bsa, paths::SCROLL_DOWN, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
+
+                            let mut dn_ec = sb.spawn((
+                                Node {
+                                    width: Val::Px(20.0),
+                                    height: Val::Px(20.0),
+                                    align_items: AlignItems::Center,
+                                    justify_content: JustifyContent::Center,
+                                    ..default()
+                                },
+                                if on_scroll_down.is_some() {
+                                    Pickable::default()
+                                } else {
+                                    Pickable::IGNORE
+                                },
+                            ));
+                            if let Some(act) = on_scroll_down {
+                                dn_ec.insert((nvf_play::ui_pointer::Button, act));
+                            }
+                            dn_ec.with_children(|b| {
+                                spawn_bsa_img_or_load(b, bsa, paths::SCROLL_DOWN, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
+                            });
                         });
                 });
 
-            // Non-shrinking bottom wooden roller cylinder (`SCROLL_ROLL`, `Take`/`Exit` always visible).
+            // Non-shrinking bottom wooden roller cylinder (`SCROLL_ROLL`) with live clickable
+            // `Take` and `Exit` buttons.
             scroll
                 .spawn(Node {
                     width: Val::Percent(100.0),
@@ -1209,8 +1523,33 @@ pub fn spawn_book_reader_bsa(
                 })
                 .with_children(|roller| {
                     spawn_bsa_bg_cropped(roller, Some(bsa), paths::SCROLL_ROLL, 0.582, 0.578, Color::WHITE);
-                    spawn_real_button(roller, Some(bsa), paths::BUTTON_SHORT_OFF, "Take", 112.0, 36.0, INK_DARK);
-                    spawn_real_button(roller, Some(bsa), paths::BUTTON_SHORT_OFF, "Exit", 112.0, 36.0, INK_DARK);
+                    if on_take.is_some() {
+                        spawn_generic_action_button(
+                            roller,
+                            Some(bsa),
+                            paths::BUTTON_SHORT_OFF,
+                            "Take",
+                            112.0,
+                            36.0,
+                            INK_DARK,
+                            on_take,
+                        );
+                    } else {
+                        roller.spawn(Node {
+                            width: Val::Px(112.0),
+                            ..default()
+                        });
+                    }
+                    spawn_generic_action_button(
+                        roller,
+                        Some(bsa),
+                        paths::BUTTON_SHORT_OFF,
+                        "Exit",
+                        112.0,
+                        36.0,
+                        INK_DARK,
+                        on_exit,
+                    );
                 });
         });
     } else {
@@ -1409,10 +1748,9 @@ impl Default for OblivionDialogServices {
 }
 
 impl OblivionDialogServices {
-    /// TES4 `AIDT` service bit for Spell Merchant (`0x0000_8000`).
-    pub const TES4_SPELLS: u32 = 1 << 15;
+    pub const TES4_SPELLS: u32 = fnv_game::services::TES4_SPELLS;
     /// Combined buy/sell item category bits in TES4 `AIDT.services`.
-    pub const TES4_BARTER_MASK: u32 = 0x0000_3FFF;
+    pub const TES4_BARTER_MASK: u32 = fnv_game::services::TES4_GOODS;
 
     /// Compute live service availability from an NPC's `AIDT.services` mask and record kind.
     pub fn from_mask(actor: fnv_sim::FormId, mask: u32, is_npc: bool) -> Self {
@@ -1710,6 +2048,7 @@ fn spawn_dialogue_parchment_inner(
                                                     height: Val::Px(14.0),
                                                     ..default()
                                                 },
+                                                TopicThumb,
                                                 Pickable::IGNORE,
                                             ))
                                             .with_children(|mk| {
@@ -1731,27 +2070,28 @@ fn spawn_dialogue_parchment_inner(
                                 })
                                 .with_children(|list| {
                                     let start = selected.saturating_sub(4);
-                                    for (idx, row) in view.choices.iter().enumerate().skip(start).take(6) {
+                                    for (idx, row) in view.choices.iter().enumerate() {
                                         let is_sel = idx == selected;
                                         list.spawn((
                                             nvf_play::ui_pointer::Button,
-                                            nvf_play::dialogue::ChoiceButton(idx, list_id.cloned()),
+                                            nvf_play::dialogue::ChoiceButton(row.source_index.unwrap_or(idx), list_id.cloned()),
+                                            TopicRow(idx),
                                             Node {
+                                                display: if (start..start+6).contains(&idx) { Display::Flex } else { Display::None },
                                                 padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
                                                 ..default()
                                             },
                                         ))
                                         .with_children(|c| {
-                                            let color = if is_sel {
-                                                Color::srgb(0.99, 0.90, 0.50)
-                                            } else if row.short {
+                                            let normal = if row.short {
                                                 Color::srgb(0.96, 0.45, 0.42)
                                             } else if row.darkened {
                                                 Color::srgba(0.76, 0.74, 0.68, 0.72)
                                             } else {
                                                 Color::srgba(0.99, 0.98, 0.94, 0.99)
                                             };
-                                            c.spawn(outlined_text(&row.label, 22.5, color));
+                                            let ink = TopicInk(idx, normal);
+                                            c.spawn((outlined_text(&row.label, 22.5, ink.color(is_sel)), ink));
                                         });
                                     }
                                 });
@@ -1932,7 +2272,7 @@ pub fn spawn_persuasion_wheel_bsa(
 
 /// Clockwise rotation (in Bevy Y-down UI space) matching `PERS_FRAME` rim labels
 /// (`ref_20.jpg`: Admire = Top, Joke = Right, Coerce = Bottom, Boast = Left).
-const fn persuasion_action_angle(action: PersuasionAction) -> f32 {
+pub(super) const fn persuasion_action_angle(action: PersuasionAction) -> f32 {
     match action {
         PersuasionAction::Admire => 0.0,
         PersuasionAction::Joke => std::f32::consts::FRAC_PI_2,
@@ -2095,6 +2435,7 @@ fn spawn_persuasion_wheel_inner(
                         height: Val::Percent(100.0),
                         ..default()
                     },
+                    WedgeSelector,
                     UiTransform {
                         rotation: Rot2::radians(sel_angle),
                         ..default()
@@ -2395,9 +2736,22 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(3.0),
                     overflow: Overflow::clip(),
+                    padding: UiRect::right(Val::Px(20.0)),
                     ..default()
                 })
                 .with_children(|list| {
+                    let visible = exchange_page(&view.items, 470, 40);
+                    let start = (view.selected + 1)
+                        .saturating_sub(visible)
+                        .min(view.items.len().saturating_sub(visible));
+                    super::exchange::register(list, &view.items, visible, view.selected, true);
+                    if view.items.len() > visible {
+                        list.spawn(Node {
+                            position_type: PositionType::Absolute,
+                            top: Val::Px(0.), right: Val::Px(0.), bottom: Val::Px(0.),
+                            width: Val::Px(18.), ..default()
+                        }).with_children(|p| super::style::spawn_bsa_scrollbar(p, bsa, view.items.len(), visible, start));
+                    }
                     if view.items.is_empty() {
                         list.spawn((
                             body_text(
@@ -2412,20 +2766,11 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                             Pickable::IGNORE,
                         ));
                     }
-                    let mut last_sec: Option<ContainerSection> = None;
-                    let start = view.selected.saturating_sub(6);
-                    for (idx, item) in view.items.iter().enumerate().skip(start).take(9) {
-                        if last_sec != Some(item.section) {
-                            last_sec = Some(item.section);
-                            spawn_section_header(list, bsa, item.section.header_path(), item.section.label());
-                        }
+                    for (idx, item) in view.items.iter().enumerate().skip(start).take(visible) {
+                        let slot = super::exchange::slot(list, bsa, &view.items, idx, start);
                         let is_sel = idx == view.selected;
-                        let icon_path = item
-                            .icon_raw
-                            .as_deref()
-                            .map(normalize_icon_path)
-                            .unwrap_or_else(|| item.section.fallback_icon().to_string());
                         let mut row_ec = list.spawn((
+                            slot,
                             Node {
                                 width: Val::Percent(100.0),
                                 min_height: Val::Px(40.0),
@@ -2464,20 +2809,7 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                                 Pickable::IGNORE,
                             ))
                             .with_children(|left| {
-                                spawn_bsa_img_or_load(
-                                    left,
-                                    bsa,
-                                    &icon_path,
-                                    Val::Px(28.0),
-                                    Val::Px(28.0),
-                                    Color::WHITE,
-                                );
-                                let label = if item.count > 1 {
-                                    format!("{} ({})", item.name, item.count)
-                                } else {
-                                    item.name.clone()
-                                };
-                                left.spawn((body_text(label, 14.0, INK_DARK), Pickable::IGNORE));
+                                super::exchange::name(left, item, true);
                             });
                             row.spawn((
                                 Node {
@@ -2490,12 +2822,7 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                                 Pickable::IGNORE,
                             ))
                             .with_children(|nums| {
-                                for cell in [
-                                    format!("{}", item.value),
-                                    format!("{:.1}", item.weight),
-                                    item.power.map_or_else(String::new, |v| format!("{v}")),
-                                    item.condition.map_or_else(String::new, |v| format!("{v}")),
-                                ] {
+                                for (col, cell) in super::exchange::columns(item).into_iter().enumerate() {
                                     nums.spawn((
                                         Node {
                                             width: Val::Px(42.0),
@@ -2507,7 +2834,7 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                                         Pickable::IGNORE,
                                     ))
                                     .with_children(|c| {
-                                        c.spawn((body_text(cell, 13.5, INK_BODY), Pickable::IGNORE));
+                                        c.spawn((super::exchange::Column(col), body_text(cell, 13.5, INK_BODY), Pickable::IGNORE));
                                     });
                                 }
                             });
@@ -2694,12 +3021,6 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
         // Right-side floating item-type tooltip card (`ref_30.jpg`, e.g. `Light Armor`),
         // aligned vertically beside the active row rather than across the merchant's eyes.
         if let Some(sel) = selected_item {
-            let kind_icon = match sel.section {
-                ContainerSection::Weapons => paths::INV_SMALL_DAMAGE,
-                ContainerSection::Armor => paths::INV_SMALL_ARMOR,
-                ContainerSection::Alchemy => paths::INV_SMALL_HEALTH,
-                ContainerSection::Misc => paths::INV_SMALL_VALUE,
-            };
             let tip_top = (64.0 + (view.selected.min(7) as f32) * 44.0).min(410.0);
             super::style::spawn_bsa_popup_card(
                 spread,
@@ -2708,16 +3029,7 @@ pub fn spawn_barter_menu_with_hooks_bsa<'a>(
                 Val::Px(578.0),
                 Val::Px(tip_top),
                 |card| {
-                    card.spawn(Node {
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        column_gap: Val::Px(6.0),
-                        ..default()
-                    })
-                    .with_children(|r| {
-                        spawn_bsa_img_or_load(r, bsa, kind_icon, Val::Px(18.0), Val::Px(18.0), Color::WHITE);
-                        r.spawn(body_text(sel.section.label(), 13.0, INK_DARK));
-                    });
+                    super::exchange::tip(card, sel.section);
                 },
             );
         }
@@ -2774,77 +3086,41 @@ pub struct TumblerLockView {
 #[derive(Component)]
 pub struct OblivionLockpickRoot;
 
-/// Live Bevy UI system rendering Oblivion's real-BSA 1–5 pin tumbler lockpicking mechanism
-/// backed by real [`nvf_play::lockpick::OblivionTumblerState`] spring physics (hooked in `lockpick.rs`).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_lockpick(
-    mut commands: Commands,
-    screen: Res<nvf_play::lockpick::LockpickScreen>,
-    roots: Query<Entity, With<OblivionLockpickRoot>>,
-    data: Option<Res<GameData>>,
-    mut images: ResMut<Assets<Image>>,
-    formats: Option<Res<CompressedImageFormatSupport>>,
-    mut kit: Local<OblivionUiKit>,
-    mut bsa: Local<OblivionBsaAssets>,
-    mut last_key: Local<Option<String>>,
-) {
-    let key = screen.0.as_ref().map(|s| {
-        if let Some(obl) = s.oblivion.as_ref() {
-            let heights: [i32; 5] = std::array::from_fn(|i| (obl.pins[i].height * 40.0).round() as i32);
-            let set_mask: u8 = obl
-                .session
-                .tumblers_set
-                .iter()
-                .enumerate()
-                .fold(0u8, |acc, (i, &v)| acc | ((v as u8) << i));
-            format!(
-                "{}:{}:{}:{:?}:{}:{}:{:?}",
-                s.name,
-                obl.session.picks_remaining,
-                obl.selected,
-                heights,
-                set_mask,
-                obl.security,
-                s.status
-            )
-        } else {
-            format!(
-                "{}:{}:{:.0}:{}:{:?}",
-                s.name,
-                s.game.pins,
-                s.game.force_chance(),
-                s.game.skill,
-                s.status
-            )
-        }
-    });
-    if key == *last_key {
-        return;
-    }
-    for e in &roots {
-        commands.entity(e).despawn();
-    }
-    *last_key = key;
-    let Some(s) = screen.0.as_ref() else { return };
-    kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
-    for tex in [
-        paths::LOCK_BASE,
-        paths::LOCK_BOLT,
-        paths::LOCK_MECH,
-        paths::LOCK_GEAR_L,
-        paths::LOCK_GEAR_R,
-        paths::LOCK_TUMBLER,
-        paths::LOCK_SPRING,
-        paths::LOCK_PICK,
-        paths::LOCK_SKELETON_KEY,
-        paths::LOCK_WINDOW,
-        paths::BUTTON_LONG_OFF,
-        paths::BUTTON_SHORT_OFF,
-    ] {
-        let _ = bsa.get(tex, data.as_deref(), &mut images, formats.as_deref());
-    }
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockpickSpringHost(usize);
 
-    let view = if let Some(obl) = s.oblivion.as_ref() {
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LockpickTumblerHost(usize);
+
+#[derive(Component)]
+pub struct LockpickPickShaft;
+
+#[derive(Component)]
+pub struct LockpickPicksLabel;
+
+#[derive(Component)]
+pub struct LockpickSkillLabel;
+
+#[derive(Component)]
+pub struct LockpickAutoChanceLabel;
+
+#[derive(Component)]
+pub struct LockpickStatusLabel;
+
+/// Structural lockpick identity: changing any field requires rebuilding the node tree.
+/// Dynamic state (pin heights, selected pin, picks remaining, skill, status) updates
+/// in-place so `OblivionTumblerPinHit` and `LockButton` entities keep their live
+/// `PointerState` hover/press state across frames (`B128`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LockpickStructuralKey {
+    name: String,
+    active_count: usize,
+    has_skeleton_key: bool,
+    is_oblivion: bool,
+}
+
+fn lockpick_view_from_screen(s: &nvf_play::lockpick::Session) -> TumblerLockView {
+    if let Some(obl) = s.oblivion.as_ref() {
         let active_count = obl.active_count();
         let pins: [TumblerPinGeometry; 5] = std::array::from_fn(|i| {
             let is_set = i >= active_count || obl.session.tumblers_set.get(i).copied().unwrap_or(false);
@@ -2890,7 +3166,177 @@ pub fn draw_lockpick(
             status: s.status.clone(),
             auto_chance: s.game.force_chance(),
         }
+    }
+}
+
+fn lockpick_spring_height(height_frac: f32) -> f32 {
+    (66.0 - height_frac.clamp(0.0, 1.0) * 52.0).clamp(14.0, 66.0)
+}
+
+fn lockpick_pin_tint(active: bool, is_selected: bool, is_set: bool) -> Color {
+    if active && is_selected {
+        Color::srgb(1.0, 0.99, 0.90)
+    } else if is_set {
+        Color::srgba(1.0, 0.95, 0.78, 0.98)
+    } else {
+        Color::srgba(0.90, 0.84, 0.72, 0.94)
+    }
+}
+
+fn lockpick_pick_left(selected_pin: usize) -> f32 {
+    let slot_center_x = 254.0 + (selected_pin.min(4) as f32) * 40.8;
+    let pick_w = 460.0;
+    slot_center_x - pick_w + 18.0
+}
+
+fn lockpick_picks_label(view: &TumblerLockView) -> String {
+    if view.has_skeleton_key {
+        "Skeleton Key".to_string()
+    } else {
+        format!("Picks Left: {}", view.lockpicks)
+    }
+}
+
+/// Live Bevy UI system rendering Oblivion's real-BSA 1–5 pin tumbler lockpicking mechanism
+/// backed by real [`nvf_play::lockpick::OblivionTumblerState`] spring physics (hooked in `lockpick.rs`).
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn draw_lockpick(
+    mut commands: Commands,
+    screen: Res<nvf_play::lockpick::LockpickScreen>,
+    roots: Query<Entity, With<OblivionLockpickRoot>>,
+    (mut springs, mut pick_shafts, tumbler_hosts, children_q, mut images_q): (
+        Query<(&LockpickSpringHost, &mut Node), Without<LockpickPickShaft>>,
+        Query<&mut Node, With<LockpickPickShaft>>,
+        Query<(&LockpickTumblerHost, &Children)>,
+        Query<&Children>,
+        Query<&mut ImageNode>,
+    ),
+    (mut picks_labels, mut skill_labels, mut auto_labels, mut status_labels): (
+        Query<&mut super::style::SerifLabel, (With<LockpickPicksLabel>, Without<LockpickSkillLabel>, Without<LockpickAutoChanceLabel>, Without<LockpickStatusLabel>)>,
+        Query<&mut super::style::SerifLabel, (With<LockpickSkillLabel>, Without<LockpickPicksLabel>, Without<LockpickAutoChanceLabel>, Without<LockpickStatusLabel>)>,
+        Query<&mut super::style::SerifLabel, (With<LockpickAutoChanceLabel>, Without<LockpickPicksLabel>, Without<LockpickSkillLabel>, Without<LockpickStatusLabel>)>,
+        Query<&mut super::style::SerifLabel, (With<LockpickStatusLabel>, Without<LockpickPicksLabel>, Without<LockpickSkillLabel>, Without<LockpickAutoChanceLabel>)>,
+    ),
+    data: Option<Res<GameData>>,
+    mut images: ResMut<Assets<Image>>,
+    formats: Option<Res<CompressedImageFormatSupport>>,
+    mut kit: Local<OblivionUiKit>,
+    mut bsa: Local<OblivionBsaAssets>,
+    mut last_key: Local<Option<LockpickStructuralKey>>,
+) {
+    let Some(s) = screen.0.as_ref() else {
+        if last_key.is_some() || !roots.is_empty() {
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+            *last_key = None;
+        }
+        return;
     };
+    let view = lockpick_view_from_screen(s);
+    let key = LockpickStructuralKey {
+        name: s.name.clone(),
+        active_count: view.active_count,
+        has_skeleton_key: view.has_skeleton_key,
+        is_oblivion: s.oblivion.is_some(),
+    };
+
+    if last_key.as_ref() == Some(&key) && !roots.is_empty() {
+        // Update dynamic pin heights, tints, pick shaft, and labels in-place so active
+        // `PointerState` on `OblivionTumblerPinHit` and `LockButton` survives movement.
+        for (host, mut node) in &mut springs {
+            if let Some(pin) = view.pins.get(host.0) {
+                let target_h = Val::Px(lockpick_spring_height(pin.height_frac));
+                if node.height != target_h {
+                    node.height = target_h;
+                }
+            }
+        }
+        for (host, ch) in &tumbler_hosts {
+            if let Some(pin) = view.pins.get(host.0) {
+                let active = pin.index < view.active_count;
+                let tint = lockpick_pin_tint(active, pin.index == view.selected_pin, pin.is_set);
+                for c1 in ch.iter() {
+                    if let Ok(mut img) = images_q.get_mut(c1) {
+                        if img.color != tint {
+                            img.color = tint;
+                        }
+                    }
+                    if let Ok(sub) = children_q.get(c1) {
+                        for c2 in sub.iter() {
+                            if let Ok(mut img) = images_q.get_mut(c2) {
+                                if img.color != tint {
+                                    img.color = tint;
+                                }
+                            }
+                            if let Ok(sub2) = children_q.get(c2) {
+                                for c3 in sub2.iter() {
+                                    if let Ok(mut img) = images_q.get_mut(c3) {
+                                        if img.color != tint {
+                                            img.color = tint;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let target_left = Val::Px(lockpick_pick_left(view.selected_pin));
+        for mut node in &mut pick_shafts {
+            if node.left != target_left {
+                node.left = target_left;
+            }
+        }
+        let pick_text = lockpick_picks_label(&view);
+        for mut lbl in &mut picks_labels {
+            if lbl.text != pick_text {
+                lbl.text = pick_text.clone();
+            }
+        }
+        let skill_text = format!("Skill: {}", view.security_skill);
+        for mut lbl in &mut skill_labels {
+            if lbl.text != skill_text {
+                lbl.text = skill_text.clone();
+            }
+        }
+        let auto_text = format!("Auto Attempt [{:.0}%]", view.auto_chance);
+        for mut lbl in &mut auto_labels {
+            if lbl.text != auto_text {
+                lbl.text = auto_text.clone();
+            }
+        }
+        let status_text = view.status.clone().unwrap_or_default();
+        for mut lbl in &mut status_labels {
+            if lbl.text != status_text {
+                lbl.text = status_text.clone();
+            }
+        }
+        return;
+    }
+
+    for e in &roots {
+        commands.entity(e).despawn();
+    }
+    *last_key = Some(key);
+    kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
+    for tex in [
+        paths::LOCK_BASE,
+        paths::LOCK_BOLT,
+        paths::LOCK_MECH,
+        paths::LOCK_GEAR_L,
+        paths::LOCK_GEAR_R,
+        paths::LOCK_TUMBLER,
+        paths::LOCK_SPRING,
+        paths::LOCK_PICK,
+        paths::LOCK_SKELETON_KEY,
+        paths::LOCK_WINDOW,
+        paths::BUTTON_LONG_OFF,
+        paths::BUTTON_SHORT_OFF,
+    ] {
+        let _ = bsa.get(tex, data.as_deref(), &mut images, formats.as_deref());
+    }
 
     commands
         .spawn((
@@ -3001,12 +3447,11 @@ fn spawn_lockpick_inner(
                 lvl.spawn(outlined_text("Lock Level:", 18.0, Color::srgba(0.99, 0.97, 0.90, 0.98)));
                 lvl.spawn(outlined_text(&view.tier_label, 18.0, Color::srgba(0.99, 0.97, 0.90, 0.98)));
             });
-            let pick_label = if view.has_skeleton_key {
-                "Skeleton Key".to_string()
-            } else {
-                format!("Picks Left: {}", view.lockpicks)
-            };
-            hdr.spawn(outlined_text(pick_label, 18.0, Color::srgba(0.99, 0.97, 0.90, 0.98)));
+            let pick_label = lockpick_picks_label(view);
+            hdr.spawn((
+                outlined_text(pick_label, 18.0, Color::srgba(0.99, 0.97, 0.90, 0.98)),
+                LockpickPicksLabel,
+            ));
         });
 
         // Mechanical brass cylinder chamber (`ref_32.jpg`).
@@ -3058,15 +3503,8 @@ fn spawn_lockpick_inner(
                         let active = pin.index < view.active_count;
                         let is_selected = active && pin.index == view.selected_pin;
                         // Spring compresses from 66px (resting low) down to 14px (seated at shear line).
-                        let spring_h =
-                            (66.0 - pin.height_frac.clamp(0.0, 1.0) * 52.0).clamp(14.0, 66.0);
-                        let pin_tint = if is_selected {
-                            Color::srgb(1.0, 0.99, 0.90)
-                        } else if pin.is_set {
-                            Color::srgba(1.0, 0.95, 0.78, 0.98)
-                        } else {
-                            Color::srgba(0.90, 0.84, 0.72, 0.94)
-                        };
+                        let spring_h = lockpick_spring_height(pin.height_frac);
+                        let pin_tint = lockpick_pin_tint(active, is_selected, pin.is_set);
                         pins.spawn((
                             nvf_play::ui_pointer::Button,
                             crate::oblivion_lockpick_input::OblivionTumblerPinHit(
@@ -3083,26 +3521,51 @@ fn spawn_lockpick_inner(
                             },
                         ))
                         .with_children(|slot| {
-                            spawn_bsa_img_cropped(
-                                slot,
-                                bsa,
-                                paths::LOCK_SPRING,
-                                Val::Px(22.0),
-                                Val::Px(spring_h),
-                                47.0 / 64.0,
-                                121.0 / 128.0,
-                                Color::WHITE,
-                            );
-                            spawn_bsa_img_cropped(
-                                slot,
-                                bsa,
-                                paths::LOCK_TUMBLER,
-                                Val::Px(28.0),
-                                Val::Px(64.0),
-                                0.562,
-                                0.789,
-                                pin_tint,
-                            );
+                            slot.spawn((
+                                LockpickSpringHost(pin.index),
+                                Node {
+                                    width: Val::Px(22.0),
+                                    height: Val::Px(spring_h),
+                                    overflow: Overflow::clip(),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|sp| {
+                                spawn_bsa_img_cropped(
+                                    sp,
+                                    bsa,
+                                    paths::LOCK_SPRING,
+                                    Val::Percent(100.0),
+                                    Val::Percent(100.0),
+                                    47.0 / 64.0,
+                                    121.0 / 128.0,
+                                    Color::WHITE,
+                                );
+                            });
+                            slot.spawn((
+                                LockpickTumblerHost(pin.index),
+                                Node {
+                                    width: Val::Px(28.0),
+                                    height: Val::Px(64.0),
+                                    flex_shrink: 0.0,
+                                    ..default()
+                                },
+                                Pickable::IGNORE,
+                            ))
+                            .with_children(|tm| {
+                                spawn_bsa_img_cropped(
+                                    tm,
+                                    bsa,
+                                    paths::LOCK_TUMBLER,
+                                    Val::Px(28.0),
+                                    Val::Px(64.0),
+                                    0.562,
+                                    0.789,
+                                    pin_tint,
+                                );
+                            });
                         });
                     }
                 });
@@ -3180,9 +3643,8 @@ fn spawn_lockpick_inner(
 
             // Iron lockpick (`LOCK_PICK`) or Skeleton Key extending far left past the lockplate
             // with its hooked tip aligned directly under the selected tumbler pin (`ref_32.jpg`).
-            let slot_center_x = 254.0 + (view.selected_pin.min(4) as f32) * 40.8;
             let pick_w = 460.0;
-            let pick_left = slot_center_x - pick_w + 18.0;
+            let pick_left = lockpick_pick_left(view.selected_pin);
             let (pick_tex, pu, pv) = if view.has_skeleton_key {
                 (paths::LOCK_SKELETON_KEY, 0.730, 0.828)
             } else {
@@ -3190,6 +3652,7 @@ fn spawn_lockpick_inner(
             };
             chamber
                 .spawn((
+                    LockpickPickShaft,
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(pick_left),
@@ -3218,9 +3681,14 @@ fn spawn_lockpick_inner(
             ZIndex(5),
         ))
         .with_children(|footer| {
-            if let Some(status) = view.status.as_deref() {
-                footer.spawn(outlined_text(status, 13.5, Color::srgb(0.99, 0.90, 0.58)));
-            }
+            footer.spawn((
+                outlined_text(
+                    view.status.as_deref().unwrap_or(""),
+                    13.5,
+                    Color::srgb(0.99, 0.90, 0.58),
+                ),
+                LockpickStatusLabel,
+            ));
             footer
                 .spawn(Node {
                     width: Val::Percent(100.0),
@@ -3229,10 +3697,13 @@ fn spawn_lockpick_inner(
                     ..default()
                 })
                 .with_children(|foot| {
-                    foot.spawn(outlined_text(
-                        format!("Skill: {}", view.security_skill),
-                        22.0,
-                        Color::srgba(0.99, 0.98, 0.92, 0.99),
+                    foot.spawn((
+                        outlined_text(
+                            format!("Skill: {}", view.security_skill),
+                            22.0,
+                            Color::srgba(0.99, 0.98, 0.92, 0.99),
+                        ),
+                        LockpickSkillLabel,
                     ));
                     foot.spawn(Node {
                         column_gap: Val::Px(14.0),
@@ -3255,7 +3726,10 @@ fn spawn_lockpick_inner(
                             },
                         ))
                         .with_children(|b| {
-                            b.spawn(outlined_text(format!("Auto Attempt [{:.0}%]", view.auto_chance), 18.0, Color::WHITE));
+                            b.spawn((
+                                outlined_text(format!("Auto Attempt [{:.0}%]", view.auto_chance), 18.0, Color::WHITE),
+                                LockpickAutoChanceLabel,
+                            ));
                         });
 
                         btns.spawn((
@@ -4314,11 +4788,12 @@ fn spawn_repair_inner(
                 const PAGE_SIZE: usize = 7;
                 let range = ScrollViewport::new(view.scroll_offset, PAGE_SIZE)
                     .range(view.items.len());
-                for (actual_idx, (name, cond)) in view.items[range.clone()].iter().enumerate() {
-                    let row_idx = range.start + actual_idx;
+                for (row_idx, (name, cond)) in view.items.iter().enumerate() {
                     let is_sel = row_idx == view.selected;
                     list.spawn((
+                        RepairLine(row_idx),
                         Node {
+                            display: if range.contains(&row_idx) { Display::Flex } else { Display::None },
                             width: Val::Percent(100.0),
                             flex_direction: FlexDirection::Column,
                             row_gap: Val::Px(2.0),
@@ -4719,6 +5194,9 @@ pub struct LevelUpView {
     pub next_level: u32,
     pub attr_skill_ups: [u8; 8],
     pub chosen: Vec<OblivionAttribute>,
+    /// Localized level-up notification resolved from winning loaded `GMST` records
+    /// (`sLevelUp{n}` -> `sLevelDefault`) via `resolve_level_up_message`.
+    pub message: String,
 }
 
 impl LevelUpView {
@@ -4790,6 +5268,12 @@ fn spawn_level_up_inner(
         bg(root, paths::LEVEL_UP_BG);
         bg(root, paths::LEVEL_UP_TRIM);
         spawn_title(root, kit, &format!("Advance to Level {}", view.next_level), 24.0, MAGICKA_BLUE);
+        let level_msg = if view.message.trim().is_empty() {
+            fnv_game::oblivion_living_world::resolve_level_up_message(view.next_level, None)
+        } else {
+            view.message.clone()
+        };
+        root.spawn(body_text(level_msg, 13.5, INK_DARK));
         root.spawn(body_text(
             format!("Choose 3 attributes ({} / 3 selected)", view.chosen.len()),
             13.5,
@@ -4854,6 +5338,13 @@ fn spawn_level_up_inner(
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ChargenCardView {
+    pub selected_class_details: Option<nvf_play::chargen::OblivionClassEntry>,
+    pub race_description: String,
+    pub sign_description: String,
+    pub sign_icon: Option<String>,
+    /// Data-driven specialization artwork resolved from winning playable `CLAS.ICON` records
+    /// indexed by `OblivionSpecialization::ALL` (`[Combat, Magic, Stealth]`).
+    pub specialization_icons: [Option<String>; 3],
     pub draft: Option<nvf_play::chargen::ClassDraft>,
     pub player_name: String,
     pub female: bool,
@@ -4871,6 +5362,10 @@ pub struct ChargenCardView {
     pub face_sliders_pct: [i16; 6],
     pub race_attributes: [u8; 8],
     pub magicka_bonus: i32,
+    /// Resolved winning `SPEL.FULL` display names from the selected `RACE`'s `SPLO` list.
+    pub race_linked_spells: Vec<String>,
+    /// Resolved winning `SPEL.FULL` display names from the selected `BSGN`'s `SPLO` list.
+    pub birthsign_linked_spells: Vec<String>,
 }
 
 pub fn spawn_chargen_panel(
@@ -4878,7 +5373,7 @@ pub fn spawn_chargen_panel(
     kit: &OblivionUiKit,
     view: &ChargenCardView,
 ) {
-    spawn_chargen_inner(p, kit, None, view, None, None);
+    spawn_chargen_inner(p, kit, None, view, None);
 }
 
 pub fn spawn_chargen_panel_bsa(
@@ -4887,50 +5382,139 @@ pub fn spawn_chargen_panel_bsa(
     bsa: &OblivionBsaAssets,
     view: &ChargenCardView,
 ) {
-    spawn_chargen_inner(p, kit, Some(bsa), view, None, None);
+    spawn_chargen_inner(p, kit, Some(bsa), view, None);
 }
 
-/// Renders the Oblivion chargen card with an explicit active menu heading and optional
-/// Sewer Exit Review cursor (`0=Edit Race, 1=Edit Birthsign, 2=Edit Class, 3=Exit Sewers`).
+/// Render the requested character menu.
 pub fn spawn_chargen_panel_for_kind_bsa(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
     bsa: &OblivionBsaAssets,
     view: &ChargenCardView,
     active_menu: Option<&str>,
-    sewer_choice_idx: Option<usize>,
 ) {
-    spawn_chargen_inner(p, kit, Some(bsa), view, active_menu, sewer_choice_idx);
+    spawn_chargen_inner(p, kit, Some(bsa), view, active_menu);
 }
 
-fn race_lore_summary(race_name: &str) -> &'static str {
-    let low = race_name.to_ascii_lowercase();
-    if low.contains("argonian") {
-        "Reptilian inhabitants of Black Marsh, naturally resistant to disease and poison, able to breathe underwater."
-    } else if low.contains("breton") {
-        "Human-elf descendants of High Rock with innate affinity for magic and strong resistance to hostile spells."
-    } else if low.contains("dark") || low.contains("dunmer") {
-        "Ashen-skinned elves of Morrowind known for agility, fire resistance, and balanced skill in blade and magic."
-    } else if low.contains("high") || low.contains("altmer") {
-        "Golden elves of Summerset Isle gifted with vast magicka reserves, though vulnerable to elemental damage."
-    } else if low.contains("imperial") {
-        "Cosmopolitan natives of Cyrodiil prized for diplomacy, commerce, discipline, and martial versatility."
-    } else if low.contains("khajiit") {
-        "Feline people of Elsweyr blessed with keen night vision, stealth, speed, and agile unarmed combat."
-    } else if low.contains("nord") {
-        "Hardy northern warriors of Skyrim hardened against frost and skilled with heavy blades and blunt weapons."
-    } else if low.contains("orc") || low.contains("orsimer") {
-        "Proud stronghold smiths and berserkers famed for unmatched endurance, armor craft, and spell resistance."
-    } else if low.contains("redguard") {
-        "Swarthy warriors of Hammerfell admired as the finest natural swordfighters in Tamriel, immune to most toxins."
-    } else if low.contains("wood") || low.contains("bosmer") {
-        "Forest folk of Valenwood unmatched in archery, stealth, and woodcraft, with resistance to natural diseases."
-    } else {
-        "A proud citizen of Tamriel ready to forge their destiny across the Imperial Province."
+/// Formats loaded `RACE`/`BSGN` `DESC` text or linked spell names with an empty
+/// neutral fallback when record data is absent (never emits hardcoded game prose).
+pub fn format_record_description(desc: Option<&str>, linked_spell_names: &[String]) -> String {
+    if let Some(d) = desc.map(str::trim).filter(|s| !s.is_empty()) {
+        return d.to_string();
     }
+    if !linked_spell_names.is_empty() {
+        return linked_spell_names.join(", ");
+    }
+    String::new()
+}
+
+/// Reads winning `DESC` subrecord text and resolved linked `SPLO` -> winning `SPEL.FULL`
+/// display names for a `RACE` or `BSGN` record in `lo` (respecting load-order overrides
+/// and `to_global` plugin remapping).
+pub fn read_record_description_and_spells(
+    lo: &fnv_esm::LoadOrder,
+    form_id: fnv_sim::FormId,
+) -> (Option<String>, Vec<String>) {
+    const RECORD_DELETED_FLAG: u32 = 0x20;
+    let Some((plugin, rec)) = lo.winner(form_id.0) else {
+        return (None, Vec::new());
+    };
+    if (&rec.header.sig != b"RACE" && &rec.header.sig != b"BSGN")
+        || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+    {
+        return (None, Vec::new());
+    }
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        return (None, Vec::new());
+    };
+    let mut desc: Option<String> = None;
+    let mut spells: Vec<String> = Vec::new();
+    let _ = rec.visit_subrecords(|sig, data| match sig {
+        b"DESC" => {
+            let txt = fnv_util::text::decode_z(data);
+            let trimmed = txt.trim();
+            if !trimmed.is_empty() {
+                desc = Some(trimmed.to_string());
+            }
+        }
+        b"SPLO" if data.len() == 4 => {
+            let raw = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            if raw != 0 {
+                if let Some(global) = lo.to_global(pi, raw) {
+                    if let Some((_, srec)) = lo.winner(global) {
+                        if &srec.header.sig == b"SPEL"
+                            && (srec.header.flags & RECORD_DELETED_FLAG) == 0
+                        {
+                            let mut spell_name: Option<String> = None;
+                            let _ = srec.visit_subrecords(|ssig, sdata| {
+                                if ssig == b"FULL" && spell_name.is_none() {
+                                    let s = fnv_util::text::decode_z(sdata);
+                                    let t = s.trim();
+                                    if !t.is_empty() {
+                                        spell_name = Some(t.to_string());
+                                    }
+                                }
+                            });
+                            if let Some(name) = spell_name {
+                                if !spells.contains(&name) {
+                                    spells.push(name);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    });
+    (desc, spells)
 }
 
 use nvf_play::chargen::CardAction;
+
+fn class_card_button(
+    parent: &mut ChildSpawnerCommands,
+    bsa: Option<&OblivionBsaAssets>,
+    label: &str,
+    action: CardAction,
+) {
+    let (wide, w) = match action {
+        CardAction::Custom => (true, 160.0),
+        _ => (false, 104.0),
+    };
+    parent.spawn((Node::default(), Pickable::default(), action)).with_children(|slot| {
+        let path = if wide { paths::BUTTON_LONG_OFF } else { paths::BUTTON_SHORT_OFF };
+        spawn_real_button(slot, bsa, path, label, w, 32.0, INK_DARK);
+    });
+}
+
+// [design] Bound the panel to the viewport and keep the footer outside the scroll area.
+fn race_panel_node() -> Node {
+    Node {
+        width: Val::Px(476.0),
+        max_width: Val::Percent(100.0),
+        height: Val::Percent(94.0),
+        max_height: Val::Px(616.0),
+        flex_direction: FlexDirection::Column,
+        ..default()
+    }
+}
+
+fn scroll_race_body(
+    mut event: On<PointerScroll>,
+    mut nodes: Query<(&ComputedNode, &mut ScrollPosition)>,
+) {
+    let Ok((node, mut offset)) = nodes.get_mut(event.entity) else { return };
+    let limit = (node.content_size().y - node.size().y) * node.inverse_scale_factor();
+    if limit > 0.0 {
+        let unit = match event.unit {
+            bevy::input::mouse::MouseScrollUnit::Line => 32.0,
+            bevy::input::mouse::MouseScrollUnit::Pixel => 1.0,
+        };
+        offset.y = (offset.y - event.y * unit).clamp(0.0, limit);
+        event.propagate(false);
+    }
+}
 
 fn card_button(
     parent: &mut ChildSpawnerCommands,
@@ -4938,14 +5522,27 @@ fn card_button(
     label: &str,
     action: CardAction,
 ) {
-    let (wide, w) = match label {
-        "Custom Class" => (true, 160.0),
-        "Randomize" => (true, 138.0),
-        _ => (false, 104.0),
-    };
-    parent.spawn((Node::default(), Pickable::default(), action)).with_children(|slot| {
-        let path = if wide { paths::BUTTON_LONG_OFF } else { paths::BUTTON_SHORT_OFF };
-        spawn_real_button(slot, bsa, path, label, w, 32.0, INK_DARK);
+    let width = if matches!(action, CardAction::Accept) { 168.0 } else { 156.0 };
+    let size = super::assets::fitted_label_size(label, width - 24.0, 15.0);
+    parent.spawn((
+        Node {
+            width: Val::Px(width),
+            min_height: Val::Px(40.0),
+            flex_shrink: 0.0,
+            padding: UiRect::axes(Val::Px(12.0), Val::Px(6.0)),
+            align_items: AlignItems::Center,
+            justify_content: JustifyContent::Center,
+            ..default()
+        },
+        Pickable::default(),
+        action,
+    )).with_children(|slot| {
+        if let Some(cache) = bsa {
+            spawn_bsa_bg_or_load(slot, cache, paths::BUTTON_LONG_OFF, Color::WHITE);
+        } else {
+            queue_bsa_bg(slot, paths::BUTTON_LONG_OFF, Color::WHITE);
+        }
+        slot.spawn((body_text(label, size, INK_DARK), ZIndex(1), Pickable::IGNORE));
     });
 }
 
@@ -4960,7 +5557,7 @@ fn spawn_race_only_chargen_panel(
         .races
         .get(view.selected_race)
         .map(String::as_str)
-        .unwrap_or("Imperial");
+        .unwrap_or_default();
     let arrow_img = |parent: &mut ChildSpawnerCommands, path: &str, action: CardAction| {
         parent
             .spawn((
@@ -5012,10 +5609,11 @@ fn spawn_race_only_chargen_panel(
     };
 
     // Dedicated Race & Appearance left panel leaving the 3D character fully visible on the right.
-    spawn_gen_nine_slice(p, bsa, Val::Px(476.0), Val::Px(616.0), 18.0, Color::WHITE, |c| {
+    let draw_contents = |c: &mut ChildSpawnerCommands| {
         c.spawn(Node {
             width: Val::Percent(100.0),
-            flex_grow: 1.0,
+            height: Val::Percent(100.0),
+            min_height: Val::Px(0.0),
             flex_direction: FlexDirection::Column,
             justify_content: JustifyContent::SpaceBetween,
             row_gap: Val::Px(8.0),
@@ -5026,6 +5624,7 @@ fn spawn_race_only_chargen_panel(
         .with_children(|inner| {
             inner
                 .spawn(Node {
+                    flex_shrink: 0.0,
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(8.0),
@@ -5077,26 +5676,48 @@ fn spawn_race_only_chargen_panel(
                             });
                         }
                     });
+                });
 
+            inner.spawn((
+                Node {
+                    width: Val::Percent(100.0),
+                    min_height: Val::Px(0.0),
+                    flex_grow: 1.0,
+                    flex_basis: Val::Px(0.0),
+                    overflow: Overflow::scroll_y(),
+                    flex_direction: FlexDirection::Column,
+                    ..default()
+                },
+                ScrollPosition::default(),
+            )).observe(scroll_race_body).with_children(|viewport| {
+                viewport.spawn(Node {
+                    flex_shrink: 0.0,
+                    width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: Val::Px(8.0),
+                    ..default()
+                })
+                .with_children(|top| {
                     match view.race_tab {
                         0 => {
                             // Clickable Name input recess (click to type, Enter to confirm).
                             top.spawn(Node {
                                 width: Val::Percent(100.0),
                                 flex_direction: FlexDirection::Column,
-                                row_gap: Val::Px(2.0),
+                                row_gap: Val::Px(6.0),
+                                flex_shrink: 0.0,
                                 ..default()
                             })
                             .with_children(|name_grp| {
-                                name_grp.spawn(body_text(
+                                name_grp.spawn((Node { min_height: Val::Px(22.0), ..default() }, body_text(
                                     if view.editing_name {
                                         "Name (typing — press Enter when done)"
                                     } else {
                                         "Name (click to edit)"
                                     },
-                                    12.0,
+                                    14.0,
                                     if view.editing_name { CRIMSON } else { INK_MUTED },
-                                ));
+                                )));
                                 let shown_name = if view.editing_name {
                                     format!("{}|", view.player_name)
                                 } else {
@@ -5229,7 +5850,11 @@ fn spawn_race_only_chargen_panel(
                                     11.5,
                                     MAGICKA_BLUE,
                                 ));
-                                lore.spawn(body_text(race_lore_summary(sel_race), 13.5, INK_BODY));
+                                let race_desc = format_record_description(
+                                    Some(view.race_description.as_str()),
+                                    &view.race_linked_spells,
+                                );
+                                lore.spawn(body_text(race_desc, 13.5, INK_BODY));
                             });
                         }
                         1 => {
@@ -5307,18 +5932,6 @@ fn spawn_race_only_chargen_panel(
                                 CardAction::Eyes(-1),
                                 CardAction::Eyes(1),
                             );
-                            top.spawn(Node {
-                                width: Val::Percent(100.0),
-                                padding: UiRect::top(Val::Px(8.0)),
-                                ..default()
-                            })
-                            .with_children(|tip| {
-                                tip.spawn(body_text(
-                                    "Class and Birthsign are chosen as you progress through the Imperial Prison tutorial, and can be revised again at the Sewer Exit.",
-                                    12.5,
-                                    INK_MUTED,
-                                ));
-                            });
                         }
                         _ => {
                             const SLIDER_NAMES: [&str; 6] = [
@@ -5379,13 +5992,16 @@ fn spawn_race_only_chargen_panel(
                         }
                     }
                 });
+            });
 
             inner
                 .spawn(Node {
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(4.0),
-                    padding: UiRect::top(Val::Px(4.0)),
+                    padding: UiRect::top(Val::Px(6.0)),
+                    flex_shrink: 0.0,
+                    min_height: Val::Px(72.0),
                     ..default()
                 })
                 .with_children(|foot| {
@@ -5406,26 +6022,77 @@ fn spawn_race_only_chargen_panel(
                     });
                 });
         });
+    };
+    p.spawn(race_panel_node()).with_children(|panel| {
+        spawn_gen_nine_slice(
+            panel, bsa, Val::Percent(100.0), Val::Percent(100.0), 18.0, Color::WHITE, draw_contents,
+        );
     });
 }
 
-// [documented: UESP Oblivion:Birthsigns, original game sign effects]
-fn sign_description(sign: &str) -> &'static str {
-    match sign {
-        "The Apprentice" => "The Apprentice grants 100 extra points of Magicka, but makes you 100% weaker to magic.",
-        "The Atronach" => "Gain 150 Magicka and absorb 50% of incoming spells. Your Magicka no longer regenerates naturally.",
-        "The Lady" => "The Lady grants 10 points each to Willpower and Endurance.",
-        "The Lord" => "Blood of the North restores Health. Trollkin makes you 25% weaker to fire.",
-        "The Lover" => "Lover's Kiss paralyzes a foe for 10 seconds at the cost of 120 Fatigue.",
-        "The Mage" => "The Mage grants 50 extra points of Magicka.",
-        "The Ritual" => "Mara's Gift restores Health. Blessed Word turns the undead.",
-        "The Serpent" => "The Serpent damages a foe, cures poison and dispels magic at the cost of Fatigue.",
-        "The Shadow" => "Moonshadow grants 60 seconds of invisibility once a day.",
-        "The Steed" => "The Steed grants 20 points of Speed.",
-        "The Thief" => "The Thief grants 10 points each to Agility, Speed and Luck.",
-        "The Tower" => "Tower Key opens an average lock. Tower Warden reflects damage.",
-        "The Warrior" => "The Warrior grants 10 points each to Strength and Endurance.",
-        _ => "",
+/// Derives specialization illustration paths generically from winning playable `CLAS`
+/// records matching each `OblivionSpecialization` (`[Combat, Magic, Stealth]`) without
+/// referencing class names, FormIDs, or EditorIDs.
+pub fn resolve_specialization_icons(
+    classes: &[nvf_play::chargen::OblivionClassEntry],
+) -> [Option<String>; 3] {
+    use fnv_game::oblivion_rpg::OblivionSpecialization;
+    std::array::from_fn(|idx| {
+        let spec = OblivionSpecialization::ALL[idx];
+        classes
+            .iter()
+            .find(|c| c.specialization == spec && c.icon.as_deref().is_some_and(|p| !p.trim().is_empty()))
+            .and_then(|c| c.icon.clone())
+    })
+}
+
+/// Resolves the active Custom Class draft illustration path from winning `CLAS` records
+/// (page 0 specialization) or VFS attribute/skill art (pages 1–2), degrading cleanly to
+/// `None` when absent.
+pub fn chargen_draft_illustration_path(
+    view: &ChargenCardView,
+    draft: &nvf_play::chargen::ClassDraft,
+) -> Option<String> {
+    use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill};
+    match draft.page {
+        0 => view
+            .specialization_icons
+            .get(draft.cursor)
+            .and_then(Clone::clone)
+            .filter(|p| !p.trim().is_empty()),
+        1 => OblivionAttribute::ALL
+            .get(draft.cursor)
+            .map(|&a| super::assets::attribute_large_art_path(a).to_string()),
+        _ => OblivionSkill::ALL
+            .get(draft.cursor)
+            .map(|&s| super::assets::skill_large_art_path(s).to_string()),
+    }
+}
+
+/// Proportional illustration container for Chargen cards so art scales cleanly with the
+/// `57.1% × 80.5%` outer parchment card across aspect ratios instead of using mismatched
+/// fixed pixel boxes (Birthsign matches classic `480×324` ratio at `1600×900`).
+pub fn chargen_illustration_node(birthsign: bool) -> Node {
+    if birthsign {
+        Node {
+            width: Val::Percent(84.0),
+            max_height: Val::Percent(52.0),
+            aspect_ratio: Some(480.0 / 324.0),
+            position_type: PositionType::Relative,
+            overflow: Overflow::clip(),
+            flex_shrink: 0.0,
+            ..default()
+        }
+    } else {
+        Node {
+            width: Val::Percent(72.0),
+            max_height: Val::Percent(64.0),
+            aspect_ratio: Some(260.0 / 310.0),
+            position_type: PositionType::Relative,
+            overflow: Overflow::clip(),
+            flex_shrink: 0.0,
+            ..default()
+        }
     }
 }
 
@@ -5435,12 +6102,9 @@ fn spawn_chargen_inner(
     bsa: Option<&OblivionBsaAssets>,
     view: &ChargenCardView,
     active_menu: Option<&str>,
-    sewer_choice_idx: Option<usize>,
 ) {
     // Dedicated Race-only left panel instead of 3 crowded columns when `ChargenKind::Race` is active (`T115 P0`).
-    if sewer_choice_idx.is_none()
-        && active_menu.is_some_and(|m| m.eq_ignore_ascii_case("race"))
-    {
+    if active_menu == Some("Race") {
         spawn_race_only_chargen_panel(p, kit, bsa, view, "Enter character name.");
         return;
     }
@@ -5464,54 +6128,33 @@ fn spawn_chargen_inner(
         .birthsigns
         .get(view.selected_birthsign)
         .map(String::as_str)
-        .unwrap_or("The Warrior");
+        .unwrap_or_default();
     let sel_class = view
         .classes
         .get(view.selected_class)
         .map(String::as_str)
-        .unwrap_or("Warrior");
+        .unwrap_or_default();
     let blue = super::style::INK_ROYAL_BLUE;
-    if let Some(cursor) = sewer_choice_idx {
-        spawn_gen_nine_slice(p, bsa, Val::Px(590.0), Val::Px(265.0), 22.0, Color::WHITE, |card| {
-            card.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::Center,
-                justify_content: JustifyContent::SpaceEvenly,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            }).with_children(|list| {
-                spawn_title(list, kit, "Before exiting the sewers, you may revise", 19.0, INK_BODY);
-                spawn_title(list, kit, "your character.", 19.0, INK_BODY);
-                for (i, label) in ["Edit Race", "Edit Birthsign", "Edit Class", "Finished - Exit Sewers"].iter().enumerate() {
-                    list.spawn((Node::default(), Pickable::default(), CardAction::Choose(i))).with_children(|entry| {
-                        spawn_title(entry, kit, label, 20.0, if cursor == i { blue } else { INK_DARK });
-                    });
-                }
-            });
-        });
-        return;
-    }
     if let Some(draft) = &view.draft {
         let choices = draft.options();
         let Some(&current) = choices.get(draft.cursor) else { return };
-        let (heading, selected, art) = match draft.page {
-            0 => {
-                let class = match current { "Combat" => "warrior", "Magic" => "mage", _ => "thief" };
-                ("Choose your specialization.", &[][..], format!(r"textures\menus\level_up\class_creation\class_creation_{class}.dds"))
-            }
-            1 => ("Choose two favored attributes.", draft.attributes.as_slice(),
-                format!(r"textures\menus\level_up\attributes_icons\attributes_icon_large_{}.dds", current.to_ascii_lowercase())),
-            _ => ("Choose seven major skills.", draft.skills.as_slice(),
-                format!(r"textures\menus\class\attributes\load_image_{}.dds", current.to_ascii_lowercase().replace(" armor", "_armor"))),
+        let (heading, selected) = match draft.page {
+            0 => ("Choose your specialization.", &[][..]),
+            1 => ("Choose two favored attributes.", draft.attributes.as_slice()),
+            _ => ("Choose seven major skills.", draft.skills.as_slice()),
         };
-        spawn_gen_nine_slice(p, bsa, Val::Px(790.0), Val::Px(540.0), 24.0, Color::WHITE, |card| {
+        let draft_art = chargen_draft_illustration_path(view, draft);
+        spawn_gen_nine_slice(p, bsa, Val::Percent(57.1), Val::Percent(80.5), 24.0, Color::WHITE, |card| {
             spawn_title(card, kit, heading, 20.0, INK_DARK);
             card.spawn(Node {
-                flex_grow: 1.0, column_gap: Val::Px(22.0), padding: UiRect::all(Val::Px(16.0)), ..default()
+                width: Val::Percent(100.0),
+                flex_grow: 1.0,
+                column_gap: Val::Px(22.0),
+                padding: UiRect::all(Val::Px(16.0)),
+                ..default()
             }).with_children(|row| {
                 row.spawn(Node {
-                    width: Val::Px(230.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default()
+                    width: Val::Percent(30.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(6.0), ..default()
                 }).with_children(|list| {
                     let first = draft.cursor.saturating_sub(5).min(choices.len().saturating_sub(11));
                     for (i, label) in choices.iter().enumerate().skip(first).take(11) {
@@ -5521,22 +6164,16 @@ fn spawn_chargen_inner(
                         });
                     }
                 });
-                img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Px(370.0));
+                img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Percent(92.0));
                 row.spawn(Node {
                     flex_grow: 1.0, flex_direction: FlexDirection::Column, align_items: AlignItems::Center,
-                    row_gap: Val::Px(12.0), ..default()
+                    justify_content: JustifyContent::Center, row_gap: Val::Px(12.0), ..default()
                 }).with_children(|detail| {
-                    // [observed: Oblivion - Textures - Compressed.bsa, menus/class/attributes]
-                    // The cards occupy the top 352 pixels. Conjuration uses a narrower atlas.
-                    let (u, v) = match draft.page {
-                        0 => (368.0 / 512.0, 1.0),
-                        1 => (1.0, 1.0),
-                        _ => (if current == "Conjuration" { 1.0 } else { 0.5 }, 352.0 / 512.0),
-                    };
-                    detail.spawn(Node {
-                        width: Val::Px(224.0), height: Val::Px(if draft.page == 1 { 224.0 } else { 308.0 }),
-                        ..default()
-                    }).with_children(|slot| spawn_bsa_bg_cropped(slot, bsa, &art, u, v, Color::WHITE));
+                    if let Some(art_path) = draft_art.as_deref() {
+                        detail.spawn(chargen_illustration_node(false)).with_children(|frame| {
+                            bg(frame, art_path);
+                        });
+                    }
                     spawn_title(detail, kit, current, 21.0, INK_DARK);
                     if draft.page != 0 {
                         detail.spawn(body_text(format!("Space to select or remove ({})", selected.len()), 16.0, INK_BODY));
@@ -5544,16 +6181,19 @@ fn spawn_chargen_inner(
                 });
             });
             card.spawn(Node {
+                width: Val::Percent(100.0),
                 justify_content: JustifyContent::FlexEnd, column_gap: Val::Px(14.0), ..default()
             }).with_children(|bar| {
-                card_button(bar, bsa, "Back", CardAction::Back);
-                card_button(bar, bsa, "Ok", CardAction::Accept);
+                class_card_button(bar, bsa, "Back", CardAction::Back);
+                class_card_button(bar, bsa, "Ok", CardAction::Accept);
             });
         });
         return;
     }
     let birth = active_menu == Some("Birthsign");
-    // Capture-only views of the custom class choices, using the RPG roster.
+    // Custom class sub-screens (`class_spec`, `class_attributes`, `class_skills`, `class_custom`)
+    // routing illustration resolution through the exact same `chargen_draft_illustration_path`
+    // consumer used by interactive custom-class drafts.
     if let Some(page) = active_menu.filter(|p| p.starts_with("class_")) {
         use fnv_game::oblivion_rpg::OblivionAttribute;
         let title = match page {
@@ -5562,66 +6202,112 @@ fn spawn_chargen_inner(
             "class_skills" => "Choose Seven Major Skills",
             _ => "Create a Custom Class",
         };
-        spawn_gen_nine_slice(p, bsa, Val::Px(830.0), Val::Px(500.0), 24.0, Color::WHITE, |card| {
-            spawn_title(card, kit, title, 26.0, INK_DARK);
+        let mut preview_draft = nvf_play::chargen::ClassDraft::default();
+        preview_draft.page = match page {
+            "class_attributes" => 1,
+            "class_skills" => 2,
+            _ => 0,
+        };
+        preview_draft.cursor = view
+            .selected_class
+            .min(preview_draft.options().len().saturating_sub(1));
+        let preview_art = chargen_draft_illustration_path(view, &preview_draft);
+        spawn_gen_nine_slice(p, bsa, Val::Percent(57.1), Val::Percent(80.5), 24.0, Color::WHITE, |card| {
+            spawn_title(card, kit, title, 24.0, INK_DARK);
             card.spawn(Node {
-                width: Val::Percent(100.0), justify_content: JustifyContent::SpaceEvenly,
-                padding: UiRect::top(Val::Px(32.0)), ..default()
+                width: Val::Percent(100.0), flex_grow: 1.0, column_gap: Val::Px(18.0),
+                padding: UiRect::all(Val::Px(14.0)), ..default()
             }).with_children(|row| {
                 if page == "class_attributes" {
-                    for group in OblivionAttribute::ALL.chunks(4) {
-                        row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(22.0), ..default() })
-                            .with_children(|col| {
-                                for attr in group {
-                                    col.spawn(Node { column_gap: Val::Px(10.0), ..default() }).with_children(|entry| {
-                                        img(entry, attribute_icon_path(attr.name()), Val::Px(42.0), Val::Px(42.0));
-                                        spawn_title(entry, kit, attr.name(), 22.0, blue);
-                                    });
-                                }
-                            });
-                    }
-                } else if page == "class_custom" {
-                    for label in ["Specialization", "Favored Attributes", "Major Skills"] {
-                        spawn_title(row, kit, label, 21.0, blue);
-                    }
-                } else {
-                    for (spec, skills) in super::stats::grouped_skills() {
-                        row.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(12.0), ..default() })
-                            .with_children(|col| {
-                                spawn_title(col, kit, spec.name(), 24.0, blue);
-                                for skill in skills {
-                                    if page == "class_skills" {
-                                        col.spawn(Node { column_gap: Val::Px(8.0), ..default() }).with_children(|entry| {
-                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(22.0), Val::Px(22.0));
-                                            spawn_title(entry, kit, skill.name(), 19.0, INK_DARK);
+                    row.spawn(Node {
+                        width: Val::Percent(44.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(16.0), ..default()
+                    }).with_children(|cols| {
+                        for group in OblivionAttribute::ALL.chunks(4) {
+                            cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default() })
+                                .with_children(|col| {
+                                    for attr in group {
+                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(8.0), ..default() }).with_children(|entry| {
+                                            img(entry, attribute_icon_path(attr.name()), Val::Px(34.0), Val::Px(34.0));
+                                            spawn_title(entry, kit, attr.name(), 20.0, blue);
                                         });
-                                    } else {
-                                        spawn_title(col, kit, skill.name(), 17.0, INK_DARK);
                                     }
-                                }
-                            });
-                    }
+                                });
+                        }
+                    });
+                } else if page == "class_custom" {
+                    row.spawn(Node {
+                        width: Val::Percent(38.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(18.0), ..default()
+                    }).with_children(|col| {
+                        for label in ["Specialization", "Favored Attributes", "Major Skills"] {
+                            spawn_title(col, kit, label, 21.0, blue);
+                        }
+                    });
+                } else if page == "class_spec" {
+                    row.spawn(Node {
+                        width: Val::Percent(32.0), flex_direction: FlexDirection::Column, row_gap: Val::Px(14.0), ..default()
+                    }).with_children(|col| {
+                        for (spec, _) in super::stats::grouped_skills() {
+                            spawn_title(col, kit, spec.name(), 22.0, blue);
+                        }
+                    });
+                } else {
+                    row.spawn(Node {
+                        width: Val::Percent(52.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(12.0), ..default()
+                    }).with_children(|cols| {
+                        for (spec, skills) in super::stats::grouped_skills() {
+                            cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() })
+                                .with_children(|col| {
+                                    spawn_title(col, kit, spec.name(), 20.0, blue);
+                                    for skill in skills {
+                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() }).with_children(|entry| {
+                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(18.0), Val::Px(18.0));
+                                            spawn_title(entry, kit, skill.name(), 17.0, INK_DARK);
+                                        });
+                                    }
+                                });
+                        }
+                    });
                 }
+                img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Percent(92.0));
+                row.spawn(Node {
+                    flex_grow: 1.0, flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                    row_gap: Val::Px(10.0), ..default()
+                }).with_children(|detail| {
+                    if let Some(art_path) = preview_art.as_deref() {
+                        detail.spawn(chargen_illustration_node(false)).with_children(|frame| {
+                            bg(frame, art_path);
+                        });
+                    }
+                });
+            });
+            card.spawn(Node {
+                width: Val::Percent(100.0), justify_content: JustifyContent::FlexEnd,
+                column_gap: Val::Px(14.0), ..default()
+            }).with_children(|bar| {
+                class_card_button(bar, bsa, "Back", CardAction::Back);
+                class_card_button(bar, bsa, "Ok", CardAction::Accept);
             });
         });
         return;
     }
     if birth || active_menu == Some("Class") {
         let (items, selected) = if birth { (&view.birthsigns, view.selected_birthsign) } else { (&view.classes, view.selected_class) };
-        spawn_gen_nine_slice(p, bsa, Val::Px(830.0), Val::Px(560.0), 24.0, Color::WHITE, |card| {
+        spawn_gen_nine_slice(p, bsa, Val::Percent(57.1), Val::Percent(80.5), 24.0, Color::WHITE, |card| {
             if !birth {
                 spawn_title(card, kit, "Select a class or create a custom class.", 20.0, INK_DARK);
             }
             card.spawn(Node {
-                width: Val::Percent(100.0), flex_grow: 1.0, column_gap: Val::Px(18.0),
+                width: Val::Percent(100.0), flex_grow: 1.0, column_gap: Val::Px(16.0),
                 padding: UiRect::all(Val::Px(12.0)), ..default()
             }).with_children(|row| {
                 row.spawn(Node {
-                    width: Val::Px(220.0), flex_direction: FlexDirection::Column,
+                    width: Val::Percent(if birth { 31.0 } else { 28.0 }),
+                    flex_direction: FlexDirection::Column,
                     row_gap: Val::Px(7.0), ..default()
                 }).with_children(|list| {
-                    let first = selected.saturating_sub(6).min(items.len().saturating_sub(12));
-                    for (idx, label) in items.iter().enumerate().skip(first).take(12) {
+                    let first = selected.saturating_sub(6).min(items.len().saturating_sub(13));
+                    for (idx, label) in items.iter().enumerate().skip(first).take(13) {
                         list.spawn(Node {
                             height: Val::Px(28.0), align_items: AlignItems::Center,
                             padding: UiRect::horizontal(Val::Px(5.0)), ..default()
@@ -5631,26 +6317,40 @@ fn spawn_chargen_inner(
                         });
                     }
                 });
-                img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Px(404.0));
+                img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Percent(92.0));
                 if birth {
                     row.spawn(Node {
-                        flex_direction: FlexDirection::Column, width: Val::Px(474.0),
-                        align_items: AlignItems::Center, row_gap: Val::Px(16.0), ..default()
+                        flex_direction: FlexDirection::Column, flex_grow: 1.0,
+                        align_items: AlignItems::Center, row_gap: Val::Px(14.0), ..default()
                     }).with_children(|detail| {
-                        if let Some(path) = birthsign_large_icon_path(sel_birthsign) {
-                            img(detail, path, Val::Px(456.0), Val::Px(300.0));
+                        if let Some(path) = view.sign_icon.as_deref().filter(|s| !s.trim().is_empty()) {
+                            detail.spawn(chargen_illustration_node(true)).with_children(|frame| {
+                                bg(frame, path);
+                            });
                         }
+                        let birthsign_desc = format_record_description(
+                            Some(view.sign_description.as_str()),
+                            &view.birthsign_linked_spells,
+                        );
                         super::style::spawn_bitmap_multiline(
                             detail, kit.body_face.as_ref().or(kit.subhead_face.as_ref()),
-                            sign_description(sel_birthsign), 18.0, Some(430.0), INK_BODY,
+                            &birthsign_desc, 18.0, Some(430.0), INK_BODY,
                         );
                     });
-                } else if let Some(class) = nvf_play::chargen::canonical_oblivion_classes().into_iter().find(|c| c.name == sel_class) {
-                    let path = format!(r"textures\menus\level_up\class_creation\class_creation_{}.dds", class.name.to_ascii_lowercase());
-                    // [observed: Oblivion - Textures - Compressed.bsa, menus/level_up/class_creation]
-                    // The 21 paintings end by column 368 in their 512px textures.
-                    row.spawn(Node { width: Val::Px(268.0), height: Val::Px(374.0), ..default() })
-                        .with_children(|slot| spawn_bsa_bg_cropped(slot, bsa, &path, 368.0 / 512.0, 1.0, Color::WHITE));
+                } else if let Some(class) = &view.selected_class_details {
+                    // Middle column: winning `CLAS.ICON` illustration (`chargen_class_2006.png`).
+                    row.spawn(Node {
+                        width: Val::Percent(32.0),
+                        flex_direction: FlexDirection::Column,
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        ..default()
+                    }).with_children(|art| {
+                        if let Some(path) = class.icon.as_deref().filter(|s| !s.trim().is_empty()) {
+                            img(art, path, Val::Px(240.0), Val::Px(360.0));
+                        }
+                    });
+                    // Right column: Specialization, Favored Attributes, Major Skills.
                     row.spawn(Node {
                         flex_direction: FlexDirection::Column, align_items: AlignItems::FlexEnd,
                         flex_grow: 1.0, row_gap: Val::Px(5.0), ..default()
@@ -5673,8 +6373,8 @@ fn spawn_chargen_inner(
                 width: Val::Percent(100.0), justify_content: JustifyContent::FlexEnd,
                 column_gap: Val::Px(14.0), ..default()
             }).with_children(|bar| {
-                if !birth { card_button(bar, bsa, "Custom Class", CardAction::Custom); }
-                card_button(bar, bsa, "Done", CardAction::Accept);
+                if !birth { class_card_button(bar, bsa, "Custom Class", CardAction::Custom); }
+                class_card_button(bar, bsa, "Done", CardAction::Accept);
             });
         });
         return;
@@ -5745,14 +6445,14 @@ fn spawn_chargen_inner(
                         .with_children(|col| {
                             spawn_title(col, kit, "Class", 18.0, INK_DARK);
                             spawn_rule(col);
-                            if let Some(cls_icon) = class_small_icon_path(sel_class) {
+                            {
                                 col.spawn(Node {
                                     align_items: AlignItems::Center,
                                     column_gap: Val::Px(8.0),
                                     ..default()
                                 })
                                 .with_children(|hdr| {
-                                    img(hdr, cls_icon, Val::Px(40.0), Val::Px(40.0));
+
                                     hdr.spawn(body_text(sel_class, 15.0, MAGICKA_BLUE));
                                 });
                             }
@@ -5769,9 +6469,6 @@ fn spawn_chargen_inner(
                                 .with_children(|r| {
                                     if sel {
                                         bg(r, paths::SHARED_PAPER_SELECTOR);
-                                    }
-                                    if let Some(p_icon) = class_small_icon_path(label) {
-                                        img(r, p_icon, Val::Px(20.0), Val::Px(20.0));
                                     }
                                     r.spawn(body_text(label, 12.5, if sel { CRIMSON } else { INK_BODY }));
                                 });
@@ -5793,7 +6490,7 @@ fn spawn_chargen_inner(
                         .with_children(|col| {
                             spawn_title(col, kit, "Birthsign", 18.0, INK_DARK);
                             spawn_rule(col);
-                            if let Some(art) = birthsign_large_icon_path(sel_birthsign) {
+                            if let Some(art) = view.sign_icon.as_deref() {
                                 img(col, art, Val::Px(150.0), Val::Px(150.0));
                             }
                             col.spawn(body_text(sel_birthsign, 14.5, MAGICKA_BLUE));
@@ -5830,10 +6527,30 @@ pub fn spawn_message_box_bsa(
     bsa: &OblivionBsaAssets,
     view: &MessageBoxView,
 ) {
+    spawn_message_box_bsa_with_buttons(p, kit, bsa, view, |bar| {
+        for (i, label) in view.buttons.iter().enumerate() {
+            let tex = if i == view.selected {
+                paths::BUTTON_SHORT_ON
+            } else {
+                paths::BUTTON_SHORT_OFF
+            };
+            spawn_real_button(bar, Some(bsa), tex, label, 114.0, 32.0, Color::srgb(0.32, 0.18, 0.08));
+        }
+    });
+}
+
+pub fn spawn_message_box_bsa_with_buttons(
+    p: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    view: &MessageBoxView,
+    render_buttons: impl FnOnce(&mut ChildSpawnerCommands),
+) {
     // Centered ornate vine-carved wooden border + aged parchment popup (`ref_23.jpg`).
     const BORDER: f32 = 16.0;
     p.spawn(Node {
         width: Val::Px(540.0),
+        max_width: percent(94),
         min_height: Val::Px(250.0),
         position_type: PositionType::Relative,
         padding: UiRect::all(Val::Px(BORDER)),
@@ -5866,23 +6583,17 @@ pub fn spawn_message_box_bsa(
                     spawn_title(root, kit, &view.title, 21.0, Color::srgb(0.32, 0.18, 0.08));
                     spawn_rule(root);
                 }
-                root.spawn(body_text(&view.body, 15.0, Color::srgb(0.28, 0.16, 0.08)));
+                root.spawn((message_body(), body_text(&view.body, 15.0, Color::srgb(0.28, 0.16, 0.08)).centered()));
                 root.spawn(Node {
                     width: Val::Percent(100.0),
+                    flex_direction: FlexDirection::Row,
+                    flex_wrap: FlexWrap::Wrap,
                     justify_content: JustifyContent::Center,
                     column_gap: Val::Px(12.0),
+                    row_gap: Val::Px(8.0),
                     ..default()
                 })
-                .with_children(|bar| {
-                    for (i, label) in view.buttons.iter().enumerate() {
-                        let tex = if i == view.selected {
-                            paths::BUTTON_SHORT_ON
-                        } else {
-                            paths::BUTTON_SHORT_OFF
-                        };
-                        spawn_real_button(bar, Some(bsa), tex, label, 114.0, 32.0, Color::srgb(0.32, 0.18, 0.08));
-                    }
-                });
+                .with_children(render_buttons);
             });
     });
 }
@@ -5971,7 +6682,7 @@ pub fn spawn_quest_updated_popup_bsa(
                         meta.spawn(body_text(&view.date_label, 16.0, CRIMSON));
                     });
                 });
-                root.spawn(body_text(&view.body, 18.0, Color::srgb(0.20, 0.11, 0.045)));
+                root.spawn((message_body(), body_text(&view.body, 18.0, Color::srgb(0.20, 0.11, 0.045))));
                 // Centered unboxed Continue action (`ref_23.jpg` / `D125`), wired as interactive
                 // `BoxButton(0)` so both mouse clicks and Enter/Space dismiss live modal popups (`B37`).
                 root.spawn(Node {
@@ -6022,10 +6733,28 @@ impl Default for LoadingScreenView {
     }
 }
 
-/// Render an authentic Oblivion Loading Screen (`ref_22.jpg`):
-/// full-bleed sepia Cyrodiil map parchment backdrop (`LOADING_BG`), ornate carved
-/// wooden illustration frame, cream tip text box, red ribbon progress bar with
-/// brass slider clasp, and `"Loading..."` label.
+/// Full-bleed loading screen illustration container matching classic TES4
+/// `loading_menu.xml` full-screen stretching (`width: 100%, height: 100%`) so
+/// widescreen `16:9` viewports have zero vertical `4:3` pillarbox seams while
+/// percentage-positioned tip and progress elements remain anchored to the art.
+pub fn loading_screen_illu_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        height: Val::Percent(100.0),
+        position_type: PositionType::Relative,
+        flex_direction: FlexDirection::Column,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::FlexEnd,
+        padding: UiRect::bottom(Val::Percent(4.2)),
+        overflow: Overflow::clip(),
+        ..default()
+    }
+}
+
+/// Render an authentic Oblivion Loading Screen:
+/// full-bleed sepia Cyrodiil parchment fallback (`LOADING_BG`), full-bleed
+/// loading illustration (`loading_screen*.dds`), cream tip text box, red ribbon
+/// progress bar with brass slider clasp, and `"Loading..."` label.
 pub fn spawn_loading_screen_bsa(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
@@ -6052,23 +6781,11 @@ pub fn spawn_loading_screen_bsa(
         ..default()
     })
     .with_children(|root| {
-        // Sepia parchment backdrop fills widescreen edges around the fitted 4:3 loading illustration.
+        // Sepia parchment fallback underneath in case a custom loading art DDS is missing.
         spawn_bsa_bg_or_load(root, bsa, paths::LOADING_BG, Color::WHITE);
 
-        // Fitted 4:3 illustration frame so the inner cream band & tip text stay locked inside
-        // the illustration's own bounds at every aspect ratio (`T115 P1`).
-        root.spawn(Node {
-            height: Val::Percent(100.0),
-            max_width: Val::Percent(100.0),
-            aspect_ratio: Some(4.0 / 3.0),
-            position_type: PositionType::Relative,
-            flex_direction: FlexDirection::Column,
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::FlexEnd,
-            padding: UiRect::bottom(Val::Percent(4.2)),
-            overflow: Overflow::clip(),
-            ..default()
-        })
+        // Full-bleed illustration fills the entire viewport with zero 4:3 pillarbox seam.
+        root.spawn(loading_screen_illu_node())
         .with_children(|illu| {
             spawn_bsa_bg_or_load(illu, bsa, art, Color::WHITE);
 
@@ -6086,7 +6803,7 @@ pub fn spawn_loading_screen_bsa(
                 ..default()
             })
             .with_children(|tip| {
-                tip.spawn(body_text(&view.tip_text, 15.5, Color::srgb(0.20, 0.10, 0.04)));
+                tip.spawn((body_text(&view.tip_text, 15.5, Color::srgb(0.20, 0.10, 0.04)).centered(), Node { width: percent(100), min_width: px(0), ..default() }));
             });
 
             // Shorter red ribbon progress bar with left/right brass terminals (`ref_22.jpg`).
@@ -6225,3 +6942,197 @@ fn sack_mouse_commands() {
     assert!(matches!(SackAction::TakeAll.commands()[0],Some(Command::TakeAll)));
     assert!(matches!(SackAction::Exit.commands()[0],Some(Command::Close)));
 }
+
+#[cfg(test)]
+mod race_layout_tests {
+    use super::*;
+
+    #[test]
+    fn race_accept_has_reserved_space_for_localized_text() {
+        for label in ["Done", "Terminer la création", "人物設定を完了する"] {
+            let mut world = World::new();
+            world.init_resource::<Assets<Image>>();
+            world.commands().spawn_empty().with_children(|row| {
+                card_button(row, None, label, CardAction::Accept);
+            });
+            world.flush();
+            let node = world.query_filtered::<&Node, With<CardAction>>().single(&world).unwrap();
+            assert_eq!(node.flex_shrink, 0.0);
+            assert!(matches!(node.min_height, Val::Px(h) if h >= 40.0));
+        }
+    }
+
+    // Headless Bevy layout, following the interface_layout_tests camera setup.
+    #[test]
+    fn race_name_and_footer_have_disjoint_bounds_even_when_body_scrolls() {
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::{ComputedUiRenderTargetInfo, UiScale, ui_layout_system,
+            ui_surface::UiSurface, update::propagate_ui_target_cameras};
+
+        for (width, height) in [(1280, 720), (800, 600), (640, 360)] {
+            let mut app = App::new();
+            app.add_plugins(TaskPoolPlugin::default())
+                .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
+                .add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate))
+                .init_resource::<UiScale>().init_resource::<UiSurface>()
+                .init_resource::<TextPipeline>().init_resource::<FontCx>()
+                .init_resource::<RemSize>().init_resource::<ScaleCx>()
+                .init_resource::<Assets<Image>>()
+                .add_systems(PostUpdate, (propagate_ui_target_cameras, ui_layout_system).chain())
+                .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default()
+                    .after(propagate_ui_target_cameras).before(ui_layout_system))
+                .configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default()
+                    .after(propagate_ui_target_cameras).before(ui_layout_system));
+            let world = app.world_mut();
+            // PointerTraversal queries optional Window components even on a headless target.
+            world.register_component::<Window>();
+            let camera = world.spawn((Camera2d, Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(width, height), scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                ..default()
+            })).id();
+            let view = ChargenCardView {
+                player_name: "Étoile du matin".into(),
+                races: (0..32).map(|i| format!("Personnage {i}")).collect(),
+                ..default()
+            };
+            world.commands().spawn((Node {
+                width: Val::Percent(100.0), height: Val::Percent(100.0),
+                align_items: AlignItems::Center, ..default()
+            }, UiTargetCamera(camera))).with_children(|root| {
+                spawn_race_only_chargen_panel(root, &OblivionUiKit::default(),
+                    Some(&OblivionBsaAssets::default()), &view, "Nom du personnage");
+            });
+            world.flush();
+            app.update();
+            let world = app.world_mut();
+            let mut controls = world.query::<(&CardAction, &ComputedNode, &UiGlobalTransform)>();
+            let mut bounds = |action: fn(&CardAction) -> bool| {
+                let (_, node, transform) = controls.iter(world).find(|(a, _, _)| action(a)).unwrap();
+                Rect::from_center_size(transform.to_scale_angle_translation().2, node.size())
+            };
+            let name = bounds(|a| matches!(a, CardAction::ToggleNameEdit));
+            let accept = bounds(|a| matches!(a, CardAction::Accept));
+            let random = bounds(|a| matches!(a, CardAction::Randomize));
+            assert!(name.height() >= 32.0 && name.max.y < accept.min.y);
+            assert!(accept.height() >= 40.0 && accept.max.y <= height as f32);
+            assert!(accept.max.x <= width as f32 && random.max.x < accept.min.x);
+            let (viewport, _, scroll_node) = world.query::<(Entity, &Node, &ComputedNode)>()
+                .iter(world).find(|(_, n, _)| n.overflow == Overflow::scroll_y()).unwrap();
+            let limit = scroll_node.content_size().y - scroll_node.size().y;
+            assert!(limit > 0.0);
+            let field = world.query::<(Entity, &CardAction)>().iter(world)
+                .find(|(_, a)| matches!(a, CardAction::ToggleNameEdit)).unwrap().0;
+            use bevy::picking::{backend::HitData, events::Pointer, pointer::{Location, PointerId}};
+            world.trigger(PointerScroll {
+                entity: field,
+                pointer: Pointer::new(PointerId::Mouse, Location {
+                    target: bevy::camera::NormalizedRenderTarget::None { width, height },
+                    position: name.center(),
+                }),
+                hit: HitData::new(camera, 0.0, None, None),
+                unit: bevy::input::mouse::MouseScrollUnit::Pixel,
+                x: 0.0,
+                y: -limit * 2.0,
+                phase: bevy::input::touch::TouchPhase::Moved,
+            });
+            assert_eq!(world.get::<ScrollPosition>(viewport).unwrap().y, limit);
+            app.update();
+            let world = app.world_mut();
+            let moved = world.get::<UiGlobalTransform>(field).unwrap().to_scale_angle_translation().2;
+            assert!(moved.y < name.center().y);
+            let (_, node, transform) = controls.iter(world)
+                .find(|(a, _, _)| matches!(a, CardAction::Accept)).unwrap();
+            assert_eq!(accept, Rect::from_center_size(transform.to_scale_angle_translation().2, node.size()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod lockpick_persistence_tests {
+    use super::*;
+
+    #[test]
+    fn lockpick_structural_key_ignores_dynamic_pin_and_selection_state() {
+        let base_key = LockpickStructuralKey {
+            name: "Test Lock".into(),
+            active_count: 3,
+            has_skeleton_key: false,
+            is_oblivion: true,
+        };
+        assert_eq!(base_key, base_key.clone());
+        assert!((lockpick_spring_height(0.0) - 66.0).abs() < 1e-4);
+        assert!((lockpick_spring_height(1.0) - 14.0).abs() < 1e-4);
+        assert!(lockpick_pick_left(1) > lockpick_pick_left(0));
+
+        // Real spawned lockpick hierarchy must include all in-place dynamic markers so
+        // `draw_lockpick` updates springs, pins, pick shaft, and labels without despawning
+        // `OblivionTumblerPinHit` entities while a pin moves (`B128`).
+        let mut world = World::new();
+        world.init_resource::<Assets<Image>>();
+        let kit = OblivionUiKit::default();
+        let bsa = OblivionBsaAssets::default();
+        let view = TumblerLockView {
+            lock_name: "Test Lock".into(),
+            tier_label: "Easy".into(),
+            security_skill: 40,
+            lockpicks: 8,
+            pins: tumbler_pin_geometry(fnv_game::oblivion_systems::LockTier::Easy, &[false, true, false, false, false]),
+            selected_pin: 0,
+            active_count: 2,
+            has_skeleton_key: false,
+            status: None,
+            auto_chance: 35.0,
+        };
+        world.commands().spawn(OblivionLockpickRoot).with_children(|r| {
+            spawn_lockpick_bsa(r, &kit, &bsa, &view);
+        });
+        world.flush();
+
+        assert_eq!(world.query::<&crate::oblivion_lockpick_input::OblivionTumblerPinHit>().iter(&world).count(), 5);
+        assert_eq!(world.query::<&LockpickSpringHost>().iter(&world).count(), 5);
+        assert_eq!(world.query::<&LockpickTumblerHost>().iter(&world).count(), 5);
+        assert_eq!(world.query::<&LockpickPickShaft>().iter(&world).count(), 1);
+        assert_eq!(world.query::<&LockpickPicksLabel>().iter(&world).count(), 1);
+        assert_eq!(world.query::<&LockpickSkillLabel>().iter(&world).count(), 1);
+        assert_eq!(world.query::<&LockpickAutoChanceLabel>().iter(&world).count(), 1);
+        assert_eq!(world.query::<&LockpickStatusLabel>().iter(&world).count(), 1);
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct TopicRow(pub usize);
+#[derive(Component)]
+pub(crate) struct TopicThumb;
+#[derive(Component)]
+pub(crate) struct TopicInk(pub usize, Color);
+impl TopicInk {
+    pub(crate) fn color(&self, selected: bool) -> Color {
+        if selected { Color::srgb(0.99, 0.90, 0.50) } else { self.1 }
+    }
+}
+
+fn message_body() -> Node {
+    Node {
+        width: percent(100),
+        min_width: px(0),
+        max_width: percent(100),
+        flex_shrink: 0.,
+        padding: UiRect::horizontal(px(6)),
+        ..default()
+    }
+}
+
+#[derive(Component)]
+pub(super) struct WedgeSelector;
+
+#[derive(Component)]
+pub(crate) struct ScrollCaption;
+#[derive(Component)]
+pub(crate) struct RepairLine(pub usize);

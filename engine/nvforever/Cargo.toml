@@ -25,6 +25,8 @@ path = "src/bin/nvforever.rs"
 bevy.workspace = true
 bevy_egui.workspace = true
 nvf-assets.workspace = true
+nvf-shader-types.workspace = true
+nvf-render-core.workspace = true
 fnv-nif.workspace = true
 fnv-esm.workspace = true
 fnv-world.workspace = true
@@ -41,7 +43,10 @@ texpresso.workspace = true
 fnv-spt.workspace = true
 fnv-font.workspace = true
 nvf-play.workspace = true
+nvf-tool-kit.workspace = true
+nvf-coop-voice.workspace = true
 nvf-oblivion.workspace = true
+nvf-cli.workspace = true
 # Split screen asks which controllers connected with no mapping (split.rs, #6303); the
 # vendored gilrs bevy_gilrs already builds (engine/vendor/README.md). Apache-2.0/MIT.
 gilrs = "0.11"
@@ -100,6 +105,7 @@ ash = { version = "0.38", default-features = false }
 # up in memory) and to listen and announce itself on this machine only (`only-localhost`);
 # frame-rate-audit.md §1. MIT/Apache-2.0; the Tracy C++ client in tracy-client-sys is BSD-3-Clause.
 tracy-client = { version = "0.19", optional = true, default-features = false, features = ["ondemand", "only-localhost"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 # Opt-in allocator behind `crash::SaysWhenEmpty`, only with the feature `mimalloc` (#5244;
@@ -185,6 +191,7 @@ wgpu = { version = "30", default-features = false, features = ["noop"] }
 # [design, #2403] Exercise the real reports system with synthetic UI navigation states.
 # [design, #2652] Authored-plugin runtimes for the Use Weapon shooter tests.
 nvf-play = { workspace = true, features = ["test-support", "report-test-support", "test-fixtures", "dev-aids"] }
+nvf-cli = { workspace = true, features = ["dev-aids"] }
 # [design, review of #6124] A ready reflection cube and its attach step for the physical IBL
 # tests (physical_ibl.rs).
 nvf-assets = { workspace = true, features = ["test-support"] }
@@ -206,7 +213,7 @@ default = ["intro-video"]
 intro-video = ["nvf-play/intro-video"]
 # The developer aids of src/dev_aids.rs (the debug variables and tune files of the volumetric clouds
 # and the light in the air, `--preview-weather`, nvf-play's `NVF_PLAY_TEST_SHOT_DIFF`), which tests and debug builds have anyway; not for release builds.
-dev-aids = ["nvf-play/dev-aids"]
+dev-aids = ["nvf-play/dev-aids", "nvf-cli/dev-aids"]
 # Bevy's spans for the in-engine span profile (profile.rs, NVF_PLAY_TEST_PROFILE); not for
 # release builds.
 profile = ["bevy/trace", "fnv-phys/solver-timers"]

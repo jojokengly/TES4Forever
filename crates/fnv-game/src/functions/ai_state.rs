@@ -42,6 +42,7 @@ pub fn reset_ai(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let finished = e.current_package.filter(|_| e.package_goal_met && !e.package_invalidated);
     e.script_package = None;
     e.package_goal_met = false;
+    e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
     e.package_reached = false;
     e.package_blocked.clear();
     // A Dialogue package whose conversation is over may be taken up again: REPCONN's

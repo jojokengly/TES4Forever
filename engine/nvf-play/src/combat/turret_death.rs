@@ -34,7 +34,7 @@ fn body_parts_of(c: &Combat, parts: &ActorParts, sim: &SimState, actor: FormId) 
 pub(super) fn blow_up(c: &mut Combat, parts: &ActorParts, sim: &mut SimState, rt: &mut Runtime, actor: FormId) -> bool {
     let name = sim.ref_name(Some(&rt.game), actor.0).map_or_else(|| actor.to_string(), |n| n.into_owned());
     if !rt.game.is_dead(actor) {
-        info!("turret death: {name} {actor} is alive again: not blown up");
+        crate::__nvf_fast_log_info!("turret death: {name} {actor} is alive again: not blown up");
         return false;
     }
     let at = blast_point(parts, sim, actor);
@@ -59,7 +59,7 @@ pub(super) fn blow_up(c: &mut Combat, parts: &ActorParts, sim: &mut SimState, rt
         (_, None) => "nowhere in the world to explode".to_string(),
     };
     let removed = with_world(rt, sim, |rt| rt.game.remove_blown_up(actor));
-    info!("turret death: {name} {actor} blew up: {what}; {}", if removed { "removed" } else { "already gone" });
+    crate::__nvf_fast_log_info!("turret death: {name} {actor} blew up: {what}; {}", if removed { "removed" } else { "already gone" });
     removed
 }
 

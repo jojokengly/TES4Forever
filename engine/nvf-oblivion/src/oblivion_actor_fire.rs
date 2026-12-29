@@ -19,11 +19,11 @@ use bevy::prelude::*;
 use fnv_combat::damage::AttackKind;
 use fnv_combat::data::WeaponStats;
 use fnv_combat::oblivion::{
-    apply_resist_normal_weapons, arrow_launch_speed, bow_impact_sfx, bow_release_sfx,
+    arrow_launch_speed, bow_impact_sfx, bow_release_sfx,
     difficulty_damage_mult_with_gmst, resolve_arrow_hit, ArrowHitInput, DamageSourceKind,
     OblivionWeaponKind, OblivionWeaponMaterial, ARROW_GRAVITY, DEFAULT_ARROW_NIF,
 };
-use fnv_phys::{Filter, Owner};
+use fnv_phys::Owner;
 use fnv_sim::forms::{BaseData, ItemKind};
 use fnv_sim::FormId;
 
@@ -169,6 +169,47 @@ struct ResolvedAmmo {
     from_inventory: bool,
 }
 
+/// Use the same winning weapon classification and the shooter's own
+/// inventory as the release consumer. No scripted ammo exemption here.
+fn armed_archer(sim: &SimState, shooter: FormId, stats: &WeaponStats) -> bool {
+    is_tes4_ranged_weapon(stats) && resolve_shooter_ammo(shooter, false, sim, None).is_some()
+}
+
+/// Rebuild from actual equipment after package updates. Keep creature
+/// recoil policy separate from weapon choice. Test LOS only for nearby
+/// archers in the player's space, never for unrelated remote residents.
+pub fn sync_archers(
+    state: &mut crate::ai::OblivionAiSystemState,
+    sim: Option<&SimState>,
+    combat: Option<&Combat>,
+    mut clear: impl FnMut([f32; 3], [f32; 3]) -> bool,
+) {
+    state.loaded_bows.clear();
+    let (Some(sim), Some(combat)) = (sim, combat) else {
+        return;
+    };
+    let target = state.player_pos;
+    for (&id, npc) in &state.npcs {
+        if npc.is_dead
+            || !crate::ai::same_space_as_player(state, npc.cell_id)
+            || Vec3::from(npc.pos).distance_squared(target.into())
+                > crate::ai::HOSTILE_PROVOKED_RANGE.powi(2)
+        {
+            continue;
+        }
+        let Some(stats) = sim
+            .world
+            .equipment(id)
+            .and_then(|items| items.iter().find_map(|w| combat.forms.weapons.get(w)))
+        else {
+            continue;
+        };
+        if armed_archer(sim, id, stats) {
+            state.loaded_bows.insert(id, clear(npc.pos, target));
+        }
+    }
+}
+
 fn resolve_shooter_ammo(
     shooter: FormId,
     scripted: bool,
@@ -216,13 +257,17 @@ fn resolve_shooter_ammo(
         }
     }
 
-    // Scripted `FireWeapon` calls may fire without carried inventory ammo (matching FNV
-    // `actor_attacks` scripted semantics). Ordinary NPC releases require carried arrows.
+    // [design] Scripted `FireWeapon` calls may fire without carried inventory ammo
+    // (matching FNV `actor_attacks` scripted semantics). Use an explicit zero-FormID
+    // scripted-shot sentinel (`FormId(0)`) with `0.0` bonus arrow damage so no
+    // game-content FormID or fallback arrow damage is invented, and zero-FormID shots
+    // are never looted or lodged into the world. Ordinary NPC releases strictly require
+    // carried `AMMO` records from the shooter's inventory.
     if scripted {
         return Some(ResolvedAmmo {
-            ammo_id: FormId(0x0001_7829),
+            ammo_id: FormId(0),
             nif_path: DEFAULT_ARROW_NIF.to_string(),
-            base_damage: 8.0,
+            base_damage: 0.0,
             bypasses_normal: false,
             enchanted: false,
             from_inventory: false,
@@ -356,6 +401,7 @@ pub(crate) fn raycast_arrow_segment(
     seg_len: f32,
     shooter: FormId,
     sure: Option<FormId>,
+    mount: Option<u32>,
 ) -> Option<fnv_phys::RayHit> {
     let mut start = prev_pos;
     let mut remaining = seg_len;
@@ -363,7 +409,7 @@ pub(crate) fn raycast_arrow_segment(
         if remaining <= 1e-4 {
             return None;
         }
-        let hit = phys.ray(start, dir, remaining, Filter::default())?;
+        let hit = phys.ray(start, dir, remaining, crate::riding::attack_filter(mount))?;
         let skip = match hit.owner {
             Owner::Actor { form_id, .. } if form_id == shooter.0 => true,
             Owner::Actor { form_id, .. } if sure.is_some_and(|only| only.0 != form_id) => true,
@@ -395,8 +441,10 @@ pub(crate) fn resolve_npc_arrow_impact(
     hit_point: [f32; 3],
     hit_actor: Option<u32>,
     obl_combat: &mut OblivionCombatState,
-    sim: Option<&mut SimState>,
+    mut sim: Option<&mut SimState>,
     mut script: Option<&mut ScriptState>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    actor_effects: Option<&mut crate::oblivion_magic::OblivionMagicActorEffects>,
     stats: Option<&mut CombatStats>,
     feedback: Option<&mut HitFeedback>,
     mut hud: Option<&mut HudMessage>,
@@ -406,7 +454,7 @@ pub(crate) fn resolve_npc_arrow_impact(
     impacts: &mut MessageWriter<OblivionArrowImpact>,
     sfx: &mut MessageWriter<OblivionCombatSfxRequest>,
     sparks: &mut MessageWriter<OblivionShieldSparkRequest>,
-) {
+) -> Option<FormId> {
     let recovery_roll = ((arrow.age_secs * 17.31 + hit_point[0] * 0.013).abs()).fract();
     let perk_roll = ((arrow.age_secs * 31.7 + hit_point[1] * 0.019).abs()).fract();
     let outcome = resolve_arrow_hit(&ArrowHitInput {
@@ -458,7 +506,7 @@ pub(crate) fn resolve_npc_arrow_impact(
                 }
             }
 
-            if let Some(sim_st) = sim {
+            if let Some(sim_st) = sim.as_deref_mut() {
                 // Persist degraded shield condition fraction back to authoritative inventory.
                 if let Ok(inv) = sim_st.world.inventory_mut(FormId::PLAYER_REF) {
                     if let Some(sh) = obl_combat.shield.as_ref() {
@@ -496,7 +544,7 @@ pub(crate) fn resolve_npc_arrow_impact(
                         );
                     }
                 }
-                if outcome.recoverable {
+                if outcome.recoverable && arrow.ammo_id.0 != 0 {
                     let _ = sim_st.world.add_item(FormId::PLAYER_REF, arrow.ammo_id, 1);
                 }
             }
@@ -532,20 +580,23 @@ pub(crate) fn resolve_npc_arrow_impact(
                 false,
                 obl_combat.difficulty_damage_mult,
             );
-            let target_ethereal =
-                crate::oblivion_combat::is_target_ethereal(sim.as_deref(), script.as_deref(), target_fid);
-            let (after_resist, resisted) = apply_resist_normal_weapons(
-                final_damage * diff_npc,
-                target_ethereal,
-                arrow.material,
-                OblivionWeaponKind::Bow,
-                arrow.attacker_skill,
-            );
+            let (after_resist, resisted, _, _) =
+                crate::oblivion_combat::resolve_combat_hit_normal_weapon_defense(
+                    sim.as_deref(),
+                    script.as_deref_mut(),
+                    lo,
+                    actor_effects,
+                    target_fid,
+                    final_damage * diff_npc,
+                    arrow.material,
+                    OblivionWeaponKind::Bow,
+                    arrow.attacker_skill,
+                );
             final_damage = if resisted { 0.0 } else { after_resist };
             if let Some(fs) = fire_stats {
                 fs.npc_hits_npc += 1;
             }
-            if let Some(sim_st) = sim {
+            if let Some(sim_st) = sim.as_deref_mut() {
                 if final_damage > 0.0 {
                     if let (Some(st), Some(fb)) = (stats, feedback) {
                         let info = fnv_game::combat::HitInfo {
@@ -570,29 +621,36 @@ pub(crate) fn resolve_npc_arrow_impact(
                         );
                     }
                 }
-                if outcome.recoverable {
-                    let _ = sim_st.world.add_item(target_fid, arrow.ammo_id, 1);
-                }
             }
         }
     }
 
+    // Shots recovered by the player on their own body were already credited above.
+    let placed_ref = if !arrow.harmless && !arrow.arrow_enchanted && arrow.ammo_id.0 != 0
+        && hit_actor != Some(FormId::PLAYER_REF.0) && (hit_actor.is_none() || outcome.recoverable)
+    {
+        sim.and_then(|s| crate::oblivion_combat::lodge_ammo(
+            &mut s.world, arrow.shooter, arrow.ammo_id, hit_point, arrow.vel, hit_actor,
+        ))
+    } else { None };
     impacts.write(OblivionArrowImpact {
+        velocity: arrow.vel,
         target: hit_actor,
         position: hit_point,
         damage: final_damage,
         knocked_down: !arrow.harmless && outcome.knocked_down,
         paralyzed: !arrow.harmless && outcome.paralyzed,
-        recoverable: outcome.recoverable,
+        recoverable: outcome.recoverable || placed_ref.is_some(),
         ammo_id: arrow.ammo_id,
         nif_path: arrow.nif_path.clone(),
-        placed_ref: None,
+        placed_ref,
     });
     sfx.write(OblivionCombatSfxRequest {
         path: bow_impact_sfx(if hit_actor.is_some() { 1 } else { 0 }),
         at: Some(hit_point),
         tag: "npc_arrow_impact",
     });
+    placed_ref
 }
 
 #[cfg(test)]
@@ -694,6 +752,87 @@ mod tests {
         let _ = world.get(target);
         let _ = world.get(FormId::PLAYER_REF);
         SimState { forms, refs, world }
+    }
+
+    #[test]
+    fn t101_archer_holds_clear_shot() {
+        use crate::ai::*;
+        for (offset, creature) in [(1500, false), (6600, true)] {
+            let id = FormId(offset);
+            let mut sim = make_sim_with_actors(
+                id,
+                FormId::PLAYER_REF,
+                FormId(offset + 2),
+                FormId(offset + 3),
+                4,
+            );
+            let mut state = OblivionAiSystemState {
+                player_cell_id: offset + 8,
+                player_pos: [300., 0., 0.],
+                ..Default::default()
+            };
+            let mut bow = test_bow_stats();
+            bow.name = Some("Arc courbé".into());
+            bow.edid = None;
+            state.npcs.insert(
+                id,
+                OblivionNpcAiState {
+                    form_id: id,
+                    cell_id: offset + 8,
+                    aggression: 90,
+                    confidence: 100,
+                    is_creature: creature,
+                    has_equipped_weapon: !creature,
+                    ..Default::default()
+                },
+            );
+            assert!(armed_archer(&sim, id, &bow));
+            assert!(!armed_archer(&sim, id, &test_sword_stats()));
+            let empty = make_sim_with_actors(
+                id,
+                FormId::PLAYER_REF,
+                FormId(offset + 2),
+                FormId(offset + 3),
+                0,
+            );
+            assert!(!armed_archer(&empty, id, &bow));
+            // As in set_loaded, finish auto-outfitting before the explicit
+            // choice. Otherwise equipment() previews the default kit.
+            sim.world.outfit(id).unwrap();
+            sim.world.equip(id, FormId(offset + 2)).unwrap();
+            assert!(sim.world.equipment(id).unwrap().contains(&FormId(offset + 2)));
+            let mut forms = CombatForms::default();
+            forms.weapons.insert(FormId(offset + 2), bow);
+            let mut combat = Combat::from_forms(forms);
+            sync_archers(&mut state, Some(&sim), Some(&combat), |_, _| true);
+            assert_eq!(state.loaded_bows.get(&id), Some(&true));
+            step_oblivion_ai_state(&mut state, 0.5);
+            assert!(state.npcs[&id].combat_target_player);
+            assert_eq!(state.npcs[&id].pos, [0.; 3]);
+            state.player_pos = [64., 0., 0.];
+            for _ in 0..12 {
+                step_oblivion_ai_state(&mut state, 0.25);
+                assert!(
+                    state.pending_melee_attacks.is_empty()
+                        && state.pending_melee_windups.is_empty()
+                );
+            }
+            state.player_pos = [300., 0., 0.];
+            sync_archers(&mut state, Some(&sim), Some(&combat), |_, _| false);
+            step_oblivion_ai_state(&mut state, 0.25);
+            assert!(state.npcs[&id].pos[0] > 0.);
+            combat
+                .forms
+                .weapons
+                .insert(FormId(offset + 2), test_sword_stats());
+            sync_archers(&mut state, Some(&sim), Some(&combat), |_, _| true);
+            assert!(state.loaded_bows.is_empty());
+            state.player_pos = state.npcs[&id].pos;
+            assert!((0..12).any(|_| {
+                step_oblivion_ai_state(&mut state, 0.25);
+                !state.pending_melee_attacks.is_empty()
+            }));
+        }
     }
 
     #[test]
@@ -862,6 +1001,8 @@ mod tests {
                     &mut obl,
                     Some(&mut sim),
                     None,
+                    None,
+                    None,
                     Some(&mut stats),
                     Some(&mut fb),
                     None,
@@ -884,6 +1025,8 @@ mod tests {
                     &mut obl,
                     Some(&mut sim),
                     None,
+                    None,
+                    None,
                     Some(&mut stats),
                     Some(&mut fb),
                     None,
@@ -904,6 +1047,8 @@ mod tests {
                     Some(victim_npc.0),
                     &mut obl,
                     Some(&mut sim),
+                    None,
+                    None,
                     None,
                     Some(&mut stats),
                     Some(&mut fb),

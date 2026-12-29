@@ -635,6 +635,26 @@ fn activation_prompt_shown_tracks_promoted_door_and_interaction_disabled_targets
     assert_eq!(target(&app), Some((DOOR_REF, Source::Collision)));
     assert_eq!(query(&mut app, "SetFunctionValue (GetCrosshairRef == 0x999)"), XVal::Num(1.0));
     assert_eq!(query(&mut app, "SetFunctionValue (GetIsActivationPromptShown)"), XVal::Num(1.0));
+
+    // Intervening interactive container solid [54, 60] between STATIC_WALL [50, 70] and
+    // DOOR_REF [60, 80] blocks door_behind promotion so interactive objects are never skipped
+    // (Fallout control: `!oblivion_game()`).
+    assert!(!nvf_assets::data::oblivion_game());
+    app.world_mut().resource_mut::<PhysState>().world.add_ref(
+        &RefPose {
+            form_id: CHEST_REF,
+            position: [57.0, 0.0, 100.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        },
+        &[boxed(3.0)],
+    );
+    app.update();
+    assert_ne!(
+        target(&app),
+        Some((DOOR_REF, Source::Collision)),
+        "door_behind must stop at an intervening interactive object"
+    );
 }
 
 /// Dynamic Interaction Prompts asks GetIsActivationPromptShown inside its OnCrosshairOn

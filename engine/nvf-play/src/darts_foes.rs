@@ -271,7 +271,7 @@ pub fn bring(g: &mut Game, board: FormId, frame: BoardFrame, nth: usize, bet_ski
             match g.create_at(base, cell, at, [0.0, 0.0, frame.theta]) {
                 Ok(r) => (r, true),
                 Err(e) => {
-                    warn!("darts: a stranger of {} not made: {e}", g.data.name(base));
+                    crate::__nvf_fast_log_warn!("darts: a stranger of {} not made: {e}", g.data.name(base));
                     return None;
                 }
             }

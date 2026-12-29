@@ -127,7 +127,7 @@ impl Acc {
     /// The mean frame (ms) since the last take; none without a frame.
     fn take_mean_ms(&self) -> Option<f32> {
         let (frames, us) = self.take();
-        (frames > 0).then(|| us as f32 / 1000.0 / frames as f32)
+        (frames > 0).then_some(us as f32 / 1000.0 / frames as f32)
     }
 
     /// Start empty for a new showing.
@@ -284,7 +284,7 @@ pub fn timestamps_at_start(fps: bool, settings: Option<&GivenSwitches>) -> bool 
 pub fn build(app: &mut App, timestamps: bool) {
     let mut added = false;
     if timestamps {
-        info!("fps counter: the frame split row is on: GPU timestamps are taken for its GPU time");
+        crate::__nvf_fast_log_info!("fps counter: the frame split row is on: GPU timestamps are taken for its GPU time");
         added = crate::graphics::add_render_diagnostics(app);
     }
     let clock = SplitClock::default();
@@ -322,10 +322,10 @@ pub fn finish(app: &mut App) {
         return;
     }
     if !gates_recorder(app) {
-        info!("fps counter: GPU timestamps are taken all the time (the render diagnostics are also a measuring path's)");
+        crate::__nvf_fast_log_info!("fps counter: GPU timestamps are taken all the time (the render diagnostics are also a measuring path's)");
         return;
     }
-    info!("fps counter: GPU timestamps are taken only while the frame split shows");
+    crate::__nvf_fast_log_info!("fps counter: GPU timestamps are taken only while the frame split shows");
     if let Some(render) = app.get_sub_app_mut(RenderApp) {
         render
             .init_resource::<TakenOut>()

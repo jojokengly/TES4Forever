@@ -410,7 +410,7 @@ impl Loading {
         let waited = now.duration_since(since).as_secs_f64();
         if drawn || waited >= PICTURE_CAP_SECS {
             self.picture_hold = None;
-            info!("loading screen: the world starts loading {waited:.2} s after the screen ({})", if drawn { "drawn" } else { "not drawn yet" });
+            crate::__nvf_fast_log_info!("loading screen: the world starts loading {waited:.2} s after the screen ({})", if drawn { "drawn" } else { "not drawn yet" });
         }
     }
 
@@ -518,7 +518,7 @@ fn read_screens(mut commands: Commands, d: Option<Res<PlayWorld>>) {
     let Some(d) = d else { return };
     let screens = load_screens(d.lo, d.schema);
     let placed = screens.iter().filter(|s| !s.locations.is_empty()).count();
-    info!("loading screens: {} in the plugins, {placed} of them for particular places", screens.len());
+    crate::__nvf_fast_log_info!("loading screens: {} in the plugins, {placed} of them for particular places", screens.len());
     commands.insert_resource(Screens(screens));
 }
 
@@ -584,7 +584,7 @@ fn begin_start(
     // An interior's own screen; outdoors one for anywhere (the start's cell is not known
     // to this frame).
     let to = location.interior.map(|c| Destination { interior: Some(c), exterior: None });
-    info!("loading screen: the start is held until the world can be played");
+    crate::__nvf_fast_log_info!("loading screen: the start is held until the world can be played");
     spawn_screen(&mut commands, &mut loading, &mut art, to.as_ref());
     clock.pause();
     next.set(PlayState::Loading);
@@ -614,7 +614,7 @@ fn begin(
         return;
     }
     if loading.cover {
-        info!("loading screen: travel ignored under a screen held for a restart");
+        crate::__nvf_fast_log_info!("loading screen: travel ignored under a screen held for a restart");
         return;
     }
     let started = real.elapsed_secs_f64();
@@ -629,7 +629,7 @@ fn begin(
         // travel goes out once it is drawn, `send`), cleared once the game goes on
         // (`black_fade`).
         loading.generic_next = false;
-        info!("seamless: behind black for {}", destination_text(&destination(&travel, *location)));
+        crate::__nvf_fast_log_info!("seamless: behind black for {}", destination_text(&destination(&travel, *location)));
         let full = Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         commands.spawn((BlackTravel { down: None }, full, BackgroundColor(Color::BLACK), GlobalZIndex(200), bevy::ui::FocusPolicy::Block));
     } else {
@@ -695,7 +695,7 @@ fn hold(
 ) {
     let asked = up.read().last().copied();
     if down.read().last().is_some() && loading.cover {
-        info!("loading screen down (a held cover, no trip)");
+        crate::__nvf_fast_log_info!("loading screen down (a held cover, no trip)");
         loading.cover = false;
         for e in &roots {
             commands.entity(e).despawn();
@@ -737,13 +737,13 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
     let prefer_location = loading.prefer_location || art.prefer_location.as_deref().is_some_and(|s| s.0);
     let screen = art.screens.as_deref().filter(|_| !plain).and_then(|s| choose_with(&s.0, to, roll(loading.shown), prefer_location));
     if plain {
-        info!("loading screen: out of an interior, no picture (tweak)");
+        crate::__nvf_fast_log_info!("loading screen: out of an interior, no picture (tweak)");
     }
     let picture = match (screen.and_then(|s| s.texture.as_deref()), art.data.as_deref(), art.textures.as_mut(), art.images.as_mut()) {
         (Some(path), Some(data), Some(textures), Some(images)) => textures.get(path, true, data, images, art.formats.as_deref()),
         _ => None,
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "loading screen up: {} ({}) for {}",
         screen.map_or("none".to_string(), |s| s.edid.clone().unwrap_or_else(|| format!("{:08X}", s.form_id))),
         match (screen.and_then(|s| s.texture.as_deref()), picture.is_some()) {
@@ -766,15 +766,14 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
     if let Some(image) = picture {
         commands.spawn((ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }, picture_node(), ChildOf(root)));
     }
-    // Drawn by `look::fit_tip` (this frame too). No text, no band.
-    if let Some(text) = screen.map(|s| s.text.trim()).filter(|t| !t.is_empty() && !loading.hide_tips) {
+    // The TES4 progress track belongs to the picture, even when tips are hidden.
+    let tip = screen.map(|s| s.text.trim()).filter(|t| !t.is_empty() && !loading.hide_tips);
+    if nvf_assets::data::oblivion_game() {
+        commands.entity(root).insert(OblivionLoadingHint(tip.unwrap_or_default().to_owned()));
+    } else if let Some(text) = tip {
         let style = screen.and_then(|s| s.tip).unwrap_or(TipStyle::FALLBACK);
         let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
-        if nvf_assets::data::oblivion_game() {
-            commands.entity(root).insert(OblivionLoadingHint(text.to_string()));
-        } else {
-            commands.spawn((look::Tip { text: text.to_string(), style, drawn_for: None }, node, ChildOf(root)));
-        }
+        commands.spawn((look::Tip { text: text.to_string(), style, drawn_for: None }, node, ChildOf(root)));
     }
     if let (Some(data), Some(images)) = (art.data.as_deref(), art.images.as_mut()) {
         look::spawn_emblem(commands, root, &mut art.look, data, images, bc_supported(art.formats.as_deref()));
@@ -803,13 +802,13 @@ fn send(mut loading: ResMut<Loading>, mut travel: MessageWriter<Travel>, mut com
             _ => path,
         };
         if let Err(e) = fnv_install::guard_write(&path, None) {
-            warn!("test aid: loading screen screenshot not written: {e}");
+            crate::__nvf_fast_log_warn!("test aid: loading screen screenshot not written: {e}");
             return;
         }
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             let _ = std::fs::create_dir_all(dir);
         }
-        info!("test aid: loading screen screenshot {}", path.display());
+        crate::__nvf_fast_log_info!("test aid: loading screen screenshot {}", path.display());
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
 }
@@ -918,11 +917,11 @@ fn waiting_for(loading: &mut Loading, phys: Option<&PhysState>, scripts: Option<
     let drawing = loading.start_actors.is_some_and(|a| a.drawing);
     if cap_placing(&mut loading.placing_since, &mut loading.placing_capped, &mut wait, drawing, now) {
         let left = loading.start_actors.map_or(0, |a| a.left);
-        warn!("loading screen: {left} residents in view still not drawn after {PLACE_CAP_SECS:.0} s; going on without them (drawn after the screen)");
+        crate::__nvf_fast_log_warn!("loading screen: {left} residents in view still not drawn after {PLACE_CAP_SECS:.0} s; going on without them (drawn after the screen)");
     }
     carry_pipelines(&mut loading.pipelines_since, &mut loading.pipelines_paused, &wait, now);
     if cap_pipelines(&mut loading.pipelines_since, &mut loading.pipelines_capped, &mut wait, now) {
-        warn!("loading screen: pipelines not ready after {PIPELINE_CAP_SECS:.0} s; going on without them");
+        crate::__nvf_fast_log_warn!("loading screen: pipelines not ready after {PIPELINE_CAP_SECS:.0} s; going on without them");
         loading.pipeline_cap_note = true;
     }
     wait
@@ -955,7 +954,7 @@ fn clouds_hold(busy: bool, ready: Option<(f64, u32)>, now: f64) -> CloudsHold {
 fn held_for_clouds(busy: bool, ready: Option<(f64, u32)>, now: f64) -> bool {
     let hold = clouds_hold(busy, ready, now);
     if let (CloudsHold::Limit, Some((since, frames))) = (hold, ready) {
-        debug!("loading screen: the volumetric clouds not drawn with every texel cast after {:.2} s and {frames} frames; going on without them", now - since);
+        crate::__nvf_fast_log_debug!("loading screen: the volumetric clouds not drawn with every texel cast after {:.2} s and {frames} frames; going on without them", now - since);
     }
     hold == CloudsHold::Hold
 }
@@ -1008,7 +1007,7 @@ fn finish(
             return;
         }
         loading.waiting_click = false;
-        info!("loading screen: taken down on a press (tweak)");
+        crate::__nvf_fast_log_info!("loading screen: taken down on a press (tweak)");
         for e in &roots {
             commands.entity(e).despawn();
         }
@@ -1046,11 +1045,11 @@ fn finish(
         let waited = now - trip.started;
         if black && !wait.is_empty() && waited >= trip.told + f64::from(WATCH_SECS) {
             trip.told = waited;
-            info!("{what}: still waiting for {} after {waited:.0} s", wait.join(", "));
+            crate::__nvf_fast_log_info!("{what}: still waiting for {} after {waited:.0} s", wait.join(", "));
         }
         if !settled(&mut trip.ready, wait.is_empty(), now) {
             if !wait.is_empty() && waited >= TIMEOUT_SECS {
-                warn!("{what}: still waiting for {} after {waited:.0} s; going on without it", wait.join(", "));
+                crate::__nvf_fast_log_warn!("{what}: still waiting for {} after {waited:.0} s; going on without it", wait.join(", "));
             } else {
                 return;
             }
@@ -1064,16 +1063,16 @@ fn finish(
             return;
         }
         if black {
-            info!("seamless: behind black for {waited:.2} s");
+            crate::__nvf_fast_log_info!("seamless: behind black for {waited:.2} s");
         } else {
-            info!("loading screen down after {waited:.2} s");
+            crate::__nvf_fast_log_info!("loading screen down after {waited:.2} s");
         }
     } else if starting && loading.trip.is_none() {
         let hold = loading.start.as_mut().expect("start");
         let waited = now - hold.started;
         if !settled(&mut hold.ready, wait.is_empty(), now) {
             if !wait.is_empty() && waited >= TIMEOUT_SECS {
-                warn!("loading screen: the start still waits for {} after {waited:.0} s; going on without it", wait.join(", "));
+                crate::__nvf_fast_log_warn!("loading screen: the start still waits for {} after {waited:.0} s; going on without it", wait.join(", "));
             } else {
                 return;
             }
@@ -1081,24 +1080,24 @@ fn finish(
             return;
         }
         loading.start = None;
-        info!("loading screen down after {waited:.2} s (the start: cells, actors and scripts ready); the test aids and --run-seconds count from now");
+        crate::__nvf_fast_log_info!("loading screen down after {waited:.2} s (the start: cells, actors and scripts ready); the test aids and --run-seconds count from now");
         if let Some(a) = loading.start_actors.take() {
-            info!("{}", start_actors_line(&a, loading.placing_capped));
+            crate::__nvf_fast_log_info!("{}", start_actors_line(&a, loading.placing_capped));
         }
         // The player's tweak: a loaded save starts in the pause menu [design: docs/design/tweaks.md]; asked as
         // ShowPauseMenu asks (`crate::pause`).
         if let Some(rt) = scripts.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.restored_from_save && rt.game.tweaks.pause_on_load) {
             rt.game.showoff.b5.pause_asks += 1;
             rt.game.showoff.b5.pause_mode = 0;
-            info!("loading screen: the save starts paused (tweak)");
+            crate::__nvf_fast_log_info!("loading screen: the save starts paused (tweak)");
         }
     } else {
         return;
     }
     let phases = std::mem::take(&mut loading.phases);
-    info!("{what} phases: {}", phases.text());
+    crate::__nvf_fast_log_info!("{what} phases: {}", phases.text());
     if loading.clouds_ready {
-        info!("{what}: the volumetric clouds were drawn behind it, every texel cast");
+        crate::__nvf_fast_log_info!("{what}: the volumetric clouds were drawn behind it, every texel cast");
     }
     loading.last_phases = Some(phases);
     (loading.pipelines_since, loading.pipelines_capped, loading.pipelines_paused) = (None, false, None);
@@ -1114,7 +1113,7 @@ fn finish(
                 });
             });
         }
-        info!("loading screen: all is in, waiting for a press (tweak)");
+        crate::__nvf_fast_log_info!("loading screen: all is in, waiting for a press (tweak)");
         return;
     }
     for e in &roots {

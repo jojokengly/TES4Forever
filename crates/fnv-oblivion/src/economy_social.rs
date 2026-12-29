@@ -15,32 +15,27 @@
 //!    all-100 `"Perfection"` non-reset rule.
 //! 4. **Tumbler Lockpicking Physics** — 5-tumbler spring lift/drop speed-persistence
 //!    simulation, audio pitch cues, Mastery tumbler retention on broken pick,
-//!    Skeleton Key (`0x0000000B`, `+40` Security & unbreakable), and Auto-Attempt
-//!    probability ready for direct engine/UI invocation.
+//!    record-driven equipment/ability Security bonus & unbreakable-pick resolution,
+//!    and Auto-Attempt probability ready for direct engine/UI invocation.
 //! 5. **4-Apparatus Alchemy & Enchanting Altar & Sigil Stones** — exact Mortar/Retort/
-//!    Alembic/Calcinator master equations, base-skill-only + Frostcrag Altar quirk,
+//!    Alembic/Calcinator master equations, base-skill-only + altar bonus,
 //!    4-potion active cap, Enchanting Altar (`85` max strike, `fMagicCEEnchantMagOffset`,
-//!    soul tiers `150..1600`, Black Soul Gem precedence over Azura's Star), and
+//!    soul tiers `150..1600`, Black Soul Gem precedence), and
 //!    5-tier Sigil Stone scaling (`Lv 1/5/9/13/17+`).
-//! 6. **All 34 Oblivion Diseases & Vampirism Stages 1–4** — complete Base + Shivering
-//!    Isles + Mehrunes' Razor disease registry with `AutoCalc` Resist-Disease bypass
-//!    flags, and Vampirism `25/50/75/100` sun-damage & attribute/skill bonus table.
+//! 6. **Record-Driven Disease & Vampirism Decoders** — decodes winning `SPEL`
+//!    disease (`SPIT.type == 1`) & vampirism stage records directly from the load order,
+//!    preserving `SPIT.flags` Auto-Calc Resist-Disease bypass and diurnal sun-damage math.
 //!
 //! Strictly TES4-scoped (`Game::is_oblivion()` on `&Game` / `&mut Game` helpers).
 //! Never touches Fallout: New Vegas or TTW behavior.
 
 use crate::gmst::{OblivionActorValue, OblivionGmstTable};
 use crate::rpg::{MasteryTier, OblivionAttribute, OblivionSkill};
+use fnv_esm::LoadOrder;
 use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 
-/// Canonical FormID of the Skeleton Key (`DaedricArtifact` from Nocturnal)
-/// [documented: UESP Oblivion:Skeleton Key].
-pub const FORM_SKELETON_KEY: FormId = FormId(0x0000_000B);
-
-/// Permanent Security bonus granted by carrying the Skeleton Key
-/// [documented: UESP Oblivion:Skeleton Key].
-pub const SKELETON_KEY_SECURITY_BONUS: u8 = 40;
+const RECORD_DELETED_FLAG: u32 = 0x20;
 
 /// Maximum simultaneous active duration potions in Oblivion (`iMagicMaxPotions*`)
 /// [documented: UESP Oblivion:Alchemy].
@@ -1183,24 +1178,129 @@ pub enum LockpickActionOutcome {
     InvalidTumbler,
 }
 
+/// Record-driven lockpicking equipment/ability modifiers resolved from loaded `SPEL`
+/// Abilities and `ENCH`/`ARMO`/`CLOT`/`KEYM` records (never keyed to hardcoded item FormIDs).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockpickEquipmentBonus {
+    /// Total Fortify Security (`FOSK`, `av == Security`) bonus from loaded active abilities
+    /// and equipped apparel enchantments.
+    pub security_bonus: u8,
+    /// `true` when a carried lockpick-capable record (`MISC`/`KEYM`) declares an unbreakable
+    /// script/ability trait rather than being consumed on break.
+    pub unbreakable_pick: bool,
+}
+
+/// Resolves Fortify Security (`FOSK`, `av == Security`) bonus and unbreakable-pick traits
+/// strictly from winning `LoadOrder` `SPEL` Abilities (`SPIT.type == 4`) and worn apparel
+/// `ENCH` (`ENIT.type == 3`) records, with zero hardcoded item FormIDs or fixed bonuses.
+pub fn resolve_lockpick_equipment_bonus(
+    lo: &LoadOrder<'_>,
+    active_ability_ids: &[FormId],
+    worn_apparel_ids: &[FormId],
+    unbreakable_pick: bool,
+) -> LockpickEquipmentBonus {
+    let mut bonus: u32 = 0;
+
+    let mut accumulate_fosk = |subs: &[fnv_esm::raw::Subrecord]| {
+        for s in subs {
+            if &s.sig == b"EFIT" && s.data.len() >= 24 && &s.data[0..4] == b"FOSK" {
+                let mag = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]);
+                let av = i32::from_le_bytes([s.data[20], s.data[21], s.data[22], s.data[23]]);
+                if OblivionSkill::from_av(av) == Some(OblivionSkill::Security) {
+                    bonus = bonus.saturating_add(mag);
+                }
+            }
+        }
+    };
+
+    for &spell_id in active_ability_ids {
+        let Some((_, rec)) = lo.winner(spell_id.0) else {
+            continue;
+        };
+        if &rec.header.sig != b"SPEL" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            continue;
+        }
+        let Ok(subs) = rec.subrecords() else {
+            continue;
+        };
+        let is_ability = subs
+            .iter()
+            .find(|s| &s.sig == b"SPIT" && s.data.len() >= 4)
+            .is_some_and(|s| u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == 4);
+        if is_ability {
+            accumulate_fosk(&subs);
+        }
+    }
+
+    for &item_id in worn_apparel_ids {
+        let Some((plugin, rec)) = lo.winner(item_id.0) else {
+            continue;
+        };
+        if (&rec.header.sig != b"ARMO" && &rec.header.sig != b"CLOT")
+            || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+        {
+            continue;
+        }
+        let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+            continue;
+        };
+        let Ok(subs) = rec.subrecords() else {
+            continue;
+        };
+        for s in &subs {
+            if &s.sig == b"ENAM" && s.data.len() == 4 {
+                let raw = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
+                if raw == 0 {
+                    continue;
+                }
+                let Some(global) = lo.to_global(pi, raw) else {
+                    continue;
+                };
+                let Some((_, erec)) = lo.winner(global) else {
+                    continue;
+                };
+                if &erec.header.sig != b"ENCH" || (erec.header.flags & RECORD_DELETED_FLAG) != 0 {
+                    continue;
+                }
+                let Ok(esubs) = erec.subrecords() else {
+                    continue;
+                };
+                let is_apparel = esubs
+                    .iter()
+                    .find(|es| &es.sig == b"ENIT" && es.data.len() >= 4)
+                    .is_none_or(|es| {
+                        u32::from_le_bytes([es.data[0], es.data[1], es.data[2], es.data[3]]) == 3
+                    });
+                if is_apparel {
+                    accumulate_fosk(&esubs);
+                }
+            }
+        }
+    }
+
+    LockpickEquipmentBonus {
+        security_bonus: bonus.min(100) as u8,
+        unbreakable_pick,
+    }
+}
+
 /// Exact Auto-Attempt success probability (`0.05..=0.95` unless `fLockPickAutoBase >= 100`)
-/// scaled by `fLockPickAutoBase (45.0)`, `fLockPickAutoDifficulty (-0.5)`,
-/// `fLockPickAutoOffset (0.0)`, effective Security (including Luck & Skeleton Key `+40`),
-/// and lock difficulty [documented: UESP CS FLockPickAutoBase; UESP Oblivion:Security].
+/// scaled by `fLockPickAutoBase`, `fLockPickAutoDifficulty`, `fLockPickAutoOffset`,
+/// effective Security (base + record-resolved `security_bonus` + Luck), and lock difficulty
+/// [documented: UESP CS FLockPickAutoBase; UESP Oblivion:Security].
 pub fn auto_attempt_probability(
     tier: OblivionLockTier,
     base_security: u8,
+    security_bonus: u8,
     luck: f32,
-    has_skeleton_key: bool,
     gmst: &OblivionGmstTable,
 ) -> f32 {
     if tier == OblivionLockTier::NeedsKey {
         return 0.0;
     }
     let l = gmst.lockpick_gmsts();
-    let bonus = if has_skeleton_key { SKELETON_KEY_SECURITY_BONUS } else { 0 };
-    let sec_with_key = f32::from(base_security.saturating_add(bonus).min(100));
-    let eff_sec = OblivionActorValue::Security.effective_skill_with_luck(sec_with_key, luck, gmst);
+    let sec_with_bonus = f32::from(base_security.saturating_add(security_bonus).min(100));
+    let eff_sec = OblivionActorValue::Security.effective_skill_with_luck(sec_with_bonus, luck, gmst);
 
     // Base chance from GMST + skill contribution + difficulty penalty.
     let raw_pct = l.auto_base
@@ -1221,9 +1321,14 @@ pub struct OblivionLockpickSim {
     pub active_tumblers: usize,
     pub tumblers: [TumblerState; 5],
     pub base_security: u8,
+    /// Record-resolved Fortify Security bonus (from active `SPEL` Abilities / worn `ENCH`).
+    #[serde(default)]
+    pub security_bonus: u8,
     pub luck: u8,
     pub lockpicks: u32,
-    pub has_skeleton_key: bool,
+    /// True when the active pick cannot break or be consumed on failed attempts.
+    #[serde(alias = "has_skeleton_key")]
+    pub unbreakable_pick: bool,
     pub unlocked: bool,
     rng_state: u64,
 }
@@ -1234,7 +1339,7 @@ impl OblivionLockpickSim {
         base_security: u8,
         luck: u8,
         lockpicks: u32,
-        has_skeleton_key: bool,
+        equipment_bonus: LockpickEquipmentBonus,
         rng_seed: u64,
     ) -> Self {
         Self {
@@ -1242,19 +1347,19 @@ impl OblivionLockpickSim {
             active_tumblers: tier.tumbler_count(),
             tumblers: [TumblerState::default(); 5],
             base_security,
+            security_bonus: equipment_bonus.security_bonus,
             luck,
             lockpicks,
-            has_skeleton_key,
+            unbreakable_pick: equipment_bonus.unbreakable_pick,
             unlocked: false,
             rng_state: rng_seed ^ 0x9E37_79B9_7F4A_7C15,
         }
     }
 
-    /// Effective Security including Skeleton Key `+40` Ability bonus and Luck offset.
+    /// Effective Security including record-resolved Fortify Security bonus and Luck offset.
     pub fn effective_security(&self, gmst: &OblivionGmstTable) -> f32 {
-        let bonus = if self.has_skeleton_key { SKELETON_KEY_SECURITY_BONUS } else { 0 };
-        let with_key = f32::from(self.base_security.saturating_add(bonus).min(100));
-        OblivionActorValue::Security.effective_skill_with_luck(with_key, f32::from(self.luck), gmst)
+        let with_bonus = f32::from(self.base_security.saturating_add(self.security_bonus).min(100));
+        OblivionActorValue::Security.effective_skill_with_luck(with_bonus, f32::from(self.luck), gmst)
     }
 
     fn next_u32(&mut self) -> u32 {
@@ -1367,12 +1472,12 @@ impl OblivionLockpickSim {
     }
 
     /// Attempts to pin `tumbler_idx`. Succeeds iff `phase == DwellingAtTop` (`+1.5` Security XP);
-    /// otherwise snaps the pick (unless Skeleton Key is held) and drops set tumblers per Mastery.
+    /// otherwise snaps the pick (unless an unbreakable pick is held) and drops set tumblers per Mastery.
     pub fn attempt_set_tumbler(&mut self, tumbler_idx: usize) -> LockpickActionOutcome {
         if self.tier == OblivionLockTier::NeedsKey {
             return LockpickActionOutcome::NeedsKeyUnpickable;
         }
-        if !self.has_skeleton_key && self.lockpicks == 0 {
+        if !self.unbreakable_pick && self.lockpicks == 0 {
             return LockpickActionOutcome::OutOfLockpicks;
         }
         if tumbler_idx >= self.active_tumblers
@@ -1393,19 +1498,15 @@ impl OblivionLockpickSim {
             };
         }
 
-        // Failed set -> pick snaps (unless Skeleton Key) and drops tumblers beyond Mastery keep count.
-        let pick_consumed = if self.has_skeleton_key {
+        // Failed set -> pick snaps (unless unbreakable) and drops tumblers beyond Mastery keep count.
+        let pick_consumed = if self.unbreakable_pick {
             false
         } else {
             self.lockpicks = self.lockpicks.saturating_sub(1);
             true
         };
 
-        let effective_mastery_skill = if self.has_skeleton_key {
-            self.base_security.saturating_add(SKELETON_KEY_SECURITY_BONUS).min(100)
-        } else {
-            self.base_security
-        };
+        let effective_mastery_skill = self.base_security.saturating_add(self.security_bonus).min(100);
         let keep = tumblers_kept_on_break(effective_mastery_skill);
         let mut pinned_seen = 0usize;
         let mut dropped = 0usize;
@@ -1429,19 +1530,19 @@ impl OblivionLockpickSim {
     /// Executes an Oblivion Auto-Attempt roll.
     ///
     /// Grants `+1.5` Security XP whether it succeeds OR fails [documented: UESP Oblivion:Security].
-    /// Never breaks or consumes picks when carrying the Skeleton Key.
+    /// Never breaks or consumes picks when using an unbreakable pick.
     pub fn auto_attempt(&mut self, gmst: &OblivionGmstTable) -> LockpickActionOutcome {
         if self.tier == OblivionLockTier::NeedsKey {
             return LockpickActionOutcome::NeedsKeyUnpickable;
         }
-        if !self.has_skeleton_key && self.lockpicks == 0 {
+        if !self.unbreakable_pick && self.lockpicks == 0 {
             return LockpickActionOutcome::OutOfLockpicks;
         }
         let prob = auto_attempt_probability(
             self.tier,
             self.base_security,
+            self.security_bonus,
             f32::from(self.luck),
-            self.has_skeleton_key,
             gmst,
         );
         let roll = (self.next_u32() as f32) / (u32::MAX as f32);
@@ -1453,7 +1554,7 @@ impl OblivionLockpickSim {
             self.unlocked = true;
             LockpickActionOutcome::AutoAttemptSucceeded { security_xp: 1.5 }
         } else {
-            let pick_consumed = if self.has_skeleton_key {
+            let pick_consumed = if self.unbreakable_pick {
                 false
             } else {
                 self.lockpicks = self.lockpicks.saturating_sub(1);
@@ -2039,18 +2140,10 @@ impl SigilStoneTier {
 }
 
 // ============================================================================
-// 6. All 34 Oblivion Diseases & Vampirism Stages 1–4
+// 6. Record-Driven Disease (`SPEL` type 1) & Vampirism Stage Decoders
 // ============================================================================
 
-/// Content source of an Oblivion disease record.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum DiseaseSource {
-    BaseGame,
-    ShiveringIsles,
-    MehrunesRazor,
-}
-
-/// One magic effect carried by an Oblivion disease (`SPEL` type `1`).
+/// One magic effect carried by a loaded Oblivion disease (`SPEL` type `1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DiseaseEffect {
     DrainAttribute { attribute: OblivionAttribute, magnitude: u16 },
@@ -2063,390 +2156,118 @@ pub enum DiseaseEffect {
     WeaknessToMagic { magnitude: u16 },
 }
 
-/// Complete definition of one Oblivion disease (`SPEL` type `1`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct OblivionDiseaseDef {
-    /// Local FormID (`0x00xxxxxx` in `Oblivion.esm`; `0x00002728/29` local in `DLCMehrunesRazor.esp`).
-    pub local_form_id: u32,
-    pub editor_id: &'static str,
-    pub name: &'static str,
-    pub source: DiseaseSource,
-    /// `true` when `SPIT.flags` has Auto-Calc enabled (bit 0 == 0), which causes Oblivion
-    /// to **bypass `100% Resist Disease`** (notably `Porphyric Hemophilia` and `Astral Vapors`)
-    /// [documented: UESP CS ResistDisease; observed: `Oblivion.esm` `SPEL.SPIT`].
+/// Record-decoded Oblivion disease (`SPEL` with `SPIT.type == 1`), resolved directly
+/// from the winning record in a TES4 [`LoadOrder`] (zero hardcoded content tables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadedDiseaseSpell {
+    pub form_id: FormId,
+    pub name: String,
+    /// `true` when `SPIT.flags` has Auto-Calc enabled (bit 0 == 0), which causes TES4
+    /// to bypass `100% Resist Disease` [documented: UESP CS ResistDisease].
     pub bypasses_resist_disease: bool,
-    pub effects: &'static [DiseaseEffect],
+    pub effects: Vec<DiseaseEffect>,
 }
 
-use DiseaseEffect as DE;
-use OblivionAttribute as OA;
+impl LoadedDiseaseSpell {
+    /// Evaluates contraction probability (`0.0..=1.0`) respecting this disease record's
+    /// decoded `SPIT.flags` Auto-Calc bypass bit.
+    pub fn contraction_chance(
+        &self,
+        base_chance_0_to_1: f32,
+        target_resist_disease_pct: f32,
+        target_weakness_disease_pct: f32,
+    ) -> f32 {
+        disease_contraction_chance(
+            self.bypasses_resist_disease,
+            base_chance_0_to_1,
+            target_resist_disease_pct,
+            target_weakness_disease_pct,
+        )
+    }
+}
 
-/// All **34** official Oblivion diseases (28 Base Game + 4 Shivering Isles + 2 Mehrunes' Razor)
-/// [documented: UESP Oblivion:Disease; observed: `Oblivion.esm` & `DLCMehrunesRazor.esp` `SPEL`].
-pub const OBLIVION_DISEASES: [OblivionDiseaseDef; 34] = [
-    // ---- 28 Base Game Diseases (Oblivion.esm) ----
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8533,
-        editor_id: "DisZombieDread",
-        name: "Astral Vapors",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: true,
-        effects: &[
-            DE::StuntedMagicka,
-            DE::DamageMagicka { magnitude: 15 },
-            DE::WeaknessToMagic { magnitude: 25 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840B,
-        editor_id: "DisAtaxia",
-        name: "Ataxia",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8407,
-        editor_id: "DisBlackHeartBlight",
-        name: "Black-Heart Blight",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8B71,
-        editor_id: "DisRatBloodLung",
-        name: "Blood Lung",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Endurance, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8B77,
-        editor_id: "DisRatBoneBreak",
-        name: "Bone Break Fever",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8B72,
-        editor_id: "DisRatBrainRot",
-        name: "Brain Rot",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        // Vanilla 2006 Oblivion.esm targets Strength 5 (patched to Intelligence in UOP/Remastered).
-        effects: &[DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8409,
-        editor_id: "DisBrownRot",
-        name: "Brown Rot",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Personality, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8408,
-        editor_id: "DisChanthraxBlight",
-        name: "Chanthrax Blight",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Speed, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840A,
-        editor_id: "DisChills",
-        name: "Chills",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Intelligence, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Willpower, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840C,
-        editor_id: "DisCollywobbles",
-        name: "Collywobbles",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Speed, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840D,
-        editor_id: "DisDampworm",
-        name: "Dampworm",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Speed, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840E,
-        editor_id: "DisDroops",
-        name: "Droops",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Agility, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0001_CE5C,
-        editor_id: "DisRatFeebleLimb",
-        name: "Feeble Limb",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_840F,
-        editor_id: "DisGreensport",
-        name: "Greenspore",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Personality, magnitude: 10 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8410,
-        editor_id: "DisHelljoint",
-        name: "Helljoint",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Speed, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0003_DB3D,
-        editor_id: "VampDisease",
-        name: "Porphyric Hemophilia",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: true,
-        effects: &[DE::DrainFatigue { magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8411,
-        editor_id: "DisRattles",
-        name: "Rattles",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Willpower, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8B74,
-        editor_id: "DisRatRedRage",
-        name: "Red Rage",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Willpower, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8412,
-        editor_id: "DisRockjoint",
-        name: "Rockjoint",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Agility, magnitude: 10 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8413,
-        editor_id: "DisRustChancre",
-        name: "Rust Chancre",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Personality, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Speed, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8414,
-        editor_id: "DisSerpiginousDementia",
-        name: "Serpiginous Dementia",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Intelligence, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Personality, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Willpower, magnitude: 5 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8922,
-        editor_id: "DisRatShakes",
-        name: "Shakes",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Agility, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8415,
-        editor_id: "DisSwampFever",
-        name: "Swamp Fever",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 10 },
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x000C_B5F5,
-        editor_id: "DisTickleBritch",
-        name: "Ticklebritch",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Personality, magnitude: 15 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8416,
-        editor_id: "DisWitbane",
-        name: "Witbane",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Intelligence, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8404,
-        editor_id: "DisWither",
-        name: "Wither",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 10 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_8B78,
-        editor_id: "DisRatWitlessPox",
-        name: "Witless Pox",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[DE::DrainAttribute { attribute: OA::Intelligence, magnitude: 5 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0009_8405,
-        editor_id: "DisYellowTick",
-        name: "Yellow Tick",
-        source: DiseaseSource::BaseGame,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Strength, magnitude: 5 },
-            DE::DrainAttribute { attribute: OA::Speed, magnitude: 10 },
-        ],
-    },
-    // ---- 4 Shivering Isles Diseases ----
-    OblivionDiseaseDef {
-        local_form_id: 0x0004_418B,
-        editor_id: "SEDisElytaHatchling",
-        name: "Elytra Hatchling Disease",
-        source: DiseaseSource::ShiveringIsles,
-        bypasses_resist_disease: true,
-        effects: &[DE::DrainFatigue { magnitude: 50 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0004_292B,
-        editor_id: "SEDisScalon1",
-        name: "Scalon Fever",
-        source: DiseaseSource::ShiveringIsles,
-        bypasses_resist_disease: true,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 2 },
-            DE::WeaknessToFrost { magnitude: 25 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0004_292C,
-        editor_id: "SEDisScalon2",
-        name: "Scalon Blight",
-        source: DiseaseSource::ShiveringIsles,
-        bypasses_resist_disease: true,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 3 },
-            DE::WeaknessToFrost { magnitude: 25 },
-            DE::WeaknessToFire { magnitude: 25 },
-        ],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0004_292D,
-        editor_id: "SEDisScalon3",
-        name: "Scalon Sunburn",
-        source: DiseaseSource::ShiveringIsles,
-        bypasses_resist_disease: true,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Endurance, magnitude: 4 },
-            DE::WeaknessToMagic { magnitude: 25 },
-        ],
-    },
-    // ---- 2 Mehrunes' Razor DLC Diseases ----
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_2728,
-        editor_id: "DL9NerfDetectionDisease",
-        name: "Tunnel Cough",
-        source: DiseaseSource::MehrunesRazor,
-        bypasses_resist_disease: true,
-        effects: &[DE::DrainSkill { skill: OblivionSkill::Sneak, magnitude: 15 }],
-    },
-    OblivionDiseaseDef {
-        local_form_id: 0x0000_2729,
-        editor_id: "DL9DisPrion",
-        name: "Cannibal's Prion Disease",
-        source: DiseaseSource::MehrunesRazor,
-        bypasses_resist_disease: false,
-        effects: &[
-            DE::DrainAttribute { attribute: OA::Intelligence, magnitude: 20 },
-            DE::DrainAttribute { attribute: OA::Agility, magnitude: 20 },
-        ],
-    },
-];
-
-/// Case-insensitive lookup in [`OBLIVION_DISEASES`] by Editor ID or display name.
-pub fn find_oblivion_disease(name_or_edid: &str) -> Option<&'static OblivionDiseaseDef> {
-    OBLIVION_DISEASES.iter().find(|d| {
-        d.editor_id.eq_ignore_ascii_case(name_or_edid) || d.name.eq_ignore_ascii_case(name_or_edid)
+/// Decodes a winning non-deleted `SPEL` record with `SPIT.type == 1` (Disease) directly
+/// from `lo`, including `FULL`, Auto-Calc bypass flag, and `EFIT` effects.
+pub fn decode_disease_spell(lo: &LoadOrder<'_>, form_id: FormId) -> Option<LoadedDiseaseSpell> {
+    let (_, rec) = lo.winner(form_id.0)?;
+    if &rec.header.sig != b"SPEL" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return None;
+    }
+    let subs = rec.subrecords().ok()?;
+    let spit = subs.iter().find(|s| &s.sig == b"SPIT" && s.data.len() >= 16)?;
+    let spell_type = u32::from_le_bytes([spit.data[0], spit.data[1], spit.data[2], spit.data[3]]);
+    if spell_type != 1 {
+        return None;
+    }
+    let flags = u32::from_le_bytes([spit.data[12], spit.data[13], spit.data[14], spit.data[15]]);
+    // Bit 0 (`0x01`) is `No Auto-Calc`; when clear, Oblivion bypasses Resist Disease.
+    let bypasses_resist_disease = (flags & 1) == 0;
+    let name = subs
+        .iter()
+        .find(|s| &s.sig == b"FULL")
+        .map(|s| {
+            String::from_utf8_lossy(&s.data)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
+    let mut effects = Vec::new();
+    for s in &subs {
+        if &s.sig != b"EFIT" || s.data.len() < 24 {
+            continue;
+        }
+        let sig = &s.data[0..4];
+        let mag = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]).min(u16::MAX as u32) as u16;
+        let av = i32::from_le_bytes([s.data[20], s.data[21], s.data[22], s.data[23]]);
+        match sig {
+            b"DRAT" => {
+                if let Some(attribute) = OblivionAttribute::from_av(av) {
+                    effects.push(DiseaseEffect::DrainAttribute { attribute, magnitude: mag });
+                }
+            }
+            b"DRSK" => {
+                if let Some(skill) = OblivionSkill::from_av(av) {
+                    effects.push(DiseaseEffect::DrainSkill { skill, magnitude: mag });
+                }
+            }
+            b"DRFA" => effects.push(DiseaseEffect::DrainFatigue { magnitude: mag }),
+            b"DGSP" => effects.push(DiseaseEffect::DamageMagicka { magnitude: mag }),
+            b"STMA" => effects.push(DiseaseEffect::StuntedMagicka),
+            b"WKFI" => effects.push(DiseaseEffect::WeaknessToFire { magnitude: mag }),
+            b"WKFR" => effects.push(DiseaseEffect::WeaknessToFrost { magnitude: mag }),
+            b"WKMA" => effects.push(DiseaseEffect::WeaknessToMagic { magnitude: mag }),
+            _ => {}
+        }
+    }
+    Some(LoadedDiseaseSpell {
+        form_id,
+        name,
+        bypasses_resist_disease,
+        effects,
     })
 }
 
-/// Evaluates effective contraction probability (`0.0..=1.0`) for an Oblivion disease given
-/// base transmission chance and the target's `ResistDisease` (`0..=100`).
-///
-/// Respects the documented vanilla Auto-Calc bypass (`Porphyric Hemophilia`, `Astral Vapors`, etc.,
-/// ignore `100% Resist Disease`!).
+/// Loads all winning non-deleted `SPEL` Disease records (`SPIT.type == 1`) from `lo`
+/// in deterministic FormID order.
+pub fn load_disease_spells(lo: &LoadOrder<'_>) -> Vec<LoadedDiseaseSpell> {
+    let mut ids: Vec<u32> = lo.index.keys().copied().collect();
+    ids.sort_unstable();
+    ids.into_iter()
+        .filter_map(|id| decode_disease_spell(lo, FormId(id)))
+        .collect()
+}
+
+/// Evaluates effective contraction probability (`0.0..=1.0`) for a disease given its
+/// decoded `bypasses_resist_disease` flag, base transmission chance, and target resistances.
 pub fn disease_contraction_chance(
-    disease: &OblivionDiseaseDef,
+    bypasses_resist_disease: bool,
     base_chance_0_to_1: f32,
     target_resist_disease_pct: f32,
     target_weakness_disease_pct: f32,
 ) -> f32 {
     let base = base_chance_0_to_1.clamp(0.0, 1.0);
-    if disease.bypasses_resist_disease {
+    if bypasses_resist_disease {
         return base;
     }
     let net_resist = target_resist_disease_pct - target_weakness_disease_pct;
@@ -2454,27 +2275,9 @@ pub fn disease_contraction_chance(
     (base * mult).clamp(0.0, 1.0)
 }
 
-// ---- Vampirism Stages 1–4 (25 / 50 / 75 / 100) -------------------------------
+// ---- Record-Driven Vampirism Stage Effects & Diurnal Sun Damage --------------
 
-/// The 3 attributes boosted by all 4 Oblivion Vampirism stages (`STR, WIL, SPD`).
-pub const VAMPIRISM_BONUS_ATTRIBUTES: [OblivionAttribute; 3] = [
-    OblivionAttribute::Strength,
-    OblivionAttribute::Willpower,
-    OblivionAttribute::Speed,
-];
-
-/// The 7 skills boosted by all 4 Oblivion Vampirism stages.
-pub const VAMPIRISM_BONUS_SKILLS: [OblivionSkill; 7] = [
-    OblivionSkill::Acrobatics,
-    OblivionSkill::Athletics,
-    OblivionSkill::Destruction,
-    OblivionSkill::HandToHand,
-    OblivionSkill::Illusion,
-    OblivionSkill::Mysticism,
-    OblivionSkill::Sneak,
-];
-
-/// Oblivion Vampirism progression stage (`25 / 50 / 75 / 100`)
+/// Oblivion Vampirism progression stage threshold (`25 / 50 / 75 / 100`)
 /// [documented: UESP Oblivion:Vampirism].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[repr(u8)]
@@ -2485,89 +2288,136 @@ pub enum VampirismStage {
     Stage4 = 100,
 }
 
-/// Complete stat & sun-damage profile for one Oblivion Vampirism stage.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct VampirismStageProfile {
-    pub stage: VampirismStage,
-    pub stage_pct: u8,
+/// Record-decoded vampirism stage `SPEL` effects resolved strictly from loaded `SPEL`
+/// `EFIT` entries (zero hardcoded attribute/skill/sun-damage content tables).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LoadedVampirismSpell {
     pub form_id: FormId,
-    pub hours_unfed_min: u32,
-    pub attr_and_skill_bonus: u8,
+    pub name: String,
+    pub attribute_bonuses: Vec<(OblivionAttribute, u8)>,
+    pub skill_bonuses: Vec<(OblivionSkill, u8)>,
     pub weakness_to_fire: u8,
     pub resist_normal_weapons: u8,
     pub resist_disease: u8,
     pub resist_paralysis: u8,
     pub base_sun_damage_per_sec: f32,
-    pub power_name: &'static str,
 }
 
-/// Canonical 4-stage Oblivion Vampirism table (`25/50/75/100`)
-/// [documented: UESP Oblivion:Vampirism; observed: `Oblivion.esm` `Vampirism25..100`].
-pub const VAMPIRISM_STAGES: [VampirismStageProfile; 4] = [
-    VampirismStageProfile {
-        stage: VampirismStage::Stage1,
-        stage_pct: 25,
-        form_id: FormId(0x0003_DB3A),
-        hours_unfed_min: 0,
-        attr_and_skill_bonus: 5,
-        weakness_to_fire: 20,
-        resist_normal_weapons: 5,
-        resist_disease: 100,
-        resist_paralysis: 100,
+/// Decodes a winning non-deleted vampirism stage Ability `SPEL` record directly from `lo`,
+/// requiring both `SPIT.type == 4` (Ability) and a verified `VAMP` `EFIT` magic effect
+/// signature (`[documented: UESP Tes4Mod:Mod File Format/SPEL & MGEF VAMP]`), then
+/// extracting `FOAT`, `FOSK`, `WKFI`, `RSNW`, `RSDI`, `RSPA`, and `SUDG` magnitudes.
+///
+/// Ordinary non-vampirism spells without a `VAMP` effect return `None`.
+pub fn decode_vampirism_spell(lo: &LoadOrder<'_>, form_id: FormId) -> Option<LoadedVampirismSpell> {
+    let (_, rec) = lo.winner(form_id.0)?;
+    if &rec.header.sig != b"SPEL" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return None;
+    }
+    let subs = rec.subrecords().ok()?;
+    let is_ability = subs
+        .iter()
+        .find(|s| &s.sig == b"SPIT" && s.data.len() >= 4)
+        .is_some_and(|s| u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == 4);
+    if !is_ability {
+        return None;
+    }
+    let name = subs
+        .iter()
+        .find(|s| &s.sig == b"FULL")
+        .map(|s| {
+            String::from_utf8_lossy(&s.data)
+                .trim_end_matches('\0')
+                .trim()
+                .to_string()
+        })
+        .unwrap_or_default();
+    let mut has_vamp_effect = false;
+    let mut out = LoadedVampirismSpell {
+        form_id,
+        name,
+        attribute_bonuses: Vec::new(),
+        skill_bonuses: Vec::new(),
+        weakness_to_fire: 0,
+        resist_normal_weapons: 0,
+        resist_disease: 0,
+        resist_paralysis: 0,
         base_sun_damage_per_sec: 0.0,
-        power_name: "Hunter's Sight",
-    },
-    VampirismStageProfile {
-        stage: VampirismStage::Stage2,
-        stage_pct: 50,
-        form_id: FormId(0x0002_C2A2),
-        hours_unfed_min: 24,
-        attr_and_skill_bonus: 10,
-        weakness_to_fire: 30,
-        resist_normal_weapons: 10,
-        resist_disease: 100,
-        resist_paralysis: 100,
-        base_sun_damage_per_sec: 1.0,
-        power_name: "Vampire's Seduction",
-    },
-    VampirismStageProfile {
-        stage: VampirismStage::Stage3,
-        stage_pct: 75,
-        form_id: FormId(0x0002_C2A4),
-        hours_unfed_min: 48,
-        attr_and_skill_bonus: 15,
-        weakness_to_fire: 40,
-        resist_normal_weapons: 15,
-        resist_disease: 100,
-        resist_paralysis: 100,
-        base_sun_damage_per_sec: 4.0,
-        power_name: "Reign of Terror",
-    },
-    VampirismStageProfile {
-        stage: VampirismStage::Stage4,
-        stage_pct: 100,
-        form_id: FormId(0x0002_C2A5),
-        hours_unfed_min: 72,
-        attr_and_skill_bonus: 20,
-        weakness_to_fire: 50,
-        resist_normal_weapons: 20,
-        resist_disease: 100,
-        resist_paralysis: 100,
-        base_sun_damage_per_sec: 8.0,
-        power_name: "Embrace of Shadows",
-    },
-];
-
-impl VampirismStage {
-    pub const fn profile(self) -> &'static VampirismStageProfile {
-        match self {
-            Self::Stage1 => &VAMPIRISM_STAGES[0],
-            Self::Stage2 => &VAMPIRISM_STAGES[1],
-            Self::Stage3 => &VAMPIRISM_STAGES[2],
-            Self::Stage4 => &VAMPIRISM_STAGES[3],
+    };
+    for s in &subs {
+        if &s.sig != b"EFIT" || s.data.len() < 24 {
+            continue;
+        }
+        let sig = &s.data[0..4];
+        let mag = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]);
+        let mag_u8 = mag.min(u8::MAX as u32) as u8;
+        let av = i32::from_le_bytes([s.data[20], s.data[21], s.data[22], s.data[23]]);
+        match sig {
+            b"VAMP" => has_vamp_effect = true,
+            b"FOAT" => {
+                if let Some(attr) = OblivionAttribute::from_av(av) {
+                    out.attribute_bonuses.push((attr, mag_u8));
+                }
+            }
+            b"FOSK" => {
+                if let Some(skill) = OblivionSkill::from_av(av) {
+                    out.skill_bonuses.push((skill, mag_u8));
+                }
+            }
+            b"WKFI" => out.weakness_to_fire = out.weakness_to_fire.saturating_add(mag_u8),
+            b"RSNW" => out.resist_normal_weapons = out.resist_normal_weapons.saturating_add(mag_u8),
+            b"RSDI" => out.resist_disease = out.resist_disease.saturating_add(mag_u8),
+            b"RSPA" => out.resist_paralysis = out.resist_paralysis.saturating_add(mag_u8),
+            b"SUDG" => out.base_sun_damage_per_sec += mag as f32,
+            _ => {}
         }
     }
+    if !has_vamp_effect {
+        return None;
+    }
+    Some(out)
+}
 
+/// Computes live diurnal sun damage (HP/sec) from a record-decoded `SUDG` base magnitude
+/// and loaded GMST sun-damage scalars [documented: UESP Oblivion:Vampirism].
+pub fn vampirism_sun_damage_per_sec(
+    base_sun_damage_per_sec: f32,
+    hour_0_to_24: f32,
+    is_exterior: bool,
+    in_oblivion_or_near_gate: bool,
+    sun_hidden_by_clouds: bool,
+    underwater: bool,
+    gmst: &OblivionGmstTable,
+) -> f32 {
+    if !base_sun_damage_per_sec.is_finite()
+        || base_sun_damage_per_sec <= 0.0
+        || !is_exterior
+        || in_oblivion_or_near_gate
+    {
+        return 0.0;
+    }
+    let hour = hour_0_to_24.rem_euclid(24.0);
+    if !(6.0..20.0).contains(&hour) {
+        return 0.0;
+    }
+    // Smooth diurnal curve: 1.0× at 6:00 & 20:00, rising to 2.0× at solar midday (13:00).
+    let dist_from_midday = (hour - 13.0).abs() / 7.0;
+    let midday_mult = 2.0 - dist_from_midday.clamp(0.0, 1.0);
+    // [documented: UESP CS fMagicSunDamageBaseDamage engine default = 1.0]
+    let mut dmg =
+        base_sun_damage_per_sec * midday_mult * gmst.float_or("fMagicSunDamageBaseDamage", 1.0);
+    if sun_hidden_by_clouds {
+        // [documented: UESP CS fMagicSunDamageSunHiddenScale engine default = 0.2]
+        dmg *= gmst.float_or("fMagicSunDamageSunHiddenScale", 0.2);
+    }
+    if underwater {
+        // [documented: UESP CS fMagicSunDamageWaterScale engine default = 0.2]
+        dmg *= gmst.float_or("fMagicSunDamageWaterScale", 0.2);
+    }
+    dmg.max(0.0)
+}
+
+impl VampirismStage {
     /// Stage reached upon sleeping/waiting after `hours_unfed` hours without feeding.
     pub const fn from_hours_unfed(hours_unfed: u32) -> Self {
         match hours_unfed {
@@ -2576,43 +2426,6 @@ impl VampirismStage {
             48..=71 => Self::Stage3,
             _ => Self::Stage4,
         }
-    }
-
-    /// Computes live sun damage (HP/sec) for this vampirism stage
-    /// [documented: UESP Oblivion:Vampirism]:
-    /// - Active outdoors from `6:00 AM` (`6.0`) to `8:00 PM` (`20.0`).
-    /// - Peaks at **`2.0×`** base damage at midday (`13:00`, e.g., `16 HP/s` at Stage 4).
-    /// - `0.0` indoors, at night, in Planes of Oblivion, or near open Oblivion Gates.
-    /// - Scaled by `fMagicSunDamageSunHiddenScale` (`0.2`) when overcast/cloudy and
-    ///   `fMagicSunDamageWaterScale` (`0.2`) when underwater.
-    pub fn sun_damage_per_sec(
-        self,
-        hour_0_to_24: f32,
-        is_exterior: bool,
-        in_oblivion_or_near_gate: bool,
-        sun_hidden_by_clouds: bool,
-        underwater: bool,
-        gmst: &OblivionGmstTable,
-    ) -> f32 {
-        let base = self.profile().base_sun_damage_per_sec;
-        if base <= 0.0 || !is_exterior || in_oblivion_or_near_gate {
-            return 0.0;
-        }
-        let hour = hour_0_to_24.rem_euclid(24.0);
-        if !(6.0..20.0).contains(&hour) {
-            return 0.0;
-        }
-        // Smooth diurnal curve: 1.0× at 6:00 & 20:00, rising to 2.0× at solar midday (13:00).
-        let dist_from_midday = (hour - 13.0).abs() / 7.0; // 0.0 at 13:00, 1.0 at 6:00/20:00
-        let midday_mult = 2.0 - dist_from_midday.clamp(0.0, 1.0);
-        let mut dmg = base * midday_mult * gmst.float_or("fMagicSunDamageBaseDamage", 1.0);
-        if sun_hidden_by_clouds {
-            dmg *= gmst.float_or("fMagicSunDamageSunHiddenScale", 0.2);
-        }
-        if underwater {
-            dmg *= gmst.float_or("fMagicSunDamageWaterScale", 0.2);
-        }
-        dmg.max(0.0)
     }
 
     /// Stage 4 (`100%`) vampires are refused dialogue by most NPCs unless `disposition == 100`.

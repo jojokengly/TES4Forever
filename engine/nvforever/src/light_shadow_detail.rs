@@ -248,7 +248,7 @@ fn soften(
         if *logged != (known.len(), with_fixture) && !known.is_empty() {
             *logged = (known.len(), with_fixture);
             let (lo, hi) = known.values().fold((f32::MAX, 0.0f32), |(lo, hi), (s, _)| (lo.min(*s), hi.max(*s)));
-            info!("light shadows: light sizes of {} lamps from {lo:.0} to {hi:.0} units, {with_fixture} by their fixture, the rest {SOFT_RADIUS}", known.len());
+            crate::__nvf_fast_log_info!("light shadows: light sizes of {} lamps from {lo:.0} to {hi:.0} units, {with_fixture} by their fixture, the rest {SOFT_RADIUS}", known.len());
         }
     }
     if hold.soft_size != sizes {
@@ -313,12 +313,12 @@ fn contact(
     if *logged != Some((on, count)) && (soft || logged.is_some()) {
         *logged = Some((on, count));
         match (soft, on) {
-            (true, true) => info!(
+            (true, true) => crate::__nvf_fast_log_info!(
                 "light shadows: soft edges (light size {SOFT_RADIUS}, explosions {BLAST_RADIUS}) and contact shadows on {count} lights ({} steps, thickness {}, length {})",
                 CONTACT.linear_steps, CONTACT.thickness, CONTACT.length
             ),
-            (true, false) => info!("light shadows: soft edges (light size {SOFT_RADIUS}, explosions {BLAST_RADIUS}); no contact shadows (only with TAA, FSR or DLSS)"),
-            _ => info!("light shadows: no soft edges or contact shadows"),
+            (true, false) => crate::__nvf_fast_log_info!("light shadows: soft edges (light size {SOFT_RADIUS}, explosions {BLAST_RADIUS}); no contact shadows (only with TAA, FSR or DLSS)"),
+            _ => crate::__nvf_fast_log_info!("light shadows: no soft edges or contact shadows"),
         }
     }
 }

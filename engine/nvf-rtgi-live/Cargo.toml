@@ -13,6 +13,7 @@ wgpu = { version = "30", default-features = false, features = ["std", "vulkan", 
 bytemuck = "1"
 # The entry's charge line (what the structures take, a triangle), in the renderer's log.
 tracing = "0.1"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 # The kernel's parse and validation; the version engine/vendor/naga patches.
 [dev-dependencies]

@@ -549,9 +549,9 @@ fn write_sidecars(dir: &Path, when: &str) {
         let rec = crate::reports::anomaly::dump_recorder(&dir.join(format!("recorder-{when}-{}.jsonl", std::process::id())));
         let snap = crate::reports::snapshot::dump(&dir.join(format!("snapshot-{when}-{}.json", std::process::id())));
         match (rec.is_ok(), snap.is_ok()) {
-            (true, true) => info!("reports: the flight recorder and world snapshot written beside the crash report"),
-            (true, false) => info!("reports: the flight recorder written beside the crash report (no world snapshot yet)"),
-            (false, true) => info!("reports: the world snapshot written beside the crash report (no flight recorder)"),
+            (true, true) => crate::__nvf_fast_log_info!("reports: the flight recorder and world snapshot written beside the crash report"),
+            (true, false) => crate::__nvf_fast_log_info!("reports: the flight recorder written beside the crash report (no world snapshot yet)"),
+            (false, true) => crate::__nvf_fast_log_info!("reports: the world snapshot written beside the crash report (no flight recorder)"),
             (false, false) => {}
         }
     }
@@ -567,8 +567,8 @@ pub fn test_device_lost(time: Res<Time>, device: Option<Res<bevy::render::render
     let (Some(secs), Some(device)) = (wanted, device) else { return };
     if time.elapsed_secs() >= secs {
         *at = Some(None);
-        warn!("test aid: destroying the graphics device (NVF_PLAY_TEST_DEVICE_LOST)");
-        error!("{LOST_LINE} Destroyed by the test aid NVF_PLAY_TEST_DEVICE_LOST");
+        crate::__nvf_fast_log_warn!("test aid: destroying the graphics device (NVF_PLAY_TEST_DEVICE_LOST)");
+        crate::__nvf_fast_log_error!("{LOST_LINE} Destroyed by the test aid NVF_PLAY_TEST_DEVICE_LOST");
         device.wgpu_device().destroy();
     }
 }
@@ -913,7 +913,7 @@ fn set_hook() {
         if nvf_assets::guard::in_guard() {
             let message = nvf_assets::guard::message(info.payload());
             let location = info.location().map_or_else(|| "unknown".to_string(), |l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
-            warn!("a broken file panicked while loading at {location}: {message}; that file is skipped");
+            crate::__nvf_fast_log_warn!("a broken file panicked while loading at {location}: {message}; that file is skipped");
             return;
         }
         let thread = std::thread::current();
@@ -938,7 +938,7 @@ fn set_hook() {
                     std::thread::park();
                 }
             }
-            error!("render: the graphics device was lost ({what}); the panic below is its consequence and the game stops");
+            crate::__nvf_fast_log_error!("render: the graphics device was lost ({what}); the panic below is its consequence and the game stops");
         }
         let text = match &lost {
             Some(what) => {
@@ -954,10 +954,10 @@ fn set_hook() {
         });
         let place = if place.is_empty() { "not known yet" } else { place.as_str() };
         match &written {
-            Some((Ok(true), p)) => error!("panic on thread '{thread}' at {location}: {message}; where: {place}; crash report written to {}", p.display()),
-            Some((Ok(false), p)) => error!("panic on thread '{thread}' at {location}: {message}; where: {place}; earlier crash report preserved at {}", p.display()),
-            Some((Err(e), p)) => error!("panic on thread '{thread}' at {location}: {message}; the crash report could not be written to {}: {e}", p.display()),
-            None => error!("panic on thread '{thread}' at {location}: {message} (no logs folder for a crash report)"),
+            Some((Ok(true), p)) => crate::__nvf_fast_log_error!("panic on thread '{thread}' at {location}: {message}; where: {place}; crash report written to {}", p.display()),
+            Some((Ok(false), p)) => crate::__nvf_fast_log_error!("panic on thread '{thread}' at {location}: {message}; where: {place}; earlier crash report preserved at {}", p.display()),
+            Some((Err(e), p)) => crate::__nvf_fast_log_error!("panic on thread '{thread}' at {location}: {message}; the crash report could not be written to {}: {e}", p.display()),
+            None => crate::__nvf_fast_log_error!("panic on thread '{thread}' at {location}: {message} (no logs folder for a crash report)"),
         }
         crate::events_log::flush();
         // The queued lines, this panic's among them, written before the console's panic
@@ -1015,9 +1015,9 @@ fn write_gpu_report(message: &str, detail: &str) {
     let when = stamp(now_secs());
     let path = dir.join(format!("crash-{when}-{}.txt", std::process::id()));
     match write_panic_report(&path, &text, || write_sidecars(dir, &when)) {
-        Ok(true) => error!("render: crash report written to {}", path.display()),
-        Ok(false) => error!("render: earlier crash report preserved at {}", path.display()),
-        Err(e) => error!("render: the crash report could not be written to {}: {e}", path.display()),
+        Ok(true) => crate::__nvf_fast_log_error!("render: crash report written to {}", path.display()),
+        Ok(false) => crate::__nvf_fast_log_error!("render: earlier crash report preserved at {}", path.display()),
+        Err(e) => crate::__nvf_fast_log_error!("render: the crash report could not be written to {}: {e}", path.display()),
     }
 }
 
@@ -1026,23 +1026,23 @@ pub fn report_start(mut commands: Commands) {
     // After Bevy's own console handler, so that it is called first (run_end.rs).
     crate::run_end::console_handler();
     match run_log_path() {
-        Some(p) => info!("run log: {}", p.display()),
-        None => info!("run log: none"),
+        Some(p) => crate::__nvf_fast_log_info!("run log: {}", p.display()),
+        None => crate::__nvf_fast_log_info!("run log: none"),
     }
     if let Some(p) = crate::events_log::path() {
-        info!("events log: {}", p.display());
+        crate::__nvf_fast_log_info!("events log: {}", p.display());
     }
     if let Some(Some((p, exit))) = UNCLEAN.get() {
-        warn!("run log: the previous run did not end normally and left no crash report (a native crash, or the process was ended): {}", p.display());
+        crate::__nvf_fast_log_warn!("run log: the previous run did not end normally and left no crash report (a native crash, or the process was ended): {}", p.display());
         match exit {
-            Some(e) => warn!("run log: the previous run's process ended with exit code {e}"),
-            None => warn!("run log: the previous run's exit code was not recorded"),
+            Some(e) => crate::__nvf_fast_log_warn!("run log: the previous run's process ended with exit code {e}"),
+            None => crate::__nvf_fast_log_warn!("run log: the previous run's exit code was not recorded"),
         }
         if let Some(Some(why)) = OUTSIDE.get() {
-            warn!("run log: the previous run was ended from outside: {why}");
+            crate::__nvf_fast_log_warn!("run log: the previous run was ended from outside: {why}");
         }
         if let Some(Some(said)) = OVERLAY.get() {
-            warn!("run log: the previous run crashed inside an overlay another program puts into the game: {said}");
+            crate::__nvf_fast_log_warn!("run log: the previous run crashed inside an overlay another program puts into the game: {said}");
         }
     }
     commands.insert_resource(bevy::render::error_handler::RenderErrorHandler(render_error));
@@ -1102,11 +1102,11 @@ fn render_error(error: &bevy::render::error_handler::RenderError, main: &mut Wor
     if matches!(error.ty, ErrorType::Validation) {
         let n = SEEN.fetch_add(1, Ordering::Relaxed) + 1;
         if n <= VALIDATION_ERRORS_LET_THROUGH {
-            warn!("render: GPU validation error {n} of {VALIDATION_ERRORS_LET_THROUGH} let through (most likely a broken file): {}", error.description);
+            crate::__nvf_fast_log_warn!("render: GPU validation error {n} of {VALIDATION_ERRORS_LET_THROUGH} let through (most likely a broken file): {}", error.description);
             return RenderErrorPolicy::Ignore;
         }
     }
-    error!("render: {:?} GPU error, the game stops: {}", error.ty, error.description);
+    crate::__nvf_fast_log_error!("render: {:?} GPU error, the game stops: {}", error.ty, error.description);
     #[cfg(target_os = "android")]
     if let Some(reason) = android_gpu_reason(&error.ty, &LOST_ENDING) {
         if matches!(error.ty, ErrorType::DeviceLost) {
@@ -1187,9 +1187,9 @@ pub fn place_text_suffix() -> String {
 pub fn report_exit(mut exit: MessageReader<AppExit>) {
     if exit.read().next().is_some() {
         if let Some(n) = crate::events_log::flush() {
-            info!("events log: {n} events written");
+            crate::__nvf_fast_log_info!("events log: {n} events written");
         }
-        info!("{CLEAN_EXIT}");
+        crate::__nvf_fast_log_info!("{CLEAN_EXIT}");
         crate::events_log::flush();
     }
 }

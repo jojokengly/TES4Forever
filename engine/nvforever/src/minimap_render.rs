@@ -149,12 +149,12 @@ fn resolve_texture_size(data: Option<&nvf_assets::GameData>) -> u32 {
     };
     match parse_texture_size(&bytes) {
         IniTextureSize::Value(size) => {
-            info!("modern minimap: textureSize={size} from {INI_PATH}");
+            crate::__nvf_fast_log_info!("modern minimap: textureSize={size} from {INI_PATH}");
             size
         }
         IniTextureSize::Absent => DEFAULT_SIZE,
         IniTextureSize::Invalid => {
-            warn!("modern minimap: {INI_PATH} has invalid [General] textureSize; using {DEFAULT_SIZE}");
+            crate::__nvf_fast_log_warn!("modern minimap: {INI_PATH} has invalid [General] textureSize; using {DEFAULT_SIZE}");
             DEFAULT_SIZE
         }
     }
@@ -255,7 +255,7 @@ fn update(
         // Once per change of place, size or visibility, in whole units and pixels.
         let line = placement(&rt.game.ui_tree, window.height(), nvf_play::interface::ui_scale()).map(|p| format!("{p} in a {:.0} x {:.0} window", window.width(), window.height()));
         if line.is_some() && *told != line {
-            info!("{}", line.as_deref().unwrap_or_default());
+            crate::__nvf_fast_log_info!("{}", line.as_deref().unwrap_or_default());
             *told = line;
         }
     }
@@ -273,7 +273,7 @@ fn update(
     *gt = GlobalTransform::from(place);
     *proj = Projection::Orthographic(view);
     if !cam.is_active {
-        info!("modern minimap: map picture rendered round ({:.0}, {:.0}), {:.0} units each way", r.centre[0], r.centre[1], r.half);
+        crate::__nvf_fast_log_info!("modern minimap: map picture rendered round ({:.0}, {:.0}), {:.0} units each way", r.centre[0], r.centre[1], r.half);
     }
     cam.is_active = true;
     let name = publish_image(&mut runtime, &image);

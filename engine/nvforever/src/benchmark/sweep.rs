@@ -17,73 +17,10 @@ use nvf_play::settings_layout::{Rule, Section};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
-/// `--benchmark-sweep`'s run.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Mode {
-    /// One scene; each switch flipped, each list's first and last other choice, each
-    /// slider's ends; the rows that need a restart are listed, not measured.
-    #[default]
-    Short,
-    /// Four scenes, two passes; every other choice of every list, five points across each
-    /// slider, and the rows that need a restart in processes of their own.
-    Long,
-}
+pub(crate) use nvf_cli::{SweepBaseline as Baseline, SweepMode as Mode};
 
-impl Mode {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Mode::Short => "short",
-            Mode::Long => "long",
-        }
-    }
 
-    /// The stock scenes the run measures [design, #5229].
-    pub(crate) fn scenes(self) -> &'static [&'static str] {
-        match self {
-            Mode::Short => &["goodsprings-day"],
-            Mode::Long => &["goodsprings-day", "strip-night", "saloon-interior", "hoover-vista"],
-        }
-    }
 
-    /// How many times the run goes over its variants: the long run twice, in opposite order.
-    fn passes(self) -> usize {
-        match self {
-            Mode::Short => 1,
-            Mode::Long => 2,
-        }
-    }
-}
-
-/// `--benchmark-sweep-baseline`: the values the variants change from.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
-pub(crate) enum Baseline {
-    /// A fresh install's: the preset and the command line, no INI read; comparable across
-    /// machines (#5197's tables).
-    #[default]
-    Defaults,
-    /// The Graphics and Display rows of the player's `TES4Forever.ini`, only read, as
-    /// `--benchmark-settings stored` reads them: the player's own question.
-    Stored,
-}
-
-impl Baseline {
-    /// The option's own word, as the report records it.
-    pub(crate) fn id(self) -> &'static str {
-        match self {
-            Baseline::Defaults => "defaults",
-            Baseline::Stored => "stored",
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Baseline::Defaults => "defaults (a fresh install's)",
-            Baseline::Stored => "stored (TES4Forever.ini, read only)",
-        }
-    }
-}
 
 /// What the sweep's engine process is asked for (the job's `sweep`).
 #[derive(Resource, Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]

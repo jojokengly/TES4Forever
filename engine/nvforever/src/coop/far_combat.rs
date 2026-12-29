@@ -182,7 +182,7 @@ pub(super) fn far_fights(
                 match near.and_then(|g| game.far_fight_starts(me, g.1, dist(g.3)).map(|why| (g, why))) {
                     Some((g, why)) => {
                         game.start_combat(me, g.1);
-                        info!("hostility: {me} against player {}: {why}", g.0 + 1);
+                        crate::__nvf_fast_log_info!("hostility: {me} against player {}: {why}", g.0 + 1);
                         Some(g)
                     }
                     None => None,
@@ -206,7 +206,7 @@ pub(super) fn far_fights(
             let weapon = sim.world.equipment(me).unwrap_or_default().into_iter().find(|w| combat.forms.weapons.contains_key(w));
             let gun = weapon.is_some_and(|w| combat.forms.weapons.get(&w).is_some_and(|ws| crate::npc_combat::is_gun(&combat, ws, w)));
             let own = if weapon.is_none() { game.creature_attack(me).map_or("fists".to_string(), |c| format!("its own attack ({} damage)", c.0)) } else { String::new() };
-            info!("co-op far fights: {me} fights player {} away from the host, with {}", pid + 1, weapon.map_or(own, |w| w.to_string()));
+            crate::__nvf_fast_log_info!("co-op far fights: {me} fights player {} away from the host, with {}", pid + 1, weapon.map_or(own, |w| w.to_string()));
             FarFighter { weapon, gun, next: now, target_player: pid, distance: 0.0, blocked_logged: false }
         });
         f.target_player = pid;
@@ -241,7 +241,7 @@ pub(super) fn far_fights(
                 far.blocked += 1;
                 if !f.blocked_logged {
                     f.blocked_logged = true;
-                    info!("co-op far fights: {me} holds its attack on player {}: the land is between them ({:.0} units, feet z {:.0} and {:.0})", pid + 1, d, feet[2], tfeet[2]);
+                    crate::__nvf_fast_log_info!("co-op far fights: {me} holds its attack on player {}: the land is between them ({:.0} units, feet z {:.0} and {:.0})", pid + 1, d, feet[2], tfeet[2]);
                 }
                 continue;
             }
@@ -269,7 +269,7 @@ pub(super) fn far_fights(
         far.last_log = now;
         let mut each: Vec<String> = far.fighters.iter().map(|(r, f)| format!("{:#010X} {:.0} away", r, f.distance)).collect();
         each.sort();
-        info!("co-op far fights: {} actors fighting guests away from the host; {} hits, {} misses, {} held by the land so far; {}", far.fighters.len(), far.hits, far.misses, far.blocked, each.join(", "));
+        crate::__nvf_fast_log_info!("co-op far fights: {} actors fighting guests away from the host; {} hits, {} misses, {} held by the land so far; {}", far.fighters.len(), far.hits, far.misses, far.blocked, each.join(", "));
     }
 }
 

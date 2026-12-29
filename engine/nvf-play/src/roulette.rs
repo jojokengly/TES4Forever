@@ -260,7 +260,7 @@ impl Plugin for RoulettePlugin {
         let steps = match std::env::var("NVF_PLAY_TEST_ROULETTE").map(|v| parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_ROULETTE: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_ROULETTE: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
@@ -306,11 +306,11 @@ fn run_aid(
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     aid.steps.retain(|(t, _)| *t > now);
     for (_, step) in due {
-        info!("test aid NVF_PLAY_TEST_ROULETTE: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_ROULETTE: {step:?}");
         match step {
             AidStep::Open(c) => {
                 let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else {
-                    warn!("roulette: scripts are not running; the test aid cannot open the table");
+                    crate::__nvf_fast_log_warn!("roulette: scripts are not running; the test aid cannot open the table");
                     continue;
                 };
                 rt.game.roulette_requests.push(rules::RouletteRequest { casino: FormId(c), min_bet: 1, max_bet: 200, max_winnings: 0, table: None });
@@ -319,10 +319,10 @@ fn run_aid(
                 let chip = script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| fnv_game::casino::chip(&rt.game, FormId(c)));
                 match chip {
                     Some(chip) if n > 0 => match sim.world.add_item(FormId::PLAYER_REF, chip, n as i32) {
-                        Ok(_) => info!("roulette: the player is given {n} chips {chip} ({} carried)", carried(&sim, chip)),
-                        Err(e) => warn!("roulette: chips not given: {e:?}"),
+                        Ok(_) => crate::__nvf_fast_log_info!("roulette: the player is given {n} chips {chip} ({} carried)", carried(&sim, chip)),
+                        Err(e) => crate::__nvf_fast_log_warn!("roulette: chips not given: {e:?}"),
                     },
-                    _ => warn!("roulette: no chip for casino {c:08X} ({} casinos known)", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.data.casinos.len())),
+                    _ => crate::__nvf_fast_log_warn!("roulette: no chip for casino {c:08X} ({} casinos known)", script.as_ref().and_then(|s| s.rt.as_ref()).map_or(0, |rt| rt.game.data.casinos.len())),
                 }
             }
             AidStep::Seed(s) => aid.seed = Some(s),
@@ -368,14 +368,14 @@ fn open(
     // A request made while another menu closes waits for the world a moment [design].
     if *state.get() != PlayState::Playing || screen.0.is_some() || paused.0 {
         if now - since > REQUEST_WAIT {
-            info!("roulette: request for {} dropped, the player is not in the world", asked.casino);
+            crate::__nvf_fast_log_info!("roulette: request for {} dropped, the player is not in the world", asked.casino);
             *waiting = None;
         }
         return;
     }
     *waiting = None;
     let Some(def) = rt.game.data.casinos.get(&asked.casino).cloned() else {
-        warn!("roulette: {} is not a casino", asked.casino);
+        crate::__nvf_fast_log_warn!("roulette: {} is not a casino", asked.casino);
         return;
     };
     let max = casino::max_winnings(&rt.game, asked.casino, asked.max_winnings);
@@ -385,7 +385,7 @@ fn open(
     if let Err(why) = casino::opening(&rt.game, asked.casino, chips, max) {
         stats.refused += 1;
         let line = casino::closed_line(why, &def.name);
-        info!("roulette: {} {} refused ({why:?}, {chips} chips): on screen: {line:?}", asked.casino, def.name);
+        crate::__nvf_fast_log_info!("roulette: {} {} refused ({why:?}, {chips} chips): on screen: {line:?}", asked.casino, def.name);
         if let Some(c) = corner.as_deref_mut() {
             c.push(line.into());
         }
@@ -397,7 +397,7 @@ fn open(
     let earnings = rt.game.player.casino_earnings.get(&asked.casino).copied().unwrap_or(0);
     rt.game.open_menu(MENU_ROULETTE);
     let help = rules::first_help(&mut rt.game).map(|(title, text)| Help::new(&rt.game, title, &text, &bindings));
-    info!(
+    crate::__nvf_fast_log_info!(
         "roulette: open {} ({}): bets {} to {}, {chips} chips carried, earnings {earnings} of {max}, table {}{}",
         def.name,
         asked.casino,
@@ -408,11 +408,11 @@ fn open(
     );
     let bet = table.clamp_bet(5);
     let luck_tilt = crate::script::with_world(rt, &mut sim, |rt| fnv_game::casino::player_luck_tilt(&mut rt.game));
-    info!("roulette: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
+    crate::__nvf_fast_log_info!("roulette: Luck tilt {luck_tilt:+.2} (casino-luck.md)");
     let table_ref = world_table(&sim, play.as_deref(), asked.table, def.roulette_model.as_deref(), "roulette");
     match table_ref {
-        Some(t) => info!("roulette: at the table {t} in the world (asked by {:?})", asked.table),
-        None => info!("roulette: no table of {} near in the world; the menu draws its table alone", def.roulette_model.as_deref().unwrap_or("(no model)")),
+        Some(t) => crate::__nvf_fast_log_info!("roulette: at the table {t} in the world (asked by {:?})", asked.table),
+        None => crate::__nvf_fast_log_info!("roulette: no table of {} near in the world; the menu draws its table alone", def.roulette_model.as_deref().unwrap_or("(no model)")),
     }
     screen.0 = Some(Session {
         casino: asked.casino,
@@ -631,13 +631,13 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
         match cmd.clone() {
             RouletteInput::CloseHelp => {
                 if s.help.take().is_some() {
-                    info!("roulette: help message closed");
+                    crate::__nvf_fast_log_info!("roulette: help message closed");
                 }
             }
             _ if s.help.is_some() => {}
             RouletteInput::Exit => {
                 if s.phase == Phase::Betting {
-                    info!("roulette: closed (the player left; {} chips on the table taken back)", s.table.total());
+                    crate::__nvf_fast_log_info!("roulette: closed (the player left; {} chips on the table taken back)", s.table.total());
                     next.set(PlayState::Playing);
                 }
             }
@@ -665,19 +665,19 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
             RouletteInput::Place => match s.table.place(&s.cursor.clone(), s.bet, s.chips) {
                 Ok(on) => {
                     stats.placed += 1;
-                    info!("roulette: {} on {} ({}): {on} there, {} on the table", s.bet, s.cursor, rules::spot(&s.cursor).map(|x| x.label()).unwrap_or_default(), s.table.total());
+                    crate::__nvf_fast_log_info!("roulette: {} on {} ({}): {on} there, {} on the table", s.bet, s.cursor, rules::spot(&s.cursor).map(|x| x.label()).unwrap_or_default(), s.table.total());
                     play(sounds::VALID);
                 }
                 Err(r) => {
                     stats.refused_bets += 1;
-                    info!("roulette: {} on {} refused: {r:?}", s.bet, s.cursor);
+                    crate::__nvf_fast_log_info!("roulette: {} on {} refused: {r:?}", s.bet, s.cursor);
                     s.status = Some([refusal_line(r).into(), String::new()]);
                     play(sounds::INVALID);
                 }
             },
             RouletteInput::Remove => match s.table.remove(&s.cursor.clone()) {
                 Ok(back) => {
-                    info!("roulette: the bet on {} taken back ({back}), {} on the table", s.cursor, s.table.total());
+                    crate::__nvf_fast_log_info!("roulette: the bet on {} taken back ({back}), {} on the table", s.cursor, s.table.total());
                     play(sounds::DECREASE);
                 }
                 Err(_) => play(sounds::INVALID),
@@ -691,7 +691,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                 // The chips staked leave the inventory as the wheel turns.
                 let staked = s.table.total();
                 if let Err(e) = sim.world.remove_item(FormId::PLAYER_REF, s.chip, staked as i32) {
-                    warn!("roulette: the stake of {staked} chips not taken: {e:?}");
+                    crate::__nvf_fast_log_warn!("roulette: the stake of {staked} chips not taken: {e:?}");
                     continue;
                 }
                 let pocket = s.forced.take().unwrap_or_else(|| rules::spin_with_luck(&mut s.rng, &s.table, s.luck_tilt));
@@ -700,7 +700,7 @@ fn apply(mut input: MessageReader<RouletteInput>, mut screen: ResMut<RouletteScr
                 s.status = None;
                 s.phase = Phase::Spinning { since: now, clip, pocket };
                 stats.spins += 1;
-                info!("roulette: spin (Spin_{clip}): {staked} chips on {} bets; the ball will stop in {}", s.table.bets.len(), rules::pocket_name(pocket));
+                crate::__nvf_fast_log_info!("roulette: spin (Spin_{clip}): {staked} chips on {} bets; the ball will stop in {}", s.table.bets.len(), rules::pocket_name(pocket));
                 play(sounds::SPIN);
             }
         }
@@ -720,7 +720,7 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
             let back: u32 = paid.iter().map(|p| p.back).sum();
             if back > 0 {
                 if let Err(e) = sim.world.add_item(FormId::PLAYER_REF, s.chip, back as i32) {
-                    warn!("roulette: winnings of {back} chips not given: {e:?}");
+                    crate::__nvf_fast_log_warn!("roulette: winnings of {back} chips not given: {e:?}");
                 }
                 sounds.write(PlaySound { sound: sounds::WIN, at: None });
             }
@@ -745,7 +745,7 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
                 0 if back > 0 => tr("You break even.").to_string(),
                 n => trf("You lose {n} chips.", &[("n", &-n)]),
             };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "roulette: the ball stops in {name}: {} of {} bets win, {back} chips back of {staked}, net {net}; earnings {} of {} (level {}){}",
                 paid.iter().filter(|p| p.back > 0).count(),
                 paid.len(),
@@ -762,14 +762,14 @@ fn step(time: AidTime, mut screen: ResMut<RouletteScreen>, mut next: ResMut<Next
         }
         Phase::Paid { until, .. } if now >= until => {
             if s.banned {
-                info!("roulette: closed (banned at {})", s.casino_name);
+                crate::__nvf_fast_log_info!("roulette: closed (banned at {})", s.casino_name);
                 next.set(PlayState::Playing);
                 return;
             }
             s.phase = Phase::Betting;
             s.bet = s.table.clamp_bet(s.bet.min(s.chips.max(1)));
             if s.chips == 0 {
-                info!("roulette: closed (no chips left)");
+                crate::__nvf_fast_log_info!("roulette: closed (no chips left)");
                 next.set(PlayState::Playing);
             }
         }
@@ -793,7 +793,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<RouletteStats>) {
         return;
     }
     let s = &*stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "roulette summary: {} asked, {} opened ({} refused); {} bets placed, {} refused; {} spins, {} chips won, {} lost; {} bans",
         s.asked, s.opened, s.refused, s.placed, s.refused_bets, s.spins, s.won, s.lost, s.bans
     );

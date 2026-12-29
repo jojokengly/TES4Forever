@@ -219,6 +219,11 @@ impl PadResolver {
 
     /// One frame: the bindings in use, each button's state, the seconds since the last frame.
     pub fn step(&mut self, binds: &[(Control, PadBinding)], timing: Timing, button: impl Fn(GamepadButton) -> ButtonNow, dt: f32) {
+        self.step_dyn(binds, timing, &button, dt);
+    }
+
+    #[inline(never)]
+    fn step_dyn(&mut self, binds: &[(Control, PadBinding)], timing: Timing, button: &dyn Fn(GamepadButton) -> ButtonNow, dt: f32) {
         let roles = roles(binds);
         let mut down: Vec<Control> = Vec::new();
         // Combos fired this frame used their modifiers: noted after the loop.
@@ -391,7 +396,7 @@ pub(crate) fn resolve(bindings: Option<Res<crate::bindings::Bindings>>, pads: su
         if let Some(v) = r.get(c) {
             if v.pressed && !was {
                 if let Some(pb) = b.pad_binding(c) {
-                    info!("pad: {} by {}", crate::bindings::Bindings::name(c), pb.ini_text(""));
+                    crate::__nvf_fast_log_info!("pad: {} by {}", crate::bindings::Bindings::name(c), pb.ini_text(""));
                 }
             }
         }

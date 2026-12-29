@@ -14,14 +14,11 @@ use std::time::{Duration, Instant};
 const TICK: Duration = Duration::from_nanos(16_666_667);
 const DRAW_INTERVAL: Duration = Duration::from_nanos(66_666_667);
 pub const FRAME_CAP: u32 = 60;
-const MAX_SPEED: u32 = 24;
+#[cfg(test)]
+pub use nvf_cli::PILOT_MAX_SPEED as MAX_SPEED;
 
-pub fn parse_speed(text: &str) -> Result<f64, String> {
-    text.parse::<f64>()
-        .ok()
-        .filter(|speed| (1.0..=f64::from(MAX_SPEED)).contains(speed))
-        .ok_or_else(|| format!("pilot speed must be a number from 1 to {MAX_SPEED}"))
-}
+#[cfg(test)]
+pub use nvf_cli::parse_pilot_speed as parse_speed;
 
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct PilotFrame;

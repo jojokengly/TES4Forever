@@ -63,7 +63,7 @@ fn hold(
         }
     }
     if n > 0 {
-        info!("main menu: 3D view off ({n} cameras)");
+        crate::__nvf_fast_log_info!("main menu: 3D view off ({n} cameras)");
     }
 }
 
@@ -89,7 +89,7 @@ fn release(
         commands.entity(e).remove::<MenuHeld>();
         n += 1;
     }
-    info!("main menu: 3D view on again ({n} cameras)");
+    crate::__nvf_fast_log_info!("main menu: 3D view on again ({n} cameras)");
 }
 
 pub struct MenuViewPlugin;

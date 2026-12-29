@@ -2,6 +2,8 @@
   "schema": "fnv.script.oblivion_overrides/1",
   "note": "Oblivion (TES4) OBScript opcode, Begin-block, and CTDA overlays kept separate from schemas/script/functions.json so FNV/TTW slots remain unchanged.",
   "begin_blocks": [
+    { "code": "0x001A", "block": "OnTriggerActor" },
+    { "code": "0x001B", "block": "OnTriggerMob" },
     { "code": "0x000D", "block": "OnAlarm", "note": "34 vanilla blocks; collides with xNVSE Begin Function" }
   ],
   "functions": [
@@ -263,6 +265,7 @@
     {
       "opcode": "0x10C7",
       "name": "GetPCFactionAttack",
+      "condition_index": 199,
       "params": ["value"],
       "trailer": []
     },
@@ -666,6 +669,7 @@
     "190": [],
     "195": ["ptFaction"],
     "197": ["ptFaction"],
+    "199": ["ptFaction"],
     "224": ["ptBirthsign"],
     "225": [],
     "228": ["ptClass"],

@@ -278,7 +278,7 @@ fn watch(world: &mut World) {
         Place::Game { no_save: None } => world.get_resource::<crate::save::SaveConfig>().map(super::new_save_name),
         _ => None,
     };
-    info!("restart prompt: asked ({})", keys.join(", "));
+    crate::__nvf_fast_log_info!("restart prompt: asked ({})", keys.join(", "));
     let choices = choices(&place);
     let mut p = world.resource_mut::<Prompt>();
     p.stage = Stage::Asking { place, choices, selected: 0, rows, new_save, failed: None };
@@ -295,7 +295,7 @@ fn take(world: &mut World, choice: Choice) {
         fnv_save::check_manual_name(&name).map_err(|e| e.to_string())?;
         cfg.path_of(&name).map(|path| (name, path))
     });
-    info!("restart prompt: {choice:?}");
+    crate::__nvf_fast_log_info!("restart prompt: {choice:?}");
     match outcome(choice, &place, new_save) {
         Ok(Outcome::Nothing) => {
             let now = snapshot(world);
@@ -309,7 +309,7 @@ fn take(world: &mut World, choice: Choice) {
             close(&mut world.resource_mut::<Prompt>());
         }
         Ok(Outcome::SaveThenLoad { name, path }) => {
-            info!("restart prompt: saving as {name:?} before the restart");
+            crate::__nvf_fast_log_info!("restart prompt: saving as {name:?} before the restart");
             world.write_message(crate::save::SaveRequest { name, kind: fnv_save::SaveKind::Manual });
             let mut p = world.resource_mut::<Prompt>();
             let rows = match std::mem::take(&mut p.stage) {
@@ -325,7 +325,7 @@ fn take(world: &mut World, choice: Choice) {
 
 /// The save did not happen: the question stays, without the save.
 fn failed(p: &mut Prompt, why: String) {
-    warn!("restart prompt: the save failed: {why}");
+    crate::__nvf_fast_log_warn!("restart prompt: the save failed: {why}");
     let failed = Some(why.clone());
     let place = Place::Game { no_save: Some(why) };
     let rows = match std::mem::take(&mut p.stage) {
@@ -400,7 +400,7 @@ fn follow_save(mut done: MessageReader<crate::save::SaveDone>, mut p: ResMut<Pro
     let Some(d) = done.read().filter(|d| d.path == path).last().cloned() else { return };
     match d.result {
         Ok(()) => {
-            info!("restart prompt: saved {}; loading it in a new run", path.display());
+            crate::__nvf_fast_log_info!("restart prompt: saved {}; loading it in a new run", path.display());
             loads.write(crate::save::LoadRequest { path });
             close(&mut p);
         }

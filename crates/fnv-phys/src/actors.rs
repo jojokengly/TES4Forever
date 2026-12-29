@@ -95,6 +95,58 @@ impl PartCapsule {
     }
 }
 
+/// An oriented hit box in game units, centered at `center` with strictly positive
+/// `half_extents` and unit-length quaternion `rotation` in `[x, y, z, w]` order
+/// (matching `glam` / `rapier3d`). Used for creature `BSBound` spell volumes without
+/// altering vertical capsule `HitVolume` callers.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize)]
+pub struct HitBox {
+    pub center: [f32; 3],
+    pub half_extents: [f32; 3],
+    /// Rotation quaternion in `[x, y, z, w]` order.
+    pub rotation: [f32; 4],
+    pub dead: bool,
+}
+
+impl HitBox {
+    fn layer(&self) -> u8 {
+        if self.dead {
+            layers::DEAD_BIP
+        } else {
+            layers::BIPED
+        }
+    }
+
+    /// Normalize the `[x, y, z, w]` quaternion if all components are finite and non-zero.
+    pub fn normalized_rotation(&self) -> Option<[f32; 4]> {
+        if !self.rotation.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let q = self.rotation;
+        let norm_sq = q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3];
+        if !norm_sq.is_finite() || norm_sq <= 1e-12 {
+            return None;
+        }
+        let inv = norm_sq.sqrt().recip();
+        Some([q[0] * inv, q[1] * inv, q[2] * inv, q[3] * inv])
+    }
+
+    /// Whether center, half-extents (strictly positive), and `[x, y, z, w]` rotation are valid.
+    pub fn is_finite(&self) -> bool {
+        self.center.iter().all(|v| v.is_finite())
+            && self.half_extents.iter().all(|v| v.is_finite() && *v > 0.0)
+            && self.normalized_rotation().is_some()
+    }
+}
+
+/// Whether two hit boxes are the same to the bit.
+fn same_box(a: &HitBox, b: &HitBox) -> bool {
+    a.center.map(f32::to_bits) == b.center.map(f32::to_bits)
+        && a.half_extents.map(f32::to_bits) == b.half_extents.map(f32::to_bits)
+        && a.rotation.map(f32::to_bits) == b.rotation.map(f32::to_bits)
+        && a.dead == b.dead
+}
+
 /// The part index of a whole-actor capsule.
 pub const WHOLE: u8 = u8::MAX;
 
@@ -103,11 +155,15 @@ pub const WHOLE: u8 = u8::MAX;
 pub(crate) struct ActorBody {
     body: RigidBodyHandle,
     volume: HitVolume,
+    /// Present only for oriented box actors set via [`PhysWorld::set_actor_box`].
+    /// When `Some`, [`PhysWorld::actor_volume`] returns `None`.
+    box_volume: Option<HitBox>,
     /// (collider, part, half segment length, radius); one with [`WHOLE`] for the single
-    /// capsule.
+    /// capsule or box.
     colliders: Vec<(ColliderHandle, u8, f32, f32)>,
     /// The part capsules of the last [`PhysWorld::set_actor_parts`] that wrote them (empty
-    /// after [`PhysWorld::set_actor_volume`]): a call with bit-identical ones writes nothing.
+    /// after [`PhysWorld::set_actor_volume`] or [`PhysWorld::set_actor_box`]): a call with
+    /// bit-identical ones writes nothing.
     parts: Vec<PartCapsule>,
     /// Its colliders belong to no body ([`PhysWorld::set_standalone_hit_volumes`] when the
     /// actor's body was made).
@@ -145,14 +201,16 @@ impl PhysWorld {
         let owner = Owner::Actor { form_id, layer: v.layer(), part: WHOLE };
         let body = self.insert_body(RigidBodyBuilder::kinematic_position_based().translation(f).user_data(owner.encode()));
         let standalone = self.standalone_hit_volumes;
-        self.actors.insert(form_id, ActorBody { body, volume: v, colliders: Vec::new(), parts: Vec::new(), standalone });
+        self.actors.insert(form_id, ActorBody { body, volume: v, box_volume: None, colliders: Vec::new(), parts: Vec::new(), standalone });
         body
     }
 
-    /// Replace an actor's colliders when their number or parts differ from `want`.
+    /// Replace an actor's colliders when their number, parts, or capsule/box kind differ.
     fn ensure_colliders(&mut self, form_id: u32, want: &[(u8, f32, f32)]) {
         let Some(a) = self.actors.get(&form_id) else { return };
-        let same = a.colliders.len() == want.len() && a.colliders.iter().zip(want).all(|(c, w)| c.1 == w.0);
+        let same = a.box_volume.is_none()
+            && a.colliders.len() == want.len()
+            && a.colliders.iter().zip(want).all(|(c, w)| c.1 == w.0);
         if same {
             return;
         }
@@ -185,26 +243,30 @@ impl PhysWorld {
     }
 
     /// Add the single hit capsule of actor reference `form_id`, or move and resize it
-    /// (nothing changes when `v` is what it already is).
+    /// (nothing changes when `v` is what it already is). Clears any prior oriented box.
     pub fn set_actor_volume(&mut self, form_id: u32, v: HitVolume) {
         // A non-finite volume is ignored: the actor keeps the one it had (or none).
         if !v.is_finite() {
             return;
         }
-        if self.actors.get(&form_id).is_some_and(|a| a.volume == v && a.colliders.len() == 1 && a.colliders[0].1 == WHOLE) {
+        if self.actors.get(&form_id).is_some_and(|a| a.box_volume.is_none() && a.parts.is_empty() && same_volume(&a.volume, &v) && a.colliders.len() == 1 && a.colliders[0].1 == WHOLE) {
             self.count_hitvol_writes(0, 1);
             return;
         }
         let k = self.k;
         let radius = v.radius.max(1.0);
         let half = (v.height.max(2.0 * radius) / 2.0 - radius).max(0.0);
-        self.actor_body(form_id, v);
+        let body_handle = self.actor_body(form_id, v);
+        if let Some(body) = self.w.bodies.get_mut(body_handle) {
+            body.set_rotation(Rotation::IDENTITY, true);
+        }
         self.ensure_colliders(form_id, &[(WHOLE, half, radius)]);
         let owner = Owner::Actor { form_id, layer: v.layer(), part: WHOLE }.encode();
         let c = v.center();
         let local = Pose::from_translation((Vector::new(c[0], c[1], c[2]) - Vector::new(v.feet[0], v.feet[1], v.feet[2])) * k);
         let a = self.actors.get_mut(&form_id).expect("added");
         a.volume = v;
+        a.box_volume = None;
         a.parts.clear();
         let (body, standalone) = (a.body, a.standalone);
         let (h, _, old_half, old_r) = a.colliders[0];
@@ -255,11 +317,15 @@ impl PhysWorld {
                 (p.part, (len / 2.0).max(0.0), p.radius)
             })
             .collect();
-        self.actor_body(form_id, v);
+        let body_handle = self.actor_body(form_id, v);
+        if let Some(body) = self.w.bodies.get_mut(body_handle) {
+            body.set_rotation(Rotation::IDENTITY, true);
+        }
         self.ensure_colliders(form_id, &want);
         let layer = v.layer();
         let a = self.actors.get_mut(&form_id).expect("added");
         a.volume = v;
+        a.box_volume = None;
         a.parts.clear();
         a.parts.extend_from_slice(parts);
         let (body, standalone) = (a.body, a.standalone);
@@ -287,12 +353,124 @@ impl PhysWorld {
         self.mark_dirty(crate::world::DirtyBy::HitVolume);
     }
 
+    /// Add an oriented hit box for actor reference `form_id`, or move/resize it.
+    /// Returns `false` (and leaves existing state untouched) when `b` is invalid.
+    /// Clears any prior capsule/part state; [`PhysWorld::actor_volume`] returns `None`
+    /// while a box is installed.
+    pub fn set_actor_box(&mut self, form_id: u32, b: HitBox) -> bool {
+        let Some(q) = b.normalized_rotation() else {
+            return false;
+        };
+        if !b.center.iter().all(|v| v.is_finite()) || !b.half_extents.iter().all(|v| v.is_finite() && *v > 0.0) {
+            return false;
+        }
+        let norm = HitBox { rotation: q, ..b };
+        if self.actors.get(&form_id).is_some_and(|a| {
+            a.box_volume.is_some_and(|cur| same_box(&cur, &norm)) && a.colliders.len() == 1 && a.colliders[0].1 == WHOLE
+        }) {
+            self.count_hitvol_writes(0, 1);
+            return true;
+        }
+        let k = self.k;
+        let center_w = Vector::new(norm.center[0], norm.center[1], norm.center[2]) * k;
+        let rot = Rotation::from_xyzw(q[0], q[1], q[2], q[3]);
+        let body_pose = Pose::from_parts(center_w, rot);
+        let owner = Owner::Actor { form_id, layer: norm.layer(), part: WHOLE }.encode();
+        let (body, standalone, need_rebuild) = if let Some(a) = self.actors.get(&form_id) {
+            let need_rebuild = a.box_volume.is_none() || a.colliders.len() != 1 || a.colliders[0].1 != WHOLE;
+            (a.body, a.standalone, need_rebuild)
+        } else {
+            let body = self.insert_body(
+                RigidBodyBuilder::kinematic_position_based()
+                    .pose(body_pose)
+                    .user_data(owner),
+            );
+            let standalone = self.standalone_hit_volumes;
+            let dummy = HitVolume { feet: [0.0; 3], radius: 0.0, height: 0.0, dead: norm.dead };
+            self.actors.insert(
+                form_id,
+                ActorBody { body, volume: dummy, box_volume: Some(norm), colliders: Vec::new(), parts: Vec::new(), standalone },
+            );
+            (body, standalone, true)
+        };
+        if let Some(rb) = self.w.bodies.get_mut(body) {
+            rb.set_position(body_pose, true);
+        }
+        let [hx, hy, hz] = norm.half_extents;
+        if need_rebuild {
+            let old: Vec<ColliderHandle> = self.actors[&form_id].colliders.iter().map(|c| c.0).collect();
+            for c in old {
+                self.w.remove_collider(c);
+            }
+            let co = ColliderBuilder::cuboid(hx * k, hy * k, hz * k)
+                .user_data(owner)
+                .collision_groups(NO_CONTACTS)
+                .solver_groups(NO_CONTACTS);
+            let h = if standalone {
+                self.w.insert_collider(co.position(body_pose), None)
+            } else {
+                self.w.insert_collider(co, Some(body))
+            };
+            if let Some(a) = self.actors.get_mut(&form_id) {
+                a.colliders = vec![(h, WHOLE, hx, hy)];
+            }
+            self.hitvol_colliders_changed = true;
+        } else if let Some(a) = self.actors.get_mut(&form_id) {
+            let (h, _, old_hx, old_hy) = a.colliders[0];
+            let old_hz = a.box_volume.map_or(0.0, |old| old.half_extents[2]);
+            a.colliders[0].2 = hx;
+            a.colliders[0].3 = hy;
+            if let Some(co) = self.w.colliders.get_mut(h) {
+                co.user_data = owner;
+                if (old_hx - hx).abs() > RESIZE || (old_hy - hy).abs() > RESIZE || (old_hz - hz).abs() > RESIZE {
+                    co.set_shape(SharedShape::cuboid(hx * k, hy * k, hz * k));
+                }
+            }
+        }
+        let h = self.actors[&form_id].colliders[0].0;
+        if let Some(a) = self.actors.get_mut(&form_id) {
+            a.box_volume = Some(norm);
+            a.parts.clear();
+        }
+        if !standalone {
+            if let Some(co) = self.w.colliders.get_mut(h) {
+                co.set_position_wrt_parent(Pose::IDENTITY);
+            }
+        }
+        self.hitvol_pending.push((h, body, Pose::IDENTITY));
+        self.count_hitvol_colliders(1);
+        self.count_hitvol_writes(1, 0);
+        self.mark_dirty(crate::world::DirtyBy::HitVolume);
+        true
+    }
+
     /// Whether this ray (in Rapier world units) can intersect any current query-only actor
     /// hit volume, evaluated directly from the latest submitted actor bounds even before
     /// pending hit-volume poses are flushed into the Rapier query tree [design].
     pub(crate) fn ray_may_hit_volume(&self, ray: &Ray, reach: f32, filter: &crate::Filter) -> bool {
         let k = self.k;
         self.actors.iter().any(|(&id, a)| {
+            if let Some(b) = a.box_volume {
+                if filter.exclude_layers.contains(b.layer())
+                    || filter.exclude.contains(&Owner::Actor { form_id: id, layer: b.layer(), part: WHOLE }.key())
+                {
+                    return false;
+                }
+                let q = b.rotation;
+                let rot = Rotation::from_xyzw(q[0], q[1], q[2], q[3]);
+                let m = Matrix::from_quat(rot);
+                let he = Vector::new(b.half_extents[0], b.half_extents[1], b.half_extents[2]) * k;
+                let ext = Vector::new(
+                    m.x_axis.x.abs() * he.x + m.y_axis.x.abs() * he.y + m.z_axis.x.abs() * he.z,
+                    m.x_axis.y.abs() * he.x + m.y_axis.y.abs() * he.y + m.z_axis.y.abs() * he.z,
+                    m.x_axis.z.abs() * he.x + m.y_axis.z.abs() * he.y + m.z_axis.z.abs() * he.z,
+                );
+                let c = Vector::new(b.center[0], b.center[1], b.center[2]) * k;
+                let mins = c - ext;
+                let maxs = c + ext;
+                let margin = mins.abs().max(maxs.abs()) * (8.0 * f32::EPSILON) + Vector::splat(0.001);
+                return Aabb::new(mins - margin, maxs + margin).intersects_local_ray(ray, reach);
+            }
             if filter.exclude_layers.contains(a.volume.layer())
                 || filter.exclude.contains(&Owner::Actor { form_id: id, layer: a.volume.layer(), part: WHOLE }.key())
             {
@@ -414,25 +592,36 @@ impl PhysWorld {
         self.actors.keys().copied()
     }
 
-    /// An actor's hit volume (its overall extent) as last set.
+    /// An actor's capsule hit volume (its overall extent) as last set.
+    /// Returns `None` when the actor uses an oriented box ([`PhysWorld::actor_box`]).
     pub fn actor_volume(&self, form_id: u32) -> Option<HitVolume> {
-        self.actors.get(&form_id).map(|a| a.volume)
+        self.actors
+            .get(&form_id)
+            .filter(|a| a.box_volume.is_none())
+            .map(|a| a.volume)
     }
 
-    /// How many part capsules an actor has (0 with the single capsule).
+    /// An actor's oriented hit box as last set via [`PhysWorld::set_actor_box`].
+    pub fn actor_box(&self, form_id: u32) -> Option<HitBox> {
+        self.actors.get(&form_id).and_then(|a| a.box_volume)
+    }
+
+    /// How many part capsules an actor has (0 with the single capsule or box).
     pub fn actor_part_count(&self, form_id: u32) -> usize {
         self.actors.get(&form_id).map_or(0, |a| a.colliders.iter().filter(|c| c.1 != WHOLE).count())
     }
 
-    /// A point to aim at on an actor: with parts, the centre of its widest part capsule
-    /// (the torso of a person), the first of equally wide ones (a part's own chain comes
-    /// before its side branches, which share its radius: a creature's legs), else the
+    /// A point to aim at on an actor: the center of its oriented box when present,
+    /// else the centre of its widest part capsule (the torso of a person), else the
     /// middle of its capsule. Game units.
     ///
-    /// Reads directly from the submitted `parts` rather than Rapier collider positions so
-    /// standalone hit volumes stay accurate before the next `flush_hit_volumes()` pass.
+    /// Reads directly from the submitted `box_volume`/`parts` rather than Rapier collider
+    /// positions so standalone hit volumes stay accurate before the next `flush_hit_volumes()` pass.
     pub fn actor_aim_point(&self, form_id: u32) -> Option<[f32; 3]> {
         let a = self.actors.get(&form_id)?;
+        if let Some(b) = a.box_volume {
+            return Some(b.center);
+        }
         let widest = a.parts.iter().filter(|p| p.part != WHOLE).reduce(|best, p| if p.radius > best.radius { p } else { best });
         Some(widest.map_or_else(|| a.volume.center(), PartCapsule::center))
     }
@@ -463,6 +652,74 @@ impl PhysWorld {
 mod tests {
     use super::*;
     use crate::PhysParams;
+
+    #[test]
+    fn hit_box_rotation_isolation_and_validation() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        for standalone in [true, false] {
+            let mut w = PhysWorld::new(PhysParams::default());
+            w.set_standalone_hit_volumes(standalone);
+            let id = 0x100;
+            let invalid_cases = [
+                HitBox { center: [0.0; 3], half_extents: [0.0, 20.0, 20.0], rotation: [0.0, 0.0, 0.0, 1.0], dead: false },
+                HitBox { center: [0.0; 3], half_extents: [20.0, -1.0, 20.0], rotation: [0.0, 0.0, 0.0, 1.0], dead: false },
+                HitBox { center: [f32::NAN, 0.0, 0.0], half_extents: [20.0; 3], rotation: [0.0, 0.0, 0.0, 1.0], dead: false },
+                HitBox { center: [0.0; 3], half_extents: [20.0; 3], rotation: [0.0; 4], dead: false },
+            ];
+            for bad in invalid_cases {
+                assert!(!w.set_actor_box(id, bad));
+                assert!(w.actor_box(id).is_none());
+            }
+
+            // Low/wide Baliwog-like box: half [28.8, 76.2, 24.0], center z=24.0 (top=48.0, no capsule inflation!).
+            for yaw in [FRAC_PI_2, FRAC_PI_4] {
+                let (s, c) = (yaw * 0.5).sin_cos();
+                let q = [0.0, 0.0, s, c]; // explicit [x, y, z, w]
+                let hb = HitBox { center: [0.0, 0.0, 24.0], half_extents: [28.8, 76.2, 24.0], rotation: q, dead: false };
+                assert!(w.set_actor_box(id, hb));
+                assert!(w.actor_volume(id).is_none(), "actor_volume must return None for box actors");
+                let got = w.actor_box(id).unwrap();
+                assert_eq!(got.center, hb.center);
+                assert_eq!(got.half_extents, hb.half_extents);
+                assert_eq!(got.dead, hb.dead);
+                assert!(got.rotation.iter().zip(hb.rotation).all(|(a, b)| (a - b).abs() < 1e-6));
+                assert_eq!(w.actor_aim_point(id), Some([0.0, 0.0, 24.0]));
+                w.update_queries();
+                let q_pipe = w.queries();
+                // Along rotated local Y axis (long half-extent 76.2): ray from 120u toward origin hits near 76.2.
+                let (sy, cy) = yaw.sin_cos();
+                let long_dir = [-sy, cy, 0.0];
+                let long_from = [sy * 120.0, -cy * 120.0, 24.0];
+                let hit_long = q_pipe.ray(long_from, long_dir, 200.0, &crate::Filter::default());
+                assert!(hit_long.is_some(), "standalone={standalone} yaw={yaw} should hit long axis");
+                assert!((hit_long.unwrap().distance - (120.0 - 76.2)).abs() < 1.0);
+                // Parallel ray shifted beyond rotated narrow half-extent (28.8 -> 40.0) misses completely.
+                let side_x = cy * 40.0;
+                let side_y = sy * 40.0;
+                let miss_side = q_pipe.ray([long_from[0] + side_x, long_from[1] + side_y, 24.0], long_dir, 200.0, &crate::Filter::default());
+                assert!(miss_side.is_none(), "standalone={standalone} yaw={yaw} should miss narrow side");
+                // Ray above z=48.0 (e.g. z=52.0, inside an inflated 57.6 capsule!) misses completely.
+                let miss_above = q_pipe.ray([long_from[0], long_from[1], 52.0], long_dir, 200.0, &crate::Filter::default());
+                assert!(miss_above.is_none(), "standalone={standalone} yaw={yaw} must not inflate above z=48");
+            }
+
+            // Dead box switches to DEAD_BIP layer.
+            let dead_hb = HitBox { center: [0.0, 0.0, 24.0], half_extents: [28.8, 76.2, 24.0], rotation: [0.0, 0.0, 0.0, 1.0], dead: true };
+            assert!(w.set_actor_box(id, dead_hb));
+            w.update_queries();
+            let hit = w.queries().ray([0.0, -120.0, 24.0], [0.0, 1.0, 0.0], 200.0, &crate::Filter::default()).unwrap();
+            assert!(matches!(hit.owner, Owner::Actor { form_id: 0x100, layer, part: WHOLE } if layer == layers::DEAD_BIP));
+
+            // Switching box -> capsule clears box_volume cleanly and replaces collider shape.
+            let cap = HitVolume { feet: [0.0; 3], radius: 16.0, height: 100.0, dead: false };
+            w.set_actor_volume(id, cap);
+            assert!(w.actor_box(id).is_none());
+            assert_eq!(w.actor_volume(id), Some(cap));
+            w.update_queries();
+            let hit_high = w.queries().ray([0.0, -120.0, 80.0], [0.0, 1.0, 0.0], 200.0, &crate::Filter::default());
+            assert!(hit_high.is_some(), "capsule should hit z=80");
+        }
+    }
 
     #[test]
     fn part_centers_reflect_submitted_parts_before_flush() {

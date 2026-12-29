@@ -107,7 +107,7 @@ struct EpisodeFrame {
 fn attach(f: &mut Full, at: &str, (epoch, summary): Frozen) {
     match f.closes.iter_mut().filter_map(|c| c.drain.as_mut()).find(|d| d.epoch == epoch) {
         Some(d) => d.guard = Some(summary),
-        None => info!("{at}: transient guard: {}", summary.text()),
+        None => crate::__nvf_fast_log_info!("{at}: transient guard: {}", summary.text()),
     }
 }
 
@@ -137,7 +137,7 @@ fn guard_on(f: &mut Full, at: &str, e: EpisodeFrame, d: Option<f32>) {
     }
     match act {
         Act::Keep => {}
-        Act::Pace { from, to, cost } => info!("{at}: transient guard: a batch every {to} frames (was {from}): {}", cost.text()),
+        Act::Pace { from, to, cost } => crate::__nvf_fast_log_info!("{at}: transient guard: a batch every {to} frames (was {from}): {}", cost.text()),
         Act::Refuse(cost) => f.refuse_due = Some(cost),
     }
     if e.closed {
@@ -487,13 +487,13 @@ impl Departing {
             self.gate.record(t.frame, None);
         }
         if self.closed {
-            info!("{}: transient gate: {}", self.at, self.gate.text());
+            crate::__nvf_fast_log_info!("{}: transient gate: {}", self.at, self.gate.text());
         } else {
-            info!("{}: transient gate: INCOMPLETE (the visit was let go before its closing round): {}", self.at, self.gate.text());
+            crate::__nvf_fast_log_info!("{}: transient gate: INCOMPLETE (the visit was let go before its closing round): {}", self.at, self.gate.text());
         }
         if let Some(s) = self.guard {
             let incomplete = if self.closed { "" } else { "INCOMPLETE (the visit was let go before its closing): " };
-            info!("{}: transient guard: {incomplete}{}", self.at, s.text());
+            crate::__nvf_fast_log_info!("{}: transient guard: {incomplete}{}", self.at, s.text());
         }
         true
     }
@@ -810,7 +810,7 @@ impl LiveRoom {
             Err(why) => return Some(Err(why)),
         };
         self.rounds = Rounds::new(live.batches());
-        info!(
+        crate::__nvf_fast_log_info!(
             "{}: ready{}: {} points in {} batches of up to {}, {:.1} ms of a worker, {:.2} ms of the render thread",
             self.at(),
             if covered { " under the screen" } else { "" },
@@ -871,7 +871,7 @@ impl LiveRoom {
         // Said as measured: another workload forgets it.
         let ms = self.batch_ms.unwrap_or_default();
         let (per, batches) = self.set_points(points, device, queue, budget, workload)?;
-        info!("{}: a batch took {ms:.2} ms, more than the budget: {per} points a batch from now on, {batches} batches", self.at());
+        crate::__nvf_fast_log_info!("{}: a batch took {ms:.2} ms, more than the budget: {per} points a batch from now on, {batches} batches", self.at());
         Ok(())
     }
 
@@ -897,7 +897,7 @@ impl LiveRoom {
         let first = lane_first_points(per, rays, self.lamps + 1);
         if first < per {
             match self.set_points(first, device, queue, budget, workload) {
-                Ok((now, batches)) => info!("{}: transient: the first batch size {now} points ({batches} batches; standard {per}), {:.2} ms estimated", self.at(), estimate_ms(now, rays, self.lamps + 1)),
+                Ok((now, batches)) => crate::__nvf_fast_log_info!("{}: transient: the first batch size {now} points ({batches} batches; standard {per}), {:.2} ms estimated", self.at(), estimate_ms(now, rays, self.lamps + 1)),
                 Err(why) => self.refuse_lane(&format!("the first batch size refused, {why}"), link, held, queue, budget, volume),
             }
         }
@@ -933,8 +933,8 @@ impl LiveRoom {
                 f.static_req = req;
             }
             match done {
-                None => info!("{}: transient: the lane's batch size {per} points, 8a2's request already, {}", self.at(), from(per)),
-                Some(Ok((now, batches))) => info!("{}: transient: the lane's batch size {now} points ({batches} batches; 8a2's {kept}), {}", self.at(), from(now)),
+                None => crate::__nvf_fast_log_info!("{}: transient: the lane's batch size {per} points, 8a2's request already, {}", self.at(), from(per)),
+                Some(Ok((now, batches))) => crate::__nvf_fast_log_info!("{}: transient: the lane's batch size {now} points ({batches} batches; 8a2's {kept}), {}", self.at(), from(now)),
                 Some(Err(why)) => self.refuse_lane(&format!("the first batch size refused, {why}"), link, held, queue, budget, volume),
             }
         } else if f.lane.phase == LanePhase::Idle && f.awaiting.is_none() {
@@ -984,10 +984,10 @@ impl LiveRoom {
             // An episode or a closing on has no close of its own yet: its one verdict now. A
             // closing done keeps its own, printed once it is in.
             if f.lane.phase != LanePhase::Idle {
-                warn!("{at}: transient verdict: FAIL: the lane refused (light {})", self.light);
+                crate::__nvf_fast_log_warn!("{at}: transient verdict: FAIL: the lane refused (light {})", self.light);
             }
             if let Some((_, s)) = f.guard.end() {
-                info!("{at}: transient guard (the lane refused): {}", s.text());
+                crate::__nvf_fast_log_info!("{at}: transient guard (the lane refused): {}", s.text());
             }
             // A round of 8a2 given up for the lane left part of the atlas in another light.
             given_up = f.abandoned;
@@ -1016,7 +1016,7 @@ impl LiveRoom {
             Some(Ok(())) => "; the entry's volume re-uploaded".into(),
             Some(Err(e)) => format!("; the entry's volume not re-uploaded ({e}): a round of the static light writes it again"),
         };
-        warn!("{}: transient lane refused for this visit: {why}{said}", self.at());
+        crate::__nvf_fast_log_warn!("{}: transient lane refused for this visit: {why}{said}", self.at());
         if self.lane.gate.active() > 0 {
             self.lane.gate_due.get_or_insert(0);
         }
@@ -1032,8 +1032,8 @@ impl LiveRoom {
             f.static_req = req;
         }
         match done {
-            Some((_, Ok((now, _)), _)) => info!("{}: transient: 8a2's batch size {now} points again", self.at()),
-            Some((back, Err(why), true)) => warn!("{}: transient: 8a2's batch size {back} not set again ({why}); {per} points a batch meanwhile, tried again between rounds", self.at()),
+            Some((_, Ok((now, _)), _)) => crate::__nvf_fast_log_info!("{}: transient: 8a2's batch size {now} points again", self.at()),
+            Some((back, Err(why), true)) => crate::__nvf_fast_log_warn!("{}: transient: 8a2's batch size {back} not set again ({why}); {per} points a batch meanwhile, tried again between rounds", self.at()),
             _ => {}
         }
     }
@@ -1044,7 +1044,7 @@ impl LiveRoom {
             self.lane.gate.record(t.frame, None);
         }
         if self.lane.gate.active() > 0 {
-            info!("{}: transient gate: {}", self.at(), self.lane.gate.text());
+            crate::__nvf_fast_log_info!("{}: transient gate: {}", self.at(), self.lane.gate.text());
         }
         (self.lane.gate, self.lane.gate_due) = (Gate::default(), None);
         self.lane.epoch = self.lane.epoch.wrapping_add(1);
@@ -1090,18 +1090,18 @@ impl LiveRoom {
             if got.began {
                 f.guard.begin(false);
                 (f.seed_due, f.seeded, f.ring_checked, f.ring, f.ring_due) = (true, false, false, None, None);
-                info!("{at}: transient: episode begins with light {light}: ring {} ids, far set {} points{whole}, ordered in {ms:.2} ms", f.lane.ring.len(), f.lane.far_left);
+                crate::__nvf_fast_log_info!("{at}: transient: episode begins with light {light}: ring {} ids, far set {} points{whole}, ordered in {ms:.2} ms", f.lane.ring.len(), f.lane.far_left);
             } else if let Some((left, cursor, pass)) = got.during {
                 lane_line!("{at}: transient: light {light} ({}) during the sweep: {left} far points left, cursor {cursor} of {n}, pass {pass}; the ring starts again ({} ids), ordered in {ms:.2} ms", relit.why.text(), f.lane.ring.len());
             } else if f.closing.take().is_some() {
-                info!("{at}: transient: light {light}: the closing sweep given up, the episode goes on: ring {} ids, far set {} points{whole}", f.lane.ring.len(), f.lane.far_left);
+                crate::__nvf_fast_log_info!("{at}: transient: light {light}: the closing sweep given up, the episode goes on: ring {} ids, far set {} points{whole}", f.lane.ring.len(), f.lane.far_left);
             } else {
                 lane_line!("{at}: transient: light {light}: the ring starts again ({} ids), far set {} points, ordered in {ms:.2} ms", f.lane.ring.len(), f.lane.far_left);
             }
             return;
         }
         if let Some(b) = got.unfinished {
-            info!("{at}: transient: the sweep begun at light {} left unfinished by light {light} after {} frames", b.light, b.frames);
+            crate::__nvf_fast_log_info!("{at}: transient: the sweep begun at light {} left unfinished by light {light} after {} frames", b.light, b.frames);
         }
         if let Some((touched, whole)) = got.closing {
             // The closing's first batch goes at once on the way into it alone: a static light
@@ -1110,16 +1110,16 @@ impl LiveRoom {
                 f.guard.begin(true);
             }
             (f.seed_due, f.seeded, f.closing) = (true, false, Some((light, 0)));
-            info!("{at}: transient: closing sweep begins: {touched} touched points, light {light}{}", if whole { " (the whole room: the room's light changed, or a round of 8a2 was given up)" } else { "" });
+            crate::__nvf_fast_log_info!("{at}: transient: closing sweep begins: {touched} touched points, light {light}{}", if whole { " (the whole room: the room's light changed, or a round of 8a2 was given up)" } else { "" });
             s_clear_sweep(link, place);
         } else if got.nothing {
             // Nothing was written in the episode: the texture still holds 8a2's last round.
             f.closing = None;
             f.lane.settle();
             self.rounds.revision = light;
-            info!("{at}: transient: light {light}: nothing touched, no closing sweep");
+            crate::__nvf_fast_log_info!("{at}: transient: light {light}: nothing touched, no closing sweep");
             if let Some((_, s)) = f.guard.end() {
-                info!("{at}: transient guard (light {light}, nothing touched): {}", s.text());
+                crate::__nvf_fast_log_info!("{at}: transient guard (light {light}, nothing touched): {}", s.text());
             }
             s_clear_sweep(link, place);
         }
@@ -1155,7 +1155,7 @@ impl Drop for LiveRoom {
     fn drop(&mut self) {
         let held = (self.buffers.take(), self.light_buffers.take(), self.batch_buffers.take(), self.reading.take().map(|r| r.held), self.charge.take());
         if held.3.is_some() {
-            warn!("rtgi live: check: {:08X} visit {}: INCOMPLETE (the room was let go before its readback)", self.place.cell, self.place.travels);
+            crate::__nvf_fast_log_warn!("rtgi live: check: {:08X} visit {}: INCOMPLETE (the room was let go before its readback)", self.place.cell, self.place.travels);
         }
         let _gate = gate();
         self.queue.on_submitted_work_done(move || drop(held));
@@ -1321,12 +1321,12 @@ fn judge(at: String, round: u64, as_entry: bool, torch: bool, atlas: [u32; 3], c
         });
         counts.add(Count::Readbacks, 1);
         match verdict {
-            Ok(v) => info!("rtgi live: check: {at} round {round}{with}: {}", v.text()),
-            Err(why) => warn!("rtgi live: check: {at} round {round}{with}: INCOMPLETE ({why})"),
+            Ok(v) => crate::__nvf_fast_log_info!("rtgi live: check: {at} round {round}{with}: {}", v.text()),
+            Err(why) => crate::__nvf_fast_log_warn!("rtgi live: check: {at} round {round}{with}: INCOMPLETE ({why})"),
         }
     };
     if let Err(e) = std::thread::Builder::new().name("rtgi live check".into()).spawn(work) {
-        warn!("rtgi live: check: {label} round {round}: INCOMPLETE (no thread: {e})");
+        crate::__nvf_fast_log_warn!("rtgi live: check: {label} round {round}: INCOMPLETE (no thread: {e})");
     }
 }
 
@@ -1356,18 +1356,18 @@ fn judge_lane(at: String, place: Place, as_entry: bool, books: LaneBooks, atlas:
         counts.add(Count::Readbacks, 1);
         let status = match verdict {
             Ok(v) => {
-                info!("rtgi live: check: {at} {what}: {}", v.text());
+                crate::__nvf_fast_log_info!("rtgi live: check: {at} {what}: {}", v.text());
                 if v.passed() { CheckStatus::Pass } else { CheckStatus::Fail }
             }
             Err(why) => {
-                warn!("rtgi live: check: {at} {what}: INCOMPLETE ({why})");
+                crate::__nvf_fast_log_warn!("rtgi live: check: {at} {what}: INCOMPLETE ({why})");
                 CheckStatus::Incomplete
             }
         };
         let _ = send.send(LaneResult { place, check, status });
     };
     if let Err(e) = std::thread::Builder::new().name("rtgi live check".into()).spawn(work) {
-        warn!("rtgi live: check: {label} {}: INCOMPLETE (no thread: {e})", lane_label(check));
+        crate::__nvf_fast_log_warn!("rtgi live: check: {label} {}: INCOMPLETE (no thread: {e})", lane_label(check));
         let _ = fallback.send(LaneResult { place, check, status: CheckStatus::Incomplete });
     }
 }
@@ -1392,7 +1392,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         None => (Vec::new(), Vec::new()),
     };
     if let Some(r) = g.room.as_mut().filter(|r| !keeps(r.place, visit, held.map(|h| (h.key, h.live(), h.raw().id() == r.texture)))) {
-        info!("{}: let go after {} rounds{} (the visit ended, or its volume is not bound any more)", r.at(), r.rounds.number, if r.rounds.between() { "" } else { ", the last unfinished" });
+        crate::__nvf_fast_log_info!("{}: let go after {} rounds{} (the visit ended, or its volume is not bound any more)", r.at(), r.rounds.number, if r.rounds.between() { "" } else { ", the last unfinished" });
         let (place, epoch) = (r.place, r.lane.epoch);
         let at = r.at();
         // The guard's summary, of a close's epoch given to its drain, of the room's to its own.
@@ -1407,11 +1407,11 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         // line (or at once, where none is drained); each close's verdict once, incomplete; its
         // gate line still drained.
         if let Some((_, s)) = frozen {
-            info!("{at}: transient guard: INCOMPLETE (the visit was let go before its closing): {}", s.text());
+            crate::__nvf_fast_log_info!("{at}: transient guard: INCOMPLETE (the visit was let go before its closing): {}", s.text());
         }
         let closes = r.lane.full.as_mut().map(|f| std::mem::take(&mut f.closes)).unwrap_or_default();
         for c in closes {
-            warn!("{}: transient verdict: INCOMPLETE: the visit was let go before its verdict was in (light {})", r.at(), c.light);
+            crate::__nvf_fast_log_warn!("{}: transient verdict: INCOMPLETE: the visit was let go before its verdict was in (light {})", r.at(), c.light);
             g.departing.extend(c.drain);
         }
         g.room = None;
@@ -1424,7 +1424,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
     let bound = held.filter(|h| h.live() && h.key == solved(h.key.place) && g.room.is_none()).map(|h| h.key.place);
     let (taken, gone) = g.handoffs.step(new, visit, bound);
     for o in gone {
-        info!("rtgi live: {:08X} visit {}: its kept room given up unused (the visit ended, or has the stock light)", o.place.cell, o.place.travels);
+        crate::__nvf_fast_log_info!("rtgi live: {:08X} visit {}: its kept room given up unused (the visit ended, or has the stock light)", o.place.cell, o.place.travels);
     }
     if let (Some(owned), Some(h)) = (taken, held) {
         g.room = Some(LiveRoom::new(owned, h.raw().id(), aids.transient));
@@ -1469,11 +1469,11 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         match (step, r.books.zip(send)) {
             (Ok((copy, words)), Some((books, send))) => judge_lane(at, room.place, r.as_entry, books, r.atlas, copy, words, now.volume.clone(), counts.clone(), send),
             (Err(why), Some((books, send))) => {
-                warn!("rtgi live: check: {at} {}: INCOMPLETE ({why})", lane_label(books.check));
+                crate::__nvf_fast_log_warn!("rtgi live: check: {at} {}: INCOMPLETE ({why})", lane_label(books.check));
                 let _ = send.send(LaneResult { place: room.place, check: books.check, status: CheckStatus::Incomplete });
             }
             (Ok((copy, words)), None) => judge(at, r.round, r.as_entry, r.torch, r.atlas, copy, words, now.volume.clone(), counts.clone()),
-            (Err(why), None) => warn!("rtgi live: check: {at} round {}: INCOMPLETE ({why})", r.round),
+            (Err(why), None) => crate::__nvf_fast_log_warn!("rtgi live: check: {at} round {}: INCOMPLETE ({why})", r.round),
         }
     }
     if room.live.is_none() {
@@ -1495,7 +1495,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
             }
         };
         if let Some(why) = failed {
-            warn!("{}: refused, {why}; the entry's light stays, no live updates in this visit", room.at());
+            crate::__nvf_fast_log_warn!("{}: refused, {why}; the entry's light stays, no live updates in this visit", room.at());
             if let Some(share) = share.as_deref_mut() {
                 (share.room, share.refused, share.parts) = (None, Some((room.place, why)), None);
             }
@@ -1517,7 +1517,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
     let relit_now = pick(&mut room.closing_light, now.latest.as_ref(), room.place, room.light);
     if full && !room.rounds.between() {
         if let Some(relit) = relit_now.as_ref().filter(|r| r.torch && torch_taken(true, r.gen, now.bounce.0, now.bounce.1) && newer(r, room.place, room.light, room.refused, now.frame)) {
-            info!("{}: transient: round {} (light {}) given up for light {}, the Pip-Boy light's; the closing sweep is to solve the whole room", room.at(), room.rounds.number, room.rounds.revision, relit.revision);
+            crate::__nvf_fast_log_info!("{}: transient: round {} (light {}) given up for light {}, the Pip-Boy light's; the closing sweep is to solve the whole room", room.at(), room.rounds.number, room.rounds.revision, relit.revision);
             room.rounds.abandon();
             room.round = None;
             link.lock().round_on = None;
@@ -1553,7 +1553,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
                 }
                 Err(why) => {
                     if room.refused.is_none_or(|r| r.0 != relit.revision) {
-                        warn!("{}: light {} is refused, {why}; light {} stays, and it is tried again every {RETRY_FRAMES} frames", room.at(), relit.revision, room.light);
+                        crate::__nvf_fast_log_warn!("{}: light {} is refused, {why}; light {} stays, and it is tried again every {RETRY_FRAMES} frames", room.at(), relit.revision, room.light);
                     }
                     room.refused = Some((relit.revision, now.frame));
                     // 8L: the round given up for it is not left half done: a whole round of the
@@ -1582,7 +1582,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
                 match room.set_points(points, device, queue, &budget, &mut g.workload) {
                     Ok((per, batches)) => {
                         let (_, was, ms, frame) = room.lane.over.take().expect("latched");
-                        info!("{}: transient: a batch of {was} points took {ms:.3} ms in frame {frame}, more than {BUDGET_MS:.1} ms: {per} points a batch from now on, {batches} batches", room.at());
+                        crate::__nvf_fast_log_info!("{}: transient: a batch of {was} points took {ms:.3} ms in frame {frame}, more than {BUDGET_MS:.1} ms: {per} points a batch from now on, {batches} batches", room.at());
                         room.lane.resize = None;
                     }
                     Err(why) => room.refuse_lane(&format!("fewer points a batch refused, {why}"), &link, held, queue, &budget, now.volume.as_deref()),
@@ -1592,7 +1592,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
                 let per = room.live.as_ref().expect("made").batch_points();
                 if next != per {
                     match room.set_points(next, device, queue, &budget, &mut g.workload) {
-                        Ok((now_per, _)) => info!("{}: transient: batch size {per} -> {now_per} from a measured {ms:.3} ms (a batch of {was})", room.at()),
+                        Ok((now_per, _)) => crate::__nvf_fast_log_info!("{}: transient: batch size {per} -> {now_per} from a measured {ms:.3} ms (a batch of {was})", room.at()),
                         Err(why) => room.refuse_lane(&format!("another batch size refused, {why}"), &link, held, queue, &budget, now.volume.as_deref()),
                     }
                 }
@@ -1613,7 +1613,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
                 Ok(()) => room.shrink_refused = None,
                 Err(why) => {
                     if room.shrink_refused.is_none() {
-                        warn!("{}: fewer points a batch refused, {why}; tried again before a round {RETRY_FRAMES} frames on", room.at());
+                        crate::__nvf_fast_log_warn!("{}: fewer points a batch refused, {why}; tried again before a round {RETRY_FRAMES} frames on", room.at());
                     }
                     room.shrink_refused = Some(now.frame);
                 }
@@ -1638,7 +1638,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
     // its idle rounds of a static light 8a2's.
     let lane = room.lane.state == LaneState::On && !full;
     if (lane || busy) && g.lane_stamps.is_none() {
-        g.lane_stamps = Some(StampRing::new(device, queue, "rtgi_live_lane_stamps").map_err(|why| warn!("{}: transient: no timestamps ({why}); every active frame is one without", room.at())).ok());
+        g.lane_stamps = Some(StampRing::new(device, queue, "rtgi_live_lane_stamps").map_err(|why| crate::__nvf_fast_log_warn!("{}: transient: no timestamps ({why}); every active frame is one without", room.at())).ok());
     }
     if !lane && g.stamps.is_none() {
         g.stamps = Some(Stamps::new(device, queue));
@@ -1664,7 +1664,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
             Offer::Refused(why) => {
                 if f.upload_said != Some(f.lane.latest) {
                     f.upload_said = Some(f.lane.latest);
-                    warn!("{at}: transient: order upload refused ({why}); nothing dispatched, tried next frame");
+                    crate::__nvf_fast_log_warn!("{at}: transient: order upload refused ({why}); nothing dispatched, tried next frame");
                 }
                 return;
             }
@@ -1698,7 +1698,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         if let Some(eye) = now.eye.filter(|eye| room.from.is_none_or(|from| (*eye - from).dot(*eye - from) > MOVED * MOVED)) {
             if let Some(write) = staged("live writes") {
                 if let Err(why) = live.set_order(queue, &nearest(room.owned().kept().points().positions(), eye)) {
-                    error!("{}: {why}; no live updates in this visit", room.at());
+                    crate::__nvf_fast_log_error!("{}: {why}; no live updates in this visit", room.at());
                     g.room = None;
                     return;
                 }
@@ -1715,7 +1715,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
             queue.on_submitted_work_done(move || drop(write));
         }
         room.round = Some(Round { began: Instant::now(), batches: 0, frames: 0 });
-        info!("{}: round {} begins: light {}, {} batches", room.at(), room.rounds.number, room.light, live.batches());
+        crate::__nvf_fast_log_info!("{}: round {} begins: light {}, {} batches", room.at(), room.rounds.number, room.light, live.batches());
     }
     let n = turn.batches.end - turn.batches.start;
     let encoder = ctx.command_encoder();
@@ -1777,7 +1777,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
     room.window.rounds += 1;
     let gpu_ms = room.batch_ms.map_or_else(|| format!("{estimate:.2} ms a batch estimated"), |ms| format!("{ms:.2} ms a batch measured"));
     let what = now.latest.as_ref().filter(|r| r.revision == room.light).map_or(String::new(), |r| format!(" ({}, {} lamps)", r.why.text(), r.lamps));
-    info!(
+    crate::__nvf_fast_log_info!(
         "{}: round {}: light {}{}{what}, {} points in {} batches over {} frames, {:.1} ms from its first batch to its last, GPU {gpu_ms}; {} frames after the light was accepted",
         room.at(),
         room.rounds.number,
@@ -1791,7 +1791,7 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         now.real.wrapping_sub(room.accepted)
     );
     if room.lane.state != LaneState::Off {
-        info!(
+        crate::__nvf_fast_log_info!(
             "{}: transient: round {} (light {}, {} the Pip-Boy light) done in frame {}: {} batches over {} frames",
             room.at(),
             room.rounds.number,
@@ -1814,12 +1814,12 @@ fn run(mut gpu: ResMut<LiveGpu>, now: Res<LiveNow>, state: Res<RtgiGpu>, link: R
         return;
     }
     if !room.seeded {
-        warn!("rtgi live: check: {:08X} visit {} round {}: INCOMPLETE (a readback before it was still on its way as it began)", room.place.cell, room.place.travels, room.rounds.number);
+        crate::__nvf_fast_log_warn!("rtgi live: check: {:08X} visit {} round {}: INCOMPLETE (a readback before it was still on its way as it began)", room.place.cell, room.place.travels, room.rounds.number);
         return;
     }
     match Reading::copy(room, held, device, ctx.command_encoder(), &budget) {
         Ok(r) => room.reading = Some(r),
-        Err(why) => warn!("rtgi live: check: {:08X} visit {} round {}: INCOMPLETE ({why})", room.place.cell, room.place.travels, room.rounds.number),
+        Err(why) => crate::__nvf_fast_log_warn!("rtgi live: check: {:08X} visit {} round {}: INCOMPLETE ({why})", room.place.cell, room.place.travels, room.rounds.number),
     }
 }
 
@@ -1883,7 +1883,7 @@ fn lane_step(room: &mut LiveRoom, polled: &[(LaneTag, Option<f32>)], out: &[Lane
         }
     }
     if let Some((since, batches)) = room.lane.quiet.filter(|q| q.0.elapsed().as_secs_f32() >= QUIET) {
-        info!("{}: transient: in the {QUIET:.0} s after the closing round ({:.1} s): {batches} batches", room.at(), since.elapsed().as_secs_f32());
+        crate::__nvf_fast_log_info!("{}: transient: in the {QUIET:.0} s after the closing round ({:.1} s): {batches} batches", room.at(), since.elapsed().as_secs_f32());
         room.lane.quiet = None;
     }
     let at = room.at();
@@ -1893,13 +1893,13 @@ fn lane_step(room: &mut LiveRoom, polled: &[(LaneTag, Option<f32>)], out: &[Lane
                 c.v.gate = c.drain.take().map(|d| GateSummary::of(&d.gate));
             }
             if c.v.quiet.is_none() && c.opened.elapsed().as_secs_f32() >= QUIET {
-                info!("{at}: transient: the {QUIET:.0} s after the closing sweep (light {}): {} batches", c.light, c.batches);
+                crate::__nvf_fast_log_info!("{at}: transient: the {QUIET:.0} s after the closing sweep (light {}): {} batches", c.light, c.batches);
                 c.v.quiet = Some(c.batches);
             }
         }
         f.closes.retain(|c| match verdict_line(c.v) {
             Some(line) => {
-                info!("{at}: transient verdict: {line} (light {})", c.light);
+                crate::__nvf_fast_log_info!("{at}: transient verdict: {line} (light {})", c.light);
                 false
             }
             None => true,
@@ -1945,7 +1945,7 @@ fn full_result(room: &mut LiveRoom, check: LaneCheck, status: CheckStatus) {
                 (true, false) => {}
                 (false, true) => {
                     f.lane.settle();
-                    info!("{at}: transient: the closing of light {of} not passed ({}): a whole round of 8a2 solves the room again", status.text());
+                    crate::__nvf_fast_log_info!("{at}: transient: the closing of light {of} not passed ({}): a whole round of 8a2 solves the room again", status.text());
                 }
                 (false, false) => f.lane.whole = true,
             }
@@ -1971,7 +1971,7 @@ fn ring_copy(room: &mut LiveRoom, held: &Held, device: &wgpu::Device, ctx: &mut 
             room.reading = Some(r);
         }
         Err(why) => {
-            warn!("rtgi live: check: {} ring (light {light}): INCOMPLETE ({why})", &at["rtgi live: ".len()..]);
+            crate::__nvf_fast_log_warn!("rtgi live: check: {} ring (light {light}): INCOMPLETE ({why})", &at["rtgi live: ".len()..]);
             f.ring = Some((light, Some(CheckStatus::Incomplete)));
         }
     }
@@ -2048,7 +2048,7 @@ fn full_dispatch(room: &mut LiveRoom, write: Reservation, stamps: Option<&mut St
         Err(why) => {
             if f.upload_said != Some(f.lane.latest) {
                 f.upload_said = Some(f.lane.latest);
-                warn!("{at}: transient: order upload refused ({why}); nothing dispatched, tried next frame");
+                crate::__nvf_fast_log_warn!("{at}: transient: order upload refused ({why}); nothing dispatched, tried next frame");
             }
             return None;
         }
@@ -2119,7 +2119,7 @@ fn full_dispatch(room: &mut LiveRoom, write: Reservation, stamps: Option<&mut St
                 // Copied at the end of this dispatch where the one readback is free, else once it is.
                 f.ring_due = Some(light);
             } else {
-                warn!("rtgi live: check: {} ring (light {light}): INCOMPLETE (no seed before the episode's first batch)", &at["rtgi live: ".len()..]);
+                crate::__nvf_fast_log_warn!("rtgi live: check: {} ring (light {light}): INCOMPLETE (no seed before the episode's first batch)", &at["rtgi live: ".len()..]);
                 f.ring = Some((light, Some(CheckStatus::Incomplete)));
             }
         }
@@ -2140,14 +2140,14 @@ fn full_dispatch(room: &mut LiveRoom, write: Reservation, stamps: Option<&mut St
         let (light, frames) = f.closing.take().unwrap_or((light, 0));
         closed = Some(light);
         let touched = f.lane.must.iter().filter(|m| **m).count();
-        info!("{at}: transient: closing sweep done in frame {frame}: {touched} points in {frames} frames");
+        crate::__nvf_fast_log_info!("{at}: transient: closing sweep done in frame {frame}: {touched} points in {frames} frames");
         let check = if !to.checks {
             Some(CheckStatus::NotAsked)
         } else if f.seeded && room.reading.is_none() {
             books = Some(LaneBooks { check: LaneCheck::Closing { light }, written: f.lane.since_seed.clone(), must: f.lane.must.clone() });
             None
         } else {
-            warn!("rtgi live: check: {} closing (light {light}): INCOMPLETE (no seed before its first batch, or a readback still on its way)", &at["rtgi live: ".len()..]);
+            crate::__nvf_fast_log_warn!("rtgi live: check: {} closing (light {light}): INCOMPLETE (no seed before its first batch, or a readback still on its way)", &at["rtgi live: ".len()..]);
             Some(CheckStatus::Incomplete)
         };
         // Its own verdict: its episode's ring check, its frames' timestamps frozen in an epoch of
@@ -2184,7 +2184,7 @@ fn full_dispatch(room: &mut LiveRoom, write: Reservation, stamps: Option<&mut St
                 room.reading = Some(r);
             }
             Err(why) => {
-                warn!("rtgi live: check: {} {what}: INCOMPLETE ({why})", &at["rtgi live: ".len()..]);
+                crate::__nvf_fast_log_warn!("rtgi live: check: {} {what}: INCOMPLETE ({why})", &at["rtgi live: ".len()..]);
                 full_result(room, books.check, CheckStatus::Incomplete);
             }
         }
@@ -2230,7 +2230,7 @@ fn publish(room: &mut LiveRoom, link: &Link) {
 fn window(room: &mut LiveRoom) {
     let w = room.window;
     if w.since.elapsed().as_secs_f32() >= WINDOW {
-        info!("{}: the last {WINDOW:.0} s: {} batches, {} rounds, {} lights taken, {} rings done, {} sweeps done, {} frames paced", room.at(), w.batches, w.rounds, w.lights, w.rings, w.sweeps, w.paced);
+        crate::__nvf_fast_log_info!("{}: the last {WINDOW:.0} s: {} batches, {} rounds, {} lights taken, {} rings done, {} sweeps done, {} frames paced", room.at(), w.batches, w.rounds, w.lights, w.rings, w.sweeps, w.paced);
         room.window = Window::new();
     }
 }

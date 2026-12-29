@@ -365,7 +365,7 @@ pub fn arms(
                 .min_by(|a, b| a.1.total_cmp(&b.1))
                 .map(|(e, _)| e);
             if thrower != w.body {
-                debug!("darts arm: board 0x{board:08X}'s thrower is now {thrower:?}");
+                crate::__nvf_fast_log_debug!("darts arm: board 0x{board:08X}'s thrower is now {thrower:?}");
                 (w.body, w.weight, w.at) = (thrower, 0.0, None);
             }
             // The game's opponent has its weapon put away from when it is brought over.
@@ -398,7 +398,7 @@ pub fn arms(
                 Ok(h) if w.weight > 0.0 => Some(tip(&f, h)),
                 Ok(_) => None,
                 Err(why) => {
-                    debug!("darts arm: the thrower at 0x{board:08X} is not posed: {why}");
+                    crate::__nvf_fast_log_debug!("darts arm: the thrower at 0x{board:08X} is not posed: {why}");
                     None
                 }
             };
@@ -514,7 +514,7 @@ fn own_board(
             Err(why) => {
                 hands.now[k] = None;
                 if !std::mem::replace(&mut hands.noted[k], true) {
-                    warn!("darts arm: {}'s arm is not posed: {why}", if k == 0 { "this player" } else { "the opponent" });
+                    crate::__nvf_fast_log_warn!("darts arm: {}'s arm is not posed: {why}", if k == 0 { "this player" } else { "the opponent" });
                 }
             }
         }

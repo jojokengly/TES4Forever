@@ -184,9 +184,9 @@ fn watch(time: Res<Time>, state: Res<State<PlayState>>, limbs: Option<Res<Player
     let ticking = view.shown && *state.get() == PlayState::Playing;
     if ind.update(now, time.delta_secs(), ticking) {
         let fresh: Vec<&str> = (0..6).filter(|&i| ind.look(i) == Look::Flashing).map(|i| PIECES[i]).collect();
-        info!("hud: crippled limbs shown, flashing {} (crippled: {})", fresh.join(", "), limbs.crippled_names().join(", "));
+        crate::__nvf_fast_log_info!("hud: crippled limbs shown, flashing {} (crippled: {})", fresh.join(", "), limbs.crippled_names().join(", "));
     } else if was && !ind.shown() {
-        info!("hud: crippled limbs hidden");
+        crate::__nvf_fast_log_info!("hud: crippled limbs hidden");
     }
 }
 
@@ -249,7 +249,7 @@ fn draw(
                 let file = if broken { format!("{name}_broken") } else { (*name).to_string() };
                 match read(&file) {
                     Some(image) => parts.push((i, broken, image)),
-                    None => warn!("hud: no picture {file} for the crippled limbs"),
+                    None => crate::__nvf_fast_log_warn!("hud: no picture {file} for the crippled limbs"),
                 }
             }
         }

@@ -167,7 +167,7 @@ const BEAM_LIGHTEN: f32 = 0.2;
 /// Where the beam's top edge is at `phase` seconds into its period: from a band's height
 /// above the canvas to the canvas's foot, in [`BEAM_TRAVEL`]; `None` while it is hidden.
 pub fn beam_top(phase: f32) -> Option<f32> {
-    (0.0..BEAM_TRAVEL).contains(&phase).then(|| -BEAM_HEIGHT + (CANVAS.y + BEAM_HEIGHT) * phase / BEAM_TRAVEL)
+    (0.0..BEAM_TRAVEL).contains(&phase).then_some(-BEAM_HEIGHT + (CANVAS.y + BEAM_HEIGHT) * phase / BEAM_TRAVEL)
 }
 
 /// The wave's shape at row `y` of the beam from its top, 0 to 1: a straight rise to the peak,
@@ -294,7 +294,7 @@ impl Default for ScreenFx {
 /// over the canvas.
 fn column_image(rgba: Vec<u8>, what: &str) -> Option<Image> {
     let format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
-    let mut image = nvf_assets::texture::checked_image(1, (rgba.len() / 4) as u32, 1, format, rgba).map_err(|e| warn!("pipboy: {what}: {e}")).ok()?;
+    let mut image = nvf_assets::texture::checked_image(1, (rgba.len() / 4) as u32, 1, format, rgba).map_err(|e| crate::__nvf_fast_log_warn!("pipboy: {what}: {e}")).ok()?;
     image.asset_usage = bevy::asset::RenderAssetUsages::default();
     image.sampler = bevy::image::ImageSampler::linear();
     Some(image)
@@ -304,7 +304,7 @@ fn column_image(rgba: Vec<u8>, what: &str) -> Option<Image> {
 /// the device), so the dither stays a texel's.
 fn beam_image() -> Option<Image> {
     let format = bevy::render::render_resource::TextureFormat::Rgba8Unorm;
-    let mut image = nvf_assets::texture::checked_image(BEAM_COLUMNS as u32, BEAM_HEIGHT as u32, 1, format, beam_pixels()).map_err(|e| warn!("pipboy: beam: {e}")).ok()?;
+    let mut image = nvf_assets::texture::checked_image(BEAM_COLUMNS as u32, BEAM_HEIGHT as u32, 1, format, beam_pixels()).map_err(|e| crate::__nvf_fast_log_warn!("pipboy: beam: {e}")).ok()?;
     image.asset_usage = bevy::asset::RenderAssetUsages::default();
     image.sampler = bevy::image::ImageSampler::nearest();
     Some(image)
@@ -423,7 +423,7 @@ fn apply_colour(fx: &mut ScreenFx, rgb: [u8; 3], pictures: &mut Pictures, beams:
     for mut beam in beams {
         beam.color = beam_tint(rgb);
     }
-    info!("pipboy: the screen's picture recoloured to {rgb:?}");
+    crate::__nvf_fast_log_info!("pipboy: the screen's picture recoloured to {rgb:?}");
 }
 
 /// Under every page and over every page, in the image's own stack; the beam between the
@@ -442,7 +442,7 @@ fn announce(fx: &mut ScreenFx, pip: &PipBoy) {
         fx.announced = true;
         let kept = fx.kept;
         let shown = undercoat(kept).to_srgba().to_u8_array();
-        info!("pipboy: screen treatment on (scanlines {}, keeping {kept:.2} of the light; undercoat ({}, {}, {}))", if fx.scanlines.is_some() { "baked" } else { "none" }, shown[0], shown[1], shown[2]);
+        crate::__nvf_fast_log_info!("pipboy: screen treatment on (scanlines {}, keeping {kept:.2} of the light; undercoat ({}, {}, {}))", if fx.scanlines.is_some() { "baked" } else { "none" }, shown[0], shown[1], shown[2]);
     }
 }
 
@@ -478,7 +478,7 @@ pub fn draw(
         for e in &layers {
             commands.entity(e).despawn();
         }
-        if fx.announced { info!("pipboy: screen treatment off"); }
+        if fx.announced { crate::__nvf_fast_log_info!("pipboy: screen treatment off"); }
         fx.announced = false;
         return;
     }
@@ -554,7 +554,7 @@ pub fn sweep(time: Res<Time<Real>>, paused: Res<crate::pause::Paused>, pip: Res<
                 visibility.set_if_neq(Visibility::Inherited);
                 if !fx.swept && pip.warming.is_none() {
                     fx.swept = true;
-                    info!("pipboy: the beam sweeps the screen ({BEAM_TRAVEL} s, every {BEAM_PERIOD} s)");
+                    crate::__nvf_fast_log_info!("pipboy: the beam sweeps the screen ({BEAM_TRAVEL} s, every {BEAM_PERIOD} s)");
                 }
             }
             None => {

@@ -262,7 +262,7 @@ pub enum Note {
     Karma { change: f64, now: f64, why: String },
     /// A crime: against `victim` (an actor, an NPC base or a faction), seen by `seen_by`,
     /// who turned on the player: `hostile`.
-    Crime { kind: Kind, victim: Option<FormId>, seen_by: Vec<FormId>, hostile: Vec<FormId> },
+    Crime { kind: Kind, theft_value: i32, victim: Option<FormId>, seen_by: Vec<FormId>, hostile: Vec<FormId> },
     /// `actor` warned the trespassing player (`level` warnings so far).
     Warned { actor: FormId, level: u32 },
     /// The player is now an enemy of this crime-tracking faction.
@@ -434,6 +434,13 @@ pub struct Crimes {
     /// The cell the player arrived in through a No Alarm door, while the player is in it
     /// ([`Game::arrived_through`]).
     pub no_alarm_cell: Option<FormId>,
+    /// Oblivion load-door references whose locks the player picked or forced open and
+    /// has not yet walked through (`Game::player_opened_lock`, consumed by
+    /// `Game::arrived_through`). Persisted in `GameSnapshot::picked_locks` (`B104`).
+    pub picked_locks: std::collections::BTreeSet<FormId>,
+    /// The Oblivion cell the player entered through a picked or locked door, while the
+    /// player remains in it. Persisted in `GameSnapshot::locked_entry_cell` (`B104`).
+    pub locked_entry_cell: Option<FormId>,
     /// The current crime victim (IsActorAVictim).
     pub victim: Option<FormId>,
     itr_dispatching_witnesses: bool,
@@ -575,6 +582,205 @@ impl Game<'_> {
         self.is_faction(o.owner) && faction_rank(self, actor, o.owner) >= o.rank.unwrap_or(0).max(0)
     }
 
+    /// Whether the player is expelled from `faction` across both core `player.expelled_from`
+    /// and TES4 `oblivion_scripts.expelled_factions`.
+    pub fn is_pc_expelled(&self, faction: FormId) -> bool {
+        self.player.expelled_from.contains(&faction)
+            || (self.is_oblivion() && self.oblivion_scripts.expelled_factions.contains(&faction))
+    }
+
+    /// Whether `target` or its linked `lock_source` currently carries an active runtime
+    /// TES4 OBScript `Lock` in `world`.
+    pub fn script_locked_in(&self, world: &World<'_>, target: FormId) -> bool {
+        if !self.is_oblivion() {
+            return false;
+        }
+        let source = world.lock_source(target);
+        self.oblivion_scripts.script_locked_refs.contains(&target)
+            || self.oblivion_scripts.script_locked_refs.contains(&source)
+    }
+
+    /// [`Game::script_locked_in`] evaluated against `self.world`.
+    pub fn script_locked(&self, target: FormId) -> bool {
+        self.script_locked_in(&self.world, target)
+    }
+
+    fn is_actor_ref(&self, actor: FormId) -> bool {
+        actor == FormId::PLAYER_REF
+            || base_of(self, actor)
+                .and_then(|b| self.data.sig(b))
+                .is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"))
+    }
+
+    fn direct_ref_ownership_in(&self, world: &World<'_>, r: FormId) -> Option<Ownership> {
+        Self::ref_owner_in(world, r).map(|owner| Ownership {
+            owner,
+            rank: self.owner_rank(r),
+            from_cell: false,
+        })
+    }
+
+    fn reciprocal_door_partner(world: &World<'_>, r: FormId) -> Option<FormId> {
+        world
+            .placed
+            .get(r)
+            .and_then(|p| p.teleport)
+            .map(|tp| tp.door)
+            .filter(|&partner| {
+                partner != r
+                    && world
+                        .placed
+                        .get(partner)
+                        .and_then(|p| p.teleport)
+                        .is_some_and(|back| back.door == r)
+            })
+    }
+
+    /// Whether `actor` is authorized by faction membership to pass an unkeyed TES4
+    /// `XLOC=(level=100, key=0)` (`Level::RequiresKey`) door against `self.world`.
+    pub fn faction_door_authorized(&self, actor: FormId, target: FormId) -> bool {
+        self.faction_door_authorized_in(&self.world, actor, target)
+    }
+
+    /// [`Game::faction_door_authorized`] evaluated against an external `World` (used by
+    /// Bevy systems holding `SimState::world` between script ticks) [observed: Oblivion.esm
+    /// v1.2.0416 unkeyed `level=100, key=0` guild/faction doors; design].
+    ///
+    /// Strictly requires:
+    /// - Oblivion mode (`self.is_oblivion()`), an actor reference, and a `DOOR` base form;
+    /// - an active unkeyed TES4 `RequiresKey` lock (`lock.locked && lock.key.is_none()`,
+    ///   `100 <= lock.level < KEY_ONLY`);
+    /// - no active runtime script `Lock` on `target` or its `lock_source`;
+    /// - direct reference `XOWN = FACT` (never inherited `CELL` ownership, never `NPC_`
+    ///   ownership falling through) on `lock_source`, or on its symmetric paired `XTEL`
+    ///   partner when `lock_source` has no direct `XOWN`;
+    /// - `faction_rank(actor, faction) >= required_rank` and (for the player) `!is_pc_expelled`.
+    pub fn faction_door_authorized_in(&self, world: &World<'_>, actor: FormId, target: FormId) -> bool {
+        if !self.is_oblivion() || !self.is_actor_ref(actor) {
+            return false;
+        }
+        let base = world
+            .peek(target)
+            .map(|s| s.base)
+            .or_else(|| world.placed.get(target).map(|p| p.base));
+        if !base
+            .and_then(|b| world.forms.get(b))
+            .is_some_and(|b| matches!(b.data, fnv_sim::forms::BaseData::Door(_)))
+        {
+            return false;
+        }
+        let Some(lock) = world.lock_of(target) else {
+            return false;
+        };
+        if !lock.locked
+            || lock.key.is_some()
+            || lock.level == crate::lockpick::KEY_ONLY
+            || crate::lockpick::Level::of_for_game(lock.level, true)
+                != crate::lockpick::Level::RequiresKey
+        {
+            return false;
+        }
+        if self.script_locked_in(world, target) {
+            return false;
+        }
+        let source = world.lock_source(target);
+        let direct_owner = self.direct_ref_ownership_in(world, source).or_else(|| {
+            Self::reciprocal_door_partner(world, source)
+                .and_then(|partner| self.direct_ref_ownership_in(world, partner))
+        });
+        let Some(o) = direct_owner else {
+            return false;
+        };
+        self.door_faction_rank_allows(actor, &o)
+    }
+
+    /// Rank alone does not grant traversal or permission to change a lock.
+    pub(crate) fn door_faction_rank_allows(&self, actor: FormId, o: &Ownership) -> bool {
+        if !self.is_faction(o.owner) {
+            return false;
+        }
+        if actor == FormId::PLAYER_REF && self.is_pc_expelled(o.owner) {
+            return false;
+        }
+        faction_rank(self, actor, o.owner) >= o.rank.unwrap_or(0).max(0)
+    }
+
+    /// [design] Unified TES4 non-player door-ownership policy shared by default activation,
+    /// loaded AI routing, portal crossing, and unloaded low-process travel.
+    ///
+    /// Strictly enforces:
+    /// - Oblivion mode, non-player actor reference, and `DOOR` base form;
+    /// - active lock with NO runtime script `Lock` (`!script_locked_in`);
+    /// - never bypasses `level == KEY_ONLY` (`255`) or keyed `RequiresKey` locks (`level >= 100`
+    ///   with a non-zero `key`);
+    /// - direct reference ownership ONLY (`!from_cell`, never inherited `CELL` ownership) on
+    ///   `target`, its `lock_source`, or `lock_source`'s symmetric reciprocal `XTEL` partner
+    ///   when `lock_source` carries no direct `XOWN`.
+    pub fn npc_owned_door_authorized_in(&self, world: &World<'_>, actor: FormId, target: FormId) -> bool {
+        if !self.is_oblivion() || actor == FormId::PLAYER_REF || !self.is_actor_ref(actor) {
+            return false;
+        }
+        let base = world
+            .peek(target)
+            .map(|s| s.base)
+            .or_else(|| world.placed.get(target).map(|p| p.base));
+        if !base
+            .and_then(|b| world.forms.get(b))
+            .is_some_and(|b| matches!(b.data, fnv_sim::forms::BaseData::Door(_)))
+        {
+            return false;
+        }
+        let Some(lock) = world.lock_of(target) else {
+            return false;
+        };
+        if !lock.locked || self.script_locked_in(world, target) {
+            return false;
+        }
+        let requires_key = crate::lockpick::Level::of_for_game(lock.level, true)
+            == crate::lockpick::Level::RequiresKey;
+        if lock.level == crate::lockpick::KEY_ONLY || (requires_key && lock.key.is_some()) {
+            return false;
+        }
+        let source = world.lock_source(target);
+        let owns_direct = |id| {
+            self.direct_ref_ownership_in(world, id)
+                .is_some_and(|o| self.counts_as_owner(actor, &o))
+        };
+        if owns_direct(target) || (source != target && owns_direct(source)) {
+            return true;
+        }
+        Self::ref_owner_in(world, source).is_none()
+            && Self::reciprocal_door_partner(world, source).is_some_and(owns_direct)
+    }
+
+    /// [`Game::npc_owned_door_authorized_in`] evaluated against `self.world`.
+    pub fn npc_owned_door_authorized(&self, actor: FormId, target: FormId) -> bool {
+        self.npc_owned_door_authorized_in(&self.world, actor, target)
+    }
+
+    /// Whether `target`'s lock blocks `actor` in `self.world`, accounting for TES4
+    /// faction-authorized unkeyed `RequiresKey` doors.
+    pub fn door_locked_against(&self, actor: FormId, target: FormId) -> bool {
+        self.door_locked_against_in(&self.world, actor, target)
+    }
+
+    /// [`Game::door_locked_against`] evaluated against an external `World`.
+    pub fn door_locked_against_in(&self, world: &World<'_>, actor: FormId, target: FormId) -> bool {
+        world.locked_against(actor, target) && !self.faction_door_authorized_in(world, actor, target)
+    }
+
+    /// Unified effective lock check for non-player NPCs across loaded AI, portals,
+    /// local doors, unloaded low-process travel, and default activation.
+    pub fn npc_door_locked_against(&self, actor: FormId, target: FormId) -> bool {
+        self.npc_door_locked_against_in(&self.world, actor, target)
+    }
+
+    /// [`Game::npc_door_locked_against`] evaluated against an external `World`.
+    pub fn npc_door_locked_against_in(&self, world: &World<'_>, actor: FormId, target: FormId) -> bool {
+        self.door_locked_against_in(world, actor, target)
+            && !self.npc_owned_door_authorized_in(world, actor, target)
+    }
+
     fn is_faction(&self, f: FormId) -> bool {
         self.data.sig(f).is_some_and(|s| &s == b"FACT")
     }
@@ -610,7 +816,7 @@ impl Game<'_> {
             self.count_crime(w, Kind::Trespass);
             if self.mark_crime_enemy(w) {
                 turned += 1;
-                self.crimes.notes.push(Note::Crime { kind: Kind::Trespass, victim: Some(o.owner), seen_by: vec![w], hostile: vec![w] });
+                self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Trespass, victim: Some(o.owner), seen_by: vec![w], hostile: vec![w] });
             }
             self.itr_witnessed(Kind::Trespass, Some(o.owner), &[w]);
         }
@@ -801,6 +1007,8 @@ impl Game<'_> {
     /// Report theft after a pickup or container transfer into the player's inventory.
     pub fn player_transferred_theft(&mut self, reference: Option<FormId>, container: Option<FormId>, item: FormId, count: i32) -> bool {
         let Some(owner) = container.or(reference).and_then(|r| self.report_stealing_alarm(r, item, count)) else { return false };
+        // A confirmed inventory transfer, not a grab or alarm alone.
+        crate::oblivion_systems::record_stolen_item(self, item, count);
         self.itr_steal(container, item, Some(owner), count);
         true
     }
@@ -830,6 +1038,15 @@ impl Game<'_> {
     /// hook): when it is owned, karma as for theft [design] and the owner's side that
     /// sees it attacks at once [documented: HelpCrime, "Trespass"]. Returns the owner.
     pub fn player_opened_lock(&mut self, reference: FormId) -> Option<Ownership> {
+        if self.is_oblivion()
+            && self
+                .world
+                .placed
+                .get(reference)
+                .is_some_and(|p| p.teleport.is_some())
+        {
+            self.crimes.picked_locks.insert(reference);
+        }
         let o = self.owned_by_other(reference)?;
         let s = self.crime_settings();
         if self.karma_for_theft(&o) {
@@ -925,7 +1142,16 @@ impl Game<'_> {
         self.crime_blows_disguise(&against, &owners);
         let seen = !seen_by.is_empty();
         self.itr_witnessed(kind, Some(o.owner), &seen_by);
-        self.crimes.notes.push(Note::Crime { kind, victim: Some(o.owner), seen_by, hostile });
+        let stolen_val = stolen
+            .and_then(|(item, cnt)| {
+                self.world
+                    .forms
+                    .item(item)
+                    .and_then(|i| i.value)
+                    .map(|v| v.max(0).saturating_mul(cnt.max(1)))
+            })
+            .unwrap_or(0);
+        self.crimes.notes.push(Note::Crime { kind, theft_value: stolen_val, victim: Some(o.owner), seen_by, hostile });
         self.crimes.notes.extend(taking_back);
         self.crime_infamy(kind, o.owner, seen);
     }
@@ -1118,7 +1344,7 @@ impl Game<'_> {
             }
         }
         self.itr_witnessed(Kind::Murder, Some(victim), &seen_by);
-        self.crimes.notes.push(Note::Crime { kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
+        self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Murder, victim: Some(victim), seen_by, hostile });
         change
     }
 
@@ -1345,12 +1571,15 @@ impl Game<'_> {
             self.say_no_crime(victim, Kind::Assault);
         }
         self.count_crime(victim, Kind::Assault);
-        self.crimes.notes.push(Note::Crime { kind: Kind::Assault, victim: Some(victim), seen_by: Vec::new(), hostile: vec![victim] });
         // The victim saw who hit it; so did those who see the player (`crime_blows_disguise`).
         let mut seen_by = self.crime_witnesses();
         if !seen_by.contains(&victim) {
             seen_by.push(victim);
         }
+        // TES4 settles the incident from this note after combat. Retain the
+        // actual observers (including the victim) until that handoff.
+        let observers = if self.is_oblivion() { seen_by.clone() } else { Vec::new() };
+        self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Assault, victim: Some(victim), seen_by: observers, hostile: vec![victim] });
         let against = factions_of(self, victim);
         self.crime_blows_disguise(&against, &seen_by);
         self.itr_witnessed(Kind::Assault, Some(victim), &seen_by);
@@ -1365,7 +1594,7 @@ impl Game<'_> {
         let n = hostile.len();
         if !seen_by.is_empty() {
             self.itr_witnessed(Kind::Assault, Some(victim), &seen_by);
-            self.crimes.notes.push(Note::Crime { kind: Kind::Assault, victim: Some(victim), seen_by, hostile });
+            self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Assault, victim: Some(victim), seen_by, hostile });
         }
         n
     }
@@ -1377,20 +1606,67 @@ impl Game<'_> {
         self.note_player_door(door);
         let no_alarm = self.world.placed.get(door).and_then(|p| p.teleport).is_some_and(|t| t.no_alarm);
         self.crimes.no_alarm_cell = cell.filter(|_| no_alarm);
+        if self.is_oblivion() {
+            let picked = self.crimes.picked_locks.remove(&door);
+            let still_locked = self.world.lock_of(door).is_some_and(|l| l.locked);
+            self.crimes.locked_entry_cell = cell.filter(|_| picked || still_locked);
+        } else {
+            self.crimes.locked_entry_cell = None;
+        }
         if let Some(cell) = self.crimes.no_alarm_cell {
             self.crimes.notes.push(Note::NoAlarm { door, cell });
         }
     }
 
+    /// Whether `GameHour` lies within the default Oblivion daytime visiting/shop window
+    /// (`8:00..=20:00`, inclusive bounds) [`design` / `hypothesis`:
+    /// `fnv_oblivion::living_world::ShopHours` reuses documented merchant hours
+    /// (UESP `Oblivion:Merchants`) as a generic daytime unlocked-interior visiting rule;
+    /// universal house visiting permission is not separately documented]. Returns `false`
+    /// when `GameHour` is absent so strict ownership/public rules apply.
+    fn oblivion_daytime_open(&self) -> bool {
+        let Some((id, _)) = self.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) else {
+            return false;
+        };
+        let Ok(hour) = self.world.global(id) else {
+            return false;
+        };
+        fnv_oblivion::living_world::ShopHours::default().is_open(hour)
+    }
+
     /// Where the player trespasses now: an owned cell, not public, that the player does
     /// not own, unless the player came in through a No Alarm door (module notes).
+    ///
+    /// Precedence:
+    /// 1. `no_alarm_cell` or player ownership -> never trespassing.
+    /// 2. `cell_public(cell)` (`SetCellPublicFlag 1`, else `CELL.DATA` bit `0x20`) ->
+    ///    never trespassing, overriding `FORM_OFF_LIMITS` [documented: GECK wiki
+    ///    `SetCellPublicFlag`, "Cells which are public cannot have trespassing"].
+    /// 3. Under `is_oblivion()` only: many shops and unlocked residences omit `CELL.DATA`
+    ///    bit `0x20` (`Public place`) and rely on door locks and daytime hours [design /
+    ///    hypothesis; `B104`]. An owned non-public cell is exempt during
+    ///    [`Self::oblivion_daytime_open`] unless `SetCellPublicFlag 0` explicitly cleared
+    ///    public status, `FORM_OFF_LIMITS` (`0x0002_0000`) is set on the `CELL` header,
+    ///    or the player entered via a picked/locked door (`locked_entry_cell`).
+    /// 4. Non-Oblivion (`!is_oblivion()`) rules remain strictly unchanged.
     pub fn trespass_cell(&self) -> Option<(FormId, Ownership)> {
         let cell = self.cell_of(FormId::PLAYER_REF)?;
         if self.crimes.no_alarm_cell == Some(cell) {
             return None;
         }
         let o = self.cell_ownership(cell)?;
-        (!self.cell_public(cell) && !self.counts_as_owner(FormId::PLAYER_REF, &o)).then_some((cell, o))
+        if self.counts_as_owner(FormId::PLAYER_REF, &o) || self.cell_public(cell) {
+            return None;
+        }
+        if self.is_oblivion() {
+            let explicitly_private = self.forms.public_cells.get(&cell) == Some(&false);
+            let off_limits = self.data.cells.get(&cell).is_some_and(|c| c.off_limits);
+            let forced_entry = self.crimes.locked_entry_cell == Some(cell);
+            if !explicitly_private && !off_limits && !forced_entry && self.oblivion_daytime_open() {
+                return None;
+            }
+        }
+        Some((cell, o))
     }
 
     /// After a round of detection measurements: trespass warnings and attacks (module
@@ -1403,6 +1679,9 @@ impl Game<'_> {
         // The No Alarm door's excuse ends once the player is out of its cell.
         if self.crimes.no_alarm_cell.is_some() && self.crimes.no_alarm_cell != self.cell_of(FormId::PLAYER_REF) {
             self.crimes.no_alarm_cell = None;
+        }
+        if self.crimes.locked_entry_cell.is_some() && self.crimes.locked_entry_cell != self.cell_of(FormId::PLAYER_REF) {
+            self.crimes.locked_entry_cell = None;
         }
         let here = self.trespass_cell();
         let key = here.map(|(c, o)| (c, o.owner));
@@ -1450,7 +1729,7 @@ impl Game<'_> {
                 self.count_crime(w, Kind::Trespass);
                 if self.mark_crime_enemy(w) {
                     turned += 1;
-                    self.crimes.notes.push(Note::Crime { kind: Kind::Trespass, victim: Some(o.owner), seen_by: vec![w], hostile: vec![w] });
+                    self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Trespass, victim: Some(o.owner), seen_by: vec![w], hostile: vec![w] });
                 }
                 self.itr_witnessed(Kind::Trespass, Some(o.owner), &[w]);
             }
@@ -1597,7 +1876,7 @@ pub fn send_trespass_alarm(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, S
     let to = a.opt_form(0).filter(|&f| f != FormId::PLAYER_REF).or(ctx.on.or(ctx.self_ref)).filter(|&f| f != FormId::PLAYER_REF).ok_or("no actor to report to")?;
     g.count_crime(to, Kind::Trespass);
     let hostile = if g.turn_on_player(to, Kind::Trespass) { vec![to] } else { Vec::new() };
-    g.crimes.notes.push(Note::Crime { kind: Kind::Trespass, victim: Some(to), seen_by: vec![to], hostile });
+    g.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Trespass, victim: Some(to), seen_by: vec![to], hostile });
     none()
 }
 
@@ -1669,7 +1948,7 @@ pub fn send_assault_alarm(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
         g.mark_crime_enemy(v);
     }
     g.detection_bark(victim, Some(FormId::PLAYER_REF), "Assault");
-    g.crimes.notes.push(Note::Crime { kind: Kind::Assault, victim: Some(victim), seen_by: Vec::new(), hostile: victims });
+    g.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Assault, victim: Some(victim), seen_by: Vec::new(), hostile: victims });
     none()
 }
 

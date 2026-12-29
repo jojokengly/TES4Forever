@@ -702,6 +702,7 @@ struct GatherExtra<'w> {
     play: Option<Res<'w, nvf_play::PlayWorld>>,
     player: Option<Res<'w, nvf_play::player::Player>>,
     activate: Option<Res<'w, nvf_play::activate::Target>>,
+    mount_look: Option<Res<'w, nvf_play::activate::MountUnderReticle>>,
     photo_mode: Option<Res<'w, nvf_play::photo_mode::PhotoMode>>,
     menus_hidden: Option<Res<'w, nvf_play::free_cam::MenusHidden>>,
     hud_hidden: Option<Res<'w, nvf_play::hud::HudHidden>>,
@@ -718,6 +719,87 @@ pub const fn oblivion_hud_visible(
     view_shown && !photo_mode && !menus_hidden && !hud_hidden
 }
 
+/// Rate-limited state for the Oblivion over-encumbered HUD notice (`B124`).
+#[derive(Default, Clone, Debug)]
+pub(crate) struct OverencumberedNotice {
+    was_over: bool,
+    display_secs: f32,
+    cooldown_secs: f32,
+    last_feet: Option<[f32; 3]>,
+    text: String,
+}
+
+pub(crate) const OVERENCUMBERED_DISPLAY_SECS: f32 = 3.0;
+pub(crate) const OVERENCUMBERED_COOLDOWN_SECS: f32 = 6.0;
+const OVERENCUMBERED_FADE_SECS: f32 = 0.6;
+
+/// Reads the winning `sOverEncumbered` GMST from the live simulation world first
+/// (honoring both loaded plugin overrides and runtime session `setting_changes`, `B124`),
+/// falling back to the script stand-in world and then a neutral generic message only when
+/// absent or empty.
+pub(crate) fn overencumbered_notice_text(
+    sim: Option<&SimState>,
+    script: Option<&ScriptState>,
+) -> String {
+    let from_sim = sim.and_then(|s| match s.world.setting_value("sOverEncumbered") {
+        Some(fnv_sim::settings::Setting::Str(st)) => {
+            let trimmed = st.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        _ => None,
+    });
+    if let Some(msg) = from_sim {
+        return msg;
+    }
+    if let Some(fnv_sim::settings::Setting::Str(s)) = script
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| rt.game.world.setting_value("sOverEncumbered"))
+    {
+        let trimmed = s.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "You are over-encumbered.".to_string()
+}
+
+/// Pure step helper for the over-encumbered HUD banner: triggers immediately on the
+/// `false -> true` transition, re-triggers when walking while over-encumbered after
+/// [`OVERENCUMBERED_COOLDOWN_SECS`], and clears cleanly once below carry capacity.
+pub(crate) fn step_overencumbered_notice(
+    st: &mut OverencumberedNotice,
+    over: bool,
+    moving: bool,
+    dt: f32,
+    gmst_text: &str,
+) -> Option<NoticeSnapshot> {
+    let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+    if !over {
+        st.was_over = false;
+        st.display_secs = 0.0;
+        st.cooldown_secs = 0.0;
+        return None;
+    }
+    st.cooldown_secs = (st.cooldown_secs - dt).max(0.0);
+    st.display_secs = (st.display_secs - dt).max(0.0);
+    if !st.was_over || (moving && st.cooldown_secs <= 0.0) {
+        st.was_over = true;
+        st.text = gmst_text.to_string();
+        st.display_secs = OVERENCUMBERED_DISPLAY_SECS;
+        st.cooldown_secs = OVERENCUMBERED_COOLDOWN_SECS;
+    }
+    if st.display_secs > 0.0 {
+        let alpha = (st.display_secs / OVERENCUMBERED_FADE_SECS).clamp(0.0, 1.0);
+        Some(NoticeSnapshot {
+            heading: None,
+            body: st.text.clone(),
+            alpha,
+        })
+    } else {
+        None
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn gather(
     view: Res<HudView>,
@@ -726,10 +808,27 @@ fn gather(
     script: Option<Res<ScriptState>>,
     quest: Option<Res<QuestMessages>>,
     corner: Option<Res<CornerMessages>>,
+    time: Option<Res<Time>>,
     extra: GatherExtra,
+    bindings: Option<Res<nvf_play::bindings::Bindings>>,
+    mut overenc: Local<OverencumberedNotice>,
+    mut cached_place: Local<Option<(nvf_play::Location, [i32; 2], String)>>,
     mut state: ResMut<OblivionHudState>,
 ) {
     if !nvf_assets::data::oblivion_game() {
+        return;
+    }
+
+    let shown = oblivion_hud_visible(
+        view.shown,
+        extra.photo_mode.as_deref().is_some_and(|p| p.on),
+        extra.menus_hidden.as_deref().is_some_and(|m| m.0),
+        extra.hud_hidden.as_deref().is_some_and(|h| h.on),
+    );
+    if !shown {
+        if state.shown {
+            state.shown = false;
+        }
         return;
     }
 
@@ -885,7 +984,12 @@ fn gather(
         });
 
     // Live world activator prompt centered under crosshair (`hud_reticle.xml`).
-    let activator = extra
+    // Activate prioritizes dismount even when looking at a different
+    // object. Mirror that decision instead of exposing the target below.
+    let riding = game.and_then(nvf_play::activate::mounted_oblivion_horse_id);
+    let activator = if riding.is_some() {
+        mounted_prompt(game, sim.as_deref(), extra.mount_look.as_deref().and_then(|m| m.0))
+    } else { extra
         .activate
         .as_deref()
         .and_then(|t| t.0.as_ref())
@@ -912,9 +1016,30 @@ fn gather(
                 icon_index: activator_icon_index(&a.action, sig, kind),
                 crime,
             }
-        });
+        }) };
 
-    // Active notification banner (quest notices take priority over corner notices).
+    let over_now = nvf_play::player::OVERENCUMBERED.load(std::sync::atomic::Ordering::Relaxed);
+    let moving_now = match (extra.player.as_deref(), overenc.last_feet) {
+        (Some(p), Some(prev)) => (p.feet[0] - prev[0]).hypot(p.feet[1] - prev[1]) > 0.25,
+        _ => false,
+    };
+    overenc.last_feet = extra.player.as_deref().map(|p| p.feet);
+    let dt = time.as_deref().map_or(0.0, Time::delta_secs);
+    let overenc_notice = if view.shown
+        && (over_now || overenc.was_over || overenc.display_secs > 0.0 || overenc.cooldown_secs > 0.0)
+    {
+        let msg = if over_now {
+            overencumbered_notice_text(sim.as_deref(), script.as_deref())
+        } else {
+            String::new()
+        };
+        step_overencumbered_notice(&mut overenc, over_now, moving_now, dt, &msg)
+    } else {
+        None
+    };
+
+    // Active notification banner (quest notices take priority over corner notices and
+    // over-encumbered warnings).
     let notice = if !view.shown {
         None
     } else if let Some((q, Some(n))) = quest.as_deref().map(|q| (q, q.showing())) {
@@ -937,11 +1062,22 @@ fn gather(
                 alpha,
             })
         } else {
-            None
+            overenc_notice
         }
     } else {
-        None
+        overenc_notice
     };
+
+    let notice = notice.map(|mut notice| {
+        let world = sim.as_deref().map(|s| &s.world).or_else(|| game.map(|g| &g.world));
+        if notice.body.contains('&') {
+            notice.body = nvf_play::lockpick::help::expand_oblivion_text(&notice.body, bindings.as_deref(), world);
+        }
+        if let Some(title) = notice.heading.as_mut().filter(|s| s.contains('&')) {
+            *title = nvf_play::lockpick::help::expand_oblivion_text(title, bindings.as_deref(), world);
+        }
+        notice
+    });
 
     let location_name = match (
         extra.play.as_deref(),
@@ -949,20 +1085,34 @@ fn gather(
         extra.player.as_deref(),
     ) {
         (Some(pw), Some(loc), Some(p)) => {
-            nvf_play::pipboy::data::place_name(&pw.0, *loc, p.feet)
-                .trim()
-                .to_string()
+            let cell_xy = if loc.interior.is_some() {
+                [0, 0]
+            } else {
+                [(p.feet[0] / 64.0).floor() as i32, (p.feet[1] / 64.0).floor() as i32]
+            };
+            if let Some((prev_loc, prev_xy, prev_name)) = cached_place.as_ref() {
+                if *prev_loc == *loc && *prev_xy == cell_xy {
+                    prev_name.clone()
+                } else {
+                    let name = nvf_play::pipboy::data::place_name(&pw.0, *loc, p.feet)
+                        .trim()
+                        .to_string();
+                    *cached_place = Some((*loc, cell_xy, name.clone()));
+                    name
+                }
+            } else {
+                let name = nvf_play::pipboy::data::place_name(&pw.0, *loc, p.feet)
+                    .trim()
+                    .to_string();
+                *cached_place = Some((*loc, cell_xy, name.clone()));
+                name
+            }
         }
         _ => String::new(),
     };
 
     let next = OblivionHudState {
-        shown: oblivion_hud_visible(
-            view.shown,
-            extra.photo_mode.as_deref().is_some_and(|p| p.on),
-            extra.menus_hidden.as_deref().is_some_and(|m| m.0),
-            extra.hud_hidden.as_deref().is_some_and(|h| h.on),
-        ),
+        shown,
         layout,
         health,
         magicka,
@@ -977,7 +1127,7 @@ fn gather(
         spell_school,
         spell_label,
         active_effects,
-        sneak: match view.sneak {
+        sneak: match view.sneak.filter(|_| riding.is_none()) {
             Some(Sneak::Hidden)
                 if game.is_some_and(|g| !g.player_detectors_for_sneak().is_empty()) =>
             {
@@ -2299,6 +2449,7 @@ fn draw_compass(
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut fonts: Local<Kept<OblFonts>>,
     mut cardinals_spawned: Local<bool>,
+    mut last_cardinal_offset: Local<Option<f32>>,
     respawned: Query<(), Added<OblivionHudRoot>>,
     mut strip: Query<(Entity, &mut Node), (With<CompassFaceStrip>, Without<CompassMarkerSlot>, Without<CompassGoalSlot>)>,
     mut cardinal_labels: Query<(Entity, &CompassCardinalLabel, &mut Visibility)>,
@@ -2312,6 +2463,7 @@ fn draw_compass(
     }
     if !respawned.is_empty() {
         *cardinals_spawned = false;
+        *last_cardinal_offset = None;
     }
     let _hud = nvf_play::interface::hud_units();
 
@@ -2368,26 +2520,31 @@ fn draw_compass(
                 }
             });
             *cardinals_spawned = true;
+            *last_cardinal_offset = None;
         }
     }
 
-    // Cull/fade cardinal & intercardinal labels cleanly before they touch the brass frame edges (`B38`).
-    for (lbl_entity, lbl, mut vis) in &mut cardinal_labels {
-        let alpha = compass_cardinal_edge_alpha(lbl.center_x + offset, lbl.half_w, COMPASS_VIEW_WIDTH);
-        if alpha <= 0.01 {
-            vis.set_if_neq(Visibility::Hidden);
-        } else {
-            vis.set_if_neq(Visibility::Inherited);
-            for desc in children_q.iter_descendants(lbl_entity) {
-                if let Ok((image, text)) = glyph_tint.get_mut(desc) {
-                    if let Some(mut img) = image {
-                        if (img.color.alpha() - alpha).abs() > 0.02 {
-                            img.color = img.color.with_alpha(alpha);
+    // Cull/fade cardinal & intercardinal labels cleanly before they touch the brass frame edges (`B38`),
+    // skipping descendant traversal when the compass strip offset has not moved.
+    if last_cardinal_offset.is_none_or(|prev| (prev - offset).abs() >= 0.01) {
+        *last_cardinal_offset = Some(offset);
+        for (lbl_entity, lbl, mut vis) in &mut cardinal_labels {
+            let alpha = compass_cardinal_edge_alpha(lbl.center_x + offset, lbl.half_w, COMPASS_VIEW_WIDTH);
+            if alpha <= 0.01 {
+                vis.set_if_neq(Visibility::Hidden);
+            } else {
+                vis.set_if_neq(Visibility::Inherited);
+                for desc in children_q.iter_descendants(lbl_entity) {
+                    if let Ok((image, text)) = glyph_tint.get_mut(desc) {
+                        if let Some(mut img) = image {
+                            if (img.color.alpha() - alpha).abs() > 0.02 {
+                                img.color = img.color.with_alpha(alpha);
+                            }
                         }
-                    }
-                    if let Some(mut tc) = text {
-                        if (tc.0.alpha() - alpha).abs() > 0.02 {
-                            tc.0 = tc.0.with_alpha(alpha);
+                        if let Some(mut tc) = text {
+                            if (tc.0.alpha() - alpha).abs() > 0.02 {
+                                tc.0 = tc.0.with_alpha(alpha);
+                            }
                         }
                     }
                 }
@@ -2602,7 +2759,8 @@ fn draw_activator_prompt(
     mut images: ResMut<Assets<Image>>,
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut fonts: Local<Kept<OblFonts>>,
-    mut last_prompt: Local<Option<ActivatorSnapshot>>,
+    bindings: Option<Res<nvf_play::bindings::Bindings>>,
+    mut last_prompt: Local<Option<(ActivatorSnapshot, String)>>,
     respawned: Query<(), Added<OblivionHudRoot>>,
     mut root: Query<&mut Visibility, With<ActivatorPromptRoot>>,
     mut icon: Query<(&ActivatorPromptIcon, &mut ImageNode)>,
@@ -2642,7 +2800,8 @@ fn draw_activator_prompt(
             }
         }
     }
-    if last_prompt.as_ref() != Some(snap) {
+    let key = activate_key(bindings.as_deref());
+    if last_prompt.as_ref().is_none_or(|(last, old_key)| last != snap || old_key != &key) {
         let bc = bc_supported(formats.as_deref());
         let loaded = fonts.get_or_make(|| OblFonts::load(data.as_deref(), &mut images, bc));
         if let Ok(e) = label.single() {
@@ -2661,9 +2820,9 @@ fn draw_activator_prompt(
         }
         if let Ok(e) = action_label.single() {
             let verb_text = if snap.action.trim().is_empty() {
-                "[E]".to_string()
+                format!("[{key}]")
             } else {
-                format!("[E] {}", snap.action)
+                format!("[{key}] {}", snap.action)
             };
             commands.entity(e).despawn_related::<Children>().with_children(|p| {
                 spawn_obl_text(
@@ -2678,7 +2837,7 @@ fn draw_activator_prompt(
                 );
             });
         }
-        *last_prompt = Some(snap.clone());
+        *last_prompt = Some((snap.clone(), key));
     }
 }
 
@@ -2969,4 +3128,146 @@ mod tests {
         assert_eq!(activate_icon_rect(5), Rect::new(320.0, 0.0, 384.0, 64.0));
         assert_eq!(activate_icon_rect(99), Rect::new(704.0, 0.0, 768.0, 64.0));
     }
+
+    #[test]
+    fn overencumbered_notice_triggers_rate_limits_and_clears() {
+        let mut st = OverencumberedNotice::default();
+        assert!(step_overencumbered_notice(&mut st, false, false, 0.1, "Over!").is_none());
+
+        // Transition false -> true emits immediately with winning GMST text.
+        let first = step_overencumbered_notice(&mut st, true, false, 0.1, "Too heavy to run!").unwrap();
+        assert_eq!(first.body, "Too heavy to run!");
+        assert!(first.alpha > 0.9);
+
+        // Moving inside cooldown window does not reset display timer.
+        let _ = step_overencumbered_notice(&mut st, true, true, 3.1, "Too heavy to run!");
+        assert!(step_overencumbered_notice(&mut st, true, true, 0.5, "Too heavy to run!").is_none());
+
+        // Moving after cooldown elapses re-triggers with updated GMST text.
+        let again = step_overencumbered_notice(&mut st, true, true, 3.0, "Custom override text").unwrap();
+        assert_eq!(again.body, "Custom override text");
+
+        // Clearing below limit hides immediately and resets transition tracking.
+        assert!(step_overencumbered_notice(&mut st, false, true, 0.1, "Custom override text").is_none());
+        let reenter = step_overencumbered_notice(&mut st, true, false, 0.1, "Back over!").unwrap();
+        assert_eq!(reenter.body, "Back over!");
+    }
+
+    #[test]
+    fn overencumbered_notice_text_prefers_live_sim_world_and_session_override() {
+        fn cstr(s: &str) -> Vec<u8> {
+            let mut b = s.as_bytes().to_vec();
+            b.push(0);
+            b
+        }
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec20(sig: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn grup(label: &[u8; 4], body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(label);
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn tes4_gmst_plugin(name: &str, masters: &[&str], value: &str) -> fnv_esm::Plugin {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&0.8f32.to_le_bytes());
+            hedr.extend_from_slice(&1u32.to_le_bytes());
+            hedr.extend_from_slice(&0x1000u32.to_le_bytes());
+            let mut hdr = sub(b"HEDR", &hedr);
+            for m in masters {
+                hdr.extend_from_slice(&sub(b"MAST", &cstr(m)));
+                hdr.extend_from_slice(&sub(b"DATA", &0u64.to_le_bytes()));
+            }
+            let mut gmst_body = sub(b"EDID", &cstr("sOverEncumbered"));
+            gmst_body.extend_from_slice(&sub(b"DATA", &cstr(value)));
+            let mut bytes = rec20(b"TES4", 0, &hdr);
+            bytes.extend_from_slice(&grup(b"GMST", &rec20(b"GMST", 0x0000_0810, &gmst_body)));
+            fnv_esm::Plugin::parse(&bytes, name.into()).unwrap()
+        }
+
+        let stale_plugins = Box::leak(
+            vec![tes4_gmst_plugin("Stale.esm", &[], "Stale script world")].into_boxed_slice(),
+        );
+        let script = ScriptState::over_plugins(stale_plugins);
+
+        // Absent from live sim -> falls back to script world, and when both absent -> neutral.
+        assert_eq!(overencumbered_notice_text(None, None), "You are over-encumbered.");
+        assert_eq!(overencumbered_notice_text(None, Some(&script)), "Stale script world");
+
+        // Winning plugin GMST in live sim.world takes precedence over base plugin and script stand-in.
+        let plugins = Box::leak(
+            vec![
+                tes4_gmst_plugin("Base.esm", &[], "Base master text"),
+                tes4_gmst_plugin("Override.esp", &["Base.esm"], "Loaded plugin override"),
+            ]
+            .into_boxed_slice(),
+        );
+        let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+        let schema = Box::leak(Box::new(
+            fnv_esm::Schema::load_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion"),
+            )
+            .unwrap(),
+        ));
+        let index = Box::leak(Box::new(fnv_world::WorldIndex::build(lo, schema)));
+        let mut sim = SimState::new_with_mod_roots(lo, schema, index, &[]);
+        assert_eq!(
+            overencumbered_notice_text(Some(&sim), Some(&script)),
+            "Loaded plugin override"
+        );
+
+        // Runtime session setting_changes override on sim.world wins over loaded GMST.
+        sim.world
+            .change_setting(
+                "sOverEncumbered",
+                fnv_sim::settings::Setting::Str("Session runtime override".into()),
+            )
+            .unwrap();
+        assert_eq!(
+            overencumbered_notice_text(Some(&sim), Some(&script)),
+            "Session runtime override"
+        );
+    }
+}
+
+pub(crate) fn activate_key(bindings: Option<&nvf_play::bindings::Bindings>) -> String {
+    use nvf_play::bindings::{mode_key, shown_name, Control};
+    bindings.map_or_else(|| mode_key(Control::Activate), |b| shown_name(b, Control::Activate))
+}
+
+pub(crate) fn mounted_prompt(
+    game: Option<&fnv_game::Game<'_>>, sim: Option<&SimState>, seen: Option<u32>,
+) -> Option<ActivatorSnapshot> {
+    let g = game?;
+    let mount = nvf_play::activate::mounted_oblivion_horse_id(g)?;
+    let sim = sim?;
+    if seen != Some(mount) || !sim.present(mount) || g.is_dead(fnv_sim::FormId(mount)) {
+        return None;
+    }
+    let name = sim.ref_shown_name(Some(g), mount).unwrap_or_default();
+    Some(ActivatorSnapshot {
+        action: "Dismount".into(),
+        name: compact_label(&name, 38),
+        icon_index: 8,
+        crime: false,
+    })
 }

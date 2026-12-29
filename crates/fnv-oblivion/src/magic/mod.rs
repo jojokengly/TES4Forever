@@ -252,6 +252,28 @@ impl SpellType {
             _ => Self::Spell,
         }
     }
+
+    /// Returns whether this `SPIT.type` can be actively cast by the player (`Spell`,
+    /// `Power`, or `LesserPower`). Passive/non-castable types (`Disease`, `Ability`,
+    /// `Poison`) must never be selected or cast via the live cast hotkey (`B122`).
+    pub const fn is_player_castable(self) -> bool {
+        matches!(self, Self::Spell | Self::Power | Self::LesserPower)
+    }
+}
+
+#[cfg(test)]
+mod b122_spell_type_tests {
+    use super::SpellType;
+
+    #[test]
+    fn only_active_spell_and_power_types_are_player_castable() {
+        assert!(SpellType::Spell.is_player_castable());
+        assert!(SpellType::Power.is_player_castable());
+        assert!(SpellType::LesserPower.is_player_castable());
+        assert!(!SpellType::Disease.is_player_castable());
+        assert!(!SpellType::Ability.is_player_castable());
+        assert!(!SpellType::Poison.is_player_castable());
+    }
 }
 
 /// TES4 `ENCH.ENIT.type` codes (`0..=3`).
@@ -389,9 +411,13 @@ pub enum BoundSlot {
 
 mod alchemy;
 mod casting;
+mod timed_attributes;
+pub use timed_attributes::{apply_attribute_delta, TimedAttribute};
 mod defs;
 mod effects;
 mod enchant;
+pub mod impact;
+pub use impact::{resolve_hostile_magic_hit, HostileHitResolution};
 
 pub use alchemy::*;
 pub use casting::*;

@@ -1302,9 +1302,9 @@ fn read_old_vsync(world: &mut World) {
     match DisplaySync::parse(&old) {
         Some(d) => {
             world.resource_mut::<FramePace>().sync = d;
-            info!("settings: display-sync {} from the old vsync={} in {}", d.name(), old.trim(), path.display());
+            crate::__nvf_fast_log_info!("settings: display-sync {} from the old vsync={} in {}", d.name(), old.trim(), path.display());
         }
-        None => warn!("settings: [{section}] vsync={old} in {} is not 1 or 0; left as it is", path.display()),
+        None => crate::__nvf_fast_log_warn!("settings: [{section}] vsync={old} in {} is not 1 or 0; left as it is", path.display()),
     }
 }
 
@@ -1378,7 +1378,7 @@ pub fn script_fov(args: Res<Args>, script: Option<ResMut<nvf_play::script::Scrip
     if script.rt.as_ref().is_some_and(|rt| rt.game.ui.camera.settings_fov != told) {
         if let Some(rt) = script.rt.as_mut() {
             rt.game.ui.camera.settings_fov = told;
-            info!("settings: scripts read the field of view {:.0}, the viewmodel's {:.0}", args.fov, args.viewmodel_fov);
+            crate::__nvf_fast_log_info!("settings: scripts read the field of view {:.0}, the viewmodel's {:.0}", args.fov, args.viewmodel_fov);
         }
     }
 }
@@ -2648,7 +2648,7 @@ fn fsr_library_dimmed(world: &World) -> Option<&'static str> {
 fn load_model(world: &mut World, value: &str) -> bool {
     let model = DlssModel::named(value).unwrap_or_else(|| {
         let names: Vec<&str> = DlssModel::ALL.iter().map(|m| m.name()).collect();
-        warn!("settings: {MODEL_KEY}={} is not one of {}: DLSS model {}", value.trim(), names.join(", "), DlssModel::Default.name());
+        crate::__nvf_fast_log_warn!("settings: {MODEL_KEY}={} is not one of {}: DLSS model {}", value.trim(), names.join(", "), DlssModel::Default.name());
         DlssModel::Default
     });
     world.resource_mut::<Graphics>().dlss_model = model;

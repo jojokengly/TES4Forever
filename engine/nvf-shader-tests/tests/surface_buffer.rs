@@ -15,7 +15,7 @@
 //! - a `FragmentOutput` local that sets no `nvf_surface_<n>` writes zero on SPIR-V, HLSL and MSL:
 //!   Naga's back ends zero-initialise a local declared without a value (plan of #6151, risk 1).
 
-mod support;
+use crate::support;
 use support::{Compiled, Compiler};
 
 const DEF: &str = "NVF_SURFACE_BUFFER";

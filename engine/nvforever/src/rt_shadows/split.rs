@@ -14,7 +14,7 @@ use crate::light_shadows::FIXTURE_RADIUS;
 use crate::rtgi_collect::assemble::{Moves, Part};
 use crate::rtgi_volume::Place;
 use bevy::math::Vec3;
-use bevy::prelude::{info, warn, Entity};
+use bevy::prelude::Entity;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -276,7 +276,7 @@ pub(crate) fn start(inputs: PartsInputs, primitive: Arc<Vec<u32>>, opaque: u32) 
         let made = match made {
             Ok(parts) => {
                 let c = parts.classes(&BTreeSet::new(), MOST_MOVABLES);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "rt shadows: {:08X} visit {}: the room taken apart for the effects in {:.1} ms: {} shapes placed on their own, {} small shapes judged as housings, {} fixture primitives, {} static primitives",
                     p.cell,
                     p.travels,
@@ -290,7 +290,7 @@ pub(crate) fn start(inputs: PartsInputs, primitive: Arc<Vec<u32>>, opaque: u32) 
             }
             Err(why) => {
                 if !stop.load(Ordering::Relaxed) {
-                    warn!("rt shadows: {:08X} visit {}: the room was not taken apart for the effects: {why}", p.cell, p.travels);
+                    crate::__nvf_fast_log_warn!("rt shadows: {:08X} visit {}: the room was not taken apart for the effects: {why}", p.cell, p.travels);
                 }
                 Err(why)
             }

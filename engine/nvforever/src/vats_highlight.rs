@@ -75,7 +75,7 @@ use bevy::core_pipeline::tonemapping::{DebandDither, Tonemapping};
 use bevy::mesh::skinning::SkinnedMesh;
 use bevy::mesh::Indices;
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, Extent3d, ShaderType, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, TextureDimension, TextureFormat, TextureUsages};
 use bevy::shader::ShaderRef;
 use bevy::ui_render::prelude::{MaterialNode, UiMaterial};
 use bevy::window::PrimaryWindow;
@@ -119,20 +119,7 @@ const MASK_Z: i32 = nvf_play::tiles::vats_menu::VATS_Z - 1;
 
 const SHADER: &str = "embedded://nvforever/vats_mask.wesl";
 
-/// The numbers of `vats_mask.wesl`.
-#[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
-pub struct MaskUniform {
-    /// The fill's colour and how much of it covers the part.
-    pub fill: Vec4,
-    /// The outline's colour.
-    pub line: Vec4,
-    /// A pixel of the mask as a part of it (x, y), the outline's width and the lines'
-    /// period, both in pixels.
-    pub shape: Vec4,
-    /// What is left of the fill on a line's faint half, above what the mask is the
-    /// part's, and how much of the fill and the outline is drawn now (the pulse).
-    pub more: Vec4,
-}
+pub use nvf_shader_types::MaskUniform;
 
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug)]
 pub struct PartMaskMaterial {
@@ -331,7 +318,7 @@ fn put_copy(commands: &mut Commands, meshes: &mut Assets<Mesh>, warned: &mut std
     let seen = meshes.get(&o.mesh).filter(|m| m.asset_usage.contains(RenderAssetUsages::MAIN_WORLD)).or(o.layout);
     let how = copy_draw(seen.map(mesh_is_skinned), o.skin.map(|s| s.joints.len()));
     if matches!(how, CopyDraw::Unskinned | CopyDraw::Skip) && warned.insert(o.mesh.id()) {
-        warn!(
+        crate::__nvf_fast_log_warn!(
             "vats highlight: a shape's skin of {} joints cannot be used for its copy: {}",
             o.skin.map_or(0, |s| s.joints.len()),
             if how == CopyDraw::Skip { "left out" } else { "drawn unskinned" }
@@ -438,7 +425,7 @@ fn glow(
     st.on = want;
     let Some((actor, part)) = want else {
         if was {
-            info!("vats highlight: off");
+            crate::__nvf_fast_log_info!("vats highlight: off");
         }
         return;
     };
@@ -464,7 +451,7 @@ fn glow(
             continue;
         }
         let cover = own_material.and_then(|m| own_materials.get(&m.0)).map_or(Cover::Plain, cover_of);
-        debug!("vats highlight: shape {e} on {:?}: {cover:?}", shape.bones.first());
+        crate::__nvf_fast_log_debug!("vats highlight: shape {e} on {:?}: {cover:?}", shape.bones.first());
         let Some([black, white]) = st.coats_for(&mut materials, cover) else { continue };
         let put = |commands: &mut Commands, meshes: &mut Assets<Mesh>, warned: &mut std::collections::HashSet<AssetId<Mesh>>, mesh: Handle<Mesh>, material: Handle<StandardMaterial>| {
             put_copy(commands, meshes, warned, Overlay { parent: e, mesh, layout: Some(&*shape.cpu), skin, material, layer: &layer })
@@ -538,7 +525,7 @@ fn glow(
     }
     st.warned = warned;
     st.shown += 1;
-    info!("vats highlight: {actor:08X} part {}: {triangles} triangles on {covered} shapes", part.map_or_else(|| "whole".to_string(), |p| p.to_string()));
+    crate::__nvf_fast_log_info!("vats highlight: {actor:08X} part {}: {triangles} triangles on {covered} shapes", part.map_or_else(|| "whole".to_string(), |p| p.to_string()));
 }
 
 /// Dead Eye's lines are no thinner than this share of the classic style's, nor than these
@@ -639,7 +626,7 @@ fn view(
         let whole = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         let node = commands.spawn((Name::new("VATS lit part"), whole, MaterialNode(material.clone()), GlobalZIndex(MASK_Z), bevy::picking::Pickable::IGNORE)).id();
         st.view = Some(View { camera: Some(camera), unlit_for: 0.0, node, image, material, size });
-        info!("vats highlight: the mask's camera and its picture ({} x {})", size.0, size.1);
+        crate::__nvf_fast_log_info!("vats highlight: the mask's camera and its picture ({} x {})", size.0, size.1);
         return;
     }
     let Some(v) = st.view.as_mut() else { return };
@@ -661,7 +648,7 @@ fn view(
         if v.unlit_for >= CAMERA_KEPT {
             commands.entity(camera).despawn();
             v.camera = None;
-            info!("vats highlight: the mask's camera is put away");
+            crate::__nvf_fast_log_info!("vats highlight: the mask's camera is put away");
         }
     }
     if let Some((mut camera, mut own)) = v.camera.and_then(|c| cameras.get_mut(c).ok()) {
@@ -707,7 +694,7 @@ fn mask_camera(commands: &mut Commands, eye: Entity, projection: &Projection, im
 
 fn report(mut exit: MessageReader<AppExit>, st: Res<Glow>) {
     if exit.read().next().is_some() {
-        info!("vats highlight summary: {} shown", st.shown);
+        crate::__nvf_fast_log_info!("vats highlight summary: {} shown", st.shown);
     }
 }
 

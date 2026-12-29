@@ -664,7 +664,7 @@ impl Game<'_> {
             }
             let watchers = watching.get(&victim).cloned().unwrap_or_default();
             for helper in watchers {
-                if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.combat_disabled(helper) {
+                if helper == FormId::PLAYER_REF || helper == victim || self.is_dead(helper) || !self.present(helper) || self.combat_disabled(helper) {
                     continue;
                 }
                 // The player's teammates take up its fights by their own rule
@@ -876,7 +876,7 @@ impl Game<'_> {
                 if victim != FormId::PLAYER_REF && helper != victim {
                     continue;
                 }
-                if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
+                if helper == FormId::PLAYER_REF || helper == attacker || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
                     continue;
                 }
                 if !self.present_in_loaded_space(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
@@ -894,7 +894,9 @@ impl Game<'_> {
                 // Gone for itself: as if attacked; else as helping the one attacked.
                 let why = if victim == helper { Why::Assault } else { Why::Assist { victim } };
                 self.provocations.grudges.insert((helper, attacker), Grudge { why, since: now });
-                self.provocations.notes.push(Note::Assists { helper, victim, attacker });
+                if helper != victim && helper != attacker {
+                    self.provocations.notes.push(Note::Assists { helper, victim, attacker });
+                }
                 // It noticed the danger itself, so it alarms its own allies in turn
                 // (`crate::combat_group`, which passes on no alarm from an ally).
                 let t = self.awareness.timers.unwrap_or_default();

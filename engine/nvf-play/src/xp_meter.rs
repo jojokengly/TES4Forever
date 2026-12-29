@@ -315,7 +315,7 @@ fn watch(
     if !*cap_logged {
         *cap_logged = true;
         let dlcs = experience::STORY_DLCS.iter().filter(|d| rt.game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(d))).count();
-        info!("xp: level cap {} ({dlcs} story add-ons)", now.max);
+        crate::__nvf_fast_log_info!("xp: level cap {} ({dlcs} story add-ons)", now.max);
     }
     // The player's tweak: gains wait for the fight to end, then show together [design: docs/design/tweaks.md].
     if tweaks.as_ref().is_some_and(|t| t.no_xp_meter_in_combat) && crate::hud::sneak_now(&rt.game) == crate::hud::Sneak::Danger {
@@ -327,16 +327,16 @@ fn watch(
         // [design: docs/design/tweaks.md]; one that does still brings up LEVEL UP.
         Some(Seen::Gained { amount, level_up: false }) if tweaks.as_ref().is_some_and(|t| t.no_xp_messages) => {
             meter.show = None;
-            info!("xp meter: +{amount} XP ({} in all), not shown (Quiet Experience)", now.xp);
+            crate::__nvf_fast_log_info!("xp meter: +{amount} XP ({} in all), not shown (Quiet Experience)", now.xp);
         }
         Some(Seen::Gained { amount, level_up }) => {
-            info!("xp meter: +{amount} XP ({} in all): level {}, {:.0} % to {}{}", now.xp, now.level, now.fraction() * 100.0, now.level + 1, if level_up { ", next level earned" } else { "" });
+            crate::__nvf_fast_log_info!("xp meter: +{amount} XP ({} in all): level {}, {:.0} % to {}{}", now.xp, now.level, now.fraction() * 100.0, now.level + 1, if level_up { ", next level earned" } else { "" });
             // Every gain [owner, 2026-10-16: "every time you get experience there is also a
             // sound effect that plays"; hypothesis: this record, by its name].
             play("UIPopUpExperienceUp");
         }
         Some(Seen::AtCap { amount }) => {
-            info!("xp meter: +{amount} XP at the level cap {}: not shown", now.max);
+            crate::__nvf_fast_log_info!("xp meter: +{amount} XP at the level cap {}: not shown", now.max);
             // The player's tweak still plays the sound [design: docs/design/tweaks.md].
             if tweaks.as_ref().is_some_and(|t| t.xp_sound_at_cap) {
                 play("UIPopUpExperienceUp");
@@ -347,7 +347,7 @@ fn watch(
     // Held, its time standing still, while the HUD is not up (menus, conversations).
     if view.shown && meter.bypass_change_detection().step(time.delta_secs()) {
         // The sound and the wait for the menu are `level_up`'s.
-        info!("xp meter: LEVEL UP ({} -> {})", now.level, now.level + 1);
+        crate::__nvf_fast_log_info!("xp meter: LEVEL UP ({} -> {})", now.level, now.level + 1);
     }
 }
 
@@ -369,10 +369,10 @@ fn play_sound(sfx: Option<&Sfx>, cache: &mut HashMap<&'static str, Option<FormId
     let found = *cache.entry(name).or_insert_with(|| sfx.forms.sounds.iter().find(|(_, s)| s.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(name))).map(|(f, _)| *f));
     match found {
         Some(sound) => {
-            info!("xp meter: sound {name}");
+            crate::__nvf_fast_log_info!("xp meter: sound {name}");
             sounds.write(PlaySound { sound, at: None });
         }
-        None => warn!("xp meter: sound {name} not found"),
+        None => crate::__nvf_fast_log_warn!("xp meter: sound {name} not found"),
     }
 }
 
@@ -436,7 +436,7 @@ fn level_up(
         if !(meter.level_up_filled() || meter.idle()) {
             note_wait(&mut waiting, Some("the XP meter is still filling".to_string()));
         } else {
-            info!("xp: level up sound; the menu follows after {LEVEL_UP_DELAY:.1} s of play once nothing holds it");
+            crate::__nvf_fast_log_info!("xp: level up sound; the menu follows after {LEVEL_UP_DELAY:.1} s of play once nothing holds it");
             // The player's tweak: every so many levels another sound [design: docs/design/tweaks.md].
             let next = rt.game.player_level() as u32 + 1;
             let own = tweaks.as_deref().and_then(|t| alternate_level_sound(next, (t.level_sound_every_a as u32, &t.level_sound_a), (t.level_sound_every_b as u32, &t.level_sound_b)));
@@ -444,7 +444,7 @@ fn level_up(
                 (Some(name), Some(s)) if s.forms.sounds.values().any(|x| x.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(name))) => {
                     let sound = s.forms.sounds.iter().find(|(_, x)| x.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(name))).map(|(f, _)| *f);
                     if let Some(sound) = sound {
-                        info!("xp meter: sound {name} for level {next} (tweak)");
+                        crate::__nvf_fast_log_info!("xp meter: sound {name} for level {next} (tweak)");
                         sounds.write(PlaySound { sound, at: None });
                     }
                 }
@@ -474,7 +474,7 @@ fn level_up(
     note_wait(&mut waiting, None);
     *since_sound = None;
     let (level, max) = with_world(rt, &mut sim, |rt| (experience::level_up(&mut rt.game), experience::max_level(&rt.game)));
-    info!("xp: level up taken: level {level} (cap {max})");
+    crate::__nvf_fast_log_info!("xp: level up taken: level {level} (cap {max})");
 }
 
 /// What keeps an earned level-up from going on at all this frame: not in play, the HUD
@@ -511,7 +511,7 @@ fn level_up_wait(hunters: usize, after: Option<&crate::after_combat::AfterCombat
 fn note_wait(last: &mut Option<String>, why: Option<String>) {
     if *last != why {
         if let Some(w) = &why {
-            info!("xp: level up waits: {w}");
+            crate::__nvf_fast_log_info!("xp: level up waits: {w}");
         }
         *last = why;
     }

@@ -380,6 +380,86 @@ pub const OBLIVION_FALL_GRAVITY: f32 = 515.77;
 /// corresponding to ~`354u` safe drop height).
 pub const OBLIVION_FALL_SAFE_TIME_SECS: f32 = 1.1723;
 
+/// Load-order GMST parameters driving Oblivion fall-impact damage.
+/// Defaults match vanilla 2006 engine constants (only used when absent from plugins):
+/// - `fJumpFallTimeMin = 0.20`
+/// - `fJumpFallTimeMult = 80.0` (present in `Oblivion.esm`)
+/// - `fJumpFallVelocityMin = 600.0`
+/// - `fJumpFallSkillBase = 1.25`
+/// - `fJumpFallSkillMult = -0.01` (divided by `100.0` in the skill factor; UOP uses `-0.4902`)
+///
+/// [documented: UESP Oblivion:Acrobatics, CS FJumpFallTimeMult, FJumpFallSkillBase, FJumpFallSkillMult].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FallDamageGmst {
+    pub time_min: f32,
+    pub time_mult: f32,
+    pub velocity_min: f32,
+    pub skill_base: f32,
+    pub skill_mult: f32,
+}
+
+impl Default for FallDamageGmst {
+    fn default() -> Self {
+        Self {
+            time_min: 0.20,
+            time_mult: 80.0,
+            velocity_min: 600.0,
+            skill_base: 1.25,
+            skill_mult: -0.01,
+        }
+    }
+}
+
+/// Computes Oblivion fall damage from vertical drop distance `height` (in game units),
+/// `acrobatics_skill` (`0..=100`), and resolved [`FallDamageGmst`] parameters.
+pub fn fall_damage_oblivion_height_with_gmst(
+    height: f32,
+    acrobatics_skill: u8,
+    gmst: &FallDamageGmst,
+) -> f32 {
+    if !height.is_finite()
+        || height <= 0.0
+        || !gmst.time_min.is_finite()
+        || !gmst.time_mult.is_finite()
+        || !gmst.velocity_min.is_finite()
+        || !gmst.skill_base.is_finite()
+        || !gmst.skill_mult.is_finite()
+        || gmst.velocity_min < 0.0
+        || gmst.time_mult <= 0.0
+    {
+        return 0.0;
+    }
+    let t_total = (2.0 * height / OBLIVION_FALL_GRAVITY).sqrt();
+    let safe_time = if (gmst.velocity_min - 600.0).abs() <= f32::EPSILON {
+        OBLIVION_FALL_SAFE_TIME_SECS
+    } else {
+        gmst.velocity_min / OBLIVION_FALL_GRAVITY
+    };
+    fall_damage_oblivion_with_gmst(t_total - safe_time, acrobatics_skill, gmst)
+}
+
+/// Computes Oblivion fall damage from excess fall time `fall_time_secs`,
+/// `acrobatics_skill` (`0..=100`), and resolved [`FallDamageGmst`] parameters.
+pub fn fall_damage_oblivion_with_gmst(
+    fall_time_secs: f32,
+    acrobatics_skill: u8,
+    gmst: &FallDamageGmst,
+) -> f32 {
+    if !fall_time_secs.is_finite()
+        || !gmst.time_min.is_finite()
+        || !gmst.time_mult.is_finite()
+        || !gmst.skill_base.is_finite()
+        || !gmst.skill_mult.is_finite()
+        || gmst.time_mult <= 0.0
+        || fall_time_secs <= gmst.time_min
+    {
+        return 0.0;
+    }
+    let base = fall_time_secs * gmst.time_mult;
+    let factor = (gmst.skill_base + f32::from(acrobatics_skill) * (gmst.skill_mult / 100.0)).max(0.0);
+    (base * factor).max(0.0)
+}
+
 /// Computes Oblivion fall damage from vertical drop distance `height` (in game units)
 /// and `acrobatics_skill` (`0..=100`), matching original 2006 (`B50`):
 /// - `height <= ~354u` (`300u` drop): `0.0` HP
@@ -388,12 +468,11 @@ pub const OBLIVION_FALL_SAFE_TIME_SECS: f32 = 1.1723;
 ///
 /// [documented: UESP CS FJumpFallTimeMult, FJumpFallSkillBase, FJumpFallSkillMult].
 pub fn fall_damage_oblivion_height(height: f32, acrobatics_skill: u8, uop_patch: bool) -> f32 {
-    if !height.is_finite() || height <= 0.0 {
-        return 0.0;
-    }
-    let t_total = (2.0 * height / OBLIVION_FALL_GRAVITY).sqrt();
-    let t_over = t_total - OBLIVION_FALL_SAFE_TIME_SECS;
-    fall_damage_oblivion(t_over, acrobatics_skill, uop_patch)
+    let gmst = FallDamageGmst {
+        skill_mult: if uop_patch { -0.4902 } else { -0.01 },
+        ..FallDamageGmst::default()
+    };
+    fall_damage_oblivion_height_with_gmst(height, acrobatics_skill, &gmst)
 }
 
 /// Oblivion fall damage formula (`GAP-10`).
@@ -404,16 +483,11 @@ pub fn fall_damage_oblivion_height(height: f32, acrobatics_skill: u8, uop_patch:
 /// `-0.4902 / 100.0` so high Acrobatics meaningfully reduces fall damage.
 /// [documented: UESP Oblivion:Acrobatics, CS FJumpFallTimeMult]
 pub fn fall_damage_oblivion(fall_time_secs: f32, acrobatics_skill: u8, uop_patch: bool) -> f32 {
-    if !fall_time_secs.is_finite() || fall_time_secs <= 0.20 {
-        return 0.0;
-    }
-    let base = fall_time_secs * 80.0;
-    let factor = if uop_patch {
-        (1.25 - f32::from(acrobatics_skill) * 0.004_902).max(0.0)
-    } else {
-        (1.25 - f32::from(acrobatics_skill) / 10_000.0).max(0.0)
+    let gmst = FallDamageGmst {
+        skill_mult: if uop_patch { -0.4902 } else { -0.01 },
+        ..FallDamageGmst::default()
     };
-    (base * factor).max(0.0)
+    fall_damage_oblivion_with_gmst(fall_time_secs, acrobatics_skill, &gmst)
 }
 
 /// Secondary effect triggered by an Oblivion mastery-tier power attack perk.
@@ -797,6 +871,44 @@ pub fn resolve_block(input: &BlockInput) -> BlockOutcome {
         attacker_disarmed,
         attacker_knocked_down,
     }
+}
+
+/// Armed attacker recoil duration [observed: 2006 GOG GOTY v1.2.0416 combat/block oracle T270].
+pub const OBLIVION_RECOIL_ARMED_SECS: f32 = 1.53;
+/// Unarmed attacker recoil duration [observed: 2006 GOG GOTY v1.2.0416 combat/block oracle T270].
+pub const OBLIVION_RECOIL_UNARMED_SECS: f32 = 0.85;
+
+/// Resolve a melee block when the caller knows whether the blow came from a weapon.
+/// Callers without that information should keep using [`resolve_block`].
+pub fn resolve_block_against(input: &BlockInput, attacker_armed: bool) -> BlockOutcome {
+    let mut outcome = resolve_block(input);
+    let tier = SkillTier::from_skill(input.block_skill);
+    // [observed: 2006 GOG GOTY v1.2.0416 combat/block oracle T270] All 75 eligible
+    // blocks caused recoil. Bare hands against weapons produced none in eight
+    // trials at Block 25 and 50. [design] Apply that exclusion at every tier.
+    let eligible = input.block_kind != BlockKind::HandToHand || !attacker_armed;
+    outcome.attacker_recoils = eligible;
+    if !eligible {
+        outcome.mitigation_frac = 0.0;
+        outcome.remaining_damage = input.incoming_damage.max(0.0);
+    }
+
+    // [observed: 2006 GOG Oblivion.esm GMST fFatigueBlockSkillBase=20.0,
+    // fFatigueBlockSkillMult=0.0; T270] Block 5 cost about 19.8, Block 25 cost zero.
+    outcome.defender_fatigue_cost = if eligible && tier == SkillTier::Novice {
+        // [hypothesis] Linear slope of -0.04 per skill point. [design] Floor at 12.
+        (20.0 - 0.04 * f32::from(input.block_skill)).max(12.0)
+    } else {
+        0.0
+    };
+
+    // [documented: CS iPerkBlockDisarmChance] Master shield disarm requires a weapon.
+    outcome.attacker_disarmed = input.block_kind == BlockKind::Shield
+        && attacker_armed
+        && tier == SkillTier::Master
+        && input.perk_roll < 0.05;
+    outcome.attacker_knocked_down = false;
+    outcome
 }
 
 // ---- Marksman: Bow Draw Tension & Arrow Ballistics ---------------------------
@@ -2354,6 +2466,131 @@ mod tests {
         assert_eq!(fall_damage_oblivion(0.15, 0, false), 0.0);
         assert!(fall_damage_oblivion(1.0, 100, false) > 95.0);
         assert!(fall_damage_oblivion(1.0, 100, true) < fall_damage_oblivion(1.0, 100, false));
+    }
+
+    #[test]
+    fn legacy_block_outputs_are_bit_exact() {
+        use BlockKind::{HandToHand, Shield, Weapon};
+        // Fixed baseline vectors. Flags are wear, recoil, stagger, disarm, knockdown.
+        let cases: [(_, _, _, _, _, _, [f32; 3], _); 8] = [
+            (Weapon, 0, 50, false, 0.42, 0.0, [32., 0., 8.], [true, true, false, false, false]),
+            (Weapon, 15, 50, true, 0.99, 0.01, [29.6, 0.075, 10.5], [true, false, true, false, false]),
+            (Shield, 25, 100, false, 0.99, 0.0, [24., 0.25, 0.], [true, true, false, false, false]),
+            (Weapon, 50, 50, false, 0.55, 0.0, [24., 0.25, 0.], [false; 5]),
+            (HandToHand, 50, 50, true, 0.09, 0.0, [28., 0.125, 0.], [false, true, false, false, false]),
+            (Shield, 75, 75, true, 0.50, 0.0, [8., 0.75, 0.], [false; 5]),
+            (Weapon, 75, 50, false, 0.6, 0.19, [20., 0.375, 0.], [false, true, false, true, false]),
+            (Shield, 100, 40, false, 0.1, 0.05, [8., 0.75, 0.], [false, true, false, true, true]),
+        ];
+        for (block_kind, block_skill, attacker_skill, incoming_power, recoil_roll, perk_roll, values, flags) in cases {
+            let input = BlockInput {
+                incoming_damage: 32.0, block_kind, block_skill, attacker_skill, incoming_power, perk_roll, recoil_roll,
+            };
+            let out = resolve_block(&input);
+            assert_eq!(
+                [out.remaining_damage, out.mitigation_frac, out.defender_fatigue_cost].map(f32::to_bits),
+                values.map(f32::to_bits), "{input:?}"
+            );
+            assert_eq!(
+                [out.degrades_equipment, out.attacker_recoils, out.defender_staggers,
+                 out.attacker_disarmed, out.attacker_knocked_down],
+                flags, "{input:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn bare_hand_block_distinguishes_weapon_damage_from_punches() {
+        for skill in [0, 5, 24, 25, 49, 50, 75, 100] {
+            for power in [false, true] {
+                let input = BlockInput {
+                    incoming_damage: 40.0,
+                    block_kind: BlockKind::HandToHand,
+                    block_skill: skill,
+                    attacker_skill: 50,
+                    incoming_power: power,
+                    perk_roll: 0.0,
+                    recoil_roll: 0.0,
+                };
+                let weapon = resolve_block_against(&input, true);
+                let punch = resolve_block_against(&input, false);
+                assert_eq!(weapon.remaining_damage, 40.0);
+                assert_eq!(weapon.mitigation_frac, 0.0);
+                assert!(!weapon.attacker_recoils);
+                assert_eq!(weapon.defender_fatigue_cost, 0.0);
+                assert_eq!(punch.defender_fatigue_cost > 0.0, skill < 25);
+                assert_eq!(punch.remaining_damage, 40.0 * (1.0 - block_mitigation_frac(skill, BlockKind::HandToHand)));
+                assert!(punch.attacker_recoils);
+                for result in [weapon, punch] {
+                    assert_eq!(result.defender_staggers, power && skill < 25);
+                    assert!(!result.degrades_equipment);
+                    assert!(!result.attacker_disarmed && !result.attacker_knocked_down);
+                }
+                let high_roll = BlockInput { recoil_roll: 0.99, ..input };
+                assert_eq!(resolve_block_against(&high_roll, true), weapon);
+                assert_eq!(resolve_block_against(&high_roll, false), punch);
+            }
+        }
+    }
+
+    #[test]
+    fn equipment_blocks_always_recoil_but_only_master_shields_disarm() {
+        for skill in [5, 24, 25, 49, 50, 74, 75, 99, 100] {
+            for kind in [BlockKind::Shield, BlockKind::Weapon] {
+                for roll in [0.049, 0.05, 0.249, 0.25] {
+                    let input = BlockInput {
+                        incoming_damage: 40.0,
+                        block_kind: kind,
+                        block_skill: skill,
+                        attacker_skill: 50,
+                        incoming_power: true,
+                        perk_roll: roll,
+                        recoil_roll: 0.99,
+                    };
+                    for armed in [false, true] {
+                        let result = resolve_block_against(&input, armed);
+                        let shield = kind == BlockKind::Shield;
+                        assert!(result.attacker_recoils);
+                        let low_roll = BlockInput { recoil_roll: 0.0, ..input };
+                        assert_eq!(resolve_block_against(&low_roll, armed), result);
+                        assert_eq!(result.attacker_disarmed, armed && shield && skill == 100 && roll < 0.05);
+                        assert!(!result.attacker_knocked_down);
+                        assert_eq!(result.degrades_equipment, skill < 50);
+                        assert_eq!(result.defender_fatigue_cost > 0.0, skill < 25);
+                        assert_eq!(result.mitigation_frac, block_mitigation_frac(skill, kind));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn recoil_durations_by_attacker_equipment() {
+        assert_eq!(OBLIVION_RECOIL_ARMED_SECS, 1.53);
+        assert_eq!(OBLIVION_RECOIL_UNARMED_SECS, 0.85);
+    }
+
+    #[test]
+    fn novice_block_cost_ends_at_apprentice() {
+        for block_kind in [BlockKind::Shield, BlockKind::Weapon, BlockKind::HandToHand] {
+            for incoming_power in [false, true] {
+                let mut input = BlockInput {
+                    incoming_damage: 32.0,
+                    block_kind,
+                    block_skill: 5,
+                    attacker_skill: 100,
+                    incoming_power,
+                    perk_roll: 0.99,
+                    recoil_roll: 0.99,
+                };
+                for (skill, cost) in [(5, 19.8), (24, 19.04), (25, 0.0)] {
+                    input.block_skill = skill;
+                    let result = resolve_block_against(&input, block_kind != BlockKind::HandToHand);
+                    assert!((result.defender_fatigue_cost - cost).abs() < 0.00001, "{input:?}");
+                    assert!(result.attacker_recoils);
+                }
+            }
+        }
     }
 
     #[test]

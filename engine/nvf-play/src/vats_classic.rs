@@ -267,14 +267,14 @@ fn from_env() -> (Option<VatsStyle>, Option<f32>) {
     let style = std::env::var("NVF_PLAY_TEST_VATS_STYLE").ok().and_then(|v| {
         let s = VatsStyle::by_name(&v);
         if s.is_none() {
-            warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic or dead-eye");
+            crate::__nvf_fast_log_warn!("vats: NVF_PLAY_TEST_VATS_STYLE={v}: not classic or dead-eye");
         }
         s
     });
     let slow = std::env::var("NVF_PLAY_TEST_VATS_SLOWDOWN").ok().and_then(|v| {
         let s = v.trim().parse::<f32>().ok().filter(|x| x.is_finite()).map(|x| x.clamp(SLOWDOWN_MIN, 1.0));
         if s.is_none() {
-            warn!("vats: NVF_PLAY_TEST_VATS_SLOWDOWN={v}: not a number from 0 to 1");
+            crate::__nvf_fast_log_warn!("vats: NVF_PLAY_TEST_VATS_SLOWDOWN={v}: not a number from 0 to 1");
         }
         s
     });
@@ -296,10 +296,10 @@ pub fn register(app: &mut App) {
     let (style, slow) = from_env();
     app.insert_resource(style.unwrap_or_default()).insert_resource(slow.map_or_else(VatsSlowdown::default, VatsSlowdown));
     if let Some(s) = style {
-        info!("vats: style {} (NVF_PLAY_TEST_VATS_STYLE)", s.name());
+        crate::__nvf_fast_log_info!("vats: style {} (NVF_PLAY_TEST_VATS_STYLE)", s.name());
     }
     if let Some(s) = slow {
-        info!("vats: time slowdown {} (NVF_PLAY_TEST_VATS_SLOWDOWN)", slowdown_text(s));
+        crate::__nvf_fast_log_info!("vats: time slowdown {} (NVF_PLAY_TEST_VATS_SLOWDOWN)", slowdown_text(s));
     }
     crate::settings::add_choice_list(
         app,

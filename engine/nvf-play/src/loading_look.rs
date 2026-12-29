@@ -148,14 +148,14 @@ impl Look {
                 let read = data.read(EMBLEM_MODEL).ok_or_else(|| "not found".to_string()).and_then(|bytes| nvf_assets::guard::guarded(|| Emblem::read(&bytes, &data.schema)));
                 match read {
                     Ok(e) => {
-                        info!("loading screen: emblem read: {} pieces, {} turning, sequence {:.3} s", e.model.pieces.len(), e.turns.len(), e.model.length);
+                        crate::__nvf_fast_log_info!("loading screen: emblem read: {} pieces, {} turning, sequence {:.3} s", e.model.pieces.len(), e.turns.len(), e.model.length);
                         Some(Arc::new(e))
                     }
                     Err(e) => {
                         if nvf_assets::data::oblivion_game() {
-                            debug!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
+                            crate::__nvf_fast_log_debug!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
                         } else {
-                            warn!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
+                            crate::__nvf_fast_log_warn!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
                         }
                         None
                     }

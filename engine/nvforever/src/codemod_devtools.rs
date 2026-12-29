@@ -482,14 +482,14 @@ fn drive_devtools_toggle_system(
     if config.auto_open && !state.auto_applied {
         state.auto_applied = true;
         state.open = true;
-        info!("codemod[devtools]: auto-opened Code Mod DevTools");
+        crate::__nvf_fast_log_info!("codemod[devtools]: auto-opened Code Mod DevTools");
     }
     // Optional timed close aid for automated close verification.
     if let Some(close_at) = config.auto_close_secs {
         if !state.auto_closed && state.open && time.elapsed_secs() >= close_at {
             state.auto_closed = true;
             state.open = false;
-            info!("codemod[devtools]: auto-closed Code Mod DevTools at {:.2}s", time.elapsed_secs());
+            crate::__nvf_fast_log_info!("codemod[devtools]: auto-closed Code Mod DevTools at {:.2}s", time.elapsed_secs());
         }
     }
 
@@ -507,7 +507,7 @@ fn drive_devtools_toggle_system(
 
     if keys.just_pressed(DEVTOOLS_KEY) && unbound(DEVTOOLS_KEY) {
         state.open = !state.open;
-        info!(
+        crate::__nvf_fast_log_info!(
             "codemod[devtools]: {}",
             if state.open { "open" } else { "closed" }
         );
@@ -515,7 +515,7 @@ fn drive_devtools_toggle_system(
         // Runs after pause's Escape check: pause sees is_devtools_open()==true and ignores Esc,
         // then we close DevTools cleanly here!
         state.open = false;
-        info!("codemod[devtools]: closed via Escape");
+        crate::__nvf_fast_log_info!("codemod[devtools]: closed via Escape");
     }
 
     if panel.is_devtools_open() != state.open {
@@ -551,7 +551,7 @@ fn run_refresh(
     let Some(launch) = targets.launch.as_deref_mut() else {
         if dev_mode {
             let error = "Code mods can't be refreshed: the settings folder couldn't be read at start-up.";
-            warn!("codemod[devtools]: {error}");
+            crate::__nvf_fast_log_warn!("codemod[devtools]: {error}");
             state.last_reload_banner = Some((false, error.into()));
         }
         return;
@@ -561,9 +561,9 @@ fn run_refresh(
     };
     let log = |level: DevLogLevel, mod_id: &str, message: String| {
         if level == DevLogLevel::Error {
-            warn!("codemod[devtools]: refresh: {mod_id}: {message}");
+            crate::__nvf_fast_log_warn!("codemod[devtools]: refresh: {mod_id}: {message}");
         } else {
-            info!("codemod[devtools]: refresh: {message}");
+            crate::__nvf_fast_log_info!("codemod[devtools]: refresh: {message}");
         }
         if let Some(logs) = logs {
             logs.push_log(level, mod_id, message);
@@ -632,11 +632,11 @@ fn poll_hot_reload_and_actions_system(
                         mf.forget_mod(&dirty_id);
                     }
                     let msg = format!("Hot-reloaded {dirty_id} in {ms:.1} ms");
-                    info!("codemod[devtools]: {msg}");
+                    crate::__nvf_fast_log_info!("codemod[devtools]: {msg}");
                     state.last_reload_banner = Some((true, format!("{dirty_id}: {ms:.1} ms (OK)")));
                 }
                 Err(err) => {
-                    warn!("codemod[devtools]: hot-reload failed for {dirty_id}: {err}");
+                    crate::__nvf_fast_log_warn!("codemod[devtools]: hot-reload failed for {dirty_id}: {err}");
                     state.last_reload_banner = Some((false, err));
                 }
             }
@@ -652,11 +652,11 @@ fn poll_hot_reload_and_actions_system(
                     if let Some(mf) = targets.motion_frame.as_deref_mut() {
                         mf.forget_mod(&id);
                     }
-                    info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
+                    crate::__nvf_fast_log_info!("codemod[devtools]: reloaded {id} in {ms:.1} ms");
                     state.last_reload_banner = Some((true, format!("{id}: {ms:.1} ms (OK)")));
                 }
                 Err(err) => {
-                    warn!("codemod[devtools]: reload failed for {id}: {err}");
+                    crate::__nvf_fast_log_warn!("codemod[devtools]: reload failed for {id}: {err}");
                     state.last_reload_banner = Some((false, err));
                 }
             },

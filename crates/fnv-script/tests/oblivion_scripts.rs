@@ -71,6 +71,8 @@ fn fnv_builtin_table_has_zero_oblivion_collisions() {
 
     assert_eq!(ov.get(obl::OP_GET_PC_FACTION_STEAL).unwrap().name, "GetPCFactionSteal");
     assert_eq!(ov.get(obl::OP_GET_PC_FACTION_STEAL).unwrap().condition_index, Some(obl::CTDA_GET_PC_FACTION_STEAL));
+    assert_eq!(ov.get(obl::OP_GET_PC_FACTION_ATTACK).unwrap().name, "GetPCFactionAttack");
+    assert_eq!(ov.get(obl::OP_GET_PC_FACTION_ATTACK).unwrap().condition_index, Some(obl::CTDA_GET_PC_FACTION_ATTACK));
     assert_eq!(ov.get(obl::OP_GET_CRIME_KNOWN).unwrap().name, "GetCrimeKnown");
     assert_eq!(ov.get(obl::OP_IS_ACTOR_USING_A_TORCH).unwrap().name, "IsActorUsingATorch");
     assert_eq!(ov.get(obl::OP_SET_CLASS).unwrap().name, "SetClass");

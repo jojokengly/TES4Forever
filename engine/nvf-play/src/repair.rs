@@ -130,7 +130,7 @@ impl Plugin for RepairPlugin {
             for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
                 match part.split_once(':').and_then(|(t, a)| Some((t.trim().parse::<f32>().ok()?, a.trim().to_string()))) {
                     Some(x) => aid.push(x),
-                    None => warn!("NVF_PLAY_TEST_REPAIR: {part:?}: expected <seconds>:<action>"),
+                    None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_REPAIR: {part:?}: expected <seconds>:<action>"),
                 }
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -427,7 +427,7 @@ fn scripts_open(
     let open = Open { vendor: r.vendor, selected: 0, first: 0, drawn: None, pointer_pick: false, navigated: 0, confirming: false };
     let v = view(rt, &mut sim, combat.as_deref(), &open);
     let first: Vec<String> = v.rows.iter().take(6).map(|r| format!("{} {}%{}", r.label, (r.condition * 100.0).round(), r.quote.cost().map_or(" beyond".to_string(), |c| format!(" {c} caps")))).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "repair menu: open, vendor {} (Repair {}), player caps {}: {} listed, {} repairable, all {} caps: {}",
         rt.game.data.name(r.vendor),
         v.skill,
@@ -476,12 +476,12 @@ fn keys(
     let mut acts = Vec::new();
     while aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
         let (_, a) = aid.0.remove(0);
-        info!("test aid NVF_PLAY_TEST_REPAIR: {a}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_REPAIR: {a}");
         acts.push(a);
     }
     let act = |n: &str| acts.iter().any(|a| a == n);
     if act("shot") {
-        info!("repair menu: screenshot repair_menu.png");
+        crate::__nvf_fast_log_info!("repair menu: screenshot repair_menu.png");
         commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk("repair_menu.png"));
     }
     let mut v = open.drawn.clone().unwrap_or_else(|| view(rt, &mut sim, combat.as_deref(), open));
@@ -566,7 +566,7 @@ fn keys(
         }
     }
     if keys.any_just_pressed([KeyCode::KeyE, KeyCode::Escape, KeyCode::Tab]) || clicked == Some(RepairButton::Done) || act("done") || tile_asked(RepairServicesInput::Done) || touch_done {
-        info!("repair menu: done");
+        crate::__nvf_fast_log_info!("repair menu: done");
         sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Back });
         next.set(after_close(&rt.game));
         return;
@@ -581,7 +581,7 @@ fn keys(
         open.drawn = None;
     }
     if all && asks && v.all_ready && !std::mem::take(&mut open.confirming) {
-        info!("repair menu: Repair All for {} caps asks to be pressed again (Repair All Confirmation)", v.total);
+        crate::__nvf_fast_log_info!("repair menu: Repair All for {} caps asks to be pressed again (Repair All Confirmation)", v.total);
         open.confirming = true;
         open.drawn = None;
         sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Focus });
@@ -595,18 +595,18 @@ fn keys(
         let name = crate::menu::model::display_name(&sim.world, r.item);
         match crate::script::with_world(rt, &mut sim, |rt| repair_one(rt, vendor, r)) {
             Ok((to, cost)) => {
-                info!("repair menu: repaired {name} {:.0}% -> {:.0}% for {cost} caps", r.condition * 100.0, to * 100.0);
+                crate::__nvf_fast_log_info!("repair menu: repaired {name} {:.0}% -> {:.0}% for {cost} caps", r.condition * 100.0, to * 100.0);
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Picked });
             }
             Err(why) => {
-                info!("repair menu: cannot repair {name}: {why}");
+                crate::__nvf_fast_log_info!("repair menu: cannot repair {name}: {why}");
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
             }
         }
         open.drawn = None;
     } else if all {
         if !v.all_ready {
-            info!("repair menu: cannot repair all: {} caps asked, {} carried", v.total, v.caps);
+            crate::__nvf_fast_log_info!("repair menu: cannot repair all: {} caps asked, {} carried", v.total, v.caps);
             sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
             return;
         }
@@ -620,7 +620,7 @@ fn keys(
                 }
             }
         }
-        info!("repair menu: repaired all ({done} items) for {paid} caps");
+        crate::__nvf_fast_log_info!("repair menu: repaired all ({done} items) for {paid} caps");
         sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Picked });
         open.drawn = None;
     }
@@ -1038,7 +1038,7 @@ fn close(mut commands: Commands, mut menu: ResMut<RepairServices>, roots: Query<
             rt.game.close_menu();
         }
     }
-    info!("repair menu: closed");
+    crate::__nvf_fast_log_info!("repair menu: closed");
 }
 
 /// [design, #2403] Synthetic logical/ineffective states for detector regressions.

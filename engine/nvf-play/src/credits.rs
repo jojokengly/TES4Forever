@@ -90,6 +90,11 @@ fn position(v: &str, now: f32) -> f32 {
 /// Lay out a credits file (module notes): the items, and the height of the whole.
 /// `height(font)` is the height of a line in font `font`.
 pub fn parse(src: &str, height: impl Fn(u8) -> f32) -> (Vec<Item>, f32) {
+    parse_dyn(src, &height)
+}
+
+#[inline(never)]
+fn parse_dyn(src: &str, height: &dyn Fn(u8) -> f32) -> (Vec<Item>, f32) {
     let (mut x_base, mut y) = (0.0f32, 0.0f32);
     let (mut justify, mut font, mut color) = ('L', 7u8, [255u8, 255, 255, 255]);
     let mut out = Vec::new();
@@ -290,7 +295,7 @@ pub fn start(credits: &mut Credits, data: Option<&GameData>, images: &mut Assets
     let (mut items, total) = parse(&src, height);
     let total = append_lines(&mut items, total, &credits.extra, height);
     let pictures = items.iter().filter(|i| matches!(i, Item::Picture { .. })).count();
-    info!("credits: rolling {} lines and {pictures} pictures ({:.0} s)", items.len() - pictures, (total + 960.0) / SPEED);
+    crate::__nvf_fast_log_info!("credits: rolling {} lines and {pictures} pictures ({:.0} s)", items.len() - pictures, (total + 960.0) / SPEED);
     credits.items = items;
     credits.total = total;
     credits.scroll = 0.0;
@@ -343,7 +348,7 @@ fn roll(
     credits.scroll += SPEED * time.delta_secs();
     let skipped = keys.any_just_pressed([KeyCode::Escape, KeyCode::Enter, KeyCode::Space]) || mouse.just_pressed(MouseButton::Left);
     if skipped || credits.scroll > credits.total + screen.y {
-        info!("credits: ended ({})", if skipped { "skipped" } else { "rolled to the end" });
+        crate::__nvf_fast_log_info!("credits: ended ({})", if skipped { "skipped" } else { "rolled to the end" });
         if let Some(r) = credits.root.take() {
             commands.entity(r).despawn();
         }
@@ -372,7 +377,7 @@ fn roll(
                 slides.sort();
                 slides.dedup();
                 crate::main_menu::shuffle(&mut slides);
-                info!("credits: {} loading screens behind them", slides.len());
+                crate::__nvf_fast_log_info!("credits: {} loading screens behind them", slides.len());
                 credits.slides = slides;
             }
             credits.slide = 0;

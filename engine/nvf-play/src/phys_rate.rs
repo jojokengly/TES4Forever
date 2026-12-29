@@ -456,7 +456,7 @@ pub(crate) fn setup(app: &mut App) {
             Ok(w) => {
                 app.insert_resource(SlowFrames(w)).add_systems(Last, slow_frames.after(guard));
             }
-            Err(e) => warn!("{SLOW_FRAMES_VAR}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("{SLOW_FRAMES_VAR}: {e}"),
         }
     }
 }
@@ -490,12 +490,12 @@ fn slow_frames(real: Res<Time<Real>>, mut w: ResMut<SlowFrames>) {
     for (from, to, held, told) in w.0.iter_mut() {
         if now >= *from && now < *to {
             if *told == 0 {
-                info!("test aid {SLOW_FRAMES_VAR}: frames held {:.0} ms longer from {from:.1} s to {to:.1} s", *held * 1000.0);
+                crate::__nvf_fast_log_info!("test aid {SLOW_FRAMES_VAR}: frames held {:.0} ms longer from {from:.1} s to {to:.1} s", *held * 1000.0);
                 *told = 1;
             }
             std::thread::sleep(std::time::Duration::from_secs_f64(*held));
         } else if now >= *to && *told == 1 {
-            info!("test aid {SLOW_FRAMES_VAR}: frames no longer held ({to:.1} s)");
+            crate::__nvf_fast_log_info!("test aid {SLOW_FRAMES_VAR}: frames no longer held ({to:.1} s)");
             *told = 2;
         }
     }
@@ -580,7 +580,7 @@ fn pace(
         // Match FPS's rate was said before the display's was known (the frames before the
         // window's monitor is found), and the display's rate gives the same ceiling (a 60 Hz
         // display under the 60 Hz floor): said again, now with the display's rate (#7422).
-        info!("phys: physics rate {ceiling} Hz ({})", source(forced, choice, screen.0));
+        crate::__nvf_fast_log_info!("phys: physics rate {ceiling} Hz ({})", source(forced, choice, screen.0));
     }
     *display_told |= following && screen.0.is_some();
     if ceiling != rate.ceiling || following != rate.following {
@@ -591,9 +591,9 @@ fn pace(
         rate.guard.reset();
         rate.follow.reset(ceiling);
         if was == 0 {
-            info!("phys: physics rate {ceiling} Hz ({})", source(forced, choice, screen.0));
+            crate::__nvf_fast_log_info!("phys: physics rate {ceiling} Hz ({})", source(forced, choice, screen.0));
         } else {
-            info!("phys: physics rate {was} Hz -> {ceiling} Hz ({})", source(forced, choice, screen.0));
+            crate::__nvf_fast_log_info!("phys: physics rate {was} Hz -> {ceiling} Hz ({})", source(forced, choice, screen.0));
         }
     }
     // Match FPS asks for the frame rate it follows (`guard`), up to the ceiling.
@@ -617,9 +617,9 @@ fn pace(
     rate.paced = paced;
     if told.is_some() != paced {
         if paced {
-            info!("phys: the clock runs at {speed:.2}: the step follows it, {:.2} ms ({:.0} steps a real second)", dt * 1000.0, speed / dt);
+            crate::__nvf_fast_log_info!("phys: the clock runs at {speed:.2}: the step follows it, {:.2} ms ({:.0} steps a real second)", dt * 1000.0, speed / dt);
         } else if let Some((slowest, step)) = *told {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "phys: the clock is back at full speed: the step is {:.2} ms again (the clock was at {slowest:.2} at its slowest, the step {:.2} ms, {:.0} steps a real second)",
                 dt * 1000.0,
                 step * 1000.0,
@@ -660,13 +660,13 @@ fn guard(real: Res<Time<Real>>, virt: Res<Time<Virtual>>, phys: Option<Res<PhysS
         let ceiling = rate.ceiling;
         if let Some(m) = rate.follow.frame(real_dt, ceiling) {
             rate.fps_switches += 1;
-            info!("phys: physics rate {} Hz -> {} Hz: the frame rate held {:.0} fps over {} s (Match FPS, up to {ceiling} Hz)", m.from, m.to, m.fps, m.secs);
+            crate::__nvf_fast_log_info!("phys: physics rate {} Hz -> {} Hz: the frame rate held {:.0} fps over {} s (Match FPS, up to {ceiling} Hz)", m.from, m.to, m.fps, m.secs);
         }
     }
     let off = *off.get_or_insert_with(|| {
         let off = std::env::var(GUARD_VAR).is_ok_and(|v| v.trim() == "0");
         if off {
-            info!("phys: the physics rate's cost guard is off ({GUARD_VAR}=0): the rate stays as asked");
+            crate::__nvf_fast_log_info!("phys: the physics rate's cost guard is off ({GUARD_VAR}=0): the rate stays as asked");
         }
         off
     });
@@ -678,11 +678,11 @@ fn guard(real: Res<Time<Real>>, virt: Res<Time<Virtual>>, phys: Option<Res<PhysS
     match m {
         GuardMove::Down { from, to, share, secs } => {
             rate.hz = to;
-            warn!("phys: physics rate {from} Hz -> {to} Hz: the physics took {:.0}% of the frame time over {secs} s (over {:.0}%); back up once there is room", share * 100.0, DOWN_SHARE * 100.0);
+            crate::__nvf_fast_log_warn!("phys: physics rate {from} Hz -> {to} Hz: the physics took {:.0}% of the frame time over {secs} s (over {:.0}%); back up once there is room", share * 100.0, DOWN_SHARE * 100.0);
         }
         GuardMove::Up { from, to, share, secs } => {
             rate.hz = to;
-            info!("phys: physics rate {from} Hz -> {to} Hz: the physics took {:.0}% of the frame time over {secs} s (under {:.0}%), {wanted} Hz asked for", share * 100.0, UP_SHARE * 100.0);
+            crate::__nvf_fast_log_info!("phys: physics rate {from} Hz -> {to} Hz: the physics took {:.0}% of the frame time over {secs} s (under {:.0}%), {wanted} Hz asked for", share * 100.0, UP_SHARE * 100.0);
         }
     }
 }
@@ -691,7 +691,7 @@ fn report(mut exit: MessageReader<AppExit>, rate: Res<PhysRate>) {
     if exit.read().last().is_none() || rate.wanted == 0 {
         return;
     }
-    info!("physics rate: {} Hz at exit, {} Hz asked for; {} switches by the guard, {} by Match FPS", rate.hz, rate.wanted, rate.switches, rate.fps_switches);
+    crate::__nvf_fast_log_info!("physics rate: {} Hz at exit, {} Hz asked for; {} switches by the guard, {} by Match FPS", rate.hz, rate.wanted, rate.switches, rate.fps_switches);
 }
 
 #[cfg(test)]

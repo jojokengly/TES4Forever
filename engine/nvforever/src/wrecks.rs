@@ -105,7 +105,7 @@ fn may_fall(kind: LooseKind, drawn: &str, destroyed_to: Option<&str>, built: Opt
 fn script_drawn(mut commands: Commands, added: Query<(Entity, &nvf_play::script_draw::ScriptDrawnLoose), Added<nvf_play::script_draw::ScriptDrawnLoose>>) {
     for (e, d) in &added {
         commands.entity(e).insert(WreckRig { form_id: d.reference, path: d.path.clone(), nodes: d.nodes.clone(), kind: LooseKind::Enabled });
-        info!("wrecks: {:08X} {}: enabled at run time with loose parts", d.reference, d.path);
+        crate::__nvf_fast_log_info!("wrecks: {:08X} {}: enabled at run time with loose parts", d.reference, d.path);
     }
 }
 
@@ -169,7 +169,7 @@ impl Wrecks {
                     Ok(r) if r.bodies.iter().any(|b| b.object.motion == Motion::Dynamic) => Some(Arc::new(r)),
                     Ok(_) => None,
                     Err(e) => {
-                        warn!("wrecks: {key}: not read ({e})");
+                        crate::__nvf_fast_log_warn!("wrecks: {key}: not read ({e})");
                         None
                     }
                 }
@@ -194,7 +194,7 @@ fn fall(
     // Rigs gone with their cells (or drawn intact again) take their ragdolls along.
     let gone: Vec<u32> = wrecks.fallen.iter().filter(|(_, f)| rigs.get(f.root).is_err()).map(|(id, _)| *id).collect();
     for id in gone {
-        info!("wrecks: {id:08X} is no longer drawn: its ragdoll goes");
+        crate::__nvf_fast_log_info!("wrecks: {id:08X} is no longer drawn: its ragdoll goes");
         phys.world.remove_ragdoll(id);
         wrecks.fallen.remove(&id);
     }
@@ -224,7 +224,7 @@ fn fall(
         let node = |b: &fnv_collide::ragdoll::RagdollBody| b.object.node.as_ref().and_then(|n| rig.nodes.get(n)).copied();
         let poses: Option<Vec<Iso>> = rag.bodies.iter().map(|b| node(b).and_then(|e| globals.get(e).ok()).map(|g| game_iso(&g.affine()))).collect();
         let Some(poses) = poses else {
-            warn!("wrecks: {r:08X} {}: a body's node is not drawn; its parts stay", rig.path);
+            crate::__nvf_fast_log_warn!("wrecks: {r:08X} {}: a body's node is not drawn; its parts stay", rig.path);
             wrecks.cache.insert(fnv_vfs::normalize(&rig.path), None);
             continue;
         };
@@ -236,7 +236,7 @@ fn fall(
         let built = match guarded(|| Ok(phys.world.add_object_ragdoll(&start))) {
             Ok(b) => b,
             Err(e) => {
-                warn!("wrecks: {r:08X}: not built ({e})");
+                crate::__nvf_fast_log_warn!("wrecks: {r:08X}: not built ({e})");
                 phys.world.remove_ragdoll(r);
                 phys.world.set_ref_keyframed_solid(r, true);
                 wrecks.cache.insert(fnv_vfs::normalize(&rig.path), None);
@@ -245,7 +245,7 @@ fn fall(
         };
         let moving = rag.bodies.iter().filter(|b| b.object.motion == Motion::Dynamic).count();
         let how = if rig.kind == LooseKind::Enabled { ", enabled at run time" } else { "" };
-        info!("wrecks: {r:08X} {}: {} parts fall ({moving} moving{how})", rig.path, built.bodies);
+        crate::__nvf_fast_log_info!("wrecks: {r:08X} {}: {} parts fall ({moving} moving{how})", rig.path, built.bodies);
         wrecks.count += 1;
         let nodes = rag.bodies.iter().map(|b| node(b).filter(|_| b.object.motion == Motion::Dynamic)).collect();
         let start = poses.iter().map(|p| p.translation).collect();
@@ -311,7 +311,7 @@ fn follow(
                 let (d, dz, i) = moved.fold((0.0f32, 0.0f32, 0), |a, m| if m.0 > a.0 { m } else { a });
                 let name = f.names.get(i).map_or("", String::as_str);
                 let how = if held { "held at rest still moving" } else { "came to rest" };
-                info!("wrecks: {id:08X} {how} after {:.1} s; farthest part {name} {d:.0} units from its start ({dz:+.0} in height)", *t);
+                crate::__nvf_fast_log_info!("wrecks: {id:08X} {how} after {:.1} s; farthest part {name} {d:.0} units from its start ({dz:+.0} in height)", *t);
                 f.falling = None;
             } else if f.log_in <= 0.0 && *t < FALL_LOG_SECONDS {
                 // Its fall in the log: the fastest part, once a second.
@@ -319,7 +319,7 @@ fn follow(
                     let speed = |b: &fnv_phys::BodyState| (b.linvel[0].powi(2) + b.linvel[1].powi(2) + b.linvel[2].powi(2)).sqrt();
                     let fastest = bodies.iter().enumerate().filter_map(|(i, b)| Some((speed(b.as_ref()?), i, b.as_ref()?.translation))).max_by(|a, b| a.0.total_cmp(&b.0));
                     let (name, at) = fastest.map_or((String::new(), [0.0; 3]), |(_, i, t)| (f.names.get(i).cloned().unwrap_or_default(), t));
-                    info!("wrecks: {id:08X} falling: fastest part {v:.0} units/s, {w:.1} rad/s ({name} at {:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
+                    crate::__nvf_fast_log_info!("wrecks: {id:08X} falling: fastest part {v:.0} units/s, {w:.1} rad/s ({name} at {:.0}, {:.0}, {:.0})", at[0], at[1], at[2]);
                 }
                 f.log_in = 1.0;
             }
@@ -331,7 +331,7 @@ fn report(mut exit: MessageReader<AppExit>, wrecks: Res<Wrecks>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!("wrecks summary: {} wrecks' parts fell", wrecks.count);
+    crate::__nvf_fast_log_info!("wrecks summary: {} wrecks' parts fell", wrecks.count);
 }
 
 #[cfg(test)]

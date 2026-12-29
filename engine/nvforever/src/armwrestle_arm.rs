@@ -371,7 +371,7 @@ pub fn arms(
     match now_live {
         Some(l) => {
             if l.table != shown.table || l.stools != shown.stools {
-                info!("arm wrestle arm: posing the arms at {:08X}", l.table);
+                crate::__nvf_fast_log_info!("arm wrestle arm: posing the arms at {:08X}", l.table);
                 *shown = Shown { table: l.table, stools: l.stools, meter: l.meter, clock: shown.clock, ..default() };
             }
             shown.weight = (shown.weight + dt / EASE).min(1.0);
@@ -380,7 +380,7 @@ pub fn arms(
                 (Some(w), None) => {
                     let from = lean_angle(shown.meter);
                     shown.won = Some((w, shown.clock, from));
-                    info!("arm wrestle arm: side {w} wins; side {}'s hand goes down", 1 - w);
+                    crate::__nvf_fast_log_info!("arm wrestle arm: side {w} wins; side {}'s hand goes down", 1 - w);
                 }
                 (None, Some(_)) => {
                     shown.won = None;
@@ -396,7 +396,7 @@ pub fn arms(
             shown.weight = (shown.weight - dt / LET_GO).max(0.0);
             if shown.weight <= 0.0 {
                 shown.released = shown.won.is_some();
-                info!("arm wrestle arm: the arms let go");
+                crate::__nvf_fast_log_info!("arm wrestle arm: the arms let go");
             }
         }
     }
@@ -412,7 +412,7 @@ pub fn arms(
     let at = |r: u32| sim.world.peek(FormId(r)).map(|s| to_bevy(s.pos));
     let (Some(mid), Some(p0), Some(p1)) = (at(shown.table), at(shown.stools[0]), at(shown.stools[1])) else {
         if !std::mem::replace(&mut shown.noted, true) {
-            warn!("arm wrestle arm: the table {:08X} or its seats are not in the world", shown.table);
+            crate::__nvf_fast_log_warn!("arm wrestle arm: the table {:08X} or its seats are not in the world", shown.table);
         }
         return;
     };
@@ -420,7 +420,7 @@ pub fn arms(
     u.y = 0.0;
     let Some(u) = u.try_normalize() else {
         if !std::mem::replace(&mut shown.noted, true) {
-            warn!("arm wrestle arm: the seats stand at one spot");
+            crate::__nvf_fast_log_warn!("arm wrestle arm: the seats stand at one spot");
         }
         return;
     };
@@ -446,7 +446,7 @@ pub fn arms(
     });
     for (k, b) in bodies.iter().enumerate() {
         if b.is_none() && !std::mem::replace(&mut shown.noted, true) {
-            warn!("arm wrestle arm: no body on side {k}'s seat {:08X}", shown.stools[k]);
+            crate::__nvf_fast_log_warn!("arm wrestle arm: no body on side {k}'s seat {:08X}", shown.stools[k]);
         }
     }
     // Each body's forearm and palm first (the bones' lengths do not change with the
@@ -482,7 +482,7 @@ pub fn arms(
     let clasp_now = turned(&pl, theta, pl.clasp);
     let log = (shown.clock * 2.0).fract() < dt * 2.0;
     if log {
-        info!("arm wrestle arm: angle {theta:+.2} (pin {pin:.2}) elbows {:.1?} {:.1?} clasp {clasp_now:.1?} lowest palm {:.1} over the top, knuckles {:+.1} {:+.1} from the chairs' line towards the open side", pl.elbows[0], pl.elbows[1], (0..2).map(|k| palm_and_knuckles(&pl, theta, k).0.y).fold(f32::MAX, f32::min) - top, (palm_and_knuckles(&pl, theta, 0).1 - line).dot(OPEN), (palm_and_knuckles(&pl, theta, 1).1 - line).dot(OPEN));
+        crate::__nvf_fast_log_info!("arm wrestle arm: angle {theta:+.2} (pin {pin:.2}) elbows {:.1?} {:.1?} clasp {clasp_now:.1?} lowest palm {:.1} over the top, knuckles {:+.1} {:+.1} from the chairs' line towards the open side", pl.elbows[0], pl.elbows[1], (0..2).map(|k| palm_and_knuckles(&pl, theta, k).0.y).fold(f32::MAX, f32::min) - top, (palm_and_knuckles(&pl, theta, 0).1 - line).dot(OPEN), (palm_and_knuckles(&pl, theta, 1).1 - line).dot(OPEN));
     }
     let mut drawn: [Option<Vec3>; 2] = [None, None];
     for (k, b) in bodies.iter().enumerate() {
@@ -492,11 +492,11 @@ pub fn arms(
         // hangs from the leaned chest.
         let follow = if both { shown.follow[k] } else { 0.0 };
         match lean_in(*root, rig, pl.elbows[k], toward, follow, w, &parents, &mut transforms, &globals) {
-            Ok(Some(head)) if log => info!("arm wrestle arm: side {k}'s head {head:.1?}: {:.1} over the top, {:.1} over the clasp, {:.1} from it", head.y - top, head.y - clasp_now.y, head.distance(clasp_now)),
+            Ok(Some(head)) if log => crate::__nvf_fast_log_info!("arm wrestle arm: side {k}'s head {head:.1?}: {:.1} over the top, {:.1} over the clasp, {:.1} from it", head.y - top, head.y - clasp_now.y, head.distance(clasp_now)),
             Ok(_) => {}
             Err(why) => {
                 if !std::mem::replace(&mut shown.noted, true) {
-                    warn!("arm wrestle arm: side {k} does not lean in: {why}");
+                    crate::__nvf_fast_log_warn!("arm wrestle arm: side {k} does not lean in: {why}");
                 }
             }
         }
@@ -505,21 +505,21 @@ pub fn arms(
         // playing arm the more they lose].
         if log && both {
             if let Some(t) = shoulder_tilt(*root, rig, &parents, &transforms, &globals) {
-                info!("arm wrestle arm: side {k} follows its losing arm by {follow:.2}: the shoulders' line {t:+.1} deg (negative: down to the right arm)");
+                crate::__nvf_fast_log_info!("arm wrestle arm: side {k} follows its losing arm by {follow:.2}: the shoulders' line {t:+.1} deg (negative: down to the right arm)");
             }
         }
         // The free hand braced flat on the table (`armwrestle_free_arm`).
         let top_mid = Vec3::new(mid.x, top + ELBOW_UP, mid.z);
         if let Err(why) = crate::armwrestle_free_arm::brace(*root, rig, top_mid, toward, w, &parents, &mut transforms, &globals) {
             if !std::mem::replace(&mut shown.noted, true) {
-                warn!("arm wrestle arm: side {k}'s free hand is not braced: {why}");
+                crate::__nvf_fast_log_warn!("arm wrestle arm: side {k}'s free hand is not braced: {why}");
             }
         }
         let a = match bones(*root, rig, &parents, &transforms, &globals) {
             Ok(a) => a,
             Err(why) => {
                 if !std::mem::replace(&mut shown.noted, true) {
-                    warn!("arm wrestle arm: side {k}'s arm is not posed: {why}");
+                    crate::__nvf_fast_log_warn!("arm wrestle arm: side {k}'s arm is not posed: {why}");
                 }
                 continue;
             }
@@ -540,7 +540,7 @@ pub fn arms(
         let e = elbow_between(a.s, wrist, ua, b, e_plant);
         let h = e + (wrist - e).normalize_or(Vec3::Y) * b;
         if log {
-            info!("arm wrestle arm: side {k} weight {w:.2} shoulder {:.1?} -> elbow {e:.1?} (planted {e_plant:.1?}, off {:.1}) wrist {h:.1?} (wanted {wrist:.1?}, off {:.1})", a.s, e.distance(e_plant), h.distance(wrist));
+            crate::__nvf_fast_log_info!("arm wrestle arm: side {k} weight {w:.2} shoulder {:.1?} -> elbow {e:.1?} (planted {e_plant:.1?}, off {:.1}) wrist {h:.1?} (wanted {wrist:.1?}, off {:.1})", a.s, e.distance(e_plant), h.distance(wrist));
         }
         let fore = a.apply(e, h, w, &mut transforms);
         if let Some(g) = &a.hand {
@@ -554,16 +554,16 @@ pub fn arms(
                 if log {
                     let low = g.fingers.iter().flatten().chain(g.thumb.iter()).chain(std::iter::once(&Some(g.hand))).filter_map(|e| at(*e)).map(|v| v.y).fold(f32::MAX, f32::min);
                     let out = g.fingers.iter().flatten().chain(g.thumb.iter()).filter_map(|e| at(*e)).map(|v| -(v - line).dot(OPEN)).fold(f32::MIN, f32::max);
-                    info!("arm wrestle arm: check side {k}: elbow drawn {el:.1?} ({:.1} from the plant), palm middle {palm_mid:.1?}, lowest hand bone {:.1} over the top, the finger bone nearest the wall {out:.1} from the chairs' line that way", el.distance(e_plant), low - top);
+                    crate::__nvf_fast_log_info!("arm wrestle arm: check side {k}: elbow drawn {el:.1?} ({:.1} from the plant), palm middle {palm_mid:.1?}, lowest hand bone {:.1} over the top, the finger bone nearest the wall {out:.1} from the chairs' line that way", el.distance(e_plant), low - top);
                 }
             }
         } else if !std::mem::replace(&mut shown.noted, true) {
-            warn!("arm wrestle arm: side {k}'s hand has no fingers or thumb to grip with");
+            crate::__nvf_fast_log_warn!("arm wrestle arm: side {k}'s hand has no fingers or thumb to grip with");
         }
     }
     if log {
         if let [Some(p0), Some(p1)] = drawn {
-            info!("arm wrestle arm: check: the palms' middles {:.2} apart (the hands' bones, {:.1} is palm to palm)", p0.distance(p1), 2.0 * PALM_GAP);
+            crate::__nvf_fast_log_info!("arm wrestle arm: check: the palms' middles {:.2} apart (the hands' bones, {:.1} is palm to palm)", p0.distance(p1), 2.0 * PALM_GAP);
         }
     }
 }

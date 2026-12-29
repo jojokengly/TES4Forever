@@ -54,7 +54,8 @@ pub fn resolve_texture_vfs_path(raw: &str) -> String {
     }
 }
 
-/// Resolves an Oblivion `MGEF`/`ALCH` `ICON` path into `textures\menus\icons\...`.
+/// Resolves an Oblivion `ICON` subrecord path (`MGEF`/`ALCH`/`BSGN`/`CLAS`/item)
+/// into a canonical lowercase VFS path under `textures\...`.
 pub fn resolve_icon_vfs_path(raw: &str) -> String {
     let norm = normalize_vfs_path(raw);
     if norm.is_empty() {
@@ -62,6 +63,13 @@ pub fn resolve_icon_vfs_path(raw: &str) -> String {
     }
     if norm.starts_with("textures\\") {
         norm
+    } else if norm.starts_with("menus\\")
+        || norm.starts_with("menus80\\")
+        || norm.starts_with("menus50\\")
+    {
+        format!("textures\\{norm}")
+    } else if norm.starts_with("icons\\") {
+        format!("textures\\menus\\{norm}")
     } else {
         format!("textures\\menus\\icons\\{norm}")
     }
@@ -248,9 +256,28 @@ impl OblivionMagicEffectDef {
     }
 
     pub fn from_record(form_id: FormId, r: &Record) -> Result<Self, DecodeError> {
+        Self::from_record_with_remap(form_id, r, &|l| Some(l))
+    }
+
+    /// Decodes an `MGEF` record while remapping nested plugin-local `FormId` links
+    /// (`associated_item`, `light_id`, `enchant_effect_id`, `enchant_shader_id`, and all
+    /// four sound IDs) through `map` so custom mod plugins at non-zero load-order slots
+    /// resolve to their winning global IDs (`B134`).
+    pub fn from_record_with_remap(
+        form_id: FormId,
+        r: &Record,
+        map: &dyn Fn(u32) -> Option<u32>,
+    ) -> Result<Self, DecodeError> {
         if &r.header.sig != b"MGEF" {
             return Err(DecodeError::WrongSignature { expected: "MGEF", got: r.sig_str() });
         }
+        let map_opt = |raw: u32| -> FormId {
+            if raw == 0 {
+                FormId(0)
+            } else {
+                FormId(map(raw).unwrap_or(0))
+            }
+        };
         let subs = r.subrecords().map_err(|e| DecodeError::Subrecords(e.to_string()))?;
         let mut edid = String::new();
         let mut name = String::new();
@@ -281,7 +308,7 @@ impl OblivionMagicEffectDef {
         }
         let flags = read_u32(&d, 0).ok_or(DecodeError::InvalidField { record: "MGEF", field: "flags" })?;
         let base_cost = read_f32(&d, 4).ok_or(DecodeError::InvalidField { record: "MGEF", field: "base_cost" })?;
-        let associated_item = FormId(
+        let associated_item = map_opt(
             read_u32(&d, 8).ok_or(DecodeError::InvalidField { record: "MGEF", field: "associated_item" })?,
         );
         let school_raw = read_i32(&d, 12).ok_or(DecodeError::InvalidField { record: "MGEF", field: "school" })?;
@@ -289,9 +316,9 @@ impl OblivionMagicEffectDef {
         let resist_value =
             read_i32(&d, 16).ok_or(DecodeError::InvalidField { record: "MGEF", field: "resist_value" })?;
         let counter_effect_count = read_u16(&d, 20).unwrap_or(0);
-        let light_id = FormId(read_u32(&d, 24).unwrap_or(0));
+        let light_id = map_opt(read_u32(&d, 24).unwrap_or(0));
         let projectile_speed = read_f32(&d, 28).unwrap_or(0.0);
-        let enchant_effect_id = FormId(read_u32(&d, 32).unwrap_or(0));
+        let enchant_effect_id = map_opt(read_u32(&d, 32).unwrap_or(0));
 
         // Full 64-byte MGEF.DATA layout [observed: Oblivion.esm].
         let (
@@ -304,11 +331,11 @@ impl OblivionMagicEffectDef {
             ce_barter_factor,
         ) = if d.len() >= 64 {
             (
-                FormId(read_u32(&d, 36).unwrap_or(0)),
-                FormId(read_u32(&d, 40).unwrap_or(0)),
-                FormId(read_u32(&d, 44).unwrap_or(0)),
-                FormId(read_u32(&d, 48).unwrap_or(0)),
-                FormId(read_u32(&d, 52).unwrap_or(0)),
+                map_opt(read_u32(&d, 36).unwrap_or(0)),
+                map_opt(read_u32(&d, 40).unwrap_or(0)),
+                map_opt(read_u32(&d, 44).unwrap_or(0)),
+                map_opt(read_u32(&d, 48).unwrap_or(0)),
+                map_opt(read_u32(&d, 52).unwrap_or(0)),
                 finite_or(read_f32(&d, 56).unwrap_or(1.0), 1.0),
                 finite_or(read_f32(&d, 60).unwrap_or(1.0), 1.0),
             )
@@ -1160,7 +1187,11 @@ impl OblivionMagicData {
             let fid = FormId(gid);
             match &rec.header.sig {
                 b"MGEF" => {
-                    let def = OblivionMagicEffectDef::from_record(fid, rec)?;
+                    let def = OblivionMagicEffectDef::from_record_with_remap(
+                        fid,
+                        rec,
+                        &|l| lo.to_global(pi, l),
+                    )?;
                     if def.sig != [0; 4] {
                         out.magic_effects_by_sig.insert(def.sig, fid);
                     }
@@ -1231,5 +1262,53 @@ impl OblivionMagicData {
         }
 
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod b134_mgef_remap_tests {
+    use super::*;
+
+    #[test]
+    fn from_record_with_remap_translates_plugin_local_nested_ids() {
+        let mut data = vec![0u8; 64];
+        data[8..12].copy_from_slice(&0x0100_0010u32.to_le_bytes()); // associated_item
+        data[24..28].copy_from_slice(&0x0100_0020u32.to_le_bytes()); // light_id
+        data[32..36].copy_from_slice(&0x0100_0030u32.to_le_bytes()); // enchant_effect_id
+        data[36..40].copy_from_slice(&0x0100_0040u32.to_le_bytes()); // enchant_shader_id
+        data[40..44].copy_from_slice(&0x0100_0050u32.to_le_bytes()); // casting_sound_id
+        data[44..48].copy_from_slice(&0x0100_0051u32.to_le_bytes()); // bolt_sound_id
+        data[48..52].copy_from_slice(&0x0100_0052u32.to_le_bytes()); // hit_sound_id
+        data[52..56].copy_from_slice(&0x0100_0053u32.to_le_bytes()); // area_sound_id
+        let mut raw = Vec::new();
+        raw.extend_from_slice(b"EDID");
+        raw.extend_from_slice(&(5u16).to_le_bytes());
+        raw.extend_from_slice(b"CUST\0");
+        raw.extend_from_slice(b"DATA");
+        raw.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        raw.extend_from_slice(&data);
+        let rec = Record {
+            header: fnv_esm::raw::RecordHeader {
+                sig: *b"MGEF",
+                data_size: raw.len() as u32,
+                flags: 0,
+                form_id: 0x0100_0001,
+                vc_info: 0,
+                form_version: 0,
+                vc_info2: 0,
+            },
+            raw: raw.into(),
+            offset: 0,
+        };
+        let remap = |local: u32| Some((0x02 << 24) | (local & 0x00FF_FFFF));
+        let def = OblivionMagicEffectDef::from_record_with_remap(FormId(0x0200_0001), &rec, &remap).unwrap();
+        assert_eq!(def.associated_item, FormId(0x0200_0010));
+        assert_eq!(def.light_id, FormId(0x0200_0020));
+        assert_eq!(def.enchant_effect_id, FormId(0x0200_0030));
+        assert_eq!(def.enchant_shader_id, FormId(0x0200_0040));
+        assert_eq!(def.casting_sound_id, FormId(0x0200_0050));
+        assert_eq!(def.bolt_sound_id, FormId(0x0200_0051));
+        assert_eq!(def.hit_sound_id, FormId(0x0200_0052));
+        assert_eq!(def.area_sound_id, FormId(0x0200_0053));
     }
 }

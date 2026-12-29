@@ -218,7 +218,7 @@ fn draw(
             }
         });
     });
-    info!("co-op downed screen: {first}{}", second.map_or(String::new(), |s| format!(" / {s}")));
+    crate::__nvf_fast_log_info!("co-op downed screen: {first}{}", second.map_or(String::new(), |s| format!(" / {s}")));
 }
 
 /// The syncing screen (module notes): the downed screen's look on its own black.
@@ -249,7 +249,7 @@ fn draw_syncing(
     }
     if now.is_none() {
         if was {
-            info!("co-op syncing screen: down");
+            crate::__nvf_fast_log_info!("co-op syncing screen: down");
         }
         return;
     }
@@ -263,7 +263,7 @@ fn draw_syncing(
         in_menu_frame(r, MIDDLE, |r| crate::weapon_wheel::draw::text(r, &kit.large, tr(SYNC_TEXT), cx, top + ICON_SIZE + 10.0, 0, bright));
     });
     if !was {
-        info!("co-op syncing screen: up ({SYNC_TEXT})");
+        crate::__nvf_fast_log_info!("co-op syncing screen: up ({SYNC_TEXT})");
     }
 }
 

@@ -171,25 +171,25 @@ fn swim(phys: Option<Res<PhysState>>, swimmers: Res<Swimmers>, mut actors: Query
             stats.resting.remove(&r);
         }
         if rests && stats.rested.insert(r) {
-            info!("swimming: {r:08X} rests on the bed under water: it stands on its standing clips");
+            crate::__nvf_fast_log_info!("swimming: {r:08X} rests on the bed under water: it stands on its standing clips");
         }
         match follow_water(&mut lo, swims, rests, was_resting) {
             WaterChange::Swims => {
                 stats.started += 1;
-                info!("swimming: {r:08X} swims");
+                crate::__nvf_fast_log_info!("swimming: {r:08X} swims");
             }
             WaterChange::Leaves => {
                 stats.stopped += 1;
-                info!("swimming: {r:08X} is out of the water");
+                crate::__nvf_fast_log_info!("swimming: {r:08X} is out of the water");
             }
             WaterChange::SetsOff => {
                 stats.started += 1;
-                debug!("swimming: {r:08X} sets off from the bed, swimming");
+                crate::__nvf_fast_log_debug!("swimming: {r:08X} sets off from the bed, swimming");
             }
-            WaterChange::Rests => debug!("swimming: {r:08X} stands still on the bed"),
+            WaterChange::Rests => crate::__nvf_fast_log_debug!("swimming: {r:08X} stands still on the bed"),
             WaterChange::NoClips => {
                 if stats.no_clips.insert(r) {
-                    info!("swimming: {r:08X} swims but has no swimming clips: it keeps its standing clips");
+                    crate::__nvf_fast_log_info!("swimming: {r:08X} swims but has no swimming clips: it keeps its standing clips");
                 }
             }
             WaterChange::None => {}
@@ -256,7 +256,7 @@ fn pose_watch(
         let character = phys.as_deref().and_then(|p| p.npcs.get(&rig.reference)).map(|n| (n.ch.swimming, stats.resting.contains(&rig.reference)));
         let line = pose_line(lo, player, character);
         if last.get(&e) != Some(&line) {
-            info!("pose watch: {}: {line}", name.as_str());
+            crate::__nvf_fast_log_info!("pose watch: {}: {line}", name.as_str());
             last.insert(e, line);
         }
     }
@@ -264,7 +264,7 @@ fn pose_watch(
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<SwimStats>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "swimming summary: actors started swimming {} times and left the water {} times; {} swam without swimming clips; {} stood still on the bed",
             stats.started,
             stats.stopped,

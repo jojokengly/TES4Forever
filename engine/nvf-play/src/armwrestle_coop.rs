@@ -705,7 +705,7 @@ fn arm_coop(
     if !extra_games::enabled(extra.as_deref()) {
         let _ = tables.take_actions(game::ARMWRESTLE);
         if !decider.tables.is_empty() {
-            info!("arm wrestling: the extra co-op games are off; the matches are dropped");
+            crate::__nvf_fast_log_info!("arm wrestling: the extra co-op games are off; the matches are dropped");
             decider.tables.clear();
         }
         feed.set_if_neq(ArmFeed(None));
@@ -723,7 +723,7 @@ fn arm_coop(
     if seat.at != sent.at || again {
         match (seat.at, sent.at) {
             (Some((table, side, strength)), _) => {
-                info!("arm wrestling: {} sits at 0x{table:08X}, side {side}{}", tables.name(me), if host { "" } else { " (the host decides)" });
+                crate::__nvf_fast_log_info!("arm wrestling: {} sits at 0x{table:08X}, side {side}{}", tables.name(me), if host { "" } else { " (the host decides)" });
                 if host {
                     decider.sit(table, side, Wrestler::Player(me), strength, now, seed(table, now));
                 } else {
@@ -731,7 +731,7 @@ fn arm_coop(
                 }
             }
             (None, Some((table, _, _))) => {
-                info!("arm wrestling: {} gets up from 0x{table:08X}", tables.name(me));
+                crate::__nvf_fast_log_info!("arm wrestling: {} gets up from 0x{table:08X}", tables.name(me));
                 if host {
                     decider.leave(Wrestler::Player(me), now);
                 } else {
@@ -746,7 +746,7 @@ fn arm_coop(
 
     if std::mem::take(&mut seat.want_npc) {
         if let Some((table, _, _)) = seat.at {
-            info!("arm wrestling: {} asks for the NPC opponent", tables.name(me));
+            crate::__nvf_fast_log_info!("arm wrestling: {} asks for the NPC opponent", tables.name(me));
             if host {
                 decider.ask_npc(me, table);
             } else {
@@ -761,7 +761,7 @@ fn arm_coop(
         match (ArmAction::decode(&blob), host) {
             (Some(ArmAction::Sit { side, strength }), true) => {
                 if decider.sit(table, side, Wrestler::Player(from), strength, now, seed(table, now)) {
-                    info!("arm wrestling: a match starts at 0x{table:08X} ({} sat down)", tables.name(from));
+                    crate::__nvf_fast_log_info!("arm wrestling: a match starts at 0x{table:08X} ({} sat down)", tables.name(from));
                 }
             }
             (Some(ArmAction::Taps { round, total }), true) => decider.taps(from, round, total, now),
@@ -776,7 +776,7 @@ fn arm_coop(
     // A player who dropped out of the session gets up: the chair is free, its match goes to the
     // other side.
     for id in decider.absent_players(|id| id == me || tables.names.contains_key(&id)) {
-        info!("arm wrestling: player {id} left the session: the seat is freed");
+        crate::__nvf_fast_log_info!("arm wrestling: player {id} left the session: the seat is freed");
         decider.leave(Wrestler::Player(id), now);
     }
     if host {
@@ -808,7 +808,7 @@ fn arm_coop(
     let is = seat.bout.as_ref().map(|b| (b.0, b.1.phase, b.1.winner));
     if is != was {
         if let Some(v) = shown {
-            info!("arm wrestling: round {} {:?}, meter {:.2}, taps {}-{}{}", v.round, v.phase, v.meter, v.sides[0].taps, v.sides[1].taps, v.winner().map(|w| format!(", winner {}", who_name(&tables, w))).unwrap_or_default());
+            crate::__nvf_fast_log_info!("arm wrestling: round {} {:?}, meter {:.2}, taps {}-{}{}", v.round, v.phase, v.meter, v.sides[0].taps, v.sides[1].taps, v.winner().map(|w| format!(", winner {}", who_name(&tables, w))).unwrap_or_default());
         }
     }
 
@@ -851,7 +851,7 @@ fn arm_coop(
         let before = (bodies.players.clone(), bodies.npcs.clone());
         bodies.fill(&views);
         if before != (bodies.players.clone(), bodies.npcs.clone()) {
-            info!("arm wrestling: bodies on this game's chairs: players {:?}, NPCs {:?}", bodies.players, bodies.npcs);
+            crate::__nvf_fast_log_info!("arm wrestling: bodies on this game's chairs: players {:?}, NPCs {:?}", bodies.players, bodies.npcs);
         }
     }
 }
@@ -885,7 +885,7 @@ fn arm_npc(time: crate::pause::AidTime, tables: Option<Res<Tables>>, extra: Opti
             (at::called_to(g, npc) == Some(fnv_sim::FormId(stool)) && at::opponent_seated(g, npc)).then(|| (npc, at::opponent_strength(g, npc)))
         });
         if let Some((npc, strength)) = seated {
-            info!("arm wrestling: the opponent {:08X} (Strength {strength}) joins the match on side {side}", npc.0);
+            crate::__nvf_fast_log_info!("arm wrestling: the opponent {:08X} (Strength {strength}) joins the match on side {side}", npc.0);
             decider.sit(table, side, Wrestler::Npc(npc.0), strength.round().clamp(0.0, 255.0) as u8, now, seed(stool, now));
         }
     }
@@ -1009,18 +1009,18 @@ fn arm_aid(time: Res<Time<Real>>, mut seat: ResMut<ArmSeat>, tables: Option<Res<
         if let Some(key) = Some(aid.table).filter(|k| *k != 0).or(bodies.table) {
             st.did[0] = true;
             seat.at = Some((key, aid.side, aid.strength));
-            info!("arm wrestling aid: sit at 0x{key:08X} side {} at {t:.0} s", aid.side);
+            crate::__nvf_fast_log_info!("arm wrestling aid: sit at 0x{key:08X} side {} at {t:.0} s", aid.side);
         }
     }
     if let Some(t) = aid.again.filter(|t| now >= *t && !st.did[1]) {
         st.did[1] = true;
         seat.again = true;
-        info!("arm wrestling aid: ask again at {t:.0} s");
+        crate::__nvf_fast_log_info!("arm wrestling aid: ask again at {t:.0} s");
     }
     if let Some(t) = aid.up.filter(|t| now >= *t && !st.did[2]) {
         st.did[2] = true;
         seat.at = None;
-        info!("arm wrestling aid: get up at {t:.0} s");
+        crate::__nvf_fast_log_info!("arm wrestling aid: get up at {t:.0} s");
     }
     let me = tables.as_deref().and_then(|t| t.me).unwrap_or(HOST);
     let pulling = seat.bout.as_ref().is_some_and(|b| b.1.phase == BoutPhase::Pull) && seat.my_side(me).is_some();

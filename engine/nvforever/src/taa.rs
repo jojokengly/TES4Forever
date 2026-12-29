@@ -44,7 +44,7 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_
 use bevy::render::render_resource::{
     AddressMode, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, CachedRenderPipelineId, ColorTargetState, ColorWrites, Extent3d,
     FilterMode, FragmentState, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor, RenderPipelineDescriptor, Sampler,
-    SamplerBindingType, SamplerDescriptor, ShaderStages, ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    SamplerBindingType, SamplerDescriptor, ShaderStages, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -81,15 +81,7 @@ pub struct TemporalAa {
     pub params: Vec4,
 }
 
-/// What the GPU gets (`taa.wesl` `Taa`).
-#[derive(Clone, Copy, Default, ShaderType)]
-struct TaaUniform {
-    reproject: Mat4,
-    /// x near, y camera-locked distance, z reset, w unused.
-    params: Vec4,
-    /// x still blend, y moving blend, z fast (pixels), w unused.
-    blend: Vec4,
-}
+use nvf_shader_types::TaaUniform;
 
 pub struct TaaPlugin;
 
@@ -217,7 +209,7 @@ fn drop_stale<V: Component>(mut commands: Commands, stale: Query<Entity, (With<V
     for entity in &stale {
         commands.entity(entity).remove::<V>();
         histories.0.remove(&entity);
-        info!("taa: off for a view: its pass state and history dropped");
+        crate::__nvf_fast_log_info!("taa: off for a view: its pass state and history dropped");
     }
 }
 
@@ -320,7 +312,7 @@ fn prepare(
         let mut history = |label| textures.get(&device, history_descriptor(label, extent));
         let (a, b) = (history("taa_history_a"), history("taa_history_b"));
         let state = histories.0.entry(entity).or_insert_with(|| {
-            info!("taa: on for a view: its history starts over");
+            crate::__nvf_fast_log_info!("taa: on for a view: its history starts over");
             History::default()
         });
         let (reset, a_holds_last) = state.prepare(taa.params.z > 0.5, extent);

@@ -200,11 +200,11 @@ fn wear(
             }
         }
         if !field.on {
-            info!("stealth field: on (Chameleon {chameleon:.0}): {fresh} meshes see-through (refracting, strength {STRENGTH:.3})");
+            crate::__nvf_fast_log_info!("stealth field: on (Chameleon {chameleon:.0}): {fresh} meshes see-through (refracting, strength {STRENGTH:.3})");
             field.on = true;
         }
         if glows_back > 0 {
-            info!("stealth field: {glows_back} Pip-Boy button glows drawn plain while the menus are up");
+            crate::__nvf_fast_log_info!("stealth field: {glows_back} Pip-Boy button glows drawn plain while the menus are up");
         }
     } else if field.on {
         for (e, (original, copy)) in field.originals.drain() {
@@ -214,7 +214,7 @@ fn wear(
             materials.remove(&copy);
         }
         field.on = false;
-        info!("stealth field: off");
+        crate::__nvf_fast_log_info!("stealth field: off");
     }
     // Meshes despawned meanwhile.
     field.originals.retain(|e, _| meshes.contains(*e));
@@ -307,7 +307,7 @@ impl ActorDrawing<'_, '_> {
                     self.commands.entity(e).insert(MaterialOverride { source: original.clone(), copy: copy.clone() });
                     field.originals.insert(e, (original, copy));
                 }
-                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
+                crate::__nvf_fast_log_info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
                 self.fields.0.insert(root, field);
             }
             return;
@@ -342,7 +342,7 @@ impl ActorDrawing<'_, '_> {
                 for (e, (original, copy)) in field.originals {
                     self.restore(e, original, copy);
                 }
-                info!("stealth field: {} 0x{:08X} off", field.name, field.reference);
+                crate::__nvf_fast_log_info!("stealth field: {} 0x{:08X} off", field.name, field.reference);
             } else if dirty.contains(&root) {
                 let descendants: HashSet<_> = std::iter::once(root).chain(self.children.iter_descendants(root)).collect();
                 let mut field = self.fields.0.remove(&root).unwrap();
@@ -362,7 +362,7 @@ impl ActorDrawing<'_, '_> {
                     for (e, (original, copy)) in field.originals {
                         self.restore(e, original, copy);
                     }
-                    info!("stealth field: {} 0x{:08X} off", field.name, field.reference);
+                    crate::__nvf_fast_log_info!("stealth field: {} 0x{:08X} off", field.name, field.reference);
                 }
                 continue;
             }
@@ -407,7 +407,7 @@ impl ActorDrawing<'_, '_> {
                 field.originals.insert(e, (original, copy));
             }
             if fresh {
-                info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
+                crate::__nvf_fast_log_info!("stealth field: {} 0x{reference:08X} on (Chameleon {chameleon:.0})", field.name);
             }
             self.fields.0.insert(root, field);
         }

@@ -355,11 +355,11 @@ impl Plugin for SplitPlugin {
         if let Some(dir) = self.0.p2.clone() {
             // Its HUD and menus are drawn for its half (player 1's file says which).
             app.insert_resource(at_start(&dir, true));
-            let socket = bind_relay().and_then(|s| s.set_nonblocking(true).map(|_| s)).map_err(|e| warn!("split: no controller relay: {e}")).ok();
+            let socket = bind_relay().and_then(|s| s.set_nonblocking(true).map(|_| s)).map_err(|e| crate::__nvf_fast_log_warn!("split: no controller relay: {e}")).ok();
             // This PC's keyboard and mouse are player 1's, whichever window has the focus
             // (module notes, Focus): dropped before anything in this game sees them.
             bevy::winit::hardware_input::set_ignored(true);
-            info!("split: player 2's game ignores this PC's keyboard and mouse (they are player 1's); it plays the controller player 1's game relays");
+            crate::__nvf_fast_log_info!("split: player 2's game ignores this PC's keyboard and mouse (they are player 1's); it plays the controller player 1's game relays");
             app.insert_resource(nvf_play::audio_out::SplitSound::default()).insert_resource(nvf_play::split_screen::PlayerTwo).insert_resource(P2 { dir, socket, guard: PadGuard::default(), pad: None, last: PadState::default(), owner: None, mine: None, placed: None, half: None, p1_seen: 0.0, file_at: f32::NEG_INFINITY, picker: Picker::Waiting, restacked: false })
                 .init_resource::<InputCount>()
                 .add_systems(PreUpdate, p2_receive.before(gamepad_connection_system))
@@ -812,25 +812,25 @@ fn split_asks(
         split.available = !elsewhere;
     }
     match split.ask.take() {
-        Some(true) if elsewhere => warn!("split: this game is in a network lobby (a guest, or its host): no split screen here"),
+        Some(true) if elsewhere => crate::__nvf_fast_log_warn!("split: this game is in a network lobby (a guest, or its host): no split screen here"),
         Some(true) if p1.is_none() => {
             // Co-op is off by default: starting split screen from the command line turns
             // it on for this run (not kept).
             if !switch.on {
                 switch.on = true;
-                info!("split: the Co-op switch is on for this run (split screen needs it)");
+                crate::__nvf_fast_log_info!("split: the Co-op switch is on for this run (split screen needs it)");
             }
             if let Some(home) = fnv_install::EngineHome::default_root() {
-                let socket = bind_relay().map_err(|e| warn!("split: no controller relay: {e}")).ok();
+                let socket = bind_relay().map_err(|e| crate::__nvf_fast_log_warn!("split: no controller relay: {e}")).ok();
                 // Player 2's game plays only its own interface sounds, so this game hears
                 // the world at player 2's stand-in too (coop.rs `second_listener` fills it).
                 std::env::set_var(P1_ENV, "1");
                 commands.insert_resource(nvf_play::sfx::SecondListener::default());
                 commands.insert_resource(P1::new(home.join("split"), Layout::of_setting(*layout), socket, last_save.clone()));
                 split.on = true;
-                info!("split: split screen on");
+                crate::__nvf_fast_log_info!("split: split screen on");
             } else {
-                warn!("split: no home folder: split screen not started");
+                crate::__nvf_fast_log_warn!("split: no home folder: split screen not started");
             }
         }
         Some(false) => {
@@ -861,15 +861,15 @@ fn reap(child: &mut Option<(std::process::Child, std::time::Instant)>, now: std:
     let Some((c, told)) = child.as_mut() else { return false };
     match c.try_wait() {
         Ok(Some(status)) => {
-            info!("split: player 2's game (pid {}) exited ({status})", c.id());
+            crate::__nvf_fast_log_info!("split: player 2's game (pid {}) exited ({status})", c.id());
         }
         Ok(None) if now.saturating_duration_since(*told) < within => return true,
         Ok(None) => {
-            warn!("split: player 2's game (pid {}) did not quit in {} s: ending it", c.id(), within.as_secs());
+            crate::__nvf_fast_log_warn!("split: player 2's game (pid {}) did not quit in {} s: ending it", c.id(), within.as_secs());
             let _ = c.kill();
             let _ = c.wait();
         }
-        Err(e) => warn!("split: player 2's game (pid {}) could not be waited for: {e}", c.id()),
+        Err(e) => crate::__nvf_fast_log_warn!("split: player 2's game (pid {}) could not be waited for: {e}", c.id()),
     }
     *child = None;
     false
@@ -899,7 +899,7 @@ fn p1_quits(mut exit: MessageReader<AppExit>, p1: Option<ResMut<P1>>, mut reaper
     }
     if let Some(mut p1) = p1 {
         if handoff.is_some_and(|h| h.leaving()) {
-            info!("split: this run hands over to a new one: split screen goes on there");
+            crate::__nvf_fast_log_info!("split: this run hands over to a new one: split screen goes on there");
             return;
         }
         tell_p2_to_quit(&mut p1, &mut reaper);
@@ -914,7 +914,7 @@ fn tell_p2_to_quit(p1: &mut P1, reaper: &mut P2Reaper) {
     if kv(&text, "end").as_deref() != Some("1") {
         write_file(&file, &format!("{text}end=1\n"));
     }
-    info!("split: the game quits: player 2's game is told to quit");
+    crate::__nvf_fast_log_info!("split: the game quits: player 2's game is told to quit");
     if let Some(child) = p1.p2_child.take() {
         reaper.child = Some((child, std::time::Instant::now()));
     }
@@ -961,17 +961,17 @@ fn end_split(commands: &mut Commands, p1: &mut P1, reaper: &mut P2Reaper, window
         let st = &p1.pads.state;
         connections.write(GamepadConnectionEvent::new(e, GamepadConnection::Connected { name: st.name.clone(), vendor_id: st.vendor, product_id: st.product }));
     }
-    info!("split: every controller is player 1's again (and the keyboard and mouse)");
+    crate::__nvf_fast_log_info!("split: every controller is player 1's again (and the keyboard and mouse)");
     std::env::remove_var(P1_ENV);
     commands.remove_resource::<nvf_play::sfx::SecondListener>();
     std::env::remove_var(SECRET_ENV);
     commands.remove_resource::<P1>();
     // The lobby opened for player 2 (this PC only) closes with split screen.
     if coop.is_some_and(|c| c.local_only()) {
-        info!("split: closing the lobby opened for player 2");
+        crate::__nvf_fast_log_info!("split: closing the lobby opened for player 2");
         lobby.write(nvf_play::lobby::LobbyRequest::Close);
     }
-    info!("split: split screen ended ({why})");
+    crate::__nvf_fast_log_info!("split: split screen ended ({why})");
 }
 
 fn button_index(b: GamepadButton) -> Option<usize> {
@@ -1023,7 +1023,7 @@ fn p1_route_pads(
     // The log says it in English with the controllers' entities; the corner message says it in
     // the chosen language, without them.
     let mut say = |logged: String, shown: String| {
-        info!("split: {logged}");
+        crate::__nvf_fast_log_info!("split: {logged}");
         if let Some(c) = corner.as_mut() {
             c.push(shown.into());
         }
@@ -1051,7 +1051,7 @@ fn p1_route_pads(
         let p1_part = mine.map_or_else(|| "the keyboard and mouse".to_string(), |e| format!("the keyboard and mouse and {} ({e})", kind_of(e).0));
         let p2_part = theirs.map_or_else(|| "no controller yet (plug one in, or press A on one)".to_string(), |e| format!("{} ({e}){}", kind_of(e).0, if kept.is_some() { ", as before the load" } else { "" }));
         let devices = dealt.iter().zip(&kinds).map(|(d, k)| pad_line(k, d)).collect::<Vec<_>>().join("; ");
-        info!(
+        crate::__nvf_fast_log_info!(
             "split: controllers assigned ({} connected, player 1 last used {:?}, plays on {}): player 1 has {p1_part}; player 2 has {p2_part}; connected: {}",
             entities.len(),
             last.last,
@@ -1084,11 +1084,11 @@ fn p1_route_pads(
                             }
                             PluggedIn::PlayerOne => {
                                 r.p1 = Some(c.gamepad);
-                                info!("split: player 1's controller is {name} ({}): plugged in", c.gamepad);
+                                crate::__nvf_fast_log_info!("split: player 1's controller is {name} ({}): plugged in", c.gamepad);
                             }
                             PluggedIn::NoOne => {
                                 if !mapped {
-                                    info!("split: {name} ({}) plugged in with no mapping: not given out (press A on it to make it player 2's)", c.gamepad);
+                                    crate::__nvf_fast_log_info!("split: {name} ({}) plugged in with no mapping: not given out (press A on it to make it player 2's)", c.gamepad);
                                 }
                             }
                         }
@@ -1103,7 +1103,7 @@ fn p1_route_pads(
                         say("Player 2's controller unplugged".to_string(), tr("Player 2's controller unplugged").to_string());
                     } else if r.p1 == Some(c.gamepad) {
                         r.p1 = None;
-                        info!("split: player 1's controller unplugged");
+                        crate::__nvf_fast_log_info!("split: player 1's controller unplugged");
                     }
                 }
             },
@@ -1114,7 +1114,7 @@ fn p1_route_pads(
                     }
                     if !r.relayed_noted && *value > 0.5 {
                         r.relayed_noted = true;
-                        info!("split: player 2's controller pressed {button:?}: relayed to player 2's game, not read by this one");
+                        crate::__nvf_fast_log_info!("split: player 2's controller pressed {button:?}: relayed to player 2's game, not read by this one");
                     }
                 } else if *value > 0.5 {
                     // The fallback for a controller that came without being given: one that
@@ -1127,7 +1127,7 @@ fn p1_route_pads(
                             say(format!("Player 2's controller is {name} ({gamepad}): A pressed"), fill(tr("Player 2's controller is {name}: A pressed"), &[("name", &name)]));
                             if r.p1 == Some(*gamepad) {
                                 r.p1 = None;
-                                info!("split: player 1 plays on the keyboard and mouse: its controller is player 2's now");
+                                crate::__nvf_fast_log_info!("split: player 1 plays on the keyboard and mouse: its controller is player 2's now");
                             }
                             r.state = PadState { name, vendor, product, connected: true, ..default() };
                             r.p2 = Some(*gamepad);
@@ -1135,7 +1135,7 @@ fn p1_route_pads(
                         }
                         PluggedIn::PlayerOne => {
                             r.p1 = Some(*gamepad);
-                            info!("split: player 1's controller is {gamepad}: player 1 used it");
+                            crate::__nvf_fast_log_info!("split: player 1's controller is {gamepad}: player 1 used it");
                         }
                         PluggedIn::NoOne => {}
                     }
@@ -1200,7 +1200,7 @@ fn p1_count_input(
     let now = time.elapsed_secs();
     if input_log_due(n.logs, now - n.logged_at) && n.keys + n.buttons + n.motion > 0 {
         let focused = windows.single().is_ok_and(|w| w.focused);
-        info!("split: input: player 1's game read {} key presses, {} mouse clicks and {} mouse moves from this PC (its window focused: {focused})", n.keys, n.buttons, n.motion);
+        crate::__nvf_fast_log_info!("split: input: player 1's game read {} key presses, {} mouse clicks and {} mouse moves from this PC (its window focused: {focused})", n.keys, n.buttons, n.motion);
         *n = InputCount { logged_at: now, logs: n.logs + 1, dropped_logged: n.dropped_logged, ..default() };
     }
 }
@@ -1220,7 +1220,7 @@ fn p1_watch_focus(mut p1: ResMut<P1>, windows: Query<&Window, With<PrimaryWindow
         let want = w.focused || (fg.is_some() && fg == p1.p2_hwnd);
         if want != p1.on_top {
             p1.on_top = want;
-            info!("split: the halves go {} the taskbar", if want { "over" } else { "back under" });
+            crate::__nvf_fast_log_info!("split: the halves go {} the taskbar", if want { "over" } else { "back under" });
         }
     }
     if p1.focused == Some(w.focused) {
@@ -1228,11 +1228,11 @@ fn p1_watch_focus(mut p1: ResMut<P1>, windows: Query<&Window, With<PrimaryWindow
     }
     p1.focused = Some(w.focused);
     if w.focused {
-        info!("split: focus: player 1's window has it (the keyboard, mouse and controllers reach this game)");
+        crate::__nvf_fast_log_info!("split: focus: player 1's window has it (the keyboard, mouse and controllers reach this game)");
     } else {
         let fg = foreground_window();
         let whose = if fg.is_some() && fg == p1.p2_hwnd { "player 2's window (which gives it back)" } else { "another program's window" };
-        info!("split: focus: player 1's window lost it to {whose}");
+        crate::__nvf_fast_log_info!("split: focus: player 1's window lost it to {whose}");
     }
 }
 
@@ -1264,7 +1264,7 @@ fn p1_session(
         if let Some(pid) = handoff.as_deref().and_then(|h| h.new_run()).filter(|&pid| p1.handed_to != Some(pid)) {
             p1.handed_to = Some(pid);
             name_in_p1_file(&p1.dir, pid);
-            info!("split: player 2's game is told the new run's process ({pid}) for the load");
+            crate::__nvf_fast_log_info!("split: player 2's game is told the new run's process ({pid}) for the load");
         }
         p1.file_at = now;
         return;
@@ -1280,7 +1280,7 @@ fn p1_session(
     // follows the file, written now).
     let want = Layout::of_setting(*layout);
     if p1.layout != want {
-        info!("split: layout {}", want.key());
+        crate::__nvf_fast_log_info!("split: layout {}", want.key());
         p1.layout = want;
         p1.file_at = f32::NEG_INFINITY;
     }
@@ -1301,7 +1301,7 @@ fn p1_session(
             let changed = place(&mut window, mine);
             if changed && p1.placed != Some(mine) {
                 p1.placed = Some(mine);
-                info!("split: player 1's window on {:?} at {}x{}", mine.0, mine.1.x, mine.1.y);
+                crate::__nvf_fast_log_info!("split: player 1's window on {:?} at {}x{}", mine.0, mine.1.x, mine.1.y);
             }
             // The halves are the screen: no taskbar over them ([`mark_fullscreen`]). Once
             // the window is on its half: leaving full screen unmarks it (winit's own mark
@@ -1310,9 +1310,9 @@ fn p1_session(
                 if let Some(h) = handle.and_then(hwnd_of) {
                     p1.marked = Some(h);
                     if mark_fullscreen(h, true) {
-                        info!("split: player 1's window marked full screen for the taskbar (it goes under the halves)");
+                        crate::__nvf_fast_log_info!("split: player 1's window marked full screen for the taskbar (it goes under the halves)");
                     } else {
-                        warn!("split: the taskbar did not take player 1's window as full screen");
+                        crate::__nvf_fast_log_warn!("split: the taskbar did not take player 1's window as full screen");
                     }
                 }
             }
@@ -1321,21 +1321,21 @@ fn p1_session(
     match p1.state {
         P1State::Waiting if in_world => {
             let Some(coop) = coop.as_deref_mut() else {
-                warn!("split: co-op is not in this build: split screen cannot start");
+                crate::__nvf_fast_log_warn!("split: co-op is not in this build: split screen cannot start");
                 split.ask = Some(false);
                 return;
             };
             // For this PC only: no router port, no firewall prompt. A load's new run opens
             // it again with the secret the run before used, so player 2's game knows it.
             let secret = std::env::var(SECRET_ENV).ok().and_then(|v| u64::from_str_radix(&v, 16).ok()).and_then(nvf_coop::seam::SharedSecret::new);
-            info!("split: opening a lobby for player 2 (this PC only)");
+            crate::__nvf_fast_log_info!("split: opening a lobby for player 2 (this PC only)");
             match coop.host_local(secret) {
                 Ok((port, secret)) => {
                     std::env::set_var(SECRET_ENV, format!("{secret:x}"));
                     p1.lobby = Some((port, secret));
                 }
                 Err(why) => {
-                    warn!("split: no lobby for player 2: {why}");
+                    crate::__nvf_fast_log_warn!("split: no lobby for player 2: {why}");
                     if let Some(c) = corner.as_mut() {
                         c.push(fnv_util::words::tr(P2_STOPPED).to_string().into());
                     }
@@ -1352,7 +1352,7 @@ fn p1_session(
             if saves.as_deref().and_then(newest_save).is_none() {
                 if !p1.asked_save {
                     p1.asked_save = true;
-                    info!("split: no save yet: saving one for player 2's character");
+                    crate::__nvf_fast_log_info!("split: no save yet: saving one for player 2's character");
                     save_asks.write(nvf_play::save::SaveRequest { name: "Split screen".into(), kind: fnv_save::SaveKind::Auto });
                 }
                 return;
@@ -1363,7 +1363,7 @@ fn p1_session(
                 let p2_half = halves(screen.0, screen.1, p1.layout)[1];
                 write_p1_file(&p1.dir, p1.layout, screen, handle.and_then(hwnd_of), p1.save.as_deref(), p1.lobby, p1.pad_port(), p2_pad_value(&p1.pads).as_deref());
                 if let Some(pid) = live_pid(&std::fs::read_to_string(p1.dir.join("p2.txt")).unwrap_or_default()) {
-                    info!("split: player 2's game is already running (pid {pid}): taking it over");
+                    crate::__nvf_fast_log_info!("split: player 2's game is already running (pid {pid}): taking it over");
                 } else {
                     // The last one's game is gone before a new one starts: two never run
                     // at once, nor does a new one take the old one's files.
@@ -1387,7 +1387,7 @@ fn p1_session(
                     match start_p2(&p1.dir, p2_half, game.as_ref()) {
                         Ok(child) => p1.p2_child = Some(child),
                         Err(e) => {
-                            warn!("split: player 2's game not started: {e}");
+                            crate::__nvf_fast_log_warn!("split: player 2's game not started: {e}");
                             if let Some(c) = corner.as_mut() {
                                 c.push(fnv_util::words::tr(P2_STOPPED).to_string().into());
                             }
@@ -1412,7 +1412,7 @@ fn p1_session(
     let p2_file = p1.dir.join("p2.txt");
     let current = || live_pid(&std::fs::read_to_string(&p2_file).unwrap_or_default());
     if let Some(why) = p2_ended(&mut p1.p2_child, &p1.dir, current) {
-        warn!("split: {why}");
+        crate::__nvf_fast_log_warn!("split: {why}");
         if let Some(c) = corner.as_mut() {
             c.push(fnv_util::words::tr(P2_STOPPED).to_string().into());
         }
@@ -1428,13 +1428,13 @@ fn p1_session(
     // Not before the black backdrop is on the screen under it ([`backdrop::ready`]).
     if (p1.placed.is_some() || backdrop::ready()) && place(&mut window, mine) && p1.placed != Some(mine) {
         p1.placed = Some(mine);
-        info!("split: player 1's window on {:?} at {}x{}", mine.0, mine.1.x, mine.1.y);
+        crate::__nvf_fast_log_info!("split: player 1's window on {:?} at {}x{}", mine.0, mine.1.x, mine.1.y);
     }
     if now - p1.file_at >= FILE_EVERY {
         p1.file_at = now;
         write_p1_file(&p1.dir, p1.layout, screen, handle.and_then(hwnd_of), p1.save.as_deref(), p1.lobby, p1.pad_port(), p2_pad_value(&p1.pads).as_deref());
         if trim_console(&p1.dir.join(P2_CONSOLE), P2_CONSOLE_MAX, P2_CONSOLE_KEEP) {
-            info!("split: player 2's console cut down to its last {} KB", P2_CONSOLE_KEEP >> 10);
+            crate::__nvf_fast_log_info!("split: player 2's console cut down to its last {} KB", P2_CONSOLE_KEEP >> 10);
         }
         let p2 = std::fs::read_to_string(p1.dir.join("p2.txt")).unwrap_or_default();
         p1.p2_at = kv(&p2, "port").and_then(|v| v.parse::<u16>().ok()).map(|port| SocketAddr::from(([127, 0, 0, 1], port)));
@@ -1444,10 +1444,10 @@ fn p1_session(
             p1.p2_seen = now;
         }
         if kv(&p2, "left").as_deref() == Some("1") {
-            info!("split: player 2 left ({}); its last lines: {}", kv(&p2, "why").unwrap_or_else(|| "no reason given".into()), p2_last_lines(&p1.dir, 12));
+            crate::__nvf_fast_log_info!("split: player 2 left ({}); its last lines: {}", kv(&p2, "why").unwrap_or_else(|| "no reason given".into()), p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         } else if now - p1.p2_seen > P2_GONE {
-            info!("split: player 2's game is gone; its last lines: {}", p2_last_lines(&p1.dir, 12));
+            crate::__nvf_fast_log_info!("split: player 2's game is gone; its last lines: {}", p2_last_lines(&p1.dir, 12));
             split.ask = Some(false);
         }
     }
@@ -1518,7 +1518,7 @@ fn write_file(path: &Path, text: &str) {
         let _ = std::fs::create_dir_all(dir);
     }
     if std::fs::write(&tmp, text).and_then(|_| std::fs::rename(&tmp, path)).is_err() {
-        debug!("split: {} not written", path.display());
+        crate::__nvf_fast_log_debug!("split: {} not written", path.display());
     }
 }
 
@@ -1569,7 +1569,7 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) 
     let _ = std::fs::write(&console_path, b"");
     let console = std::fs::OpenOptions::new().create(true).append(true).open(&console_path).map_err(|e| format!("{}: {e}", console_path.display()))?;
     let console2 = console.try_clone().map_err(|e| e.to_string())?;
-    info!("split: player 2's command line: {} {}", exe.display(), args.join(" "));
+    crate::__nvf_fast_log_info!("split: player 2's command line: {} {}", exe.display(), args.join(" "));
     let mut cmd = std::process::Command::new(exe);
     cmd.stdin(std::process::Stdio::null()).stdout(console).stderr(console2);
     // Test aids `NVF_SPLIT_TEST_P2_<NAME>`: player 2's game gets each as its own
@@ -1589,7 +1589,7 @@ fn start_p2(dir: &Path, (at, size): (IVec2, UVec2), game: Option<&PremadeData>) 
         .env_remove(test_pads::ENV)
         .spawn()
         .map_err(|e| e.to_string())?;
-    info!("split: player 2's game started (pid {}) to pick from {made}", child.id());
+    crate::__nvf_fast_log_info!("split: player 2's game started (pid {}) to pick from {made}", child.id());
     write_file(&dir.join("p2.txt"), &format!("pid={}\n{}", child.id(), started_line(child.id())));
     Ok(child)
 }
@@ -1648,11 +1648,11 @@ fn p2_ended(child: &mut Option<std::process::Child>, dir: &Path, current: impl F
     let status = child.as_mut()?.try_wait().ok()??;
     let pid = child.take().map_or(0, |c| c.id());
     if status.success() {
-        info!("split: player 2's game (pid {pid}) ended ({status}); its last lines: {}", p2_last_lines(dir, 12));
+        crate::__nvf_fast_log_info!("split: player 2's game (pid {pid}) ended ({status}); its last lines: {}", p2_last_lines(dir, 12));
         return None;
     }
     if let Some(other) = current().filter(|p| *p != pid) {
-        info!("split: player 2's game (pid {pid}) ended ({status}); its new run (pid {other}) plays on");
+        crate::__nvf_fast_log_info!("split: player 2's game (pid {pid}) ended ({status}); its new run (pid {other}) plays on");
         return None;
     }
     let console = std::fs::read(dir.join(P2_CONSOLE)).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
@@ -1771,7 +1771,7 @@ fn premade_saves(host_saves: &Path, p2_home: &Path, game: Option<&PremadeData>) 
     for (n, p) in PREMADES.iter().enumerate() {
         let r = resolve(p, |e| game.data.by_edid(e), game.forms, b.header.saved_unix ^ (n as u64 + 1));
         if !r.missing.is_empty() {
-            warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
+            crate::__nvf_fast_log_warn!("split: {}: not in the load order: {}", p.name, r.missing.join(", "));
         }
         let mut body = b.body.clone();
         body.game = premade_snapshot(&body.game, p, &r, &game.opening);
@@ -1953,13 +1953,13 @@ fn p2_receive(time: Res<Time<Real>>, mut commands: Commands, mut p2: ResMut<P2>,
         p2.last = PadState { connected: true, ..st.clone() };
         p2.last.buttons = Default::default();
         p2.last.axes = Default::default();
-        info!("split: player 2's controller connected ({})", st.name);
+        crate::__nvf_fast_log_info!("split: player 2's controller connected ({})", st.name);
     } else if !st.connected {
         if let Some(e) = p2.pad.take() {
             let c = GamepadConnectionEvent::new(e, GamepadConnection::Disconnected);
             connections.write(c.clone());
             raw.write(RawGamepadEvent::Connection(c));
-            info!("split: player 2's controller unplugged");
+            crate::__nvf_fast_log_info!("split: player 2's controller unplugged");
         }
         p2.last = st;
         return;
@@ -2006,10 +2006,10 @@ fn p2_count_input(
     let dropped = bevy::winit::hardware_input::dropped();
     let reached = n.keys + n.buttons + n.motion;
     if reached > 0 {
-        warn!("split: input: {} key, {} mouse button and {} mouse move events from this PC reached player 2's game", n.keys, n.buttons, n.motion);
+        crate::__nvf_fast_log_warn!("split: input: {} key, {} mouse button and {} mouse move events from this PC reached player 2's game", n.keys, n.buttons, n.motion);
     }
     if dropped != n.dropped_logged {
-        info!("split: input: player 2's game dropped {} keyboard and mouse events from this PC so far ({} more); none reached it", dropped, dropped - n.dropped_logged);
+        crate::__nvf_fast_log_info!("split: input: player 2's game dropped {} keyboard and mouse events from this PC so far ({} more); none reached it", dropped, dropped - n.dropped_logged);
     }
     let logs = if reached > 0 || dropped != n.dropped_logged { n.logs + 1 } else { n.logs };
     *n = InputCount { logged_at: now, dropped_logged: dropped, logs, ..default() };
@@ -2029,7 +2029,7 @@ fn p2_give_focus_back(p2: Res<P2>, mut given: Local<u32>, mut logged_at: Local<f
     let now = time.elapsed_secs();
     if *given == 1 || now - *logged_at >= 1.0 {
         *logged_at = now;
-        info!("split: focus: player 2's window had it: given back to player 1's window ({}, {} time(s) so far)", if ok { "done" } else { "Windows refused" }, *given);
+        crate::__nvf_fast_log_info!("split: focus: player 2's window had it: given back to player 1's window ({}, {} time(s) so far)", if ok { "done" } else { "Windows refused" }, *given);
     }
 }
 
@@ -2047,7 +2047,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
     let text = std::fs::read_to_string(p2.dir.join("p1.txt")).unwrap_or_default();
     // Player 1 ended split screen ([`end_split`]).
     if kv(&text, "end").as_deref() == Some("1") {
-        info!("split: player 1 ended split screen: quitting");
+        crate::__nvf_fast_log_info!("split: player 1 ended split screen: quitting");
         exit.write(AppExit::Success);
         return;
     }
@@ -2059,7 +2059,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
     if p1_alive || p2.p1_seen == 0.0 {
         p2.p1_seen = now.max(f32::MIN_POSITIVE);
     } else if now - p2.p1_seen > P1_GONE {
-        info!("split: player 1's game is gone: quitting");
+        crate::__nvf_fast_log_info!("split: player 1's game is gone: quitting");
         exit.write(AppExit::Success);
         return;
     }
@@ -2067,7 +2067,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
     // taken): join it there, keeping this player's place.
     if let (Some((at, _)), Some(coop)) = (kv(&text, "join").and_then(|v| parse_join(&v)), coop) {
         if coop.follow_host(at) {
-            info!("split: player 1's game is at {at} now");
+            crate::__nvf_fast_log_info!("split: player 1's game is at {at} now");
         }
     }
     let layout = kv(&text, "layout").map_or(Layout::TopBottom, |l| Layout::parse(&l));
@@ -2078,7 +2078,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
             p2.half = Some(half.1);
             if place(&mut window, half) && p2.placed != Some(half) {
                 p2.placed = Some(half);
-                info!("split: player 2's window on {:?} at {}x{}", half.0, half.1.x, half.1.y);
+                crate::__nvf_fast_log_info!("split: player 2's window on {:?} at {}x{}", half.0, half.1.x, half.1.y);
             }
         }
     }
@@ -2087,7 +2087,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
         if p2.owner != Some(owner) {
             own_by(mine, owner);
             p2.owner = Some(owner);
-            info!("split: player 2's window owned by player 1's");
+            crate::__nvf_fast_log_info!("split: player 2's window owned by player 1's");
             raise_over(mine, owner);
         }
         // Setting the owner after the window was made doesn't stack it again, and a window
@@ -2097,7 +2097,7 @@ fn p2_session(time: Res<Time<Real>>, mut p2: ResMut<P2>, mut windows: Query<(&mu
         // taking the focus.
         if raise_over(mine, owner) && !p2.restacked {
             p2.restacked = true;
-            info!("split: player 2's window stacked above player 1's");
+            crate::__nvf_fast_log_info!("split: player 2's window stacked above player 1's");
         }
     }
 }
@@ -2115,7 +2115,7 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
         Picker::Waiting if up => {
             request.0 = Some(nvf_play::pause::Page::Load { selected: 0 });
             p2.picker = Picker::Asked;
-            info!("split: player 2 picks a character");
+            crate::__nvf_fast_log_info!("split: player 2 picks a character");
         }
         Picker::Asked if matches!(*page, nvf_play::pause::Page::Load { .. }) => {
             // Only what the player does while the page is up counts: a stale flag from an
@@ -2133,19 +2133,19 @@ fn p2_picker(mut p2: ResMut<P2>, main_menu: Option<Res<nvf_play::main_menu::Main
             if flag(&nvf_play::pause::LOAD_PAGE_PICKED) {
                 // Picking a character sends the page to the column as the load starts; this
                 // run ends in the load and the new run joins again (module notes).
-                info!("split: player 2 picked a character: loading it");
+                crate::__nvf_fast_log_info!("split: player 2 picked a character: loading it");
                 p2.picker = Picker::Done;
                 return;
             }
             if !nvf_play::pause::LOAD_PAGE_BACK.load(std::sync::atomic::Ordering::Relaxed) {
-                info!("split: player 2's character picker was closed by something other than Back (joining the host's world?): opening it again");
+                crate::__nvf_fast_log_info!("split: player 2's character picker was closed by something other than Back (joining the host's world?): opening it again");
                 request.0 = Some(nvf_play::pause::Page::Load { selected: 0 });
                 p2.picker = Picker::Asked;
                 return;
             }
             nvf_play::pause::LOAD_PAGE_BACK.store(false, std::sync::atomic::Ordering::Relaxed);
             p2.picker = Picker::Done;
-            info!("split: player 2 went back from the picker: leaving split screen");
+            crate::__nvf_fast_log_info!("split: player 2 went back from the picker: leaving split screen");
             write_file(&p2.dir.join("p2.txt"), &format!("pid={}
 {}left=1
 why=went back from the character picker
@@ -2506,7 +2506,7 @@ pub(crate) mod test_pads {
             Ok(t) => {
                 app.insert_resource(t).add_systems(PreUpdate, drive.before(gamepad_connection_system));
             }
-            Err(e) => warn!("{ENV}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("{ENV}: {e}"),
         }
     }
 
@@ -2518,7 +2518,7 @@ pub(crate) mod test_pads {
                 let c = GamepadConnectionEvent::new(e, GamepadConnection::Connected { name: format!("Test controller {}", n + 1), vendor_id: Some(VENDOR), product_id: Some(n as u16) });
                 connections.write(c);
                 t.pads.push(e);
-                info!("test aid: {ENV}: Test controller {} connected ({e})", n + 1);
+                crate::__nvf_fast_log_info!("test aid: {ENV}: Test controller {} connected ({e})", n + 1);
             }
             return;
         }
@@ -2528,7 +2528,7 @@ pub(crate) mod test_pads {
                 return true;
             }
             raw.write(b.event(t.pads[pad], false));
-            info!("test aid: {ENV}: Test controller {} let go of {b:?}", pad + 1);
+            crate::__nvf_fast_log_info!("test aid: {ENV}: Test controller {} let go of {b:?}", pad + 1);
             false
         });
         let mut i = 0;
@@ -2541,7 +2541,7 @@ pub(crate) mod test_pads {
             t.due.remove(i);
             raw.write(b.event(t.pads[pad], true));
             t.down.push((now + hold, pad, b));
-            info!("test aid: {ENV}: Test controller {} pressed {b:?} ({})", pad + 1, t.pads[pad]);
+            crate::__nvf_fast_log_info!("test aid: {ENV}: Test controller {} pressed {b:?} ({})", pad + 1, t.pads[pad]);
         }
     }
 

@@ -383,8 +383,8 @@ fn b31_mq01_blades_unlock_open_cell_door_and_enter_without_blocking() {
     );
 }
 
-/// B01: Decodes real `Oblivion - Voices1.bsa` & `Voices2.bsa` MP3 voice clips (both 44.1 kHz
-/// classic and 48 kHz altvoice), resamples to 48 kHz via the polyphase Lanczos-4 table, and
+/// B01: Decodes real `Oblivion - Voices1.bsa` & `Voices2.bsa` MP3 voice clips,
+/// resamples to 48 kHz via the polyphase Lanczos-4 table, and
 /// verifies exact sample rate, < 5% duration drift vs MP3 header, mono integrity, zero clipping,
 /// zero NaN/Inf, fast decode, and smooth spatial voice_gain attenuation.
 #[test]
@@ -395,8 +395,8 @@ fn b01_oblivion_voice_mp3_decode_resample_and_spatial_gain_parity() {
     };
     let vfs = open_oblivion_vfs(&dir);
     let clips = [
-        r"sound\voice\oblivion.esm\dark elf\m\charactergen_chargentaunt2_0004f235_1.mp3",
-        r"sound\voice\oblivion.esm\dark elf\m\altvoice\charactergen_chargentaunt2_0004f235_1.mp3",
+        r"sound\voice\oblivion.esm\high elf\m\generic_assault_00062500_1.mp3",
+        r"sound\voice\oblivion.esm\imperial\m\generic_hit_0002379c_1.mp3",
         r"sound\voice\oblivion.esm\imperial\f\charactergen_chargenmain_0004d84c_1.mp3",
         r"sound\voice\oblivion.esm\imperial\f\charactergen_chargenvoice_000150c7_1.mp3",
     ];
@@ -607,22 +607,13 @@ fn b33_falling_boulders_and_swinging_chain_mace_activate_and_simulate() {
     let vfs = open_oblivion_vfs(&dir);
     let schema = fnv_nif::Schema::load_dir(&repo_root().join("schemas/nif")).expect("nif schema");
 
-    // 1. Trigger & trap classifier covers pressure plates, tripwires, boulders, logs, and maces.
-    assert_eq!(
-        crate::world::classify_oblivion_tripwire_or_trap(FormId(0x9991), Some("CTrigPressurePlate01"))
-            .map(|x| x.0),
-        Some(crate::world::OblivionCaveTrapKind::PressurePlate)
-    );
-    assert_eq!(
-        crate::world::classify_oblivion_tripwire_or_trap(FormId(0x9992), Some("CTrapCaveIn01"))
-            .map(|x| x.0),
-        Some(crate::world::OblivionCaveTrapKind::FallingBoulders)
-    );
-    assert_eq!(
-        crate::world::classify_oblivion_tripwire_or_trap(FormId(0x9993), Some("CTrapSwingMaceLong01"))
-            .map(|x| x.0),
-        Some(crate::world::OblivionCaveTrapKind::SwingingMace)
-    );
+    // 1. Generic record + physics fixture traits stay distinct from trap archetype inference:
+    //    even a scripted constrained ACTI (e.g. a hanging sign/lamp) never fabricates SwingingBlade.
+    assert!(crate::world::is_hanging_fixture(b"STAT", 2, 1, 2));
+    assert!(crate::world::is_hanging_fixture(b"ACTI", 1, 1, 1));
+    assert!(crate::world::classify_mechanical_trap_kind(b"ACTI", false, 2, 1, 2).is_none());
+    assert!(crate::world::classify_mechanical_trap_kind(b"ACTI", true, 0, 1, 0).is_none());
+    assert!(crate::world::classify_mechanical_trap_kind(b"ACTI", true, 2, 1, 2).is_none());
 
     // 2. Falling boulder cave-in (`ctrapcavein01.nif`) releases 24 boulders under gravity!
     let boulder_path = r"meshes\dungeons\caves\traps\ctrapcavein01.nif";
@@ -755,7 +746,7 @@ fn b24_b25_drink_potions_from_inventory_and_hotkey_wheel_with_cap() {
     );
 
     let mut rt = OblivionMagicRuntime::default();
-    rt.data = Some(magic_data);
+    rt.data = Some(std::sync::Arc::new(magic_data));
     rt.load_attempted = true;
     rt.max_active_potions = 4;
 

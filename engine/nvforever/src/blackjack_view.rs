@@ -338,7 +338,7 @@ fn show(
             let bounds = models.model(&format!("meshes\\{}", path.trim_start_matches("meshes\\").trim_start_matches("Meshes\\")))?.bounds?;
             let player = sim.world.peek(fnv_sim::FormId::PLAYER_REF).map(|p| Vec3::from(p.pos))?;
             let staff = crate::roulette_view::in_the_way(sim, play, &mut models, t);
-            info!("blackjack view: at {t} ({path}); {} things at the table hidden: {staff:?}", staff.len());
+            crate::__nvf_fast_log_info!("blackjack view: at {t} ({path}); {} things at the table hidden: {staff:?}", staff.len());
             let twins = nvf_play::roulette::table_twins(sim, Some(play), t, "blackjack").into_iter().chain(staff).collect();
             Some(WorldTable { root, place, bounds, player: place.inverse().transform_point3(player), twins })
         });
@@ -381,7 +381,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     let rigs: Option<Vec<Rig>> = loaded.iter().map(|m| m.as_ref().and_then(|m| m.rig.clone())).collect();
     let Some(mut rigs) = rigs else {
         if !drawn.warned {
-            warn!("blackjack view: a model of {paths:?} is missing or has no sequences; the menu is drawn without the table");
+            crate::__nvf_fast_log_warn!("blackjack view: a model of {paths:?} is missing or has no sequences; the menu is drawn without the table");
             drawn.warned = true;
         }
         return false;
@@ -389,7 +389,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     // Where the first cards land, and the camera over them (the table's space).
     let first_of = |rig: &Rig, name: &str| node_index(rig, name).map(|i| end_of(rig, rig.group(name), i));
     let (Some(player_spot), Some(dealer_spot)) = (first_of(&rigs[2], "Hand1_01"), first_of(&rigs[1], "Dealer_01")) else {
-        warn!("blackjack view: the card models lack Hand1_01 or Dealer_01");
+        crate::__nvf_fast_log_warn!("blackjack view: the card models lack Hand1_01 or Dealer_01");
         drawn.warned = true;
         return false;
     };
@@ -402,7 +402,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
     // root, seen by the game's own camera; else alone, far off, by a camera of its own.
     let fitted = world.zip(table_bounds).map(|(w, tb)| {
         let f = crate::roulette_view::fit(tb, w.bounds, eye, w.player);
-        info!("blackjack view: the menu's table fitted onto the world's: scale {:.3}, turned {:.0}°", f.matrix3.x_axis.length(), f.matrix3.x_axis.y.atan2(f.matrix3.x_axis.x).to_degrees());
+        crate::__nvf_fast_log_info!("blackjack view: the menu's table fitted onto the world's: scale {:.3}, turned {:.0}°", f.matrix3.x_axis.length(), f.matrix3.x_axis.y.atan2(f.matrix3.x_axis.x).to_degrees());
         (w.root, w.place * f)
     });
     if let Some((_, a)) = fitted {
@@ -451,7 +451,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
                 card_models.push(m);
             }
             None => {
-                warn!("blackjack view: {path} lacks the nodes {prefix}_01 to _07");
+                crate::__nvf_fast_log_warn!("blackjack view: {path} lacks the nodes {prefix}_01 to _07");
                 commands.entity(holder).despawn();
                 drawn.warned = true;
                 return false;
@@ -473,7 +473,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         let lamp = crate::roulette_view::table_lamp(commands, nvf_play::space::to_bevy(a.transform_point3(centre).to_array()));
         drawn.entities = vec![holder, lamp];
         commands.insert_resource(BlackjackView { image: None });
-        info!("blackjack view: the table built at the world's for {} ({table_path}, {shapes_total} shapes)", s.def.name);
+        crate::__nvf_fast_log_info!("blackjack view: the table built at the world's for {} ({table_path}, {shapes_total} shapes)", s.def.name);
         return true;
     }
     let size = window.single().map(|w| Extent3d { width: w.physical_width().max(1), height: w.physical_height().max(1), depth_or_array_layers: 1 }).unwrap_or(Extent3d { width: 1280, height: 720, depth_or_array_layers: 1 });
@@ -514,7 +514,7 @@ fn build(commands: &mut Commands, s: &Session, models: &mut ModelCtx, window: &Q
         .id();
     drawn.entities = vec![holder, camera, key, fill];
     commands.insert_resource(BlackjackView { image: Some(image) });
-    info!("blackjack view: the table built for {} ({table_path}, {shapes_total} shapes); first cards land at {player_spot:?} (player) and {dealer_spot:?} (dealer)", s.def.name);
+    crate::__nvf_fast_log_info!("blackjack view: the table built for {} ({table_path}, {shapes_total} shapes); first cards land at {player_spot:?} (player) and {dealer_spot:?} (dealer)", s.def.name);
     true
 }
 
@@ -628,7 +628,7 @@ fn faces(
                     Some(h) => h.clone(),
                     None => {
                         let Some(tex) = models.textures.get(&path, true, &models.data, &mut models.images, models.formats.as_deref()) else {
-                            warn!("blackjack view: no card picture {path}");
+                            crate::__nvf_fast_log_warn!("blackjack view: no card picture {path}");
                             continue;
                         };
                         let Some(mut mat) = models.materials.get(&mm.0).cloned() else { continue };

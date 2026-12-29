@@ -334,11 +334,11 @@ impl HostChat {
             return Vec::new();
         }
         if !self.spam.allow(from, now) {
-            info!("co-op chat: player {}'s message dropped (too fast)", from as u32 + 1);
+            crate::__nvf_fast_log_info!("co-op chat: player {}'s message dropped (too fast)", from as u32 + 1);
             return Vec::new();
         }
         if raw_chars > limit {
-            info!("co-op chat: player {}'s message cut to {limit} characters", from as u32 + 1);
+            crate::__nvf_fast_log_info!("co-op chat: player {}'s message cut to {limit} characters", from as u32 + 1);
         }
         match msg.kind {
             Kind::Public => room.players.iter().map(|&to| self.delivery(to, from, Kind::Public, NO_ONE, &text)).collect(),
@@ -648,7 +648,7 @@ fn type_line(
         if free && crate::bindings::binding_just_pressed(bindings.as_deref(), crate::bindings::Control::Chat, |k| keys.just_pressed(k), |m| mouse.just_pressed(m)) {
             line.open = true;
             line.text.clear();
-            info!("co-op chat: line open");
+            crate::__nvf_fast_log_info!("co-op chat: line open");
             keys.clear();
         }
         return;
@@ -661,7 +661,7 @@ fn type_line(
         match &k.logical_key {
             Key::Escape => {
                 line.close();
-                info!("co-op chat: line dropped");
+                crate::__nvf_fast_log_info!("co-op chat: line dropped");
                 break;
             }
             Key::Enter => {
@@ -692,7 +692,7 @@ fn chat_aid(time: crate::pause::AidTime, mut steps: Local<Option<Vec<(f32, Strin
         match crate::test_aid::timed(&v) {
             Ok(list) => list.into_iter().map(|(t, s)| (t, s.to_string())).collect(),
             Err(e) => {
-                warn!("test aid NVF_PLAY_TEST_CHAT: {e}");
+                crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_CHAT: {e}");
                 Vec::new()
             }
         }
@@ -700,7 +700,7 @@ fn chat_aid(time: crate::pause::AidTime, mut steps: Local<Option<Vec<(f32, Strin
     let Some(now) = time.world_secs() else { return };
     while steps.first().is_some_and(|(t, _)| *t <= now) {
         let (_, step) = steps.remove(0);
-        info!("test aid NVF_PLAY_TEST_CHAT: {step}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_CHAT: {step}");
         match step.split_once('=') {
             Some(("say", text)) => line.sent.push(text.to_string()),
             Some(("type", text)) => {
@@ -708,7 +708,7 @@ fn chat_aid(time: crate::pause::AidTime, mut steps: Local<Option<Vec<(f32, Strin
                 line.text = text.to_string();
             }
             _ if step == "close" => line.close(),
-            _ => warn!("test aid NVF_PLAY_TEST_CHAT: {step:?} is not a step (say=, type=, close)"),
+            _ => crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_CHAT: {step:?} is not a step (say=, type=, close)"),
         }
     }
 }
@@ -743,9 +743,9 @@ fn net(
         if active_before || had_chat {
             chat.clear();
             if tables.as_deref().is_some_and(|t| t.on) {
-                info!("co-op chat: chat unnegotiated, chat cleared");
+                crate::__nvf_fast_log_info!("co-op chat: chat unnegotiated, chat cleared");
             } else {
-                info!("co-op chat: session over, chat cleared");
+                crate::__nvf_fast_log_info!("co-op chat: session over, chat cleared");
             }
         }
         if active_before || !host.0.is_empty() {
@@ -763,7 +763,7 @@ fn net(
     let now = real.elapsed_secs_f64();
     let limit = lobby.as_deref().map_or(LIMIT_DEFAULT as u32, |l| l.number("chat-limit")) as usize;
     if line.limit != limit {
-        info!("co-op chat: the host's limit is {limit} characters");
+        crate::__nvf_fast_log_info!("co-op chat: the host's limit is {limit} characters");
         line.limit = limit;
     }
     let me = tables.me;
@@ -772,7 +772,7 @@ fn net(
     if !line.sent.is_empty() {
         for text in std::mem::take(&mut line.sent) {
             let parts = chat.say(&text, Kind::Public, None, limit);
-            info!("co-op chat: sent a message ({} characters)", text.chars().count().min(limit));
+            crate::__nvf_fast_log_info!("co-op chat: sent a message ({} characters)", text.chars().count().min(limit));
             for (table, blob) in parts {
                 if tables.host {
                     deliveries.extend(host.0.take(me.unwrap_or(0), &blob, now, limit, &room));
@@ -791,14 +791,14 @@ fn net(
         if tables.host {
             deliveries.extend(host.0.take(from, &blob, now, limit, &room));
         } else if let Some(m) = chat.receive(&blob, now) {
-            info!("co-op chat: a message from player {} ({} characters)", m.from as u32 + 1, m.text.chars().count());
+            crate::__nvf_fast_log_info!("co-op chat: a message from player {} ({} characters)", m.from as u32 + 1, m.text.chars().count());
         }
     }
     for d in deliveries {
         if Some(d.to) == me {
             for b in &d.blobs {
                 if let Some(m) = chat.receive(b, now) {
-                    info!("co-op chat: a message from player {} ({} characters)", m.from as u32 + 1, m.text.chars().count());
+                    crate::__nvf_fast_log_info!("co-op chat: a message from player {} ({} characters)", m.from as u32 + 1, m.text.chars().count());
                 }
             }
         } else {

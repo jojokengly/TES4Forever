@@ -27,7 +27,7 @@ fn set_icon(mut done: Local<bool>, primary: Query<Entity, With<PrimaryWindow>>, 
         *done = true;
         match icon() {
             Ok(icon) => window.set_window_icon(Some(icon)),
-            Err(e) => warn!("window icon: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("window icon: {e}"),
         }
     });
 }

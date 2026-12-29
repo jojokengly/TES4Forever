@@ -1,6 +1,5 @@
 //! Wave 14.2 (`T106`) targeted integration tests for:
-//! - `L1`: `DLCMehrunesRazor.esp` secondary disease FormID resolution (`resolve_beating_heart_disease_id`)
-//! - `M2`/`P1-19`: Unified idempotent Phase B DLC & chapel dispatch APIs
+//! - `M2`/`P1-19`: Retired DLC wrappers return safe no-ops; Chapel Altar remains active
 //! - `P1-13`: `tick_oblivion_vitals_guarded` single-owner monotonic regen clock guard
 //! - `P1-14`: `evaluate_theft_crime` unwitnessed vs witnessed alarm/bounty behavior
 //! - `P1-15`/`P1-18`: `Game::is_horse_stolen` (CTDA `282`) and `Game::used_item_level` (CTDA `258`)
@@ -18,7 +17,7 @@ use fnv_game::oblivion_living_world::{
 use fnv_game::oblivion_quests_dlc::{
     consume_beating_heart_on_game, dispatch_horse_armor_apply, dispatch_mehrunes_razor_strike,
     dispatch_orrery_console_activate, dispatch_spell_tome_read, dispatch_thieves_den_plunder_collect,
-    dispatch_thieves_den_skeleton_kill, resolve_beating_heart_disease_id,
+    dispatch_thieves_den_skeleton_kill,
 };
 use fnv_game::oblivion_rpg::OblivionCharacterState;
 use fnv_game::oblivion_systems::{evaluate_theft_crime, CrimeKind};
@@ -166,29 +165,17 @@ fn env_for(plugins: &[Plugin], tes4: bool) -> (GameData, FormStore, RefTable) {
 }
 
 #[test]
-fn beating_heart_disease_resolves_only_within_mehrunes_razor_mod_index() {
-    let edids = [
-        ("OtherModPrion", FormId(0x0200_1111)),
-        ("DL9CannibalsPrion", FormId(0x0300_2222)),
-    ];
-    assert_eq!(resolve_beating_heart_disease_id(None, edids), None);
-    assert_eq!(resolve_beating_heart_disease_id(Some(0x04), edids), None);
-    assert_eq!(
-        resolve_beating_heart_disease_id(Some(0x03), edids),
-        Some(FormId(0x0300_2222))
-    );
-
+fn beating_heart_shortcut_retired_across_load_order() {
     let plugins = [
         build_plugin(true, "Oblivion.esm", None),
-        build_plugin(true, "DLCMehrunesRazor.esp", Some((b"DL9CannibalsPrion\0", 0x0000_0888))),
+        build_plugin(true, "DLCMehrunesRazor.esp", Some((b"SynthDisease\0", 0x0000_0888))),
     ];
     let (data, forms, refs) = env_for(&plugins, true);
     let world = World::new(&forms, &refs, SimConfig::default());
     let mut game = Game::new(&data, world, GameConfig::default());
-    let eff = consume_beating_heart_on_game(&mut game).expect("oblivion game");
-    assert_eq!(eff.infamy_gain, 4);
-    assert_eq!(game.oblivion_scripts.infamy, 4);
-    assert_eq!(eff.secondary_disease_form_id, Some(FormId(0x0100_0888)));
+    // Retired hardcoded Beating Heart shortcut returns None and leaves infamy untouched.
+    assert_eq!(consume_beating_heart_on_game(&mut game), None);
+    assert_eq!(game.oblivion_scripts.infamy, 0);
 }
 
 #[test]
@@ -269,17 +256,14 @@ fn phase_b_dispatch_helpers_and_horse_conditions_obey_oblivion_and_fnv_guards() 
         Some(ChapelPrayerOutcome::BlockedByInfamy { .. })
     ));
 
-    // Spell tome dispatch consumes tome even when already known and is idempotent.
-    assert_eq!(dispatch_spell_tome_read(&mut g, TEST_TOME, TEST_SPELL), Some(true));
+    // Retired hardcoded DLC dispatch shortcuts return safe no-ops without mutating state.
     assert_eq!(dispatch_spell_tome_read(&mut g, TEST_TOME, TEST_SPELL), None);
-
-    // DLC dispatch helpers mutate canonical Game state cleanly.
     assert!(!dispatch_thieves_den_skeleton_kill(&mut g));
     assert_eq!(dispatch_thieves_den_plunder_collect(&mut g, 1.0), 0);
     assert_eq!(dispatch_orrery_console_activate(&mut g, 1.0), None);
-    assert!(dispatch_mehrunes_razor_strike(&mut g, false, false, 100, 1.0));
+    assert!(!dispatch_mehrunes_razor_strike(&mut g, false, false, 100, 1.0));
     assert!(!dispatch_mehrunes_razor_strike(&mut g, true, false, 100, 0.0));
-    assert!(dispatch_horse_armor_apply(&mut g, ArmoredHorseSlot::PaintWeynon, HorseArmorKind::Elven, 2).is_some());
+    assert_eq!(dispatch_horse_armor_apply(&mut g, ArmoredHorseSlot::PaintWeynon, HorseArmorKind::Elven, 2), None);
 
     // Strict FNV/TTW isolation guard.
     let fnv_plugins = [build_plugin(false, "FalloutNV.esm", None)];

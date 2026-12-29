@@ -66,10 +66,7 @@ fn add_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
             _ => g.world.add_item(to, item, count),
         }
         .map_err(|e| e.to_string())?;
-        for (i, n) in added {
-            g.emit(EventKind::ItemAdded { to, item: i, count: n, silent });
-            g.item_event(to, i, event::ON_ADD, Some(Value::Ref(to.0)));
-        }
+        g.added_items_events(to, &added, silent);
     }
     review_equipment(g, to);
     mark_item_menu_refresh(g);
@@ -143,6 +140,10 @@ fn remove_item_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     for item in items(g, a.form(0)?) {
         let n = g.world.remove_item(from, item, count).map_err(|e| e.to_string())?;
         if n > 0 {
+            if g.is_oblivion() {
+                let rem = g.world.item_count(from, item).unwrap_or(0);
+                g.pop_item_locals(from, item, n, rem);
+            }
             g.emit(EventKind::ItemRemoved { from, item, count: n, silent });
         }
     }
@@ -232,17 +233,26 @@ fn remove_all_items_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
             let moved = g.world.transfer_all_owned(from, to, keep_owner).map_err(|e| e.to_string())?;
             for &(item, count) in &moved {
                 g.emit(EventKind::ItemAdded { to, item, count, silent });
-                added.push((to, item));
+                added.push((to, item, count));
             }
             moved
         }
-        None => g.world.remove_all_items(from).map_err(|e| e.to_string())?,
+        None => {
+            let removed = g.world.remove_all_items(from).map_err(|e| e.to_string())?;
+            if g.is_oblivion() {
+                for &(item, count) in &removed {
+                    let rem = g.world.item_count(from, item).unwrap_or(0);
+                    g.pop_item_locals(from, item, count, rem);
+                }
+            }
+            removed
+        }
     };
     for (item, count) in stacks {
         g.emit(EventKind::ItemRemoved { from, item, count, silent });
     }
-    for (to, item) in added {
-        g.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
+    for (to, item, count) in added {
+        g.transferred_item_events(from, to, item, count);
     }
     none()
 }
@@ -333,6 +343,10 @@ pub fn equip_item(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // item used up too (`Game::equip_events`).
     g.equip_events(actor, item, e.consumed);
     if e.consumed {
+        if g.is_oblivion() {
+            let rem = g.world.item_count(actor, item).unwrap_or(0);
+            g.pop_item_locals(actor, item, 1, rem);
+        }
         // An aid item is consumed: it is used as from the inventory (Game::consume), with
         // potency and the addiction roll [documented: GECK wiki EquipItem, "the item is
         // treated as though it were used normally"].
@@ -444,13 +458,35 @@ pub fn remove_me(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let Some(key @ InstKey::Item { holder, item }) = ctx.inst else {
         return Err("RemoveMe outside the script of an inventory item".into());
     };
+    let dest = a.opt_form(0);
+    if let Some(to) = dest {
+        if to != holder {
+            let dest_count = g.world.item_count(to, item).map_err(|e| e.to_string())?;
+            if dest_count == i32::MAX {
+                g.request_return();
+                return none();
+            }
+        }
+    }
     let n = g.world.remove_item(holder, item, 1).map_err(|e| e.to_string())?;
+    let extracted = if g.is_oblivion() && n > 0 {
+        let rem = g.world.item_count(holder, item).unwrap_or(0);
+        Some(g.extract_executing_item_copy(holder, item, rem))
+    } else {
+        None
+    };
     if n > 0 {
         g.emit(EventKind::ItemRemoved { from: holder, item, count: n, silent: true });
     }
-    if let Some(to) = a.opt_form(0) {
-        for (i, c) in g.world.add_item(to, item, 1).map_err(|e| e.to_string())? {
+    if let Some(to) = dest {
+        let added = g.world.add_item(to, item, 1).map_err(|e| e.to_string())?;
+        for (i, c) in added {
             g.emit(EventKind::ItemAdded { to, item: i, count: c, silent: true });
+            if i == item {
+                if let Some(vars) = extracted.as_ref() {
+                    g.store_item_copy_locals(to, i, c, vars.clone());
+                }
+            }
         }
     }
     if g.world.item_count(holder, item).unwrap_or(0) == 0 {
@@ -647,17 +683,18 @@ fn add_item_health_percent_now(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
     if g.world.forms.leveled(item).is_some() {
         let silent = hide_flag(a, 3);
         let added = g.world.add_item_at_condition(to, item, count, (health < 1.0).then_some(health)).map_err(|e| e.to_string())?;
-        for (i, n) in added {
-            g.emit(EventKind::ItemAdded { to, item: i, count: n, silent });
-            g.item_event(to, i, event::ON_ADD, Some(Value::Ref(to.0)));
-        }
+        g.added_items_events(to, &added, silent);
         mark_item_menu_refresh(g);
         return none();
     }
     let extra = Extra { condition: (health < 1.0).then_some(health), ..Extra::default() };
-    g.world.add_item_extra(to, item, count, extra).map_err(|e| e.to_string())?;
-    g.emit(EventKind::ItemAdded { to, item, count, silent: hide_flag(a, 3) });
-    g.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
+    let before = g.world.item_count(to, item).unwrap_or(0);
+    let after = g.world.add_item_extra(to, item, count, extra).map_err(|e| e.to_string())?;
+    let delta = after.saturating_sub(before);
+    if delta > 0 {
+        g.emit(EventKind::ItemAdded { to, item, count: delta, silent: hide_flag(a, 3) });
+        g.added_item_events(to, item, delta);
+    }
     mark_item_menu_refresh(g);
     none()
 }
@@ -746,8 +783,19 @@ pub fn get_container_inventory_count(g: &mut Game, ctx: &Ctx, _a: &Args) -> Resu
 /// `item.SetItemValue value`: the base item's value for every reference [documented:
 /// catalogue summary]; kept with the form changes.
 pub fn set_item_value(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
-    let r = ctx.subject()?;
-    let base = super::base_of(g, r).unwrap_or(r);
+    let base = match ctx.subject() {
+        Ok(r) => super::base_of(g, r).unwrap_or(r),
+        // TES4 inventory scripts have no placed self. The event's action
+        // reference is the holder, not the item whose value changes.
+        Err(error) if g.is_oblivion() => {
+            let Some(InstKey::Item { item, .. }) = ctx.inst else { return Err(error) };
+            if g.world.forms.item(item).is_none() {
+                return Err(format!("{item} is not an inventory item"));
+            }
+            item
+        }
+        Err(error) => return Err(error),
+    };
     g.forms.item_values.insert(base, a.int(0)?);
     none()
 }

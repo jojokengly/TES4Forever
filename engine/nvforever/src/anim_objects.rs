@@ -97,7 +97,7 @@ enum AttachLayer {
 pub fn read(mut a: ResMut<AnimObjects>, world: Res<WorldData>) {
     *a = AnimObjects::build(&world);
     if let Some(line) = a.startup.take() {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 
@@ -141,7 +141,7 @@ fn attach_model(
             .or_else(|| rig.skel.by_name.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
     }).copied();
     if let (Some(name), None) = (prn, found) {
-        warn!("anim object: {model}: its parent node {name} is not in the skeleton; hung from the root");
+        crate::__nvf_fast_log_warn!("anim object: {model}: its parent node {name} is not in the skeleton; hung from the root");
     }
     let b = hang_node(&rig.skel, found.unwrap_or(0), clip);
     let &parent = rig.nodes.get(b)?;
@@ -236,11 +236,11 @@ pub fn hold(
             let prn = part.nodes.first().and_then(|n| n.name.as_ref()).and_then(|name| strings.get(name));
             let Some((root, nodes, bone_name)) = attach_model(&mut commands, rig, &prepared, &model, clip, prn.map(String::as_str), clip_time(p), AttachLayer::World, None) else { continue };
             for (name, _) in clip.tracks.iter().filter(|(name, _)| nodes.contains_key(name)) {
-                info!("anim object: {:08X} {edid} node {name} follows the idle's track", rig.reference);
+                crate::__nvf_fast_log_info!("anim object: {:08X} {edid} node {name} follows the idle's track", rig.reference);
             }
             entities.push(root);
             objects.stats.drawn += 1;
-            info!("anim object: {:08X} holds {model} on {bone_name} ({edid}, idle {idle:08X})", rig.reference);
+            crate::__nvf_fast_log_info!("anim object: {:08X} holds {model} on {bone_name} ({edid}, idle {idle:08X})", rig.reference);
         }
         commands.entity(e).insert(HeldObjects { serial, entities });
     }
@@ -305,11 +305,11 @@ pub fn hold(
                 continue;
             };
             for (name, _) in clip.tracks.iter().filter(|(name, _)| nodes.contains_key(name)) {
-                info!("anim object: player ({}) {edid} node {name} follows the idle's track", if first { "first-person" } else { "third-person" });
+                crate::__nvf_fast_log_info!("anim object: player ({}) {edid} node {name} follows the idle's track", if first { "first-person" } else { "third-person" });
             }
             entities.push(root);
             objects.stats.drawn += 1;
-            info!("anim object: player ({}) holds {model} on {bone_name} ({edid}, idle {idle:08X})", if first { "first-person" } else { "third-person" });
+            crate::__nvf_fast_log_info!("anim object: player ({}) holds {model} on {bone_name} ({edid}, idle {idle:08X})", if first { "first-person" } else { "third-person" });
         }
         *held = Some(PlayerHeld { rig_root, serial, entities });
     }
@@ -320,7 +320,7 @@ pub fn report(mut exit: MessageReader<AppExit>, objects: Res<AnimObjects>) {
         return;
     }
     let s = objects.stats;
-    info!("anim objects summary: {} objects drawn for {} idles played, {} could not be drawn", s.drawn, s.idles, s.failed);
+    crate::__nvf_fast_log_info!("anim objects summary: {} objects drawn for {} idles played, {} could not be drawn", s.drawn, s.idles, s.failed);
 }
 
 #[cfg(test)]

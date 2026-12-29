@@ -56,7 +56,7 @@ fn yields(control: Option<Res<PlayerControl>>, mut script: Option<ResMut<ScriptS
     }
     stats.yields += 1;
     let accepted = with_world(rt, &mut sim, |rt| rt.game.player_yields());
-    info!("provocation: the player puts the weapon away: a yield, accepted by {accepted}");
+    crate::__nvf_fast_log_info!("provocation: the player puts the weapon away: a yield, accepted by {accepted}");
 }
 
 pub(crate) fn log_notes(mut script: Option<ResMut<ScriptState>>, mut stats: ResMut<Stats>) {
@@ -77,51 +77,51 @@ pub(crate) fn log_notes(mut script: Option<ResMut<ScriptState>>, mut stats: ResM
         match n {
             Note::Assaulted { actor, by, relation: r, hits } => {
                 stats.assaulted += 1;
-                info!("provocation: {} ({}) is attacked by {} and fights back (hits counted {hits})", name(actor), relation(r), name(by));
+                crate::__nvf_fast_log_info!("provocation: {} ({}) is attacked by {} and fights back (hits counted {hits})", name(actor), relation(r), name(by));
             }
             Note::Tolerated { actor, by, relation: r, hits, allowed, in_combat } => {
                 stats.tolerated += 1;
                 let allowed = if allowed >= fnv_game::provocation::INFINITE_HITS { "any number".to_string() } else { format!("{allowed:.0}") };
-                info!("provocation: {} ({}, {}) lets a hit by {} pass ({hits} counted, {allowed} allowed)", name(actor), relation(r), if in_combat { "in combat" } else { "out of combat" }, name(by));
+                crate::__nvf_fast_log_info!("provocation: {} ({}, {}) lets a hit by {} pass ({hits} counted, {allowed} allowed)", name(actor), relation(r), if in_combat { "in combat" } else { "out of combat" }, name(by));
             }
             Note::Ignored { actor, by, why } => {
                 stats.ignored += 1;
-                info!("provocation: {} ignores a hit by {}: {why}", name(actor), name(by));
+                crate::__nvf_fast_log_info!("provocation: {} ignores a hit by {}: {why}", name(actor), name(by));
             }
             Note::Assists { helper, victim, attacker } => {
                 stats.assisted += 1;
-                info!("provocation: {} helps {} against {}", name(helper), name(victim), name(attacker));
+                crate::__nvf_fast_log_info!("provocation: {} helps {} against {}", name(helper), name(victim), name(attacker));
             }
             Note::Forgives { actor, after } => {
                 stats.forgiven += 1;
-                info!("provocation: {} accepts the yield ({after:.1} s into the fight) and stops fighting", name(actor));
+                crate::__nvf_fast_log_info!("provocation: {} accepts the yield ({after:.1} s into the fight) and stops fighting", name(actor));
             }
             Note::Refuses { actor, why, after } => {
                 stats.refused += 1;
-                info!("provocation: {} ignores the yield ({after:.1} s into the fight): {why}", name(actor));
+                crate::__nvf_fast_log_info!("provocation: {} ignores the yield ({after:.1} s into the fight): {why}", name(actor));
             }
             Note::AggroWarned { actor, level, distance, radius } => {
                 stats.aggro_warnings += 1;
-                info!("provocation: {} warns the player inside its aggro radius (warning {level}; {distance:.0} of {radius:.0} units)", name(actor));
+                crate::__nvf_fast_log_info!("provocation: {} warns the player inside its aggro radius (warning {level}; {distance:.0} of {radius:.0} units)", name(actor));
             }
             Note::AggroAttacks { actor, distance, radius } => {
                 stats.aggro_attacks += 1;
-                info!("provocation: {} attacks the player, who stayed inside its aggro radius ({distance:.0} of {radius:.0} units)", name(actor));
+                crate::__nvf_fast_log_info!("provocation: {} attacks the player, who stayed inside its aggro radius ({distance:.0} of {radius:.0} units)", name(actor));
             }
             Note::StaysOut { helper, victim } => {
                 stats.stayed_out += 1;
-                info!("provocation: {} stays out of {}'s fight: its confidence is Cowardly", name(helper), name(victim));
+                crate::__nvf_fast_log_info!("provocation: {} stays out of {}'s fight: its confidence is Cowardly", name(helper), name(victim));
             }
             Note::Alerted { actor, victim } => {
                 stats.area_alerted += 1;
-                info!("provocation: {} is alerted: the player attacked {} of its faction", name(actor), name(victim));
+                crate::__nvf_fast_log_info!("provocation: {} is alerted: the player attacked {} of its faction", name(actor), name(victim));
             }
             Note::Unprovoked { victim, foe } => {
                 stats.unprovoked += 1;
-                info!("provocation: {}'s allies stay out of its fight against {}: a script started it and {} did not provoke it", name(victim), name(foe), name(foe));
+                crate::__nvf_fast_log_info!("provocation: {}'s allies stay out of its fight against {}: a script started it and {} did not provoke it", name(victim), name(foe), name(foe));
             }
             Note::AreaAlert { victim, faction, alerted } => {
-                info!("provocation: the player attacked {} of {} (Evil): {alerted} of its members in the area turn on the player", name(victim), name(faction));
+                crate::__nvf_fast_log_info!("provocation: the player attacked {} of {} (Evil): {alerted} of its members in the area turn on the player", name(victim), name(faction));
             }
         }
     }
@@ -132,7 +132,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<Stats>) {
         return;
     }
     let s = &*stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "provocation summary: {} actors attacked turned on their attacker, {} friendly hits let pass, {} hits ignored, {} allies joined a fight, {} cowards stayed out, {} scripted fights left to their actor, {} alerted by an attack on their Evil faction; {} yields: {} accepted, {} ignored; aggro radius: {} warnings, {} attacks",
         s.assaulted, s.tolerated, s.ignored, s.assisted, s.stayed_out, s.unprovoked, s.area_alerted, s.yields, s.forgiven, s.refused, s.aggro_warnings, s.aggro_attacks
     );

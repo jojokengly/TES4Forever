@@ -255,21 +255,21 @@ pub struct RoomsPlugin {
 impl Plugin for RoomsPlugin {
     fn build(&self, app: &mut App) {
         if self.off {
-            info!("rooms: --no-room-culling: every room of an interior is drawn");
+            crate::__nvf_fast_log_info!("rooms: --no-room-culling: every room of an interior is drawn");
         }
         let cycle = std::env::var("NVF_PLAY_TEST_ROOM_CULLING_CYCLE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| *s > 0.0);
         if let Some(c) = cycle {
-            info!("test aid NVF_PLAY_TEST_ROOM_CULLING_CYCLE: room culling off and on every {c} s");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_ROOM_CULLING_CYCLE: room culling off and on every {c} s");
         }
         if self.planes_off {
-            info!("occlusion: --no-occlusion-planes: occlusion planes hide nothing");
+            crate::__nvf_fast_log_info!("occlusion: --no-occlusion-planes: occlusion planes hide nothing");
         }
         let planes_cycle = std::env::var("NVF_PLAY_TEST_OCCLUSION_CYCLE").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| *s > 0.0);
         if let Some(c) = planes_cycle {
-            info!("test aid NVF_PLAY_TEST_OCCLUSION_CYCLE: occlusion planes off and on every {c} s");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_OCCLUSION_CYCLE: occlusion planes off and on every {c} s");
         }
         if self.planes_outdoors && !self.planes_off {
-            info!("occlusion: --occlusion-planes-outdoors: the planes of exterior cells hide meshes too");
+            crate::__nvf_fast_log_info!("occlusion: --occlusion-planes-outdoors: the planes of exterior cells hide meshes too");
         }
         app.insert_resource(Rooms { off: self.off, cycle, planes_off: self.planes_off, planes_outdoors: self.planes_outdoors, planes_cycle, ..default() }).add_systems(Update, (swapped, load, assign, cull).chain().after(crate::draw_distance::apply_ranges)).add_systems(Last, report);
     }
@@ -364,14 +364,14 @@ fn load(mut rooms: ResMut<Rooms>, streamer: Option<Res<Streamer>>, world: Option
         if let (Some(cell), Some(world)) = (interior, world.as_ref()) {
             let (r, p, l) = read(world, cell);
             if !r.is_empty() {
-                info!("rooms: {cell:08X}: {} rooms, {} portals, {} linked pairs", r.len(), p.len(), l.len());
+                crate::__nvf_fast_log_info!("rooms: {cell:08X}: {} rooms, {} portals, {} linked pairs", r.len(), p.len(), l.len());
             }
             rooms.rooms = r;
             rooms.portals = p;
             rooms.links = l;
             let planes = world.index.cells.get(&cell).map(|c| crate::occlusion::read(world, c.refs.iter().copied())).unwrap_or_default();
             if !planes.is_empty() {
-                info!("occlusion: {cell:08X}: {} planes", planes.len());
+                crate::__nvf_fast_log_info!("occlusion: {cell:08X}: {} planes", planes.len());
             }
             rooms.planes = planes;
         }
@@ -395,7 +395,7 @@ fn load(mut rooms: ResMut<Rooms>, streamer: Option<Res<Streamer>>, world: Option
     let planes: Vec<Plane> = grid.iter().filter_map(|g| rooms.plane_cells.get(g)).flatten().cloned().collect();
     if planes.len() != rooms.planes.len() {
         let ids: Vec<String> = planes.iter().map(|p| format!("{:08X}", p.id)).collect();
-        info!("occlusion: {} planes in the loaded cells{}{}", planes.len(), if ids.is_empty() { "" } else { ": " }, ids.join(", "));
+        crate::__nvf_fast_log_info!("occlusion: {} planes in the loaded cells{}{}", planes.len(), if ids.is_empty() { "" } else { ": " }, ids.join(", "));
     }
     rooms.planes = planes;
     rooms.plane_grid = grid;
@@ -597,14 +597,14 @@ fn cull(
         let off = (now / c) as u64 % 2 == 1;
         if off != rooms.cycled_off {
             rooms.cycled_off = off;
-            info!("rooms: culling {} (test aid)", if off { "off" } else { "on" });
+            crate::__nvf_fast_log_info!("rooms: culling {} (test aid)", if off { "off" } else { "on" });
         }
     }
     if let Some(c) = rooms.planes_cycle {
         let off = (now / c) as u64 % 2 == 1;
         if off != rooms.planes_cycled_off {
             rooms.planes_cycled_off = off;
-            info!("occlusion: planes {} (test aid)", if off { "off" } else { "on" });
+            crate::__nvf_fast_log_info!("occlusion: planes {} (test aid)", if off { "off" } else { "on" });
         }
     }
     let cam = camera.iter().find(|(c, _)| c.is_active);
@@ -674,7 +674,7 @@ fn cull(
     if !rooms.planes.is_empty() && rooms.planes_logged != Some(plane_state) && now - rooms.planes_last_log >= 1.0 {
         rooms.planes_logged = Some(plane_state);
         rooms.planes_last_log = now;
-        info!("occlusion: {} planes in front, {by_planes} of {} meshes hidden by planes, {blocked} portals not followed", shadows.len(), total);
+        crate::__nvf_fast_log_info!("occlusion: {} planes in front, {by_planes} of {} meshes hidden by planes, {blocked} portals not followed", shadows.len(), total);
     }
     if rooms.rooms.is_empty() {
         rooms.visible = visible;
@@ -688,7 +688,7 @@ fn cull(
         match (visible.as_ref(), start) {
             (Some(v), Some(s)) => {
                 let also: Vec<String> = starts[1..].iter().map(|i| format!("{:08X}", rooms.rooms[*i].id)).collect();
-                info!(
+                crate::__nvf_fast_log_info!(
                     "rooms: {cell:08X}: camera in room {:08X}, {} of {} rooms in view{}, {hidden} meshes hidden{}{}",
                     rooms.rooms[s].id,
                     v.iter().filter(|x| x.is_some()).count(),
@@ -698,7 +698,7 @@ fn cull(
                     also.join(", ")
                 )
             }
-            _ => info!("rooms: {cell:08X}: camera in no room, every room drawn"),
+            _ => crate::__nvf_fast_log_info!("rooms: {cell:08X}: camera in no room, every room drawn"),
         }
     }
     rooms.visible = visible;
@@ -709,10 +709,10 @@ fn report(mut exit: MessageReader<AppExit>, rooms: Res<Rooms>) {
         return;
     }
     if rooms.frames_culled > 0 {
-        info!("rooms summary: {} frames culled by rooms and portals, at most {} meshes hidden", rooms.frames_culled, rooms.most_hidden);
+        crate::__nvf_fast_log_info!("rooms summary: {} frames culled by rooms and portals, at most {} meshes hidden", rooms.frames_culled, rooms.most_hidden);
     }
     if rooms.frames_planes > 0 {
-        info!(
+        crate::__nvf_fast_log_info!(
             "occlusion summary: {} frames with occlusion planes in front, at most {} meshes hidden by planes, at most {} portals not followed",
             rooms.frames_planes, rooms.most_plane_hidden, rooms.most_portals_blocked
         );

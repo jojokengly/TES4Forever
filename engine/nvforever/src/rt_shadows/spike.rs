@@ -146,7 +146,7 @@ fn check(
         // for again, not judged.
         let now = *sizes.0.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(frame) = paired_sizes(asked, now, width) else {
-            info!("rt shadows: spike: the frame's size changed while the picture was taken; taken again");
+            crate::__nvf_fast_log_info!("rt shadows: spike: the frame's size changed while the picture was taken; taken again");
             state.since = Some(Instant::now());
             return;
         };
@@ -160,7 +160,7 @@ fn check(
         if passes(counts) || state.tries >= TRIES {
             state.done = true;
             let verdict = if passes(counts) { "PASS" } else { "FAIL" };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rt shadows: spike: {hit} hit pixels (green) and {miss} miss pixels (magenta) in their squares, {wrong} in the other's, of {all} judged ({:?}, squares of {square:.1} px, try {} of {TRIES}): {verdict}",
                 image.texture_descriptor.format, state.tries
             );

@@ -56,7 +56,7 @@ impl CursorRequests {
 
     pub(crate) fn no_window(&mut self, j: &mut Jip9State, commands: &mut Commands) {
         self.retire(Some(j), commands, "primary window unavailable");
-        if j.cursor_warp.take().is_some() { warn!("script cursor: explicit request retired without a primary window"); }
+        if j.cursor_warp.take().is_some() { crate::__nvf_fast_log_warn!("script cursor: explicit request retired without a primary window"); }
         j.cursor_warp_start_menu = false;
         j.cursor_warp_receipt = None;
         j.cursor_px = None;

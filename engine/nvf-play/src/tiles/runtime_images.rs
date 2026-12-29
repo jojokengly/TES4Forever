@@ -221,7 +221,7 @@ pub fn mark(pieces: &mut [Piece], images: Option<&RuntimeImages>, told: &mut Tol
         let Look::Picture { name, source: Source::Runtime(stamp), .. } = &mut p.look else { continue };
         *stamp = images.and_then(|i| i.stamp(name));
         if p.tex.take().is_some() && told.texmod.insert(key(name)) {
-            warn!("tiles: the runtime picture {name} takes no texture offset or alpha map (they are read from files); drawn without");
+            crate::__nvf_fast_log_warn!("tiles: the runtime picture {name} takes no texture offset or alpha map (they are read from files); drawn without");
         }
     }
 }
@@ -255,7 +255,7 @@ pub fn picture(images: Option<&RuntimeImages>, name: &str, told: &mut Told) -> O
         Some(entry) => Some((entry.image.clone(), None, entry.size)),
         None => {
             if told.missing.insert(key(name)) {
-                warn!("tiles: no runtime picture {name} is set; its tile draws nothing until one is");
+                crate::__nvf_fast_log_warn!("tiles: no runtime picture {name} is set; its tile draws nothing until one is");
             }
             None
         }
@@ -265,7 +265,7 @@ pub fn picture(images: Option<&RuntimeImages>, name: &str, told: &mut Told) -> O
 /// Say once that a runtime picture's `tile` repeats are drawn by Bevy's tiles, not baked.
 pub fn unbaked(name: &str, told: &mut Told) {
     if told.repeats.insert(key(name)) {
-        info!("tiles: the runtime picture {name} is repeated by Bevy's tiles (only files' repeats are baked into one image)");
+        crate::__nvf_fast_log_info!("tiles: the runtime picture {name} is repeated by Bevy's tiles (only files' repeats are baked into one image)");
     }
 }
 

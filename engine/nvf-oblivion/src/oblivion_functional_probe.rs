@@ -11,6 +11,7 @@ mod play;
 mod receipts;
 mod scene;
 mod services;
+pub(crate) use services::button;
 use bevy::prelude::*;
 use bevy::render::render_resource::TextureFormat;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
@@ -103,6 +104,7 @@ struct ProbeRunner {
     play: play::Actions,
     items: services::Items,
     survey: scene::Survey,
+    paired_door: scene::PairedDoorState,
     option: options::Trial,
     before: receipts::Sample,
     baseline_feet: Option<[f32; 3]>,
@@ -132,6 +134,7 @@ impl ProbeRunner {
             play: default(),
             items: default(),
             survey: default(),
+            paired_door: scene::PairedDoorState::Fresh,
             option: default(),
             before: default(),
             baseline_feet: None,
@@ -141,6 +144,36 @@ impl ProbeRunner {
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Resets per-step survey state while preserving explicit 3-state paired-door tracking
+    /// (`Fresh -> Active -> Invalidated`) across `closed -> opened -> door_collision`.
+    ///
+    /// A failed initial selection (no candidate door or missing `Location`), space change,
+    /// disappeared door, or relocked door transitions to `Invalidated`, which persists
+    /// through all remaining paired steps instead of resetting to `Fresh` or silently
+    /// substituting another door. Only an explicit new paired sequence (`closed`) or an
+    /// unrelated step resets back to `Fresh`.
+    fn prepare_paired_door(&mut self, step_id: &str, space_id: Option<u32>) {
+        if matches!(step_id, "opened" | "door_collision") {
+            let next = match (self.paired_door, space_id) {
+                (scene::PairedDoorState::Active { space, door_id }, Some(cur_space))
+                    if space == cur_space =>
+                {
+                    scene::PairedDoorState::Active { space, door_id }
+                }
+                (scene::PairedDoorState::Active { .. }, _)
+                | (scene::PairedDoorState::Invalidated, _) => scene::PairedDoorState::Invalidated,
+                (scene::PairedDoorState::Fresh, _) => scene::PairedDoorState::Fresh,
+            };
+            self.paired_door = next;
+            let mut survey = scene::Survey::default();
+            survey.set_paired_state(next);
+            self.survey = survey;
+            return;
+        }
+        self.paired_door = scene::PairedDoorState::Fresh;
+        self.survey = default();
     }
 }
 
@@ -431,7 +464,7 @@ pub fn compute_six_state_digests(world: &World) -> BTreeMap<&'static str, String
     let obl_world_val = world
         .get_resource::<nvf_play::script::ScriptState>()
         .and_then(|s| s.rt.as_ref())
-        .map(|rt| serde_json::to_value(&rt.game.oblivion_world).unwrap_or(Value::Null))
+        .map(|rt| fnv_game::snapshot_serde::oblivion_world_to_value(&rt.game.oblivion_world).unwrap_or(Value::Null))
         .unwrap_or(Value::Null);
     let location = world
         .get_resource::<nvf_play::Location>()
@@ -518,7 +551,7 @@ pub fn compute_six_state_digests(world: &World) -> BTreeMap<&'static str, String
             quests.sort_unstable();
             json!({
                 "quests": quests,
-                "player_oblivion": rt.game.player.oblivion.as_ref().map(|o| serde_json::to_value(o).unwrap_or(Value::Null)),
+                "player_oblivion": rt.game.player.oblivion.as_ref().map(|o| fnv_game::snapshot_serde::oblivion_character_to_value(o).unwrap_or(Value::Null)),
             })
         })
         .unwrap_or(Value::Null);
@@ -559,10 +592,13 @@ fn canonical_json(v: &Value) -> String {
     }
 }
 
-/// Locates the unique `t141.nvfsave` file under `NVFOREVER_HOME` and hashes its bytes.
-fn find_t141_save_sha256() -> Option<String> {
-    let home = std::env::var_os("NVFOREVER_HOME").map(PathBuf::from)?;
-    let mut stack = vec![home];
+/// Locates the unique `t141.nvfsave` file under the active save dir (`SaveConfig::dir`
+/// when present, else `fnv_install::HOME_ENV` = `TES4FOREVER_HOME`) and hashes its bytes.
+fn find_t141_save_sha256_in(save_dir: Option<&std::path::Path>, tes4_home: Option<&std::ffi::OsStr>) -> Option<String> {
+    let root = save_dir
+        .map(PathBuf::from)
+        .or_else(|| tes4_home.filter(|v| !v.is_empty()).map(PathBuf::from))?;
+    let mut stack = vec![root];
     let mut found = Vec::new();
     while let Some(dir) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -581,6 +617,16 @@ fn find_t141_save_sha256() -> Option<String> {
         return None;
     }
     sha256_file(&found[0])
+}
+
+/// Resolves `t141.nvfsave` strictly from the live `SaveConfig` (respecting `SaveConfig::none()`)
+/// or from `fnv_install::HOME_ENV` (`TES4FOREVER_HOME`) when `SaveConfig` is absent.
+fn find_t141_save_sha256(world: &World) -> Option<String> {
+    if let Some(cfg) = world.get_resource::<nvf_play::save::SaveConfig>() {
+        return find_t141_save_sha256_in(cfg.dir.as_deref(), None);
+    }
+    let env = std::env::var_os(fnv_install::HOME_ENV);
+    find_t141_save_sha256_in(None, env.as_deref())
 }
 
 /// Formats one structured `NVF_PROOF <json>` line matching `run_functional_suite.py::events`.
@@ -652,7 +698,7 @@ fn observe_step_state(
                 state_map.insert(k.to_string(), json!(v));
             }
             f.insert("state".into(), Value::Object(state_map));
-            if let Some(save_sha) = find_t141_save_sha256() {
+            if let Some(save_sha) = find_t141_save_sha256(world) {
                 f.insert("save_sha256".into(), json!(save_sha));
             }
         }
@@ -942,7 +988,10 @@ fn step_probe_world(world: &mut World) {
             runner.ticks = 0;
             runner.start_secs = world.get_resource::<Time>().map(|t| t.elapsed_secs());
             runner.option = default();
-            runner.survey = default();
+            let space_id = world
+                .get_resource::<nvf_play::Location>()
+                .map(|l| l.interior.unwrap_or(l.world));
+            runner.prepare_paired_door(&step_id, space_id);
             runner.items.restore(world);
             runner.items = default();
             runner.play = default();
@@ -1095,6 +1144,9 @@ fn step_probe_world(world: &mut World) {
             }
             if runner.request.phase == "story" {
                 runner.survey.tick(world, &step_id, runner.ticks);
+                if matches!(step_id.as_str(), "closed" | "opened" | "door_collision") {
+                    runner.paired_door = runner.survey.paired_state();
+                }
                 if (runner.ticks == 1 && services::supported(&step_id))
                     || (step_id == "recharge" && runner.ticks == 6)
                 {
@@ -1120,7 +1172,7 @@ fn step_probe_world(world: &mut World) {
                 "schedule" => 90,
                 "persuade" => 18,
                 name if services::supported(name) => 36,
-                "plaza" | "water" | "terrain" | "sewer" => 25,
+                "plaza" | "water" | "terrain" | "sewer" | "night" | "rain" => 25,
                 "title_load" | "title_new" | "title_options" | "title_quit" => 6,
                 "goodsprings" if !runner.step_fields.contains_key("activated") => 600,
                 "walk" | "run" | "stairs" | "swim" | "breath" | "wall" => 30,
@@ -1617,4 +1669,33 @@ fn close_all_menus_clears_every_blocking_menu() {
     assert!(!world.resource::<nvf_play::main_menu::MainMenu>().open);
     assert!(!world.resource::<nvf_play::chargen::ChargenMenus>().answered);
     assert!(world.resource::<nvf_play::menu::ActiveMenu>().0.is_none());
+}
+
+#[test]
+fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
+    use std::ffi::OsStr;
+    let base = std::env::temp_dir().join(format!("tes4_t141_home_test_{}", std::process::id()));
+    let tmp_a = base.join("tes4_home");
+    let tmp_b = base.join("legacy_nvf_home");
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(tmp_a.join("saves")).unwrap();
+    std::fs::create_dir_all(tmp_b.join("saves")).unwrap();
+    let save_a = tmp_a.join("saves").join("t141.nvfsave");
+    let save_b = tmp_b.join("saves").join("t141.nvfsave");
+    std::fs::write(&save_a, b"tes4-save-bytes").unwrap();
+    std::fs::write(&save_b, b"stale-nvf-save-bytes").unwrap();
+
+    // Explicit SaveConfig::dir wins over any env var.
+    let explicit = find_t141_save_sha256_in(Some(&tmp_a.join("saves")), Some(OsStr::new(&tmp_b)));
+    assert_eq!(explicit, sha256_file(&save_a));
+
+    // When SaveConfig::dir is absent, TES4FOREVER_HOME is used (never NVFOREVER_HOME).
+    let env_only = find_t141_save_sha256_in(None, Some(tmp_a.as_os_str()));
+    assert_eq!(env_only, sha256_file(&save_a));
+    assert_ne!(env_only, sha256_file(&save_b));
+
+    // Missing both returns None (never falls back to NVFOREVER_HOME).
+    assert_eq!(find_t141_save_sha256_in(None, None), None);
+
+    let _ = std::fs::remove_dir_all(&base);
 }

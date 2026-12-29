@@ -819,7 +819,7 @@ pub fn load(mut layout: ResMut<Layout>) {
     let path = std::path::PathBuf::from(home).join("touch-controls.json");
     layout.path=Some(path.clone());
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > super::profiles::MAX_FILE_BYTES) {
-        warn!("touch layout exceeds size limit; kept unchanged");
+        crate::__nvf_fast_log_warn!("touch layout exceeds size limit; kept unchanged");
         return;
     }
     if let Ok(text) = std::fs::read_to_string(path) {
@@ -828,7 +828,7 @@ pub fn load(mut layout: ResMut<Layout>) {
             .and_then(|v| Config::decode(&v))
         {
             Ok(c) => layout.config = c,
-            Err(e) => warn!("touch layout: {e}; using defaults"),
+            Err(e) => crate::__nvf_fast_log_warn!("touch layout: {e}; using defaults"),
         }
     }
 }

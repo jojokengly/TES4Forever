@@ -863,7 +863,7 @@ fn update(
     // came back (`TargetMoved`; a jump would show here).
     if let Some((target, was)) = cam.after.take() {
         if let Some(at) = middle(&phys, &player, target) {
-            info!("kill camera: in the frame after it the target's drawn place moved {:.1} units (the clock at {:.2})", was.distance(at), virt.relative_speed());
+            crate::__nvf_fast_log_info!("kill camera: in the frame after it the target's drawn place moved {:.1} units (the clock at {:.2})", was.distance(at), virt.relative_speed());
         }
     }
     // No kill camera has the view: none, or an attack's, which a kill's takes over. (The
@@ -932,14 +932,14 @@ fn update(
         let picked = dead_shots.pop();
         if !dead_shots.is_empty() {
             cam.skipped += dead_shots.len() as u32;
-            info!("kill camera: skipped {} additional kill(s), another kill took the camera", dead_shots.len());
+            crate::__nvf_fast_log_info!("kill camera: skipped {} additional kill(s), another kill took the camera", dead_shots.len());
         }
         let is_outside = picked.is_none() && outside_shot.is_some();
         (picked.or(outside_shot), is_outside)
     } else {
         if !dead_shots.is_empty() {
             cam.skipped += dead_shots.len() as u32;
-            info!("kill camera: skipped {} kill(s), a kill camera is already playing", dead_shots.len());
+            crate::__nvf_fast_log_info!("kill camera: skipped {} kill(s), a kill camera is already playing", dead_shots.len());
         }
         (None, false)
     };
@@ -947,13 +947,13 @@ fn update(
         let others = enemies_in_combat(&rt.game, shot.target);
         let skip = match setting {
             KillCamSetting::Off => {
-                info!("kill camera: off in the settings");
+                crate::__nvf_fast_log_info!("kill camera: off in the settings");
                 cam.off += 1;
                 true
             }
             KillCamSetting::LastEnemy if !others.is_empty() => {
                 let names: Vec<String> = others.iter().map(|o| format!("{} {o}", rt.game.data.name(*o))).collect();
-                info!("kill camera: skipped, {} enemies still in combat ({})", others.len(), names.join(", "));
+                crate::__nvf_fast_log_info!("kill camera: skipped, {} enemies still in combat ({})", others.len(), names.join(", "));
                 cam.skipped += 1;
                 true
             }
@@ -986,10 +986,10 @@ fn update(
                     cam.outside_wait = sim.as_deref().map_or(&rt.game.world, |s| &s.world).setting_f32("fKillCameraCooldown").unwrap_or(20.0).max(0.0);
                     // The path and its parents up to its root: which branch VATS Action 18 took.
                     let chain: Vec<String> = std::iter::successors(Some(p), |q| rt.game.data.camera_paths.get(q).and_then(|d| d.parent)).take(8).map(|q| rt.game.data.name(q)).collect();
-                    info!("kill camera: a kill outside VATS mode (tweak), VATS Action 18: path {}; the next waits {:.0} s (fKillCameraCooldown)", chain.join(" < "), cam.outside_wait);
+                    crate::__nvf_fast_log_info!("kill camera: a kill outside VATS mode (tweak), VATS Action 18: path {}; the next waits {:.0} s (fKillCameraCooldown)", chain.join(" < "), cam.outside_wait);
                 }
                 let names: Vec<String> = shots.iter().map(|s| rt.game.data.name(*s)).collect();
-                info!(
+                crate::__nvf_fast_log_info!(
                     "kill camera: {name} {} killed by the last mark: path {} ({p}), shots {}; room right/left/back/front {:.0}/{:.0}/{:.0}/{:.0}, target seen {:.0}/{:.0}/{:.0}/{:.0}{}",
                     shot.target,
                     rt.game.data.name(p),
@@ -1014,7 +1014,7 @@ fn update(
                 cam.show = Some(Show { kind: Kind::Kill, target: shot.target, shots, next: 0, playing: None, real: 0.0, held: 0, angle: None, fallback: None, seen: None, focus, moved: TargetMoved::default(), first_attack: false, last_placed: None, projectile: vats.active_projectile(), last_projectile: None });
                 cam.shown += 1;
             }
-            None => info!("kill camera: {} killed by the last mark: no camera path chosen", shot.target),
+            None => crate::__nvf_fast_log_info!("kill camera: {} killed by the last mark: no camera path chosen", shot.target),
         }
     }
     // A classic attack's camera (module notes): asked once per stage by its serial.
@@ -1064,7 +1064,7 @@ fn update(
                         room,
                     ) == Some(pid);
                     if same_without_stranger {
-                        debug!(
+                        crate::__nvf_fast_log_debug!(
                             "vats camera: stranger on {}: path {} ({pid}) is not stranger-specific; playing no shot",
                             ask.shot.target,
                             rt.game.data.name(pid)
@@ -1090,7 +1090,7 @@ fn update(
             // only where the path has a shot for that.
             let fallback = (shots.is_empty() && ask.stage == CamStage::Shoot && !ask.outcome.stranger).then(own_shot);
             if shots.is_empty() && fallback.is_none() {
-                debug!("vats camera: attack {} on {}, {:?}: no path with such a shot", ask.mark + 1, ask.shot.target, ask.stage);
+                crate::__nvf_fast_log_debug!("vats camera: attack {} on {}, {:?}: no path with such a shot", ask.mark + 1, ask.shot.target, ask.stage);
             } else {
                 let first_attack = ask.mark == 0 && ask.stage == CamStage::Shoot;
                 let names: Vec<String> = shots.iter().map(|s| rt.game.data.name(*s)).collect();
@@ -1126,7 +1126,7 @@ fn update(
                     None if first_fp => "first person".to_string(),
                     None => "camera model".to_string(),
                 };
-                info!(
+                crate::__nvf_fast_log_info!(
                     "vats camera: attack {} on {} {}, {:?}: angle {angle_label}; {}",
                     ask.mark + 1,
                     rt.game.data.name(ask.shot.target),
@@ -1319,7 +1319,7 @@ fn update(
                     _ => length,
                 };
                 let world = if def.time_global > 0.0 { def.time_global.clamp(SLOWEST, 1.0) } else { 1.0 };
-                info!(
+                crate::__nvf_fast_log_info!(
                     "{label}: shot {} of {} {}: {}, held by the {:?} from {:.0}/{:.0}/{:.0} (right/ahead/up), looking at the {:?}, {length:.1} s at world speed {world:.2}, the player at {:.2} of real time{}",
                     show.next,
                     show.shots.len().max(1),
@@ -1341,10 +1341,10 @@ fn update(
                 show.playing = Some(Playing { def, model, real: 0.0, length, out_for: 0.0, origin, forward, look, first_turn, imod });
             }
             None => {
-                info!("{label}: done ({:.1} s{}), input held {} frames", show.real, stop.map_or_else(String::new, |w| format!("; {w}")), show.held);
+                crate::__nvf_fast_log_info!("{label}: done ({:.1} s{}), input held {} frames", show.real, stop.map_or_else(String::new, |w| format!("; {w}")), show.held);
                 if show.kind == Kind::Kill {
                     let m = show.moved;
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "kill camera: the target's drawn place moved {:.0} units over {} frames and {} physics steps, at most {:.1} units in a frame; {} frames it stood still while its body went at {STILL_SPEED:.0} units/s or more",
                         m.path,
                         m.frames,
@@ -1464,7 +1464,7 @@ fn apply_shot_fov(cam: &mut KillCam, mut proj: Mut<Projection>, want_fov_x: Opti
             }
             let want = shot_vertical_fov(fov_x);
             if cam.applied_fov != Some(want) {
-                info!("camera shot: the model's field of view, {fov_x:.0} degrees across (held to {:.0}; {:.1} high)", fov_x.clamp(SHOT_FOV_X_MIN, SHOT_FOV_X_MAX), want.to_degrees());
+                crate::__nvf_fast_log_info!("camera shot: the model's field of view, {fov_x:.0} degrees across (held to {:.0}; {:.1} high)", fov_x.clamp(SHOT_FOV_X_MIN, SHOT_FOV_X_MAX), want.to_degrees());
             }
             if current != want {
                 if let Projection::Perspective(p) = &mut *proj {
@@ -1628,9 +1628,9 @@ fn report(mut exit: MessageReader<AppExit>, cam: Res<KillCam>) {
     if exit.read().last().is_none() {
         return;
     }
-    info!("kill camera summary: {} shown, {} skipped, {} off", cam.shown, cam.skipped, cam.off);
+    crate::__nvf_fast_log_info!("kill camera summary: {} shown, {} skipped, {} off", cam.shown, cam.skipped, cam.off);
     if cam.attacks > 0 {
-        info!("vats camera summary: {} attack cameras shown", cam.attacks);
+        crate::__nvf_fast_log_info!("vats camera summary: {} attack cameras shown", cam.attacks);
     }
 }
 

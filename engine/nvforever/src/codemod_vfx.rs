@@ -1116,7 +1116,7 @@ pub fn drive_vfx(
                                 ) {
                                     Ok((root, _)) => root,
                                     Err(err) => {
-                                        warn!(
+                                        crate::__nvf_fast_log_warn!(
                                             "codemod[{}]: spawn-mesh-instance {:?} failed: {err}",
                                             owner.mod_id, spec.asset
                                         );

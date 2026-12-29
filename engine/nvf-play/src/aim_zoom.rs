@@ -374,7 +374,7 @@ pub(crate) fn zoom(
     if scoped != *scope {
         if scoped.on && (scope.weapon != scoped.weapon || !scope.on) {
             let edid = combat.as_deref().and_then(|c| c.forms.weapons.get(&scoped.weapon?)).and_then(|ws| ws.edid.clone()).unwrap_or_else(|| "?".into());
-            info!(
+            crate::__nvf_fast_log_info!(
                 "scope: {edid} ({}) up: {}, sight FOV {:.1}°, {}",
                 scoped.weapon.map_or_else(String::new, |w| w.to_string()),
                 scoped.model.as_deref().unwrap_or("?"),
@@ -382,10 +382,10 @@ pub(crate) fn zoom(
                 if scoped.night_vision { "a night-vision scope" } else { "a plain scope" }
             );
             if scoped.lens_3d {
-                info!("scope: shown in the weapon's lens (3D scope), the main view zoomed {LENS_MAIN_SHARE} of the way");
+                crate::__nvf_fast_log_info!("scope: shown in the weapon's lens (3D scope), the main view zoomed {LENS_MAIN_SHARE} of the way");
             }
         } else if !scoped.on && scope.on {
-            info!("scope: down");
+            crate::__nvf_fast_log_info!("scope: down");
         }
         *scope = scoped;
     }
@@ -416,14 +416,14 @@ pub(crate) fn zoom(
         z.told = true;
         if let Some((w, deg)) = sight {
             let edid = combat.as_deref().and_then(|c| c.forms.weapons.get(&w)).and_then(|ws| ws.edid.as_deref()).unwrap_or("?");
-            info!("aim zoom: {edid} ({w}) sight FOV {deg:.1}° (vertical {:.1}°, unzoomed {:.1}°)", target.to_degrees(), base.to_degrees());
+            crate::__nvf_fast_log_info!("aim zoom: {edid} ({w}) sight FOV {deg:.1}° (vertical {:.1}°, unzoomed {:.1}°)", target.to_degrees(), base.to_degrees());
         }
     } else if z.blend == 0.0 {
         z.told = false;
         z.sight = None;
         z.main = 1.0;
         z.sensitivity_fov = None;
-        info!("aim zoom: back to the unzoomed view (vertical {:.1}°)", base.to_degrees());
+        crate::__nvf_fast_log_info!("aim zoom: back to the unzoomed view (vertical {:.1}°)", base.to_degrees());
     }
 }
 

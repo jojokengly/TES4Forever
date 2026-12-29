@@ -7,22 +7,30 @@
 //! `cargo nextest -p nvf-oblivion` iteration fast.
 
 pub mod ai;
+pub mod magic_contact;
+pub mod scroll;
+pub mod resident_schedule;
+pub mod locomotion;
 pub mod nav;
 pub mod navmesh;
 pub mod pilot;
 pub mod steering;
 pub mod ai_save_plugin;
 pub mod combat_render;
+pub mod equipment_pose;
+pub mod torch;
 pub mod havok_objects;
 pub mod landscape;
+pub mod lighting;
 pub mod magic_render;
+pub mod moons;
 pub mod oblivion_actor_fire;
 pub mod oblivion_ai_save;
 pub mod oblivion_combat;
 pub mod oblivion_combat_hooks;
 pub mod oblivion_death;
 pub mod oblivion_draw_hooks;
-mod oblivion_flip_anim;
+pub mod oblivion_flip_anim;
 pub mod oblivion_functional_probe;
 pub mod oblivion_gmsts;
 pub mod oblivion_hud;
@@ -58,7 +66,25 @@ mod playtest12_tests;
 mod playtest13_tests;
 #[cfg(test)]
 mod w13_wiring_tests;
+#[cfg(test)]
+mod generic_world_combat_ui_tests;
+#[cfg(test)]
+mod pathing_3modes_tests;
+#[cfg(test)]
+mod nav_ai_controls_tests;
+#[cfg(test)]
+mod same_cell_door_drop_tests;
+#[cfg(test)]
+mod wave6v_visual_parity_tests;
+#[cfg(test)]
+mod wave6v_p1_tests;
+
+#[cfg(test)]
+mod t149b_tests;
+#[cfg(test)]
+mod frenzy_sync_tests;
 pub mod world;
+pub mod riding;
 
 pub use oblivion_flip_anim::OblivionFlipAnimPlugin;
 
@@ -82,12 +108,18 @@ impl Plugin for OblivionPlayPlugin {
             oblivion_combat::OblivionCombatPlugin,
             oblivion_magic::OblivionMagicPlugin,
         ));
+        app.add_systems(
+            Update,
+            lighting::sync_oblivion_dialogue_portrait_fill
+                .after(nvf_play::PlaySet::Sync)
+                .run_if(nvf_assets::data::oblivion_game),
+        );
         oblivion_combat_hooks::install(app);
         app.configure_sets(Update, nvf_play::combat::CombatSteps.run_if(world_unheld));
         app.add_systems(
             Update,
             (
-                ai::sync_prison_wall,
+                ai::sync_prison_wall.run_if(nvf_assets::data::oblivion_game),
                 pilot::auto_confirm_chargen_for_pilot
                     .after(nvf_play::chargen::ChargenSet)
                     .run_if(resource_exists::<pilot::PilotActive>),
@@ -190,3 +222,29 @@ pub fn world_unheld(
         Some(nvf_play::chargen::OpenMenu::Oblivion(_))
     ) && !external_modal.is_some_and(|m| m.0)
 }
+
+#[cfg(test)]
+mod t269_slice_a_tests;
+
+#[cfg(test)]
+mod speedtree_live_parity_tests;
+
+#[cfg(test)]
+mod lockpick_refusal_tests;
+
+#[cfg(test)]
+mod playtest_group2_tests;
+
+#[cfg(test)]
+mod early_stage_tests;
+#[cfg(test)]
+mod opening_tests;
+
+#[cfg(test)]
+mod riding_tests;
+
+#[cfg(test)]
+mod perf_sweep_tests;
+
+#[cfg(test)]
+mod t137a_ammo_pack_onadd_tests;

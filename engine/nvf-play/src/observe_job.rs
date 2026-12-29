@@ -67,19 +67,19 @@ impl ObserveJob {
         let job = match job {
             Ok(j) => j,
             Err(e) => {
-                warn!("NVF_PLAY_TEST_OBSERVE {}: {e}", path.display());
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_OBSERVE {}: {e}", path.display());
                 return None;
             }
         };
         let at = match std::env::var("NVF_PLAY_TEST_OBSERVE_AT") {
             Ok(v) => v.trim().parse::<f32>().ok().filter(|s| *s >= 0.0).unwrap_or_else(|| {
-                warn!("NVF_PLAY_TEST_OBSERVE_AT={v}: expected seconds; {DEFAULT_AT} instead");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_OBSERVE_AT={v}: expected seconds; {DEFAULT_AT} instead");
                 DEFAULT_AT
             }),
             Err(_) => DEFAULT_AT,
         };
         let out = std::env::var_os("NVF_PLAY_TEST_OBSERVE_OUT").filter(|v| !v.is_empty()).map_or_else(|| PathBuf::from(format!("{}.jsonl", job.name())), PathBuf::from);
-        info!("observe job: {} from {}, starting at {at} s", job.name(), path.display());
+        crate::__nvf_fast_log_info!("observe job: {} from {}, starting at {at} s", job.name(), path.display());
         let mut job = ObserveJob::new(job, at, out);
         job.save = std::env::var_os("NVF_PLAY_TEST_START_FOS").filter(|v| !v.is_empty()).map(PathBuf::from);
         Some(job)
@@ -108,21 +108,21 @@ impl ObserveJob {
         }));
         for l in &lines {
             match l["kind"].as_str() {
-                Some("observing") => info!("observe job: {}: observing {}", self.job.name(), l["label"]),
-                Some("observed") => info!("observe job: {}: {}: {} samples ({})", self.job.name(), l["label"], l["samples"], l["reason"].as_str().unwrap_or("?")),
-                Some("error") => warn!("observe job: {}: step {}: {}", self.job.name(), l["step"], l["error"].as_str().unwrap_or("?")),
+                Some("observing") => crate::__nvf_fast_log_info!("observe job: {}: observing {}", self.job.name(), l["label"]),
+                Some("observed") => crate::__nvf_fast_log_info!("observe job: {}: {}: {} samples ({})", self.job.name(), l["label"], l["samples"], l["reason"].as_str().unwrap_or("?")),
+                Some("error") => crate::__nvf_fast_log_warn!("observe job: {}: step {}: {}", self.job.name(), l["step"], l["error"].as_str().unwrap_or("?")),
                 _ => {}
             }
         }
         if let Err(e) = self.write(&lines) {
-            warn!("observe job: {}: {}: {e}", self.job.name(), self.out.display());
+            crate::__nvf_fast_log_warn!("observe job: {}: {}: {e}", self.job.name(), self.out.display());
             self.write_failed = true;
             self.finished = true;
             return true;
         }
         if self.job.finished() {
             self.finished = true;
-            info!("observe job: {}: ended, {} lines written to {}", self.job.name(), self.lines, self.out.display());
+            crate::__nvf_fast_log_info!("observe job: {}: ended, {} lines written to {}", self.job.name(), self.lines, self.out.display());
         }
         true
     }
@@ -151,10 +151,10 @@ pub fn exit_when_done(script: Res<crate::script::ScriptState>, mut exit: Message
     if !*told {
         *told = true;
         if job.write_failed {
-            warn!("observe job: done, its output not written; quitting with an error");
+            crate::__nvf_fast_log_warn!("observe job: done, its output not written; quitting with an error");
             exit.write(AppExit::error());
         } else {
-            info!("observe job: done, quitting");
+            crate::__nvf_fast_log_info!("observe job: done, quitting");
             exit.write(AppExit::Success);
         }
     }
@@ -166,7 +166,7 @@ pub fn report(mut exit: MessageReader<AppExit>, script: Res<crate::script::Scrip
         return;
     }
     if let Some(j) = script.observe_job.as_ref().filter(|j| !j.finished) {
-        warn!("observe job: {}: stopped before its end ({} lines)", j.job.name(), j.lines);
+        crate::__nvf_fast_log_warn!("observe job: {}: stopped before its end ({} lines)", j.job.name(), j.lines);
     }
 }
 

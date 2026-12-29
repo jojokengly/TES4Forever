@@ -53,7 +53,7 @@ static FORCED: std::sync::LazyLock<Option<Option<Mode>>> = std::sync::LazyLock::
         "spatial" => Some(Mode::Spatial),
         _ => None,
     };
-    info!("MetalFX: NVF_METALFX={} decides over the Upscaler setting ({forced:?})", value.trim());
+    crate::__nvf_fast_log_info!("MetalFX: NVF_METALFX={} decides over the Upscaler setting ({forced:?})", value.trim());
     Some(forced)
 });
 
@@ -146,7 +146,7 @@ impl Scaler {
                 Raw::Spatial(s) => (s.colorTextureUsage(), s.outputTextureUsage()),
             }
         };
-        info!("MetalFX {mode:?} scaler: {}x{} -> {}x{} (colour usage {:?}, output usage {:?})", render.x, render.y, output.x, output.y, usages.0, usages.1);
+        crate::__nvf_fast_log_info!("MetalFX {mode:?} scaler: {}x{} -> {}x{} (colour usage {:?}, output usage {:?})", render.x, render.y, output.x, output.y, usages.0, usages.1);
         let texture = |label, format| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),

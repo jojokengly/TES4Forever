@@ -734,7 +734,7 @@ fn hits(mut read: MessageReader<ActorHit>, mut battle: ResMut<Battle>, script: O
             battle.sides[a].kills += 1;
             let v = battle.side_of(&rt.game, h.form_id);
             battle.sides[v].dead.insert(h.form_id);
-            info!("battle: {} killed by {}", who(&rt.game, FormId(h.form_id)), who(&rt.game, by));
+            crate::__nvf_fast_log_info!("battle: {} killed by {}", who(&rt.game, FormId(h.form_id)), who(&rt.game, by));
         }
     }
 }
@@ -755,19 +755,19 @@ fn notes(mut script: Option<ResMut<ScriptState>>, mut battle: ResMut<Battle>) {
         match n {
             GroupNote::Alarm { sender, receiver, about, combat } => {
                 battle.alarms += 1;
-                info!("combat group: {} alarms {} about {} ({})", name(sender), name(receiver), name(about), if combat { "started fighting" } else { "noticed it" });
+                crate::__nvf_fast_log_info!("combat group: {} alarms {} about {} ({})", name(sender), name(receiver), name(about), if combat { "started fighting" } else { "noticed it" });
             }
             GroupNote::NoAlarm { sender, about, ratio, alarm_confidence } => {
                 battle.no_alarms += 1;
-                info!("combat group: {} sends no alarm about {}: group threat ratio {ratio:.2} at or above its alarm confidence {alarm_confidence:.2}", name(sender), name(about));
+                crate::__nvf_fast_log_info!("combat group: {} sends no alarm about {}: group threat ratio {ratio:.2} at or above its alarm confidence {alarm_confidence:.2}", name(sender), name(about));
             }
             GroupNote::SpecialCombat { sender, about, faction } => {
                 battle.no_alarms += 1;
-                info!("combat group: {} sends no alarm about {}: both in {}, a Special Combat faction", name(sender), name(about), name(faction));
+                crate::__nvf_fast_log_info!("combat group: {} sends no alarm about {}: both in {}, a Special Combat faction", name(sender), name(about), name(faction));
             }
             GroupNote::Searched { actor, about, count, needed } => {
                 battle.searches += 1;
-                info!("combat group: {} has searched its share for {} ({count} of {needed} complete searches)", name(actor), name(about));
+                crate::__nvf_fast_log_info!("combat group: {} has searched its share for {} ({count} of {needed} complete searches)", name(actor), name(about));
             }
         }
     }
@@ -779,7 +779,7 @@ fn resolved(time: Res<Time>, mut battle: ResMut<Battle>) {
     if let (Some(first), None) = (battle.first, battle.over) {
         if now - battle.last >= RESOLVED_AFTER {
             battle.over = Some(battle.last);
-            info!("battle over after {:.1} s (first fighter at {first:.1} s, the last fought at {:.1} s): {}", battle.last - first, battle.last, battle.line());
+            crate::__nvf_fast_log_info!("battle over after {:.1} s (first fighter at {first:.1} s, the last fought at {:.1} s): {}", battle.last - first, battle.last, battle.line());
         }
     }
 }
@@ -790,7 +790,7 @@ fn report(mut exit: MessageReader<AppExit>, battle: Res<Battle>) {
     }
     let b = &*battle;
     let Some(first) = b.first else {
-        info!("battle summary: no fight");
+        crate::__nvf_fast_log_info!("battle summary: no fight");
         return;
     };
     let actors: usize = b.sides.iter().map(|s| s.members.len()).sum();
@@ -798,7 +798,7 @@ fn report(mut exit: MessageReader<AppExit>, battle: Res<Battle>) {
         Some(last) => format!("resolved in {:.1} s", last - first),
         None => "still going at exit".to_string(),
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "battle summary: {} sides, {actors} actors; {}; {} flights ({} by a door, {} to cover, {} away; {} cornered), {} confidence boosts, {} back to the fight; {} cover taken ({} from a gunman firing at it), {} peeks out of it; {} flank posts, {} steps aside, {} steps back, {} shots held for someone in the line of fire; {} held for a wall ({} steps aside, {} clear again); {} alarms, {} not sent; {} complete searches; {} fights started by a hit between actors; first fighter at {first:.1} s, {resolved}; cover spots: {} with room, {} moved to have room, {} without room; cover searches: {} ({} edges: {} out of range ({} near the target, {} beyond reach, {} near the one hidden from), {} taken, {} seen from behind, {} without a peek)",
         b.sides.len(),
         b.line(),

@@ -1752,11 +1752,11 @@ fn update(
         st.on = wanted;
         if wanted {
             st.ever_on = true;
-            info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
+            crate::__nvf_fast_log_info!("distant lights: on (reach {} cells, cap {})", limits.reach_cells, limits.cap);
         } else {
             st.clear(&mut commands);
             st.stop_scan();
-            info!("distant lights: off");
+            crate::__nvf_fast_log_info!("distant lights: off");
         }
     }
     if !wanted {
@@ -1975,7 +1975,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DistantLights>) {
     if exit.read().last().is_some() && state.ever_on {
         let mut s = state.stats;
         (s.models_read, s.glow_models) = state.models.counts();
-        info!("{}", s.summary());
+        crate::__nvf_fast_log_info!("{}", s.summary());
     }
 }
 

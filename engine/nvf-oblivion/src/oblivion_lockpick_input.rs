@@ -14,7 +14,20 @@ use nvf_play::ui_pointer::PointerState;
 use nvf_play::{PlaySet, PlayState};
 use bevy::prelude::*;
 
+fn no_picks_text(game: &fnv_game::Game<'_>) -> Option<String> {
+    if !game.is_oblivion() {
+        return Some(nvf_play::lockpick::refusal_line(fnv_game::lockpick::Refusal::NoPins));
+    }
+    // [observed: 2006 GOG GOTY Deluxe 1.2.0416] The ordinary no-pick GMST
+    // is distinct from the combined pick/key refusal.
+    match game.world.setting_value("sNoLockPick") {
+        Some(fnv_sim::settings::Setting::Str(text)) if !text.trim().is_empty() => Some(text.clone()),
+        _ => None,
+    }
+}
+
 pub(crate) fn install(app: &mut App) {
+    app.insert_resource(nvf_play::lockpick::NoPicksText(no_picks_text));
     app.add_systems(
         Update,
         oblivion_lockpick_mouse

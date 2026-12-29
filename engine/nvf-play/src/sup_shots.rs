@@ -35,7 +35,7 @@ fn take(mut commands: Commands, mut script: ResMut<ScriptState>) {
                 TextureFormat::Bgra8Unorm | TextureFormat::Bgra8UnormSrgb => true,
                 TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb => false,
                 f => {
-                    warn!("sup: screenshot {}: the window's picture is {f:?}; not written", req.path);
+                    crate::__nvf_fast_log_warn!("sup: screenshot {}: the window's picture is {f:?}; not written", req.path);
                     return;
                 }
             };
@@ -59,7 +59,7 @@ fn write(game: &mut fnv_game::game::Game<'static>, req: &ShotRequest, w: u32, h:
             match image_files::crop_rect(w, h, c, scale) {
                 Some(r) => (r.2, r.3, image_files::crop(&px, w, r)),
                 None => {
-                    warn!("sup: screenshot {}: the part asked for is outside the screen; not written", req.path);
+                    crate::__nvf_fast_log_warn!("sup: screenshot {}: the part asked for is outside the screen; not written", req.path);
                     return;
                 }
             }
@@ -69,8 +69,8 @@ fn write(game: &mut fnv_game::game::Game<'static>, req: &ShotRequest, w: u32, h:
     let Some(bytes) = image_files::encode(req.format, w, h, &px) else { return };
     let ok = if req.root { game.mod_files.write_root_bytes(&req.path, &bytes) } else { game.mod_files.write_bytes(&req.path, &bytes) };
     if ok {
-        info!("sup: screenshot {} {w}x{h}", req.path);
+        crate::__nvf_fast_log_info!("sup: screenshot {} {w}x{h}", req.path);
     } else {
-        warn!("sup: screenshot {}: not written", req.path);
+        crate::__nvf_fast_log_warn!("sup: screenshot {}: not written", req.path);
     }
 }

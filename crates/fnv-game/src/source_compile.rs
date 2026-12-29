@@ -309,7 +309,9 @@ pub(crate) fn apply(units: &mut [Compiled], recompiled: Recompiled, issues: &mut
                 c.unit.bytes = bytes;
                 c.unit.refs = refs;
                 c.unit.variables = variables;
+                c.refresh_quest_delay_var();
                 c.program = program;
+                c.tes4_wire_av = false;
                 c.raw = raw;
                 None
             }

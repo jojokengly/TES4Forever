@@ -57,9 +57,9 @@ pub(crate) fn say(native: bool) {
     static NATIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
     if NATIVE.swap(native, std::sync::atomic::Ordering::Relaxed) != native {
         if native {
-            info!("sharp pip-boy screen: the view drawn at the window's size while the Pip-Boy is up");
+            crate::__nvf_fast_log_info!("sharp pip-boy screen: the view drawn at the window's size while the Pip-Boy is up");
         } else {
-            info!("sharp pip-boy screen: the chosen upscaling back");
+            crate::__nvf_fast_log_info!("sharp pip-boy screen: the chosen upscaling back");
         }
     }
 }

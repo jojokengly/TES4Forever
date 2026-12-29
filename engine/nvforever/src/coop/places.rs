@@ -175,28 +175,28 @@ pub(super) fn host_step(
         if let Some(f) = places.follow.get_mut(&id) {
             f.target = saved.get(f.character).map(|s| (place_of_saved(&s), s.feet)).or(f.target);
             (f.since, f.armed, f.hello) = (now, false, true);
-            info!("co-op: place: player {} said Hello again: its place waits for its join choice ({HELLO_WAIT} s at most)", id + 1);
+            crate::__nvf_fast_log_info!("co-op: place: player {} said Hello again: its place waits for its join choice ({HELLO_WAIT} s at most)", id + 1);
         }
     }
     for (id, character, on) in std::mem::take(&mut places.asks) {
         if !on {
             // Shares nothing: nothing is kept, nothing is answered.
             if places.follow.remove(&id).is_some() {
-                info!("co-op: place: player {} shares no progress now: its place is no longer kept up", id + 1);
+                crate::__nvf_fast_log_info!("co-op: place: player {} shares no progress now: its place is no longer kept up", id + 1);
             }
             continue;
         }
         let taken = places.follow.iter().any(|(other, f)| *other != id && f.character == character && guests.iter().any(|g| g.id == *other && g.heard));
         if character == 0 || taken {
-            warn!("co-op: place: player {} claims a character another connection holds: no place given or kept", id + 1);
+            crate::__nvf_fast_log_warn!("co-op: place: player {} claims a character another connection holds: no place given or kept", id + 1);
             out.push((id, spawn_of(None)));
             continue;
         }
         let place = saved.get(character).filter(|s| s.sane() && ok(place_of_saved(s)));
         match place {
-            Some(s) => info!("co-op: place: player {} (character {character:016x}) goes back to {:?} {:?}", id + 1, place_of_saved(&s), s.feet),
-            None if saved.get(character).is_some() => info!("co-op: place: player {} (character {character:016x}) was saved where this load order has no such place: beside the host", id + 1),
-            None => info!("co-op: place: player {} (character {character:016x}) is new to this save: beside the host", id + 1),
+            Some(s) => crate::__nvf_fast_log_info!("co-op: place: player {} (character {character:016x}) goes back to {:?} {:?}", id + 1, place_of_saved(&s), s.feet),
+            None if saved.get(character).is_some() => crate::__nvf_fast_log_info!("co-op: place: player {} (character {character:016x}) was saved where this load order has no such place: beside the host", id + 1),
+            None => crate::__nvf_fast_log_info!("co-op: place: player {} (character {character:016x}) is new to this save: beside the host", id + 1),
         }
         out.push((id, spawn_of(place)));
         // A new join starts the wait: another character, or the same one after a new Hello
@@ -224,7 +224,7 @@ pub(super) fn host_step(
         if !ok(g.place) {
             if f.refused != Some(g.place) {
                 f.refused = Some(g.place);
-                info!("co-op: place: player {} is at {:?}, no record of this load order: not kept", id + 1, g.place);
+                crate::__nvf_fast_log_info!("co-op: place: player {} is at {:?}, no record of this load order: not kept", id + 1, g.place);
             }
             continue;
         }
@@ -237,7 +237,7 @@ pub(super) fn host_step(
             // Numbers out of range (`SavedPlace::sane`): the place kept stays.
             if f.refused != Some(g.place) {
                 f.refused = Some(g.place);
-                info!("co-op: place: player {} is at {:?} {:?}, numbers no place holds: not kept", id + 1, g.place, s.feet);
+                crate::__nvf_fast_log_info!("co-op: place: player {} is at {:?} {:?}, numbers no place holds: not kept", id + 1, g.place, s.feet);
             }
             continue;
         }
@@ -246,8 +246,8 @@ pub(super) fn host_step(
         // every step the guest takes.
         if before.is_none_or(|b| (b.interior, b.cell) != (s.interior, s.cell)) {
             match before {
-                Some(b) => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, replacing {:?} {:?}", id + 1, f.character, g.place, s.feet, place_of_saved(&b), b.feet),
-                None => info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, its first", id + 1, f.character, g.place, s.feet),
+                Some(b) => crate::__nvf_fast_log_info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, replacing {:?} {:?}", id + 1, f.character, g.place, s.feet, place_of_saved(&b), b.feet),
+                None => crate::__nvf_fast_log_info!("co-op: place: player {} (character {:016x}) recorded at {:?} {:?}, its first", id + 1, f.character, g.place, s.feet),
             }
         }
     }
@@ -287,7 +287,7 @@ pub(super) fn host_places(coop: &mut Coop, g: &mut fnv_game::Game, sim: Option<&
     let Some(link) = coop.link.as_ref() else { return };
     for (id, what) in sent {
         if !link.send_reliable(Some(id), Progress::For { to: id, what: Box::new(what) }.encode()) {
-            warn!("co-op: place: the answer to player {} was not sent: the stream is full", id + 1);
+            crate::__nvf_fast_log_warn!("co-op: place: the answer to player {} was not sent: the stream is full", id + 1);
         }
     }
 }

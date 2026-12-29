@@ -18,9 +18,8 @@ fn magic_item(g: &Game, a: &Args) -> Result<fnv_sim::FormId, String> {
     }
 }
 
-/// `actor.AddSpell spell`: the spell's effects apply at once and last until removed
-/// [documented: catalogue summary of AddSpell; hypothesis: every effect of an added
-/// spell lasts, as the shipped uses are abilities and addictions]. On non-player actor
+/// `actor.AddSpell spell`: admission of permanent effects depends on the game
+/// and spell type (see `Game::applies_on_learning`). On non-player actor
 /// bases the spell is also saved in `FormChanges::base_spells` so newly spawned
 /// references inherit it across saves [documented: `schemas/script/notes.json`
 /// `AddSpell`, "On non-unique actors the effect lands on the base object, so references
@@ -94,11 +93,26 @@ pub fn remove_spell(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
         g.coop_story.record_spell(s, false);
         tracing::info!("co-op story: {} took spell {} from the player", ctx.unit, g.data.name(s));
     }
+    // A purchased TES4 spell is also stored in the native player book.
+    // Mask inherited SPLO knowledge until a successful relearn.
+    if r == FormId::PLAYER_REF && g.is_oblivion()
+        && g.data.sig(g.unclone(s)) == Some(*b"SPEL") && g.spell_type(s) == Some(0)
+        && g.data.form_flags.get(&g.unclone(s)).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED == 0
+        && crate::oblivion_magic::purchase::knows(g, s)
+    {
+        if let Some(pc) = g.player.oblivion.as_mut() {
+            pc.known_spells.retain(|&id| id != s);
+        }
+        g.extra.entry(r).or_default().removed_spells.push(s);
+    }
     if let Some(e) = g.extra.get_mut(&r) {
         e.spells.retain(|&x| x != s);
         e.dispelled.retain(|&x| x != s);
     }
     g.note_removed_base_spell(r, s);
+    if r == FormId::PLAYER_REF {
+        g.clear_headless_attributes(Some(s));
+    }
     g.dispel(r, ctx.inst, |e| e.source == s && e.worn.is_none());
     Ok(Value::Num(if g.data.sig(g.unclone(s)) == Some(*b"SPEL") { 1.0 } else { 0.0 }))
 }
@@ -162,7 +176,13 @@ pub fn dispel(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         .filter(|e| e.target == r && e.source == s && (!e.permanent || e.worn.is_some() || g.is_ability_effect(e)))
         .map(|e| e.id)
         .collect();
+    g.dispel_headless_charm(r, Some(s));
+    g.dispel_command(r, Some(s));
     g.dispel(r, ctx.inst, |e| drop_ids.contains(&e.id));
+    if r == FormId::PLAYER_REF {
+        g.clear_headless_attributes(Some(s));
+        g.dispel_headless_summon(Some(s));
+    }
     none()
 }
 
@@ -171,7 +191,13 @@ pub fn dispel(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
 /// and the player's added PerkToughness stayed; hypothesis for worn enchantments].
 pub fn dispel_all_spells(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let r = ctx.subject()?;
+    g.dispel_headless_charm(r, None);
+    g.dispel_command(r, None);
     g.dispel(r, ctx.inst, |e| !e.permanent);
+    if r == FormId::PLAYER_REF {
+        g.clear_headless_attributes(None);
+        g.dispel_headless_summon(None);
+    }
     none()
 }
 
@@ -184,7 +210,8 @@ pub fn is_spell_target(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Strin
     let r = ctx.subject()?;
     let s = a.form(0)?;
     g.sync_actor_effects(r);
-    yes(g.effects.iter().any(|e| e.target == r && e.source == s))
+    yes(g.effects.iter().any(|e| e.target == r && e.source == s)
+        || g.active_command(r).is_some_and(|row| row.source == s))
 }
 
 /// 1 while an effect with the given base effect is on the reference [documented:
@@ -195,7 +222,64 @@ pub fn has_magic_effect(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, Stri
     let r = ctx.subject()?;
     let m = a.form(0)?;
     g.sync_actor_effects(r);
-    yes(g.effects.iter().any(|e| e.target == r && e.effect == m))
+    if !g.is_oblivion() {
+        return yes(g.effects.iter().any(|e| e.target == r && e.effect == m));
+    }
+
+    // TES4 SCRO and CTDA operands name a winning MGEF. EFID and the
+    // player runtime identify the same record by its four-byte code.
+    // A typed record always takes precedence over packed effect bytes.
+    let id = match g.data.sig(m) {
+        Some(sig) if sig == *b"MGEF" => m,
+        Some(_) => return yes(false),
+        None => {
+            let code = m.0.to_le_bytes().map(|b| b.to_ascii_uppercase());
+            let Some(&id) = g.data.mgef_by_fourcc.get(&code) else {
+                return yes(false);
+            };
+            id
+        }
+    };
+    if g.data.form_flags.get(&id).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED
+        != 0
+    {
+        return yes(false);
+    }
+    if g.effects.iter().any(|e| e.target == r && e.effect == id)
+        || g.active_command(r).is_some_and(|row| row.effect == id)
+    {
+        return yes(true);
+    }
+    let Some(state) = g
+        .player
+        .oblivion_magic
+        .as_ref()
+        .filter(|_| r == FormId::PLAYER_REF)
+    else {
+        return yes(false);
+    };
+    yes(state
+        .active_effects
+        .iter()
+        .chain(&state.apparel_enchant_effects)
+        .any(|e| {
+            let code = e.effect_sig.map(|b| b.to_ascii_uppercase());
+            if g.data.mgef_by_fourcc.get(&code) != Some(&id) {
+                return false;
+            }
+            if e.permanent {
+                return true;
+            }
+            // A replacement summon can outlive the previous summon slot's
+            // generic spell timer. Only the currently bound source qualifies.
+            e.remaining_secs > 0.0
+                && (!crate::oblivion_magic::MgefKind::from_sig(code)
+                    .is_some_and(|kind| kind.is_summon())
+                    || state
+                        .active_summon
+                        .as_ref()
+                        .is_some_and(|s| s.source_spell == e.source && s.remaining_secs > 0.0))
+        }))
 }
 
 /// Seconds since the last effect update inside ScriptEffectUpdate, 0 elsewhere

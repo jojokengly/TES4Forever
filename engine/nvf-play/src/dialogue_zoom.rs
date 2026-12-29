@@ -399,6 +399,17 @@ impl DialogueZoom {
         self.want.is_some()
     }
 
+    /// World position of the active speaker's face (game coordinates), when zooming.
+    pub fn face_point(&self) -> Option<[f32; 3]> {
+        self.face
+    }
+
+    /// Clear camera eye override (game coordinates) chosen when wall avoidance pulled the
+    /// dialogue camera forward or to a clear corridor angle.
+    pub fn speaker_eye_pos(&self) -> Option<[f32; 3]> {
+        self.speaker_eye.map(|(eye, _)| eye)
+    }
+
     /// What looking around is multiplied by: the share of the unzoomed view's height the
     /// zoomed view has, 1 without a zoom [design: the sights' zoom has no such scale to
     /// follow].
@@ -465,20 +476,133 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
-// [design] Prefer a frontal close-up. Probe from the head past the lens so a wall
-// behind the desired position cannot leave the camera embedded in geometry.
-fn clear_eye(point: [f32; 3], yaw: f32, mut clear: impl FnMut([f32; 3], f32) -> bool) -> Option<([f32; 3], f32)> {
-    for offset in [0.0, 0.5, -0.5, 1.0, -1.0] {
-        let heading = yaw + offset;
-        let dir = crate::space::look_dir(heading, 0.0);
-        for d in [72.0, 56.0] {
-            if clear(dir, d + 6.0) {
-                let eye = [point[0] + dir[0] * d, point[1] + dir[1] * d, point[2]];
-                return Some((eye, heading + std::f32::consts::PI));
+// [design] Wall-collision avoidance for dialogue cameras.
+// Casts from the speaker's head/eyes outward (with lateral near-plane margin) AND checks
+// the incoming player sightline so a camera never sits inside/behind a dungeon wall or
+// corner. Returns `Some((clear_eye, look_heading))` only when the current `eye` is
+// obstructed or grazing a wall, pulling smoothly inward along the player's own sightline
+// first before fanning to clear corridor angles.
+pub fn resolve_dialogue_camera_clear(
+    point: [f32; 3],
+    eye: [f32; 3],
+    speaker_yaw: f32,
+    mut ray_hit: impl FnMut([f32; 3], [f32; 3], f32) -> Option<f32>,
+) -> Option<([f32; 3], f32)> {
+    const MIN_DIST: f32 = 24.0;
+    const MAX_DIST: f32 = 72.0;
+    const WALL_MARGIN: f32 = 10.0;
+    const LENS_RADIUS: f32 = 6.0;
+
+    let d = distance(eye, point);
+    if !d.is_finite() || d <= MIN_DIST {
+        return None;
+    }
+    let inv = 1.0 / d;
+    let to_speaker = [(point[0] - eye[0]) * inv, (point[1] - eye[1]) * inv, (point[2] - eye[2]) * inv];
+    let from_speaker = [-to_speaker[0], -to_speaker[1], -to_speaker[2]];
+
+    // Helper: closest static hit along `dir` from `point`, including ±LENS_RADIUS lateral
+    // rays so wall edges/corners cannot clip the camera near plane.
+    fn clear_distance(
+        ray_hit: &mut impl FnMut([f32; 3], [f32; 3], f32) -> Option<f32>,
+        point: [f32; 3],
+        dir: [f32; 3],
+        max_len: f32,
+    ) -> f32 {
+        let mut best = ray_hit(point, dir, max_len).unwrap_or(max_len);
+        let hlen = dir[0].hypot(dir[1]);
+        let right = if hlen > 1e-4 { [-dir[1] / hlen, dir[0] / hlen, 0.0] } else { [1.0, 0.0, 0.0] };
+        let offsets = [
+            [right[0] * LENS_RADIUS, right[1] * LENS_RADIUS, 0.0],
+            [-right[0] * LENS_RADIUS, -right[1] * LENS_RADIUS, 0.0],
+            [0.0, 0.0, LENS_RADIUS * 0.75],
+            [0.0, 0.0, -LENS_RADIUS * 0.75],
+        ];
+        for off in offsets {
+            let origin = [point[0] + off[0], point[1] + off[1], point[2] + off[2]];
+            if let Some(hit) = ray_hit(origin, dir, max_len) {
+                best = best.min(hit);
             }
         }
+        best
     }
-    None
+
+    let out_clear = clear_distance(&mut ray_hit, point, from_speaker, d + WALL_MARGIN);
+    let in_blocked = ray_hit(eye, to_speaker, d).is_some_and(|hit| los_hit_occludes_face(hit, d, 20.0));
+    let out_blocked = out_clear < d + WALL_MARGIN * 0.5;
+    if !in_blocked && !out_blocked {
+        return None;
+    }
+
+    // 1. Prefer pulling smoothly forward along the player's own sightline if >= MIN_DIST remains clear.
+    let pull_d = (out_clear - WALL_MARGIN).min(d);
+    if pull_d >= MIN_DIST {
+        let pulled = [
+            point[0] + from_speaker[0] * pull_d,
+            point[1] + from_speaker[1] * pull_d,
+            point[2] + from_speaker[2] * pull_d,
+        ];
+        let heading = to_speaker[0].atan2(to_speaker[1]);
+        return Some((pulled, heading));
+    }
+
+    // 2. Narrow corridor / wall directly behind player: fan around speaker front and pick the
+    // clearest unobstructed distance (preferring >= 42u frontal framing, else deepest >= MIN_DIST).
+    let mut best_fallback: Option<(f32, [f32; 3], f32)> = None;
+    for offset in [0.0, 0.35, -0.35, 0.70, -0.70, 1.05, -1.05, 1.45, -1.45, 2.0, -2.0] {
+        let heading = speaker_yaw + offset;
+        let dir = crate::space::look_dir(heading, 0.0);
+        let free = clear_distance(&mut ray_hit, point, dir, MAX_DIST + WALL_MARGIN);
+        let usable = (free - WALL_MARGIN).min(MAX_DIST);
+        if usable < MIN_DIST {
+            continue;
+        }
+        let candidate = [point[0] + dir[0] * usable, point[1] + dir[1] * usable, point[2]];
+        let look = heading + std::f32::consts::PI;
+        if usable >= 42.0 {
+            return Some((candidate, look));
+        }
+        if best_fallback.is_none_or(|(bd, _, _)| usable > bd) {
+            best_fallback = Some((usable, candidate, look));
+        }
+    }
+    best_fallback.map(|(_, pos, look)| (pos, look))
+}
+
+/// Physics ray filter for TES4 dialogue camera clearance: checks both static world
+/// geometry and living bystander actor capsules/hit volumes while excluding the player
+/// and the active speaker (plus trigger volumes and corpses) so a nearby NPC shoulder
+/// between camera and speaker triggers clean lateral/pull-in camera clearance without
+/// false self-occlusion from the speaker or player.
+pub(crate) fn dialogue_clear_ray_filter(phys: &PhysState, speaker: FormId) -> fnv_phys::Filter {
+    let mut exclude = Vec::with_capacity(6);
+    if let Some(c) = phys.player.as_ref() {
+        exclude.push(c.key());
+    }
+    for k in [
+        fnv_phys::Key::Character(FormId::PLAYER_REF.0),
+        fnv_phys::Key::Actor(FormId::PLAYER_REF.0),
+        fnv_phys::Key::Character(speaker.0),
+        fnv_phys::Key::Actor(speaker.0),
+    ] {
+        if !exclude.contains(&k) {
+            exclude.push(k);
+        }
+    }
+    if let Some(npc) = phys.npcs.get(&speaker.0) {
+        let k = npc.ch.key();
+        if !exclude.contains(&k) {
+            exclude.push(k);
+        }
+    }
+    let mut filter = fnv_phys::Filter {
+        exclude,
+        no_actors: false,
+        ..Default::default()
+    };
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::DEAD_BIP);
+    filter
 }
 
 /// What the zoom wants this frame, and the third-person camera's travel with it. Before
@@ -532,7 +656,7 @@ pub(crate) fn track(
     if let (Err(Some(why)), Some(c), Some(g)) = (&found, conv, game) {
         if zoom.told_none != Some(c.actor) {
             zoom.told_none = Some(c.actor);
-            info!("dialogue zoom: no zoom in the conversation with {}: {why}", g.data.name(c.actor));
+            crate::__nvf_fast_log_info!("dialogue zoom: no zoom in the conversation with {}: {why}", g.data.name(c.actor));
         }
     }
     let classic_firing = vats.as_deref().is_some_and(crate::vats_mode::VatsMode::classic_firing);
@@ -544,32 +668,29 @@ pub(crate) fn track(
     let mut said = None;
     let mut seen = None;
     zoom.speaker_eye = None;
-    let want = found.ok().and_then(|(actor, (point, from))| {
+    let want = found.ok().map(|(actor, (point, from))| {
         let eye = player.eye();
         let mut d = distance(eye, point);
-        // Check camera-to-speaker-head line of sight against static world geometry
-        // (tables, pillars, counters, walls) in Oblivion so inn conversations
-        // (e.g. Velus Hosidius, T113 P0 R20/R25/R29) do not zoom straight into an occluder.
+        // Check speaker-to-camera line of sight and near-plane wall/bystander clearance in
+        // Oblivion so conversations in narrow corridors, beside walls/pillars, or behind a
+        // nearby bystander NPC smoothly pull clear without clipping or shoulder occlusion.
         if nvf_assets::data::oblivion_game() && vats_target.is_none() && d > 24.0 {
-            let inv = 1.0 / d;
-            let dir = [(point[0] - eye[0]) * inv, (point[1] - eye[1]) * inv, (point[2] - eye[2]) * inv];
-            let filter = fnv_phys::Filter {
-                no_actors: true,
-                ..Default::default()
-            };
-            if let Some(hit) = phys.ray(eye, dir, d, filter) {
-                if los_hit_occludes_face(hit.distance, d, 20.0) {
-                    let yaw = sim.world.peek(actor).map(|r| r.rot[2]).or_else(|| sim.refs.get(actor).map(|r| r.rot[2]))?;
-                    let shot = clear_eye(point, yaw, |dir, len| {
-                        phys.ray(point, dir, len, fnv_phys::Filter { no_actors: true, ..Default::default() }).is_none()
-                    })?;
-                    if zoom.told_none != Some(actor) {
-                        zoom.told_none = Some(actor);
-                        info!("dialogue zoom: occluded at {:.0}/{d:.0}, clear speaker camera {:?}", hit.distance, shot.0);
-                    }
-                    d = distance(shot.0, point);
-                    zoom.speaker_eye = Some(shot);
+            let yaw = sim
+                .world
+                .peek(actor)
+                .map(|r| r.rot[2])
+                .or_else(|| sim.refs.get(actor).map(|r| r.rot[2]))
+                .unwrap_or(0.0);
+            let filter = dialogue_clear_ray_filter(&phys, actor);
+            if let Some(shot) = resolve_dialogue_camera_clear(point, eye, yaw, |orig, dir, len| {
+                phys.ray(orig, dir, len, filter.clone()).map(|h| h.distance)
+            }) {
+                if zoom.told_none != Some(actor) {
+                    zoom.told_none = Some(actor);
+                    crate::__nvf_fast_log_info!("dialogue zoom: wall pull-in from {d:.0}u -> {:.0}u, clear speaker camera {:?}", distance(shot.0, point), shot.0);
                 }
+                d = distance(shot.0, point);
+                zoom.speaker_eye = Some(shot);
             }
         }
         seen = Some(d);
@@ -606,7 +727,7 @@ pub(crate) fn track(
         };
         zoom.from_top = framing.from_top;
         said = Some((actor, from, framing, tall));
-        Some(framed_vfov(followed, framing.view_height).min(base))
+        framed_vfov(followed, framing.view_height).min(base)
     });
     if want.is_none() {
         zoom.framed = None;
@@ -636,7 +757,7 @@ pub(crate) fn track(
         let close = if control.own_third_person() { "; third person: the camera at the eye, no body" } else { "" };
         let close = if vats_target.is_some() { format!("{close}; a VATS target, framed whole") } else { close.to_string() };
         let size = tall.map_or_else(|| "a human-style actor".to_string(), |h| format!("drawn {h:.0} tall"));
-        info!(
+        crate::__nvf_fast_log_info!(
             "dialogue zoom: in on {} ({source}): {:.0} units, vertical {:.1}° to {:.1}°, over {IN_SECONDS:.2} s; view {:.0} units tall ({size}), the point {:.2} from its top{close}",
             g.data.name(actor),
             zoom.distance,
@@ -684,9 +805,9 @@ pub(crate) fn apply(
     }
     if let Some(back) = done.back {
         zoom.told_in = false;
-        info!("dialogue zoom: out from {:.0} units: the view is back at vertical {:.1}°, over {OUT_SECONDS:.2} s", zoom.distance, back.to_degrees());
+        crate::__nvf_fast_log_info!("dialogue zoom: out from {:.0} units: the view is back at vertical {:.1}°, over {OUT_SECONDS:.2} s", zoom.distance, back.to_degrees());
         if let Some(h) = zoom.held.take() {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "dialogue zoom: held while in: vertical {:.2}° to {:.2}° (a spread of {:.2}°), {} swings of {:.1}° or more; the point {:.0} to {:.0} units away",
                 h.fov.0.to_degrees(),
                 h.fov.1.to_degrees(),
@@ -1209,11 +1330,17 @@ mod tests {
     #[test]
     fn blocked_dialogue_checks_clearance_and_keeps_eye_height() {
         let head = [1.0, 2.0, 3.0];
-        assert_eq!(clear_eye(head, 0.0, |_, _| false), None);
-        let front = clear_eye(head, 0.0, |_, len| len < 70.0);
-        assert_eq!(front.map(|s| s.0), Some([1.0, 58.0, 3.0]));
-        let side = clear_eye(head, 0.0, |dir, _| dir[0] > 0.1);
-        assert!(side.is_some_and(|(eye, _)| eye[0] > head[0] && eye[2] == head[2]));
+        let eye = [1.0, 102.0, 3.0];
+        // Fully walled in at 15u: no clear >= 24u camera exists.
+        assert_eq!(resolve_dialogue_camera_clear(head, eye, 0.0, |_, _, _| Some(15.0)), None);
+        // Wall at 68u along +Y pulls camera smoothly to 58u (68 - 10 margin), preserving eye Z.
+        let front = resolve_dialogue_camera_clear(head, eye, 0.0, |_, _, _| Some(68.0));
+        assert_eq!(front.map(|s| s.0), Some([1.0, 60.0, 3.0]));
+        // Blocked directly along +Y (< 34u), clear to +X side -> fans cleanly to side at head Z.
+        let side = resolve_dialogue_camera_clear(head, eye, 0.0, |_, dir, _| {
+            if dir[0] > 0.1 { None } else { Some(18.0) }
+        });
+        assert!(side.is_some_and(|(p, _)| p[0] > head[0] && (p[2] - head[2]).abs() < 1e-4));
     }
 
     #[test]
@@ -1224,5 +1351,68 @@ mod tests {
         assert!(!los_hit_occludes_face(115.0, 120.0, 20.0));
         // Very close speaker (<= clearance) -> safe.
         assert!(!los_hit_occludes_face(10.0, 18.0, 20.0));
+    }
+
+    #[test]
+    fn dialogue_camera_clearance_avoids_bystander_actor_while_ignoring_speaker_and_player() {
+        const SPEAKER: u32 = 0x0010_0001;
+        const BYSTANDER: u32 = 0x0010_0002;
+        let mut phys = PhysState::default();
+        // Speaker stands at origin; face at z = 112.
+        phys.world.set_actor_volume(
+            SPEAKER,
+            fnv_phys::HitVolume {
+                feet: [0.0, 0.0, 0.0],
+                radius: 16.0,
+                height: 128.0,
+                dead: false,
+            },
+        );
+        // Player stands at y = 90 looking at speaker.
+        let head = [0.0, 0.0, 112.0];
+        let eye = [0.0, 90.0, 112.0];
+        let filter = dialogue_clear_ray_filter(&phys, FormId(SPEAKER));
+
+        // 1. With only the speaker's own volume present, the sightline is completely clear
+        //    (speaker's own capsule must not trigger false pull-in).
+        let clear = resolve_dialogue_camera_clear(head, eye, 0.0, |orig, dir, len| {
+            phys.ray(orig, dir, len, filter.clone()).map(|h| h.distance)
+        });
+        assert_eq!(clear, None, "speaker's own volume must be excluded from occlusion checks");
+
+        // 2. Place a living bystander NPC directly between speaker and player at y = 48.
+        phys.world.set_actor_volume(
+            BYSTANDER,
+            fnv_phys::HitVolume {
+                feet: [4.0, 48.0, 0.0],
+                radius: 18.0,
+                height: 128.0,
+                dead: false,
+            },
+        );
+        let cleared = resolve_dialogue_camera_clear(head, eye, 0.0, |orig, dir, len| {
+            phys.ray(orig, dir, len, filter.clone()).map(|h| h.distance)
+        })
+        .expect("bystander standing between speaker and camera must trigger clearance");
+        // Camera must have moved off the obstructed y = 90 spot (either pulled in front of
+        // the bystander or fanned cleanly laterally around them) and have clear LOS to face!
+        assert!(
+            distance(cleared.0, eye) > 10.0,
+            "camera must relocate off obstructed eye position: {:?}",
+            cleared
+        );
+        let to_head = [
+            head[0] - cleared.0[0],
+            head[1] - cleared.0[1],
+            head[2] - cleared.0[2],
+        ];
+        let new_dist = distance(cleared.0, head);
+        let dir = [to_head[0] / new_dist, to_head[1] / new_dist, to_head[2] / new_dist];
+        let residual = phys.ray(cleared.0, dir, new_dist, filter);
+        assert!(
+            residual.is_none(),
+            "relocated camera {:?} must have unobstructed sightline to speaker face, got {residual:?}",
+            cleared.0
+        );
     }
 }

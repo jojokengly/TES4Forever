@@ -587,7 +587,7 @@ fn sync(mut commands: Commands, mut flashlight: ResMut<Flashlight>, mut runtime:
 /// beam lights them at full strength [design].
 pub(crate) fn peer_light(commands: &mut Commands, id: u8, look: LightLook, place: Transform) -> Entity {
     let beam = FlashlightLook::from_wire(&look).beam([0; 3]);
-    info!(
+    crate::__nvf_fast_log_info!(
         "co-op: player {}'s flashlight light: {}, shadows {}, colour {:?}, range {:.0}, brightness {:.2}, cone {:.1}/{:.1} degrees",
         id + 1,
         beam.kind.name(),
@@ -610,7 +610,7 @@ pub(crate) fn peer_light(commands: &mut Commands, id: u8, look: LightLook, place
 
 /// The smoke scenario `flashlight-settings` reads this line.
 fn log_beam(beam: &Beam) {
-    info!(
+    crate::__nvf_fast_log_info!(
         "flashlight light: {}, shadows {}, colour {:?}, range {:.0}, brightness {:.2}, cone {:.1}/{:.1} degrees",
         beam.kind.name(),
         if beam.shadows { "on" } else { "off" },

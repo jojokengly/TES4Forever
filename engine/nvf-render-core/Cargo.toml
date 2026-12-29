@@ -1,0 +1,22 @@
+[package]
+name = "nvf-render-core"
+description = "NVForever: zero-coupling rendering, animation, pose, and diagnostic foundation modules extracted from nvforever"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+fnv-actor.workspace = true
+fnv-collide.workspace = true
+fnv-combat.workspace = true
+fnv-nif.workspace = true
+fnv-save.workspace = true
+fnv-sim.workspace = true
+fnv-vfs.workspace = true
+fnv-world.workspace = true
+half = "2"
+nvf-assets.workspace = true
+wgpu = { version = "30", default-features = false, features = ["vulkan"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

@@ -9,22 +9,22 @@ use fnv_game::data::GameData;
 use fnv_game::functions::console::ConsoleRequest;
 use fnv_game::game::{Game, GameConfig};
 use fnv_game::oblivion_chargen::{
-    activate_necro_altar_on_game, activate_necro_altar_soul_trap, apply_birthsign_menu,
-    apply_class_menu, apply_race_menu, execute_oblivion_console_command, handle_sewer_exit_choice,
-    is_shade_of_revenant_active, perform_alchemy, perform_barter, perform_enchanting,
+    apply_birthsign_menu,
+    apply_class_menu, apply_race_menu, execute_oblivion_console_command,
+    perform_alchemy, perform_barter, perform_enchanting,
     perform_recharge_gem, perform_recharge_varla, perform_repair_hammer, perform_service_recharge,
     perform_service_repair, perform_spellmaking, perform_training, pop_pending_oblivion_menu,
     AlchemyServiceError, BarterServiceOutcome, ChargenError, ClassSelection,
-    EnchantingServiceError, NecroAltarOutcome, OblivionMenuKind, RaceSelection,
-    RechargeServiceOutcome, RepairOutcome, SewerExitChoice, SewerExitOutcome,
+    EnchantingServiceError, OblivionMenuKind, RaceSelection,
+    RechargeServiceOutcome, RepairOutcome,
     SpellmakingServiceError, ACTI_ENCHANTING_ALTAR, ACTI_SPELLMAKING_ALTAR, APPA_ALEMBIC_TIERS,
     APPA_CALCINATOR_TIERS, APPA_MORTAR_APPRENTICE, APPA_MORTAR_CG, APPA_MORTAR_EXPERT,
     APPA_MORTAR_JOURNEYMAN, APPA_MORTAR_MASTER, APPA_MORTAR_NOVICE, APPA_MORTAR_TIERS,
-    APPA_RETORT_TIERS, CELL_DARK_FISSURE, CELL_DARK_FISSURE_EXT, CONT_NECRO_ALTAR,
-    DOOR_SEWER_EXIT_GATE, MG11_POST_ALTAR_STAGE, MG11_PRE_ALTAR_STAGE, MISC_LOCKPICK,
-    MISC_REPAIR_HAMMER, MISC_SKELETON_KEY, MISC_VARLA_STONE, MISC_WELKYND_STONE, MQ01_EXIT_STAGE,
-    QUEST_CHARACTERGEN, QUEST_MG11_NECRO_MOON, QUEST_MG_NECRO_ANCHORITES, QUEST_MQ01,
-    REFR_DARK_FISSURE_ALTAR, SHADE_OF_REVENANT_CYCLE_DAYS, SLGM_AZURAS_STAR, SLGM_BLACK_EMPTY,
+    APPA_RETORT_TIERS,
+    MISC_LOCKPICK,
+    MISC_REPAIR_HAMMER, MISC_SKELETON_KEY, MISC_VARLA_STONE, MISC_WELKYND_STONE,
+    QUEST_CHARACTERGEN, QUEST_MQ01,
+    SLGM_AZURAS_STAR, SLGM_BLACK_EMPTY,
     SLGM_BLACK_FILLED, SLGM_EMPTY_GRAND, SLGM_FILLED_GRAND,
 };
 use fnv_game::oblivion_magic::{
@@ -189,36 +189,15 @@ fn synthetic_plugin_bytes(tes4: bool) -> Vec<u8> {
     );
     push_grup(&mut out, b"NPC_", 0, tes4, &npc_body);
 
-    // QUST records for MQ01 (stage 88) and MG11NecroMoon (stages 50, 60)
-    let mut qust_body = Vec::new();
     if tes4 {
-        push_record(
-            &mut qust_body,
-            b"QUST",
-            QUEST_MQ01.0,
-            true,
-            &[
-                (b"EDID", b"MQ01\0"),
-                (b"DATA", &[1u8, 50u8]),
-                (b"INDX", &(MQ01_EXIT_STAGE as i16).to_le_bytes()),
-                (b"QSDT", &[0u8]),
-            ],
-        );
-        push_record(
-            &mut qust_body,
-            b"QUST",
-            QUEST_MG11_NECRO_MOON.0,
-            true,
-            &[
-                (b"EDID", b"MG11NecroMoon\0"),
-                (b"DATA", &[1u8, 50u8]),
-                (b"INDX", &(MG11_PRE_ALTAR_STAGE as i16).to_le_bytes()),
-                (b"QSDT", &[0u8]),
-                (b"INDX", &(MG11_POST_ALTAR_STAGE as i16).to_le_bytes()),
-                (b"QSDT", &[0u8]),
-            ],
-        );
-        push_grup(&mut out, b"QUST", 0, true, &qust_body);
+        let mut quests = Vec::new();
+        push_record(&mut quests, b"QUST", 0x78a1, true, &[
+            (b"EDID", b"GlassRoute\0"),
+            (b"DATA", &[1, 27]),
+            (b"INDX", &19i16.to_le_bytes()),
+            (b"QSDT", &[0]),
+        ]);
+        push_grup(&mut out, b"QUST", 0, true, &quests);
     }
 
     // CELL containing PLAYER_REF, Merchant ref, and Door ref
@@ -369,14 +348,6 @@ fn sample_magic_data() -> OblivionMagicData {
 fn empirical_oblivion_constants_match_audit() {
     assert_eq!(QUEST_CHARACTERGEN, FormId(0x0002_466E));
     assert_eq!(QUEST_MQ01, FormId(0x0001_E723));
-    assert_eq!(DOOR_SEWER_EXIT_GATE, FormId(0x0004_BED6));
-    assert_eq!(MQ01_EXIT_STAGE, 88);
-    assert_eq!(CONT_NECRO_ALTAR, FormId(0x0000_38AB));
-    assert_eq!(REFR_DARK_FISSURE_ALTAR, FormId(0x0003_36F5));
-    assert_eq!(CELL_DARK_FISSURE_EXT, FormId(0x0000_31D0));
-    assert_eq!(CELL_DARK_FISSURE, FormId(0x0001_4999));
-    assert_eq!(QUEST_MG11_NECRO_MOON, FormId(0x0003_6300));
-    assert_eq!(QUEST_MG_NECRO_ANCHORITES, FormId(0x0003_36FA));
     assert_eq!(SLGM_EMPTY_GRAND, FormId(0x0001_5B8E));
     assert_eq!(SLGM_FILLED_GRAND, FormId(0x0003_82DF));
     assert_eq!(SLGM_BLACK_EMPTY, FormId(0x0000_0192));
@@ -399,7 +370,6 @@ fn empirical_oblivion_constants_match_audit() {
     assert_eq!(APPA_ALEMBIC_TIERS.len(), 5);
     assert_eq!(APPA_CALCINATOR_TIERS.len(), 5);
     assert_eq!(APPA_RETORT_TIERS.len(), 5);
-    assert_eq!(SHADE_OF_REVENANT_CYCLE_DAYS, 8);
 }
 
 #[test]
@@ -413,10 +383,6 @@ fn fnv_zero_regression_guards_all_entry_points() {
     assert!(!game.is_oblivion());
     game.oblivion_scripts.menu_requests.push("RaceMenu".into());
     assert_eq!(pop_pending_oblivion_menu(&mut game), None);
-    assert_eq!(
-        handle_sewer_exit_choice(&mut game, SewerExitChoice::ExitSewers),
-        SewerExitOutcome::NotOblivion
-    );
     assert_eq!(
         apply_race_menu(
             &mut game,
@@ -521,23 +487,13 @@ fn fnv_zero_regression_guards_all_entry_points() {
         perform_service_recharge(&mut game, &mut charge, 500.0, 1.0),
         RechargeServiceOutcome::NotOblivion
     );
-
-    let (mut grand, mut black) = (1, 0);
-    assert_eq!(
-        activate_necro_altar_soul_trap(&mut game, true, &mut grand, &mut black),
-        NecroAltarOutcome::NotOblivion
-    );
-    assert_eq!(
-        activate_necro_altar_on_game(&mut game, true),
-        NecroAltarOutcome::NotOblivion
-    );
     assert_eq!(execute_oblivion_console_command(&mut game, "showracemenu"), None);
     assert_eq!(execute_oblivion_console_command(&mut game, "psb"), None);
     assert!(game.console_requests.is_empty());
 }
 
 #[test]
-fn menu_router_and_sewer_exit_choice() {
+fn menu_router_preserves_unrelated_requests() {
     let (data, forms, refs) = synthetic_game_data(true);
     let world = World::new(&forms, &refs, SimConfig::default());
     let mut game = make_game(&data, world);
@@ -575,35 +531,14 @@ fn menu_router_and_sewer_exit_choice() {
 
     // Non-menu entries survive pop_pending_oblivion_menu
     game.oblivion_scripts.menu_requests.push("ToggleMapMarkers:1".into());
-    assert_eq!(
-        handle_sewer_exit_choice(&mut game, SewerExitChoice::EditRace),
-        SewerExitOutcome::OpenedMenu(OblivionMenuKind::RaceMenu)
-    );
-    assert_eq!(
-        handle_sewer_exit_choice(&mut game, SewerExitChoice::EditBirthsign),
-        SewerExitOutcome::OpenedMenu(OblivionMenuKind::BirthsignMenu)
-    );
-    assert_eq!(
-        handle_sewer_exit_choice(&mut game, SewerExitChoice::EditClass),
-        SewerExitOutcome::OpenedMenu(OblivionMenuKind::ClassMenu)
-    );
+    for kind in [OblivionMenuKind::RaceMenu, OblivionMenuKind::BirthsignMenu, OblivionMenuKind::ClassMenu] {
+        assert!(fnv_game::oblivion_chargen::enqueue_oblivion_menu(&mut game, kind));
+    }
     assert_eq!(pop_pending_oblivion_menu(&mut game), Some(OblivionMenuKind::RaceMenu));
     assert_eq!(pop_pending_oblivion_menu(&mut game), Some(OblivionMenuKind::BirthsignMenu));
     assert_eq!(pop_pending_oblivion_menu(&mut game), Some(OblivionMenuKind::ClassMenu));
     assert_eq!(pop_pending_oblivion_menu(&mut game), None);
     assert_eq!(game.oblivion_scripts.menu_requests, vec!["ToggleMapMarkers:1"]);
-
-    // Exiting sewers sets MQ01 stage 88 and clears crime_gold
-    game.oblivion_scripts.crime_gold = 120;
-    assert_eq!(
-        handle_sewer_exit_choice(&mut game, SewerExitChoice::ExitSewers),
-        SewerExitOutcome::ExitedSewers {
-            stage: MQ01_EXIT_STAGE,
-            crime_gold_cleared: 120,
-        }
-    );
-    assert_eq!(game.oblivion_scripts.crime_gold, 0);
-    assert_eq!(game.quests.get(&QUEST_MQ01).map(|q| q.stage()), Some(MQ01_EXIT_STAGE));
 }
 
 #[test]
@@ -778,59 +713,6 @@ fn chargen_magicka_bonus_stacks_both_orders_and_preserves_effects() {
     let sb2 = game_b.player.oblivion.as_ref().expect("state B2");
     assert_eq!(sb2.magicka_bonus, 175.0);
     assert_eq!(sb2.max_magicka(), 275.0);
-}
-
-#[test]
-fn sewer_exit_refuses_when_set_stage_fails() {
-    // Minimal TES4 plugin with NO QUST MQ01 record so set_stage returns false.
-    let mut out = Vec::new();
-    let mut hedr = Vec::new();
-    hedr.extend_from_slice(&1.0f32.to_le_bytes());
-    hedr.extend_from_slice(&1i32.to_le_bytes());
-    hedr.extend_from_slice(&0x800u32.to_le_bytes());
-    let mut payload = Vec::new();
-    payload.extend_from_slice(b"HEDR");
-    payload.extend_from_slice(&(hedr.len() as u16).to_le_bytes());
-    payload.extend_from_slice(&hedr);
-    out.extend_from_slice(b"TES4");
-    out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
-    out.extend_from_slice(&1u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
-    out.extend_from_slice(&payload);
-    let mut cell_body = Vec::new();
-    push_record(&mut cell_body, b"CELL", TEST_CELL.0, true, &[(b"EDID", b"NoMq01Cell\0")]);
-    push_grup(&mut out, b"CELL", 0, true, &cell_body);
-
-    let plugin = Plugin::parse(&out, "Oblivion.esm".into()).expect("tes4");
-    let plugins = [plugin];
-    let lo = LoadOrder::new(&plugins).expect("load order");
-    let schema_dir = fnv_esm::schema::schema_dir_for(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas"),
-        fnv_esm::HeaderFormat::Tes4,
-    );
-    let schema = Schema::load_dir(&schema_dir).expect("schema");
-    let forms = FormStore::build(&lo, &schema);
-    let refs = RefTable::build(&lo, &schema);
-    let table = FunctionTable::builtin().expect("builtin fn table");
-    let functions: serde_json::Value =
-        serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).expect("functions json");
-    let data = GameData::build(&lo, &schema, table, &functions, &refs);
-    let mut game = make_game(&data, World::new(&forms, &refs, SimConfig::default()));
-    game.oblivion_scripts.crime_gold = 120;
-    game.oblivion_scripts.sewer_exit_review_open = true;
-
-    let outcome = handle_sewer_exit_choice(&mut game, SewerExitChoice::ExitSewers);
-    assert_eq!(
-        outcome,
-        SewerExitOutcome::StageFailed {
-            quest: QUEST_MQ01,
-            stage: MQ01_EXIT_STAGE,
-        }
-    );
-    assert_eq!(game.oblivion_scripts.crime_gold, 120);
-    assert!(game.oblivion_scripts.sewer_exit_review_open);
-    assert!(!game.quests.get(&QUEST_MQ01).is_some_and(|q| q.stages_done.contains(&MQ01_EXIT_STAGE)));
 }
 
 #[test]
@@ -1073,59 +955,6 @@ fn barter_training_repair_and_recharge_services() {
 }
 
 #[test]
-fn shade_of_revenant_and_dark_fissure_necro_altar() {
-    assert!(is_shade_of_revenant_active(0.0));
-    assert!(is_shade_of_revenant_active(0.5));
-    assert!(!is_shade_of_revenant_active(1.0));
-    assert!(!is_shade_of_revenant_active(7.9));
-    assert!(is_shade_of_revenant_active(8.0));
-    assert!(is_shade_of_revenant_active(16.2));
-    assert!(!is_shade_of_revenant_active(-1.0));
-    assert!(!is_shade_of_revenant_active(f32::NAN));
-
-    let (data, forms, refs) = synthetic_game_data(true);
-    let world = World::new(&forms, &refs, SimConfig::default());
-    let mut game = make_game(&data, world);
-    game.set_stage(QUEST_MG11_NECRO_MOON, MG11_PRE_ALTAR_STAGE);
-
-    let (mut grand, mut black) = (0u32, 0u32);
-    assert_eq!(
-        activate_necro_altar_soul_trap(&mut game, false, &mut grand, &mut black),
-        NecroAltarOutcome::ShadeNotActive
-    );
-    assert_eq!(
-        activate_necro_altar_soul_trap(&mut game, true, &mut grand, &mut black),
-        NecroAltarOutcome::NoEmptyGrandGem
-    );
-    grand = 2;
-    assert_eq!(
-        activate_necro_altar_soul_trap(&mut game, true, &mut grand, &mut black),
-        NecroAltarOutcome::Converted {
-            converted_count: 1,
-            quest_advanced_to: Some(MG11_POST_ALTAR_STAGE),
-        }
-    );
-    assert_eq!(grand, 1);
-    assert_eq!(black, 1);
-    assert_eq!(
-        game.quests.get(&QUEST_MG11_NECRO_MOON).map(|q| q.stage()),
-        Some(MG11_POST_ALTAR_STAGE)
-    );
-
-    // Inventory-backed conversion swaps SLGM_EMPTY_GRAND -> SLGM_BLACK_EMPTY
-    game.world.add_item(FormId::PLAYER_REF, SLGM_EMPTY_GRAND, 1).unwrap();
-    assert_eq!(
-        activate_necro_altar_on_game(&mut game, true),
-        NecroAltarOutcome::Converted {
-            converted_count: 1,
-            quest_advanced_to: None, // already past stage 50
-        }
-    );
-    assert_eq!(game.world.item_count(FormId::PLAYER_REF, SLGM_EMPTY_GRAND).unwrap(), 0);
-    assert_eq!(game.world.item_count(FormId::PLAYER_REF, SLGM_BLACK_EMPTY).unwrap(), 1);
-}
-
-#[test]
 fn oblivion_console_command_parity_dispatcher() {
     let (data, forms, refs) = synthetic_game_data(true);
     let world = World::new(&forms, &refs, SimConfig::default());
@@ -1152,8 +981,8 @@ fn oblivion_console_command_parity_dispatcher() {
     assert!(game.player.oblivion.as_ref().unwrap().known_spells.contains(&TEST_SPELL));
 
     // setstage
-    assert!(execute_oblivion_console_command(&mut game, "setstage MQ01 88").unwrap().is_ok());
-    assert_eq!(game.quests.get(&QUEST_MQ01).map(|q| q.stage()), Some(MQ01_EXIT_STAGE));
+    assert!(execute_oblivion_console_command(&mut game, "setstage GlassRoute 19").unwrap().is_ok());
+    assert_eq!(game.quests.get(&FormId(0x78a1)).map(|q| q.stage()), Some(19));
 
     // Menu commands
     for cmd in [

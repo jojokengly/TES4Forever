@@ -293,6 +293,8 @@ struct BlockKey {
 struct TerrainEntities {
     entities: Vec<Entity>,
     key: TerrainKey,
+    /// Actual generated cells in the published mesh, independent of the bake cache.
+    generated_mask: u16,
     /// Drawn: `Some(true)` generated, `Some(false)` the game's, `None` nothing (no file).
     drawn: Option<bool>,
 }
@@ -328,8 +330,8 @@ pub struct LodState {
     /// used by TES4 Oblivion `<wid>.<x>.<y>.32.nif` terrain LOD tiles across Tamriel (60),
     /// Shivering Isles, Oblivion realms, and Camoran Paradise.
     world_id: u32,
-    /// Cached VFS check: whether this Oblivion worldspace ships `<wid>.<x>.<y>.32.nif` tiles.
-    oblivion_tiles_checked: Option<bool>,
+    /// TES4 coarse tiles actually available for this world, in stable grid order.
+    oblivion_tiles: Option<Vec<Grid>>,
     /// The south-west cell of the world's LOD grid ([`grid_origin`]).
     origin: Grid,
     /// The camera's cell the drawn chunks were chosen for.
@@ -622,7 +624,7 @@ impl LodState {
             enabled,
             world_name: name,
             world_id: lod_wid & 0x00FF_FFFF,
-            oblivion_tiles_checked: None,
+            oblivion_tiles: None,
             origin: (0, 0),
             centre: None,
             chosen: Vec::new(),
@@ -686,8 +688,7 @@ impl LodState {
     }
 
     fn uses_oblivion_lod(&self) -> bool {
-        nvf_assets::data::oblivion_game()
-            && (self.oblivion_tiles_checked.unwrap_or(self.world_name == "tamriel"))
+        self.oblivion_tiles.as_ref().is_some_and(|tiles| !tiles.is_empty())
     }
 
     fn terrain_path(&self, (l, x, y): Chunk) -> String {
@@ -740,45 +741,229 @@ fn chunks_overlap((la, xa, ya): Chunk, (lb, xb, yb): Chunk) -> bool {
     xa < xb + lb && xb < xa + la && ya < yb + lb && yb < ya + la
 }
 
-/// Depth by which LOD vertices inside the loaded square are sunk (game units).
-const SINK: f32 = 2000.0;
-
 /// The loaded cells to cut out of a chunk: chunk-to-world transform, fully drawn cells.
 type Trim<'a> = (&'a Affine3A, &'a HashSet<Grid>);
 
+#[derive(Clone, Copy)]
+struct ClipVert {
+    world: Vec3,
+    uv: Vec2,
+}
+
+fn polygon_xy_area(poly: &[ClipVert]) -> f32 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut area2 = 0.0f32;
+    for i in 0..poly.len() {
+        let a = poly[i].world;
+        let b = poly[(i + 1) % poly.len()].world;
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    0.5 * area2.abs()
+}
+
+/// Split a convex polygon by an axis-aligned line (`axis = 0` for X, `1` for Y) at `cut`,
+/// returning `(below_or_on, above_or_on)` while linearly interpolating world Z and UV.
+fn split_polygon_axis(poly: &[ClipVert], axis: usize, cut: f32) -> (Vec<ClipVert>, Vec<ClipVert>) {
+    const EPS: f32 = 1e-3;
+    let coord = |v: &ClipVert| if axis == 0 { v.world.x } else { v.world.y };
+    let mut lo = Vec::new();
+    let mut hi = Vec::new();
+    let n = poly.len();
+    if n < 3 {
+        return (lo, hi);
+    }
+    for i in 0..n {
+        let a = poly[i];
+        let b = poly[(i + 1) % n];
+        let da = coord(&a) - cut;
+        let db = coord(&b) - cut;
+        if da <= EPS {
+            lo.push(a);
+        }
+        if da >= -EPS {
+            hi.push(a);
+        }
+        if (da < -EPS && db > EPS) || (da > EPS && db < -EPS) {
+            let t = ((cut - coord(&a)) / (coord(&b) - coord(&a))).clamp(0.0, 1.0);
+            let mut w = a.world.lerp(b.world, t);
+            if axis == 0 {
+                w.x = cut;
+            } else {
+                w.y = cut;
+            }
+            let mid = ClipVert { world: w, uv: a.uv.lerp(b.uv, t) };
+            lo.push(mid);
+            hi.push(mid);
+        }
+    }
+    (lo, hi)
+}
+
+/// Subtract the axis-aligned cell rectangle `[x0, x1] x [y0, y1]` from a convex polygon,
+/// pushing all non-degenerate exterior convex pieces onto `out`.
+fn subtract_cell_rect(
+    poly: Vec<ClipVert>,
+    x0: f32,
+    x1: f32,
+    y0: f32,
+    y1: f32,
+    out: &mut Vec<Vec<ClipVert>>,
+) {
+    let push_valid = |p: Vec<ClipVert>, out: &mut Vec<Vec<ClipVert>>| {
+        if p.len() >= 3 && polygon_xy_area(&p) > 1.0 {
+            out.push(p);
+        }
+    };
+    let (left, rem) = split_polygon_axis(&poly, 0, x0);
+    push_valid(left, out);
+    if rem.len() < 3 || polygon_xy_area(&rem) <= 1.0 {
+        return;
+    }
+    let (mid_x, right) = split_polygon_axis(&rem, 0, x1);
+    push_valid(right, out);
+    if mid_x.len() < 3 || polygon_xy_area(&mid_x) <= 1.0 {
+        return;
+    }
+    let (bottom, rem_y) = split_polygon_axis(&mid_x, 1, y0);
+    push_valid(bottom, out);
+    if rem_y.len() < 3 || polygon_xy_area(&rem_y) <= 1.0 {
+        return;
+    }
+    let (_inside_rect, top) = split_polygon_axis(&rem_y, 1, y1);
+    push_valid(top, out);
+}
+
 /// A drawable copy of a terrain chunk shape: up normals and east tangents so the
 /// model-space normal map shades it (module docs), or `None` for the untextured shape.
-/// With `trim`, the triangles that lie entirely inside the loaded cells are dropped and
-/// vertices inside them are sunk by [`SINK`], so the triangles crossing their edge slope
-/// down under the loaded terrain instead of poking through it. Open edges get skirts
-/// `skirt` deep (0: none).
+/// With `trim`, triangles overlapping loaded/generated cells in `full` are clipped cleanly
+/// along the exact cell cut boundaries (linearly interpolating Z and UVs rather than sinking
+/// straddling vertices downward), and open edges receive skirts `skirt` deep (0: none) hung
+/// from the unsunk boundary heights so steep mountain seams stay sealed.
 fn terrain_mesh(mesh: &Mesh, trim: Option<Trim>, skirt: f32) -> Option<Mesh> {
     let Some(VertexAttributeValues::Float32x3(pos)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else { return None };
-    mesh.attribute(Mesh::ATTRIBUTE_UV_0)?;
-    let mut idx: Vec<u32> = match mesh.indices()? {
+    let Some(VertexAttributeValues::Float32x2(uvs)) = mesh.attribute(Mesh::ATTRIBUTE_UV_0) else { return None };
+    if uvs.len() != pos.len() {
+        return None;
+    }
+    let raw_idx: Vec<u32> = match mesh.indices()? {
         Indices::U32(i) => i.clone(),
         Indices::U16(i) => i.iter().map(|&v| v as u32).collect(),
     };
-    let mut new_pos = pos.clone();
-    if let Some((to_world, full)) = trim {
+    let (mut new_pos, mut new_uv, mut idx, clipped) = if let Some((to_world, full)) = trim {
         let from_world = to_world.inverse();
-        let mut within = Vec::with_capacity(pos.len());
-        for (p, out) in pos.iter().zip(&mut new_pos) {
-            let w = to_world.transform_point3(Vec3::from_array(*p));
-            let i = inside(w, full);
-            within.push(i);
-            if i {
-                *out = from_world.transform_point3(w - Vec3::Z * SINK).to_array();
+        let world_pos: Vec<Vec3> = pos.iter().map(|p| to_world.transform_point3(Vec3::from_array(*p))).collect();
+        let within: Vec<bool> = world_pos.iter().map(|&w| inside(w, full)).collect();
+        let mut out_pos: Vec<[f32; 3]> = Vec::new();
+        let mut out_uv: Vec<[f32; 2]> = Vec::new();
+        let mut out_idx: Vec<u32> = Vec::new();
+        let mut weld: HashMap<(i64, i64, i64, i64, i64), u32> = HashMap::new();
+        let mut intern = |local: [f32; 3], uv: [f32; 2]| -> u32 {
+            let key = (
+                (local[0] * 16.0).round() as i64,
+                (local[1] * 16.0).round() as i64,
+                (local[2] * 16.0).round() as i64,
+                (uv[0] * 4096.0).round() as i64,
+                (uv[1] * 4096.0).round() as i64,
+            );
+            *weld.entry(key).or_insert_with(|| {
+                let id = out_pos.len() as u32;
+                out_pos.push(local);
+                out_uv.push(uv);
+                id
+            })
+        };
+        let mut overlapping_cells: Vec<Grid> = Vec::new();
+        for t in raw_idx.as_chunks::<3>().0 {
+            let (i0, i1, i2) = (t[0] as usize, t[1] as usize, t[2] as usize);
+            if i0 >= pos.len() || i1 >= pos.len() || i2 >= pos.len() {
+                continue;
+            }
+            let (w0, w1, w2) = (world_pos[i0], world_pos[i1], world_pos[i2]);
+            let min_x = w0.x.min(w1.x).min(w2.x);
+            let max_x = w0.x.max(w1.x).max(w2.x);
+            let min_y = w0.y.min(w1.y).min(w2.y);
+            let max_y = w0.y.max(w1.y).max(w2.y);
+            let gx0 = (min_x / CELL_SIZE).floor() as i32;
+            let gx1 = ((max_x - 1e-3).max(min_x) / CELL_SIZE).floor() as i32;
+            let gy0 = (min_y / CELL_SIZE).floor() as i32;
+            let gy1 = ((max_y - 1e-3).max(min_y) / CELL_SIZE).floor() as i32;
+
+            overlapping_cells.clear();
+            let mut all_cells_full = true;
+            for gy in gy0..=gy1 {
+                for gx in gx0..=gx1 {
+                    if full.contains(&(gx, gy)) {
+                        overlapping_cells.push((gx, gy));
+                    } else {
+                        all_cells_full = false;
+                    }
+                }
+            }
+            if overlapping_cells.is_empty() {
+                let a = intern(pos[i0], uvs[i0]);
+                let b = intern(pos[i1], uvs[i1]);
+                let c = intern(pos[i2], uvs[i2]);
+                if a != b && b != c && c != a {
+                    out_idx.extend_from_slice(&[a, b, c]);
+                }
+                continue;
+            }
+            if all_cells_full && within[i0] && within[i1] && within[i2] {
+                continue;
+            }
+            let mut polys = vec![vec![
+                ClipVert { world: w0, uv: Vec2::from_array(uvs[i0]) },
+                ClipVert { world: w1, uv: Vec2::from_array(uvs[i1]) },
+                ClipVert { world: w2, uv: Vec2::from_array(uvs[i2]) },
+            ]];
+            for &(gx, gy) in &overlapping_cells {
+                let x0 = gx as f32 * CELL_SIZE;
+                let x1 = x0 + CELL_SIZE;
+                let y0 = gy as f32 * CELL_SIZE;
+                let y1 = y0 + CELL_SIZE;
+                let mut next = Vec::with_capacity(polys.len());
+                for p in polys {
+                    subtract_cell_rect(p, x0, x1, y0, y1, &mut next);
+                }
+                polys = next;
+                if polys.is_empty() {
+                    break;
+                }
+            }
+            for poly in polys {
+                let mut ring: Vec<u32> = Vec::with_capacity(poly.len());
+                for v in poly {
+                    let local = from_world.transform_point3(v.world).to_array();
+                    let vid = intern(local, v.uv.to_array());
+                    if ring.last().copied() != Some(vid) {
+                        ring.push(vid);
+                    }
+                }
+                if ring.len() >= 2 && ring.first() == ring.last() {
+                    ring.pop();
+                }
+                for k in 1..ring.len().saturating_sub(1) {
+                    let (a, b, c) = (ring[0], ring[k], ring[k + 1]);
+                    if a != b && b != c && c != a {
+                        out_idx.extend_from_slice(&[a, b, c]);
+                    }
+                }
             }
         }
-        idx = idx.chunks(3).filter(|t| t.iter().any(|&v| !within[v as usize])).flatten().copied().collect();
-        if idx.is_empty() {
+        if out_idx.is_empty() {
             return None;
         }
-    }
+        (out_pos, out_uv, out_idx, true)
+    } else {
+        (pos.clone(), uvs.clone(), raw_idx, false)
+    };
     let mut out = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
-    for (id, values) in mesh.attributes() {
-        out.insert_attribute(*id, values.clone());
+    if !clipped {
+        for (id, values) in mesh.attributes() {
+            out.insert_attribute(*id, values.clone());
+        }
     }
     let first_skirt = new_pos.len();
     let mut copies: Vec<usize> = Vec::new();
@@ -787,19 +972,23 @@ fn terrain_mesh(mesh: &Mesh, trim: Option<Trim>, skirt: f32) -> Option<Mesh> {
             let (a2, b2) = ((new_pos.len()) as u32, (new_pos.len() + 1) as u32);
             for v in [a, b] {
                 let p = new_pos[v as usize];
+                let uv = new_uv[v as usize];
                 new_pos.push([p[0], p[1], p[2] - skirt]);
+                new_uv.push(uv);
                 copies.push(v as usize);
             }
             // Faces outwards: a → b runs with the mesh on the left (as lodgen.rs).
             idx.extend_from_slice(&[a, a2, b2, a, b2, b]);
         }
     }
-    if !copies.is_empty() {
+    if !clipped && !copies.is_empty() {
         // The hanging vertices repeat their edge vertex's attributes (UVs).
         let used: Vec<usize> = (0..first_skirt).chain(copies.iter().copied()).collect();
         for (id, values) in mesh.attributes() {
             out.insert_attribute(*id, gather(values, &used));
         }
+    } else if clipped {
+        out.insert_attribute(Mesh::ATTRIBUTE_UV_0, new_uv);
     }
     let n = new_pos.len();
     out.insert_attribute(Mesh::ATTRIBUTE_POSITION, new_pos);
@@ -982,12 +1171,14 @@ pub fn update_lod(
     world: Res<WorldData>,
     mut commands: Commands,
     drawn: crate::full_detail::DrawnCells,
+    land: Query<(&ChildOf, &crate::terrain::LandQuadrant, &Visibility)>,
     mut lod: ResMut<LodState>,
     root: Query<Entity, With<WorldRoot>>,
     camera: Query<&GlobalTransform, crate::fly::WorldCamera>,
     mut models: ModelCtx,
     pace: Res<crate::stream_pace::StreamPace>,
     mut contents: ResMut<BlockContents>,
+    mut quadrants: Local<HashMap<Entity, u8>>,
 ) {
     if !lod.enabled {
         return;
@@ -1003,11 +1194,11 @@ pub fn update_lod(
     poll_generated(&mut lod, &mut models);
     let gen_radius = lod.gen.as_ref().map_or(-1, |g| g.radius);
     let near_gen = move |&(x, y): &Grid| ((x - o.0).div_euclid(LEVEL) - centre_chunk.0).abs().max(((y - o.1).div_euclid(LEVEL) - centre_chunk.1).abs()) <= gen_radius;
-    if nvf_assets::data::oblivion_game() && lod.oblivion_tiles_checked.is_none() {
-        let wid = lod.world_id;
-        let has_tiles = lod.world_name == "tamriel"
-            || nvf_oblivion::landscape::world_has_lod_tiles(wid, |p| models.data.vfs.exists(p));
-        lod.oblivion_tiles_checked = Some(has_tiles);
+    if nvf_assets::data::oblivion_game() && lod.oblivion_tiles.is_none() {
+        let space = &world.index.worldspaces[&world.index.lod_world(world.world)];
+        lod.oblivion_tiles = Some(nvf_oblivion::landscape::lod_tile_origins(
+            lod.world_id, space.grid.keys().copied(), &models.data.vfs,
+        ));
     }
     let obl_lod = lod.uses_oblivion_lod();
     if lod.centre != Some(c) {
@@ -1015,7 +1206,7 @@ pub fn update_lod(
         let p = g.truncate();
         let s = lod.settings;
         lod.chosen = if obl_lod {
-            oblivion_lod::tiles(p, s.terrain_reach(), o, gen_radius)
+            oblivion_lod::tiles(p, s.terrain_reach(), o, gen_radius, lod.oblivion_tiles.as_deref().unwrap_or_default())
         } else {
             select_chunks(p, &s, o)
         };
@@ -1052,8 +1243,23 @@ pub fn update_lod(
     // drawn, per level-4 square.
     let full: HashSet<Grid> = drawn.full();
     if nvf_assets::data::oblivion_game() {
-        lod.vwd.update(&world, c, &full, &mut commands, root, &mut models);
+        let vwd_budget_ms = pace
+            .time(std::time::Duration::from_secs_f32(oblivion_lod::VWD_BUDGET_MS / 1000.0))
+            .as_secs_f32()
+            * 1000.0;
+        lod.vwd.update(&world, c, &full, &mut commands, root, &mut models, vwd_budget_ms);
     }
+    let full = if obl_lod {
+        quadrants.clear();
+        for (parent, q, visibility) in &land {
+            if *visibility != Visibility::Hidden {
+                *quadrants.entry(parent.parent()).or_default() |= 1 << q.0;
+            }
+        }
+        drawn.full_land(|e| quadrants.get(&e) == Some(&0b1111))
+    } else {
+        full
+    };
     let masks = block_masks(&drawn.cells(true), o);
     let mut changed = false;
     let started = std::time::Instant::now();
@@ -1062,12 +1268,14 @@ pub fn update_lod(
     let budget_ms = pace.time(std::time::Duration::from_secs_f32(REBUILD_BUDGET_MS / 1000.0)).as_secs_f32() * 1000.0;
     let over_budget = |rebuilt: usize| rebuilt > 0 && started.elapsed().as_secs_f32() * 1000.0 >= budget_ms;
     let chosen = std::mem::take(&mut lod.chosen);
-    let obl_tamriel = lod.uses_oblivion_lod();
     for &chunk in &chosen {
-        let tile_full = obl_tamriel.then(|| oblivion_lod::tile_cut(chunk, &full, lod.gen.as_ref())).flatten();
-        let active_full = tile_full.as_ref().unwrap_or(&full);
-        let mut cut: Vec<Grid> = active_full.iter().filter(|&&c| in_chunk(c, chunk)).copied().collect();
-        cut.sort_unstable();
+        let cut = if obl_lod {
+            oblivion_lod::tile_cut_vec(chunk, &full, &lod.terrain)
+        } else {
+            let mut cut: Vec<Grid> = full.iter().filter(|&&c| in_chunk(c, chunk)).copied().collect();
+            cut.sort_unstable();
+            cut
+        };
         let generated = chunk.0 == LEVEL
             && near_gen(&(chunk.1, chunk.2))
             && lod.gen.as_ref().is_some_and(|g| g.ready.contains_key(&(chunk.1, chunk.2)));
@@ -1075,6 +1283,8 @@ pub fn update_lod(
         if lod.terrain.get(&chunk).is_some_and(|t| t.key == key) {
             continue;
         }
+        let tile_full = obl_lod.then(|| oblivion_lod::tile_cut(chunk, &full, &lod.terrain)).flatten();
+        let active_full = tile_full.as_ref().unwrap_or(&full);
         // The game's chunk model is prepared on a worker thread, as object blocks' are
         // (below), and its diffuse textures must be in the image store (#3096); the old
         // chunk stays drawn until they are. A missing diffuse is drawn with the fallback
@@ -1110,7 +1320,14 @@ pub fn update_lod(
     // Drop the outgoing chunks whose area the chosen chunks now cover.
     if !lod.outgoing.is_empty() {
         let terrain = &lod.terrain;
-        let done: Vec<Chunk> = lod.outgoing.keys().copied().filter(|&o| covered(o, &chosen, |ch| terrain.contains_key(ch))).collect();
+        let done: Vec<Chunk> = lod.outgoing.iter().filter_map(|(&o, old)| {
+            let ready = covered(o, &chosen, |ch| {
+                let Some(replacement) = terrain.get(ch) else { return false };
+                !obl_lod || old.generated_mask == 0 || ch.0 != 32
+                    || oblivion_lod::restored(o, old.generated_mask, *ch, replacement, &full)
+            });
+            ready.then_some(o)
+        }).collect();
         for ch in done {
             if let Some(t) = lod.outgoing.remove(&ch) {
                 despawn_all(&mut commands, t.entities);
@@ -1297,7 +1514,7 @@ fn spawn_terrain(
 ) -> TerrainEntities {
     let (level, cx, cy) = chunk;
     let overlaps = !key.full.is_empty();
-    let mut out = TerrainEntities { entities: Vec::new(), key, drawn: None };
+    let mut out = TerrainEntities { entities: Vec::new(), key, generated_mask: 0, drawn: None };
     let generated = lod.gen.as_ref().filter(|_| out.key.generated);
     if let Some((gen, gc)) = generated.and_then(|g| g.ready.get(&(cx, cy)).map(|c| (g, c))) {
         let mesh = if overlaps {
@@ -1309,6 +1526,13 @@ fn spawn_terrain(
             gc.full.clone()
         };
         if let Some(m) = mesh {
+            if lod.uses_oblivion_lod() {
+                out.generated_mask = nvf_oblivion::landscape::generated_mask(
+                    gc.heights.iter().enumerate().map(|(i, h)| {
+                        h.is_some() && !out.key.full.contains(&chunk_cell((cx, cy), i))
+                    }),
+                );
+            }
             let t = Transform::from_translation(Vec3::new(cx as f32 * CELL_SIZE, cy as f32 * CELL_SIZE, 0.0));
             out.entities.push(spawn_entity(commands, root, m, gc.material.clone(), t, None));
         }
@@ -1368,14 +1592,14 @@ fn spawn_terrain(
                         || "no diffuse named".to_string(),
                         |raw| texture_failure(&models.textures.failures, &nvf_assets::texture::resolved_path(raw, |p| models.data.vfs.exists(p))),
                     );
-                    warn!("distant LOD: terrain chunk level {level} x{cx} y{cy} drawn with the fallback colour (shape {i} bound to {bound}): {missing}");
+                    crate::__nvf_fast_log_warn!("distant LOD: terrain chunk level {level} x{cx} y{cy} drawn with the fallback colour (shape {i} bound to {bound}): {missing}");
                 }
                 h
             }
             Diffuse::Loading => {
                 lod.surfaces.drawn_without_diffuse += 1;
                 if lod.unguarded.insert(chunk) {
-                    warn!("distant LOD: terrain chunk level {level} x{cx} y{cy} drawn without its diffuse texture (shape {i}, still loading)");
+                    crate::__nvf_fast_log_warn!("distant LOD: terrain chunk level {level} x{cx} y{cy} drawn without its diffuse texture (shape {i}, still loading)");
                 }
                 s.material.clone()
             }
@@ -1591,7 +1815,7 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
                 continue;
             }
             Err(e) => {
-                warn!("generated LOD x{} y{}: {e}", chunk.0, chunk.1);
+                crate::__nvf_fast_log_warn!("generated LOD x{} y{}: {e}", chunk.0, chunk.1);
                 gen.skip.insert(chunk);
                 continue;
             }
@@ -1613,7 +1837,7 @@ fn poll_generated(lod: &mut LodState, models: &mut ModelCtx) {
             })
         };
         let (Ok(d), Ok(n)) = (image(&baked.diffuse, true), image(&baked.normals, false)) else {
-            warn!("generated LOD x{} y{}: cannot upload its textures", chunk.0, chunk.1);
+            crate::__nvf_fast_log_warn!("generated LOD x{} y{}: cannot upload its textures", chunk.0, chunk.1);
             gen.skip.insert(chunk);
             continue;
         };
@@ -1953,6 +2177,76 @@ mod tests {
         let id = Affine3A::IDENTITY;
         let m = terrain_mesh(&quad(true), Some((&id, &square((0, 0), (0, 0)))), 0.0).unwrap();
         assert_eq!(m.indices().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn steep_straddling_mountain_triangle_clips_at_interpolated_height_without_sinking() {
+        // Steep 4096u mountain triangle straddling the x = 4 * CELL_SIZE (4-cell L4 chunk)
+        // boundary with dZ = 2000u: interior vertex at (3.5*S, 0.5*S, 3000) and exterior edge
+        // along x = 4.5*S at Z = 1000. Clipping must cut at x = 4.0*S with interpolated Z = 2000
+        // (zero -2000u sink) and hang its skirt directly from that unsunk boundary edge.
+        let s = CELL_SIZE;
+        let cut_x = 4.0 * s;
+        let mut src = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        src.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [3.5 * s, 0.5 * s, 3000.0],
+                [4.5 * s, 0.25 * s, 1000.0],
+                [4.5 * s, 0.75 * s, 1000.0],
+            ],
+        );
+        src.insert_attribute(Mesh::ATTRIBUTE_UV_0, vec![[0.0, 0.5], [1.0, 0.0], [1.0, 1.0]]);
+        src.insert_indices(Indices::U32(vec![0, 1, 2]));
+
+        let full = square((0, 0), (3, 3));
+        let id = Affine3A::IDENTITY;
+
+        // Without skirt: every surviving vertex lies at x >= cut_x with Z in [1000, 2000],
+        // and the cut edge sits at exact x == cut_x, Z == 2000 (never sunk by -2000u).
+        let clipped = terrain_mesh(&src, Some((&id, &full)), 0.0).expect("clipped mountain mesh");
+        let Some(VertexAttributeValues::Float32x3(pos)) = clipped.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        assert!(pos.iter().all(|p| p[0] >= cut_x - 1e-2), "no vertex may remain inside cut: {pos:?}");
+        assert!(
+            pos.iter().all(|p| p[2] >= 1000.0 - 1e-2 && p[2] <= 2000.0 + 1e-2),
+            "straddling mountain vertices must stay on interpolated slope [1000..2000]: {pos:?}"
+        );
+        let cut_verts: Vec<_> = pos.iter().filter(|p| (p[0] - cut_x).abs() < 1e-2).collect();
+        assert_eq!(cut_verts.len(), 2, "two boundary vertices along x = 4*CELL_SIZE: {pos:?}");
+        for v in cut_verts {
+            assert!((v[2] - 2000.0).abs() < 1.0, "interpolated boundary Z must be 2000, got {v:?}");
+        }
+
+        // With 4096u L32 skirt: skirt drops from the unsunk boundary edge (2000 -> -2096), sealing the gap.
+        let skirted = terrain_mesh(&src, Some((&id, &full)), 4096.0).expect("skirted mountain mesh");
+        let Some(VertexAttributeValues::Float32x3(spos)) = skirted.attribute(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+        let has_sealed_skirt = spos
+            .iter()
+            .any(|p| (p[0] - cut_x).abs() < 1e-2 && (p[2] - (2000.0 - 4096.0)).abs() < 1.0);
+        assert!(has_sealed_skirt, "skirt must hang from unsunk boundary Z=2000: {spos:?}");
+
+        // Coincident seam vertices with distinct UVs must NOT collapse during welding.
+        let mut uv_seam = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        uv_seam.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![
+                [4.0 * s, 0.25 * s, 1000.0],
+                [4.5 * s, 0.25 * s, 1000.0],
+                [4.5 * s, 0.75 * s, 1000.0],
+                [4.0 * s, 0.25 * s, 1000.0],
+                [4.5 * s, 0.75 * s, 1000.0],
+                [4.0 * s, 0.75 * s, 1000.0],
+            ],
+        );
+        uv_seam.insert_attribute(
+            Mesh::ATTRIBUTE_UV_0,
+            vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.5, 0.0], [1.0, 1.0], [0.5, 1.0]],
+        );
+        uv_seam.insert_indices(Indices::U32(vec![0, 1, 2, 3, 4, 5]));
+        let kept = terrain_mesh(&uv_seam, Some((&id, &full)), 0.0).expect("uv seam mesh");
+        let Some(VertexAttributeValues::Float32x2(kuv)) = kept.attribute(Mesh::ATTRIBUTE_UV_0) else { panic!() };
+        assert!(kuv.iter().any(|u| (u[0] - 0.0).abs() < 1e-3 && (u[1] - 0.0).abs() < 1e-3));
+        assert!(kuv.iter().any(|u| (u[0] - 0.5).abs() < 1e-3 && (u[1] - 0.0).abs() < 1e-3));
     }
 
     #[test]

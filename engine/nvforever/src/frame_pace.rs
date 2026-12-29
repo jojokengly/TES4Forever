@@ -295,7 +295,7 @@ fn pace_log(world: &mut World) {
     let frames = f64::from(log.frames);
     let [fsr, fg, fsr_frames, fg_frames] = [0, 1, 2, 3].map(|i| RECORDED[i].swap(0, Ordering::Relaxed));
     let micros = |nanos: u64, n: u64| nanos as f64 / 1e3 / n.max(1) as f64;
-    info!(
+    crate::__nvf_fast_log_info!(
         "frame pace: {:.1} fps; input to hand-off {:.2} ms a frame; the limiter waited {:.2} ms a frame ({:.2} of it for the presenter to catch up), {} the hand-off; recording FSR {:.0} us, frame generation {:.0} us a frame",
         frames / (now - since).as_secs_f64(),
         log.to_hand_off.as_secs_f64() * 1e3 / frames,
@@ -358,7 +358,7 @@ fn refresh_wayland_surface(
     let Ok((mut surface, handle)) = extracted.single_mut() else { return };
     if matches!(window.mode, WindowMode::BorderlessFullscreen(_)) && matches!(handle.get_window_handle(), wgpu::rwh::RawWindowHandle::Wayland(_)) {
         surface.present_mode_changed = true;
-        info!("frame pace: refreshing the Wayland surface after handoff ({:?})", surface.present_mode);
+        crate::__nvf_fast_log_info!("frame pace: refreshing the Wayland surface after handoff ({:?})", surface.present_mode);
     }
 }
 
@@ -521,14 +521,14 @@ fn apply_vsync(pace: Res<FramePace>, dlssg: Option<Res<crate::frame_gen::DlssgRe
     let why = if pace.sync == DisplaySync::Variable && dlssg { " (variable refresh with DLSS Frame Generation: its frames held under the refresh rate by the cap)" } else { "" };
     let on_off = if vsync { "on" } else { "off" };
     match (was, step) {
-        (PresentStep::Idle | PresentStep::Refused, PresentStep::Leaving { .. }) => info!("frame pace: vsync {on_off} asked in exclusive full screen: borderless full screen while the present mode changes, then exclusive again (#7875)"),
-        (PresentStep::Leaving { .. }, PresentStep::Refused) => warn!("frame pace: the window did not leave exclusive full screen in {LEAVE_FRAMES} frames; the present mode stays {:?} (vsync {})", w.present_mode, if on_off == "on" { "off" } else { "on" }),
-        (PresentStep::Changed { .. }, PresentStep::Idle) => info!("frame pace: present mode changed; back to exclusive full screen"),
+        (PresentStep::Idle | PresentStep::Refused, PresentStep::Leaving { .. }) => crate::__nvf_fast_log_info!("frame pace: vsync {on_off} asked in exclusive full screen: borderless full screen while the present mode changes, then exclusive again (#7875)"),
+        (PresentStep::Leaving { .. }, PresentStep::Refused) => crate::__nvf_fast_log_warn!("frame pace: the window did not leave exclusive full screen in {LEAVE_FRAMES} frames; the present mode stays {:?} (vsync {})", w.present_mode, if on_off == "on" { "off" } else { "on" }),
+        (PresentStep::Changed { .. }, PresentStep::Idle) => crate::__nvf_fast_log_info!("frame pace: present mode changed; back to exclusive full screen"),
         _ => {}
     }
     if action.apply && change {
         w.present_mode = mode;
-        info!("frame pace: vsync {on_off}{why}");
+        crate::__nvf_fast_log_info!("frame pace: vsync {on_off}{why}");
     }
     if let Some(mut s) = step_down {
         s.set_if_neq(crate::window_mode::ExclusiveStepDown(action.step_down));
@@ -561,9 +561,9 @@ fn watch_refresh(pace: Res<FramePace>, dlssg: Option<Res<crate::frame_gen::Dlssg
     }
     let hz = |m: u32| format!("{:.0}", f64::from(m) / 1000.0);
     match (millihertz, vrr) {
-        (Some(m), c) if c > 0 => info!("frame pace: variable refresh, at most {c} fps (the monitor's {} Hz), vsync {}", hz(m), if vsync { "on" } else { "off for DLSS Frame Generation, the cap through Reflex" }),
-        (Some(m), _) => warn!("frame pace: variable refresh, the monitor's {} Hz is too slow to cap under; {}", hz(m), if vsync { "vsync only" } else { "vsync off for DLSS Frame Generation, no cap" }),
-        (None, _) => warn!("frame pace: variable refresh, the monitor's refresh rate is not known; {}, no cap", if vsync { "vsync only" } else { "vsync off for DLSS Frame Generation" }),
+        (Some(m), c) if c > 0 => crate::__nvf_fast_log_info!("frame pace: variable refresh, at most {c} fps (the monitor's {} Hz), vsync {}", hz(m), if vsync { "on" } else { "off for DLSS Frame Generation, the cap through Reflex" }),
+        (Some(m), _) => crate::__nvf_fast_log_warn!("frame pace: variable refresh, the monitor's {} Hz is too slow to cap under; {}", hz(m), if vsync { "vsync only" } else { "vsync off for DLSS Frame Generation, no cap" }),
+        (None, _) => crate::__nvf_fast_log_warn!("frame pace: variable refresh, the monitor's refresh rate is not known; {}, no cap", if vsync { "vsync only" } else { "vsync off for DLSS Frame Generation" }),
     }
 }
 
@@ -723,7 +723,7 @@ fn log_present_modes(window: Query<&SurfaceData, With<PrimaryWindow>>, adapter: 
     *done = true;
     let modes = surface.supported_present_modes(&adapter);
     let backend = adapter.get_info().backend;
-    info!("frame pace: the surface ({backend:?}) supports present modes {modes:?}; vsync presents as {:?}, vsync off as {:?}", vsync_mode(&modes), no_vsync_mode(&modes));
+    crate::__nvf_fast_log_info!("frame pace: the surface ({backend:?}) supports present modes {modes:?}; vsync presents as {:?}, vsync off as {:?}", vsync_mode(&modes), no_vsync_mode(&modes));
 }
 
 #[cfg(not(target_vendor = "apple"))]
@@ -739,14 +739,14 @@ fn log_present_modes(windows: Query<(&ExtractedWindow, &RawHandleWrapper)>, inst
     let surface = match unsafe { instance.create_surface_unsafe(target) } {
         Ok(s) => s,
         Err(e) => {
-            warn!("frame pace: the window's present modes not read: {e}");
+            crate::__nvf_fast_log_warn!("frame pace: the window's present modes not read: {e}");
             return;
         }
     };
     let caps = surface.get_capabilities(&adapter);
     drop(surface);
     let backend = adapter.get_info().backend;
-    info!("frame pace: the surface ({backend:?}) supports present modes {:?}; vsync presents as {:?}, vsync off as {:?}", caps.present_modes, vsync_mode(&caps.present_modes), no_vsync_mode(&caps.present_modes));
+    crate::__nvf_fast_log_info!("frame pace: the surface ({backend:?}) supports present modes {:?}; vsync presents as {:?}, vsync off as {:?}", caps.present_modes, vsync_mode(&caps.present_modes), no_vsync_mode(&caps.present_modes));
 }
 
 #[cfg(test)]

@@ -50,7 +50,7 @@ fn trace_bodies(time: Res<Time>, mut last: Local<f32>, cams: Query<(&Camera, &Gl
         line += &format!(" [{:08X} base {:08X} {kind}{} at ({:.0}, {:.0}, {:.0})]", rig.reference, rig.base, if seen.get() { "" } else { " hidden" }, g[0], g[1], g[2]);
     }
     let e = nvf_play::space::to_game(eye);
-    info!("bodies trace: eye ({:.0}, {:.0}, {:.0}):{line}", e[0], e[1], e[2]);
+    crate::__nvf_fast_log_info!("bodies trace: eye ({:.0}, {:.0}, {:.0}):{line}", e[0], e[1], e[2]);
 }
 
 /// The heads of the mates in this place, by reference, from `head` (game space).
@@ -65,7 +65,7 @@ fn track(mates: Option<Res<SocialMates>>, rigs: Query<&ActorRig>, globals: Query
     let twice: Vec<(u32, usize)> = mates.mates.iter().filter(|m| m.here && !m.lost).map(|m| (m.reference, rigs.iter().filter(|r| r.reference == m.reference).count())).filter(|(_, n)| *n > 1).collect();
     if *doubled != twice {
         for (r, n) in &twice {
-            warn!("mate heads: {n} bodies drawn for player reference {r:08X}");
+            crate::__nvf_fast_log_warn!("mate heads: {n} bodies drawn for player reference {r:08X}");
         }
         *doubled = twice;
     }

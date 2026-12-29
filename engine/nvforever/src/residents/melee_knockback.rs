@@ -246,9 +246,9 @@ fn keep_ai_off(core: &Core, game: &mut Game, phys: &PhysState, target: FormId, o
         match ai_off(game, actor) {
             Ok(()) => {
                 *others += 1;
-                info!("melee knockback aid: AI off on nearby actor {:08X} ({others} so far)", actor.0);
+                crate::__nvf_fast_log_info!("melee knockback aid: AI off on nearby actor {:08X} ({others} so far)", actor.0);
             }
-            Err(e) => warn!("melee knockback aid: nearby actor {:08X}: {e}", actor.0),
+            Err(e) => crate::__nvf_fast_log_warn!("melee knockback aid: nearby actor {:08X}: {e}", actor.0),
         }
     }
 }
@@ -289,7 +289,7 @@ pub(crate) fn arrange(mut res: ResMut<Residents>, mut aid: ResMut<MeleeKnockback
                 aid.fail(&e);
                 return;
             }
-            info!("melee knockback aid: AI off on the target {:08X}", target.0);
+            crate::__nvf_fast_log_info!("melee knockback aid: AI off on the target {:08X}", target.0);
             setup.target_off = true;
         }
         if !aid.waiting() {
@@ -342,7 +342,7 @@ pub(crate) fn arrange(mut res: ResMut<Residents>, mut aid: ResMut<MeleeKnockback
                 aid.fail("the target is gone after its MoveTo");
                 return;
             };
-            info!("melee knockback aid: the one MoveTo of {:08X}, to ({:.1}, {:.1}, {:.1})", target.0, pos[0], pos[1], pos[2]);
+            crate::__nvf_fast_log_info!("melee knockback aid: the one MoveTo of {:08X}, to ({:.1}, {:.1}, {:.1})", target.0, pos[0], pos[1], pos[2]);
             setup.put_at = Some(pos);
             aid.arranged = Err("the MoveTo to take effect");
             return;
@@ -350,7 +350,7 @@ pub(crate) fn arrange(mut res: ResMut<Residents>, mut aid: ResMut<MeleeKnockback
         match standing_ready(core, game, phys, target, put_at) {
             Ok(feet) if setup.target.seconds(feet, now) >= SETTLE_SECONDS => {
                 if setup.ready_at.is_none() {
-                    info!("melee knockback aid: target {:08X} in place at ({:.1}, {:.1}, {:.1}), the way behind it clear, {} other actors' AI off", target.0, feet[0], feet[1], feet[2], setup.others);
+                    crate::__nvf_fast_log_info!("melee knockback aid: target {:08X} in place at ({:.1}, {:.1}, {:.1}), the way behind it clear, {} other actors' AI off", target.0, feet[0], feet[1], feet[2], setup.others);
                 }
                 setup.ready_at = Some(feet);
                 aid.arranged = Ok(());

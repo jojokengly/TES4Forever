@@ -74,7 +74,7 @@ pub(crate) fn prepare(
         let path = meshes_path(&request.path);
         if !ctx.clip_ready(&path) { continue; }
         let Some(clip) = ctx.clip(&path) else {
-            if told.insert(request.serial) { warn!("script sequence: {:?} could not load; not rendered", request.path); }
+            if told.insert(request.serial) { crate::__nvf_fast_log_warn!("script sequence: {:?} could not load; not rendered", request.path); }
             g.anim_paths.sequences.remove(&(FormId::PLAYER_REF, request.first, request.path.replace('/', "\\").to_ascii_lowercase()));
             if let Some(paths) = g.anim_paths.played.get_mut(&FormId::PLAYER_REF) {
                 paths.retain(|p| !p.eq_ignore_ascii_case(&request.path));
@@ -106,7 +106,7 @@ pub(crate) fn prepare(
             weight:weight.clamp(0.0,1.0) as f32, fade_in:request.ease_in.unwrap_or(keys.blend_in),
             additive, request, clip };
         if told.insert(sample.request.serial) {
-            info!("script sequence: player {} {:?}, priority {}, weight {}, {} tracks", if sample.request.first {"first"} else {"third"}, sample.request.path, sample.request.priority, sample.weight, sample.clip.tracks.len());
+            crate::__nvf_fast_log_info!("script sequence: player {} {:?}, priority {}, weight {}, {} tracks", if sample.request.first {"first"} else {"third"}, sample.request.path, sample.request.priority, sample.weight, sample.clip.tracks.len());
         }
         if sample.request.first { samples.first.push(sample); } else { samples.third.push(sample); }
     }

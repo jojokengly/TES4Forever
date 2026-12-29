@@ -672,7 +672,7 @@ fn reset_when_off(
     // A contest on is ended here: the screen closed, the lock let go, this player's own stake back.
     if let Some(a) = coop.active.take() {
         give_caps(&mut sim, a.taken);
-        info!("drink coop: the extra co-op games went off: the contest ends here, {} caps given back", a.taken);
+        crate::__nvf_fast_log_info!("drink coop: the extra co-op games went off: the contest ends here, {} caps given back", a.taken);
         screen.0 = None;
         if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
             rt.game.other.alt_locks.remove(crate::drink_contest::LOCK_KEY);
@@ -696,7 +696,7 @@ fn open_page(
 ) {
     for a in activated.read() {
         if !extra_games::enabled(extra.as_deref()) {
-            info!("drink coop: the bottle {:08X} is used with the extra co-op games off: nothing opens", a.bottle);
+            crate::__nvf_fast_log_info!("drink coop: the bottle {:08X} is used with the extra co-op games off: nothing opens", a.bottle);
             continue;
         }
         if page.0.is_some() || screen.0.is_some() || coop.busy() || coop.invited.is_some() || world.as_deref().is_some_and(|w| w.at.is_some()) || *state.get() != PlayState::Playing {
@@ -716,7 +716,7 @@ fn open_page(
                 }
             }
         }
-        info!("drink coop: the stake page opens at the bottle {:08X}: {} caps, {}", a.bottle, funds, if coop_on { format!("{} other player(s) in the session", session.len()) } else { format!("{} NPC(s) to drink with", npcs.len()) });
+        crate::__nvf_fast_log_info!("drink coop: the stake page opens at the bottle {:08X}: {} caps, {}", a.bottle, funds, if coop_on { format!("{} other player(s) in the session", session.len()) } else { format!("{} NPC(s) to drink with", npcs.len()) });
         page.0 = Some(Page { bottle: a.bottle, stake: Stake::new(true, funds, session.iter().copied()), coop: coop_on, npcs, wish: None });
         coop.in_menu = true;
         next.set(PlayState::Menu);
@@ -764,7 +764,7 @@ fn page_apply(
         next.set(PlayState::Playing);
     }
     if wish == Wish::Back {
-        info!("drink coop: the stake page is closed");
+        crate::__nvf_fast_log_info!("drink coop: the stake page is closed");
         return;
     }
     let stake = p.stake.mine.min(p.stake.max()).min(STAKE_MAX);
@@ -775,7 +775,7 @@ fn page_apply(
         let nonce = nonce_for(me, coop.counter);
         let expect = others(&tables);
         tables.send(game::EVERYONE, game::DRINK, Msg::Invite { nonce, bottle: p.bottle, stake }.encode());
-        info!("drink coop: invitation {nonce:04X} sent to {} player(s): stake {stake} caps", expect.len());
+        crate::__nvf_fast_log_info!("drink coop: invitation {nonce:04X} sent to {} player(s): stake {stake} caps", expect.len());
         coop.lobby = Some(Lobby { nonce, bottle: p.bottle, stake, expect, yes: Vec::new(), no: Vec::new(), opened: now });
         return;
     }
@@ -787,7 +787,7 @@ fn page_apply(
     }
     let taken = take_caps(&mut sim, stake);
     let seed = now_seed();
-    info!("drink coop: a lone contest at {:08X} against {} NPC(s), stake {taken} caps, seed {seed}", p.bottle, drinkers.len() - 1);
+    crate::__nvf_fast_log_info!("drink coop: a lone contest at {:08X} against {} NPC(s), stake {taken} caps, seed {seed}", p.bottle, drinkers.len() - 1);
     coop.active = Some(Active::new(0, p.bottle, 0, Vec::new(), taken, true));
     *link = DrinkLink::default();
     starts.write(DrinkStart { bottle: p.bottle, drinkers, seed, stake });
@@ -802,7 +802,7 @@ fn begin(coop: &mut DrinkCoop, link: &mut DrinkLink, starts: &mut MessageWriter<
     let Some(slot) = ids.iter().position(|&i| i == me) else { return false };
     let list: Vec<Drinker> = drinkers.iter().map(|&(id, endurance)| Drinker { who: Who::Player(id), name: tables.name(id), endurance }).collect();
     let taken = take_caps(sim, *stake);
-    info!("drink coop: contest {nonce:04X} starts at {bottle:08X}: {} drinker(s), this player's slot {slot}, stake {taken} caps, {}", ids.len(), if leader == me { "deciding" } else { "following" });
+    crate::__nvf_fast_log_info!("drink coop: contest {nonce:04X} starts at {bottle:08X}: {} drinker(s), this player's slot {slot}, stake {taken} caps, {}", ids.len(), if leader == me { "deciding" } else { "following" });
     let n = ids.len();
     coop.active = Some(Active::new(*nonce, *bottle, leader, ids, taken, leader == me));
     *link = DrinkLink { on: true, authority: leader == me, local: Some(slot), steer: vec![None; n], ..default() };
@@ -832,7 +832,7 @@ fn hear(
     let now = time.elapsed_secs();
     if let Some(i) = coop.invited.as_ref() {
         if invite_stale(i.answered, i.since, now, tables.names.contains_key(&i.leader)) {
-            info!("drink coop: the invitation {:04X} is dead (its inviter left or never started it)", i.nonce);
+            crate::__nvf_fast_log_info!("drink coop: the invitation {:04X} is dead (its inviter left or never started it)", i.nonce);
             coop.invited = None;
         }
     }
@@ -849,14 +849,14 @@ fn hear(
                 let endurance = endurance_of(&mut script, &mut sim);
                 let for_caps = tables.host && from != HOST_ID && stake > 0;
                 if busy || !near || caps < stake || for_caps {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "drink coop: invitation {nonce:04X} from {}: declined ({})",
                         tables.name(from),
                         if for_caps { "only the host leads a contest for caps" } else if busy { "busy" } else if !near { "not near the bottle" } else { "cannot cover the stake" }
                     );
                     tables.send(u32::from(from), game::DRINK, Msg::Answer { nonce, yes: false, caps, endurance }.encode());
                 } else {
-                    info!("drink coop: invitation {nonce:04X} from {}: stake {stake} caps", tables.name(from));
+                    crate::__nvf_fast_log_info!("drink coop: invitation {nonce:04X} from {}: stake {stake} caps", tables.name(from));
                     coop.invited = Some(Invited { nonce, leader: from, stake, since: now, answered: None });
                 }
             }
@@ -865,7 +865,7 @@ fn hear(
                 if l.yes.iter().any(|y| y.0 == from) || l.no.contains(&from) {
                     continue;
                 }
-                info!("drink coop: {} answers {}", tables.name(from), if yes { "yes" } else { "no" });
+                crate::__nvf_fast_log_info!("drink coop: {} answers {}", tables.name(from), if yes { "yes" } else { "no" });
                 if yes {
                     l.yes.push((from, endurance.clamp(1, 10)));
                 } else {
@@ -877,11 +877,11 @@ fn hear(
                 if ok && coop.active.is_none() {
                     coop.invited = None;
                     if at_table {
-                        info!("drink coop: contest {nonce:04X}: already at a contest, takes no part");
+                        crate::__nvf_fast_log_info!("drink coop: contest {nonce:04X}: already at a contest, takes no part");
                         tables.send(u32::from(from), game::DRINK, Msg::Leave { nonce }.encode());
                     } else if caps_of(&mut sim) < stake {
                         // The caps went since the yes: no part in it, no stake taken.
-                        info!("drink coop: contest {nonce:04X}: this player can no longer cover the stake, takes no part");
+                        crate::__nvf_fast_log_info!("drink coop: contest {nonce:04X}: this player can no longer cover the stake, takes no part");
                         tables.send(u32::from(from), game::DRINK, Msg::Leave { nonce }.encode());
                     } else {
                         begin(&mut coop, &mut link, &mut starts, &mut sim, &tables, me, from, &m);
@@ -890,7 +890,7 @@ fn hear(
             }
             Msg::Cancel { nonce } => {
                 if coop.invited.as_ref().is_some_and(|i| i.nonce == nonce && i.leader == from) {
-                    info!("drink coop: the invitation {nonce:04X} was called off");
+                    crate::__nvf_fast_log_info!("drink coop: the invitation {nonce:04X} was called off");
                     coop.invited = None;
                 }
             }
@@ -947,7 +947,7 @@ fn lobby_tick(
     let Some(l) = coop.lobby.take() else { return };
     if caps_of(&mut sim) < l.stake {
         tables.send(game::EVERYONE, game::DRINK, Msg::Cancel { nonce: l.nonce }.encode());
-        info!("drink coop: the leader's caps no longer cover the stake: invitation {:04X} called off", l.nonce);
+        crate::__nvf_fast_log_info!("drink coop: the leader's caps no longer cover the stake: invitation {:04X} called off", l.nonce);
         return;
     }
     let mut yes: Vec<(u8, u8)> = l.yes.into_iter().filter(|y| tables.names.contains_key(&y.0)).collect();
@@ -956,7 +956,7 @@ fn lobby_tick(
     let endurance = endurance_of(&mut script, &mut sim);
     if yes.is_empty() {
         tables.send(game::EVERYONE, game::DRINK, Msg::Cancel { nonce: l.nonce }.encode());
-        info!("drink coop: nobody joined invitation {:04X}: the contest is against the NPCs", l.nonce);
+        crate::__nvf_fast_log_info!("drink coop: nobody joined invitation {:04X}: the contest is against the NPCs", l.nonce);
         // The lone player's contest, as the page would start it.
         let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
         let me_pos = sim.world.peek(FormId::PLAYER_REF).map_or([0.0; 3], |s| s.pos);
@@ -966,11 +966,11 @@ fn lobby_tick(
             drinkers.push(npc_drinker(rt, &mut sim, r));
         }
         if drinkers.len() < 2 {
-            info!("drink coop: nobody to drink with either: the contest is off");
+            crate::__nvf_fast_log_info!("drink coop: nobody to drink with either: the contest is off");
             return;
         }
         let taken = take_caps(&mut sim, l.stake);
-        info!("drink coop: a lone contest at {:08X} against {} NPC(s), stake {taken} caps", l.bottle, drinkers.len() - 1);
+        crate::__nvf_fast_log_info!("drink coop: a lone contest at {:08X} against {} NPC(s), stake {taken} caps", l.bottle, drinkers.len() - 1);
         coop.active = Some(Active::new(0, l.bottle, 0, Vec::new(), taken, true));
         *link = DrinkLink::default();
         starts.write(DrinkStart { bottle: l.bottle, drinkers, seed: now_seed(), stake: l.stake });
@@ -1014,7 +1014,7 @@ fn invite_keys(
     let (nonce, leader) = (i.nonce, i.leader);
     let endurance = endurance_of(&mut script, &mut sim);
     tables.send(u32::from(leader), game::DRINK, Msg::Answer { nonce, yes, caps, endurance }.encode());
-    info!("drink coop: this player answers invitation {nonce:04X} {}", if yes { "yes" } else { "no" });
+    crate::__nvf_fast_log_info!("drink coop: this player answers invitation {nonce:04X} {}", if yes { "yes" } else { "no" });
     if !yes {
         coop.invited = None;
     }
@@ -1039,7 +1039,7 @@ fn during(mut coop: ResMut<DrinkCoop>, mut link: ResMut<DrinkLink>, screen: Res<
         if !a.authority && !a.called_off {
             a.called_off = true;
             link.winner = Some(None);
-            info!("drink coop: the session ended: the contest ends in a draw");
+            crate::__nvf_fast_log_info!("drink coop: the session ended: the contest ends in a draw");
         }
         return;
     };
@@ -1073,14 +1073,14 @@ fn during(mut coop: ResMut<DrinkCoop>, mut link: ResMut<DrinkLink>, screen: Res<
             a.over_sent = true;
             let winner = w.and_then(|s| a.ids.get(s).copied());
             tables.send(game::EVERYONE, game::DRINK, Msg::Over { nonce: a.nonce, winner }.encode());
-            info!("drink coop: contest {:04X} over: {}", a.nonce, winner.map_or_else(|| "a draw".to_string(), |id| format!("player {id} wins")));
+            crate::__nvf_fast_log_info!("drink coop: contest {:04X} over: {}", a.nonce, winner.map_or_else(|| "a draw".to_string(), |id| format!("player {id} wins")));
         }
     } else {
         // The leader left the session: the contest ends in a draw here.
         if !a.called_off && !tables.names.contains_key(&a.leader) {
             a.called_off = true;
             link.winner = Some(None);
-            info!("drink coop: the inviter left: the contest ends in a draw");
+            crate::__nvf_fast_log_info!("drink coop: the inviter left: the contest ends in a draw");
         }
         let steer = [q8(link.my_steer[0]), q8(link.my_steer[1])];
         if now - a.last_steer >= 1.0 / STEER_HZ && (steer != a.last_sent || now - a.last_steer >= 0.25) && d.contest.winner.is_none() {
@@ -1103,14 +1103,14 @@ fn settle(mut coop: ResMut<DrinkCoop>, mut link: ResMut<DrinkLink>, mut ended: M
         let Some(a) = coop.active.as_ref().filter(|a| a.bottle == e.bottle) else { continue };
         let pay = payout(e.won, e.winner.is_none(), a.taken, e.pot);
         give_caps(&mut sim, pay);
-        info!("drink coop: the contest ends ({}): {} caps staked, {pay} paid", if e.won { "won" } else if e.winner.is_none() { "a draw" } else { "lost" }, a.taken);
+        crate::__nvf_fast_log_info!("drink coop: the contest ends ({}): {} caps staked, {pay} paid", if e.won { "won" } else if e.winner.is_none() { "a draw" } else { "lost" }, a.taken);
         coop.active = None;
         *link = DrinkLink::default();
     }
     if coop.active.as_ref().is_some_and(|a| a.gone > 30) {
         if let Some(a) = coop.active.take() {
             give_caps(&mut sim, a.taken);
-            info!("drink coop: the contest's screen is gone without an end: {} caps given back", a.taken);
+            crate::__nvf_fast_log_info!("drink coop: the contest's screen is gone without an end: {} caps given back", a.taken);
         }
         *link = DrinkLink::default();
     }
@@ -1232,7 +1232,7 @@ fn test_aid(time: AidTime, mut stage: Local<u8>, mut activate: MessageWriter<Dri
     match *stage {
         0 if *state.get() == PlayState::Playing && time.world_secs().is_some_and(|t| t >= at) => {
             if let Some(b) = dt::BARS.first() {
-                info!("drink coop: test aid presses E on the bottle");
+                crate::__nvf_fast_log_info!("drink coop: test aid presses E on the bottle");
                 activate.write(DrinkActivate { bottle: b.bottle().0 });
                 *stage = 1;
             }
@@ -1247,7 +1247,7 @@ fn test_aid(time: AidTime, mut stage: Local<u8>, mut activate: MessageWriter<Dri
         }
         2 => {
             if let Some(p) = page.0.as_mut() {
-                info!("drink coop: test aid presses Enter at {} caps", p.stake.mine);
+                crate::__nvf_fast_log_info!("drink coop: test aid presses Enter at {} caps", p.stake.mine);
                 p.wish = Some(Wish::Accept);
             }
             *stage = 3;

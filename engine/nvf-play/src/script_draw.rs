@@ -260,7 +260,7 @@ pub(crate) fn sync(
                 Some(&(root, e)) if !want || e != cell_e => {
                     commands.entity(root).try_despawn();
                     st.drawn.remove(&id);
-                    info!("reference 0x{id:08X} no longer drawn by scripts (disabled or moved cell)");
+                    crate::__nvf_fast_log_info!("reference 0x{id:08X} no longer drawn by scripts (disabled or moved cell)");
                 }
                 Some(_) => {}
                 None if want => {
@@ -307,7 +307,7 @@ pub(crate) fn sync(
                             // streaming draws one enabled from the start (issue #2339).
                             let posed = stored_pose(&play, d, &model, || clutter_pose::body_nodes(&models.data, &d.path));
                             if let Some(p) = posed.as_ref().filter(|_| st.posed_told.insert(id)) {
-                                info!("clutter pose: 0x{id:08X} {} drawn in its stored pose, enabled at run time ({} bodies)", d.path, p.bodies);
+                                crate::__nvf_fast_log_info!("clutter pose: 0x{id:08X} {} drawn in its stored pose, enabled at run time ({} bodies)", d.path, p.bodies);
                             }
                             // Shapes below a billboard node under an entity for it that
                             // turns to the camera, as render streaming draws them (#2549).
@@ -326,7 +326,7 @@ pub(crate) fn sync(
                             model.shapes.len()
                         }
                     };
-                    info!("reference 0x{id:08X} drawn (enabled at run time): {}, {shapes} shapes, in {cell:?}", d.path);
+                    crate::__nvf_fast_log_info!("reference 0x{id:08X} drawn (enabled at run time): {}, {shapes} shapes, in {cell:?}", d.path);
                     st.drawn.insert(id, (root, cell_e));
                 }
                 None => {}
@@ -572,8 +572,8 @@ pub(crate) mod tests {
     #[test]
     fn a_loose_moveable_static_gets_nodes_for_its_parts_to_fall() {
         use nvf_assets::model::{Rig, RigNode};
-        let node = |name: &str, parent: Option<usize>| RigNode { name: Some(name.into()), parent, local: Transform::IDENTITY, hidden: false, billboard: None };
-        let rig = Rig { nodes: vec![node("Planks", None), node("Plank02", Some(0)), node("Plank03", Some(0))], shapes: Vec::new(), idle: None, door: None, groups: Vec::new(), effect: None };
+        let node = |block, name: &str, parent: Option<usize>| RigNode { block, name: Some(name.into()), parent, local: Transform::IDENTITY, hidden: false, billboard: None };
+        let rig = Rig { nodes: vec![node(0, "Planks", None), node(1, "Plank02", Some(0)), node(2, "Plank03", Some(0))], shapes: Vec::new(), idle: None, door: None, groups: Vec::new(), effect: None };
         let planks = PreparedModel { loose: true, rig: Some(rig.clone()), ..Default::default() };
         assert!(falls_loose(b"MSTT", &planks));
         for sig in [b"STAT", b"SCOL", b"ACTI", b"MISC", b"CONT"] {

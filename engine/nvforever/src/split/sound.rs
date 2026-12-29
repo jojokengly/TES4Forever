@@ -70,7 +70,7 @@ pub(super) fn p1_sound(
     let Some(p1) = p1 else {
         if was.take().is_some_and(|(_, d)| d != 1.0) {
             volumes.set_duck(1.0);
-            info!("split: sound: this game at full volume again (split screen ended)");
+            crate::__nvf_fast_log_info!("split: sound: this game at full volume again (split screen ended)");
         }
         return;
     };
@@ -88,7 +88,7 @@ pub(super) fn p1_sound(
         volumes.set_duck(duck);
     }
     if *was != Some((heard, duck)) {
-        info!(
+        crate::__nvf_fast_log_info!(
             "split: sound: {}; {}",
             if heard { "this game plays the world for both players (player 2 is here)" } else { "player 2 is elsewhere: each game plays its own world" },
             if duck < 1.0 { format!("player 2 talks: this game at {duck:.2}") } else { "full volume".to_string() }
@@ -125,7 +125,7 @@ pub(super) fn p2_sound(
         v.set_duck(duck);
     }
     if *was != Some((own_world, duck)) {
-        info!(
+        crate::__nvf_fast_log_info!(
             "split: sound: {}; {}",
             if own_world { "player 1's game doesn't hear for this player here: this game plays its own world" } else { "player 1's game plays the world for both: this game plays its interface and its own conversation" },
             if duck < 1.0 { format!("player 1 talks: this game at {duck:.2}") } else { "full volume".to_string() }

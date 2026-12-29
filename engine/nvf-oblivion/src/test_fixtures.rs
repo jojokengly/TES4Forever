@@ -89,3 +89,13 @@ pub(crate) fn placed(id: u32, base: u32, cell: u32) -> PlacedRef {
         radio: None,
     }
 }
+
+/// Accept both the install root and its Data directory for installed tests.
+pub(crate) fn data_dir(root: impl AsRef<std::path::Path>) -> std::path::PathBuf {
+    let root = root.as_ref();
+    if root.join("Oblivion.esm").is_file() {
+        root.to_owned()
+    } else {
+        root.join("Data")
+    }
+}

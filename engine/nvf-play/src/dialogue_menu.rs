@@ -177,6 +177,9 @@ pub struct ChoiceRow {
     pub darkened: bool,
     /// A check the player falls short of: its frame is red.
     pub short: bool,
+    /// Original index into `Game::dialogue.choices` when filtered views reorder or omit
+    /// entries (`B138`). `None` falls back to the displayed vector index.
+    pub source_index: Option<usize>,
 }
 
 /// What the menu shows: the actor's name, and the line being said or the choices.
@@ -853,7 +856,7 @@ fn spawn_menu_on(commands: &mut Commands, view: &MenuView, l: &Layout, kit: &Kit
             for c in &list.choices {
                 let [x, y, cw, ch] = c.area;
                 let row = &view.choices[c.index];
-                let mut choice = w.spawn((Button, ChoiceButton(c.index, on_screen.cloned()), at(x, y - clip_top, cw, ch)));
+                let mut choice = w.spawn((Button, ChoiceButton(row.source_index.unwrap_or(c.index), on_screen.cloned()), at(x, y - clip_top, cw, ch)));
                 if touch {choice.insert(crate::dialogue_touch::native_choice(c.index,on_screen.cloned(),row.short));}
                 choice.with_children(|r| {
                     // [documented: the list's highlight box] One unit short of the row; a
@@ -969,8 +972,8 @@ fn draw(
             // One line when the hint appears, or when the switch holds it back.
             let was = shown.as_ref().and_then(|s| s.0.goodbye.then_some(s.3));
             match (view.goodbye.then_some(*hint_on), was) {
-                (Some(true), was) if was != Some(true) => info!("dialogue menu: {} shown at the left of the choices", goodbye_hint()),
-                (Some(false), was) if was != Some(false) => info!("dialogue menu: {} hidden by the Goodbye hint setting", goodbye_hint()),
+                (Some(true), was) if was != Some(true) => crate::__nvf_fast_log_info!("dialogue menu: {} shown at the left of the choices", goodbye_hint()),
+                (Some(false), was) if was != Some(false) => crate::__nvf_fast_log_info!("dialogue menu: {} hidden by the Goodbye hint setting", goodbye_hint()),
                 _ => {}
             }
             spawn_menu(&mut commands, view, &l, kit, selected, menu.list.as_ref(), &glyphs, &mut images);

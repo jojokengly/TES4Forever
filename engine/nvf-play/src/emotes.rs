@@ -250,11 +250,11 @@ impl EmoteSlots {
     pub fn read_aid(&mut self, aid: &str) {
         for part in aid.split(',').map(str::trim).filter(|p| !p.is_empty()) {
             let Some((n, k)) = part.split_once(':') else {
-                warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: expected <slot>:<emote>");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: expected <slot>:<emote>");
                 continue;
             };
             let Some(slot) = n.trim().parse::<usize>().ok().filter(|n| (1..=SLOTS).contains(n)).map(|n| n - 1) else {
-                warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: no slot {n}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: no slot {n}");
                 continue;
             };
             if k.trim().is_empty() {
@@ -262,7 +262,7 @@ impl EmoteSlots {
             } else if let Some(e) = by_key(k) {
                 self.equip(slot, e);
             } else {
-                warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: no emote {k:?}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE_SLOTS: {part:?}: no emote {k:?}");
             }
         }
     }
@@ -270,8 +270,8 @@ impl EmoteSlots {
     pub fn save(&self) {
         let Some(f) = self.file.as_ref() else { return };
         match std::fs::write(f, self.line() + "\n") {
-            Ok(()) => info!("emotes: loadout kept in {}: {}", f.display(), self.line()),
-            Err(e) => warn!("emotes: could not keep the loadout in {}: {e}", f.display()),
+            Ok(()) => crate::__nvf_fast_log_info!("emotes: loadout kept in {}: {}", f.display(), self.line()),
+            Err(e) => crate::__nvf_fast_log_warn!("emotes: could not keep the loadout in {}: {e}", f.display()),
         }
     }
 }
@@ -353,7 +353,7 @@ pub fn outside_session(w: &mut EmoteWheel, on: bool, was_on: &mut bool) -> bool 
         return false;
     }
     if w.wheel.take().is_some() {
-        info!("emotes: wheel closed: not in a co-op session");
+        crate::__nvf_fast_log_info!("emotes: wheel closed: not in a co-op session");
     }
     w.held = None;
     w.aid_open = false;
@@ -378,7 +378,7 @@ impl Plugin for EmotesPlugin {
         let mut aid = Vec::new();
         if let Ok(v) = std::env::var("NVF_PLAY_TEST_EMOTE") {
             aid = read_aid(&v);
-            info!("test aid NVF_PLAY_TEST_EMOTE: {} steps", aid.len());
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_EMOTE: {} steps", aid.len());
         }
         app.init_resource::<EmoteBook>()
             .init_resource::<EmoteSlots>()
@@ -399,7 +399,7 @@ fn read_aid(v: &str) -> Vec<(f32, String)> {
     for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
         match part.split_once(':').and_then(|(t, a)| Some((t.trim().parse::<f32>().ok()?, a.trim().to_string()))) {
             Some(x) => out.push(x),
-            None => warn!("NVF_PLAY_TEST_EMOTE: {part:?}: expected <seconds>:<step>"),
+            None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE: {part:?}: expected <seconds>:<step>"),
         }
     }
     out.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -412,13 +412,13 @@ fn load_slots(mut slots: ResMut<EmoteSlots>, file: Option<Res<crate::settings::S
     if let Ok(aid) = std::env::var("NVF_PLAY_TEST_EMOTE_SLOTS") {
         slots.read_aid(&aid);
         slots.file = None;
-        info!("test aid NVF_PLAY_TEST_EMOTE_SLOTS: loadout {}", slots.line());
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_EMOTE_SLOTS: loadout {}", slots.line());
         return;
     }
     if let Some(p) = path.as_ref() {
         if let Ok(s) = std::fs::read_to_string(p) {
             slots.slots = EmoteSlots::read_line(s.lines().next().unwrap_or(""));
-            info!("emotes: loadout from {}: {}", p.display(), slots.line());
+            crate::__nvf_fast_log_info!("emotes: loadout from {}: {}", p.display(), slots.line());
         }
     }
     slots.file = path;
@@ -440,7 +440,7 @@ fn book(mut book: ResMut<EmoteBook>, data: Option<Res<nvf_assets::GameData>>) {
             format!("{} {}{} ({how})", Emote::id(i), e.key, if book.available[i] { "" } else { " MISSING" })
         })
         .collect();
-    info!("emotes: {} of {} available: {}", book.available.iter().filter(|b| **b).count(), CATALOG.len(), list.join(", "));
+    crate::__nvf_fast_log_info!("emotes: {} of {} available: {}", book.available.iter().filter(|b| **b).count(), CATALOG.len(), list.join(", "));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -457,10 +457,10 @@ fn emote_aid(
     let on = crate::coop_tables::Tables::in_session(tables.as_deref());
     while aid.0.first().is_some_and(|(t, _)| *t <= now) {
         let (_, step) = aid.0.remove(0);
-        info!("test aid NVF_PLAY_TEST_EMOTE: {step}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_EMOTE: {step}");
         let (head, rest) = step.split_once(':').map_or((step.as_str(), None), |(a, b)| (a, Some(b)));
         if !on && aid_step_needs_session(head) {
-            info!("emotes: {head}: does nothing, not in a co-op session");
+            crate::__nvf_fast_log_info!("emotes: {head}: does nothing, not in a co-op session");
             continue;
         }
         match head {
@@ -483,10 +483,10 @@ fn emote_aid(
                 wheel.aid_open = false;
                 match picked.and_then(|s| slots.slots[s]) {
                     Some(e) => {
-                        info!("emotes: wheel: slot {} plays {}", picked.unwrap_or(0) + 1, CATALOG[e].key);
+                        crate::__nvf_fast_log_info!("emotes: wheel: slot {} plays {}", picked.unwrap_or(0) + 1, CATALOG[e].key);
                         asks.write(EmoteAsk::Play { emote: e, cancel_after: None, variant: None });
                     }
-                    None => info!("emotes: wheel closed: nothing chosen"),
+                    None => crate::__nvf_fast_log_info!("emotes: wheel closed: nothing chosen"),
                 }
             }
             _ => {
@@ -496,7 +496,7 @@ fn emote_aid(
                             w.pointer = crate::weapon_wheel::point(angle_of(n - 1), crate::weapon_wheel::REACH);
                             w.picked = Some(n - 1);
                         }
-                        None => warn!("NVF_PLAY_TEST_EMOTE: pick={n}: no wheel open"),
+                        None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE: pick={n}: no wheel open"),
                     }
                 } else if let Some(e) = by_key(head.split_once('@').map_or(head, |(k, _)| k)) {
                     let cancel_after = rest.and_then(|r| r.trim().parse::<f32>().ok());
@@ -504,13 +504,13 @@ fn emote_aid(
                         let want = format!("\\{}.kf", name.trim().to_ascii_lowercase());
                         let found = CATALOG[e].candidates().iter().position(|p| p.to_ascii_lowercase().ends_with(&want));
                         if found.is_none() {
-                            warn!("NVF_PLAY_TEST_EMOTE: {head:?}: {} has no clip {name:?}", CATALOG[e].key);
+                            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE: {head:?}: {} has no clip {name:?}", CATALOG[e].key);
                         }
                         found.map(|i| i as u8)
                     });
                     asks.write(EmoteAsk::Play { emote: e, cancel_after, variant });
                 } else {
-                    warn!("NVF_PLAY_TEST_EMOTE: no step {head:?}");
+                    crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_EMOTE: no step {head:?}");
                 }
             }
         }
@@ -540,17 +540,17 @@ fn input(
     let on = crate::coop_tables::Tables::in_session(tables.as_deref());
     if outside_session(&mut w, on, &mut was_on) {
         asks.write(EmoteAsk::Cancel);
-        info!("emotes: the co-op session ended: the emote playing ends");
+        crate::__nvf_fast_log_info!("emotes: the co-op session ended: the emote playing ends");
     }
     if !on {
         if playing && input.just_pressed(Control::Emote) {
-            info!("emotes: Emote does nothing: not in a co-op session");
+            crate::__nvf_fast_log_info!("emotes: Emote does nothing: not in a co-op session");
         }
         return;
     }
     if !playing {
         if w.wheel.take().is_some() {
-            info!("emotes: wheel closed: the game left play");
+            crate::__nvf_fast_log_info!("emotes: wheel closed: the game left play");
         }
         w.held = None;
         w.aid_open = false;
@@ -572,7 +572,7 @@ fn input(
                 w.wheel = Some(Wheel::new());
                 // Opening the wheel ends the emote playing [design].
                 asks.write(EmoteAsk::Cancel);
-                info!("emotes: wheel open: {}", slots.line());
+                crate::__nvf_fast_log_info!("emotes: wheel open: {}", slots.line());
             }
         }
     }
@@ -596,15 +596,15 @@ fn input(
         w.release = true;
         match picked.and_then(|s| slots.slots[s].map(|e| (s, e))) {
             Some((s, e)) if book.available(e) => {
-                info!("emotes: wheel: slot {} plays {}", s + 1, CATALOG[e].key);
+                crate::__nvf_fast_log_info!("emotes: wheel: slot {} plays {}", s + 1, CATALOG[e].key);
                 asks.write(EmoteAsk::Play { emote: e, cancel_after: None, variant: None });
             }
             Some((s, e)) => {
                 // Still asked: emote_play refuses it with "That emote is not installed." on screen.
-                info!("emotes: wheel: slot {} ({}) is not installed", s + 1, CATALOG[e].key);
+                crate::__nvf_fast_log_info!("emotes: wheel: slot {} ({}) is not installed", s + 1, CATALOG[e].key);
                 asks.write(EmoteAsk::Play { emote: e, cancel_after: None, variant: None });
             }
-            None => info!("emotes: wheel closed: nothing chosen"),
+            None => crate::__nvf_fast_log_info!("emotes: wheel closed: nothing chosen"),
         }
     }
     if w.release && !input.mouse.pressed(MouseButton::Left) && !input.mouse.pressed(MouseButton::Right) && !input.pressed(Control::Use) {

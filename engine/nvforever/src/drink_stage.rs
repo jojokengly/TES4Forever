@@ -95,12 +95,12 @@ fn light(mut commands: Commands, time: Res<Time>, world: Option<Res<DrinkWorld>>
                 .id();
             st.entity = Some(e);
             let [x, y, z] = st.at;
-            info!("drink stage: the fill light comes up at ({x:.0}, {y:.0}, {z:.0}) over {FADE_SECONDS}s, fade {FILL_FADE}, reach {FILL_RADIUS}");
+            crate::__nvf_fast_log_info!("drink stage: the fill light comes up at ({x:.0}, {y:.0}, {z:.0}) over {FADE_SECONDS}s, fade {FILL_FADE}, reach {FILL_RADIUS}");
         }
         Some(e) if st.level <= 0.0 && view.is_none() => {
             commands.entity(e).try_despawn();
             st.entity = None;
-            info!("drink stage: the fill light is down");
+            crate::__nvf_fast_log_info!("drink stage: the fill light is down");
         }
         Some(e) => {
             if let Ok((mut t, mut l)) = fills.get_mut(e) {

@@ -340,7 +340,7 @@ fn observe_picture(
     if *waited == PICTURE_WAIT_LOG_FRAMES {
         let held: Vec<String> = check.shapes.iter().map(|s| flags(s).iter().map(|f| if *f { '1' } else { '0' }).collect()).collect();
         let views = specialized.iter().filter(|(view, _)| check.cameras.contains(&view.main_entity)).count();
-        info!("scope view: the picture not drawn after {PICTURE_WAIT_LOG_FRAMES} frames; per shape mesh/instance/bound/asked/ready: {}; views with pipelines for its cameras: {views}", held.join(" "));
+        crate::__nvf_fast_log_info!("scope view: the picture not drawn after {PICTURE_WAIT_LOG_FRAMES} frames; per shape mesh/instance/bound/asked/ready: {}; views with pipelines for its cameras: {views}", held.join(" "));
     }
 }
 
@@ -356,7 +356,7 @@ const PICTURE_WAIT_LOG_FRAMES: u32 = 60;
 fn settle_picture(mut commands: Commands, scope: Res<Scope>, mut check: ResMut<PictureCheck>, mut cameras: Query<(Entity, &mut Camera, &mut PictureCamera)>) {
     if !check.cameras.is_empty() && check.ready.load(Relaxed) >= PICTURE_READY_FRAMES {
         let frames = check.cameras.iter().filter_map(|c| cameras.get(c.id()).ok()).map(|(_, _, p)| p.frames).max().unwrap_or(0);
-        info!("scope view: picture drawn in {frames} frames; its {} camera(s) and shapes are gone, the picture kept", check.cameras.len());
+        crate::__nvf_fast_log_info!("scope view: picture drawn in {frames} frames; its {} camera(s) and shapes are gone, the picture kept", check.cameras.len());
         for camera in check.cameras.drain(..) {
             commands.entity(camera.id()).try_despawn();
         }
@@ -862,7 +862,7 @@ fn apply_keep(
             drawn.hidden = k == Keep::Hide;
             *composite = if drawn.hidden { ScopeCompositeTargets::default() } else { drawn.targets.clone() };
             if !drawn.hidden {
-                info!("scope view: {} shown again (kept)", drawn.model.as_deref().unwrap_or(""));
+                crate::__nvf_fast_log_info!("scope view: {} shown again (kept)", drawn.model.as_deref().unwrap_or(""));
             }
         }
         Keep::Remake => {
@@ -895,7 +895,7 @@ fn mark_empty_scope(
     drawn.model = Some(path);
     drawn.lens = false;
     drawn.size = size;
-    info!("scope view: {} has 0 shapes; suppressing 2D overlay and keeping 1st-person rig visible", drawn.model.as_deref().unwrap_or(""));
+    crate::__nvf_fast_log_info!("scope view: {} has 0 shapes; suppressing 2D overlay and keeping 1st-person rig visible", drawn.model.as_deref().unwrap_or(""));
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -920,7 +920,7 @@ fn show(
     }
     let Some(model) = models.model(&path) else {
         if drawn.warned.as_deref() != Some(&path) {
-            warn!("scope view: {path} not loaded; the scope is shown without its picture");
+            crate::__nvf_fast_log_warn!("scope view: {path} not loaded; the scope is shown without its picture");
             drawn.warned = Some(path);
         }
         return;
@@ -928,7 +928,7 @@ fn show(
     if lens {
         let (Some((mount, m)), Ok(cam)) = (mounts.iter().next(), main_cam.single()) else { return };
         drawn.entities = draw_lens(&mut commands, &model, &mut models, mount, m.radius, cam);
-        info!("scope view: {path} in the lens (3D scope), radius {:.2}, reticle cut to {LENS_CIRCLE} units", m.radius);
+        crate::__nvf_fast_log_info!("scope view: {path} in the lens (3D scope), radius {:.2}, reticle cut to {LENS_CIRCLE} units", m.radius);
         drawn.model = Some(path);
         drawn.lens = true;
         *composite = ScopeCompositeTargets::default();
@@ -951,7 +951,7 @@ fn show(
     check.cameras = cameras.into_iter().map(MainEntity::from).collect();
     check.shapes = shapes;
     check.ready.store(0, Relaxed);
-    info!(
+    crate::__nvf_fast_log_info!(
         "scope view: {path} drawn ({} shapes), {VIEW_HEIGHT} units high ({} over, {} multiply, {} add, mask ±{half_width:.1})",
         model.shapes.len(),
         counts.over,
@@ -1109,7 +1109,7 @@ fn lens_camera(
     let deg = (fov.to_degrees() * 10.0).round() as i32;
     if told.is_none_or(|t| (t - deg).abs() > 5) {
         *told = Some(deg);
-        info!("scope lens camera: FOV {:.1}°, the lens {:.1}° across on screen, magnification {magnification:.2}", fov.to_degrees(), 2.0 * tan_a.atan().to_degrees());
+        crate::__nvf_fast_log_info!("scope lens camera: FOV {:.1}°, the lens {:.1}° across on screen, magnification {magnification:.2}", fov.to_degrees(), 2.0 * tan_a.atan().to_degrees());
     }
 }
 
@@ -1143,9 +1143,9 @@ fn night_vision(scope: Res<Scope>, sky: Option<Res<SkyState>>, world: Option<Res
         Some(f) => {
             mods.hold(f, on && !lens);
             mods.hold_lens(f, lens);
-            info!("scope: night vision {NIGHT_SCOPE_IMAD} {}", if lens { "on in the lens" } else if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("scope: night vision {NIGHT_SCOPE_IMAD} {}", if lens { "on in the lens" } else if on { "on" } else { "off" });
         }
-        None if on => warn!("scope: no image space modifier {NIGHT_SCOPE_IMAD}; the night-vision scope shows no night vision"),
+        None if on => crate::__nvf_fast_log_warn!("scope: no image space modifier {NIGHT_SCOPE_IMAD}; the night-vision scope shows no night vision"),
         None => {}
     }
 }
@@ -1226,11 +1226,11 @@ fn sway(
         if st.wobble.is_none() {
             // A panic reading a broken file counts as no wobble.
             let w = data.as_deref().and_then(|d| nvf_assets::guard::guarded(|| Ok(Wobble::load(d))).unwrap_or_else(|e| {
-                warn!("scope sway: {WOBBLE_MODEL} not read: {e}");
+                crate::__nvf_fast_log_warn!("scope sway: {WOBBLE_MODEL} not read: {e}");
                 None
             }));
             if w.is_none() {
-                warn!("scope sway: {WOBBLE_MODEL} has no Camera1st rotation; scopes do not sway");
+                crate::__nvf_fast_log_warn!("scope sway: {WOBBLE_MODEL} has no Camera1st rotation; scopes do not sway");
             }
             st.wobble = Some(w);
         }
@@ -1243,7 +1243,7 @@ fn sway(
         let radius = if held { radius * tweaks.as_ref().map_or(1.0, |t| t.breath_sway) } else { radius };
         if !st.told {
             st.told = true;
-            info!("scope sway: PSp {spread:.3}, radius {radius:.2}°");
+            crate::__nvf_fast_log_info!("scope sway: PSp {spread:.3}, radius {radius:.2}°");
         }
         // Marking in VATS mode the sway (and a held breath's) runs at its usual pace on the
         // real clock, the world slowed (#6873, vats-mode.md §11.5).

@@ -262,6 +262,23 @@ pub fn read_snapshot_bsa(
     snap
 }
 
+/// Resolves a faction's display name from the winning `FACT.FULL` record (honoring
+/// plugin overrides and translations), falling back to `SimState::name` and finally
+/// raw FormID only when `FULL` is genuinely absent/empty.
+pub fn resolve_faction_display_name(
+    data: &fnv_game::data::GameData,
+    sim: Option<&nvf_play::sim::SimState>,
+    fid: FormId,
+) -> String {
+    data.faction_full_name(fid)
+        .or_else(|| {
+            sim.and_then(|s| s.name(fid))
+                .map(std::borrow::Cow::into_owned)
+                .filter(|n| !n.trim().is_empty())
+        })
+        .unwrap_or_else(|| format!("Faction {:08X}", fid.0))
+}
+
 /// Gather live Stats data from `ScriptState`, `SimState`, and lazy-cached `OblivionRpgData`.
 pub fn read_snapshot(
     sim: Option<&nvf_play::sim::SimState>,
@@ -387,11 +404,7 @@ pub fn read_snapshot(
         }
     }
     for (fid, rank) in fact_map {
-        let f_name = sim
-            .and_then(|s| s.name(fid))
-            .map(std::borrow::Cow::into_owned)
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| format!("Faction {:08X}", fid.0));
+        let f_name = resolve_faction_display_name(g.data, sim, fid);
         let ranks = g.data.faction_ranks(fid);
         let rank_name = ranks
             .get(rank.max(0) as usize)
@@ -547,6 +560,7 @@ fn draw_character(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, snap: &
     });
 
     // Bottom Health / Magicka / Fatigue real Oblivion ribbon meters (`ref_07`).
+    // Keep meter width compact rather than stretching across the whole page.
     p.spawn(Node {
         width: Val::Percent(100.0),
         flex_direction: FlexDirection::Column,
@@ -579,7 +593,9 @@ fn draw_character(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, snap: &
                     l.spawn(body_text(label, 16.5, INK_BODY));
                 });
                 row.spawn(Node {
-                    flex_grow: 1.0,
+                    width: Val::Px(STATS_VITALS_BAR_WIDTH_PX),
+                    max_width: Val::Px(STATS_VITALS_BAR_MAX_WIDTH_PX),
+                    flex_shrink: 1.0,
                     ..default()
                 })
                 .with_children(|track| {
@@ -589,7 +605,7 @@ fn draw_character(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, snap: &
                         paths::RIBBON_EMPTY_1,
                         full_path,
                         cur / max.max(1.0),
-                        16.0,
+                        15.0,
                     );
                 });
                 row.spawn(Node {
@@ -609,6 +625,11 @@ fn draw_character(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, snap: &
         }
     });
 }
+
+/// Compact classic Oblivion width cap for Stats page Health/Magicka/Fatigue ribbon meters
+/// (`[design]`, prevents double-wide stretching across the parchment sheet).
+pub const STATS_VITALS_BAR_WIDTH_PX: f32 = 148.0;
+pub const STATS_VITALS_BAR_MAX_WIDTH_PX: f32 = 156.0;
 
 fn draw_attributes(p: &mut ChildSpawnerCommands, bsa: &OblivionBsaAssets, snap: &StatsSnapshot) {
     p.spawn(Node {
@@ -675,12 +696,6 @@ fn draw_skills(
     let total = OblivionSkill::ALL.len();
     let max_start = total.saturating_sub(VISIBLE);
     let start = skill_scroll.min(max_start);
-    let scroll_frac = if max_start == 0 {
-        0.0
-    } else {
-        start as f32 / max_start as f32
-    };
-
     p.spawn(Node {
         width: Val::Percent(100.0),
         flex_grow: 1.0,
@@ -699,13 +714,15 @@ fn draw_skills(
             ..default()
         })
         .with_children(|list| {
-            for (i, skill) in OblivionSkill::ALL.into_iter().enumerate().skip(start).take(VISIBLE) {
+            for (i, skill) in OblivionSkill::ALL.into_iter().enumerate() {
                 let val = snap.skills[skill.index()];
                 let is_major = snap.major_skills.contains(&skill);
                 let frac = (val.min(100) as f32) / 100.0;
 
                 list.spawn((
+                    super::list_window::ListRow(i),
                     Node {
+                        display: if (start..start + VISIBLE).contains(&i) { Display::Flex } else { Display::None },
                         width: Val::Percent(100.0),
                         height: Val::Px(38.0),
                         flex_direction: FlexDirection::Row,
@@ -808,7 +825,7 @@ fn draw_skills(
             }
         });
 
-        spawn_bsa_scrollbar(area, bsa, scroll_frac, VISIBLE as f32 / total as f32);
+        spawn_bsa_scrollbar(area, bsa, total, VISIBLE, start);
     });
 
     // Bottom "Progress to Next Level" ribbon meter (`ref_09`).

@@ -36,7 +36,7 @@ pub(crate) fn bounded_text(name: &str, text: Option<&str>, default: f32, range: 
     if let Some(value) = text.trim().parse::<f32>().ok().filter(|n| range.contains(n)) {
         return value;
     }
-    bevy::log::warn!("{name}={text:?} is outside {range:?}; using {default}");
+    crate::__nvf_fast_log_warn!("{name}={text:?} is outside {range:?}; using {default}");
     default
 }
 

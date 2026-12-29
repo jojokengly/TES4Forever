@@ -104,7 +104,7 @@ fn prepare(menu: Res<DialogueMenu>, settings: Res<TouchDialogue>, appearance: Re
             crate::interface::bc_supported(formats.as_deref())));
         // A default-font stand-in is not the supplied-art Classic presentation.
         if faces.text.image.is_none() {
-            if !fonts.warned {warn!("Classic dialogue needs the installed Font 5 image; using the normal dialogue view");fonts.warned=true;}
+            if !fonts.warned {crate::__nvf_fast_log_warn!("Classic dialogue needs the installed Font 5 image; using the normal dialogue view");fonts.warned=true;}
             return None;
         }
         let size=Vec2::new(window.width(),window.height());
@@ -112,7 +112,7 @@ fn prepare(menu: Res<DialogueMenu>, settings: Res<TouchDialogue>, appearance: Re
         let caps = caps_fit(&faces.text, &counter.caps.unwrap_or(0).to_string())?;
         let font=faces.text.image.as_ref()?.0.id();
         let Some((origin,layout))=geometry_with_budget(art.template,size,*safe,caps) else {
-            if !fonts.geometry_warned {warn!("Classic dialogue has no usable safe layout; using the normal dialogue view");fonts.geometry_warned=true;}
+            if !fonts.geometry_warned {crate::__nvf_fast_log_warn!("Classic dialogue has no usable safe layout; using the normal dialogue view");fonts.geometry_warned=true;}
             return None;
         };
         Some(Prepared {window:entity,size,density,ui_scale,font,casing,origin,

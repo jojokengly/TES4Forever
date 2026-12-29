@@ -26,8 +26,9 @@ pub const OBLIVION_GENERATOR_VERSION: u32 = 5;
 /// Cells per chunk side (the game's level-4 grid, world.md §7).
 pub const CHUNK_CELLS: i32 = 4;
 const CHUNK_SIZE: f32 = CHUNK_CELLS as f32 * CELL_SIZE;
-/// Depth of the skirts hung from open mesh edges (game units).
-const SKIRT: f32 = 256.0;
+/// Depth of the skirts hung from open mesh edges (game units). Deep enough to seal
+/// steep mountain height deltas where generated L4 LAND chunks adjoin coarse L32 NIFs.
+const SKIRT: f32 = 2048.0;
 /// Colour where a base texture cannot be loaded (as terrain.rs draws it, sRGB).
 pub(crate) const NO_BASE_SRGB: [f32; 3] = [0.45, 0.42, 0.38];
 
@@ -658,7 +659,7 @@ impl Baker {
                 }
             });
             if let Err(e) = spawned {
-                warn!("generated LOD: cannot start a bake thread: {e}");
+                crate::__nvf_fast_log_warn!("generated LOD: cannot start a bake thread: {e}");
             }
         }
         Baker { shared }
@@ -717,7 +718,7 @@ pub(crate) fn lowest_thread_priority() {
         // SAFETY: GetCurrentThread returns a pseudo-handle for this thread; no memory is shared.
         if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } == 0 {
             let name = std::thread::current().name().unwrap_or("unnamed").to_string();
-            warn!("background thread {name}: cannot lower its priority");
+            crate::__nvf_fast_log_warn!("background thread {name}: cannot lower its priority");
         }
     }
 }

@@ -524,8 +524,7 @@ fn oblivion_10_0_1_0_directional_light_omits_affected_nodes_and_10_1_0_106_inter
 fn oblivion_10_0_1_0_bhk_list_shape_reads_legacy_unused_word() {
     let s = schema();
     let mut blk = W::default();
-    blk.u32(0); // NiObject.legacy_group
-    blk.u32(2).i32(-1).i32(-1); // num_sub_shapes, sub_shapes
+    blk.u32(2).i32(-1).i32(-1); // num_sub_shapes, sub_shapes (no NiObject.legacy_group on bhk*)
     blk.u32(0); // material
     blk.u32(0); // legacy_unused (10.0.1.0 only)
     blk.u32(0).u32(0).u32(0x8000_0000); // child_shape_property
@@ -539,4 +538,65 @@ fn oblivion_10_0_1_0_bhk_list_shape_reads_legacy_unused_word() {
     f.u32(1).i32(0);
     let parsed = NifFile::parse(&f.0, Some(&s)).expect("parse 10.0.1.0 bhkListShape");
     assert_eq!(parsed.reencode_block(&s, &f.0, 0), Ok(true));
+}
+
+#[test]
+fn oblivion_10_0_1_0_bhk_rigid_body_t_round_trips_and_rejects_bad_count() {
+    let s = schema();
+    let build = |layer: u32, num_constraints: u32| {
+        let mut rb = W::default();
+        rb.i32(-1); // shape
+        rb.u32(0); // bhkWorldObject.legacy_unused (10.0.1.0 only)
+        rb.u32(layer); // havok_filter (layer at +0x008)
+        rb.u32(0).u32(0).u32(0); // property
+        rb.u32(0).u32(0x8000_0000); // legacy_pad_1
+        rb.u8(1).u8(0).u16(0xFFFF); // collision_response, unused_03, delay
+        rb.u32(0); // unused_04
+        rb.f(&[0.0, 0.0, 0.0, 0.0]); // translation
+        rb.f(&[0.0, 0.0, 0.0, 1.0]); // rotation
+        rb.f(&[0.0; 4]); // linear_velocity
+        rb.f(&[0.0; 4]); // angular_velocity
+        rb.f(&[0.0; 12]); // inertia_tensor
+        rb.f(&[0.0; 4]); // center
+        rb.f(&[2.0, 0.1, 0.05, 0.3, 0.3]); // mass, linear_damping, angular_damping, friction, restitution
+        rb.u8(4).u8(2).u8(0).u8(0); // motion_system, deactivator_type, solver_deactivation, quality_type
+        rb.u32(0).u32(0).u32(0); // unused_05 (12 bytes)
+        rb.u32(num_constraints);
+        rb.u32(0); // body_flags
+        assert_eq!(rb.0.len(), 212);
+
+        let mut co = W::default();
+        co.i32(-1).u16(1).i32(0); // target, flags, body (10 bytes; no legacy_group)
+        assert_eq!(co.0.len(), 10);
+
+        let mut f = W::default();
+        f.0.extend_from_slice(b"NetImmerse File Format, Version 10.0.1.0\n");
+        f.u32(0x0A00_0100).u32(2);
+        f.u16(2).sized("bhkRigidBodyT").sized("bhkCollisionObject");
+        f.u16(0).u16(1).u32(0);
+        f.0.extend_from_slice(&rb.0);
+        f.0.extend_from_slice(&co.0);
+        f.u32(1).i32(0);
+        f.0
+    };
+
+    for (layer, mass) in [(4u32, 2.0f32), (1u32, 2.0f32)] {
+        let bytes = build(layer, 0);
+        let parsed = NifFile::parse(&bytes, Some(&s)).expect("parse 10.0.1.0 bhkRigidBodyT");
+        assert_eq!(parsed.reencode_block(&s, &bytes, 0), Ok(true));
+        assert_eq!(parsed.reencode_block(&s, &bytes, 1), Ok(true));
+        let decoded = parsed.decode_block(&s, &bytes, 0).expect("decode bhkRigidBodyT");
+        assert_eq!(
+            decoded.strukt("havok_filter").and_then(|hf| hf.int("layer")),
+            Some(i64::from(layer)),
+            "10.0.1.0 havok_filter.layer must read +0x008"
+        );
+        let info = decoded.strukt("rigid_body_info").expect("rigid_body_info");
+        assert_eq!(info.float("mass"), Some(mass));
+        assert_eq!(info.int("motion_system"), Some(4));
+    }
+
+    let bad = build(4, 0x3F70_0204);
+    let err = NifFile::parse(&bad, Some(&s)).expect_err("reject implausible constraint count").to_string();
+    assert!(err.contains("implausible element count"), "unexpected error: {err}");
 }

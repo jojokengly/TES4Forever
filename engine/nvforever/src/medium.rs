@@ -81,7 +81,7 @@ use bevy::render::render_resource::binding_types::{sampler, texture_2d, texture_
 use bevy::render::render_resource::{
     AddressMode, BindGroup, BindGroupEntries, BindGroupLayoutDescriptor, BindGroupLayoutEntries, BufferId, CachedPipelineState, CachedRenderPipelineId,
     ColorTargetState, ColorWrites, Extent3d, FilterMode, FragmentState, LoadOp, Operations, PipelineCache, RenderPassColorAttachment, RenderPassDescriptor,
-    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, SamplerId, ShaderStages, ShaderType, StoreOp, TextureDescriptor,
+    RenderPipeline, RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, SamplerId, ShaderStages, StoreOp, TextureDescriptor,
     TextureDimension, TextureFormat, TextureSampleType, TextureUsages, TextureView, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -1241,20 +1241,7 @@ pub fn describe_buffer(size: UVec2, mode: MediumMode, scale: impl Into<f64>, sid
 // The trace's uniform (pure)
 // ---------------------------------------------------------------------------------------
 
-/// medium_trace.wesl `MediumTrace`: the same fields in the same order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct MediumTraceUniform {
-    /// The camera's rotation times the inverse of its unjittered projection.
-    pub world_from_clip: Mat4,
-    /// xyz: the camera's position, w: the cast ray's spread ([`ray_spread`]).
-    pub origin: Vec4,
-    /// x, y: the buffer's size; z: the frame number modulo 64; w: [`RAY_END`].
-    pub grid: Vec4,
-    /// The default mode's cast pattern: x the phase (the cycle of [`corner`], advanced on each
-    /// whole reconstruction), y the start offsets ([`RayOffsets::code`]), z the tile side (1, 2 or
-    /// 3, [`TILE_SIDE`]); w is the height of the water plane above a mirror eye, zero for the main view.
-    pub tiles: Vec4,
-}
+pub use nvf_shader_types::MediumTraceUniform;
 
 /// The trace's uniform for a view (`world_from_view` its camera's transform, `clip_from_view`
 /// its projection **without** the upscalers' jitter, as `ExtractedView` holds it) and a buffer
@@ -1298,31 +1285,7 @@ pub fn prepared_trace_uniform(world_from_view: Mat4, clip_from_view: Mat4, size:
     uniform
 }
 
-/// medium_resolve.wesl `MediumResolve`: the same fields in the same order.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-pub struct MediumResolveUniform {
-    /// As [`MediumTraceUniform::world_from_clip`], this frame.
-    pub world_from_clip: Mat4,
-    /// Last frame's unjittered projection times the inverse of last frame's camera rotation: a
-    /// point relative to last frame's camera into last frame's clip space.
-    pub prev_clip_from_rel: Mat4,
-    /// Last frame's [`MediumTraceUniform::world_from_clip`]: the history's own rays, to carry its
-    /// distance into this frame's camera.
-    pub prev_world_from_clip: Mat4,
-    /// xyz: this frame's camera position minus last frame's; w: 1 while the history holds (no
-    /// cut), else 0.
-    pub delta: Vec4,
-    /// x, y: the buffer's size; z: the phase; w: the fresh share's floor.
-    pub grid: Vec4,
-    /// x: the debug view's code ([`DebugView::code`]); y, z: [`MOTION_FROM`], [`MOTION_FULL`];
-    /// w: the moving share (`NVF_PLAY_DEBUG_MEDIUM_FRESH_MOVING`).
-    pub params: Vec4,
-    /// x: the clamp's code ([`HistoryClamp::code`]); y: the variance clip's k; z: the history filter; w unused.
-    pub clamp_mode: Vec4,
-    /// x: the tile side (1, 2 or 3, as [`MediumTraceUniform::tiles`] z); y: the distance view's
-    /// white (the source's range, [`SourceFrame::distance_scale`]); z, w unused.
-    pub pattern: Vec4,
-}
+pub use nvf_shader_types::MediumResolveUniform;
 
 /// The camera-relative clip transform a reconstruction keeps for the next frame (`world_from_view`
 /// the camera's transform, `clip_from_view` its unjittered projection). Finite, else `None`.
@@ -1461,34 +1424,34 @@ pub(crate) fn follow_medium(
     if request.wanted && !state.aids_told {
         state.aids_told = true;
         if *MODE == MediumMode::Reference {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM: reference, every pixel of the render size traced each frame, no history");
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM: reference, every pixel of the render size traced each frame, no history");
         }
         if *VIEW != DebugView::None {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_VIEW: the far buffer shows {:?} instead of the light", *VIEW);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_VIEW: the far buffer shows {:?} instead of the light", *VIEW);
         }
         if *FRESH != FRESH_SHARE {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_FRESH: fresh share {:.2}", *FRESH);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_FRESH: fresh share {:.2}", *FRESH);
         }
         if *MODE != MediumMode::Reference {
-            info!("volumetric medium: history filter {:?}", *HISTORY_FILTER);
+            crate::__nvf_fast_log_info!("volumetric medium: history filter {:?}", *HISTORY_FILTER);
         }
         if *FRESH_MOVING != FRESH_MOVING_SHARE {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_FRESH_MOVING: the fresh share rises to {:.2} in motion", *FRESH_MOVING);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_FRESH_MOVING: the fresh share rises to {:.2} in motion", *FRESH_MOVING);
         }
         if *OFFSETS != RayOffsets::Turning {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_OFFSETS: ray start offsets {:?}", *OFFSETS);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_OFFSETS: ray start offsets {:?}", *OFFSETS);
         }
         if *CLAMP != HistoryClamp::Moving {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_CLAMP: history clamp {:?}, k {:.2}", *CLAMP, *CLAMP_K_SET);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_CLAMP: history clamp {:?}, k {:.2}", *CLAMP, *CLAMP_K_SET);
         } else if *CLAMP_K_SET != CLAMP_K {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_CLAMP_K: the moving clamp's k {:.2}", *CLAMP_K_SET);
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_CLAMP_K: the moving clamp's k {:.2}", *CLAMP_K_SET);
         }
         if let Some(scale) = *SCALE_AID {
-            info!("debug switch NVF_PLAY_DEBUG_MEDIUM_SCALE: the far buffer is the main pass's render size divided by {scale} whatever the row's level (rounded up; not in the reference mode)");
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_SCALE: the far buffer is the main pass's render size divided by {scale} whatever the row's level (rounded up; not in the reference mode)");
         }
         if let Some(side) = *TILE_AID {
             if side != TILE_SIDE {
-                info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(side));
+                crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TILE: {} every frame, still blended with the history (not in the reference mode)", tile_words(side));
             }
         }
     }
@@ -1497,13 +1460,13 @@ pub(crate) fn follow_medium(
     state.ledger = ledger;
     if p.release && output.image.take().is_some() {
         // The composing material is gone with the source's proxy; the last handle drops here.
-        info!("volumetric medium: far buffer released");
+        crate::__nvf_fast_log_info!("volumetric medium: far buffer released");
         state.told_ready = None;
     }
     if let Some(size) = p.alloc {
         // The old image goes when the material lets go of it (show_volume swaps it this frame).
         output.image = Some(images.add(far_image(size)));
-        info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), medium_tile()));
+        crate::__nvf_fast_log_info!("volumetric medium: far buffer {}", describe_buffer(size, *MODE, scale_in_force(request.level), medium_tile()));
     }
     let ready = p.ready && output.image.is_some();
     // The hand-back lines: each hand-back from a drawn volume and each take-over
@@ -1525,13 +1488,13 @@ pub(crate) fn follow_medium(
             if state.unsaid > 0 {
                 let why = state.unsaid_why.map_or_else(|| "the published image went".to_string(), HandBack::text);
                 if state.unsaid > 1 {
-                    info!("volumetric medium: hand-back to the flat layers: {why} ({} hand-backs since the last line, this the last)", state.unsaid);
+                    crate::__nvf_fast_log_info!("volumetric medium: hand-back to the flat layers: {why} ({} hand-backs since the last line, this the last)", state.unsaid);
                 } else {
-                    info!("volumetric medium: hand-back to the flat layers: {why}");
+                    crate::__nvf_fast_log_info!("volumetric medium: hand-back to the flat layers: {why}");
                 }
             }
             if state.unsaid_takeover && ready {
-                info!("volumetric medium: the volume takes over again ({} hand-backs so far)", state.handbacks);
+                crate::__nvf_fast_log_info!("volumetric medium: the volume takes over again ({} hand-backs so far)", state.handbacks);
             }
             state.unsaid = 0;
             state.unsaid_takeover = false;
@@ -1545,7 +1508,7 @@ pub(crate) fn follow_medium(
     if ready && state.told_ready != ledger.image {
         state.told_ready = ledger.image;
         if let Some(size) = ledger.image {
-            info!("volumetric medium: far buffer {}x{} written whole and {} ready, the clouds drawn from it", size.x, size.y, crate::volumetric_clouds::PIPELINE_LABEL);
+            crate::__nvf_fast_log_info!("volumetric medium: far buffer {}x{} written whole and {} ready, the clouds drawn from it", size.x, size.y, crate::volumetric_clouds::PIPELINE_LABEL);
         }
     }
     if request.wanted {
@@ -1564,7 +1527,7 @@ pub(crate) fn follow_medium(
         // A hand-back the limiter held back is logged now, before everything goes.
         if state.unsaid > 0 {
             let why = state.unsaid_why.map_or_else(|| "the published image went".to_string(), HandBack::text);
-            info!("volumetric medium: hand-back to the flat layers: {why} ({} hand-backs since the last line)", state.unsaid);
+            crate::__nvf_fast_log_info!("volumetric medium: hand-back to the flat layers: {why} ({} hand-backs since the last line)", state.unsaid);
             state.unsaid = 0;
             state.unsaid_takeover = false;
         }
@@ -2092,7 +2055,7 @@ fn composer_pipeline_ready(cache: &PipelineCache, id: Option<CachedRenderPipelin
         CachedPipelineState::Err(e) => {
             if !history.told_pipelines.contains(&id) {
                 history.told_pipelines.push(id);
-                warn!("volumetric medium: the proxy's pipeline ({}, id {id:?}) failed: {e}; the flat layers stay", crate::volumetric_clouds::PIPELINE_LABEL);
+                crate::__nvf_fast_log_warn!("volumetric medium: the proxy's pipeline ({}, id {id:?}) failed: {e}; the flat layers stay", crate::volumetric_clouds::PIPELINE_LABEL);
             }
             false
         }
@@ -2107,7 +2070,7 @@ fn composer_pipeline_ready(cache: &PipelineCache, id: Option<CachedRenderPipelin
             };
             if since.elapsed().as_secs_f32() >= PIPELINE_WAIT_SECS && !history.told_pipelines.contains(&id) {
                 history.told_pipelines.push(id);
-                warn!("volumetric medium: the proxy's pipeline ({}, id {id:?}) not ready after {PIPELINE_WAIT_SECS:.0} s; the flat layers stay", crate::volumetric_clouds::PIPELINE_LABEL);
+                crate::__nvf_fast_log_warn!("volumetric medium: the proxy's pipeline ({}, id {id:?}) not ready after {PIPELINE_WAIT_SECS:.0} s; the flat layers stay", crate::volumetric_clouds::PIPELINE_LABEL);
             }
             false
         }
@@ -2155,7 +2118,7 @@ fn prepare_medium(
     let present = trace.noise.map_or([false; 2], |[b, e]| [images.get(b).is_some(), images.get(e).is_some()]);
     if let Some([base, erosion]) = history.upload_wait.note(trace.noise, present, std::time::Instant::now()) {
         let state = |there: bool| if there { "on the GPU" } else { "missing" };
-        warn!(
+        crate::__nvf_fast_log_warn!(
             "volumetric medium: the clouds' noise textures were generated but are not both on the GPU after {NOISE_UPLOAD_WAIT_SECS:.0} s (base {}, erosion {}); the flat layers stay",
             state(base),
             state(erosion)
@@ -2208,7 +2171,7 @@ fn prepare_medium(
         // stage 2c, checkpoint C1).
         if !history.told_capped && size == wanted && history.cap_look.due(trace.scale, trace.weather, plan_aids(&trace.clouds)) && refined_rays_capped(uniform.origin.truncate(), uniform.origin.w, &trace.clouds) {
             history.told_capped = true;
-            info!("volumetric clouds: the refined march is capped at {RAY_BUDGET} evaluations a ray (probes, fine samples and light taps): with these settings a ray found by sampling the elevations every 0.1 degree has fine cells wider than the detail bound asks");
+            crate::__nvf_fast_log_info!("volumetric clouds: the refined march is capped at {RAY_BUDGET} evaluations a ray (probes, fine samples and light taps): with these settings a ray found by sampling the elevations every 0.1 degree has fine cells wider than the detail bound asks");
         }
         let target = |label: &'static str, format: TextureFormat, at: UVec2| TextureDescriptor {
             label: Some(label),
@@ -2236,7 +2199,7 @@ fn prepare_medium(
                 let reset = causes.any() || set.prev.is_none();
                 let no_prev = set.prev.is_none();
                 if let Some(line) = history.cuts.count(causes, no_prev, *TALLY_EVERY) {
-                    info!("{line}");
+                    crate::__nvf_fast_log_info!("{line}");
                 }
                 let Some(set) = history.set.as_ref() else { continue };
                 uniform.tiles = Vec4::new(phase_upload(set.phase, tile), OFFSETS.code(), tile as f32, 0.0);
@@ -2324,7 +2287,7 @@ fn prepare_medium(
             let since = *history.missing_since.get_or_insert_with(std::time::Instant::now);
             if since.elapsed().as_secs_f32() >= PIPELINE_WAIT_SECS && !history.told_missing {
                 history.told_missing = true;
-                warn!("volumetric medium: the proxy has no specialised pipeline in the main view after {PIPELINE_WAIT_SECS:.0} s; the flat layers stay");
+                crate::__nvf_fast_log_warn!("volumetric medium: the proxy has no specialised pipeline in the main view after {PIPELINE_WAIT_SECS:.0} s; the flat layers stay");
             }
         } else {
             history.missing_since = None;
@@ -2706,7 +2669,7 @@ pub(crate) fn medium_trace_pass(
         // The light volume's variant drew, so with a completed set of at least one level.
         for ((level, read), told) in ["near", "far"].into_iter().zip(lv.fronts()).zip(&LIGHT_READ) {
             if read && !told.swap(true, Ordering::Relaxed) {
-                info!("volumetric medium: the trace read a completed {level} set of the light volume");
+                crate::__nvf_fast_log_info!("volumetric medium: the trace read a completed {level} set of the light volume");
             }
         }
     }
@@ -2728,7 +2691,7 @@ pub(crate) fn medium_trace_pass(
     let cause = write_cause(drawn, p.composer_ready, p.size == p.wanted, p.noise.is_some());
     history.pending = Some(Written { epoch: p.epoch, frame: p.frame, view: Some(p.owner), size: p.size, ok: cause == WriteCause::Whole, cause });
     if drawn && !DRAWN.swap(true, Ordering::Relaxed) {
-        info!(
+        crate::__nvf_fast_log_info!(
             "volumetric medium: trace pass drawn ({}x{} buffer, render size {}x{}, {}; view: {} samples, {})",
             p.size.x,
             p.size.y,
@@ -2773,7 +2736,7 @@ fn turn_aid(time: Res<Time>, player: Option<ResMut<nvf_play::player::Player>>, m
     let Some(rate) = *TURN else { return };
     if !*told {
         *told = true;
-        info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TURN: the view turns {rate:.1} degrees a second");
+        crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_MEDIUM_TURN: the view turns {rate:.1} degrees a second");
     }
     let step = rate.to_radians() * time.delta_secs();
     if let Some(mut player) = player {

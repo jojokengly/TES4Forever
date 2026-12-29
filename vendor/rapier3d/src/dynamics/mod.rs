@@ -51,5 +51,9 @@ pub(crate) mod solver;
 mod rigid_body;
 #[cfg(feature = "alloc")]
 mod rigid_body_set;
+#[cfg(all(feature = "std", feature = "dim3"))]
+pub use self::rigid_body_set::IntegratedMotion;
+#[cfg(all(feature = "std", feature = "dim3"))]
+pub(crate) use self::rigid_body_set::MotionRecorder;
 #[cfg(feature = "alloc")]
 mod soft_body;

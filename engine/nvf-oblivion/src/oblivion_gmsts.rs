@@ -4,7 +4,7 @@
 //! New Vegas or TTW, this plugin never loads or mutates anything.
 //!
 //! Layers winning `Oblivion.esm` / ESP `GMST` overrides on top of
-//! [`fnv_game::oblivion_gmst::CANONICAL_OBLIVION_GMSTS`] so Oblivion combat,
+//! [`fnv_game::oblivion_gmst::ENGINE_GMST_DEFAULTS`] so Oblivion combat,
 //! magic, barter, persuasion, bribe, lockpicking, training, alchemy, and stealth
 //! formulas read canonical TES4 settings rather than FNV defaults.
 
@@ -16,6 +16,13 @@ use fnv_game::oblivion_gmst::{
 };
 
 use nvf_play::{PlaySet, PlayWorld};
+
+/// Returns a process-wide cached canonical TES4 GMST table so callers needing a fallback
+/// when `OblivionGmsts::table()` is `None` never heap-allocate per frame.
+pub fn canonical_default_table() -> &'static OblivionGmstTable {
+    static DEFAULTS: std::sync::OnceLock<OblivionGmstTable> = std::sync::OnceLock::new();
+    DEFAULTS.get_or_init(OblivionGmstTable::canonical_defaults)
+}
 
 /// Bevy resource holding the live layered TES4 [`OblivionGmstTable`].
 #[derive(Resource, Clone, Debug, Default)]
@@ -83,45 +90,27 @@ impl OblivionGmsts {
     }
 
     pub fn stealth(&self) -> StealthGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.stealth_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().stealth_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).stealth_gmsts()
     }
 
     pub fn barter(&self) -> BarterGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.barter_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().barter_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).barter_gmsts()
     }
 
     pub fn persuasion_bribe(&self) -> PersuasionBribeGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.persuasion_bribe_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().persuasion_bribe_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).persuasion_bribe_gmsts()
     }
 
     pub fn lockpick(&self) -> LockpickGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.lockpick_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().lockpick_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).lockpick_gmsts()
     }
 
     pub fn enchanting(&self) -> EnchantingGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.enchanting_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().enchanting_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).enchanting_gmsts()
     }
 
     pub fn training_and_luck(&self) -> TrainingAndLuckGmsts {
-        match self.table.as_ref() {
-            Some(t) => t.training_and_luck_gmsts(),
-            None => OblivionGmstTable::canonical_defaults().training_and_luck_gmsts(),
-        }
+        self.table.as_ref().unwrap_or_else(|| canonical_default_table()).training_and_luck_gmsts()
     }
 }
 
@@ -131,12 +120,20 @@ pub struct OblivionGmstsPlugin;
 
 impl Plugin for OblivionGmstsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<OblivionGmsts>().add_systems(
-            Update,
-            (init_oblivion_gmsts, sync_oblivion_move_speeds)
-                .in_set(PlaySet::Input)
-                .run_if(nvf_assets::data::oblivion_game),
-        );
+        app.init_resource::<OblivionGmsts>()
+            .add_systems(
+                Update,
+                init_oblivion_gmsts
+                    .in_set(PlaySet::Input)
+                    .run_if(nvf_assets::data::oblivion_game),
+            )
+            .add_systems(
+                Update,
+                sync_oblivion_move_speeds
+                    .in_set(PlaySet::Input)
+                    .run_if(nvf_assets::data::oblivion_game)
+                    .run_if(in_state(nvf_play::PlayState::Playing)),
+            );
     }
 }
 
@@ -175,7 +172,9 @@ pub fn compute_live_oblivion_move_speeds(
     let mut worn_light_weight = 0.0f32;
     let mut worn_heavy_weight = 0.0f32;
     let mut worn_other_weight = 0.0f32;
-    let mut total_carry_weight = 0.0f32;
+    let total_carry_weight = sim
+        .and_then(|s| s.world.inspect_carried_weight(FormId::PLAYER_REF).ok())
+        .unwrap_or(0.0) as f32;
     let lo = play_world.map(|pw| pw.0.lo);
     if let Some(sim_st) = sim {
         if let Some(inv) = sim_st
@@ -184,7 +183,7 @@ pub fn compute_live_oblivion_move_speeds(
             .and_then(|r| r.inventory.as_ref())
         {
             for (id, extra, count) in inv.groups() {
-                if count <= 0 {
+                if count <= 0 || !extra.equipped {
                     continue;
                 }
                 let Some(base) = sim_st.forms.get(id) else {
@@ -197,13 +196,15 @@ pub fn compute_live_oblivion_move_speeds(
                 if wt <= 0.0 {
                     continue;
                 }
-                total_carry_weight += wt * (count as f32);
-                if !extra.equipped {
-                    continue;
-                }
                 match it.kind {
                     ItemKind::Armor => {
-                        if let Some((_, heavy, _, _, _)) =
+                        if sim_st.forms.sig(id) == Some(*b"ARMO") {
+                            if it.armor_class == fnv_sim::forms::ArmorClass::Heavy {
+                                worn_heavy_weight += wt;
+                            } else {
+                                worn_light_weight += wt;
+                            }
+                        } else if let Some((_, heavy, _, _, _)) =
                             lo.and_then(|lo| crate::oblivion_combat::decode_tes4_armor(lo, id))
                         {
                             if heavy {
@@ -241,8 +242,7 @@ pub fn compute_live_oblivion_move_speeds(
         swimming: false,
         race_height: 1.0,
     };
-    let default_table = OblivionGmstTable::canonical_defaults();
-    let table = gmsts.and_then(|g| g.table()).unwrap_or(&default_table);
+    let table = gmsts.and_then(|g| g.table()).unwrap_or_else(|| canonical_default_table());
     let (walk, run) = compute_oblivion_walk_run_speeds(&inputs, table);
     nvf_play::player::MoveSpeeds { walk, run }
 }

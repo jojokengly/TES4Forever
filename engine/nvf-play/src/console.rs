@@ -1297,7 +1297,7 @@ impl Console {
     fn print(&mut self, line: impl Into<String>) {
         let mut line = line.into();
         let since = CLOCK.get_or_init(std::time::Instant::now).elapsed().as_secs();
-        info!("console: {line}");
+        crate::__nvf_fast_log_info!("console: {line}");
         // The Compress Repeats tweak: a single line said again replaces itself.
         if self.compress_repeats && !line.contains('\n') {
             if let Some((last, n)) = self.repeat.as_mut().filter(|(last, _)| *last == line) {
@@ -1320,7 +1320,7 @@ impl Console {
             use std::io::Write;
             let added = std::fs::OpenOptions::new().create(true).append(true).open(path).and_then(|mut f| writeln!(f, "{line}"));
             if let Err(e) = added {
-                warn!("console: {}: {e}; no longer written", path.display());
+                crate::__nvf_fast_log_warn!("console: {}: {e}; no longer written", path.display());
                 self.out_file = None;
             }
         }
@@ -1366,7 +1366,7 @@ fn feed_observe_job(mut aid: ResMut<ConsoleAid>, script: Option<ResMut<ScriptSta
     let at = aid.0.iter().take_while(|(t, _)| *t <= 0.0).count();
     let lines: Vec<(f32, String)> = job.console_asked.drain(..).flat_map(|l| [(0.0, l), (0.0, "close".to_string())]).collect();
     for l in &lines {
-        info!("observe job: console line {:?}", l.1);
+        crate::__nvf_fast_log_info!("observe job: console line {:?}", l.1);
     }
     aid.0.splice(at..at, lines);
 }
@@ -1445,7 +1445,7 @@ impl Console {
         let Ok(path) = own_file(HISTORY_FILE, fnv_install::EngineHome::default_root().as_deref()) else { return };
         if let Ok(text) = std::fs::read_to_string(&path) {
             let saved: Vec<String> = text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
-            info!("console: {} history lines read from {}", saved.len(), path.display());
+            crate::__nvf_fast_log_info!("console: {} history lines read from {}", saved.len(), path.display());
             let mut both = saved;
             both.append(&mut self.history);
             self.history = both;
@@ -1459,7 +1459,7 @@ impl Console {
         let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
         if let Err(e) = std::fs::write(&path, self.history[from..].join("
 ")) {
-            warn!("console: history not written to {}: {e}", path.display());
+            crate::__nvf_fast_log_warn!("console: history not written to {}: {e}", path.display());
         }
     }
 
@@ -1472,7 +1472,7 @@ impl Console {
         }
         if let Ok(path) = own_file(AUTO_OUTPUT_FILE, fnv_install::EngineHome::default_root().as_deref()) {
             let _ = std::fs::create_dir_all(path.parent().unwrap_or(&path));
-            info!("console: lines are added to {} (tweak)", path.display());
+            crate::__nvf_fast_log_info!("console: lines are added to {} (tweak)", path.display());
             self.out_file = Some(path);
         }
     }
@@ -1556,7 +1556,7 @@ impl Plugin for ConsolePlugin {
     fn build(&self, app: &mut App) {
         let aid = match std::env::var("NVF_PLAY_TEST_CONSOLE") {
             Ok(v) => parse_aid(&v).unwrap_or_else(|e| {
-                warn!("NVF_PLAY_TEST_CONSOLE: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_CONSOLE: {e}");
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -1745,7 +1745,7 @@ fn toggle(
             // Already `Menu` under the free camera: no change of state, which would close it.
             NextState::set_if_different(&mut *next, PlayState::Menu);
             spawn(&mut commands, tweaks.as_ref().is_some_and(|t| t.console_text_shadow), c.panel_height(), c.repl_mode);
-            info!("console: open");
+            crate::__nvf_fast_log_info!("console: open");
         }
         return;
     }
@@ -1770,7 +1770,7 @@ fn set_console_open(c: &mut Console, open: bool, held: bool, script: Option<&mut
         }
         c.batches = 0;
     } else if !c.held.is_empty() {
-        c.runs.extend(c.held.drain(..));
+        c.runs.append(&mut c.held);
     }
     let (key, event) = if open { ("itr:onconsoleopen", "ITR:OnConsoleOpen") } else { ("itr:onconsoleclose", "ITR:OnConsoleClose") };
     if let (Some(rt), Some(sim)) = (script.and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.handled(key)), sim) {
@@ -1799,7 +1799,7 @@ fn close(
     for e in roots {
         commands.entity(e).despawn();
     }
-    info!("console: close");
+    crate::__nvf_fast_log_info!("console: close");
 }
 
 /// Something else left the menu state (a travel, a dialogue): the console goes too.
@@ -1834,7 +1834,7 @@ fn close_on_exit(
         c.drag = None;
         c.resize_hovered = false;
         c.click_streak = 0;
-        info!("console: closed by a change of state");
+        crate::__nvf_fast_log_info!("console: closed by a change of state");
     }
     for e in &roots {
         commands.entity(e).despawn();
@@ -1882,9 +1882,9 @@ fn typing(
         let (t, line) = aid.0.remove(0);
         let late = now.map_or(0.0, |now| now - t);
         if late > 0.1 {
-            info!("test aid NVF_PLAY_TEST_CONSOLE: {line} ({late:.2} s late: the last line was still being answered)");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_CONSOLE: {line} ({late:.2} s late: the last line was still being answered)");
         } else {
-            info!("test aid NVF_PLAY_TEST_CONSOLE: {line}");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_CONSOLE: {line}");
         }
         submit.push((line, CommandOrigin::Programmatic));
     }
@@ -1905,7 +1905,7 @@ fn typing(
         }
         let parts = statements(&line);
         if parts.len() > 1 {
-            info!("console: {} statements on the line", parts.len());
+            crate::__nvf_fast_log_info!("console: {} statements on the line", parts.len());
         }
         c.runs.extend(parts.into_iter().map(|part| (part, origin)));
     }
@@ -2336,11 +2336,11 @@ fn replies(
             match q {
                 ConsoleRequest::Select(id) => select(&mut c, id.0, &play.0, &sim, st.rt.as_mut()),
                 ConsoleRequest::Travel { world, interior, feet, heading_deg, label } => {
-                    info!("console: travelling to {label}{}", interior.map_or(String::new(), |i| format!(" (interior {:08X})", i.0)));
+                    crate::__nvf_fast_log_info!("console: travelling to {label}{}", interior.map_or(String::new(), |i| format!(" (interior {:08X})", i.0)));
                     travel.write(crate::loading::TravelRequest(Travel { world: world.map(|w| w.0), interior: interior.map(|i| i.0), feet, heading_deg, pitch_deg: None }));
                 }
                 ConsoleRequest::Quit => {
-                    info!("console: quit");
+                    crate::__nvf_fast_log_info!("console: quit");
                     exit.write(AppExit::Success);
                 }
                 // The console opens only when no other menu is open, so closing every
@@ -2946,7 +2946,7 @@ fn click(
         if let Some(id) = c.selected.filter(|_| steps != 0).and_then(|cur| step_along(&c.along, cur, steps)) {
             let n = c.along.len();
             let i = c.along.iter().position(|&a| a == id).unwrap_or(0);
-            info!("console: wheel {steps:+} selects {} ({} of {n} along the click)", FormId(id), i + 1);
+            crate::__nvf_fast_log_info!("console: wheel {steps:+} selects {} ({} of {n} along the click)", FormId(id), i + 1);
             select(&mut c, id, &play.0, &sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()));
             c.print(format!("{} of {n} along the click (wheel up: further, down: nearer)", i + 1));
         }
@@ -2958,13 +2958,13 @@ fn click(
     if free_cam.on {
         // The camera is the free camera (`crate::free_cam`): the ray starts there.
         let g = space::to_game(o);
-        info!("console: the ray from the free camera at ({:.0}, {:.0}, {:.0})", g[0], g[1], g[2]);
+        crate::__nvf_fast_log_info!("console: the ray from the free camera at ({:.0}, {:.0}, {:.0})", g[0], g[1], g[2]);
     }
     let Under { hits, bounds, choice, .. } = pick_under(o, d, CLICK_REACH, phys.map(|p| p.into_inner()), &visuals, pickable, place.get(&sim));
     match choice {
         // Clicking the selected reference again unselects it.
         Some(p) if c.selected == Some(p.form_id) => {
-            info!("console: unselected {}", FormId(p.form_id));
+            crate::__nvf_fast_log_info!("console: unselected {}", FormId(p.form_id));
             c.selected = None;
             c.selected_text.clear();
             c.along.clear();
@@ -2973,7 +2973,7 @@ fn click(
         Some(p) => {
             let refs = hits.iter().filter_map(|&(id, d)| Some((id?, d)));
             c.along = along_ray(p.form_id, refs, bounds.iter().copied().filter(|&(_, d)| d <= CLICK_REACH));
-            info!("console: picked {} at {:.0} by {:?}; {} along the ray", FormId(p.form_id), p.distance, p.source, c.along.len());
+            crate::__nvf_fast_log_info!("console: picked {} at {:.0} by {:?}; {} along the ray", FormId(p.form_id), p.distance, p.source, c.along.len());
             select(&mut c, p.form_id, &play.0, &sim, script.as_deref_mut().and_then(|s| s.rt.as_mut()));
             let n = c.along.len();
             if n > 1 {
@@ -3378,7 +3378,7 @@ impl SearchIndex {
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let all = read_records(lo, refs);
-            info!("console: search index of {} records in {:.2} s", all.len(), t0.elapsed().as_secs_f64());
+            crate::__nvf_fast_log_info!("console: search index of {} records in {:.2} s", all.len(), t0.elapsed().as_secs_f64());
             let _ = tx.send(all);
         });
         self.building = Some(std::sync::Mutex::new(rx));
@@ -3570,7 +3570,7 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
         let d = fnv_game::difficulty::Difficulty::from_code(code as i64).ok_or("SetGameDifficulty: 0 (Very Easy) to 4 (Very Hard)")?;
         crate::difficulty::set_level(d);
         let line = g.set_difficulty(d);
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
         return Ok(ConsoleReply { lines: vec![format!("SetGameDifficulty >> {} ({})", d.name(), d.code())], ..Default::default() });
     }
     if on_name.is_none() && func.eq_ignore_ascii_case("GetGameDifficulty") {

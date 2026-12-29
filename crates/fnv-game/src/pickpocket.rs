@@ -343,7 +343,7 @@ impl Game<'_> {
         }
         let owner = base_of(self, victim);
         self.itr_witnessed(Kind::Pickpocket, Some(victim), &[victim]);
-        self.crimes.notes.push(Note::Crime { kind: Kind::Pickpocket, victim: owner, seen_by: vec![victim], hostile: if turned { vec![victim] } else { Vec::new() } });
+        self.crimes.notes.push(Note::Crime { theft_value: 0, kind: Kind::Pickpocket, victim: owner, seen_by: vec![victim], hostile: if turned { vec![victim] } else { Vec::new() } });
         turned
     }
 

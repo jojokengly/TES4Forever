@@ -385,6 +385,18 @@ impl<'a> Game<'a> {
         self.source_following(r, |d| d.template_model)
     }
 
+    /// Resolve the actual strictly aquatic creature (`swims && !flies && !walks`),
+    /// including leveled placements (#151A). Amphibious walking creatures
+    /// (`swims && walks`) remain eligible for headless dry-land gravity.
+    pub fn aquatic_actor(&self, r: FormId) -> bool {
+        self.is_oblivion() && self.movement_source(r).is_some_and(|(id, d)| {
+            &d.sig == b"CREA"
+                && self.acbs_flag(id, d, acbs::SWIMS, |d| d.swims)
+                && !self.acbs_flag(id, d, acbs::FLIES, |d| d.flies)
+                && !self.acbs_flag(id, d, acbs::WALKS, |d| d.walks)
+        })
+    }
+
     /// Whether `r` keeps out of water: a creature that moves (Walks or Flies) without the
     /// Swims flag "will avoid using water triangles" [documented: GECK wiki Navmesh
     /// Creation Workflow] (its paths close them, `fnv_ai`). People swim by their
@@ -515,8 +527,54 @@ impl<'a> Game<'a> {
         self.inspect_base_actor_value(r, code)
     }
 
+    fn tes4_npc_magicka(&self, r: FormId) -> Result<f64, String> {
+        use crate::oblivion_rpg::OblivionAttribute;
+        use fnv_sim::settings::Setting;
+
+        let actor = self.stats_def(r).ok_or("missing TES4 actor for Magicka")?;
+        if &actor.sig != b"NPC_" {
+            return Err("unsupported TES4 creature Magicka".into());
+        }
+        let stats = actor.tes4_stats.as_ref().ok_or("missing or invalid TES4 NPC DATA")?;
+        let pool = stats.magicka.ok_or("missing or invalid TES4 NPC ACBS")?;
+        if !pool.auto_calc {
+            return Ok(f64::from(pool.base_spell));
+        }
+        if pool.pc_level_offset {
+            return Err("unsupported PCLevelOffset Intelligence".into());
+        }
+        let mult = match self.world.setting_value("fNPCBaseMagickaMult") {
+            Some(Setting::Float(v)) if v.is_finite() && *v >= 0.0 => *v,
+            _ => return Err("missing or invalid fNPCBaseMagickaMult".into()),
+        };
+        // [Observed: 2006 GOG 1.2.0416] Later Intelligence edits do not
+        // rebake the pool. Fixed-level DATA is a proxy for the initial
+        // generated stat, not a class/race or level-offset calculator.
+        let initial = stats.attributes[OblivionAttribute::Intelligence.index()];
+        Ok(((1.0 + f64::from(mult)) * f64::from(initial)).floor())
+    }
+
     pub(crate) fn inspect_base_actor_value(&self, r: FormId, code: u16) -> Result<f64, String> {
+        if self.is_oblivion() && r != FormId::PLAYER_REF {
+            use crate::oblivion_rpg::OblivionAv;
+            let av = OblivionAv::from_game_av_code(code);
+            if av == Some(OblivionAv::Magicka) {
+                return self.tes4_npc_magicka(r);
+            }
+            if let Some(stats) = self.stats_def(r).and_then(|d| d.tes4_stats.as_ref()) {
+                match av {
+                    Some(OblivionAv::Attribute(a)) => return Ok(f64::from(stats.attributes[a.index()])),
+                    Some(OblivionAv::Skill(s)) => return Ok(f64::from(stats.skills[s.index()])),
+                    Some(OblivionAv::Fatigue) => return stats.fatigue.map(f64::from).ok_or_else(|| "missing TES4 NPC fatigue".into()),
+                    _ => {}
+                }
+            }
+        }
         if SPECIALS.contains(&code) {
+            // Compatibility storage is not a second set of TES4 attributes.
+            if self.is_oblivion() && crate::oblivion_rpg::OblivionAv::from_game_av_code(code).is_none() {
+                return Err(format!("no TES4 attribute for game code {code}"));
+            }
             let i = (code - STRENGTH) as usize;
             return match self.stats_def(r).and_then(|d| d.attributes) {
                 Some(a) => Ok(a[i] as f64),
@@ -621,3 +679,7 @@ impl<'a> Game<'a> {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "actor_values_151a_tests.rs"]
+mod actor_values_151a_tests;

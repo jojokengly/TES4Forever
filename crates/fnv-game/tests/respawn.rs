@@ -510,3 +510,471 @@ fn set_container_respawns_reaches_cell_reset_reset_interior_and_merchant_restock
     assert_eq!(same_run.world.item_count(FormId(CONT_CHEST_RESPAWN), FormId(STASH)).unwrap(), 1, "same-run override must keep RespawnChest safe after load");
     assert_eq!(same_run.world.item_count(FormId(CONT_CHEST_SAFE), FormId(LOOT)).unwrap(), 1, "same-run override must keep SafeChest respawning after load");
 }
+
+// ============================================================================
+// #139 · TES4 next-whole-hour `iHoursToRespawnCell` cell respawn controls
+// ============================================================================
+mod tes4_cell_respawn_139 {
+    use super::*;
+    use std::path::Path;
+
+    fn tes4_rec(sig: &[u8; 4], flags: u32, fid: u32, subs: &[fnv_esm::raw::Subrecord]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for s in subs {
+            body.extend_from_slice(&s.sig);
+            body.extend_from_slice(&(s.data.len() as u16).to_le_bytes());
+            body.extend_from_slice(&s.data);
+        }
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // TES4 version_control_info
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn tes4_group(label: [u8; 4], kind: i32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes()); // TES4 stamp
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn tes4_top(sig: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        tes4_group(*sig, 0, body)
+    }
+
+    fn tes4_cell(fid: u32, edid: &str, refs: &[u8]) -> Vec<u8> {
+        let c = tes4_rec(b"CELL", 0, fid, &[sub(b"EDID", z(edid)), sub(b"DATA", vec![0x01])]);
+        [c, tes4_group(fid.to_le_bytes(), 6, &tes4_group(fid.to_le_bytes(), 9, refs))].concat()
+    }
+
+    fn tes4_glob(fid: u32, edid: &str, v: f32) -> Vec<u8> {
+        tes4_rec(b"GLOB", 0, fid, &[sub(b"EDID", z(edid)), sub(b"FNAM", vec![b'f']), sub(b"FLTV", v.to_le_bytes().to_vec())])
+    }
+
+    fn tes4_hdr(masters: &[&str]) -> Vec<u8> {
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&0.8f32.to_le_bytes());
+        hedr.extend_from_slice(&1u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut subs = vec![sub(b"HEDR", hedr)];
+        for m in masters {
+            subs.push(sub(b"MAST", z(m)));
+            subs.push(sub(b"DATA", vec![0u8; 8]));
+        }
+        tes4_rec(b"TES4", 0, if masters.is_empty() { 1 } else { 0 }, &subs)
+    }
+
+    fn tes4_acbs(flags: u32) -> fnv_esm::raw::Subrecord {
+        let mut d = [0u8; 16];
+        d[0..4].copy_from_slice(&flags.to_le_bytes());
+        sub(b"ACBS", d.to_vec())
+    }
+
+    fn tes4_crea(fid: u32, edid: &str, name: &str, flags: u32, health: u16) -> Vec<u8> {
+        let mut data = [0u8; 17];
+        data[0] = 2;
+        data[3..5].copy_from_slice(&health.to_le_bytes());
+        tes4_rec(
+            b"CREA",
+            0,
+            fid,
+            &[
+                sub(b"EDID", z(edid)),
+                sub(b"FULL", z(name)),
+                tes4_acbs(flags),
+                sub(b"DATA", data.to_vec()),
+            ],
+        )
+    }
+
+    fn tes4_cont(fid: u32, edid: &str, name: &str, flags: u8, item: u32) -> Vec<u8> {
+        let cnto = [item.to_le_bytes(), 1i32.to_le_bytes()].concat();
+        let data = [&[flags][..], &10f32.to_le_bytes()[..]].concat();
+        tes4_rec(
+            b"CONT",
+            0,
+            fid,
+            &[
+                sub(b"EDID", z(edid)),
+                sub(b"FULL", z(name)),
+                sub(b"CNTO", cnto),
+                sub(b"DATA", data),
+            ],
+        )
+    }
+
+    fn tes4_ingr(fid: u32, edid: &str, name: &str) -> Vec<u8> {
+        tes4_rec(
+            b"INGR",
+            0,
+            fid,
+            &[
+                sub(b"EDID", z(edid)),
+                sub(b"FULL", z(name)),
+                sub(b"DATA", 1.0f32.to_le_bytes().to_vec()),
+                sub(b"ENIT", [1i32.to_le_bytes().to_vec(), 0u32.to_le_bytes().to_vec()].concat()),
+            ],
+        )
+    }
+
+    fn tes4_flor(fid: u32, edid: &str, name: &str, ingr: u32) -> Vec<u8> {
+        tes4_rec(
+            b"FLOR",
+            0,
+            fid,
+            &[
+                sub(b"EDID", z(edid)),
+                sub(b"FULL", z(name)),
+                sub(b"PFIG", ingr.to_le_bytes().to_vec()),
+                sub(b"PFPC", vec![100u8; 4]),
+            ],
+        )
+    }
+
+    fn tes4_gmst_i32(fid: u32, edid: &str, val: i32) -> Vec<u8> {
+        tes4_rec(b"GMST", 0, fid, &[sub(b"EDID", z(edid)), sub(b"DATA", val.to_le_bytes().to_vec())])
+    }
+
+    fn tes4_acre(fid: u32, base: u32, x: f32) -> Vec<u8> {
+        let data: Vec<u8> = [x, 0.0, 0.0, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        tes4_rec(b"ACRE", 0, fid, &[sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)])
+    }
+
+    fn tes4_refr(fid: u32, base: u32, script: Option<u32>, x: f32) -> Vec<u8> {
+        let data: Vec<u8> = [x, 0.0, 0.0, 0.0, 0.0, 0.0].iter().flat_map(|v| v.to_le_bytes()).collect();
+        let mut subs = vec![sub(b"NAME", base.to_le_bytes().to_vec()), sub(b"DATA", data)];
+        if let Some(s) = script {
+            subs.push(sub(b"SCRI", s.to_le_bytes().to_vec()));
+        }
+        tes4_rec(b"REFR", 0, fid, &subs)
+    }
+
+    struct Tes4Ids {
+        cell_a: u32,
+        cell_b: u32,
+        cell_unvisited: u32,
+        crea_resp: u32,
+        crea_stay: u32,
+        cont_resp: u32,
+        cont_safe: u32,
+        ingr_loot: u32,
+        ingr_stash: u32,
+        flor_base: u32,
+        stat_base: u32,
+        scpt_reset: u32,
+        ref_crea_resp: u32,
+        ref_crea_stay: u32,
+        ref_cont_resp: u32,
+        ref_cont_safe: u32,
+        ref_loose_ingr: u32,
+        ref_flor: u32,
+        ref_marker: u32,
+    }
+
+    impl Tes4Ids {
+        fn shifted(base: u32) -> Self {
+            Self {
+                cell_a: base + 0x10,
+                cell_b: base + 0x11,
+                cell_unvisited: base + 0x12,
+                crea_resp: base + 0x20,
+                crea_stay: base + 0x21,
+                cont_resp: base + 0x30,
+                cont_safe: base + 0x31,
+                ingr_loot: base + 0x40,
+                ingr_stash: base + 0x41,
+                flor_base: base + 0x50,
+                stat_base: base + 0x60,
+                scpt_reset: base + 0x70,
+                ref_crea_resp: base + 0x80,
+                ref_crea_stay: base + 0x81,
+                ref_cont_resp: base + 0x82,
+                ref_cont_safe: base + 0x83,
+                ref_loose_ingr: base + 0x84,
+                ref_flor: base + 0x85,
+                ref_marker: base + 0x86,
+            }
+        }
+    }
+
+    fn tes4_on_reset_script(fid: u32, edid: &str) -> Vec<u8> {
+        let body = script(&[(0x1E, None, set(var(b's', 1), ex(&[var(b's', 1), a("1"), a("+")])))]);
+        let scpt = [vec![sub(b"EDID", z(edid))], unit(0, &body, &[(1, "nReset", 1)], &[])].concat();
+        tes4_rec(b"SCPT", 0, fid, &scpt)
+    }
+
+    fn build_tes4_plugin(ids: &Tes4Ids, translated: bool, gmst_hours: Option<i32>) -> Vec<u8> {
+        let lbl = |en: &'static str, fr: &'static str| if translated { fr } else { en };
+        let globs = [
+            tes4_glob(0x900, "GameYear", 433.0),
+            tes4_glob(0x901, "GameMonth", 8.0),
+            tes4_glob(0x902, "GameDay", 27.0),
+            tes4_glob(0x903, "GameHour", 9.0),
+            tes4_glob(0x904, "GameDaysPassed", 1.0),
+        ]
+        .concat();
+        let mut out = tes4_hdr(&[]);
+        if let Some(h) = gmst_hours {
+            out.extend_from_slice(&tes4_top(b"GMST", &tes4_gmst_i32(ids.cell_a + 0x90, "iHoursToRespawnCell", h)));
+        }
+        out.extend_from_slice(&tes4_top(b"GLOB", &globs));
+        out.extend_from_slice(&tes4_top(
+            b"INGR",
+            &[
+                tes4_ingr(ids.ingr_loot, lbl("SynthLoot", "ButinSynth"), lbl("Synth Loot", "Butin")),
+                tes4_ingr(ids.ingr_stash, lbl("SynthStash", "ReserveSynth"), lbl("Synth Stash", "Reserve")),
+            ]
+            .concat(),
+        ));
+        out.extend_from_slice(&tes4_top(
+            b"CONT",
+            &[
+                tes4_cont(ids.cont_resp, lbl("SynthRespChest", "CoffreResp"), lbl("RespChest", "CoffreR"), 2, ids.ingr_loot),
+                tes4_cont(ids.cont_safe, lbl("SynthSafeChest", "CoffreSur"), lbl("SafeChest", "CoffreS"), 0, ids.ingr_loot),
+            ]
+            .concat(),
+        ));
+        out.extend_from_slice(&tes4_top(
+            b"FLOR",
+            &tes4_flor(ids.flor_base, lbl("SynthPlant", "PlanteSynth"), lbl("Plant", "Plante"), ids.ingr_loot),
+        ));
+        out.extend_from_slice(&tes4_top(
+            b"ACTI",
+            &tes4_rec(
+                b"ACTI",
+                0,
+                ids.stat_base,
+                &[sub(b"EDID", z(lbl("SynthMarker", "BaliseSynth"))), sub(b"SCRI", ids.scpt_reset.to_le_bytes().to_vec())],
+            ),
+        ));
+        out.extend_from_slice(&tes4_top(b"SCPT", &tes4_on_reset_script(ids.scpt_reset, lbl("SynthResetScript", "ScriptReinit"))));
+        out.extend_from_slice(&tes4_top(
+            b"NPC_",
+            &tes4_rec(
+                b"NPC_",
+                0,
+                0x07,
+                &[sub(b"EDID", z("Player")), sub(b"FULL", z("Player")), tes4_acbs(0), sub(b"DATA", vec![5u8; 33])],
+            ),
+        ));
+        out.extend_from_slice(&tes4_top(
+            b"CREA",
+            &[
+                tes4_crea(ids.crea_resp, lbl("SynthBeastResp", "BeteResp"), lbl("Respawn Beast", "Bete R"), RESPAWN, 30),
+                tes4_crea(ids.crea_stay, lbl("SynthBeastStay", "BeteFixe"), lbl("Fixed Beast", "Bete F"), 0, 30),
+            ]
+            .concat(),
+        ));
+        let refs_a = [
+            tes4_rec(b"ACHR", 0, 0x14, &[sub(b"NAME", 0x07u32.to_le_bytes().to_vec()), sub(b"DATA", vec![0u8; 24])]),
+            tes4_acre(ids.ref_crea_resp, ids.crea_resp, 100.0),
+            tes4_acre(ids.ref_crea_stay, ids.crea_stay, 200.0),
+            tes4_refr(ids.ref_cont_resp, ids.cont_resp, None, 300.0),
+            tes4_refr(ids.ref_cont_safe, ids.cont_safe, None, 400.0),
+            tes4_refr(ids.ref_loose_ingr, ids.ingr_loot, None, 500.0),
+            tes4_refr(ids.ref_flor, ids.flor_base, None, 600.0),
+            tes4_refr(ids.ref_marker, ids.stat_base, None, 700.0),
+        ]
+        .concat();
+        let cells = [
+            tes4_cell(ids.cell_a, lbl("SynthCellA", "CelluleA"), &refs_a),
+            tes4_cell(ids.cell_b, lbl("SynthCellB", "CelluleB"), &[]),
+            tes4_cell(ids.cell_unvisited, lbl("SynthCellC", "CelluleC"), &[]),
+        ]
+        .concat();
+        out.extend_from_slice(&tes4_top(b"CELL", &tes4_group(0i32.to_le_bytes(), 2, &tes4_group(0i32.to_le_bytes(), 3, &cells))));
+        out
+    }
+
+    fn build_tes4_fixture(plugins: Vec<Plugin>) -> Fixture {
+        let schema_dir = fnv_esm::schema::schema_dir_for(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas"),
+            fnv_esm::HeaderFormat::Tes4,
+        );
+        let schema = Schema::load_dir(&schema_dir).expect("tes4 schema");
+        let lo = LoadOrder::new(&plugins).expect("load order");
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let table = FunctionTable::builtin().expect("builtin fn table");
+        let j: Json = serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).expect("functions json");
+        let data = GameData::build(&lo, &schema, table, &j, &refs);
+        Fixture { data, forms, refs }
+    }
+
+    fn enter(g: &mut Game<'_>, cell: u32) {
+        g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(FormId(cell));
+        g.player_entered(Some(FormId(cell)));
+    }
+
+    #[test]
+    fn tes4_next_whole_hour_exact_and_fractional_departure_boundaries() {
+        let ids = Tes4Ids::shifted(0x800);
+        let f = build_tes4_fixture(vec![Plugin::parse(&build_tes4_plugin(&ids, false, None), "Base.esm".into()).unwrap()]);
+        let mut g = game(&f);
+        assert!(g.is_oblivion());
+        g.new_game();
+
+        // Exact whole-hour departure: GameDaysPassed = 1.0 (hour 24.0).
+        // TES4 next-whole-hour clock anchors at floor(24.0) + 1.0 = 25.0 -> due at 97.0 (73.0 h away).
+        enter(&mut g, ids.cell_a);
+        assert!(g.kill(FormId(ids.ref_crea_resp), Some(FormId::PLAYER_REF)));
+        // Never-detached unvisited cell reports None.
+        assert_eq!(g.cell_expired(FormId(ids.cell_unvisited)), None);
+        // Staying in cell A for 100 h resets nothing.
+        g.world.advance_hours(100.0).unwrap();
+        enter(&mut g, ids.cell_a);
+        assert!(g.take_cell_resets().is_empty());
+        assert!(g.is_dead(FormId(ids.ref_crea_resp)));
+
+        // Depart cell A at an exact whole hour.
+        enter(&mut g, ids.cell_b);
+        let depart = g.world.detached_since(FormId(ids.cell_a)).unwrap();
+        assert!((f64::from(depart) * 24.0 - 124.0).abs() < 1e-2);
+
+        // 72.0 h elapsed is NOT enough under TES4 next-whole-hour rule.
+        g.world.advance_hours(72.0).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(false));
+        enter(&mut g, ids.cell_a);
+        assert!(g.take_cell_resets().is_empty(), "72.0 h exact must not reset TES4 cell departed on the hour");
+        assert!(g.is_dead(FormId(ids.ref_crea_resp)));
+
+        // 73.0 h elapsed IS enough, but zero reset occurs before re-entry.
+        enter(&mut g, ids.cell_b);
+        g.world.advance_hours(73.0).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(true));
+        assert!(g.is_dead(FormId(ids.ref_crea_resp)), "must not respawn while player is in cell B");
+        enter(&mut g, ids.cell_a);
+        let resets = g.take_cell_resets();
+        assert_eq!(resets.len(), 1);
+        assert_eq!(resets[0].respawned, vec![FormId(ids.ref_crea_resp)]);
+        assert!(!g.is_dead(FormId(ids.ref_crea_resp)));
+
+        // Fractional-hour departure: advance 0.5 h (xx.5), leave A -> anchor xx + 1.0, due at xx.5 + 72.5.
+        assert!(g.kill(FormId(ids.ref_crea_resp), Some(FormId::PLAYER_REF)));
+        g.world.advance_hours(0.5).unwrap();
+        enter(&mut g, ids.cell_b);
+        g.world.advance_hours(72.0).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(false), "72.0 h from .5 is still 0.5 h short");
+        g.world.advance_hours(0.5).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(true), "72.5 h from .5 reaches next_whole + 72");
+        enter(&mut g, ids.cell_a);
+        assert_eq!(g.take_cell_resets().len(), 1);
+        assert!(!g.is_dead(FormId(ids.ref_crea_resp)));
+
+        // f32 whole-hour rounding edge: set GameDaysPassed = 1.0 + 1.0/24.0 (25.0 h in f32).
+        assert!(g.kill(FormId(ids.ref_crea_resp), Some(FormId::PLAYER_REF)));
+        g.world.set_global(FormId(0x904), 1.0 + 1.0 / 24.0).unwrap();
+        enter(&mut g, ids.cell_b);
+        g.world.advance_hours(72.0).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(false), "f32 1.0 + 1.0/24.0 must not mis-floor");
+        g.world.advance_hours(1.0).unwrap();
+        assert_eq!(g.cell_expired(FormId(ids.cell_a)), Some(true));
+        enter(&mut g, ids.cell_a);
+        assert_eq!(g.take_cell_resets().len(), 1);
+    }
+
+    #[test]
+    fn tes4_respawn_filters_crea_cont_flora_loose_refr_and_onreset() {
+        let ids = Tes4Ids::shifted(0x800);
+        let f = build_tes4_fixture(vec![Plugin::parse(&build_tes4_plugin(&ids, false, None), "Base.esm".into()).unwrap()]);
+        let mut g = game(&f);
+        g.new_game();
+        enter(&mut g, ids.cell_a);
+
+        // Kill both creatures (only one has ACBS bit 3 Respawn).
+        assert!(g.kill(FormId(ids.ref_crea_resp), Some(FormId::PLAYER_REF)));
+        assert!(g.kill(FormId(ids.ref_crea_stay), Some(FormId::PLAYER_REF)));
+        // Swap loot -> stash in both containers (only one has DATA bit 1 Respawns).
+        for c in [ids.ref_cont_resp, ids.ref_cont_safe] {
+            g.world.remove_item(FormId(c), FormId(ids.ingr_loot), 1).unwrap();
+            g.world.add_item(FormId(c), FormId(ids.ingr_stash), 1).unwrap();
+        }
+        // Harvest flora and pick up loose INGR REFR.
+        let _ = g.activate(FormId::PLAYER_REF, FormId(ids.ref_flor), fnv_game::game::ActMode::Hand).unwrap();
+        assert!(g.oblivion_world.flora.contains_key(&FormId(ids.ref_flor)));
+        let _ = g.activate(FormId::PLAYER_REF, FormId(ids.ref_loose_ingr), fnv_game::game::ActMode::Hand).unwrap();
+        assert!(g.world.peek(FormId(ids.ref_loose_ingr)).is_some_and(|s| s.deleted()));
+
+        // Wait 73 h in safe cell B, then re-enter A.
+        enter(&mut g, ids.cell_b);
+        g.world.advance_hours(73.0).unwrap();
+        enter(&mut g, ids.cell_a);
+        let resets = g.take_cell_resets();
+        assert_eq!(resets.len(), 1);
+        assert_eq!(resets[0].respawned, vec![FormId(ids.ref_crea_resp)]);
+        assert_eq!(resets[0].containers, vec![FormId(ids.ref_cont_resp)]);
+        assert!(!g.is_dead(FormId(ids.ref_crea_resp)));
+        assert!(g.is_dead(FormId(ids.ref_crea_stay)), "non-respawning CREA must stay dead");
+        assert_eq!(g.world.item_count(FormId(ids.ref_cont_resp), FormId(ids.ingr_loot)).unwrap(), 1);
+        assert_eq!(g.world.item_count(FormId(ids.ref_cont_resp), FormId(ids.ingr_stash)).unwrap(), 0);
+        assert_eq!(g.world.item_count(FormId(ids.ref_cont_safe), FormId(ids.ingr_stash)).unwrap(), 1, "safe CONT must keep stash");
+        assert!(!g.oblivion_world.flora.contains_key(&FormId(ids.ref_flor)), "harvested flora clears on cell reset");
+        assert!(g.world.peek(FormId(ids.ref_loose_ingr)).is_some_and(|s| s.deleted()), "picked-up loose REFR must stay deleted");
+
+        // OnReset fired once on the marker ref (short var 1 = nReset).
+        let key = fnv_game::game::InstKey::Ref { reference: FormId(ids.ref_marker) };
+        let reset_count = g.var(key, 1).num();
+        assert_eq!(reset_count, 1.0, "OnReset must run once on cell reset");
+
+        // Immediate leave + re-enter does not double-reset.
+        enter(&mut g, ids.cell_b);
+        enter(&mut g, ids.cell_a);
+        assert!(g.take_cell_resets().is_empty());
+        assert_eq!(g.var(key, 1).num(), 1.0);
+    }
+
+    #[test]
+    fn tes4_gmst_override_translate_remap_and_cold_save_reload() {
+        // Override plugin flips iHoursToRespawnCell -> 24, CREA_STAY -> Respawn, CONT_SAFE -> Respawns.
+        let ids = Tes4Ids::shifted(0x1400);
+        let base_bytes = build_tes4_plugin(&ids, true, Some(72));
+        let mut over = tes4_hdr(&["Base.esm"]);
+        over.extend_from_slice(&tes4_top(b"GMST", &tes4_gmst_i32(ids.cell_a + 0x91, "iHoursToRespawnCell", 24)));
+        over.extend_from_slice(&tes4_top(b"CREA", &tes4_crea(ids.crea_stay, "BeteFixeOver", "Bete Override", RESPAWN, 30)));
+        over.extend_from_slice(&tes4_top(b"CONT", &tes4_cont(ids.cont_safe, "CoffreSurOver", "Coffre Override", 2, ids.ingr_loot)));
+
+        let f = build_tes4_fixture(vec![
+            Plugin::parse(&base_bytes, "Base.esm".into()).unwrap(),
+            Plugin::parse(&over, "Over.esp".into()).unwrap(),
+        ]);
+        let mut g = game(&f);
+        assert!(g.is_oblivion());
+        assert_eq!(g.world.respawn_hours(), 24.0);
+        g.new_game();
+        enter(&mut g, ids.cell_a);
+        assert!(g.kill(FormId(ids.ref_crea_stay), Some(FormId::PLAYER_REF)));
+        g.world.remove_item(FormId(ids.ref_cont_safe), FormId(ids.ingr_loot), 1).unwrap();
+        g.world.add_item(FormId(ids.ref_cont_safe), FormId(ids.ingr_stash), 1).unwrap();
+        enter(&mut g, ids.cell_b);
+
+        // Advance 12 h, then cold-save and restore from JSON.
+        g.world.advance_hours(12.0).unwrap();
+        let snap: fnv_game::game::GameSnapshot =
+            serde_json::from_str(&serde_json::to_string(&g.checked_snapshot().unwrap()).unwrap()).unwrap();
+        let w2 = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+        let mut g2 = Game::restore(&f.data, w2, GameConfig::default(), &snap).unwrap();
+        assert!(g2.world.detached_since(FormId(ids.cell_a)).is_some());
+
+        // +12 h = 24.0 h total from whole hour: still NOT expired.
+        g2.world.advance_hours(12.0).unwrap();
+        assert_eq!(g2.cell_expired(FormId(ids.cell_a)), Some(false));
+        // +1 h = 25.0 h total: expired under winning iHoursToRespawnCell=24 + next-whole-hour.
+        g2.world.advance_hours(1.0).unwrap();
+        assert_eq!(g2.cell_expired(FormId(ids.cell_a)), Some(true));
+        enter(&mut g2, ids.cell_a);
+        let resets = g2.take_cell_resets();
+        assert_eq!(resets.len(), 1);
+        assert!(resets[0].respawned.contains(&FormId(ids.ref_crea_stay)), "winning CREA override applies");
+        assert!(resets[0].containers.contains(&FormId(ids.ref_cont_safe)), "winning CONT override applies");
+        assert!(!g2.is_dead(FormId(ids.ref_crea_stay)));
+        assert_eq!(g2.world.item_count(FormId(ids.ref_cont_safe), FormId(ids.ingr_loot)).unwrap(), 1);
+    }
+}

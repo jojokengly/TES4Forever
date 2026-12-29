@@ -249,31 +249,54 @@ fn both_npc_ai_and_pilot_steering_consume_all_three_nav_modes() {
     assert_eq!(npc_n.last_route_source, "runtime_navmesh");
     assert!(npc_n.pos[0] > 65.0, "NPC must advance along RuntimeNavMesh path");
 
-    // Live NPC obstacle steering: heading straight into central pillar (220, 140) from (155, 140).
-    let mut pillar_npc = OblivionNpcAiState {
-        form_id: FormId(0x9002),
-        cell_id: cell,
-        pos: [170.0, 140.0, 0.0],
-        ..Default::default()
-    };
-    let prev = [155.0, 140.0, 0.0];
-    // ClassicPgrd: zero steering deflection (faithful baseline).
-    assert!(!apply_npc_live_steering(
-        OblivionNavMode::ClassicPgrd,
-        &mut pillar_npc,
-        prev,
-        &mut phys,
-        &[],
-    ));
-    // Hybrid: deflects smoothly laterally around pillar!
-    assert!(apply_npc_live_steering(
-        OblivionNavMode::Hybrid,
-        &mut pillar_npc,
-        prev,
-        &mut phys,
-        &[],
-    ));
-    assert!((pillar_npc.pos[1] - 140.0).abs() > 3.0);
+    // Live NPC obstacle steering: test BOTH the original start (155, 140) -> (170, 140)
+    // (where 170 + 22u capsule reaches the pillar face at x=192) and offset start
+    // (148, 140) -> (163, 140) (clear of the pillar in ClassicPgrd, within whisker reach in Hybrid).
+    for (prev, next, classic_reaches_pillar) in [
+        ([155.0, 140.0, 0.0], [170.0, 140.0, 0.0], true),
+        ([148.0, 140.0, 0.0], [163.0, 140.0, 0.0], false),
+    ] {
+        let mut classic_npc = OblivionNpcAiState {
+            form_id: FormId(0x9002),
+            cell_id: cell,
+            pos: next,
+            ..Default::default()
+        };
+        let classic_changed = apply_npc_live_steering(
+            OblivionNavMode::ClassicPgrd,
+            &mut classic_npc,
+            prev,
+            &mut phys,
+            &[],
+        );
+        // ClassicPgrd NEVER laterally steers with whiskers; if the step reaches the solid
+        // pillar face (x=192), swept collision cleanly rejects penetration at `prev`.
+        assert_eq!(classic_npc.pos[1], 140.0, "ClassicPgrd must not laterally deflect");
+        if classic_reaches_pillar {
+            assert!(classic_changed && classic_npc.last_step_rejected && classic_npc.pos == prev);
+        } else {
+            assert!(!classic_changed && classic_npc.pos == next);
+        }
+        // Hybrid: deflects smoothly laterally around pillar from BOTH start positions!
+        let mut hybrid_npc = OblivionNpcAiState {
+            form_id: FormId(0x9002),
+            cell_id: cell,
+            pos: next,
+            ..Default::default()
+        };
+        assert!(apply_npc_live_steering(
+            OblivionNavMode::Hybrid,
+            &mut hybrid_npc,
+            prev,
+            &mut phys,
+            &[],
+        ));
+        assert!(
+            (hybrid_npc.pos[1] - 140.0).abs() > 3.0,
+            "Hybrid must deflect laterally from {prev:?} -> {next:?}, ended at {:?}",
+            hybrid_npc.pos
+        );
+    }
 
     // --- Part B: Quest Pilot live walk steering (`steer_pilot_walk_for_mode`) ---
     let mut intent = MoveIntent::default();
@@ -402,13 +425,32 @@ fn installed_oblivion_esm_three_way_prison_skingrad_and_off_grid_bridge() {
     };
     let mut phys = PhysState::default();
     phys.world = nvf_play::phys::deferred::DeferredWorld::new(PhysWorld::new(PhysParams::default()));
-    // Provide a continuous floor slab covering ImperialDungeon01's PGRD footprint plus an
-    // off-grid eastern wing to exercise live RuntimeNavMesh + Hybrid LOS on real Oblivion.esm coords!
+    // Provide continuous walkable geometry matching the real vertical descent between
+    // `wall` (`y = 3780, z = -711`) and `CGAmbushAMarker3` (`y = 3212.5, z = -832`),
+    // plus an off-grid eastern wing at `z = -712` (`x = 4500`).
+    let upper_z = wall.pos[2] - 1.0;
+    let lower_z = marker.pos[2] - 1.0;
+    // Upper level (`y in [3640..5800]`, `x in [-1600..5600]`): supports `wall` and `off_grid_goal`!
     assert!(phys.world.add_static_box(
         100,
-        [2000.0, 3400.0, -720.0],
-        [3600.0, 2400.0, 8.0],
+        [2000.0, 4720.0, upper_z - 8.0],
+        [3600.0, 1080.0, 8.0],
     ));
+    // Lower level (`y in [1000..3340]`, `x in [-1600..5600]`): supports `CGAmbushAMarker3` at `z = -832`!
+    assert!(phys.world.add_static_box(
+        101,
+        [2000.0, 2170.0, lower_z - 8.0],
+        [3600.0, 1170.0, 8.0],
+    ));
+    // Smooth ~22° connecting ramp across `y in [3340..3640]` joining lower_z and upper_z!
+    let ramp_verts = [
+        [-1600.0, 3340.0, lower_z],
+        [5600.0, 3340.0, lower_z],
+        [5600.0, 3640.0, upper_z],
+        [-1600.0, 3640.0, upper_z],
+    ];
+    let ramp_tris = [[0, 1, 2], [0, 2, 3]];
+    assert!(phys.world.add_static_trimesh(102, &ramp_verts, &ramp_tris));
     phys.world.update_queries();
     let mut cache = OblivionRuntimeNavCache::default();
 
@@ -687,13 +729,14 @@ fn t214_runtime_navmesh_blocks_macro_exterior_straight_lines_and_caches_without_
     assert_eq!(ext_cache.total_bakes, 2, "two distinct exterior chunks should bake once each");
 
     // Simulate 20 combat repaths alternating between both NPCs + clutter bumping `refs_built`!
+    // Use distinct synthetic door IDs (>= 1000) so `exclude_refs` never collides with floor slab id=1!
     for i in 0..20 {
         phys.refs_built += 1;
         let _ = ext_cache
-            .route_in_space(tamriel, [320.0 + i as f32, 300.0, 0.0], [900.0, 900.0, 0.0], &mut phys, &[i as u32], 20_000)
+            .route_in_space(tamriel, [320.0 + i as f32, 300.0, 0.0], [900.0, 900.0, 0.0], &mut phys, &[1000 + i as u32], 20_000)
             .expect("cached chunk (0,0)");
         let _ = ext_cache
-            .route_in_space(tamriel, [2620.0 + i as f32, 2600.0, 0.0], [3400.0, 3400.0, 0.0], &mut phys, &[100 + i as u32], 20_000)
+            .route_in_space(tamriel, [2620.0 + i as f32, 2600.0, 0.0], [3400.0, 3400.0, 0.0], &mut phys, &[2000 + i as u32], 20_000)
             .expect("cached chunk (1,1)");
     }
     assert_eq!(
@@ -709,7 +752,7 @@ fn t214_runtime_navmesh_blocks_macro_exterior_straight_lines_and_caches_without_
     for i in 0..25 {
         int_phys.refs_built += 1;
         let _ = int_cache
-            .route_in_space(int_space, [80.0, 140.0, 0.0], [540.0, 144.0, 0.0], &mut int_phys, &[i as u32], 20_000)
+            .route_in_space(int_space, [80.0, 140.0, 0.0], [540.0, 144.0, 0.0], &mut int_phys, &[3000 + i as u32], 20_000)
             .expect("interior cached route");
     }
     assert_eq!(
@@ -834,12 +877,13 @@ fn installed_oblivion_real_bsa_interiors_bake_connected_navmesh() {
             cache.total_bakes, 1,
             "{edid} must bake ONCE and reuse across all {total_pairs} route queries"
         );
-        let mesh = cache.get(space).expect("cached interior navmesh");
+        let tiled = cache.get_tiled(space).expect("cached tiled interior navmesh");
         assert!(
-            mesh.span_count() >= 300 && mesh.edge_count() >= 1_500,
-            "{edid} baked sparse graph: {} spans, {} edges",
-            mesh.span_count(),
-            mesh.edge_count()
+            tiled.span_count() >= 300 && tiled.total_edge_count() >= 1_500,
+            "{edid} baked sparse graph: {} spans, {} edges ({} tiles)",
+            tiled.span_count(),
+            tiled.total_edge_count(),
+            tiled.tile_count(),
         );
         let ratio = ok_count as f32 / total_pairs.max(1) as f32;
         assert!(
@@ -848,5 +892,293 @@ fn installed_oblivion_real_bsa_interiors_bake_connected_navmesh() {
             ratio * 100.0,
             min_ok_ratio * 100.0
         );
+    }
+}
+
+/// Real installed-BSA verification covering the live GPU blockers on `Oblivion.esm`:
+/// 1. `P0-1`: Refused local door inside `LakeArriusCaverns` (`Interior(0x0001E8CD)`) must
+///    NEVER trigger a RuntimeNavMesh bake in `ClassicPgrd` (`total_bakes == 0`), must reuse
+///    the caller's cache (`total_bakes <= 1`) in `Hybrid`/`RuntimeNavMesh`, and must finish
+///    in bounded time without hanging on Tamriel's ~1500+ exterior doors.
+/// 2. `P0-3`: `ImperialDungeon01` (`Interior(0x0001FBB9)`) animated prison gate `0x0001FC44`
+///    blocks unauthorized `RuntimeNavMesh` routing while closed (`solid=Some(true), shown=(false, 0)`),
+///    and immediately allows routing once resting fully open (`shown=(true, open_end), solid=Some(true)`)
+///    with zero rebakes (`total_bakes == 1`).
+/// 3. `P1-4`: `CheydinhalCastleGreatHall` (`Interior(0x00031B55)`) routes off the raised throne
+///    dais in BOTH `Hybrid` and `RuntimeNavMesh` with zero sheer-drop segments (`> 36u`) that
+///    would stall `constrain_intent`.
+#[test]
+fn installed_oblivion_live_blockers_prison_door_cheydinhal_dais_and_lake_arrius_bound() {
+    let Some(esm) = find_installed_oblivion_esm() else {
+        eprintln!("skipping installed live-blockers BSA test (Oblivion.esm not found)");
+        return;
+    };
+    let data_dir = esm.parent().expect("Data dir");
+    nvf_assets::data::set_oblivion_game(true);
+
+    let plugins: &'static [fnv_esm::Plugin] = Box::leak(Box::new([
+        fnv_esm::Plugin::open(&esm).expect("open Oblivion.esm"),
+    ]));
+    let lo: &'static fnv_esm::LoadOrder<'static> =
+        Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).expect("load order")));
+    let esm_schema_dir = fnv_esm::schema::schema_dir_for(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas"),
+        fnv_esm::HeaderFormat::Tes4,
+    );
+    let schema: &'static fnv_esm::Schema =
+        Box::leak(Box::new(fnv_esm::Schema::load_dir(&esm_schema_dir).expect("TES4 schema")));
+    let index: &'static fnv_world::WorldIndex =
+        Box::leak(Box::new(fnv_world::WorldIndex::build(lo, schema)));
+    let nif_schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+    let assets = nvf_assets::data::GameData::open_for_plugins(
+        data_dir,
+        &["Oblivion.esm"],
+        &nif_schema_dir,
+    )
+    .expect("open Oblivion BSAs");
+    let sim = nvf_play::sim::SimState::new_with_mod_roots(lo, schema, index, &[]);
+    let play_data = nvf_play::PlayData {
+        lo,
+        schema,
+        index,
+        world: 60,
+        interior: None,
+        eye: [0.0; 3],
+        heading_deg: 0.0,
+        pitch_deg: 0.0,
+        auto_walk: 0.0,
+        start_at_cell_spot: false,
+        packages: false,
+    };
+    let ctx = nvf_play::phys::LoadCtx {
+        d: &play_data,
+        sim: &sim,
+        data: Some(&assets),
+    };
+    let mut nav = NavGraph::default();
+    let grid = PathGrids::load(lo, schema, index, &mut nav);
+
+    // 1. P0-3: ImperialDungeon01 (0x0001FBB9) gate 0x0001FC44 closed -> resting open!
+    {
+        let cell_id = 0x0001_FBB9u32;
+        let space = Space::Interior(cell_id);
+        let mut phys = PhysState::default();
+        phys.load(&ctx, nvf_play::phys::cells::PhysCell::Interior(cell_id));
+        phys.world.update_queries();
+
+        let gate_id = 0x0001_FC44u32;
+        let gate_timing = phys
+            .doors
+            .get(&gate_id)
+            .and_then(|d| d.timing())
+            .expect("0x0001FC44 must load animated Open/Close DoorTiming from BSA");
+
+        // Pose gate CLOSED + solid (as pose_doors does when DoorPhase::Closed):
+        let gate = phys.doors.get_mut(&gate_id).unwrap();
+        gate.shown = Some((false, gate_timing.close_end));
+        gate.solid = Some(true);
+
+        let baurus_from = [177.5, -62.8, -32.8];
+        let baurus_goal = [755.0, 81.0, -104.0];
+        let emperor_from = [183.0, 25.9, -33.0];
+        let emperor_goal = [687.0, 80.0, -112.0];
+
+        let mut cache = OblivionRuntimeNavCache::default();
+        let closed_res = cache.route_in_space(space, baurus_from, baurus_goal, &mut phys, &[], 60_000);
+        assert!(
+            closed_res.is_err(),
+            "[P0-3] unauthorized RuntimeNavMesh route must be BLOCKED while 0x0001FC44 is closed, got {closed_res:?}"
+        );
+        assert_eq!(cache.total_bakes, 1);
+
+        // Pose gate RESTING FULLY OPEN (`shown = (true, open_end)`, `solid = Some(true)` —
+        // exact live `pose_doors` state after `DoorMotion::swinging()` returns false!).
+        {
+            let gate = phys.doors.get_mut(&gate_id).unwrap();
+            let anim = gate.bodies.anim.clone();
+            if let Some((o, _)) = anim.door() {
+                for &(object, block, ref body) in &gate.bodies.objects {
+                    if let Some(node) = anim.node_to_root(Some(o), gate_timing.open_end, block) {
+                        phys.world.pose_ref_object(&gate.pose, object, &node.iso, body);
+                    }
+                }
+            }
+            gate.shown = Some((true, gate_timing.open_end));
+            gate.solid = Some(true);
+            phys.world.update_queries();
+        }
+        assert!(
+            nvf_oblivion::navmesh::posed_door_is_passable(&phys.doors[&gate_id]),
+            "resting fully-open gate must report posed_door_is_passable == true"
+        );
+
+        let baurus_open = cache
+            .route_in_space(space, baurus_from, baurus_goal, &mut phys, &[], 60_000)
+            .expect("[P0-3] Baurus must route through resting-open 0x0001FC44 in RuntimeNavMesh");
+        let emperor_open = cache
+            .route_in_space(space, emperor_from, emperor_goal, &mut phys, &[], 60_000)
+            .expect("[P0-3] Emperor must route through resting-open 0x0001FC44 in RuntimeNavMesh");
+        assert!(baurus_open.points.len() >= 2 && emperor_open.points.len() >= 2);
+        assert_eq!(
+            cache.total_bakes, 1,
+            "[P0-3] opening 0x0001FC44 must reuse the door-neutral bake with ZERO rebakes"
+        );
+    }
+
+    // 2. P0-3 + P1-4: AnvilCastleLivingQuarters (0x00007966) and CheydinhalCastleGreatHall (0x00031B55)!
+    {
+        let anvil_cell = 0x0000_7966u32;
+        let anvil_space = Space::Interior(anvil_cell);
+        let mut anvil_phys = PhysState::default();
+        anvil_phys.load(&ctx, nvf_play::phys::cells::PhysCell::Interior(anvil_cell));
+        anvil_phys.world.update_queries();
+        let anvil_doors: Vec<u32> = anvil_phys.doors.keys().copied().collect();
+        let mut anvil_cache = OblivionRuntimeNavCache::default();
+        let anvil_route = anvil_cache
+            .route_in_space(
+                anvil_space,
+                [-1287.3, 1030.3, 110.7],
+                [1319.0, 1377.0, -19.0],
+                &mut anvil_phys,
+                &anvil_doors,
+                60_000,
+            )
+            .expect("[P0-3/Anvil] multi-room castle route must succeed with authorized doors");
+        assert!(anvil_route.points.len() >= 2);
+
+        let cell_id = 0x0003_1B55u32;
+        let space = Space::Interior(cell_id);
+        let dest_space = Space::Interior(0x0003_1B59u32);
+        let mut phys = PhysState::default();
+        phys.load(&ctx, nvf_play::phys::cells::PhysCell::Interior(cell_id));
+        phys.world.update_queries();
+
+        // Banquet table & chair jump-off via real `constrain_intent`:
+        phys.player = Some(phys.world.add_character(0, Default::default(), [-208.0, -273.0, -262.0]));
+        let mut jump_off = MoveIntent { forward: 1.0, jump: true, ..default() };
+        nvf_oblivion::pilot::constrain_intent(&mut phys, [-208.0, -273.0, -262.0], std::f32::consts::PI, &mut jump_off);
+        assert_eq!(
+            jump_off.forward, 1.0,
+            "[P1-4] intentional jump-off from Cheydinhal 54u banquet table onto flat Great Hall floor must preserve forward motion"
+        );
+        let mut chair_jump_off = MoveIntent { forward: 1.0, jump: true, ..default() };
+        nvf_oblivion::pilot::constrain_intent(&mut phys, [138.0, -203.0, -240.0], 0.0, &mut chair_jump_off);
+        assert_eq!(
+            chair_jump_off.forward, 1.0,
+            "[P1-4] intentional jump-off from Cheydinhal 77u chair back onto flat Great Hall floor must preserve forward motion"
+        );
+        let mut walk_only = MoveIntent { forward: 1.0, jump: false, ..default() };
+        nvf_oblivion::pilot::constrain_intent(&mut phys, [-208.0, -273.0, -262.0], std::f32::consts::PI, &mut walk_only);
+        assert_eq!(walk_only.forward, 0.0);
+
+        // Once off the table on the Great Hall floor, BOTH Hybrid and RuntimeNavMesh route
+        // smoothly to door 0x00031E69 (with local hall door 0x00017E67 authorized).
+        let goal = Place { space: dest_space, pos: [-1055.0, -1520.0, -189.0] };
+        let params = PathParams { opens_doors: true, ..Default::default() };
+        let hall_doors: Vec<u32> = phys.doors.keys().copied().collect();
+        let mut cache = OblivionRuntimeNavCache::default();
+        let floor_from = Place { space, pos: [-314.0, -259.0, -317.0] };
+        for mode in [OblivionNavMode::Hybrid, OblivionNavMode::RuntimeNavMesh] {
+            let (path, src) = route_for_mode(
+                mode,
+                &grid,
+                floor_from,
+                goal,
+                &params,
+                &nav,
+                &mut phys,
+                Some(&mut cache),
+                &hall_doors,
+            )
+            .unwrap_or_else(|e| panic!("[P1-4] Cheydinhal floor {mode:?} failed to route: {e:?}"));
+            assert_eq!(
+                src,
+                if mode == OblivionNavMode::Hybrid { "hybrid" } else { "runtime_navmesh" }
+            );
+            let leg0 = &path.legs[0].points;
+            assert!(leg0.len() >= 2);
+            let mut seg_excludes = hall_doors.clone();
+            if let Some(d) = path.legs[0].door {
+                seg_excludes.push(d.door);
+            }
+            for (seg_i, seg) in leg0.windows(2).enumerate() {
+                if seg_i + 2 == leg0.len() && path.legs[0].door.is_some() {
+                    continue;
+                }
+                assert!(
+                    nvf_oblivion::steering::capsule_corridor_clear(
+                        &mut phys, seg[0], seg[1], 21.0, 128.0, &seg_excludes,
+                    ),
+                    "[P1-4] Cheydinhal floor {mode:?} seg {seg_i} {:?} -> {:?} must be capsule-clear without sheer drops",
+                    seg[0],
+                    seg[1]
+                );
+            }
+        }
+    }
+
+    // 3. P0-1: LakeArriusCaverns (0x0001E8CD = 125133) refused door 0x00022865 bounded & 0 classic bakes!
+    {
+        let cell_id = 0x0001_E8CDu32;
+        let space = Space::Interior(cell_id);
+        let mut phys = PhysState::default();
+        phys.load(&ctx, nvf_play::phys::cells::PhysCell::Interior(cell_id));
+        phys.world.update_queries();
+
+        let from = Place { space, pos: [1167.0, 1025.0, -34.0] };
+        let goal = Place { space, pos: [1480.0, 1025.0, -34.0] };
+        let mut params = PathParams { opens_doors: true, ..Default::default() };
+        params.refused_doors.push(0x0002_2865u32);
+
+        // ClassicPgrd: ZERO navmesh bakes and fast bounded termination!
+        let mut classic_cache = OblivionRuntimeNavCache::default();
+        let t0 = std::time::Instant::now();
+        let _ = route_for_mode(
+            OblivionNavMode::ClassicPgrd,
+            &grid,
+            from,
+            goal,
+            &params,
+            &nav,
+            &mut phys,
+            Some(&mut classic_cache),
+            &[],
+        );
+        let classic_ms = t0.elapsed().as_secs_f32() * 1000.0;
+        assert_eq!(
+            classic_cache.total_bakes, 0,
+            "[P0-1] ClassicPgrd MUST NEVER bake a RuntimeNavMesh on a refused door"
+        );
+        assert!(
+            classic_ms < 2_500.0,
+            "[P0-1] ClassicPgrd refused-door check must terminate fast, took {classic_ms:.1}ms"
+        );
+
+        // Hybrid & RuntimeNavMesh: reuse cache (`total_bakes <= 1`) and fast bounded termination!
+        let mut shared_cache = OblivionRuntimeNavCache::default();
+        for mode in [OblivionNavMode::Hybrid, OblivionNavMode::RuntimeNavMesh] {
+            let t = std::time::Instant::now();
+            let _ = route_for_mode(
+                mode,
+                &grid,
+                from,
+                goal,
+                &params,
+                &nav,
+                &mut phys,
+                Some(&mut shared_cache),
+                &[],
+            );
+            let ms = t.elapsed().as_secs_f32() * 1000.0;
+            assert!(
+                shared_cache.total_bakes <= 1,
+                "[P0-1] {mode:?} must reuse caller nav_cache without throwaway double-bakes (got {})",
+                shared_cache.total_bakes
+            );
+            assert!(
+                ms < 4_000.0,
+                "[P0-1] {mode:?} refused-door check must not freeze main loop, took {ms:.1}ms"
+            );
+        }
     }
 }

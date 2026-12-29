@@ -620,7 +620,7 @@ fn gather(
     let wrestling = arm.is_some_and(|a| a.hud);
     if killcam != view.kill_cam {
         let why = if camera { "the kill camera has the view" } else { "the VATS attacks play" };
-        info!("hud: {}", if killcam { format!("hidden: {why}") } else { "back after the kill camera".to_string() });
+        crate::__nvf_fast_log_info!("hud: {}", if killcam { format!("hidden: {why}") } else { "back after the kill camera".to_string() });
     }
     let hidden = if *state.get() != PlayState::Playing {
         Some("the game is not in play (a menu, a conversation or a loading screen)")
@@ -663,7 +663,7 @@ fn gather(
         }
     }
     if now.weapon.ammo != view.weapon.ammo {
-        info!("hud: ammo count {}", ammo_text(now.weapon.ammo));
+        crate::__nvf_fast_log_info!("hud: ammo count {}", ammo_text(now.weapon.ammo));
     }
     // The player's tweak leaves the sneak label off [design: docs/design/tweaks.md].
     // The player's tweaks: the label off, or shown standing too [design: docs/design/tweaks.md].
@@ -697,7 +697,7 @@ fn gather(
             // Log tick changes even under the console [design: smoke hud-bars-partial].
             let n = lit(health_share, PIPS);
             if n != lit(view.health, PIPS) {
-                info!("hud: bars health {n} of 37 ({health:.0} of {max:.0})");
+                crate::__nvf_fast_log_info!("hud: bars health {n} of 37 ({health:.0} of {max:.0})");
             }
             // Base, permanent and temporary modifiers, damage: the bar is what is left of
             // the first three.
@@ -715,7 +715,7 @@ fn gather(
                     let n = lit(share as f32, PIPS);
                     if n != lit(view.action_points, PIPS) {
                         let current = (whole - damage - reserved).max(0.0);
-                        info!("hud: bars action points {n} of 37 ({current:.0} of {whole:.0})");
+                        crate::__nvf_fast_log_info!("hud: bars action points {n} of 37 ({current:.0} of {whole:.0})");
                     }
                     share
                 }
@@ -728,12 +728,12 @@ fn gather(
     }
     if now.sneak != view.sneak && now.shown {
         match now.sneak {
-            Some(s) => info!("hud: sneak {}{}", s.word(), sneak_who.as_deref().unwrap_or("")),
-            None => info!("hud: sneak off"),
+            Some(s) => crate::__nvf_fast_log_info!("hud: sneak {}{}", s.word(), sneak_who.as_deref().unwrap_or("")),
+            None => crate::__nvf_fast_log_info!("hud: sneak off"),
         }
     }
     if now.weapon.abbrev != view.weapon.abbrev && now.shown {
-        info!("hud: ammo label {}", now.weapon.abbrev.as_deref().unwrap_or("(none)"));
+        crate::__nvf_fast_log_info!("hud: ammo label {}", now.weapon.abbrev.as_deref().unwrap_or("(none)"));
     }
     view.set_if_neq(now);
 }
@@ -902,7 +902,7 @@ fn place_name(
         return;
     }
     if now.0 != shown.0 {
-        info!("hud: region name {:?}", now.0);
+        crate::__nvf_fast_log_info!("hud: region name {:?}", now.0);
     }
     *shown = now.clone();
     let (region_words, words) = now;
@@ -1322,7 +1322,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
         // The compass is a sibling so changing health size cannot resize its marks.
         root.spawn((screen.clone(), Pickable::IGNORE, crate::hud_readability::HudSize(crate::hud_readability::Part::Compass))).with_children(|wrapper| {
           wrapper.spawn((HpPiece, piece, DrawnByTiles)).with_children(|p| {
-            info!("compass: heading at x {x} of {w}, the strip's N at {n}, fading from {f}", x = COMPASS_HEADING, w = COMPASS.x, n = STRIP_HEADING, f = STRIP_FADE.0);
+            crate::__nvf_fast_log_info!("compass: heading at x {x} of {w}, the strip's N at {n}, fading from {f}", x = COMPASS_HEADING, w = COMPASS.x, n = STRIP_HEADING, f = STRIP_FADE.0);
             let mut window_node = at(COMPASS_AT.x, COMPASS_AT.y, COMPASS.x, COMPASS.y);
             window_node.overflow = Overflow::clip();
             p.spawn((CompassWindow, window_node)).with_children(|w| match window {
@@ -1330,7 +1330,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
                 // (`crate::compass_strip`).
                 Some(window) => {
                     let (tw, th) = window.texels();
-                    info!("compass: the strip baked into one window image of {tw} x {th} texels, faded from {f} to {t}", f = STRIP_FADE.0, t = STRIP_FADE.1);
+                    crate::__nvf_fast_log_info!("compass: the strip baked into one window image of {tw} x {th} texels, faded from {f} to {t}", f = STRIP_FADE.0, t = STRIP_FADE.1);
                     let size = window.size();
                     let image = ImageNode { color, image_mode: NodeImageMode::Stretch, ..ImageNode::new(window.image()) };
                     w.spawn((Strip(StripNode::Baked(window)), at(0.0, 0.0, size.x, size.y), image));
@@ -1338,7 +1338,7 @@ fn spawn_hud(commands: &mut Commands, art: &mut Art, images: &mut Assets<Image>,
                 // Without the strip's texels: the doubled strip moved by the heading,
                 // unfaded.
                 None => {
-                    info!("compass: the strip drawn unfaded (its texels not read)");
+                    crate::__nvf_fast_log_info!("compass: the strip drawn unfaded (its texels not read)");
                     w.spawn((Strip(StripNode::Moving), at(strip_left(heading), 0.0, 2.0 * STRIP.x, STRIP.y))).with_children(|s| {
                         if let Some(image) = &art.strip {
                             for i in 0..2 {
@@ -1538,7 +1538,7 @@ fn sharp_strip(
             let Some(baked) = texels.and_then(|t| StripWindow::new(t, width, view.heading, &mut images)) else { continue };
             // The vector strip runs whole to the window's end.
             let baked = if sharp { baked.unfaded(&mut images) } else { baked };
-            info!("compass: the strip drawn {} ({} x {} texels)", if sharp { "in vector" } else { "from the game's picture" }, baked.texels().0, baked.texels().1);
+            crate::__nvf_fast_log_info!("compass: the strip drawn {} ({} x {} texels)", if sharp { "in vector" } else { "from the game's picture" }, baked.texels().0, baked.texels().1);
             image.image = baked.image();
             let size = baked.size();
             node.width = u(size.x);
@@ -1652,7 +1652,7 @@ fn draw(
     let classic = vats.as_ref().filter(|v| v.style() == crate::vats_classic::VatsStyle::Classic && v.active()).map(|v| v.playing_back());
     if classic != *classic_bar {
         if let Some(playback) = classic {
-            info!("hud: classic VATS enemy bar bottom centre ({})", if playback { "playback" } else { "target screen" });
+            crate::__nvf_fast_log_info!("hud: classic VATS enemy bar bottom centre ({})", if playback { "playback" } else { "target screen" });
         }
         *classic_bar = classic;
     }

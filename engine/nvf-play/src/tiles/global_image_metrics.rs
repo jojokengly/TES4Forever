@@ -38,6 +38,11 @@ pub(super) struct Report {
 }
 
 fn write(ui: &mut Ui, state: &mut Metrics, read: &mut impl FnMut(&str) -> Option<(f64, f64)>) -> Report {
+    write_dyn(ui, state, read)
+}
+
+#[inline(never)]
+fn write_dyn(ui: &mut Ui, state: &mut Metrics, read: &mut dyn FnMut(&str) -> Option<(f64, f64)>) -> Report {
     let root = ui.globals();
     if state.root != Some(root) {
         state.root = Some(root);
@@ -115,7 +120,7 @@ pub(super) fn update_globals(mut script: ResMut<ScriptState>, data: Option<Res<n
     });
     if *told != Some(report) {
         if report.images > 0 || report.limited {
-            info!("ui image metrics: globals images={} resolved={} unavailable={} limited={}",report.images,report.resolved,report.unavailable,report.limited);
+            crate::__nvf_fast_log_info!("ui image metrics: globals images={} resolved={} unavailable={} limited={}",report.images,report.resolved,report.unavailable,report.limited);
         }
         *told = Some(report);
     }

@@ -11,7 +11,6 @@
 //! known before any answer to it can come back.
 
 use super::social::Open;
-use bevy::prelude::*;
 use nvf_coop::action::GameRule;
 use nvf_coop::guard::{Ctx, Reason, Verdict};
 use nvf_play::coop_tables::{game, Tables};
@@ -48,7 +47,7 @@ impl GameRule for Drink {
         match registry.check(from, table, blob, secs(ctx.now), self.open.extra_on()) {
             Ok(()) => Verdict::Accept,
             Err(why) => {
-                info!("co-op: player {from}'s drinking contest message is dropped: {why}");
+                crate::__nvf_fast_log_info!("co-op: player {from}'s drinking contest message is dropped: {why}");
                 Verdict::Drop(Reason::Rule(why))
             }
         }

@@ -564,7 +564,7 @@ pub(crate) fn assemble(seen: Observed, floor: Vec<[V3; 3]>, files: &impl Files, 
     let scene = SceneInput { meshes, instances: instances.into_iter().map(|(_, i, _)| i).collect(), materials, textures: texture_list };
     let emission_samples = translucent::sample(&seen, files, shared, &mut tally, limits.sampling, cancel)?;
     if let Some(line) = tally.translucent_line() {
-        bevy::log::info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
     Ok(Collected { scene, emission_samples, light, lamps, floor, rooms, seeds, tally, parts })
 }
@@ -577,7 +577,7 @@ pub(crate) fn sample_sources(seen: &Observed, files: &impl Files, budget: Sample
         return refused(format!("sampler budget exhausted, {} shapes omitted", tally.translucent_dropped));
     }
     if let Some(line) = tally.translucent_line() {
-        bevy::log::info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
     Ok(emission_samples)
 }

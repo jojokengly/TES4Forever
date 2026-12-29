@@ -158,7 +158,7 @@ fn secs(from: Option<Instant>, to: Option<Instant>) -> f64 {
 fn startup_begins(mut t: ResMut<Times>, pre: Option<Res<PreWindowTimes>>) {
     t.startup = Some(Instant::now());
     if let Some(pre) = pre {
-        info!("{}", pre.line());
+        crate::__nvf_fast_log_info!("{}", pre.line());
     }
 }
 
@@ -185,12 +185,12 @@ fn frame_ends(mut t: ResMut<Times>, gate: Option<Res<PipelineGate>>) {
     let now = Instant::now();
     if t.frame_end.is_none() {
         t.frame_end = Some(now);
-        info!("{}", line(secs(t.startup, t.frame), secs(t.frame, t.update), secs(t.update, t.update_end), secs(t.update_end, Some(now))));
+        crate::__nvf_fast_log_info!("{}", line(secs(t.startup, t.frame), secs(t.frame, t.update), secs(t.update, t.update_end), secs(t.update_end, Some(now))));
     }
     match gate {
         Some(gate) if gate.frames() == 0 => {}
         Some(_) => {
-            info!("start: first render frame finished {:.2} s after frame 1 ended", secs(t.frame_end, Some(now)));
+            crate::__nvf_fast_log_info!("start: first render frame finished {:.2} s after frame 1 ended", secs(t.frame_end, Some(now)));
             t.done = true;
         }
         None => t.done = true,

@@ -161,11 +161,11 @@ impl Plugin for PipelineGatePlugin {
         if let Some(render) = app.get_sub_app_mut(RenderApp) {
             render.insert_resource(gate).add_systems(Render, count.in_set(RenderSystems::Cleanup));
             if std::env::var("NVF_PLAY_TEST_TRAVEL_SKIP_SUN_SHADOWS").is_ok_and(|v| v == "1") {
-                info!("test aid NVF_PLAY_TEST_TRAVEL_SKIP_SUN_SHADOWS: a travel's screen does not wait for the sun's shadow pipelines");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TRAVEL_SKIP_SUN_SHADOWS: a travel's screen does not wait for the sun's shadow pipelines");
                 render.insert_resource(SkipSunShadows::default()).add_systems(Render, count_skipped.in_set(RenderSystems::Cleanup).after(count));
             }
             if std::env::var_os("NVF_PLAY_TEST_PIPELINE_LOG").is_some() {
-                info!("test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_PIPELINE_LOG: each pipeline logged");
                 render.add_systems(Render, log_each.in_set(RenderSystems::Cleanup));
             }
         }
@@ -284,7 +284,7 @@ fn count(
             }
             if retries[i].observe(&p.state, now, PIPELINE_CAP_SECS) {
                 failed.insert(i);
-                warn!("pipeline {i} still being retried after {PIPELINE_CAP_SECS:.0} s and no longer waited for: {}", label(&p.descriptor));
+                crate::__nvf_fast_log_warn!("pipeline {i} still being retried after {PIPELINE_CAP_SECS:.0} s and no longer waited for: {}", label(&p.descriptor));
                 continue;
             }
             busy += 1;
@@ -295,7 +295,7 @@ fn count(
             retries[i].reset();
             if let CachedPipelineState::Err(e) = &p.state {
                 if failed.insert(i) {
-                    warn!("pipeline {i} failed and will not be tried again: {}: {e}", label(&p.descriptor));
+                    crate::__nvf_fast_log_warn!("pipeline {i} failed and will not be tried again: {}: {e}", label(&p.descriptor));
                 }
             }
         }
@@ -324,7 +324,7 @@ fn count(
         let mut labels: Vec<&str> = waiting.map(|(_, p)| label(&p.descriptor)).collect();
         labels.sort_unstable();
         labels.dedup();
-        warn!("pipelines still waited for ({busy}): {}", labels.join(", "));
+        crate::__nvf_fast_log_warn!("pipelines still waited for ({busy}): {}", labels.join(", "));
     }
 }
 
@@ -343,10 +343,10 @@ fn count_skipped(gate: Res<PipelineGate>, cache: Res<PipelineCache>, mut said: R
     gate.0.skipped.store(skipped, Relaxed);
     let only_they_left = skipped > 0 && gate.busy_for_travel() == 0;
     if only_they_left && !said.only_they_left {
-        info!("pipeline gate: only {skipped} sun shadow pipelines are still compiling");
+        crate::__nvf_fast_log_info!("pipeline gate: only {skipped} sun shadow pipelines are still compiling");
         said.only_they_left = true;
     } else if skipped == 0 && said.only_they_left {
-        info!("pipeline gate: the sun shadow pipelines are ready");
+        crate::__nvf_fast_log_info!("pipeline gate: the sun shadow pipelines are ready");
         said.only_they_left = false;
     }
 }
@@ -358,7 +358,7 @@ fn log_each(cache: Res<PipelineCache>, mut seen: Local<Vec<(Instant, bool)>>, mu
     for (i, p) in cache.pipelines().enumerate() {
         if i >= seen.len() {
             seen.push((now, false));
-            info!("pipeline {i} asked: {}{}", label(&p.descriptor), if sun_shadow(&p.descriptor) { " (sun shadow)" } else { "" });
+            crate::__nvf_fast_log_info!("pipeline {i} asked: {}{}", label(&p.descriptor), if sun_shadow(&p.descriptor) { " (sun shadow)" } else { "" });
             if defs {
                 if let PipelineDescriptor::RenderPipelineDescriptor(d) = &p.descriptor {
                     let interesting = |s: &&bevy::shader::ShaderDefVal| {
@@ -368,11 +368,11 @@ fn log_each(cache: Res<PipelineCache>, mut seen: Local<Vec<(Instant, bool)>>, mu
                         matches!(name, "PIPBOY_SCREEN" | "ADD_LINEAR" | "FIRST_PERSON_DEPTH" | "HAS_PREVIOUS_SKIN" | "PREPASS_PIPELINE" | "TERRAIN_HEIGHT_BLEND" | "TERRAIN_ANTI_TILING" | "TERRAIN_PARALLAX" | "TERRAIN_SEPARATE" | "NVF_CLOUD_VOLUME") || name.starts_with("BLEND_")
                     };
                     let fragment: Vec<_> = d.fragment.iter().flat_map(|f| f.shader_defs.iter()).filter(interesting).collect();
-                    info!("pipeline {i} shader-defs: {fragment:?}: {}", label(&p.descriptor));
+                    crate::__nvf_fast_log_info!("pipeline {i} shader-defs: {fragment:?}: {}", label(&p.descriptor));
                     if std::env::var_os("NVF_PLAY_TEST_PIPELINE_DEFS").is_some_and(|v| v == "all") {
                         let vertex: Vec<_> = d.vertex.shader_defs.iter().map(|s| format!("{s:?}")).collect();
                         let fragment: Vec<_> = d.fragment.iter().flat_map(|f| f.shader_defs.iter()).map(|s| format!("{s:?}")).collect();
-                        info!(
+                        crate::__nvf_fast_log_info!(
                             "pipeline {i} all: vertex {} fragment {} targets {:?} depth {:?} samples {} buffers {}: {}",
                             vertex.join(","),
                             fragment.join(","),
@@ -389,15 +389,15 @@ fn log_each(cache: Res<PipelineCache>, mut seen: Local<Vec<(Instant, bool)>>, mu
         if !seen[i].1 && !waited_for(&p.state) {
             seen[i].1 = true;
             let how = if matches!(p.state, CachedPipelineState::Ok(_)) { "ready" } else { "failed" };
-            info!("pipeline {i} {how} after {:.0} ms: {}", now.duration_since(seen[i].0).as_secs_f64() * 1000.0, label(&p.descriptor));
+            crate::__nvf_fast_log_info!("pipeline {i} {how} after {:.0} ms: {}", now.duration_since(seen[i].0).as_secs_f64() * 1000.0, label(&p.descriptor));
             if height_blend_variant(&p.descriptor) {
-                info!("terrain height blending pipeline {i} {how}: {}", label(&p.descriptor));
+                crate::__nvf_fast_log_info!("terrain height blending pipeline {i} {how}: {}", label(&p.descriptor));
             }
             if let Some(variant) = anti_tiling_variant(&p.descriptor) {
-                info!("terrain anti-tiling pipeline {i} {how}: {variant}: {}", label(&p.descriptor));
+                crate::__nvf_fast_log_info!("terrain anti-tiling pipeline {i} {how}: {variant}: {}", label(&p.descriptor));
             }
             if distant_lights_variant(&p.descriptor) {
-                info!("distant lights pipeline {i} {how}: {}", label(&p.descriptor));
+                crate::__nvf_fast_log_info!("distant lights pipeline {i} {how}: {}", label(&p.descriptor));
             }
         }
     }

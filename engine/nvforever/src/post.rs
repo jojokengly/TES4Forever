@@ -334,7 +334,7 @@ fn image_space_glow(
     );
     let pass = modified_bright_pass(hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE], ratio(fnv_world::imagespace::HDR_BRIGHT_SCALE), ratio(fnv_world::imagespace::HDR_BRIGHT_CLAMP));
     if (pass.strength - *told).abs() > 0.05 {
-        info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
+        crate::__nvf_fast_log_info!("light glow: bright pass {:.2} (Bright Scale {:.1})", pass.strength, hdr.v[fnv_world::imagespace::HDR_BRIGHT_SCALE]);
         *told = pass.strength;
     }
     let want_bloom = glow_bloom_with_preset(base_intensity, bloom_preset, physical, interior);

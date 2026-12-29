@@ -18,7 +18,7 @@ use bevy::window::PrimaryWindow;
 #[cfg(windows)]
 use bevy::window::RawHandleWrapper;
 
-use fnv_game::fos_convert::{convert_fos, ConvertOptions};
+use fnv_save_convert::fos_convert::{convert_fos, ConvertOptions};
 use fnv_save::fos::{self, Fos, FosHeader};
 use fnv_util::words::{tr, trf};
 
@@ -52,7 +52,7 @@ fn standard_dirs() -> Vec<PathBuf> {
 fn scan_dirs() -> Vec<PathBuf> {
     match std::env::var_os("NVF_PLAY_TEST_ORIGINAL_SAVE_DIR") {
         Some(dir) if dir == "off" || dir.is_empty() => {
-            info!("save import: test aid disabled directory scanning");
+            crate::__nvf_fast_log_info!("save import: test aid disabled directory scanning");
             Vec::new()
         }
         Some(dir) => vec![PathBuf::from(dir)],
@@ -203,8 +203,8 @@ fn convert(source: &Path, dir: &Path, context: Context) -> Result<Imported, Box<
         ..Default::default()
     };
     let converted = convert_fos(&fos, context.data, context.forms, context.refs, &options)?;
-    let body = serde_json::to_vec(&converted.body)?;
-    let verified: fnv_save::SaveBody<fnv_game::game::GameSnapshot> = serde_json::from_slice(&body)?;
+    let body = fnv_game::snapshot_serde::save_body_to_vec(&converted.body)?;
+    let verified = fnv_game::snapshot_serde::save_body_from_slice(&body)?;
     verified.game.check()?;
 
     let report = converted.report;
@@ -508,9 +508,9 @@ fn finish(
     match outcome {
         Outcome::Scanned(saves) => {
             if saves.is_empty() {
-                info!("save import: no original saves found");
+                crate::__nvf_fast_log_info!("save import: no original saves found");
             } else {
-                info!("save import: {} original save(s) found", saves.len());
+                crate::__nvf_fast_log_info!("save import: {} original save(s) found", saves.len());
             }
             list.import.originals = Some(saves);
             list.import.status = None;
@@ -552,6 +552,22 @@ pub(super) fn choose(
     commands: &mut Commands,
     tab_back: bool,
 ) -> bool {
+    choose_dyn(menu, view, selected, clicked, pressed, act, inputs, commands, tab_back)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn choose_dyn(
+    menu: &mut SaveMenu,
+    view: &mut PauseView,
+    selected: &mut usize,
+    clicked: Option<PauseButton>,
+    pressed: &Pressed,
+    act: &dyn Fn(&str) -> bool,
+    inputs: &Inputs,
+    commands: &mut Commands,
+    tab_back: bool,
+) -> bool {
     if let Some(outcome) = menu.list.import.poll() {
         if finish(&mut menu.list, selected, outcome, menu.cfg.dir.as_deref(), || {
             inputs.context()
@@ -581,7 +597,7 @@ pub(super) fn choose(
         import.browse();
     } else if clicked == Some(PauseButton::OpenImport) || (import.originals.is_none() && act("import")) {
         import.open();
-        info!("save import: opened");
+        crate::__nvf_fast_log_info!("save import: opened");
     } else if let Some(saves) = &import.originals {
         if pressed.any([KeyCode::Escape, KeyCode::Backspace])
             || tab_back
@@ -589,7 +605,7 @@ pub(super) fn choose(
             || act("back")
         {
             import.close_panel();
-            info!("save import: back to Load Game");
+            crate::__nvf_fast_log_info!("save import: back to Load Game");
         } else {
             let row = match clicked {
                 Some(PauseButton::ImportRow(row)) => Some(row),
@@ -881,7 +897,7 @@ mod tests {
         assert_eq!(fs::read(&source).unwrap(), bytes);
         assert_eq!(fs::metadata(&source).unwrap().modified().unwrap(), changed);
         assert_eq!(fs::read(source.with_extension("nvse")).unwrap(), b"authored cosave");
-        let (_, _, body) = fnv_save::read_body::<fnv_save::SaveBody<fnv_game::game::GameSnapshot>>(path).unwrap();
+        let (_, _, body) = fnv_game::snapshot_serde::read_save_body(path).unwrap();
         body.game.check().unwrap();
         assert!(matches!(
             list.import.status,

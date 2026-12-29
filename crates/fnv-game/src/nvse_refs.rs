@@ -118,18 +118,31 @@ impl Game<'_> {
     /// reference per call took 41 ms in a 244-plugin load order, and one script asking
     /// for about 110 bases in a row held a frame 4.6 s [observed: 2026-12-12, the script
     /// profiler, GetFormRefs].
-    pub(crate) fn persistent_placed_of_base(&mut self, base: FormId) -> &[FormId] {
+    pub(crate) fn persistent_placed_of_base(&self, base: FormId) -> Vec<FormId> {
         let table = std::ptr::from_ref(self.world.placed) as usize;
-        if self.persistent_by_base.as_ref().is_none_or(|(t, _)| *t != table) {
+        let mut guard = self.persistent_by_base.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref().is_none_or(|(t, _)| *t != table) {
             let mut by_base: std::collections::HashMap<FormId, Vec<FormId>> = std::collections::HashMap::new();
             for (&r, p) in &self.world.placed.refs {
                 if p.flags & fnv_sim::refs::FLAG_PERSISTENT != 0 || p.in_persistent_group {
                     by_base.entry(p.base).or_default().push(r);
                 }
             }
-            self.persistent_by_base = Some((table, by_base));
+            *guard = Some((table, by_base));
         }
-        self.persistent_by_base.as_ref().and_then(|(_, m)| m.get(&base)).map_or(&[], Vec::as_slice)
+        guard.as_ref().and_then(|(_, m)| m.get(&base)).cloned().unwrap_or_default()
+    }
+
+    /// The cached index holds only plugin declarations. Merge runtime promotions
+    /// and recheck demotions, deletion and enable parents on each TES4 lookup.
+    pub(crate) fn unique_persistent_ref_of(&self, base: FormId) -> Option<FormId> {
+        let promoted = self.other.persistent_overrides.iter().filter_map(|(&id, &on)| {
+            (on && self.world.placed.get(id).is_some_and(|p| p.base == base)).then_some(id)
+        });
+        let mut eligible = self.persistent_placed_of_base(base).into_iter().chain(promoted)
+            .filter(|&id| self.persistent(id) && self.present(id));
+        let first = eligible.next()?;
+        eligible.all(|id| id == first).then_some(first)
     }
 
     /// [`Game::refs_in_cell`] of one base: the cell's references are checked against the

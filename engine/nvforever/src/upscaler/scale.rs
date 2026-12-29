@@ -144,7 +144,7 @@ pub(crate) fn scale_pass(
     static SAID: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
     if let Ok(mut said) = SAID.lock() {
         if said.as_deref() != Some(line.as_str()) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
             *said = Some(line);
         }
     }

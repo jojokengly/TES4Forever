@@ -560,7 +560,7 @@ fn companion_items(game: &fnv_game::game::Game, actor: FormId) -> BTreeMap<FormI
 }
 
 fn say(corner: &mut Option<ResMut<crate::corner_messages::CornerMessages>>, n: String) {
-    info!("co-op companions: {n}");
+    crate::__nvf_fast_log_info!("co-op companions: {n}");
     if let Some(c) = corner.as_mut() {
         c.push(n.into());
     }
@@ -637,7 +637,7 @@ fn host(
         if st.on {
             *st = HostSide::default();
             rt.game.coop_party.session_ended();
-            info!("co-op companions: the session ended: the guests' companions stay tied to them");
+            crate::__nvf_fast_log_info!("co-op companions: the session ended: the guests' companions stay tied to them");
         }
         return;
     }
@@ -667,7 +667,7 @@ fn host(
     for n in with_world(rt, sim, |rt| {
         rt.game.coop_companions_tick(true, present.clone())
     }) {
-        info!("co-op companions: {n}");
+        crate::__nvf_fast_log_info!("co-op companions: {n}");
     }
     // What the guests asked.
     for (from, table, blob) in tables.take_actions(game::COMPANION) {
@@ -750,7 +750,7 @@ fn host(
                     Err(_) => moves.clone(),
                 };
                 if !refused.is_empty() {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "co-op companions: player {}: {} move(s) in {}'s inventory refused",
                         from + 1,
                         refused.len(),
@@ -808,7 +808,7 @@ fn host(
         let answer = match &result {
             Ok(a) => *a,
             Err(r) => {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "co-op companions: player {}'s request for {} ({info:#X}) refused: {r}{}",
                     from + 1,
                     rt.game.data.name(FormId(actor)),
@@ -822,7 +822,7 @@ fn host(
             }
         };
         if let Ok(a) = &result {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "co-op companions: player {}'s request for {}: {a:?}",
                 from + 1,
                 rt.game.data.name(FormId(actor))
@@ -864,7 +864,7 @@ fn host(
     let party = Msg::Party { led, perks }.encode();
     if st.party.as_ref() != Some(&party) || now - st.party_at >= PARTY_EVERY {
         if st.party.as_ref() != Some(&party) {
-            info!("co-op companions: the party: {} led companion(s)", party[1]);
+            crate::__nvf_fast_log_info!("co-op companions: the party: {} led companion(s)", party[1]);
         }
         tables.send(game::EVERYONE, game::COMPANION, party.clone());
         st.party = Some(party);
@@ -904,7 +904,7 @@ fn host(
         });
         for (id, from, lost) in places {
             if st.place_from.insert(id, from) != Some(from) {
-                info!("co-op companions: guest {id}'s place is judged by its {from}");
+                crate::__nvf_fast_log_info!("co-op companions: guest {id}'s place is judged by its {from}");
             }
             if lost != st.lost.contains(&id) {
                 if lost {
@@ -987,7 +987,7 @@ fn guest(
                     .map(|(a, _, f)| (FormId(*a), *f))
                     .collect();
                 if mine != rt.game.coop_view.led {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "co-op companions: this player leads {} companion(s)",
                         mine.len()
                     );
@@ -1000,7 +1000,7 @@ fn guest(
                 });
                 st.mirrored = mirrored;
                 if !given.is_empty() || !taken.is_empty() {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "co-op companions: the party's perks: {} given, {} taken back",
                         given.len(),
                         taken.len()
@@ -1017,7 +1017,7 @@ fn guest(
             }
             Msg::NoPlace { lost } => {
                 if rt.game.coop_view.lost != lost {
-                    info!("co-op companions: the host {} this player", if lost { "cannot find" } else { "found" });
+                    crate::__nvf_fast_log_info!("co-op companions: the host {} this player", if lost { "cannot find" } else { "found" });
                 }
                 rt.game.coop_view.lost = lost;
             }

@@ -144,7 +144,7 @@ fn revive_kit(script: Res<crate::script::ScriptState>, sim: Option<Res<crate::si
     let carried: Vec<(FormId, i32)> = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.iter().collect()).unwrap_or_default();
     let named = revive_item(rt.game.data, carried).map(|f| (f, rt.game.data.full_names.get(&f).cloned().unwrap_or_else(|| rt.game.data.name(f))));
     if kit.0 != named {
-        info!("co-op: a revive would use {}", named.as_ref().map_or("nothing (no Stimpak)", |(_, n)| n.as_str()));
+        crate::__nvf_fast_log_info!("co-op: a revive would use {}", named.as_ref().map_or("nothing (no Stimpak)", |(_, n)| n.as_str()));
         kit.0 = named;
     }
 }

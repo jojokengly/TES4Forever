@@ -331,10 +331,38 @@ pub fn emit_options_state(
     );
 }
 
-/// Emit Hook #2 (`racemenu_mesh_sample`) for RaceMenu gender/beast-race verification.
+/// Pure payload builder for Hook #2 (`racemenu_mesh_sample`), keeping canonical
+/// `race_edid` strictly separate from localized `race_display_name`.
 #[allow(clippy::too_many_arguments)]
-pub fn emit_racemenu_mesh_sample(
+pub fn build_racemenu_mesh_sample(
     race_edid: &str,
+    race_display_name: &str,
+    female: bool,
+    head_nif: &str,
+    head_vertex_hash: u64,
+    head_height_width_ratio: f32,
+    head_depth_width_ratio: f32,
+    hair_skull_penetration_fraction: f32,
+    facegen_preset_hash: u64,
+) -> serde_json::Value {
+    serde_json::json!({
+        "race_edid": race_edid,
+        "race_display_name": race_display_name,
+        "female": female,
+        "head_nif": head_nif,
+        "head_vertex_hash": format!("{head_vertex_hash:016X}"),
+        "head_height_width_ratio": head_height_width_ratio,
+        "head_depth_width_ratio": head_depth_width_ratio,
+        "hair_skull_penetration_fraction": hair_skull_penetration_fraction,
+        "facegen_preset_hash": format!("{facegen_preset_hash:016X}"),
+    })
+}
+
+/// Emit Hook #2 (`racemenu_mesh_sample`) with both canonical `RACE.EDID` and localized display name.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_racemenu_mesh_sample_with_display(
+    race_edid: &str,
+    race_display_name: &str,
     female: bool,
     head_nif: &str,
     head_vertex_hash: u64,
@@ -348,17 +376,65 @@ pub fn emit_racemenu_mesh_sample(
     }
     emit(
         "racemenu_mesh_sample",
-        serde_json::json!({
-            "race_edid": race_edid,
-            "female": female,
-            "head_nif": head_nif,
-            "head_vertex_hash": format!("{head_vertex_hash:016X}"),
-            "head_height_width_ratio": head_height_width_ratio,
-            "head_depth_width_ratio": head_depth_width_ratio,
-            "hair_skull_penetration_fraction": hair_skull_penetration_fraction,
-            "facegen_preset_hash": format!("{facegen_preset_hash:016X}"),
-        }),
+        build_racemenu_mesh_sample(
+            race_edid,
+            race_display_name,
+            female,
+            head_nif,
+            head_vertex_hash,
+            head_height_width_ratio,
+            head_depth_width_ratio,
+            hair_skull_penetration_fraction,
+            facegen_preset_hash,
+        ),
     );
+}
+
+/// Emit Hook #2 (`racemenu_mesh_sample`) for RaceMenu gender/beast-race verification.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_racemenu_mesh_sample(
+    race_edid: &str,
+    female: bool,
+    head_nif: &str,
+    head_vertex_hash: u64,
+    head_height_width_ratio: f32,
+    head_depth_width_ratio: f32,
+    hair_skull_penetration_fraction: f32,
+    facegen_preset_hash: u64,
+) {
+    emit_racemenu_mesh_sample_with_display(
+        race_edid,
+        "",
+        female,
+        head_nif,
+        head_vertex_hash,
+        head_height_width_ratio,
+        head_depth_width_ratio,
+        hair_skull_penetration_fraction,
+        facegen_preset_hash,
+    );
+}
+
+/// Reads the winning `RACE` record's canonical `EDID` subrecord (`""` when absent or unnamed).
+/// Never falls back to localized `FULL` display text.
+pub fn race_edid_from_load_order(lo: &fnv_esm::LoadOrder<'_>, form_id: u32) -> String {
+    let Some(def) = lo.index.get(&form_id).and_then(|defs| defs.last()) else {
+        return String::new();
+    };
+    let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+    if &rec.header.sig != b"RACE" {
+        return String::new();
+    }
+    let Ok(subs) = rec.subrecords() else {
+        return String::new();
+    };
+    subs.into_iter()
+        .find(|s| &s.sig == b"EDID")
+        .map(|s| {
+            let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+            String::from_utf8_lossy(&s.data[..end]).into_owned()
+        })
+        .unwrap_or_default()
 }
 
 /// Emit Hook #6 (`block_event`) for shield/weapon block & attacker recoil verification.
@@ -442,6 +518,7 @@ fn observe_screen_and_options(
 fn observe_racemenu_and_audio(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     chargen: Option<bevy::prelude::Res<nvf_play::chargen::ChargenMenus>>,
+    play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
     voice: Option<bevy::prelude::Res<nvf_play::voice::VoiceState>>,
     lip: Option<bevy::prelude::Res<crate::oblivion_lip_sync::OblivionLipSyncState>>,
     mut last_race_key: bevy::prelude::Local<Option<(u32, bool)>>,
@@ -455,9 +532,19 @@ fn observe_racemenu_and_audio(
                 let key = (race_idx, m.female);
                 if *last_race_key != Some(key) {
                     *last_race_key = Some(key);
-                    let race_name = format!("race_{race_idx}");
-                    emit_racemenu_mesh_sample(
-                        &race_name,
+                    let (race_edid, race_display_name) = match m.races.get(m.selected_race) {
+                        Some(r) => {
+                            let edid = play_world
+                                .as_deref()
+                                .map(|pw| race_edid_from_load_order(pw.0.lo, r.form_id.0))
+                                .unwrap_or_default();
+                            (edid, r.name.as_str())
+                        }
+                        None => (String::new(), ""),
+                    };
+                    emit_racemenu_mesh_sample_with_display(
+                        &race_edid,
+                        race_display_name,
                         m.female,
                         "",
                         0,
@@ -640,6 +727,96 @@ fn observe_combat_and_spells(
                 }),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tes4_race_plugin(name: &str, masters: &[&str], form_id: u32, edid: &str, full: &str) -> fnv_esm::Plugin {
+        use fnv_esm::raw::Subrecord;
+        let mut hdr_subs = vec![Subrecord {
+            sig: *b"HEDR",
+            data: {
+                let mut d = Vec::with_capacity(12);
+                d.extend_from_slice(&0.8f32.to_le_bytes());
+                d.extend_from_slice(&2u32.to_le_bytes());
+                d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                d
+            },
+            extended: false,
+        }];
+        for m in masters {
+            let mut nm = m.as_bytes().to_vec();
+            nm.push(0);
+            hdr_subs.push(Subrecord { sig: *b"MAST", data: nm, extended: false });
+            hdr_subs.push(Subrecord { sig: *b"DATA", data: 0u64.to_le_bytes().to_vec(), extended: false });
+        }
+        let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hdr_payload);
+
+        let mut e = edid.as_bytes().to_vec();
+        e.push(0);
+        let mut f = full.as_bytes().to_vec();
+        f.push(0);
+        let payload = fnv_esm::raw::write_subrecords(&[
+            Subrecord { sig: *b"EDID", data: e, extended: false },
+            Subrecord { sig: *b"FULL", data: f, extended: false },
+        ]);
+        let mut rec = Vec::new();
+        rec.extend_from_slice(b"RACE");
+        rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&form_id.to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&payload);
+
+        let grup_size = (20 + rec.len()) as u32;
+        bytes.extend_from_slice(b"GRUP");
+        bytes.extend_from_slice(&grup_size.to_le_bytes());
+        bytes.extend_from_slice(b"RACE");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&rec);
+        fnv_esm::Plugin::parse(&bytes, name.to_string()).expect("synthetic RACE plugin parses")
+    }
+
+    #[test]
+    fn racemenu_telemetry_keeps_edid_invariant_across_translated_full_name() {
+        let base = tes4_race_plugin("SynthRaceBase.esm", &[], 0x0000_1200, "SynthOriginKin", "Origin Kin");
+        let ovr = tes4_race_plugin(
+            "SynthRaceTrans.esp",
+            &["SynthRaceBase.esm"],
+            0x0000_1200,
+            "SynthOriginKin",
+            "Peuple Origine",
+        );
+        let plugins = [base, ovr];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
+        let edid = race_edid_from_load_order(&lo, 0x0000_1200);
+        assert_eq!(edid, "SynthOriginKin");
+        assert_eq!(race_edid_from_load_order(&lo, 0x0000_9999), "");
+
+        let payload = build_racemenu_mesh_sample(
+            &edid,
+            "Peuple Origine",
+            true,
+            "",
+            0,
+            1.0,
+            1.0,
+            0.0,
+            0x01,
+        );
+        assert_eq!(payload["race_edid"], "SynthOriginKin");
+        assert_eq!(payload["race_display_name"], "Peuple Origine");
     }
 }
 

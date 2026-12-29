@@ -1,0 +1,331 @@
+{
+  "schema_version": 1,
+  "scenes": [
+    {
+      "id": "oblivion-waterfront",
+      "world": "Tamriel",
+      "cell": "2,11",
+      "hour": 8.0,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": 10900,
+          "y": 45500,
+          "z": 1850,
+          "yaw": 83,
+          "pitch": -14,
+          "duration_secs": 0
+        },
+        {
+          "x": 15100,
+          "y": 44400,
+          "z": 1200,
+          "yaw": 55,
+          "pitch": -10,
+          "duration_secs": 8
+        },
+        {
+          "x": 19900,
+          "y": 43000,
+          "z": 1600,
+          "yaw": 320,
+          "pitch": -12,
+          "duration_secs": 8
+        },
+        {
+          "x": 22600,
+          "y": 46500,
+          "z": 2150,
+          "yaw": 285,
+          "pitch": -16,
+          "duration_secs": 7
+        }
+      ]
+    },
+    {
+      "id": "oblivion-jerall",
+      "world": "Tamriel",
+      "cell": "3,39",
+      "hour": 16.0,
+      "weather": "Cloudy",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": 12800,
+          "y": 160300,
+          "z": 35000,
+          "yaw": 25,
+          "pitch": -18,
+          "duration_secs": 0
+        },
+        {
+          "x": 14400,
+          "y": 163000,
+          "z": 33800,
+          "yaw": 0,
+          "pitch": -11,
+          "duration_secs": 9
+        },
+        {
+          "x": 16000,
+          "y": 165200,
+          "z": 35200,
+          "yaw": 245,
+          "pitch": -20,
+          "duration_secs": 8
+        },
+        {
+          "x": 14100,
+          "y": 166000,
+          "z": 36100,
+          "yaw": 180,
+          "pitch": -15,
+          "duration_secs": 7
+        }
+      ]
+    },
+    {
+      "id": "oblivion-market",
+      "world": "ICMarketDistrict",
+      "cell": "7,16",
+      "hour": 12.0,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": 30800,
+          "y": 68900,
+          "z": 3830,
+          "yaw": 18,
+          "pitch": -14,
+          "duration_secs": 0
+        },
+        {
+          "x": 31100,
+          "y": 69700,
+          "z": 3770,
+          "yaw": 30,
+          "pitch": -8,
+          "duration_secs": 7
+        },
+        {
+          "x": 31850,
+          "y": 70650,
+          "z": 3740,
+          "yaw": 2,
+          "pitch": -12,
+          "duration_secs": 8
+        },
+        {
+          "x": 31950,
+          "y": 71400,
+          "z": 3790,
+          "yaw": 200,
+          "pitch": -16,
+          "duration_secs": 8
+        }
+      ]
+    },
+    {
+      "id": "oblivion-hall",
+      "world": "Tamriel",
+      "cell": "CloudRulerTempleGreatHall",
+      "hour": 21.0,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": -12,
+          "y": -360,
+          "z": -169,
+          "yaw": 0,
+          "pitch": -4,
+          "duration_secs": 0
+        },
+        {
+          "x": 16,
+          "y": 50,
+          "z": -175,
+          "yaw": 40,
+          "pitch": 5,
+          "duration_secs": 7
+        },
+        {
+          "x": 108,
+          "y": 335,
+          "z": -162,
+          "yaw": 290,
+          "pitch": -7,
+          "duration_secs": 7
+        },
+        {
+          "x": -88,
+          "y": 402,
+          "z": -158,
+          "yaw": 180,
+          "pitch": -6,
+          "duration_secs": 8
+        }
+      ]
+    },
+    {
+      "id": "oblivion-skirmish",
+      "world": "Tamriel",
+      "cell": "-7,9",
+      "hour": 15.0,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": -26000,
+          "y": 37200,
+          "z": 4380,
+          "yaw": 0,
+          "pitch": -28,
+          "duration_secs": 0
+        },
+        {
+          "x": -25200,
+          "y": 38300,
+          "z": 4330,
+          "yaw": 270,
+          "pitch": -28,
+          "duration_secs": 7
+        },
+        {
+          "x": -26300,
+          "y": 39200,
+          "z": 4370,
+          "yaw": 165,
+          "pitch": -27,
+          "duration_secs": 8
+        },
+        {
+          "x": -26900,
+          "y": 38000,
+          "z": 4540,
+          "yaw": 85,
+          "pitch": -29,
+          "duration_secs": 8
+        }
+      ],
+      "battle": {
+        "player": {
+          "x": -26000,
+          "y": 36800
+        },
+        "sides": [
+          {
+            "base": "MS49LegionSoldier",
+            "count": 4,
+            "x": -26440,
+            "y": 38200
+          },
+          {
+            "base": "MS49LegionArcher",
+            "count": 4,
+            "x": -25560,
+            "y": 38580
+          },
+          {
+            "base": "KvatchCastleWallDremoraMage",
+            "count": 4,
+            "x": -25560,
+            "y": 37800
+          }
+        ]
+      }
+    },
+    {
+      "id": "oblivion-stress",
+      "world": "Tamriel",
+      "cell": "-7,10",
+      "hour": 19.5,
+      "weather": "Thunderstorm",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": -25200,
+          "y": 42300,
+          "z": 5550,
+          "yaw": 0,
+          "pitch": -35,
+          "duration_secs": 0
+        },
+        {
+          "x": -22800,
+          "y": 45900,
+          "z": 7200,
+          "yaw": 220,
+          "pitch": -36,
+          "duration_secs": 4
+        },
+        {
+          "x": -28400,
+          "y": 44700,
+          "z": 6900,
+          "yaw": 110,
+          "pitch": -27,
+          "duration_secs": 4
+        },
+        {
+          "x": -26200,
+          "y": 39700,
+          "z": 5900,
+          "yaw": 16,
+          "pitch": -24,
+          "duration_secs": 4
+        },
+        {
+          "x": -23700,
+          "y": 43700,
+          "z": 6180,
+          "yaw": 265,
+          "pitch": -32,
+          "duration_secs": 4
+        },
+        {
+          "x": -25400,
+          "y": 44300,
+          "z": 5730,
+          "yaw": 185,
+          "pitch": -33,
+          "duration_secs": 5
+        }
+      ],
+      "battle": {
+        "player": {
+          "x": -25300,
+          "y": 41900
+        },
+        "sides": [
+          {
+            "base": "MS49LegionSoldier",
+            "count": 24,
+            "x": -25740,
+            "y": 43300
+          },
+          {
+            "base": "MS49LegionArcher",
+            "count": 24,
+            "x": -24860,
+            "y": 43680
+          },
+          {
+            "base": "KvatchCastleWallDremoraMage",
+            "count": 24,
+            "x": -24860,
+            "y": 42900
+          }
+        ]
+      }
+    }
+  ]
+}

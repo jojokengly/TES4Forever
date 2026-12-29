@@ -1,4 +1,4 @@
-use super::{call as input_call, ScriptInput};
+use crate::script_input::{call as input_call, ScriptInput};
 use crate::common::*;
 use crate::{game::GameConfig, Game, GameData};
 use fnv_esm::{LoadOrder, Plugin, Schema};

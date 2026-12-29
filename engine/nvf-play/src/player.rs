@@ -253,11 +253,11 @@ pub fn read_keys(c: &mut Controls, intent: &mut MoveIntent, pressed: impl Fn(Key
     intent.analog_scale = 1.0;
     if just(keys::ALWAYS_RUN) {
         c.always_run = !c.always_run;
-        info!("always run {}", if c.always_run { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("always run {}", if c.always_run { "on" } else { "off" });
     }
     if just(keys::SNEAK) {
         c.sneaking = !c.sneaking;
-        info!("sneaking {}", if c.sneaking { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("sneaking {}", if c.sneaking { "on" } else { "off" });
     }
     if just(keys::AUTO_MOVE) {
         c.auto_move = !c.auto_move;
@@ -381,7 +381,7 @@ fn tell_look_turn(mut turned: ResMut<LookTurn>, mut script: Option<ResMut<crate:
         // The first few turns only, so a player's own mouse does not fill the log.
         if turn != [0.0; 2] && *told < 4 {
             *told += 1;
-            info!("scripts: look turn {} told (GetCameraMovement): z {:.4} x {:.4} rad", *told, turn[0], turn[1]);
+            crate::__nvf_fast_log_info!("scripts: look turn {} told (GetCameraMovement): z {:.4} x {:.4} rad", *told, turn[0], turn[1]);
         }
     }
 }
@@ -410,6 +410,14 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+struct StalledStep {
+    axes: [f32; 2],
+    requested: [f32; 2],
+    clipped: [f32; 2],
+    velocity: [f32; 3],
+    grounded: bool,
+}
+
 /// Once-a-second status (debug log).
 #[derive(Resource, Default)]
 struct Status {
@@ -419,6 +427,9 @@ struct Status {
     swimming_steps: u32,
     moved: f32,
     commanded: f32,
+    // Last stationary TES4 substep in the reporting interval, including
+    // the command on each side of actor blocking and the controller.
+    stalled: Option<StalledStep>,
     touched: BTreeSet<u32>,
     touched_terrain: bool,
     last: Option<CharacterStep>,
@@ -495,6 +506,12 @@ pub(crate) fn sync_sneak_bounding_box(
 /// [observed: `fJumpSwimmingMult` reads 2 in FalloutNV.esm, physics.md §6.6].
 pub const SWIM_JUMP_SETTING: &str = "fJumpSwimmingMult";
 
+/// The TES4 mid-air horizontal steering base game setting [documented: CS Wiki FJumpMoveBase].
+pub const JUMP_MOVE_BASE_SETTING: &str = "fJumpMoveBase";
+
+/// The TES4 mid-air horizontal steering multiplier game setting [documented: CS Wiki FJumpMoveMult].
+pub const JUMP_MOVE_MULT_SETTING: &str = "fJumpMoveMult";
+
 /// The swim jump multiplier the load order sets, as it is now (a script's or the console's
 /// SetGameSetting included): the running game's settings, else the plugins', else
 /// `fnv_phys`'s default (2, the value FalloutNV.esm sets) [design: #7377 gap 5].
@@ -505,19 +522,53 @@ pub(crate) fn swim_jump_mult(game: Option<&fnv_sim::World>, plugins: Option<&fnv
         .unwrap_or_else(|| fnv_phys::CharacterParams::default().swim_jump_mult)
 }
 
+/// Applies TES4 Oblivion mid-air jump momentum preservation (`air_release_decay == false`)
+/// and live `fJumpMoveBase` / `fJumpMoveMult` overrides onto player [`fnv_phys::CharacterParams`],
+/// preferring the played `SimState` world over the script runtime's stand-in world so live
+/// script/console overrides always win over plugin values, while keeping Fallout: New Vegas /
+/// Fallout 3 bit-identical (`air_release_decay == true`).
+pub(crate) fn apply_air_movement_params(
+    params: &mut fnv_phys::CharacterParams,
+    is_oblivion: bool,
+    played: Option<&fnv_sim::World>,
+    fallback: Option<&fnv_sim::World>,
+) {
+    let defaults = fnv_phys::CharacterParams::default();
+    params.air_release_decay = !is_oblivion;
+    if is_oblivion {
+        params.air_move_base = played
+            .and_then(|w| w.setting_f32(JUMP_MOVE_BASE_SETTING))
+            .or_else(|| fallback.and_then(|w| w.setting_f32(JUMP_MOVE_BASE_SETTING)))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(defaults.air_move_base);
+        params.air_move_mult = played
+            .and_then(|w| w.setting_f32(JUMP_MOVE_MULT_SETTING))
+            .or_else(|| fallback.and_then(|w| w.setting_f32(JUMP_MOVE_MULT_SETTING)))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(defaults.air_move_mult);
+    } else {
+        params.air_move_base = defaults.air_move_base;
+        params.air_move_mult = defaults.air_move_mult;
+    }
+}
+
 /// Keep the player's and the actors' swim jump ([`fnv_phys::CharacterParams::swim_jump_mult`])
 /// on the load order's `fJumpSwimmingMult` ([`swim_jump_mult`]): it was the built-in 2
-/// whatever a mod or SetGameSetting set (#7377).
+/// whatever a mod or SetGameSetting set (#7377), and keep the TES4 player's mid-air jump
+/// momentum settings synced from the live played world (`SimState.world`).
 pub(crate) fn sync_swim_jump(
     sim: Option<Res<SimState>>,
     script: Option<Res<crate::script::ScriptState>>,
     mut phys: Option<ResMut<PhysState>>,
 ) {
     let Some(p) = phys.as_deref_mut() else { return };
-    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.world);
-    let mult = swim_jump_mult(game, sim.as_deref().map(|s| &s.world));
+    let script_world = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.world);
+    let played = sim.as_deref().map(|s| &s.world);
+    let mult = swim_jump_mult(script_world, played);
+    let is_oblivion = nvf_assets::data::oblivion_game();
     if let Some(c) = p.player.as_mut() {
         c.params.swim_jump_mult = mult;
+        apply_air_movement_params(&mut c.params, is_oblivion, played, script_world);
     }
     for body in p.npcs.values_mut() {
         body.ch.params.swim_jump_mult = mult;
@@ -608,7 +659,7 @@ impl Plugin for PlayerPlugin {
             .add_message::<crate::seamless::PlaceSwap>()
             .add_systems(
                 Update,
-                (place_initial, interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, step, crate::phys::settle_created, sync_sim, log_status)
+                (place_initial.in_set(InitialPlacement), interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, step, crate::phys::settle_created, sync_sim, log_status)
                     .chain()
                     .in_set(PlaySet::Physics)
                     .after(crate::phys::PhysSystems),
@@ -832,7 +883,7 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
     if let Some(name) = near.named.take() {
         match sim.refs.by_edid(&name) {
             Some(id) => near.target = Some(id.0),
-            None => warn!("NVF_PLAY_TEST_NEAR: no reference named {name:?} in the load order"),
+            None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_NEAR: no reference named {name:?} in the load order"),
         }
     }
     if let Some(id) = near.target {
@@ -847,7 +898,7 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
                 feet = r.pos;
             }
             None => {
-                warn!("NVF_PLAY_TEST_NEAR: {id:08X} is not a reference of the cell or worldspace played (use its --cell)");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_NEAR: {id:08X} is not a reference of the cell or worldspace played (use its --cell)");
                 near.target = None;
             }
         }
@@ -856,13 +907,13 @@ fn init_player(mut commands: Commands, d: Res<PlayWorld>, sim: Res<SimState>, mu
     // An interior start with no position asked for: where `coc` puts the player (physics.md
     // §6.7).
     if let Some(spot) = d.interior.filter(|_| d.start_at_cell_spot && near.target.is_none()).and_then(|c| safe::cell_spot(sim.refs, c)) {
-        info!("interior start at the cell's own spot ({:?}): ({:.1}, {:.1}, {:.1}), heading {:.0}°", spot.source, spot.feet[0], spot.feet[1], spot.feet[2], spot.heading.to_degrees());
+        crate::__nvf_fast_log_info!("interior start at the cell's own spot ({:?}): ({:.1}, {:.1}, {:.1}), heading {:.0}°", spot.source, spot.feet[0], spot.feet[1], spot.feet[2], spot.heading.to_degrees());
         (feet, heading) = (spot.feet, spot.heading);
     }
     commands.insert_resource(Player { heading, pitch: d.pitch_deg.to_radians(), eye_height: EYE_HEIGHT, feet, body_eye: None, body_view: None, placed: None });
     let settings = MoveSpeeds::from_settings(sim.forms.setting_f32("fMoveBaseSpeed"), sim.forms.setting_f32("fMoveRunMult"));
     let speeds = MoveSpeeds::OBSERVED;
-    info!(
+    crate::__nvf_fast_log_info!(
         "player speeds: walk {:.1}, run {:.0} units/s (measured in game; fMoveBaseSpeed and fMoveRunMult give {:.0} and {:.0})",
         speeds.walk, speeds.run, settings.walk, settings.run
     );
@@ -891,10 +942,11 @@ fn grab_cursor(
     hud: Option<Res<crate::script_hud::ScriptHud>>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
-    (free_cam, live_tool, chargen): (
+    (free_cam, live_tool, chargen, paused): (
         Option<Res<crate::free_cam::FreeCam>>,
         Option<Res<crate::live_tool::LiveTool>>,
         Option<Res<crate::chargen::ChargenMenus>>,
+        Option<Res<crate::pause::Paused>>,
     ),
     (intro, view, creator, panel, talk, tweaks, vats, photo): (
         Option<Res<crate::intro::Intro>>,
@@ -941,9 +993,10 @@ fn grab_cursor(
     // Photo mode turns its camera with the mouse, also while it holds the world. A live
     // tool (`crate::live_tool`) has the pointer free over the running game.
     let tool = live_tool.is_some_and(|t| t.holds());
-    let playing = !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
+    let modal_paused = paused.is_some_and(|p| p.0);
+    let playing = !modal_paused && !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
     let film = intro.as_ref().is_some_and(|i| i.holds_game());
-    let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !boxed && !creating;
+    let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !modal_paused && !boxed && !creating;
     // The classic VATS style's target screen has the pointer: its parts and arrows are
     // chosen with it [observed: the owner's screenshots of the original's VATS, 2026-11-10].
     let targeting = vats.is_some_and(|v| v.pointer_wanted());
@@ -964,7 +1017,7 @@ fn grab_cursor(
         } else {
             ""
         };
-        info!("pointer: {}{why}", if wanted { "shown" } else { "hidden" });
+        crate::__nvf_fast_log_info!("pointer: {}{why}", if wanted { "shown" } else { "hidden" });
         *wanted_before = Some((wanted, film));
     }
     let grab = playing && !driven && !boxed && window.focused && !hud_cursor && !targeting && !glanced && !codemod_modal;
@@ -1110,7 +1163,7 @@ pub fn aiming_walks(control: Res<PlayerControl>, mut intent: ResMut<MoveIntent>,
     }
     if aiming != *was {
         *was = aiming;
-        info!("aiming: {}", if aiming { "the player moves at walking speed" } else { "over, running speed again" });
+        crate::__nvf_fast_log_info!("aiming: {}", if aiming { "the player moves at walking speed" } else { "over, running speed again" });
     }
 }
 
@@ -1143,8 +1196,8 @@ pub fn encumbered_walks(time: Res<Time>, sim: Option<ResMut<crate::sim::SimState
         if over != st.1 {
             st.1 = over;
             match (over, e) {
-                (true, Some(e)) => info!("encumbrance: {:.1} / {:.0}, over the limit: the player walks", e.weight, e.capacity),
-                _ => info!("encumbrance: within the limit (or god mode), running again"),
+                (true, Some(e)) => crate::__nvf_fast_log_info!("encumbrance: {:.1} / {:.0}, over the limit: the player walks", e.weight, e.capacity),
+                _ => crate::__nvf_fast_log_info!("encumbrance: within the limit (or god mode), running again"),
             }
         }
     }
@@ -1165,7 +1218,7 @@ pub fn toddler_walks(script: Option<Res<crate::script::ScriptState>>, mut toddle
         if !active {
             toddler.clip_walk_speed = None;
         }
-        info!("toddler: {}", if active { "SetPCToddler on, moving at toddler walk pace" } else { "SetPCToddler off, normal movement again" });
+        crate::__nvf_fast_log_info!("toddler: {}", if active { "SetPCToddler on, moving at toddler walk pace" } else { "SetPCToddler off, normal movement again" });
     }
     if active && !intent.walk {
         intent.walk = true;
@@ -1182,7 +1235,7 @@ pub fn flinch_holds_walk(combat: Option<Res<crate::combat::Combat>>, mut intent:
     if now != *held {
         *held = now;
         if now {
-            info!("player: held where they stand while they flinch");
+            crate::__nvf_fast_log_info!("player: held where they stand while they flinch");
         }
     }
     if now && (intent.forward != 0.0 || intent.right != 0.0 || intent.jump) {
@@ -1231,6 +1284,7 @@ type StepHooks<'w> = (
     MessageWriter<'w, crate::rumble::Landed>,
     Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
     Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
+    Option<Res<'w, crate::script::ScriptState>>,
 );
 
 type StepSettings<'w> = (
@@ -1308,6 +1362,17 @@ pub struct Lunge {
 }
 
 impl Lunge {
+    /// Turn third-person melee root motion into world travel only when
+    /// the player's own controller is responsible for moving the body.
+    pub fn queue_melee_carry(&mut self, d: Vec2, heading: f32, scale: f32, riding_horse: bool) {
+        if !riding_horse {
+            let (s, c) = heading.sin_cos();
+            self.owed[0] += (d.x * c + d.y * s) * scale;
+            self.owed[1] += (-d.x * s + d.y * c) * scale;
+            self.carrying = true;
+        }
+    }
+
     /// Be pushed back by `k`; a new knockback takes over from one still going [design].
     pub fn knock(&mut self, k: crate::combat::Knockback) {
         self.knock = Some((k, k.secs, None));
@@ -1319,7 +1384,7 @@ impl Lunge {
         let Some((k, left, from)) = self.knock.as_mut() else { return [0.0; 2] };
         let from = *from.get_or_insert(feet);
         if *left <= 0.0 || dt <= 0.0 {
-            info!("player: knockback done: {:.0} units of {:.0} from where it started", (feet[0] - from[0]).hypot(feet[1] - from[1]), k.distance());
+            crate::__nvf_fast_log_info!("player: knockback done: {:.0} units of {:.0} from where it started", (feet[0] - from[0]).hypot(feet[1] - from[1]), k.distance());
             self.knock = None;
             return [0.0; 2];
         }
@@ -1333,7 +1398,7 @@ impl Lunge {
 fn take_knockbacks(knocks: Option<MessageReader<crate::combat::Knockback>>, mut lunge: ResMut<Lunge>) {
     let Some(mut knocks) = knocks else { return };
     for k in knocks.read().filter(|k| k.form_id == FormId::PLAYER_REF.0) {
-        info!("player: knocked back at {:.0} units/s for {:.2} s ({:.0} units)", k.speed, k.secs, k.distance());
+        crate::__nvf_fast_log_info!("player: knocked back at {:.0} units/s for {:.2} s ({:.0} units)", k.speed, k.secs, k.distance());
         lunge.knock(*k);
     }
 }
@@ -1608,6 +1673,10 @@ pub fn aim_scale(aim: f32, zoomed: f32) -> f32 {
 /// second) [hypothesis, `crate::bindings::LOOK_SPEED_HORIZONTAL`].
 const STICK_LOOK_RADIANS: f32 = 0.001;
 
+/// Placement after streamed physics is ready, before the first movement step.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InitialPlacement;
+
 /// Put the character on the ground under the start position once the cells around it are
 /// loaded ([`PhysState::ready_around`]: a save made on a walkway whose reference lies in
 /// the next square loads on it, #1103): a ray down from the start eye, else (outdoors)
@@ -1625,7 +1694,7 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
         // the spot is chosen with that eye and a few units to spare.
         match safe::reach_spot(&mut phys, player.eye_height + NEAR_EYE_ABOVE, id, pos, crate::activate::pick::REACH - NEAR_REACH_SPARE) {
             Some((feet, heading, pitch)) => {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "test aid NVF_PLAY_TEST_NEAR: standing at ({:.0}, {:.0}, {:.1}) facing {id:08X} at ({:.0}, {:.0}, {:.0}), heading {:.0}°, pitch {:.0}°",
                     feet[0],
                     feet[1],
@@ -1640,7 +1709,7 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
             }
             None => {
                 let [x, y, z] = near.start;
-                warn!("test aid NVF_PLAY_TEST_NEAR: no standing spot within reach of {id:08X}; the start is kept ({x:.0}, {y:.0}, {z:.0})");
+                crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_NEAR: no standing spot within reach of {id:08X}; the start is kept ({x:.0}, {y:.0}, {z:.0})");
                 player.feet = near.start;
                 if !phys.ready_around(player.feet) {
                     return; // its cells stream in first
@@ -1674,13 +1743,13 @@ fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut ne
         let c = p.player.as_mut().expect("placed");
         p.world.place_character(c, start);
         p.prev_feet = start;
-        info!("player starts above water (surface z {w:.1}): falling in");
+        crate::__nvf_fast_log_info!("player starts above water (surface z {w:.1}): falling in");
     }
     let feet = phys.player.as_ref().expect("placed").feet;
     player.feet = feet;
     player.placed = Some(feet);
     phys.placed_at = Some(feet);
-    info!(
+    crate::__nvf_fast_log_info!(
         "player placed: feet ({:.0}, {:.0}, {:.1}), ground {}, terrain z {}",
         feet[0],
         feet[1],
@@ -1710,7 +1779,7 @@ impl NearAid {
             Ok(id) => NearAid { target: Some(id.0), ..default() },
             Err(_) if !v.trim().is_empty() => NearAid { named: Some(v.trim().to_string()), ..default() },
             Err(e) => {
-                warn!("NVF_PLAY_TEST_NEAR: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_NEAR: {e}");
                 NearAid::default()
             }
         }
@@ -1741,7 +1810,7 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
     // there [observed: pc_coc]), else the nearest door arrival with footing.
     let own = safe::cell_spot(sim.refs, cell).and_then(|s| safe::stand(phys, s.feet, None).map(|f| (s, f)));
     let Some((spot, _)) = own.or_else(|| safe::choose(&spots, from, |s| safe::stand(phys, s.feet, None))) else {
-        warn!(
+        crate::__nvf_fast_log_warn!(
             "{why} at ({:.0}, {:.0}, {:.0}) in interior {cell:08X}, and none of its {} door arrivals has footing: left there",
             from[0],
             from[1],
@@ -1756,7 +1825,7 @@ fn rescue(phys: &mut PhysState, sim: &SimState, cell: u32, from: [f32; 3], why: 
         safe::Source::DoorArrival { from, door } => format!("the arrival of door {from:08X} (beside {door:08X})"),
         safe::Source::Marker(m) => format!("the cell's marker {m:08X}"),
     };
-    warn!(
+    crate::__nvf_fast_log_warn!(
         "{why} at ({:.0}, {:.0}, {:.0}) in interior {cell:08X}: moved to {to}, feet ({:.0}, {:.0}, {:.1}), heading {:.0}°",
         from[0],
         from[1],
@@ -1827,7 +1896,7 @@ fn interior_net(
     let back = net.last_grounded.and_then(|g| safe::stand(&mut phys, g, None));
     match back {
         Some(g) => {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "player fell out of interior {cell:08X} at ({:.0}, {:.0}, {:.0}), lowest collision z {floor:.0}: back to where they last stood ({:.0}, {:.0}, {:.1})",
                 feet[0], feet[1], feet[2], g[0], g[1], g[2]
             );
@@ -1957,7 +2026,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
+    (mut seat, mut landed, mut p2b_hooks, root_motion, script): StepHooks,
     (mut blocks, noclip, mut inertia): (Option<ResMut<crate::blocking::ActorBlocks>>, Res<NoClip>, ResMut<crate::inertia::MovementInertia>),
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain): StepSettings,
@@ -2019,6 +2088,50 @@ fn step(
         p.prev_feet = at;
         p.player_lift.reset();
         player.feet = at;
+        inertia.reset();
+        return;
+    }
+    // Oblivion horse riding: the mounted horse controller owns `player.feet` and movement
+    // before `PlaySet::Physics` (reconciling missing/dead mounts cleanly to on-foot first).
+    // Step NPCs normally while keeping the rider's character capsule out of collision fights
+    // with the horse's own collider. FNV/TTW untouched.
+    if let Some(mount) = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| crate::activate::mounted_oblivion_horse_id(&rt.game))
+        .filter(|_| phys.player.is_some())
+    {
+        // A clip may have queued travel just before mounting. Never bank
+        // that displacement for the first unmounted physics step.
+        lunge.owed = [0.; 2];
+        lunge.knock = None;
+        intent.jump = false;
+        let at = player.feet;
+        let p = &mut *phys;
+        // Preserve the mount's collider but never integrate a queued NPC
+        // velocity, jump or push over the mounted controller's position.
+        let ridden = p.npcs.remove(&mount);
+        let n = p.stepper.advance(&p.world.params, time.delta_secs());
+        for _ in 0..n {
+            let _tick = info_span!("phys::tick").entered();
+            let began = meter.now();
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+            p.world.step();
+            meter.tick(began, p.npcs.len(), listed);
+        }
+        if let Some(body) = ridden {
+            p.npcs.insert(mount, body);
+        }
+        if let Some(c) = p.player.as_mut() {
+            p.world.place_character(c, at);
+            if let Some(f) = falls.as_deref_mut() {
+                f.forget(c.id);
+            }
+            c.grounded = true;
+            c.ground_gap = Some(0.0);
+        }
+        p.prev_feet = at;
+        p.player_lift.reset();
         inertia.reset();
         return;
     }
@@ -2111,11 +2224,11 @@ fn step(
     match fall_rule(feet, phys.terrain_z(feet[0], feet[1]), phys.placed_at) {
         FallRule::Stay => {}
         FallRule::Ground(t) => {
-            warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
+            crate::__nvf_fast_log_warn!("player fell through at ({:.0}, {:.0}, {:.0}), terrain z {t:.0}: back on the ground", feet[0], feet[1], feet[2]);
             phys.place_player([feet[0], feet[1], t], 100_000.0, 100_000.0);
         }
         FallRule::BackToPlaced(at, t) => {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "player stood at the world origin ({:.0}, {:.0}, {:.0}), terrain z {t:.0}, not where the game put them: back to ({:.0}, {:.0}, {:.1})",
                 feet[0], feet[1], feet[2], at[0], at[1], at[2]
             );
@@ -2314,7 +2427,7 @@ fn step(
         );
         jump_events.record(FormId::PLAYER_REF, &s);
         if let Some(f) = c.freed.take() {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "physics: the player was pinned by the feet at ({:.0}, {:.0}, {:.0}) under an edge {:.1} units up; put at ({:.0}, {:.0}, {:.0})",
                 f.from[0], f.from[1], f.from[2], f.overhang, f.to[0], f.to[1], f.to[2]
             );
@@ -2338,7 +2451,7 @@ fn step(
         p.player_lift.step(c.feet[2] - p.prev_feet[2], moved, was_footing && crate::phys::step_lift::footing(c), dt);
         if s.swimming != was_swimming {
             let depth = p.world.water_surface_at(s.feet[0], s.feet[1]).map_or("no water".to_string(), |w| format!("feet {:.1} below the water", w - s.feet[2]));
-            info!("player: {} at ({:.0}, {:.0}, {:.1}), {depth}", if s.swimming { "starts swimming" } else { "stops swimming" }, s.feet[0], s.feet[1], s.feet[2]);
+            crate::__nvf_fast_log_info!("player: {} at ({:.0}, {:.0}, {:.1}), {depth}", if s.swimming { "starts swimming" } else { "stops swimming" }, s.feet[0], s.feet[1], s.feet[2]);
         }
         if let Some(speed) = s.landed_speed {
             landed.write(crate::rumble::Landed { speed });
@@ -2370,6 +2483,12 @@ fn step(
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
         }
+        if moved < dt && (intent.forward != 0. || intent.right != 0.) && p.world.oblivion_materials {
+            status.stalled = Some(StalledStep {
+                axes: [intent.forward, intent.right], requested: [vx, vy], clipped: go,
+                velocity: c.get_velocity(), grounded: c.grounded,
+            });
+        }
         status.record(&s, p.prev_feet, [vx, vy], dt);
         // The player's controller and each walked actor's.
         meter.tick(began, 1 + p.npcs.len(), listed);
@@ -2380,13 +2499,13 @@ fn step(
     }
     if let Some(from) = lunge.from.filter(|_| !lunge.carrying) {
         lunge.from = None;
-        info!("player: lunge done: {:.0} units from where it started", (c.feet[0] - from[0]).hypot(c.feet[1] - from[1]));
+        crate::__nvf_fast_log_info!("player: lunge done: {:.0} units from where it started", (c.feet[0] - from[0]).hypot(c.feet[1] - from[1]));
     }
     inertia.end_frame(c.feet, c.grounded && !c.swimming);
     for r in std::mem::take(&mut inertia.reports) {
         match r {
-            crate::inertia::Report::Started { seconds, speed } => info!("movement inertia: up to {speed:.0} units/s in {seconds:.2}s"),
-            crate::inertia::Report::Stopped { seconds, distance, speed } => info!("movement inertia: glided {distance:.1} units in {seconds:.2}s from {speed:.0} units/s"),
+            crate::inertia::Report::Started { seconds, speed } => crate::__nvf_fast_log_info!("movement inertia: up to {speed:.0} units/s in {seconds:.2}s"),
+            crate::inertia::Report::Stopped { seconds, distance, speed } => crate::__nvf_fast_log_info!("movement inertia: glided {distance:.1} units in {seconds:.2}s from {speed:.0} units/s"),
         }
     }
     let feet = c.feet;
@@ -2612,7 +2731,14 @@ fn log_status(time: Res<Time>, phys: Res<PhysState>, player: Res<Player>, mut st
     let terrain = phys.terrain_z(f[0], f[1]);
     let water = phys.world.water_surface_at(f[0], f[1]);
     let touched: Vec<String> = s.touched.iter().map(|id| format!("{id:08X}")).collect();
-    debug!(
+    if let Some(StalledStep { axes, requested, clipped, velocity, grounded }) = s.stalled.filter(|_| s.moved < 1.) {
+        bevy::log::info!(
+            ?axes, pre_blocks = ?requested, controller_input = ?clipped,
+            post_velocity = ?velocity, grounded, ?touched, terrain = s.touched_terrain,
+            "stationary player after physics"
+        );
+    }
+    crate::__nvf_fast_log_debug!(
         "player: feet ({:.0}, {:.0}, {:.1}) heading {:.1}° pitch {:.1}° terrain {} water {} swimming {}/{} grounded {}/{} sliding {} moved {:.0} of {:.0} units/s commanded, touched{} [{}]; physics: {} cells, {} refs with collision, {} steps{}",
         f[0],
         f[1],
@@ -2669,6 +2795,148 @@ mod tests {
         app.insert_resource(phys).insert_resource(crate::sim::SimState { forms, refs, world: plugins });
         app.world_mut().run_system_once(sync_swim_jump).unwrap();
         assert_eq!(app.world().resource::<PhysState>().player.as_ref().unwrap().params.swim_jump_mult, 3.5);
+    }
+
+    #[test]
+    fn tes4_air_movement_params_preserve_takeoff_momentum_and_fnv_keeps_decay() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_sim::settings::Setting;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+        struct RestoreOblivion(bool);
+        impl Drop for RestoreOblivion {
+            fn drop(&mut self) {
+                nvf_assets::data::set_oblivion_game(self.0);
+            }
+        }
+        let _restore = RestoreOblivion(nvf_assets::data::oblivion_game());
+
+        let refs: &'static RefTable = Box::leak(Box::default());
+        let mut store = FormStore::default();
+        store.settings.insert(JUMP_MOVE_BASE_SETTING.to_ascii_lowercase(), Setting::Float(0.15));
+        store.settings.insert(JUMP_MOVE_MULT_SETTING.to_ascii_lowercase(), Setting::Float(0.45));
+        let forms: &'static FormStore = Box::leak(Box::new(store));
+        let plugins = World::new(forms, refs, SimConfig::default());
+
+        let mut app = App::new();
+        let mut phys = PhysState::default();
+        phys.place_player([0.0; 3], 1.0, 1.0);
+        app.insert_resource(phys)
+            .insert_resource(crate::sim::SimState { forms, refs, world: plugins });
+
+        // 1. FNV / FO3 keeps air_release_decay == true and untouched default air-move parameters.
+        nvf_assets::data::set_oblivion_game(false);
+        app.world_mut().run_system_once(sync_swim_jump).unwrap();
+        let fnv_params = app.world().resource::<PhysState>().player.as_ref().unwrap().params;
+        let defaults = fnv_phys::CharacterParams::default();
+        assert!(fnv_params.air_release_decay, "FNV/FO3 must preserve air_release_decay == true");
+        assert_eq!(fnv_params.air_move_base, defaults.air_move_base);
+        assert_eq!(fnv_params.air_move_mult, defaults.air_move_mult);
+
+        // 2. TES4 Oblivion disables air-release decay and honors loaded fJumpMoveBase / fJumpMoveMult.
+        nvf_assets::data::set_oblivion_game(true);
+        app.world_mut().run_system_once(sync_swim_jump).unwrap();
+        let tes4_params = app.world().resource::<PhysState>().player.as_ref().unwrap().params;
+        assert!(!tes4_params.air_release_decay, "TES4 Oblivion must disable air_release_decay");
+        assert!((tes4_params.air_move_base - 0.15).abs() < 1e-6);
+        assert!((tes4_params.air_move_mult - 0.45).abs() < 1e-6);
+
+        // 3. Runtime script/console override takes precedence over plugin value when present.
+        let mut game = World::new(forms, refs, SimConfig::default());
+        game.change_setting(JUMP_MOVE_MULT_SETTING, Setting::Float(0.6)).unwrap();
+        let mut overridden = fnv_phys::CharacterParams::default();
+        apply_air_movement_params(&mut overridden, true, Some(&game), None);
+        assert!(!overridden.air_release_decay);
+        assert!((overridden.air_move_mult - 0.6).abs() < 1e-6);
+    }
+
+    #[test]
+    fn tes4_air_movement_params_prefer_live_sim_world_over_script_stand_in() {
+        use bevy::ecs::system::RunSystemOnce;
+        use fnv_sim::settings::Setting;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+        struct RestoreOblivion(bool);
+        impl Drop for RestoreOblivion {
+            fn drop(&mut self) {
+                nvf_assets::data::set_oblivion_game(self.0);
+            }
+        }
+        let _restore = RestoreOblivion(nvf_assets::data::oblivion_game());
+
+        let refs: &'static RefTable = Box::leak(Box::default());
+        let mut store = FormStore::default();
+        store.settings.insert(JUMP_MOVE_BASE_SETTING.to_ascii_lowercase(), Setting::Float(0.15));
+        store.settings.insert(JUMP_MOVE_MULT_SETTING.to_ascii_lowercase(), Setting::Float(0.45));
+        let forms: &'static FormStore = Box::leak(Box::new(store));
+
+        // Both SimState (played world) and ScriptState (stand-in world built over the same plugin
+        // forms) are present, matching live gameplay outside script turns.
+        let mut script = crate::script::ScriptState::over_no_plugins();
+        script.rt.as_mut().unwrap().game.world = World::new(forms, refs, SimConfig::default());
+        let mut sim = crate::sim::SimState {
+            forms,
+            refs,
+            world: World::new(forms, refs, SimConfig::default()),
+        };
+
+        // Mutate both settings inside `with_world` and return from the swap so `script`'s stand-in
+        // still holds the stale plugin values (0.15 / 0.45) while `sim.world` holds the overrides.
+        crate::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+            rt.game.world.change_setting(JUMP_MOVE_BASE_SETTING, Setting::Float(0.25)).unwrap();
+            rt.game.world.change_setting(JUMP_MOVE_MULT_SETTING, Setting::Float(0.60)).unwrap();
+        });
+        assert_eq!(script.rt.as_ref().unwrap().game.world.setting_f32(JUMP_MOVE_BASE_SETTING), Some(0.15));
+        assert_eq!(script.rt.as_ref().unwrap().game.world.setting_f32(JUMP_MOVE_MULT_SETTING), Some(0.45));
+
+        let mut app = App::new();
+        let mut phys = PhysState::default();
+        phys.place_player([0.0, 0.0, 200.0], 1.0, 1.0);
+        app.insert_resource(phys).insert_resource(sim).insert_resource(script);
+
+        // Non-TES4 keeps decay true and default coefficients even with both resources present.
+        nvf_assets::data::set_oblivion_game(false);
+        app.world_mut().run_system_once(sync_swim_jump).unwrap();
+        let fnv_params = app.world().resource::<PhysState>().player.as_ref().unwrap().params;
+        let defaults = fnv_phys::CharacterParams::default();
+        assert!(fnv_params.air_release_decay);
+        assert_eq!(fnv_params.air_move_base, defaults.air_move_base);
+        assert_eq!(fnv_params.air_move_mult, defaults.air_move_mult);
+
+        // TES4 receives the live overrides from SimState.world (NOT masked by ScriptState's stand-in).
+        nvf_assets::data::set_oblivion_game(true);
+        app.world_mut().run_system_once(sync_swim_jump).unwrap();
+        let live_params = app.world().resource::<PhysState>().player.as_ref().unwrap().params;
+        assert!(!live_params.air_release_decay);
+        assert!((live_params.air_move_base - 0.25).abs() < 1e-6);
+        assert!((live_params.air_move_mult - 0.60).abs() < 1e-6);
+
+        // Explicit zero overrides written through `with_world` also win over the stand-in and defaults,
+        // and reach the next mid-air physics step cleanly.
+        app.world_mut().resource_scope(|world, mut script: Mut<crate::script::ScriptState>| {
+            let mut sim = world.resource_mut::<crate::sim::SimState>();
+            crate::script::with_world(script.rt.as_mut().unwrap(), &mut sim, |rt| {
+                rt.game.world.change_setting(JUMP_MOVE_BASE_SETTING, Setting::Float(0.0)).unwrap();
+                rt.game.world.change_setting(JUMP_MOVE_MULT_SETTING, Setting::Float(0.0)).unwrap();
+            });
+        });
+        app.world_mut().run_system_once(sync_swim_jump).unwrap();
+        let zero_params = app.world().resource::<PhysState>().player.as_ref().unwrap().params;
+        assert!(!zero_params.air_release_decay);
+        assert_eq!(zero_params.air_move_base, 0.0);
+        assert_eq!(zero_params.air_move_mult, 0.0);
+        // Step the player mid-air with zero steering coefficients: takeoff velocity is preserved
+        // and lateral steering input applies zero acceleration.
+        let mut phys = app.world_mut().resource_mut::<PhysState>();
+        let mut ch = phys.player.take().unwrap();
+        ch.grounded = false;
+        ch.velocity = [100.0, 0.0];
+        ch.vertical_speed = 50.0;
+        let _ = phys.world.move_character(
+            &mut ch,
+            CharacterInput { velocity: [0.0, 200.0], jump: false, vertical: 0.0, view: None },
+        );
+        assert!(ch.velocity[0] > 95.0, "takeoff momentum must be preserved: {:?}", ch.velocity);
+        assert!(ch.velocity[1].abs() < 1e-3, "explicit zero air steering must add no lateral speed: {:?}", ch.velocity);
+        phys.player = Some(ch);
     }
 
     #[test]
@@ -3028,7 +3296,191 @@ mod tests {
         assert!((app.world().resource::<Player>().heading - 1.03).abs() < 1e-6);
     }
 
+    #[test]
+    fn t132_mounted_melee_does_not_bank_lunge_on_dismount() {
+        nvf_assets::data::set_oblivion_game(true);
+        let play = crate::script_draw::tests::play_over(&[]);
+        let sim =
+            crate::sim::SimState::new_with_mod_roots(play.0.lo, play.0.schema, play.0.index, &[]);
+        let mut phys = PhysState::default();
+        phys.reset(crate::phys::cells::Space::Interior(21));
+        phys.load(
+            &crate::phys::LoadCtx {
+                d: &play.0,
+                sim: &sim,
+                data: None,
+            },
+            crate::phys::cells::PhysCell::Interior(21),
+        );
+        assert!(phys
+            .world
+            .add_static_box(81, [0., 0., -5.], [600., 600., 5.]));
+        phys.world.update_queries();
+        let start = [0., 0., 0.7];
+        phys.player = Some(phys.world.add_character(0, default(), start));
+        let mut sc = crate::script::ScriptState::over_plugins(&[]);
+        let g = &mut sc.rt.as_mut().unwrap().game;
+        g.oblivion_scripts.riding_horse = true;
+        g.other.drivables.horses.mounted = Some(FormId(6402));
+        let mut app = App::new();
+        let player = Player {
+            heading: 0.0,
+            pitch: 0.0,
+            eye_height: 120.0,
+            feet: start,
+            body_eye: None,
+            body_view: None,
+            placed: None,
+        };
+        app.insert_resource(State::new(PlayState::Playing))
+            .insert_resource(play)
+            .insert_resource(SPEEDS)
+            .insert_resource(player)
+            .insert_resource(phys)
+            .init_resource::<Time>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<Status>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .init_resource::<NoClip>()
+            .init_resource::<Lunge>()
+            .init_resource::<crate::inertia::MovementInertia>()
+            .add_message::<crate::rumble::Landed>()
+            .add_message::<crate::falls::Fell>()
+            .add_message::<jump_event::JumpStarted>()
+            .add_systems(Update, step);
+
+        app.insert_resource(sc);
+        app.world_mut().resource_mut::<Lunge>().owed = [5., 8.];
+        let tick = |app: &mut App| {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(std::time::Duration::from_secs_f32(1. / 30.));
+            app.update();
+        };
+        for _ in 0..4 {
+            tick(&mut app);
+            let mut lunge = app.world_mut().resource_mut::<Lunge>();
+            assert_eq!(lunge.owed, [0.; 2]);
+            lunge.queue_melee_carry(Vec2::new(4., 7.), 0.1, 1., true);
+            assert_eq!(lunge.owed, [0.; 2]);
+            assert!(!lunge.carrying);
+        }
+        {
+            let mut sc = app.world_mut().resource_mut::<crate::script::ScriptState>();
+            let g = &mut sc.rt.as_mut().unwrap().game;
+            g.oblivion_scripts.riding_horse = false;
+            g.other.drivables.horses.mounted = None;
+        }
+        tick(&mut app);
+        let feet = app
+            .world()
+            .resource::<PhysState>()
+            .player
+            .as_ref()
+            .unwrap()
+            .feet;
+        assert!(feet[0].hypot(feet[1]) < 0.01);
+        app.world_mut()
+            .resource_mut::<Lunge>()
+            .queue_melee_carry(Vec2::Y * 5., 0., 2., false);
+        tick(&mut app);
+        assert!(
+            app.world()
+                .resource::<PhysState>()
+                .player
+                .as_ref()
+                .unwrap()
+                .feet[1]
+                > 9.
+        );
+    }
+
     const SPEEDS: MoveSpeeds = MoveSpeeds { walk: 77.0, run: 308.0 };
+
+    #[test]
+    fn t128_live_step_preserves_motion_on_takeoff_and_reports_real_obstructions() {
+        for wall in [false, true] {
+            let play = crate::script_draw::tests::play_over(&[]);
+            let sim = crate::sim::SimState::new_with_mod_roots(
+                play.0.lo,
+                play.0.schema,
+                play.0.index,
+                &[],
+            );
+            let mut phys = PhysState::default();
+            phys.reset(crate::phys::cells::Space::Interior(21));
+            phys.load(
+                &crate::phys::LoadCtx {
+                    d: &play.0,
+                    sim: &sim,
+                    data: None,
+                },
+                crate::phys::cells::PhysCell::Interior(21),
+            );
+            phys.world.oblivion_materials = true;
+            assert!(phys
+                .world
+                .add_static_box(81, [0., 0., -5.], [600., 600., 5.]));
+            if wall {
+                assert!(phys
+                    .world
+                    .add_static_box(82, [0., 36., 150.], [600., 5., 150.]));
+            }
+            phys.world.update_queries();
+            let mut ch = phys.world.add_character(0, default(), [0., 0., 0.7]);
+            ch.params.air_release_decay = false;
+            phys.player = Some(ch);
+            let mut app = App::new();
+            let player = Player {
+                heading: 0.0,
+                pitch: 0.0,
+                eye_height: 120.0,
+                feet: [0.0; 3],
+                body_eye: None,
+                body_view: None,
+                placed: None,
+            };
+            app.insert_resource(State::new(PlayState::Playing))
+                .insert_resource(play)
+                .insert_resource(SPEEDS)
+                .insert_resource(player)
+                .insert_resource(phys)
+                .init_resource::<Time>()
+                .init_resource::<MoveIntent>()
+                .init_resource::<Status>()
+                .init_resource::<crate::furniture::PlayerSeat>()
+                .init_resource::<NoClip>()
+                .init_resource::<Lunge>()
+                .init_resource::<crate::inertia::MovementInertia>()
+                .add_message::<crate::rumble::Landed>()
+                .add_message::<crate::falls::Fell>()
+                .add_message::<jump_event::JumpStarted>()
+                .add_systems(Update, step);
+
+            for i in 0..43 {
+                app.world_mut()
+                    .resource_mut::<Time>()
+                    .advance_by(std::time::Duration::from_secs_f32(1. / 60.));
+                let mut intent = app.world_mut().resource_mut::<MoveIntent>();
+                intent.forward = if i >= 18 { 1. } else { 0. };
+                intent.jump = i == 18;
+                app.update();
+            }
+            let phys = app.world().resource::<PhysState>();
+            let ch = phys.player.as_ref().unwrap();
+            let status = app.world().resource::<Status>();
+            assert!(status.commanded > 100.);
+            if wall {
+                assert!(ch.feet[1] < 31.);
+                let sample = status.stalled.as_ref().expect("stopped by solid wall");
+                assert!(sample.clipped[1] > 0.);
+                assert!(sample.velocity[1].abs() < 1.);
+            } else {
+                assert!(ch.feet[2] > 30.);
+                assert!(ch.feet[1] > 60. && ch.velocity[1] > 0.);
+            }
+        }
+    }
 
     /// A menu, a conversation or a loading screen keeps the share of a step everything is
     /// drawn at: nothing drawn between steps shifts when one opens or closes.
@@ -3139,6 +3591,55 @@ mod tests {
         assert_eq!(turned(1.0, 1.0), hip, "at 100% the zoomed look is as before");
         let half = turned(0.5, 1.0);
         assert!((half.0 - hip.0 / 2.0).abs() < 1e-6 && (half.1 - hip.1 / 2.0).abs() < 1e-6, "both axes half as far: {half:?} {hip:?}");
+    }
+
+    #[test]
+    fn grab_cursor_releases_and_shows_pointer_when_paused_even_with_freelook() {
+        use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+        let lo: &'static fnv_esm::LoadOrder = Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).unwrap()));
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv");
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::load_dir(&root).unwrap()));
+        let index: &'static fnv_world::index::WorldIndex = Box::leak(Box::default());
+        let run = |state: PlayState, paused: bool, free_look: bool| {
+            let mut app = App::new();
+            let mut win = Window::default();
+            win.focused = true;
+            app.insert_resource(State::new(state))
+                .insert_resource(PlayWorld(crate::PlayData {
+                    lo,
+                    schema,
+                    index,
+                    world: 0,
+                    interior: None,
+                    eye: [0.0; 3],
+                    heading_deg: 0.0,
+                    pitch_deg: 0.0,
+                    auto_walk: 0.0,
+                    start_at_cell_spot: false,
+                    packages: false,
+                }))
+                .insert_resource(crate::pause::Paused(paused))
+                .insert_resource(crate::dialogue::FreeLook(free_look))
+                .add_systems(Update, grab_cursor);
+            let e = app
+                .world_mut()
+                .spawn((
+                    PrimaryWindow,
+                    win,
+                    CursorOptions {
+                        visible: false,
+                        grab_mode: CursorGrabMode::Confined,
+                        ..default()
+                    },
+                ))
+                .id();
+            app.update();
+            let c = app.world().get::<CursorOptions>(e).unwrap();
+            (c.visible, c.grab_mode)
+        };
+        assert_eq!(run(PlayState::Playing, false, false), (false, CursorGrabMode::Confined));
+        assert_eq!(run(PlayState::Playing, true, false), (true, CursorGrabMode::None));
+        assert_eq!(run(PlayState::Menu, true, true), (true, CursorGrabMode::None));
     }
 
     #[test]

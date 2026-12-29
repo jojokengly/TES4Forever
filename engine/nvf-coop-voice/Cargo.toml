@@ -1,0 +1,15 @@
+[package]
+name = "nvf-coop-voice"
+description = "NVForever: co-op proximity voice chat (Opus codec, mic capture, jitter buffer, spatial playout — extracted from nvf-play)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+bevy.workspace = true
+fnv-util.workspace = true
+nvf-play.workspace = true
+rodio = { version = "0.22", default-features = false, features = ["mp3", "vorbis", "wav", "playback"] }
+unsafe-libopus = "0.2"
+workspace-hack = { version = "0.1", path = "../workspace-hack" }

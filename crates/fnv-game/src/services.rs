@@ -72,6 +72,10 @@ pub const FOOD: u32 = 1 << 4;
 pub const CHEMS: u32 = 1 << 5;
 pub const STIMPAKS: u32 = 1 << 6;
 pub const MISC: u32 = 1 << 10;
+/// TES4 AIDT/CLAS wbServiceFlags (xEdit wbDefinitionsTES4). Keep spell
+/// service separate from inventory goods, including magic items and potions.
+pub const TES4_SPELLS: u32 = 1 << 11;
+pub const TES4_GOODS: u32 = 0x001f | 0x0080 | 0x0100 | 0x0400 | 0x1000 | 0x2000;
 pub const TRAINING: u32 = 1 << 14;
 pub const RECHARGE: u32 = 1 << 16;
 pub const REPAIR: u32 = 1 << 17;

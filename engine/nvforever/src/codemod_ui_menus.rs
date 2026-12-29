@@ -621,7 +621,7 @@ fn spawn_preview_stage(
                 root
             }
             Err(err) => {
-                warn!("ui-menus[{mod_id}]: failed to load preview-3d {:?}: {err}", spec.asset_path);
+                crate::__nvf_fast_log_warn!("ui-menus[{mod_id}]: failed to load preview-3d {:?}: {err}", spec.asset_path);
                 let fallback_mesh = meshes.add(Cuboid::new(1.0, 1.0, 1.0));
                 let fallback_mat = materials.add(StandardMaterial {
                     base_color: Color::srgb(0.9, 0.55, 0.15),

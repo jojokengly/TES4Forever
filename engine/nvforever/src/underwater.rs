@@ -186,7 +186,7 @@ pub fn underwater_fog(
         if std::mem::take(&mut *was_under) {
             // Back above the surface: reapply the current weather/interior fog immediately
             // without forcing an unrelated sky refresh.
-            info!("underwater: the camera is out of the water, the cell's fog again");
+            crate::__nvf_fast_log_info!("underwater: the camera is out of the water, the cell's fog again");
             let emissive = screen.as_deref().map_or(1.0, |s| s.hdr_ratio(fnv_world::imagespace::HDR_EMISSIVE_MULT));
             let in_studio = creator.as_deref().is_some_and(nvf_play::creator::CreatorMenu::in_studio);
             let preset_vals = presets.as_deref().map_or_else(crate::tone_presets::SceneVisualValues::default, |t| t.effective_values(in_studio));
@@ -210,7 +210,7 @@ pub fn underwater_fog(
     let colour = fog_bytes(w.shallow, w.deep, depth);
     if !std::mem::replace(&mut *was_under, true) {
         let h = under.map_or(0.0, |(h, _)| h);
-        info!(
+        crate::__nvf_fast_log_info!(
             "underwater: the camera is under water (surface {h:.1}), the water's under-water fog: colour ({}, {}, {}) {depth:.0} units down, between shallow ({}, {}, {}) and deep ({}, {}, {})",
             colour[0], colour[1], colour[2], w.shallow[0], w.shallow[1], w.shallow[2], w.deep[0], w.deep[1], w.deep[2]
         );

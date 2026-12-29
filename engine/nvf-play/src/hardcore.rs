@@ -78,12 +78,12 @@ fn sync(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, mut 
         Step::Follow(g) => {
             set_on(g);
             *agreed = Some(g);
-            info!("hardcore: the game turned Hardcore mode {}; the setting follows", if g { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("hardcore: the game turned Hardcore mode {}; the setting follows", if g { "on" } else { "off" });
         }
         Step::Hand(v) => {
             with_world(rt, &mut sim, |rt| rt.game.set_hardcore(v));
             *agreed = Some(v);
-            info!("hardcore: Hardcore mode {}{}", if v { "on" } else { "off" }, if v { "" } else { ": needs cleared" });
+            crate::__nvf_fast_log_info!("hardcore: Hardcore mode {}{}", if v { "on" } else { "off" }, if v { "" } else { ": needs cleared" });
         }
     }
 }

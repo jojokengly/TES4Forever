@@ -76,7 +76,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>) {
         window_device(device, adapter, layouts)
     };
     if let Some(line) = rule.admitted_anyway().filter(|_| answer.is_ok()) {
-        info!("rtgi window: the device: {line}");
+        crate::__nvf_fast_log_info!("rtgi window: the device: {line}");
     }
     // For the settings page (rt_settings.rs): the device's answer (the known-crash rule's as its
     // own); a hook that failed is none.
@@ -86,7 +86,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>) {
     }
     match &answer {
         Ok(()) => {
-            info!("rtgi window: the device: admitted (ray queries, the kernels' limits, the lighting hook, the fullest view's layout, stores to the volume's format)");
+            crate::__nvf_fast_log_info!("rtgi window: the device: admitted (ray queries, the kernels' limits, the lighting hook, the fullest view's layout, stores to the volume's format)");
             s.gpu = Some(super::link::Gpu { device: device.wgpu_device().clone(), queue: wgpu::Queue::clone(queue) });
             if !s.kernel_asked {
                 s.kernel_asked = true;
@@ -96,7 +96,7 @@ fn answer(link: Res<Link>, gpu: Device, state: Option<Res<RtgiGpu>>) {
                 }
             }
         }
-        Err(why) => info!("rtgi window: the device: refused, {why}; the stock light outdoors, nothing taken"),
+        Err(why) => crate::__nvf_fast_log_info!("rtgi window: the device: refused, {why}; the stock light outdoors, nothing taken"),
     }
     s.capability = Some(answer);
 }
@@ -113,7 +113,7 @@ fn make_kernel(link: Link, device: wgpu::Device, cache: Option<wgpu::PipelineCac
                 let _gate = super::link::gate();
                 Kernel::cached(&device, Target::Texture, cache.as_ref()).map(Arc::new)
             };
-            info!("rtgi window: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
+            crate::__nvf_fast_log_info!("rtgi window: the kernel: {:.1} ms on a thread of its own ({})", start.elapsed().as_secs_f64() * 1e3, kernel.as_ref().map_or_else(String::as_str, |_| "made"));
             if kernel.is_ok() {
                 crate::pipeline_disk_cache::outside_pipelines_made();
             }
@@ -225,7 +225,7 @@ fn relight(c: &mut Current, wanted: &WindowLight, device: &wgpu::Device, queue: 
 }
 
 fn lamp_line(before: &LampLight, after: &LampLight) {
-    info!(
+    crate::__nvf_fast_log_info!(
         "rtgi window: scene {}: lamp revision {} applied ({} -> {} lamps, display sum {:.4} -> {:.4})",
         after.gen,
         after.revision,
@@ -290,7 +290,7 @@ impl WindowGpu {
 /// A refusal's line, at most every [`SAY_AGAIN`] (`said`: when the last was).
 fn say(said: &mut Option<Instant>, line: String) {
     if said.is_none_or(|t| t.elapsed() >= SAY_AGAIN) {
-        warn!("{line}");
+        crate::__nvf_fast_log_warn!("{line}");
         *said = Some(Instant::now());
     }
 }
@@ -307,7 +307,7 @@ fn run(mut gpu: ResMut<WindowGpu>, link: Res<Link>, aids: Res<Aids>, state: Opti
     };
     if g.visit != visit {
         if let Some(p) = g.visit.filter(|_| g.current.is_some() || g.written.is_some()) {
-            info!("rtgi window: {:08X} visit {}: let go in the render world", p.cell, p.travels);
+            crate::__nvf_fast_log_info!("rtgi window: {:08X} visit {}: let go in the render world", p.cell, p.travels);
         }
         g.reset();
         g.visit = visit;
@@ -370,7 +370,7 @@ fn run(mut gpu: ResMut<WindowGpu>, link: Res<Link>, aids: Res<Aids>, state: Opti
     // overwrites the last good state. Sky updates can still use that state's lamps.
     let Some(active) = g.light.as_mut().filter(|light| light.lamps.gen == c.scene.gen) else {
         if g.missing_light_gen != Some(c.scene.gen) {
-            warn!("rtgi window: scene {} has no matching light; skipping its solve", c.scene.gen);
+            crate::__nvf_fast_log_warn!("rtgi window: scene {} has no matching light; skipping its solve", c.scene.gen);
             g.missing_light_gen = Some(c.scene.gen);
         }
         return;
@@ -412,7 +412,7 @@ fn run(mut gpu: ResMut<WindowGpu>, link: Res<Link>, aids: Res<Aids>, state: Opti
                 Ok(()) => {
                     queue.on_submitted_work_done(move || drop(upload));
                     schedule.stale_all();
-                    info!("rtgi window: scene {gen}: translucent source emission applied; relighting the window");
+                    crate::__nvf_fast_log_info!("rtgi window: scene {gen}: translucent source emission applied; relighting the window");
                 }
                 Err(why) => say(&mut g.said, format!("rtgi window: scene {gen}: source upload refused ({why})")),
             },
@@ -521,7 +521,7 @@ fn take_on(g: &mut WindowGpu, i: Install, held: &crate::rtgi_volume::Held, kerne
     match built {
         Ok(live) => {
             queue.on_submitted_work_done(move || drop(upload));
-            debug!(
+            crate::__nvf_fast_log_debug!(
                 "rtgi window: {:08X} visit {}, revision {}: {} points from {:?} taken on in batches of {}, {} bytes of buffers, in {:.2} ms",
                 i.place.cell,
                 i.place.travels,
@@ -625,7 +625,7 @@ fn line(tally: Option<Tally>, schedule: Option<&Schedule>, said: Option<Said>, p
         None => "the scene's light as taken".into(),
     };
     let ambient = lit.0.map_or_else(String::new, |sky| format!(", ambient ({:.3}, {:.3}, {:.3})", sky.ambient.0[0], sky.ambient.0[1], sky.ambient.0[2]));
-    info!("rtgi window: the light solved in: sun {sun}{ambient}; {} lamps; the exterior's light put in {} times in {secs:.1} s", lit.1, t.relit);
+    crate::__nvf_fast_log_info!("rtgi window: the light solved in: sun {sun}{ambient}; {} lamps; the exterior's light put in {} times in {secs:.1} s", lit.1, t.relit);
     let [never, stale, fresh] = s.counts();
     let words = match said {
         Some(Ok([valid, held, inside])) => format!("{valid} valid, {inside} inside, {held} not held"),
@@ -633,7 +633,7 @@ fn line(tally: Option<Tally>, schedule: Option<&Schedule>, said: Option<Said>, p
         None => "validity not read (no room for the copy)".into(),
     };
     let gpu = if t.timed > 0 { format!("GPU {:.3} ms per frame ({} of {} frames timed)", t.gpu_ms / f64::from(t.timed), t.timed, t.frames) } else { format!("GPU ms per frame not timed ({} frames)", t.frames) };
-    info!(
+    crate::__nvf_fast_log_info!(
         "rtgi window: {} points solved in {secs:.1} s, sweep {:.0} % (pass {}), {words}; never {never}, stale {stale}, fresh {fresh} of {}; {gpu}; {:08X} visit {}, revision {revision}",
         t.points,
         s.sweep() * 100.0,

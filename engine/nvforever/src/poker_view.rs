@@ -132,7 +132,7 @@ fn dress(
                 if let Some(d) = dressed.remove(&r) {
                     commands.entity(d.holder).despawn();
                     if !on {
-                        info!("poker view: {} poker table {r:#010X} taken down: the setting is off, its blackjack table shown again", casino.title());
+                        crate::__nvf_fast_log_info!("poker view: {} poker table {r:#010X} taken down: the setting is off, its blackjack table shown again", casino.title());
                     }
                 }
                 if !on {
@@ -157,7 +157,7 @@ fn dress(
             let ink = models.materials.add(nif_material(StandardMaterial { base_color: Color::srgba(0.93, 0.85, 0.55, 0.35), unlit: true, alpha_mode: AlphaMode::Blend, ..default() }));
             let holder = commands.spawn((Name::new("Poker table (in the world)"), Transform::from_matrix(Mat4::from(a)), Visibility::Inherited, ChildOf(root))).id();
             body(&mut commands, &mut models, (holder, &RenderLayers::layer(0)), casino, felt, rail, ink);
-            info!("poker view: {} poker table {r:#010X} drawn in its blackjack table's place ({} entities hidden)", casino.title(), drawn.len());
+            crate::__nvf_fast_log_info!("poker view: {} poker table {r:#010X} drawn in its blackjack table's place ({} entities hidden)", casino.title(), drawn.len());
             e.insert(Dressed { holder });
         }
         if let Some(d) = dressed.get(&r) {
@@ -609,12 +609,12 @@ fn show(
         let world = s.table_ref.zip(sim.as_deref()).zip(play.as_deref()).zip(world_root.single().ok()).and_then(|(((t, sim), play), root)| {
             let a = table_place(sim, play, &mut models, t)?;
             let staff = crate::roulette_view::in_the_way(sim, play, &mut models, t);
-            info!("poker view: at the world's table {t}: the table scaled {:.3}; {} things at the table hidden", a.matrix3.x_axis.length(), staff.len());
+            crate::__nvf_fast_log_info!("poker view: at the world's table {t}: the table scaled {:.3}; {} things at the table hidden", a.matrix3.x_axis.length(), staff.len());
             Some((root, a, staff))
         });
         let Some(b) = build(&mut commands, &mut models, s.casino, s.table_ref, window.single().ok(), world.as_ref().map(|w| (w.0, w.1)), player_camera.single().ok()) else {
             if !drawn.warned {
-                warn!("poker view: the table's pictures are not in the archives; the table is drawn without them");
+                crate::__nvf_fast_log_warn!("poker view: the table's pictures are not in the archives; the table is drawn without them");
                 drawn.warned = true;
             }
             return;
@@ -783,7 +783,7 @@ fn build(commands: &mut Commands, models: &mut ModelCtx, casino: Casino, table_r
     // undrawn (a refused chips picture once left Gomorrah's screen black) [design].
     let mut or_plain = |path: &str, alpha: AlphaMode, plain: Color| {
         material(models, path, Color::WHITE, alpha).unwrap_or_else(|| {
-            warn!("poker view: no picture {path}; that part is drawn plain");
+            crate::__nvf_fast_log_warn!("poker view: no picture {path}; that part is drawn plain");
             models.materials.add(nif_material(StandardMaterial { base_color: plain, perceptual_roughness: 0.85, alpha_mode: alpha, ..default() }))
         })
     };
@@ -857,7 +857,7 @@ fn build(commands: &mut Commands, models: &mut ModelCtx, casino: Casino, table_r
         let at = Transform::from_translation(to(EYE)).looking_at(to(AIM), Vec3::Y);
         let lamp = crate::roulette_view::table_lamp(commands, to(Vec3::new(0.0, -6.0, 0.0)));
         commands.insert_resource(PokerView { image: None, anchors: Vec::new() });
-        info!("poker view: the table built at the world's for {} (felt {}, deck {})", casino.title(), casino.felt(), casino.back_texture());
+        crate::__nvf_fast_log_info!("poker view: the table built at the world's for {} (felt {}, deck {})", casino.title(), casino.felt(), casino.back_texture());
         return Some(Built {
             entities: vec![holder, lamp],
             space,
@@ -908,7 +908,7 @@ fn build(commands: &mut Commands, models: &mut ModelCtx, casino: Casino, table_r
         ))
         .id();
     commands.insert_resource(PokerView { image: Some(image), anchors: Vec::new() });
-    info!("poker view: the table built for {} (felt {}, deck {})", casino.title(), casino.felt(), casino.back_texture());
+    crate::__nvf_fast_log_info!("poker view: the table built for {} (felt {}, deck {})", casino.title(), casino.felt(), casino.back_texture());
     Some(Built {
         entities: vec![holder, camera, lamp],
         space,

@@ -49,21 +49,7 @@ use crate::upscaler::prep::{self, Allocation, Policy, PreparedUpscale, UpscaleRe
 /// shared with DLSS and SGSR 2 (`upscaler.rs`). SGSR 2 uses the fixed ratios below.
 pub type FsrQuality = crate::upscaler::UpscaleQuality;
 
-impl FsrQuality {
-    pub fn ratio(self) -> f32 {
-        match self {
-            Self::NativeAa => 1.0,
-            Self::Quality => 1.5,
-            Self::Balanced => 1.7,
-            Self::Performance => 2.0,
-            Self::UltraPerformance => 3.0,
-        }
-    }
-
-    pub fn render_size(self, output: UVec2) -> UVec2 {
-        (output.as_vec2() / self.ratio()).as_uvec2().max(UVec2::ONE)
-    }
-}
+// FsrQuality methods live on nvf_cli::UpscaleQuality.
 
 /// Enable FSR on a perspective HDR camera. The graphics settings enforce Msaa::Off
 /// and remove competing temporal/spatial anti-aliasing components.
@@ -119,7 +105,7 @@ fn extract_reactive(mut set: ResMut<ReactiveEntities>, marked: Extract<Query<Ent
 static MIP_BIAS_OFFSET: std::sync::LazyLock<f32> = std::sync::LazyLock::new(|| {
     let offset = std::env::var("NVF_FSR_MIP_BIAS_OFFSET").ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
     if let Some(offset) = offset {
-        info!("FSR mip bias: log2(render / display) {offset:+} (NVF_FSR_MIP_BIAS_OFFSET)");
+        crate::__nvf_fast_log_info!("FSR mip bias: log2(render / display) {offset:+} (NVF_FSR_MIP_BIAS_OFFSET)");
     }
     offset.unwrap_or(-1.0)
 });
@@ -239,13 +225,13 @@ impl Plugin for FsrPlugin {
         // FSR's own port on Metal needs MSL 3.2; MetalFX, on the same preparation, does not.
         let port = !metal || metal_msl_3_2();
         if supported && !port {
-            info!("FSR 3.1 unavailable on Metal: its SPD pass needs MSL 3.2 (macOS 15 or later); MetalFX stays available");
+            crate::__nvf_fast_log_info!("FSR 3.1 unavailable on Metal: its SPD pass needs MSL 3.2 (macOS 15 or later); MetalFX stays available");
         }
         app.insert_resource(FsrSupport(supported));
         app.insert_resource(FsrPortSupport(port));
         app.insert_resource(MetalFxSupport(cfg!(apple_metal) && metal));
         if !supported {
-            info!("FSR 3.1 unavailable: Vulkan native SPIR-V and the required storage/filterable texture formats are needed; using native rendering");
+            crate::__nvf_fast_log_info!("FSR 3.1 unavailable: Vulkan native SPIR-V and the required storage/filterable texture formats are needed; using native rendering");
         }
     }
 }
@@ -353,7 +339,7 @@ fn port_context(device: &wgpu::Device) -> FsrContext {
     } else {
         "full precision (NVF_FSR_FP16=0)"
     };
-    info!("FSR 3.1 shaders: {shaders}");
+    crate::__nvf_fast_log_info!("FSR 3.1 shaders: {shaders}");
     context
 }
 
@@ -434,7 +420,7 @@ pub(crate) fn prepare(
             _ => {
                 let fsr = PreparedFsr::new(&mut renderer.port, &device, &queue, render_size, output_size, offset, metalfx_asked(settings.metalfx));
                 let through = if fsr.through_api() { "FSR through the FidelityFX API" } else if fsr.through_metalfx() { "MetalFX" } else { "FSR 3.1.4" };
-                info!("{through}: {:?}, {}x{} -> {}x{}, frame generation {}", settings.quality, render_size.x, render_size.y, output_size.x, output_size.y, on_off(frame_generation.as_ref().is_some_and(|f| f.on())));
+                crate::__nvf_fast_log_info!("{through}: {:?}, {}x{} -> {}x{}, frame generation {}", settings.quality, render_size.x, render_size.y, output_size.x, output_size.y, on_off(frame_generation.as_ref().is_some_and(|f| f.on())));
                 commands.entity(entity).insert(fsr);
             }
         }
@@ -544,7 +530,7 @@ impl PreparedFsr {
                 Ok(scaler) => Some(Upscaler::MetalFx(scaler)),
                 Err(why) => {
                     METALFX_FAILED.store(true, Ordering::Relaxed);
-                    warn!("MetalFX could not be made: {why}; FSR 3.1.4 draws instead for the rest of the session (metalfx-failed)");
+                    crate::__nvf_fast_log_warn!("MetalFX could not be made: {why}; FSR 3.1.4 draws instead for the rest of the session (metalfx-failed)");
                     None
                 }
             }
@@ -644,9 +630,9 @@ fn reference_sky_and_terrain_layers(
         }
         let draws = range.len();
         if let Err(error) = phase.render_range(&mut pass, world, view_entity, range) {
-            error!("FSR reactive reference: {all} not drawn: {error:?}");
+            crate::__nvf_fast_log_error!("FSR reactive reference: {all} not drawn: {error:?}");
         } else if !logged.swap(true, Ordering::Relaxed) {
-            info!("FSR reactive reference: {draws} {one} draws over the opaque copy");
+            crate::__nvf_fast_log_info!("FSR reactive reference: {draws} {one} draws over the opaque copy");
         }
     }
 }
@@ -716,12 +702,12 @@ fn particle_layer(
     let draws: usize = runs.iter().map(|run| run.len()).sum();
     for run in runs {
         if let Err(error) = phase.render_range(&mut pass, world, view_entity, run) {
-            error!("FSR reactive particles: not drawn: {error:?}");
+            crate::__nvf_fast_log_error!("FSR reactive particles: not drawn: {error:?}");
             return;
         }
     }
     if !fsr.particles_logged.swap(true, Ordering::Relaxed) {
-        info!("FSR reactive particles: {draws} particle draws in the reactive layer");
+        crate::__nvf_fast_log_info!("FSR reactive particles: {draws} particle draws in the reactive layer");
     }
 }
 
@@ -919,12 +905,12 @@ pub(crate) fn fsr_pass(
                 };
                 let through = if metalfx { "Apple MetalFX".to_string() } else { through };
                 let shaders = if metalfx { "MetalFX's own scaler" } else if api { "the library's own upscaler" } else if adapter.as_deref().is_some_and(|a| a.get_info().backend == wgpu::Backend::Metal) { "SPIR-V through naga to MSL" } else { "Vulkan source shaders" };
-                info!("FSR dispatch active: {through}, {}x{} -> {}x{}, {shaders}, frame generation {}", prepared.render_size.x, prepared.render_size.y, prepared.output_size.x, prepared.output_size.y, on_off(frame_generation.as_ref().is_some_and(|f| f.on())));
+                crate::__nvf_fast_log_info!("FSR dispatch active: {through}, {}x{} -> {}x{}, {shaders}, frame generation {}", prepared.render_size.x, prepared.render_size.y, prepared.output_size.x, prepared.output_size.y, on_off(frame_generation.as_ref().is_some_and(|f| f.on())));
             }
         }
         Err(error) => {
             prepared.history_valid.store(false, Ordering::Relaxed);
-            error!("FSR dispatch failed: {error}; presenting spatial fallback");
+            crate::__nvf_fast_log_error!("FSR dispatch failed: {error}; presenting spatial fallback");
             common.fallback(device, encoder, prepared, target);
         }
     }

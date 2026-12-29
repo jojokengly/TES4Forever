@@ -281,7 +281,7 @@ impl Plugin for MainMenuPlugin {
             for part in v.split(',').map(str::trim).filter(|p| !p.is_empty()) {
                 match part.split_once(':').and_then(|(t, a)| Some((t.trim().parse::<f32>().ok()?, a.trim().to_string()))) {
                     Some(x) => aid.push(x),
-                    None => warn!("NVF_PLAY_TEST_MAIN_MENU: {part:?}: expected <seconds>:<action>"),
+                    None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_MAIN_MENU: {part:?}: expected <seconds>:<action>"),
                 }
             }
             aid.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -355,7 +355,7 @@ fn open_at_start(
         paused.0 = true;
         next.set(PlayState::Menu);
         commands.spawn((MenuRoot, Node { position_type: PositionType::Absolute, width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() }, BackgroundColor(Color::BLACK), GlobalZIndex(100)));
-        info!("main menu: open (player 2's: black, no entries)");
+        crate::__nvf_fast_log_info!("main menu: open (player 2's: black, no entries)");
         return;
     }
     let oblivion = nvf_assets::data::oblivion_game();
@@ -367,7 +367,7 @@ fn open_at_start(
             slides = d.vfs.paths(|p| p.starts_with("textures\\menus\\loading\\load_") && p.ends_with(".dds"));
         }
     }
-    info!("main menu: {} loading screens flagged Displays In Main Menu of {}", screens.iter().filter(|s| s.main_menu).count(), screens.len());
+    crate::__nvf_fast_log_info!("main menu: {} loading screens flagged Displays In Main Menu of {}", screens.iter().filter(|s| s.main_menu).count(), screens.len());
     shuffle(&mut slides);
     menu.slides = slides;
     menu.slide = 0;
@@ -393,18 +393,18 @@ fn open_at_start(
     let theme = data.as_deref().and_then(|d| match d.vfs.read(theme_path) {
         Some(Ok(b)) => crate::music::LayeredMusic::single(std::sync::Arc::from(b), true),
         Some(Err(e)) => {
-            warn!("main menu: {theme_path}: {e}");
+            crate::__nvf_fast_log_warn!("main menu: {theme_path}: {e}");
             None
         }
         None => {
-            warn!("main menu: {theme_path}: not in the game's files");
+            crate::__nvf_fast_log_warn!("main menu: {theme_path}: not in the game's files");
             None
         }
     });
     if let Some((music, levels)) = theme {
         let entity = commands.spawn((AudioPlayer::<crate::music::LayeredMusic>(music_assets.add(music)), PlaybackSettings::DESPAWN, crate::audio_out::SoundCategory::Music)).id();
         menu.theme = Some(Theme { levels, entity, level: 0.0 });
-        info!("main menu: theme {theme_path}");
+        crate::__nvf_fast_log_info!("main menu: theme {theme_path}");
     }
     menu.logo_aspect = logo.as_ref().map(|(_, s)| s.y / s.x.max(1.0));
     menu.open = true;
@@ -423,9 +423,9 @@ fn open_at_start(
     spawn(&mut commands, &menu, logo, edge, shade, view);
     if menu.face.is_some() {
         menu.drawn_coop = Some(menu.coop);
-        info!("main menu: entries {}", column_labels(menu.coop));
+        crate::__nvf_fast_log_info!("main menu: entries {}", column_labels(menu.coop));
     }
-    info!("main menu: open ({} loading screens, {} saves{})", menu.slides.len(), menu.saves, menu.newest.as_ref().map(|p| format!(", newest {}", p.display())).unwrap_or_default());
+    crate::__nvf_fast_log_info!("main menu: open ({} loading screens, {} saves{})", menu.slides.len(), menu.saves, menu.newest.as_ref().map(|p| format!(", newest {}", p.display())).unwrap_or_default());
 }
 
 /// A shuffled order, different each start.
@@ -674,7 +674,7 @@ fn relabel(
     let redraw = redraw_needed(seen.is_some(), scale > 1.0, menu.drawn_coop, menu.coop);
     if redraw {
         if menu.drawn_coop != Some(menu.coop) {
-            info!("main menu: entries {}", column_labels(menu.coop));
+            crate::__nvf_fast_log_info!("main menu: entries {}", column_labels(menu.coop));
         }
         if scale > 1.0 {
             let fit = fit_layout(scale, view, max_entry_width(f), shown_count(menu.coop));
@@ -747,7 +747,7 @@ fn choose(
     // The Split Screen entry's load, a frame after it set `on_load`, so the load's restart
     // (`crate::handoff`) is sure to carry split screen [engineering choice].
     if let Some(p) = split_load.take() {
-        info!("main menu: split screen: continue from {}", p.display());
+        crate::__nvf_fast_log_info!("main menu: split screen: continue from {}", p.display());
         loads.write(crate::save::LoadRequest { path: p });
         return;
     }
@@ -769,14 +769,14 @@ fn choose(
     if came_back && *page == Page::Main {
         if let Some(s) = split.as_mut().filter(|s| s.on_load) {
             s.on_load = false;
-            info!("main menu: split screen not started");
+            crate::__nvf_fast_log_info!("main menu: split screen not started");
         }
     }
     let now = time.elapsed_secs();
     let mut acts = Vec::new();
     while aid.0.first().is_some_and(|(t, _)| *t <= now) {
         let (_, a) = aid.0.remove(0);
-        info!("test aid NVF_PLAY_TEST_MAIN_MENU: {a}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_MAIN_MENU: {a}");
         acts.push(a);
     }
     // The pause menu's pages (Load Game, Settings) take the keys while they are up.
@@ -802,13 +802,13 @@ fn choose(
             "down" => menu.selected = step(menu.selected, 1, saves, coop),
             "pick" => take = Some(Entry::ALL[menu.selected]),
             "shot" => {
-                info!("main menu: screenshot main_menu.png");
+                crate::__nvf_fast_log_info!("main menu: screenshot main_menu.png");
                 commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk("main_menu.png"));
             }
             other => match Entry::ALL.iter().find(|e| e.aid_name() == other) {
                 Some(e) if e.enabled(saves, coop) => take = Some(*e),
-                Some(e) => info!("main menu: {} is greyed out", e.label()),
-                None => warn!("NVF_PLAY_TEST_MAIN_MENU: no action {other:?}"),
+                Some(e) => crate::__nvf_fast_log_info!("main menu: {} is greyed out", e.label()),
+                None => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_MAIN_MENU: no action {other:?}"),
             },
         }
     }
@@ -830,7 +830,7 @@ fn choose(
     if take.is_none() && !*auto_done && !shift && tweaks.as_ref().is_some_and(|t| t.auto_continue) {
         *auto_done = true;
         if Entry::Continue.enabled(saves, coop) {
-            info!("main menu: continuing the newest save (tweak)");
+            crate::__nvf_fast_log_info!("main menu: continuing the newest save (tweak)");
             take = Some(Entry::Continue);
         }
     }
@@ -842,12 +842,12 @@ fn choose(
             cover.requested = false; cover.ready = false;
         }
     }
-    info!("main menu: {}", e.label());
+    crate::__nvf_fast_log_info!("main menu: {}", e.label());
     sounds.write(UiSound { menu: UiMenu::MainMenu, event: UiEvent::Picked });
     match e {
         Entry::Continue => {
             if let Some(p) = menu.newest.clone() {
-                info!("main menu: continue from {}", p.display());
+                crate::__nvf_fast_log_info!("main menu: continue from {}", p.display());
                 loads.write(crate::save::LoadRequest { path: p });
             }
         }
@@ -858,22 +858,22 @@ fn choose(
                 commands.entity(r).despawn();
             }
             intro.write(crate::intro::PlayIntro { asked_frame: frame.0 });
-            info!("main menu: closed, the intro film plays");
+            crate::__nvf_fast_log_info!("main menu: closed, the intro film plays");
         }
         Entry::Load => request.0 = Some(Page::Load { selected: 0 }),
         // The switch turns over (and is kept); the entries follow next frame.
         Entry::JoinLobby => match lobby.as_mut() {
             Some(l) => l.open(crate::lobby::Mode::Join),
-            None => warn!("main menu: co-op is not in this build"),
+            None => crate::__nvf_fast_log_warn!("main menu: co-op is not in this build"),
         },
         Entry::Split => match (split.as_mut(), menu.newest.clone()) {
             (Some(s), Some(p)) => {
                 s.on_load = true;
                 *split_load = Some(p);
-                info!("main menu: split screen with the newest save");
+                crate::__nvf_fast_log_info!("main menu: split screen with the newest save");
             }
-            (Some(_), None) => warn!("main menu: split screen: no save to load"),
-            (None, _) => warn!("main menu: split screen is not in this build"),
+            (Some(_), None) => crate::__nvf_fast_log_warn!("main menu: split screen: no save to load"),
+            (None, _) => crate::__nvf_fast_log_warn!("main menu: split screen is not in this build"),
         },
         Entry::Settings => request.0 = Some(Page::Settings { selected: None }),
         Entry::Quit => {
@@ -913,10 +913,10 @@ fn slideshow(
                 Some(h) => {
                     img.image = h;
                     *vis = Visibility::Inherited;
-                    info!("main menu: slide {want}");
+                    crate::__nvf_fast_log_info!("main menu: slide {want}");
                 }
                 None => {
-                    warn!("main menu: {want}: not shown");
+                    crate::__nvf_fast_log_warn!("main menu: {want}: not shown");
                     menu.slide = (menu.slide + 1) % menu.slides.len();
                 }
             }
@@ -990,7 +990,7 @@ fn show_entries(
         let now = ink.map(|colour| (colour, count));
         if drawn[e.0] != now {
             if let Some((colour, count)) = now {
-                info!("main menu: {} glyph colour rgba {:?} ({count} glyphs)", entry.label(), colour.to_srgba().to_u8_array());
+                crate::__nvf_fast_log_info!("main menu: {} glyph colour rgba {:?} ({count} glyphs)", entry.label(), colour.to_srgba().to_u8_array());
             }
             drawn[e.0] = now;
         }
@@ -1019,11 +1019,11 @@ fn continue_picture(
         let decoded = fnv_save::read_header(path).ok().and_then(|f| crate::save::decode_thumbnail(&f.shot));
         let handle = decoded.and_then(|(w, h, rgba)| {
             let format = TextureFormat::Rgba8UnormSrgb;
-            let mut img = nvf_assets::texture::checked_image(w, h, 1, format, rgba).map_err(|e| warn!("main menu: the newest save's picture: {e}")).ok()?;
+            let mut img = nvf_assets::texture::checked_image(w, h, 1, format, rgba).map_err(|e| crate::__nvf_fast_log_warn!("main menu: the newest save's picture: {e}")).ok()?;
             img.asset_usage = RenderAssetUsages::default();
             Some((images.add(img), h as f32 / (w as f32).max(1.0)))
         });
-        info!("main menu: Continue's save picture {}", if handle.is_some() { "read" } else { "missing" });
+        crate::__nvf_fast_log_info!("main menu: Continue's save picture {}", if handle.is_some() { "read" } else { "missing" });
         *read = Some((path.clone(), handle));
     }
     match read.as_ref().and_then(|(_, h)| h.as_ref()) {
@@ -1053,7 +1053,7 @@ fn theme(real: Res<Time<Real>>, mut menu: ResMut<MainMenu>, settings: Option<Res
             e.despawn();
         }
         menu.theme = None;
-        info!("main menu: theme faded out");
+        crate::__nvf_fast_log_info!("main menu: theme faded out");
     }
 }
 

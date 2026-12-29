@@ -327,6 +327,13 @@ pub struct TreeRecord {
     /// CNAM leaf and branch dimming [documented: xEdit field names; meaning
     /// speedtree.md §6, hypothesis].
     pub leaf_dimming: Option<f32>,
+    /// Optional TREE controls. Missing differs from an explicit zero.
+    pub leaf_curvature: Option<f32>,
+    pub min_leaf_angle: Option<f32>,
+    pub max_leaf_angle: Option<f32>,
+    pub shadow_radius: Option<i32>,
+    /// The winning record's SNAM, in authored order (including repeats).
+    pub seeds: Vec<u32>,
     pub branch_dimming: Option<f32>,
     /// CNAM rock and rustle speeds [documented: xEdit field names; use: tree.rs, by eye].
     pub rock_speed: Option<f32>,
@@ -343,8 +350,18 @@ pub fn tree_record(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<TreeReco
     let bnam = f.get(b"BNAM").and_then(|b| Some(num(&b, "width")?.max(num(&b, "height")?) as f32)).filter(|&s| s > 0.0);
     let cnam = f.get(b"CNAM");
     let dim = |k: &str| cnam.as_ref().and_then(|c| num(c, k)).map(|v| v as f32);
-    Some(TreeRecord { model, leaf_texture, size: bnam.or(obnd), leaf_dimming: dim("leaf_dimming"), branch_dimming: dim("branch_dimming"),
-        rock_speed: dim("rock_speed"), rustle_speed: dim("rustle_speed") })
+    let seeds = f.get(b"SNAM")
+        .and_then(|v| v.as_array()?.iter().map(|n| u32::try_from(n.as_u64()?).ok()).collect())
+        .unwrap_or_default();
+    Some(TreeRecord {
+        model, leaf_texture, size: bnam.or(obnd), seeds,
+        leaf_curvature: dim("leaf_curvature"),
+        min_leaf_angle: dim("min_leaf_angle"),
+        max_leaf_angle: dim("max_leaf_angle"),
+        shadow_radius: cnam.as_ref().and_then(|c| i32::try_from(c.get("shadow_radius")?.as_i64()?).ok()),
+        leaf_dimming: dim("leaf_dimming"), branch_dimming: dim("branch_dimming"),
+        rock_speed: dim("rock_speed"), rustle_speed: dim("rustle_speed"),
+    })
 }
 
 /// DOOR FNAM flag bits [documented: xEdit wbDefinitionsFNV.pas DOOR; schemas/fnv

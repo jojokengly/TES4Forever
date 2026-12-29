@@ -164,7 +164,7 @@ impl Plugin for PerfOverlayPlugin {
         // (`nvf_play::interface::fix_ui_scale`, PostStartup).
         app.insert_resource(FpsCounter { show: self.0, ..default() }).init_resource::<Overlay>().add_systems(Update, (switch, split::note_gpu_frame, sample, draw).chain());
         // The build the version row and the text overlay name, once in the log (#5092).
-        app.add_systems(Startup, || info!("build: {}", nvf_build::tag()));
+        app.add_systems(Startup, || crate::__nvf_fast_log_info!("build: {}", nvf_build::tag()));
         // The GPU timestamps are a plugin, added now or not at all: from the INI as the
         // settings will apply it (`split::timestamps_at_start`).
         split::build(app, split::timestamps_at_start(self.0, self.1.as_ref()));
@@ -190,7 +190,7 @@ fn switch(counter: Res<FpsCounter>, mut overlay: ResMut<Overlay>, clock: Res<spl
     }
     *split_was = split_on;
     if was.is_some_and(|w| w != counter.show) {
-        info!("fps counter: {}", if counter.show { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("fps counter: {}", if counter.show { "on" } else { "off" });
     }
     if *was != Some(counter.show) {
         overlay.frames.clear();
@@ -262,7 +262,7 @@ fn follow_upscale(o: &mut Overlay, on: bool, now: impl FnOnce() -> Option<readin
     let text = now.as_ref().map(readings::upscale_text);
     let changed = text != o.readings.upscale.as_ref().map(readings::upscale_text);
     if let Some(t) = text.as_deref().filter(|t| changed && !t.ends_with("  --")) {
-        info!("fps counter: upscaling {t}");
+        crate::__nvf_fast_log_info!("fps counter: upscaling {t}");
     }
     o.readings.upscale = now;
     o.dirty = true;
@@ -325,13 +325,13 @@ fn sample(
     o.dirty = true;
     if let (false, Some(frame)) = (o.logged, frame) {
         o.logged = true;
-        info!("fps counter: first reading {:.0} fps, {:.1} ms, slowest {:.1} ms, 1% low {:.1} ms", frame.fps, frame.mean_ms, frame.worst_ms, frame.low_ms);
+        crate::__nvf_fast_log_info!("fps counter: first reading {:.0} fps, {:.1} ms, slowest {:.1} ms, 1% low {:.1} ms", frame.fps, frame.mean_ms, frame.worst_ms, frame.low_ms);
     }
     if let Some(every) = log_every() {
         let now = time.elapsed_secs_f64();
         if o.last_log.is_none_or(|t| now - t >= every) {
             o.last_log = Some(now);
-            info!("fps counter: {}", rows_log(&readings::rows(&o.readings, &rows)));
+            crate::__nvf_fast_log_info!("fps counter: {}", rows_log(&readings::rows(&o.readings, &rows)));
         }
     }
     // Once both are read: the GPU's can come a sample after the CPU's (its counter array
@@ -339,19 +339,19 @@ fn sample(
     // line says which were found), and a line without it said once would never say it.
     if !o.usage_logged && got.cpu.is_some() && got.gpu.is_some() {
         o.usage_logged = true;
-        info!("fps counter: first usage reading{}", usage_text(got.cpu, got.gpu, got.gpu_game));
+        crate::__nvf_fast_log_info!("fps counter: first usage reading{}", usage_text(got.cpu, got.gpu, got.gpu_game));
     }
     // [design, #2249] Bound the initial wait so unsupported systems also log each part.
     if !o.usage_status_logged && rows.cpu && rows.gpu {
         o.usage_waited += 1;
         if (got.cpu.is_some() && got.gpu.is_some()) || o.usage_waited >= USAGE_WAIT {
             o.usage_status_logged = true;
-            info!("fps counter: usage availability{}", usage_text(got.cpu, got.gpu, got.gpu_game));
+            crate::__nvf_fast_log_info!("fps counter: usage availability{}", usage_text(got.cpu, got.gpu, got.gpu_game));
         }
     }
     if let (false, Some(cores), Some(ram_mb)) = (o.process_logged, got.cores, got.ram_mb) {
         o.process_logged = true;
-        info!("fps counter: first process reading: the game keeps {cores:.2} cores busy, working set {ram_mb} MB");
+        crate::__nvf_fast_log_info!("fps counter: first process reading: the game keeps {cores:.2} cores busy, working set {ram_mb} MB");
     }
     // The GPU times come a few frames after the first frames, and the first reading may
     // be in the start's long frames: a split that awaits GPU times waits for them, a few
@@ -359,9 +359,9 @@ fn sample(
     let gpu_pending = |s: &readings::Split, waited: u32| s.gpu_ms.is_none() && timing.gpu_expected() && waited < SPLIT_GPU_WAIT;
     if let (false, Some(s)) = (o.split_logged, split.filter(|s| !gpu_pending(s, o.split_waited))) {
         o.split_logged = true;
-        info!("fps counter: first split reading {}", split_log(&s));
+        crate::__nvf_fast_log_info!("fps counter: first split reading {}", split_log(&s));
         if s.gpu_ms.is_none() {
-            info!("fps counter: frame split without GPU time: {}", timing.no_gpu_reason());
+            crate::__nvf_fast_log_info!("fps counter: frame split without GPU time: {}", timing.no_gpu_reason());
         }
     }
     if split.is_some() && !o.split_logged {
@@ -369,7 +369,7 @@ fn sample(
     }
     if let (false, Some(l)) = (o.loaded_logged, loaded) {
         o.loaded_logged = true;
-        info!("fps counter: first loaded reading {} cells, {} references drawn, {} actors, {} entities", l.cells, l.refs, l.actors, l.entities);
+        crate::__nvf_fast_log_info!("fps counter: first loaded reading {} cells, {} references drawn, {} actors, {} entities", l.cells, l.refs, l.actors, l.entities);
     }
 }
 
@@ -528,7 +528,7 @@ fn draw(
             let drew = image.data.as_mut().is_some_and(|px| graph::paint(columns, h as usize, px));
             if drew && !overlay.graph_logged {
                 overlay.graph_logged = true;
-                info!("fps counter: first graph drawn ({w} x {h} pixels)");
+                crate::__nvf_fast_log_info!("fps counter: first graph drawn ({w} x {h} pixels)");
             }
         }
         handle

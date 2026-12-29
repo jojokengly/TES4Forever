@@ -219,6 +219,29 @@ fn mouse_label(m: MouseButton) -> String {
 /// [hypothesis: "Left Mouse", "Right Mouse", "Mouse"]. The gamepad strings (`&sXB…;`)
 /// are in the gamepad copies of the messages, which are not shown.
 pub fn expand_keys(text: &str, bindings: &Bindings) -> String {
+    expand(text, bindings, None)
+}
+
+/// Expand TES4 display entities without changing the saved journal or script
+/// string. The port supplies its independent Cast binding.
+pub fn expand_oblivion_text(
+    text: &str, bindings: Option<&Bindings>, world: Option<&fnv_sim::World<'_>>,
+) -> String {
+    if !text.contains('&') {
+        return text.to_owned();
+    }
+    let defaults;
+    let bindings = match bindings {
+        Some(b) => b,
+        None => {
+            defaults = Bindings::game_defaults();
+            &defaults
+        }
+    };
+    expand(text, bindings, world)
+}
+
+fn expand(text: &str, bindings: &Bindings, world: Option<&fnv_sim::World<'_>>) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = rest.find('&') {
@@ -228,9 +251,24 @@ pub fn expand_keys(text: &str, bindings: &Bindings) -> String {
             out.push_str(tail);
             return out;
         };
-        let name = &tail[1..end];
+        let mut name = &tail[1..end];
+        if world.is_some() {
+            // A literal ampersand before a later entity must not swallow it.
+            if name.contains('&') {
+                out.push('&');
+                rest = &tail[1..];
+                continue;
+            }
+            name = name.strip_prefix('-').unwrap_or(name);
+            name = name.strip_prefix('<').and_then(|n| n.strip_suffix('>')).unwrap_or(name);
+        }
         let action = name.strip_prefix('-').unwrap_or(name).strip_prefix("sUActn").map(str::to_ascii_lowercase);
         let control = match action.as_deref() {
+            Some("cast") if world.is_some() => {
+                out.push_str(bindings.cast_label.as_deref().unwrap_or("C"));
+                rest = &tail[end + 1..];
+                continue;
+            }
             Some("forward") => Some(Control::Forward),
             Some("back") => Some(Control::Back),
             Some("sldleft") => Some(Control::SlideLeft),
@@ -243,6 +281,20 @@ pub fn expand_keys(text: &str, bindings: &Bindings) -> String {
             Some(other) => GAME_CONTROLS.iter().find(|(_, n, _)| n.replace([' ', '/'], "").eq_ignore_ascii_case(other)).map(|(c, _, _)| *c),
             None => None,
         };
+        if control.is_none() {
+            use fnv_sim::settings::Setting;
+            let value = match world.and_then(|w| w.setting_value(name)) {
+                Some(Setting::Str(value)) => Some(value.clone()),
+                Some(Setting::Int(value)) => Some(value.to_string()),
+                Some(Setting::Float(value)) => Some(value.to_string()),
+                _ => None,
+            };
+            if let Some(value) = value {
+                out.push_str(&value);
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
         let mouse = match name {
             "sMouseLeftButton" => Some(tr("Left Mouse")),
             "sMouseRightButton" => Some(tr("Right Mouse")),

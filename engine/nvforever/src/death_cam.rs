@@ -283,7 +283,7 @@ pub(crate) fn watch(
                 }
                 _ => String::new(),
             };
-            info!(
+            crate::__nvf_fast_log_info!(
                 "death camera: the player died in {} person: {}; {}, blur {BLUR}{played}",
                 if third { "third" } else { "first" },
                 match (&body, third) {
@@ -304,9 +304,9 @@ pub(crate) fn watch(
             if let (false, Some(p)) = (d.rested, phys.as_deref()) {
                 if d.body.is_some() && p.world.ragdoll_asleep(player) {
                     d.rested = true;
-                    info!("death camera: the body is on the ground {:.1} s after the death ({:.1} s of game time)", d.real, d.game);
+                    crate::__nvf_fast_log_info!("death camera: the body is on the ground {:.1} s after the death ({:.1} s of game time)", d.real, d.game);
                     if let Some((least, kept)) = d.off_body {
-                        info!("death camera: the picture's nearest corner stayed {:.1} degrees or more off the way into the body (the view kept off it in {kept} frames)", least.to_degrees());
+                        crate::__nvf_fast_log_info!("death camera: the picture's nearest corner stayed {:.1} degrees or more off the way into the body (the view kept off it in {kept} frames)", least.to_degrees());
                     }
                 }
             }
@@ -316,17 +316,17 @@ pub(crate) fn watch(
             if let Some(t) = tweaks.as_deref().filter(|t| t.skip_death_cam) {
                 let attack = t.skip_death_cam_attack > 0.0 && d.real >= t.skip_death_cam_attack && mouse.just_pressed(MouseButton::Left);
                 if d.real < SKIPPED && (keys.just_pressed(KeyCode::AltLeft) || attack) {
-                    info!("death camera: skipped {:.1} s after the death ({}, tweak)", d.real, if attack { "attack" } else { "Left Alt" });
+                    crate::__nvf_fast_log_info!("death camera: skipped {:.1} s after the death ({}, tweak)", d.real, if attack { "attack" } else { "Left Alt" });
                     d.real = SKIPPED;
                 }
             }
             if !d.fading && black_at(d.real) > 0.0 {
                 d.fading = true;
-                info!("death camera: the screen starts fading to black {:.1} s after the death, black over {FADE_SECONDS:.1} s", d.real);
+                crate::__nvf_fast_log_info!("death camera: the screen starts fading to black {:.1} s after the death, black over {FADE_SECONDS:.1} s", d.real);
             }
             if !d.black && black_at(d.real) >= 1.0 {
                 d.black = true;
-                info!("death camera: the screen is black {:.1} s after the death ({:.1} s of game time)", d.real, d.game);
+                crate::__nvf_fast_log_info!("death camera: the screen is black {:.1} s after the death ({:.1} s of game time)", d.real, d.game);
             }
         }
         (Some(d), false) => {
@@ -335,7 +335,7 @@ pub(crate) fn watch(
                 let from = black_at(d.real);
                 if from > 0.0 {
                     cam.revived = Some((from, 0.0));
-                    info!("death camera: revived in co-op with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
+                    crate::__nvf_fast_log_info!("death camera: revived in co-op with the screen {:.0}% black: it comes back over {REVIVED_FADE:.1} s after {REVIVED_HOLD:.1} s", from * 100.0);
                 }
             }
             if let Some((root, _)) = d.body {
@@ -346,7 +346,7 @@ pub(crate) fn watch(
             }
             ragdolls.rest.remove(&player);
             cam.down = None;
-            info!("death camera: the player lives again: the body, the view and the clock are the player's");
+            crate::__nvf_fast_log_info!("death camera: the player lives again: the body, the view and the clock are the player's");
         }
         (None, false) => {
             if let Some((_, t)) = cam.revived.as_mut() {
@@ -355,7 +355,7 @@ pub(crate) fn watch(
                 }
                 if *t >= REVIVED_HOLD + REVIVED_FADE {
                     cam.revived = None;
-                    info!("death camera: the screen is back after the revive");
+                    crate::__nvf_fast_log_info!("death camera: the screen is back after the revive");
                 }
             }
         }
@@ -524,7 +524,7 @@ fn report(mut exit: MessageReader<AppExit>, cam: Res<DeathCam>) {
     if exit.read().last().is_none() || cam.deaths == 0 {
         return;
     }
-    info!("death camera: {} death(s) shown{}", cam.deaths, if cam.down() { ", the player dead at exit" } else { "" });
+    crate::__nvf_fast_log_info!("death camera: {} death(s) shown{}", cam.deaths, if cam.down() { ", the player dead at exit" } else { "" });
 }
 
 #[cfg(test)]

@@ -591,3 +591,19 @@ fn the_host_neither_talks_to_nor_commands_a_companion_a_guest_leads() {
     g.coop_party.release(companion());
     assert!(g.has_companion_wheel(companion()));
 }
+
+#[test]
+fn t143b_fallout_crossing_keeps_immediate_teammate_placement() {
+    let f = fixture();
+    let mut g = game(&f);
+    assert!(!g.is_oblivion());
+    let actor = companion();
+    g.extra.entry(actor).or_default().teammate = true;
+    let player = g.world.get(FormId::PLAYER_REF).unwrap();
+    player.cell = Some(FormId(CELL));
+    player.pos = [400., 600., 10.];
+    player.rot[2] = 0.;
+    assert_eq!(g.complete_door_crossing(FormId(0), Some(FormId(CELL)), None), 1);
+    assert!(g.oblivion_scripts.companion_arrivals.is_empty());
+    assert_eq!(g.world.get(actor).unwrap().pos, [240., 600., 10.]);
+}

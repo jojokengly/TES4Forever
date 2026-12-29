@@ -90,7 +90,7 @@ fn show(mut commands: Commands, script: Option<Res<ScriptState>>, world: Option<
                 } else {
                     ""
                 };
-                info!("alert: {} {id} {} its weapon{why}", game.data.name(id), if want { "draws" } else { "holsters" });
+                crate::__nvf_fast_log_info!("alert: {} {id} {} its weapon{why}", game.data.name(id), if want { "draws" } else { "holsters" });
             }
             // Hidden while holstered under Weapons Unequipped; a creature's body weapon is
             // part of its body (its `Weapon` node carries body parts).

@@ -95,7 +95,7 @@ fn play(
         let Some(clip) = ctx.clip(CLIP) else {
             if !*told {
                 *told = true;
-                warn!("pipboy: puppet {reference:08X}: {CLIP} cannot be read: its arm stays down");
+                crate::__nvf_fast_log_warn!("pipboy: puppet {reference:08X}: {CLIP} cannot be read: its arm stays down");
             }
             continue;
         };
@@ -113,7 +113,7 @@ fn play(
                 s
             }
         };
-        info!("pipboy: puppet {reference:08X} raises its Pip-Boy");
+        crate::__nvf_fast_log_info!("pipboy: puppet {reference:08X} raises its Pip-Boy");
         raised.0.insert(reference, serial);
     }
     // Those whose Pip-Boy closed (or who left): the arm goes down.
@@ -129,7 +129,7 @@ fn play(
         let (_, lower) = stretches(&clip);
         let play = IdlePlay::new(IdleKeys::read(lower.start, lower.stop, &lower.text_keys), Some(1));
         idle.0.start_clip(IdleSource::Script, Arc::new(bind_clip(&rig.skel, Arc::new(lower))), play);
-        info!("pipboy: puppet {reference:08X} lowers its Pip-Boy");
+        crate::__nvf_fast_log_info!("pipboy: puppet {reference:08X} lowers its Pip-Boy");
     }
 }
 

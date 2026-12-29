@@ -278,14 +278,14 @@ fn show(
     if drawn.entities.is_empty() {
         let (Some(lock), Some(pin)) = (models.model(LOCK_MODEL), models.model(PIN_MODEL)) else {
             if !drawn.warned {
-                warn!("lockpick view: {LOCK_MODEL} or {PIN_MODEL} not loaded; the menu is drawn without the lock");
+                crate::__nvf_fast_log_warn!("lockpick view: {LOCK_MODEL} or {PIN_MODEL} not loaded; the menu is drawn without the lock");
                 drawn.warned = true;
             }
             return;
         };
         let (Some(lock_rig), Some(pin_rig)) = (lock.rig.clone(), pin.rig.clone()) else {
             if !drawn.warned {
-                warn!("lockpick view: the lock's or the pin's model has no sequences");
+                crate::__nvf_fast_log_warn!("lockpick view: the lock's or the pin's model has no sequences");
                 drawn.warned = true;
             }
             return;
@@ -310,7 +310,7 @@ fn show(
         let shift = centre.and_then(|c| keyhole_shift(&pin_rig, c)).unwrap_or(Vec3::ZERO);
         let models = (Model::new(lock_rig, lock_names, &["lock", "screwdriver"]), Model::new(pin_rig, pin_names, &["bobbypin"]).map(|m| Model { shift, ..m }));
         let (Some(centre), (Some(lock_model), Some(pin_model))) = (centre, models) else {
-            warn!("lockpick view: the models lack the lock, screwdriver or bobbypin node");
+            crate::__nvf_fast_log_warn!("lockpick view: the models lack the lock, screwdriver or bobbypin node");
             commands.entity(holder).despawn();
             drawn.warned = true;
             return;
@@ -351,7 +351,7 @@ fn show(
         let pin_long = pin_model.entity("Pin2");
         drawn.parts = Some(Parts { lock: lock_model, pin: pin_model, centre, pin_long });
         commands.insert_resource(LockView { image });
-        info!("lockpick view: the lock drawn ({} and {} shapes), the camera {CAMERA_DISTANCE} in front of the cylinder at {centre:?}, the pin moved {shift:?} onto its axis", lock_drawn.len(), pin_drawn.len());
+        crate::__nvf_fast_log_info!("lockpick view: the lock drawn ({} and {} shapes), the camera {CAMERA_DISTANCE} in front of the cylinder at {centre:?}, the pin moved {shift:?} onto its axis", lock_drawn.len(), pin_drawn.len());
     }
     let Some(p) = drawn.parts.as_ref() else { return };
     let now = time.elapsed_secs();

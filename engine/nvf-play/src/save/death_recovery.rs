@@ -28,12 +28,12 @@ impl FromWorld for RecoveryPolicy {
         match Self::for_run(&environment, cwd.as_deref(), dir) {
             Ok(enabled) => {
                 if !enabled {
-                    info!("test policy: automatic death recovery disabled for an assisted run");
+                    crate::__nvf_fast_log_info!("test policy: automatic death recovery disabled for an assisted run");
                 }
                 RecoveryPolicy { enabled }
             }
             Err(why) => {
-                warn!("test policy: death recovery opt-in refused: {why}");
+                crate::__nvf_fast_log_warn!("test policy: death recovery opt-in refused: {why}");
                 RecoveryPolicy { enabled: false }
             }
         }
@@ -93,12 +93,12 @@ fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Optio
                     return Some(path);
                 }
                 Ok((_, _, ess)) if ess.player.health.is_some() => {
-                    info!("death recovery: skipping {}: classic .ess player is dead", path.display());
+                    crate::__nvf_fast_log_info!("death recovery: skipping {}: classic .ess player is dead", path.display());
                 }
                 Ok(_) => {
-                    info!("death recovery: skipping {}: classic .ess lacks confirmed living player health", path.display());
+                    crate::__nvf_fast_log_info!("death recovery: skipping {}: classic .ess lacks confirmed living player health", path.display());
                 }
-                Err(why) => warn!("death recovery: skipping {}: {why}", path.display()),
+                Err(why) => crate::__nvf_fast_log_warn!("death recovery: skipping {}: {why}", path.display()),
             }
             continue;
         }
@@ -110,10 +110,10 @@ fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Optio
                 return Some(path);
             }
             Ok((_, body, _)) if super::check_save_game_kind(&path, &header, body.game_kind, active_game).is_err() => {
-                warn!("death recovery: skipping {}: mismatched game kind", path.display());
+                crate::__nvf_fast_log_warn!("death recovery: skipping {}: mismatched game kind", path.display());
             }
-            Ok(_) => info!("death recovery: skipping {}: its player is already dead", path.display()),
-            Err(why) => warn!("death recovery: skipping {}: {why}", path.display()),
+            Ok(_) => crate::__nvf_fast_log_info!("death recovery: skipping {}: its player is already dead", path.display()),
+            Err(why) => crate::__nvf_fast_log_warn!("death recovery: skipping {}: {why}", path.display()),
         }
     }
     None
@@ -186,7 +186,7 @@ pub(super) fn update(world: &mut World) {
     world.resource_mut::<PageRequest>().0 = Some(Page::Load { selected: 0 });
     world.resource_mut::<NextState<PlayState>>().set(PlayState::Menu);
     if !world.resource::<Messages<LoadRequest>>().is_empty() {
-        info!("death recovery: a load is already requested; no second request");
+        crate::__nvf_fast_log_info!("death recovery: a load is already requested; no second request");
         return;
     }
     let cfg = world.resource::<SaveConfig>();
@@ -194,12 +194,12 @@ pub(super) fn update(world: &mut World) {
     let path = plugins.and_then(|plugins| latest_living(cfg.dir.as_deref(), &plugins));
     match path {
         Some(path) => {
-            info!("death recovery: loading {} after {delay} real unpaused seconds", path.display());
+            crate::__nvf_fast_log_info!("death recovery: loading {} after {delay} real unpaused seconds", path.display());
             world.write_message(LoadRequest { path });
         }
         None => {
             let why = "No living save could be loaded; the Load menu is open.";
-            warn!("death recovery: {why}");
+            crate::__nvf_fast_log_warn!("death recovery: {why}");
             world.resource_mut::<SaveLog>().0.push(why.into());
         }
     }
@@ -268,7 +268,7 @@ mod tests {
         let mut header = SaveHeader::new(kind);
         header.saved_unix = time;
         header.plugins = crate::save::plugin_list(&app.world().resource::<PlayWorld>().0);
-        fnv_save::write(&path, &header, &[], &serde_json::to_vec(body).unwrap(), false).unwrap();
+        fnv_save::write(&path, &header, &[], &fnv_game::snapshot_serde::save_body_to_vec(body).unwrap(), false).unwrap();
         path
     }
 

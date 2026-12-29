@@ -42,9 +42,9 @@ fn track(photo: Option<Res<PhotoMode>>, time: Res<Time>, mut held: ResMut<HeldSh
     }
     held.0 = on.then(|| still(*time));
     if on {
-        info!("view hold: the shaders' clock stands at {:.2} s", time.elapsed_secs());
+        crate::__nvf_fast_log_info!("view hold: the shaders' clock stands at {:.2} s", time.elapsed_secs());
     } else {
-        info!("view hold: the shaders' clock runs again");
+        crate::__nvf_fast_log_info!("view hold: the shaders' clock runs again");
     }
 }
 

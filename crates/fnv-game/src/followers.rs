@@ -138,6 +138,259 @@ impl Game<'_> {
         matches!(def.ty, PackageType::Follow | PackageType::Accompany) && self.package_target(actor, def) == Some(FormId::PLAYER_REF)
     }
 
+    /// Pure read-only check of whether `actor`'s currently selected Oblivion package is a
+    /// live, active Player-targeted `Escort` (not waiting, not in combat, not AI-off, alive,
+    /// conscious, present, not restrained/in dialogue/teammate, and not an item-delivery
+    /// cargo escort), returning its authored leash distance (`PTDT count_distance`,
+    /// defaulting to `200.0`) [design].
+    pub fn oblivion_live_escort_player_leash_peek(&self, actor: FormId) -> Option<f32> {
+        if !self.is_oblivion()
+            || actor == FormId::PLAYER_REF
+            || !self.present(actor)
+            || self.is_dead(actor)
+            || self.starts_dead(actor)
+            || self.is_out_cold(actor)
+            || self.is_immobile(actor)
+            || self.paralysis_holds(actor)
+            || self.oblivion_world.dlc.staff.frozen_actors.contains(&actor)
+            || self.ai_off(actor)
+            || self.waits(actor)
+            || self.awareness.state(actor).in_combat()
+            || self.combat_target_of(actor).is_some()
+            || self.dialogue_actor() == Some(actor)
+            || self.is_teammate(actor)
+            || self
+                .extra
+                .get(&actor)
+                .is_some_and(|e| e.restrained || e.low_trip.is_some())
+        {
+            return None;
+        }
+        let pkg = self.extra.get(&actor).and_then(|e| e.current_package)?;
+        let def = self.package_def(&pkg)?;
+        if def.ty != PackageType::Escort {
+            return None;
+        }
+        if let Some(crate::package::TargetKind::ObjectId(Some(base))) = def.target.map(|t| t.kind) {
+            if self.world.forms.item(base).is_some() {
+                return None;
+            }
+        }
+        if self.package_target(actor, def) != Some(FormId::PLAYER_REF) {
+            return None;
+        }
+        let distance = def.target.as_ref().map_or(0, |t| t.count_distance);
+        Some(if distance > 0 { distance as f32 } else { 200.0 })
+    }
+
+    /// Evaluates `actor`'s live package and checks [`Self::oblivion_live_escort_player_leash_peek`],
+    /// shared across cell-change follow, unspawned escort crossings, and bound migration [design].
+    pub fn oblivion_live_escort_player_leash(&mut self, actor: FormId) -> Option<f32> {
+        if !self.is_oblivion() || actor == FormId::PLAYER_REF {
+            return None;
+        }
+        let _ = self.current_package(actor)?;
+        self.oblivion_live_escort_player_leash_peek(actor)
+    }
+
+    /// Whether `actor` was within `leash` of `(from_cell, from_pos)` in the same nav space
+    /// before the player changed cells (honoring explicit escort leashes even indoors).
+    fn escort_was_near(&self, actor: FormId, from_cell: Option<FormId>, from_pos: [f32; 3], leash: f32) -> bool {
+        let Some((cell, pos)) = self.world.peek(actor).map(|s| (s.cell, s.pos)).or_else(|| self.world.placed.get(actor).map(|p| (p.cell, p.pos))) else {
+            return false;
+        };
+        let (Some(cell), Some(from_cell)) = (cell, from_cell) else { return false };
+        let same_space = cell == from_cell
+            || self.world.placed.world_of(cell).is_some_and(|w| self.world.placed.world_of(from_cell) == Some(w));
+        if !same_space {
+            return false;
+        }
+        let dist = (pos[0] - from_pos[0]).hypot(pos[1] - from_pos[1]).hypot(pos[2] - from_pos[2]);
+        dist.is_finite() && dist <= leash
+    }
+
+    /// Whether an Oblivion `Escort` actor has an authorized, unlocked/keyed/owned and
+    /// script-permitted `XTEL` load-door path (up to 4 hops) from `from_cell`'s space into
+    /// the player's current space, so cell-change follow never bypasses locked or barred
+    /// doors and never speculatively runs `OnActivate` scripts on unused branches [design].
+    fn oblivion_escort_can_cross_to_player(
+        &mut self,
+        actor: FormId,
+        from_cell: Option<FormId>,
+        from_pos: [f32; 3],
+    ) -> bool {
+        use std::collections::{BTreeSet, HashMap, VecDeque};
+        let Some(player_cell) = self.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell) else {
+            return false;
+        };
+        let Some(from_cell_id) = from_cell.or_else(|| self.cell_of(actor)) else {
+            return false;
+        };
+        let from_space = self.world.placed.world_of(from_cell_id).unwrap_or(from_cell_id);
+        let to_space = self.world.placed.world_of(player_cell).unwrap_or(player_cell);
+        if from_space == to_space {
+            return true;
+        }
+        if self.cant_open_doors(actor) {
+            return false;
+        }
+        let _ = self.world.inventory_mut(actor);
+        let collect_doors = |g: &Self, space: FormId| -> Vec<FormId> {
+            let mut doors: Vec<FormId> = if let Some(indexed) = g.world.placed.indexed_teleport_refs() {
+                indexed.get(&space).cloned().unwrap_or_default()
+            } else {
+                g.world
+                    .placed
+                    .iter()
+                    .filter_map(|(&id, r)| {
+                        r.teleport?;
+                        let c = g.cell_of(id)?;
+                        let sp = g.world.placed.world_of(c).unwrap_or(c);
+                        (sp == space).then_some(id)
+                    })
+                    .collect()
+            };
+            // Include any door moved into `space` at runtime.
+            for (id, st) in g.world.changed() {
+                if !st.deleted()
+                    && g.world.placed.get(id).is_some_and(|r| r.teleport.is_some())
+                    && st.cell.is_some_and(|c| g.world.placed.world_of(c).unwrap_or(c) == space)
+                    && !doors.contains(&id)
+                {
+                    doors.push(id);
+                }
+            }
+            // Prefer unscripted exits first and deterministic FormID order otherwise so
+            // pure route discovery never prefers a scripted door over an equal unscripted one.
+            doors.sort_by_key(|&d| (g.door_has_activate_block(d), d));
+            doors.dedup();
+            doors
+        };
+        let pure_door_hop = |g: &Self, door: FormId, expected_space: FormId| -> Option<FormId> {
+            let (src_cell, dest_cell, tp_door) = g.world.placed.get(door).and_then(|r| {
+                let tp = r.teleport?;
+                let partner = g.world.placed.get(tp.door)?;
+                if g.world.forms.sig(r.base) != Some(*b"DOOR")
+                    || g.world.forms.sig(partner.base) != Some(*b"DOOR")
+                    || !tp.pos.iter().all(|v| v.is_finite())
+                {
+                    return None;
+                }
+                let src_cell = g.cell_of(door)?;
+                let peer_cell = g.cell_of(tp.door)?;
+                let dest_cell = g.world.placed.exterior_cell_at(peer_cell, tp.pos).unwrap_or(peer_cell);
+                Some((src_cell, dest_cell, tp.door))
+            })?;
+            if g.world.placed.world_of(src_cell).unwrap_or(src_cell) != expected_space {
+                return None;
+            }
+            if !g.present(door)
+                || !g.present(tp_door)
+                || g.parent_activate_only(door)
+                || g.parent_activate_only(tp_door)
+                || g.activation_refused(door)
+                || g.activation_refused(tp_door)
+                || g.npc_door_locked_against(actor, door)
+            {
+                return None;
+            }
+            Some(g.world.placed.world_of(dest_cell).unwrap_or(dest_cell))
+        };
+
+        let mut refused_doors: BTreeSet<FormId> = BTreeSet::new();
+        for _ in 0..16 {
+            // Pass 1 (100% pure): discover a concrete door chain to `to_space` without
+            // running any `OnActivate` scripts on dead-end or unused branches.
+            let mut seen = BTreeSet::from([from_space]);
+            let mut parent: HashMap<FormId, (FormId, FormId)> = HashMap::new();
+            let mut queue = VecDeque::from([(from_space, 0u8)]);
+            let mut found = false;
+            while let Some((space, hops)) = queue.pop_front() {
+                for door in collect_doors(self, space) {
+                    if refused_doors.contains(&door) {
+                        continue;
+                    }
+                    let Some(next_space) = pure_door_hop(self, door, space) else {
+                        continue;
+                    };
+                    if !seen.insert(next_space) {
+                        continue;
+                    }
+                    parent.insert(next_space, (space, door));
+                    if next_space == to_space {
+                        found = true;
+                        break;
+                    }
+                    if hops < 3 {
+                        queue.push_back((next_space, hops + 1));
+                    }
+                }
+                if found {
+                    break;
+                }
+            }
+            if !found {
+                return false;
+            }
+            // Reconstruct the selected path `(hop_space, door, expected_next_space)`.
+            let mut chain: Vec<(FormId, FormId, FormId)> = Vec::new();
+            let mut cur = to_space;
+            while cur != from_space {
+                let &(prev, door) = parent.get(&cur).expect("bfs parent exists");
+                chain.push((prev, door, cur));
+                cur = prev;
+            }
+            chain.reverse();
+
+            // Pass 2: walk the selected chain in order, re-verifying every hop against
+            // post-script state without re-running earlier scripts.
+            let mut chain_ok = true;
+            let mut any_script_ran = false;
+            for (hop_space, door, expected_next) in chain {
+                if any_script_ran
+                    && (self.cant_open_doors(actor)
+                        || pure_door_hop(self, door, hop_space) != Some(expected_next))
+                {
+                    refused_doors.insert(door);
+                    chain_ok = false;
+                    break;
+                }
+                if self.door_has_activate_block(door) {
+                    any_script_ran = true;
+                    let allowed = matches!(
+                        self.npc_door(actor, door),
+                        crate::npc_doors::DoorAnswer::NoBlock | crate::npc_doors::DoorAnswer::Let
+                    );
+                    if !allowed {
+                        refused_doors.insert(door);
+                        chain_ok = false;
+                        break;
+                    }
+                    // Re-verify post-script actor eligibility and the door's own authority.
+                    let Some(leash) = self.oblivion_live_escort_player_leash(actor) else {
+                        return false;
+                    };
+                    if !self.escort_was_near(actor, from_cell, from_pos, leash) {
+                        return false;
+                    }
+                    if self.cant_open_doors(actor)
+                        || pure_door_hop(self, door, hop_space) != Some(expected_next)
+                    {
+                        refused_doors.insert(door);
+                        chain_ok = false;
+                        break;
+                    }
+                }
+            }
+            if chain_ok {
+                return self
+                    .oblivion_live_escort_player_leash(actor)
+                    .is_some_and(|leash| self.escort_was_near(actor, from_cell, from_pos, leash));
+            }
+        }
+        false
+    }
+
     /// Living, present actors whose currently chosen package is `Follow` or `Accompany`
     /// targeting `leader` (including via `TargetKind::LinkedReference`), sorted by FormID
     /// (`GetFollowers`). Pure read: does not evaluate unevaluated packages.
@@ -219,6 +472,11 @@ impl Game<'_> {
     /// foot through the door seconds later]. They go to [`Game::teleported`] like a MoveTo
     /// and to [`Game::brought_along`] for the log. Returns them.
     pub fn bring_teammates(&mut self, from: Option<(Option<FormId>, [f32; 3])>) -> Vec<FormId> {
+        let who = self.crossing_companions(from);
+        self.place_beside_player(who)
+    }
+
+    fn crossing_companions(&mut self, from: Option<(Option<FormId>, [f32; 3])>) -> Vec<FormId> {
         if self.world.peek(FormId::PLAYER_REF).and_then(|p| p.cell).is_none() {
             return Vec::new();
         }
@@ -233,12 +491,125 @@ impl Game<'_> {
                 .collect();
             for r in candidates {
                 // `follows_player` chooses the package first, so `waits` reads it (#7370).
-                if self.present(r) && self.follows_player(r) && !self.waits(r) && self.was_near(r, from_cell, from_pos) {
+                if self.is_oblivion() && (self.is_out_cold(r) || self.extra.get(&r).is_some_and(|e| e.restrained)) {
+                    continue;
+                }
+                if !self.present(r) {
+                    continue;
+                }
+                if self.follows_player(r) && !self.waits(r) && self.was_near(r, from_cell, from_pos) {
                     who.push(r);
+                    continue;
+                }
+                if let Some(leash) = self.oblivion_live_escort_player_leash(r) {
+                    if self.escort_was_near(r, from_cell, from_pos, leash)
+                        && self.oblivion_escort_can_cross_to_player(r, from_cell, from_pos)
+                    {
+                        who.push(r);
+                    }
                 }
             }
         }
-        self.place_beside_player(who)
+        who
+    }
+
+    /// Only a real TES4 player load door needs a deferred
+    /// placement. Summons, pursuers, scripted moves and map travel stay separate.
+    pub(crate) fn bring_door_companions(&mut self, door: FormId, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
+        if !self.is_oblivion() {
+            return self.bring_teammates(from).len();
+        }
+        let Some((Some(destination), anchor, yaw)) = self.world.peek(FormId::PLAYER_REF)
+            .map(|p| (p.cell, p.pos, p.rot[2])) else {
+                self.oblivion_scripts.companion_arrivals.clear();
+                return 0;
+            };
+        if !anchor.iter().all(|v| v.is_finite()) || !yaw.is_finite() {
+            self.oblivion_scripts.companion_arrivals.clear();
+            return 0;
+        }
+        let retained: Vec<(FormId, fnv_oblivion::script_state::CompanionArrival)> = self
+            .oblivion_scripts
+            .companion_arrivals
+            .iter()
+            .filter_map(|(&actor, a)| {
+                let from_cell = from.and_then(|(c, _)| c)?;
+                let from_space = self.world.placed.world_of(from_cell).unwrap_or(from_cell);
+                let new_dest_space = self.world.placed.world_of(destination).unwrap_or(destination);
+                let orig_cell = a.origin?;
+                let orig_space = self.world.placed.world_of(orig_cell).unwrap_or(orig_cell);
+                // Preserve an existing real crossing witness while the player walks between
+                // other spaces away from the companion's witnessed origin (#154B).
+                // Drop cleanly if the player returns to the companion's own space.
+                (from_space != orig_space
+                    && orig_space != new_dest_space
+                    && self.world.peek(actor).is_some_and(|s| {
+                        s.cell == a.origin && s.pos.map(f32::to_bits) == a.source_bits
+                    })
+                    && self.companion_arrival_actor_ready(actor, a))
+                .then_some((actor, a.clone()))
+            })
+            .collect();
+        self.oblivion_scripts.companion_arrivals.clear();
+        for (actor, a) in retained {
+            self.oblivion_scripts.companion_arrivals.insert(actor, a);
+        }
+        let mut who = self.crossing_companions(from);
+        who.sort_unstable_by_key(|&actor| (!self.is_teammate(actor), actor));
+        who.dedup();
+        for (slot, actor) in who.into_iter().enumerate() {
+            let Ok(source) = self.world.get(actor) else { continue };
+            if source.cell == Some(destination) { continue; }
+            let pending = fnv_oblivion::script_state::CompanionArrival {
+                door, destination, slot, retry_ticks: 0,
+                origin: source.cell,
+                source_bits: source.pos.map(f32::to_bits),
+                anchor_bits: anchor.map(f32::to_bits),
+                yaw_bits: yaw.to_bits(),
+                package: self.extra.get(&actor).and_then(|e| e.current_package),
+            };
+            if self.companion_arrival_valid(actor, &pending) {
+                self.oblivion_scripts.companion_arrivals.insert(actor, pending);
+            }
+        }
+        self.oblivion_scripts.companion_arrivals.len()
+    }
+
+    /// Shared actor/package readiness checks for a real `CompanionArrival` witness (#154B).
+    /// Keeps `companion_arrival_valid`'s 1-hop destination checks byte-exact unchanged.
+    pub(crate) fn companion_arrival_actor_ready(&self, actor: FormId, a: &fnv_oblivion::script_state::CompanionArrival) -> bool {
+        self.is_oblivion()
+            && self.present(actor) && !self.is_dead(actor) && !self.starts_dead(actor)
+            && !self.is_out_cold(actor) && !self.waits(actor) && !self.coop_led(actor)
+            && !self.is_immobile(actor) && !self.paralysis_holds(actor) && !self.ai_off(actor)
+            && !self.extra.get(&actor).is_some_and(|e| e.restrained)
+            && self.extra.get(&actor).and_then(|e| e.current_package) == a.package
+            && (self.is_teammate(actor) || self.oblivion_live_escort_player_leash_peek(actor).is_some()
+                || a.package.and_then(|p| self.package_def(&p)).is_some_and(|def| self.package_def_follows_player(actor, def)))
+    }
+
+    pub fn companion_arrival_valid(&self, actor: FormId, a: &fnv_oblivion::script_state::CompanionArrival) -> bool {
+        let Some(tp) = self.world.placed.get(a.door).and_then(|r| r.teleport) else { return false };
+        self.companion_arrival_actor_ready(actor, a)
+            && self.cell_of(FormId::PLAYER_REF) == Some(a.destination)
+            && self.space_of(tp.door) == Some(self.world.placed.world_of(a.destination).unwrap_or(a.destination))
+            && self.present(a.door) && self.present(tp.door)
+            && !self.npc_door_locked_against(actor, a.door)
+            && !self.activation_refused(a.door) && !self.activation_refused(tp.door)
+            && self.world.peek(actor).is_some_and(|s| s.cell == a.origin && s.pos.map(f32::to_bits) == a.source_bits)
+    }
+
+    /// Publish the validated landing through the normal relocation path.
+    pub fn commit_companion_arrival(&mut self, actor: FormId, at: [f32; 3]) -> bool {
+        let Some(a) = self.oblivion_scripts.companion_arrivals.remove(&actor) else { return false };
+        if !self.companion_arrival_valid(actor, &a) || !at.iter().all(|v| v.is_finite()) { return false; }
+        let cell = self.world.placed.exterior_cell_at(a.destination, at).unwrap_or(a.destination);
+        let Ok(s) = self.world.get(actor) else { return false };
+        (s.cell, s.pos, s.rot) = (Some(cell), at, [0., 0., f32::from_bits(a.yaw_bits)]);
+        self.note_relocated(actor, Some(cell), at);
+        self.leave_foes_behind(actor);
+        self.brought_along.insert(actor);
+        true
     }
 
     /// A teammate brought along into another cell or worldspace forgets the foes and the
@@ -291,17 +662,102 @@ impl Game<'_> {
         else {
             return Vec::new();
         };
+        let nav = self
+            .is_oblivion()
+            .then(|| self.data.headless_navigation.clone())
+            .flatten();
         let mut out = Vec::new();
         for t in who {
             // To the player's left (as observed), then right, one step further for each.
             let n = out.len();
-            let side = if n % 2 == 0 { -1.0 } else { 1.0 } * BESIDE * (1 + n / 2) as f32;
+            let sign = if n % 2 == 0 { -1.0 } else { 1.0 };
+            let ring = (1 + n / 2) as f32;
+            let side = sign * BESIDE * ring;
             let h = rot[2];
-            let at = [pos[0] + h.cos() * side, pos[1] - h.sin() * side, pos[2]];
-            let cell = self.world.placed.exterior_cell_at(cell, at).unwrap_or(cell);
+            let default_at = [pos[0] + h.cos() * side, pos[1] - h.sin() * side, pos[2]];
+            let (dest_cell, at) = if let Some(ref nav) = nav {
+                let try_cand = |g: &Self, cand: [f32; 3]| -> Option<(FormId, [f32; 3])> {
+                    if !cand.iter().all(|v| v.is_finite()) {
+                        return None;
+                    }
+                    let c = g.world.placed.exterior_cell_at(cell, cand).unwrap_or(cell);
+                    if !g.loaded_cells.is_empty() && !g.loaded_cells.contains(&c) {
+                        return None;
+                    }
+                    if nav.landing_clear(g, t, c, cand) {
+                        return Some((c, cand));
+                    }
+                    if let crate::ai::headless::Surface::Solid { z } =
+                        nav.surface_below(g, t, c, cand)
+                    {
+                        if z.is_finite() && (z - pos[2]).abs() <= 160.0 && (z - cand[2]).abs() > 0.01
+                        {
+                            let snapped = [cand[0], cand[1], z];
+                            if nav.landing_clear(g, t, c, snapped) {
+                                return Some((c, snapped));
+                            }
+                        }
+                    }
+                    None
+                };
+                let mut picked = try_cand(self, default_at);
+                if picked.is_none() {
+                    let right = [h.cos(), -h.sin()];
+                    let fwd = [h.sin(), h.cos()];
+                    let diag = std::f32::consts::FRAC_1_SQRT_2;
+                    let dirs = [
+                        [-right[0] * sign, -right[1] * sign],
+                        [right[0] * sign, right[1] * sign],
+                        [-fwd[0], -fwd[1]],
+                        [fwd[0], fwd[1]],
+                        [(-fwd[0] + right[0]) * diag, (-fwd[1] + right[1]) * diag],
+                        [(-fwd[0] - right[0]) * diag, (-fwd[1] - right[1]) * diag],
+                        [(fwd[0] + right[0]) * diag, (fwd[1] + right[1]) * diag],
+                        [(fwd[0] - right[0]) * diag, (fwd[1] - right[1]) * diag],
+                    ];
+                    'search: for r in [BESIDE * ring, 96.0, 64.0, 48.0] {
+                        for d in dirs {
+                            let cand = [pos[0] + d[0] * r, pos[1] + d[1] * r, pos[2]];
+                            if let Some(hit) = try_cand(self, cand) {
+                                picked = Some(hit);
+                                break 'search;
+                            }
+                        }
+                    }
+                }
+                if picked.is_none() {
+                    picked = try_cand(self, pos);
+                }
+                match picked {
+                    Some(hit) => hit,
+                    None => {
+                        let c = self
+                            .world
+                            .placed
+                            .exterior_cell_at(cell, default_at)
+                            .unwrap_or(cell);
+                        if matches!(
+                            nav.surface_below(self, t, c, default_at),
+                            crate::ai::headless::Surface::Uncovered
+                        ) {
+                            (c, default_at)
+                        } else {
+                            continue;
+                        }
+                    }
+                }
+            } else {
+                (
+                    self.world
+                        .placed
+                        .exterior_cell_at(cell, default_at)
+                        .unwrap_or(cell),
+                    default_at,
+                )
+            };
             let Ok(s) = self.world.get(t) else { continue };
-            (s.cell, s.pos, s.rot) = (Some(cell), at, [0.0, 0.0, h]);
-            self.note_relocated(t, Some(cell), at);
+            (s.cell, s.pos, s.rot) = (Some(dest_cell), at, [0.0, 0.0, h]);
+            self.note_relocated(t, Some(dest_cell), at);
             self.leave_foes_behind(t);
             self.brought_along.insert(t);
             out.push(t);

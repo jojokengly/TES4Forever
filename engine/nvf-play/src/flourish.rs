@@ -289,10 +289,10 @@ fn show(
     // `old` yet, so they would lie over each other).
     let all: Vec<Flourish> = asked.read().cloned().collect();
     if all.len() > 1 {
-        info!("flourish: {} at once, the last shown", all.len());
+        crate::__nvf_fast_log_info!("flourish: {} at once, the last shown", all.len());
     }
     if let Some(f) = all.last() {
-        info!("flourish: {:?} {:?}", f.kind, f.text);
+        crate::__nvf_fast_log_info!("flourish: {:?} {:?}", f.kind, f.text);
         // A new stamp takes the place of one still showing.
         for e in &old {
             commands.entity(e).despawn();
@@ -304,8 +304,8 @@ fn show(
                 let pictures = kit.pictures.get_or_insert_with(|| Pictures::load(data));
                 let i = f.kind.pictures().into_iter().find_map(|p| pictures.picture(p, data, &mut images, bc));
                 match &i {
-                    Some(_) => info!("flourish: picture for {:?}", f.kind),
-                    None => warn!("flourish: no picture for {:?}", f.kind),
+                    Some(_) => crate::__nvf_fast_log_info!("flourish: picture for {:?}", f.kind),
+                    None => crate::__nvf_fast_log_warn!("flourish: no picture for {:?}", f.kind),
                 }
                 kit.icons.insert(f.kind, i.clone());
                 i
@@ -365,10 +365,10 @@ fn show(
         let mut find = |n: &'static str| *cache.entry(n).or_insert_with(|| sfx.forms.sounds.iter().find(|(_, s)| s.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(n))).map(|(id, _)| *id));
         match find(name).or_else(|| find(FALLBACK)) {
             Some(sound) => {
-                info!("flourish: sound {name}");
+                crate::__nvf_fast_log_info!("flourish: sound {name}");
                 sounds.write(PlaySound { sound, at: None });
             }
-            None => warn!("flourish: sound {name} not found"),
+            None => crate::__nvf_fast_log_warn!("flourish: sound {name} not found"),
         }
     }
 }
@@ -428,7 +428,7 @@ fn test_aid(time: crate::pause::AidTime, mut due: Local<Option<Vec<(f32, Highlig
         if t > now {
             return true;
         }
-        info!("test aid: flourish {kind:?} at {t}s");
+        crate::__nvf_fast_log_info!("test aid: flourish {kind:?} at {t}s");
         out.write(Flourish { kind, text: kind.words().into() });
         false
     });

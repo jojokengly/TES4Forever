@@ -156,7 +156,7 @@ pub fn get_random_percent(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, 
     Ok(Value::Num((g.rng.next_u32() % 100) as f64))
 }
 
-/// The resolution of the game clock GetSecondsPassed reads: 1/64 s [observed: every
+/// Fallout's GetSecondsPassed clock resolution: 1/64 s [observed: every
 /// drop in the delay captures is a multiple of 0.015625 s, layer5-captures.md §5.4;
 /// hypothesis: the clock, not the frame, is quantised].
 pub const CLOCK_TICK: f64 = 1.0 / 64.0;
@@ -164,6 +164,13 @@ pub const CLOCK_TICK: f64 = 1.0 / 64.0;
 /// The game clock in 1/64 s steps.
 pub fn clock_now(t: f64) -> f64 {
     (t / CLOCK_TICK + 1e-9).floor() * CLOCK_TICK
+}
+
+/// Keep instance marks and reads in one clock domain. The 1/64 s
+/// observations are Fallout-specific. For TES4 retain the simulation
+/// timestamp at full precision until the per-instance subtraction.
+pub(crate) fn script_timestamp(g: &Game, time: f64) -> f64 {
+    if g.is_oblivion() { time } else { clock_now(time) }
 }
 
 /// The clock time between the start of this instance's previous per-frame run
@@ -178,7 +185,7 @@ pub fn get_seconds_passed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
     let Some(key) = ctx.inst else { return none() };
     // Under a page, its own clock (`Game::page_time`).
     let page = g.in_page();
-    let now = clock_now(if page { g.page_time } else { g.time });
+    let now = script_timestamp(g, if page { g.page_time } else { g.time });
     let Some(inst) = g.instances.get(&key) else { return none() };
     let (last, prev) = if page { (inst.page_last, inst.page_prev) } else { (inst.run_last, inst.run_prev) };
     let v = match (last, prev) {
@@ -186,6 +193,9 @@ pub fn get_seconds_passed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
         (Some(last), _) => now - last,
         (None, _) => 0.0,
     };
+    // [design] TES4 exposes a float interval. Keep old saved marks as
+    // the previous sample, never a negative interval on a clock rollback.
+    let v = if g.is_oblivion() { f64::from(v.max(0.0) as f32) } else { v };
     Ok(Value::Num(v))
 }
 
@@ -476,6 +486,10 @@ pub fn get_player_name(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 
 /// ShowRaceMenu: the race menu.
 pub fn show_race_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    if g.is_oblivion() {
+        crate::oblivion_chargen::open_race_creator(g);
+        return none();
+    }
     g.race_menu = crate::game::RaceMenu::Creator;
     g.race_menu_studio = false;
     open(g, menus::RACE)

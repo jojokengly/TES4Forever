@@ -15,9 +15,9 @@ use super::assets::{
     normalize_icon_path, paths, spawn_bsa_image, OblivionBsaAssets,
 };
 use super::style::{
-    body_text, septims_label, spawn_bsa_inv_header, spawn_bsa_popup_card,
+    body_text, spawn_bsa_popup_card,
     spawn_bsa_popup_divider, spawn_bsa_scrollbar, spawn_bsa_tab_icon_tile, OblivionUiKit,
-    CRIMSON, INK_BODY, INK_DARK, INK_MUTED, INK_ROYAL_BLUE, MAGICKA_BLUE, ROW_ALT, ROW_SELECTED,
+    CRIMSON, INK_BODY, INK_DARK, INK_MUTED, INK_ROYAL_BLUE, MAGICKA_BLUE,
 };
 use super::OblivionMenuCache;
 use bevy::image::CompressedImageFormatSupport;
@@ -77,11 +77,15 @@ impl InvCategory {
             Self::All => true,
             Self::Weapons => matches!(kind, Some(ItemKind::Weapon | ItemKind::Ammo)),
             Self::ArmorClothing => matches!(kind, Some(ItemKind::Armor)),
-            Self::AlchemyPotions => matches!(kind, Some(ItemKind::Aid)),
+            Self::AlchemyPotions => {
+                matches!(kind, Some(ItemKind::Aid | ItemKind::Ingredient | ItemKind::Apparatus))
+            }
             Self::MiscKeys => matches!(
                 kind,
                 Some(
                     ItemKind::Misc
+                        | ItemKind::SoulGem
+                        | ItemKind::SigilStone
                         | ItemKind::Key
                         | ItemKind::Book
                         | ItemKind::Note
@@ -104,6 +108,7 @@ impl InvCategory {
 /// One live inventory row rendered in the Oblivion parchment book.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InvItemRow {
+    pub(super) section: super::retained::Group,
     pub id: FormId,
     pub name: String,
     pub count: i32,
@@ -139,7 +144,7 @@ impl InvItemRow {
         match self.kind {
             Some(ItemKind::Weapon | ItemKind::Ammo) => InvCategory::Weapons,
             Some(ItemKind::Armor) => InvCategory::ArmorClothing,
-            Some(ItemKind::Aid) => InvCategory::AlchemyPotions,
+            Some(ItemKind::Aid | ItemKind::Ingredient | ItemKind::Apparatus) => InvCategory::AlchemyPotions,
             _ => InvCategory::MiscKeys,
         }
     }
@@ -248,6 +253,34 @@ pub fn read_snapshot_bsa(
     (snap, filtered)
 }
 
+/// Whether the TES4 inventory display shows an item row given `SetShowQuestItems`
+/// (`B142`). Keeps UI visibility strictly separate from `SetQuestObject` sell/drop protection.
+pub fn show_quest_items_allows_row(
+    show_override: Option<bool>,
+    player_flag: Option<bool>,
+    is_quest_item: bool,
+) -> bool {
+    if !is_quest_item {
+        return true;
+    }
+    show_override.or(player_flag).unwrap_or(true)
+}
+
+#[cfg(test)]
+mod b142_visibility_tests {
+    use super::*;
+
+    #[test]
+    fn b142_show_quest_items_toggles_ui_visibility_separately_from_protection() {
+        assert!(show_quest_items_allows_row(None, None, false));
+        assert!(show_quest_items_allows_row(None, None, true));
+        assert!(!show_quest_items_allows_row(Some(false), None, true));
+        assert!(show_quest_items_allows_row(Some(false), None, false));
+        assert!(show_quest_items_allows_row(Some(true), Some(false), true));
+        assert!(!show_quest_items_allows_row(None, Some(false), true));
+    }
+}
+
 /// Read live inventory rows directly from `SimState::world` so every carried `TES4`
 /// weapon, armor, clothing (`CLOT`), potion (`ALCH`), book, key, and misc item appears
 /// regardless of FNV's active Pip-Boy category filter.
@@ -262,6 +295,11 @@ pub fn read_snapshot(
 
     // Wave 4 M1: Always source HP from `OblivionCharacterState` (default 80/80 when `None`),
     // never falling back to FNV's 45/45 `player_hp`.
+    let show_quest_override = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map(|rt| (rt.game.oblivion_scripts.show_quest_items_override, rt.game.player.show_quest_items))
+        .unwrap_or((None, None));
     let mut obl_max_weight: Option<f64> = None;
     if let Some(ch) = script
         .as_deref()
@@ -292,6 +330,13 @@ pub fn read_snapshot(
             let equipped = inv.equipped();
             for (id, count) in inv.iter() {
                 if count <= 0 || id == GOLD_001 {
+                    continue;
+                }
+                if !show_quest_items_allows_row(
+                    show_quest_override.0,
+                    show_quest_override.1,
+                    sim_state.world.is_quest_item(id),
+                ) {
                     continue;
                 }
                 let custom_pot = if sim_state.forms.item(id).is_none() {
@@ -362,8 +407,13 @@ pub fn read_snapshot(
                     .get(&id)
                     .map(|e| format!("{} charge", e.charge_amount));
 
-                let (kind, weight, value, icon_path) = if let Some(it) = item {
-                    (Some(it.kind), it.weight.unwrap_or(0.0), it.value.unwrap_or(0), it.icon.clone())
+                let (kind, weight, value, icon_path) = if let Some(ref it) = item {
+                    (
+                        Some(it.kind),
+                        it.weight.unwrap_or(0.0),
+                        it.value.unwrap_or(0),
+                        it.icon.clone(),
+                    )
                 } else if let Some(pot) = custom_pot {
                     (
                         Some(ItemKind::Aid),
@@ -376,6 +426,13 @@ pub fn read_snapshot(
                 };
 
                 snap.rows.push(InvItemRow {
+                    section: super::retained::group(
+                        cache,
+                        sim_state,
+                        id,
+                        kind,
+                        item.and_then(|it| it.slots).unwrap_or_default(),
+                    ),
                     id,
                     name,
                     count,
@@ -411,7 +468,8 @@ pub fn read_snapshot(
             .then_with(|| a.name.cmp(&b.name))
             .then_with(|| a.id.0.cmp(&b.id.0))
     });
-    let filtered = snap.filtered(category).into_iter().cloned().collect();
+    let mut filtered: Vec<_> = snap.filtered(category).into_iter().cloned().collect();
+    filtered.sort_by_key(|row| row.section.order(category));
     (snap, filtered)
 }
 
@@ -431,41 +489,6 @@ pub enum InvActionButton {
     Repair,
 }
 
-fn section_meta(cat: InvCategory) -> (&'static str, &'static str, &'static [&'static str]) {
-    match cat {
-        InvCategory::Weapons => (
-            paths::INV_HEADER_WEAPON,
-            "Weapons",
-            &[
-                paths::INV_SMALL_VALUE,
-                paths::INV_SMALL_WEIGHT,
-                paths::INV_SMALL_DAMAGE,
-                paths::INV_SMALL_HEALTH,
-            ],
-        ),
-        InvCategory::ArmorClothing => (
-            paths::INV_HEADER_ARMOR,
-            "Apparel",
-            &[
-                paths::INV_SMALL_VALUE,
-                paths::INV_SMALL_WEIGHT,
-                paths::INV_SMALL_ARMOR,
-                paths::INV_SMALL_HEALTH,
-            ],
-        ),
-        InvCategory::AlchemyPotions => (
-            paths::INV_HEADER_ALCHEMY,
-            "Alchemy",
-            &[paths::INV_SMALL_VALUE, paths::INV_SMALL_WEIGHT],
-        ),
-        _ => (
-            paths::INV_HEADER_MISC,
-            "Miscellaneous",
-            &[paths::INV_SMALL_VALUE, paths::INV_SMALL_WEIGHT],
-        ),
-    }
-}
-
 /// Draw the Classic 2006 Oblivion left-book Inventory page (`ref_01`, `ref_12`, `ref_13`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_bsa(
@@ -479,25 +502,6 @@ pub fn draw_bsa(
 ) {
     // 1. Scrollable categorized list with real section headers + real scrollbar.
     let total = filtered.len();
-    const VISIBLE: usize = 8;
-    let clamped_sel = selected.min(total.saturating_sub(1));
-    let max_start = total.saturating_sub(VISIBLE);
-    let start = if clamped_sel >= VISIBLE {
-        (clamped_sel + 1 - VISIBLE).min(max_start)
-    } else {
-        0
-    };
-    let scroll_frac = if max_start == 0 {
-        0.0
-    } else {
-        start as f32 / max_start as f32
-    };
-    let vis_frac = if total == 0 {
-        1.0
-    } else {
-        (VISIBLE as f32 / total as f32).min(1.0)
-    };
-
     p.spawn(Node {
         width: Val::Percent(100.0),
         flex_grow: 1.0,
@@ -508,20 +512,45 @@ pub fn draw_bsa(
         ..default()
     })
     .with_children(|area| {
-        area.spawn(Node {
-            flex_grow: 1.0,
-            height: Val::Percent(100.0),
-            flex_direction: FlexDirection::Column,
-            row_gap: Val::Px(2.0),
-            overflow: Overflow::clip(),
-            ..default()
-        })
+        area.spawn((
+            super::retained::View::new(filtered.to_vec(), category, false, bsa),
+            Node {
+                flex_grow: 1.0,
+                height: Val::Percent(100.0),
+                flex_direction: FlexDirection::Column,
+                row_gap: Val::Px(2.0),
+                overflow: Overflow::clip(),
+                ..default()
+            },
+        ))
         .with_children(|list| {
-            if category != InvCategory::All {
-                let (hdr_tex, hdr_label, cols) = section_meta(category);
-                spawn_bsa_inv_header(list, bsa, hdr_tex, hdr_label, cols);
+            if let Some(bg) = bsa.peek(paths::INV_HILITE_EQUIPPED).filter(|_| !filtered.is_empty()) {
+                list.spawn((
+                    super::retained::Highlight,
+                    Node {
+                        position_type: PositionType::Absolute,
+                        width: Val::Percent(100.),
+                        height: Val::Px(36.),
+                        ..default()
+                    },
+                    Pickable::IGNORE,
+                ))
+                .with_children(|p| {
+                    let (u, v) = super::style::INV_HILITE_EQUIPPED_UV;
+                    super::style::spawn_bsa_cropped_layer(
+                        p,
+                        bg,
+                        Node {
+                            width: Val::Percent(100.),
+                            height: Val::Percent(100.),
+                            ..default()
+                        },
+                        u,
+                        v,
+                        Color::WHITE,
+                    );
+                });
             }
-
             if filtered.is_empty() {
                 list.spawn(Node {
                     width: Val::Percent(100.0),
@@ -539,154 +568,9 @@ pub fn draw_bsa(
                     };
                     empty.spawn(body_text(msg, 15.5, INK_MUTED));
                 });
-            } else {
-                let mut last_bucket: Option<InvCategory> = None;
-                for (offset, row) in filtered.iter().enumerate().skip(start).take(VISIBLE) {
-                    if category == InvCategory::All {
-                        let bucket = row.section_bucket();
-                        if last_bucket != Some(bucket) {
-                            let (hdr_tex, hdr_label, cols) = section_meta(bucket);
-                            spawn_bsa_inv_header(list, bsa, hdr_tex, hdr_label, cols);
-                            last_bucket = Some(bucket);
-                        }
-                    }
-
-                    let is_sel = offset == clamped_sel;
-                    // Classic L-06: highlight ONLY the active selected row with the silver
-                    // selection bar (unselected equipped items show a subtle crimson accent
-                    // edge + red text instead of identical bright silver shading on all rows).
-                    let sel_bg = if is_sel {
-                        bsa.peek(paths::INV_HILITE_EQUIPPED)
-                    } else {
-                        None
-                    };
-                    let has_sel_tex = sel_bg.is_some();
-
-                    list.spawn((
-                        Node {
-                            width: Val::Percent(100.0),
-                            min_height: Val::Px(50.0),
-                            position_type: PositionType::Relative,
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::SpaceBetween,
-                            padding: UiRect::axes(Val::Px(8.0), Val::Px(4.0)),
-                            border: if is_sel {
-                                UiRect::all(Val::Px(1.5))
-                            } else if row.equipped {
-                                UiRect::left(Val::Px(3.5))
-                            } else {
-                                UiRect::all(Val::Px(0.0))
-                            },
-                            overflow: Overflow::clip(),
-                            ..default()
-                        },
-                        BorderColor::all(if is_sel {
-                            Color::srgb(0.42, 0.29, 0.14)
-                        } else if row.equipped {
-                            CRIMSON
-                        } else {
-                            Color::NONE
-                        }),
-                        BackgroundColor(if is_sel && !has_sel_tex {
-                            ROW_SELECTED
-                        } else if is_sel {
-                            Color::NONE
-                        } else if row.equipped {
-                            Color::srgba(0.48, 0.12, 0.09, 0.16)
-                        } else if offset % 2 == 1 {
-                            ROW_ALT
-                        } else {
-                            Color::NONE
-                        }),
-                        InvRowButton(offset, row.id),
-                        Pickable::default(),
-                    ))
-                    .with_children(|r| {
-                        if let Some(bg) = sel_bg {
-                            // `inv_hilite_equipped.dds` (1024×128) has painted pixels only inside
-                            // `[0..652, 1..63]`; crop so the metallic silver bar spans the full row.
-                            super::style::spawn_bsa_cropped_layer(
-                                r,
-                                bg,
-                                Node {
-                                    position_type: PositionType::Absolute,
-                                    left: Val::Px(0.0),
-                                    right: Val::Px(0.0),
-                                    top: Val::Px(0.0),
-                                    bottom: Val::Px(0.0),
-                                    ..default()
-                                },
-                                super::style::INV_HILITE_EQUIPPED_UV.0,
-                                super::style::INV_HILITE_EQUIPPED_UV.1,
-                                Color::WHITE,
-                            );
-                        }
-
-                        // Real per-item DDS icon + item name.
-                        r.spawn(Node {
-                            flex_grow: 1.0,
-                            min_width: Val::Px(0.0),
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(8.0),
-                            overflow: Overflow::clip(),
-                            ..default()
-                        })
-                        .with_children(|left| {
-                            let icon_h = row
-                                .icon_handle
-                                .clone()
-                                .or_else(|| bsa.peek(row.fallback_icon_path()));
-                            if let Some(h) = icon_h {
-                                spawn_bsa_image(left, h, Val::Px(32.0), Val::Px(32.0), Color::WHITE);
-                            }
-                            left.spawn(body_text(
-                                row.display_name(),
-                                14.5,
-                                if row.equipped { CRIMSON } else { INK_DARK },
-                            ));
-                        });
-
-                        // Right-aligned stat columns (`value`, `weight`, `dmg/ar`, `cond%`).
-                        r.spawn(Node {
-                            flex_direction: FlexDirection::Row,
-                            align_items: AlignItems::Center,
-                            column_gap: Val::Px(10.0),
-                            padding: UiRect::right(Val::Px(2.0)),
-                            flex_shrink: 0.0,
-                            ..default()
-                        })
-                        .with_children(|cols| {
-                            col_cell(cols, &row.value.to_string(), 32.0, INK_BODY);
-                            col_cell(cols, &format!("{:.0}", row.weight), 28.0, INK_BODY);
-                            if matches!(
-                                row.section_bucket(),
-                                InvCategory::Weapons | InvCategory::ArmorClothing
-                            ) {
-                                let stat = match row.section_bucket() {
-                                    InvCategory::Weapons => {
-                                        row.damage.map(|d| d.to_string()).unwrap_or_default()
-                                    }
-                                    _ => row
-                                        .armor_rating
-                                        .map(|a| format!("{a:.0}"))
-                                        .unwrap_or_default(),
-                                };
-                                col_cell(cols, &stat, 24.0, INK_DARK);
-                                let cond = row
-                                    .condition
-                                    .map(|c| format!("{:.0}", (c * 100.0).clamp(0.0, 100.0)))
-                                    .unwrap_or_default();
-                                col_cell(cols, &cond, 28.0, INK_DARK);
-                            }
-                        });
-                    })
-                    .observe(super::on_inv_row_click);
-                }
             }
         });
-
-        spawn_bsa_scrollbar(area, bsa, scroll_frac, vis_frac);
+        spawn_bsa_scrollbar(area, bsa, total, 1, selected);
     });
 
     // 2. Classic footer summary strip above the 5 icon tabs (`ref_12`: weight | AR | gold).
@@ -763,113 +647,50 @@ pub fn draw_bsa(
     });
 }
 
+/// Width in logical pixels of the Classic floating item tooltip card.
+pub const ITEM_POPUP_WIDTH_PX: f32 = 268.0;
+
 /// Floating right-side item tooltip card (`MAGIC_POPUP_BG`) anchored close to the
-/// active row and kept compact (`ref_13.jpg` / `D125`).
+/// measured right edge of the parchment book and kept compact (`ref_13.jpg` / `D125`).
 pub fn draw_item_popup(
     root: &mut ChildSpawnerCommands,
     bsa: &OblivionBsaAssets,
     item: &InvItemRow,
+    left: Val,
 ) {
-    spawn_bsa_popup_card(root, bsa, 268.0, Val::Percent(46.0), Val::Percent(18.0), |pop| {
+    use super::retained::{Detail, Portrait};
+    spawn_bsa_popup_card(root, bsa, ITEM_POPUP_WIDTH_PX, left, Val::Percent(18.0), |pop| {
         pop.spawn(Node {
             align_items: AlignItems::Center,
-            column_gap: Val::Px(8.0),
+            column_gap: Val::Px(8.),
             ..default()
         })
         .with_children(|hdr| {
-            if let Some(h) = item
-                .icon_handle
-                .clone()
-                .or_else(|| bsa.peek(item.fallback_icon_path()))
-            {
-                spawn_bsa_image(hdr, h, Val::Px(40.0), Val::Px(40.0), Color::WHITE);
-            }
+            hdr.spawn((
+                Portrait,
+                ImageNode::default(),
+                Node {
+                    width: Val::Px(40.),
+                    height: Val::Px(40.),
+                    ..default()
+                },
+                Pickable::IGNORE,
+            ));
             hdr.spawn(Node {
                 flex_direction: FlexDirection::Column,
-                row_gap: Val::Px(1.0),
                 ..default()
             })
             .with_children(|t| {
-                t.spawn(body_text(&item.name, 16.0, INK_ROYAL_BLUE));
-                let tag = if item.equipped {
-                    format!("{} | Equipped", item.kind_label())
-                } else {
-                    item.kind_label().to_string()
-                };
-                t.spawn(body_text(
-                    tag,
-                    12.5,
-                    if item.equipped { CRIMSON } else { INK_MUTED },
-                ));
+                t.spawn((Detail(0), body_text(&item.name, 16., INK_ROYAL_BLUE)));
+                t.spawn((Detail(1), body_text(item.kind_label(), 12.5, INK_MUTED)));
             });
         });
-
         spawn_bsa_popup_divider(pop, bsa);
-
-        // Wave 4 L1: singular/plural septim formatting (`"1 septim"` vs `"{v} septims"`).
-        popup_stat_row(pop, bsa, paths::INV_SMALL_VALUE, &septims_label(item.value), INK_DARK);
-        popup_stat_row(pop, bsa, paths::INV_SMALL_WEIGHT, &format!("{:.1} lb", item.weight), INK_BODY);
-        if let Some(dmg) = item.damage {
-            popup_stat_row(pop, bsa, paths::INV_SMALL_DAMAGE, &format!("Damage: {dmg}"), CRIMSON);
+        for (k, color) in [INK_DARK, INK_BODY, CRIMSON, INK_DARK, INK_DARK, MAGICKA_BLUE, INK_BODY]
+            .into_iter()
+            .enumerate()
+        {
+            pop.spawn((Detail(k + 2), body_text("", 13., color)));
         }
-        if let Some(ar) = item.armor_rating {
-            popup_stat_row(pop, bsa, paths::INV_SMALL_ARMOR, &format!("Armor: {ar:.1}"), INK_DARK);
-        }
-        if let Some(cond) = item.condition {
-            popup_stat_row(
-                pop,
-                bsa,
-                paths::INV_SMALL_HEALTH,
-                &format!("Condition: {:.0}%", (cond * 100.0).clamp(0.0, 100.0)),
-                if cond < 0.35 { CRIMSON } else { INK_DARK },
-            );
-        }
-        if let Some(ch) = &item.charges {
-            popup_stat_row(pop, bsa, paths::SMALL_CHARGE, ch, MAGICKA_BLUE);
-        }
-        if let Some(eff) = &item.effects {
-            spawn_bsa_popup_divider(pop, bsa);
-            pop.spawn(body_text(eff, 13.0, INK_BODY));
-        }
-    });
-}
-
-fn col_cell(p: &mut ChildSpawnerCommands, text: &str, width_px: f32, color: Color) {
-    p.spawn((
-        Node {
-            width: Val::Px(width_px),
-            height: Val::Percent(100.0),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::FlexEnd,
-            padding: UiRect::right(Val::Px(4.0)),
-            border: UiRect::left(Val::Px(1.0)),
-            flex_shrink: 0.0,
-            ..default()
-        },
-        BorderColor::all(Color::srgba(0.36, 0.25, 0.14, 0.28)),
-    ))
-    .with_children(|c| {
-        c.spawn(body_text(text, 15.0, color));
-    });
-}
-
-fn popup_stat_row(
-    p: &mut ChildSpawnerCommands,
-    bsa: &OblivionBsaAssets,
-    icon_path: &str,
-    label: &str,
-    color: Color,
-) {
-    p.spawn(Node {
-        flex_direction: FlexDirection::Row,
-        align_items: AlignItems::Center,
-        column_gap: Val::Px(7.0),
-        ..default()
-    })
-    .with_children(|r| {
-        if let Some(h) = bsa.peek(icon_path) {
-            spawn_bsa_image(r, h, Val::Px(18.0), Val::Px(18.0), Color::WHITE);
-        }
-        r.spawn(body_text(label, 13.0, color));
     });
 }

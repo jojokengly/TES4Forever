@@ -76,6 +76,9 @@ pub struct RigidBodySet {
     pub(crate) modified_bodies: ModifiedRigidBodies,
     #[cfg_attr(feature = "serde-serialize", serde(skip))]
     pub(crate) default_fixed: RigidBody,
+    #[cfg(all(feature = "std", feature = "dim3"))]
+    #[cfg_attr(feature = "serde-serialize", serde(skip))]
+    pub(crate) recorder: Option<MotionRecorder>,
 }
 
 impl RigidBodySet {
@@ -88,6 +91,8 @@ impl RigidBodySet {
             bodies: Arena::new(),
             modified_bodies: ModifiedObjects::default(),
             default_fixed: RigidBodyBuilder::fixed().build(),
+            #[cfg(all(feature = "std", feature = "dim3"))]
+            recorder: None,
         }
     }
 
@@ -107,6 +112,8 @@ impl RigidBodySet {
             bodies: Arena::with_capacity(capacity),
             modified_bodies: ModifiedRigidBodies::with_capacity(capacity),
             default_fixed: RigidBodyBuilder::fixed().build(),
+            #[cfg(all(feature = "std", feature = "dim3"))]
+            recorder: None,
         }
     }
 
@@ -460,5 +467,42 @@ impl IndexMut<RigidBodyHandle> for RigidBodySet {
         let rb = &mut self.bodies[handle.0];
         self.modified_bodies.push_once(handle, rb);
         rb
+    }
+}
+
+/// A single solver integration, in center-of-mass space, before writeback.
+#[cfg(all(feature = "std", feature = "dim3"))]
+#[derive(Clone, Copy, Debug)]
+pub struct IntegratedMotion {
+    /// Solver pose before integration.
+    pub start: crate::math::Pose,
+    /// Solver pose after integration.
+    pub end: crate::math::Pose,
+    /// World scaled axis of the normalized incremental rotation.
+    pub angular: crate::math::Vector,
+}
+
+#[cfg(all(feature = "std", feature = "dim3"))]
+#[derive(Clone, Debug)]
+pub(crate) struct MotionRecorder {
+    pub handle: RigidBodyHandle,
+    pub samples: std::sync::Arc<std::sync::Mutex<Option<std::vec::Vec<IntegratedMotion>>>>,
+}
+
+#[cfg(all(feature = "std", feature = "dim3"))]
+impl RigidBodySet {
+    /// Opt in for one body before a step. A new recording discards prior samples.
+    pub fn observe_integrations(&mut self, handle: RigidBodyHandle) {
+        self.recorder = Some(MotionRecorder {
+            handle,
+            samples: std::sync::Arc::new(std::sync::Mutex::new(Some(std::vec::Vec::new()))),
+        });
+    }
+
+    /// End observation. Overflow (more than 32 integrations) invalidates the recording.
+    pub fn take_integrations(&mut self) -> Option<std::vec::Vec<IntegratedMotion>> {
+        let recorder = self.recorder.take()?;
+        let result = recorder.samples.lock().ok()?.take();
+        result
     }
 }

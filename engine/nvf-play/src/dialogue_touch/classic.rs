@@ -79,7 +79,7 @@ impl Cache {
             match image {
                 Ok((image,template)) => self.art = Some(LoadedArt { image: images.add(image),template }),
                 Err(error) => {
-                    warn!("classic dialogue casing: {error}");
+                    crate::__nvf_fast_log_warn!("classic dialogue casing: {error}");
                     self.error = Some(error);
                 }
             }

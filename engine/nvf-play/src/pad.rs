@@ -271,7 +271,7 @@ impl ButtonStyle {
 fn style_pick(w: &mut World, name: &str) -> bool {
     match ButtonStyle::by_name(name) {
         Some(s) => {
-            info!("controller: button style {}", s.name());
+            crate::__nvf_fast_log_info!("controller: button style {}", s.name());
             *w.resource_mut::<ButtonStyle>() = s;
             true
         }
@@ -305,7 +305,7 @@ fn track_pad(pads: Query<(Entity, &Gamepad, Option<&Name>)>, added: Query<Entity
     let name = name.map_or_else(|| format!("controller {e}"), |n| n.as_str().to_string());
     if in_use.name.as_deref() != Some(name.as_str()) {
         let playstation = playstation_pad(&name);
-        info!("controller: {name} in use ({} names)", if playstation { "PlayStation" } else { "Xbox" });
+        crate::__nvf_fast_log_info!("controller: {name} in use ({} names)", if playstation { "PlayStation" } else { "Xbox" });
         *in_use = PadInUse { name: Some(name), playstation };
     }
 }
@@ -778,7 +778,7 @@ impl PadGlyphs {
         let tex = face.image.as_ref().and_then(|(h, _)| images.get(h)).and_then(|t| {
             let format = t.texture_descriptor.format;
             if !matches!(format, TextureFormat::Rgba8Unorm | TextureFormat::Rgba8UnormSrgb) {
-                warn!("pad: the glyph font's texture is {format:?}, not RGBA8; the labelled buttons stay text");
+                crate::__nvf_fast_log_warn!("pad: the glyph font's texture is {format:?}, not RGBA8; the labelled buttons stay text");
                 return None;
             }
             Some((t.data.clone()?, t.width(), t.height()))
@@ -1539,7 +1539,7 @@ fn sync_labels(bindings: Option<Res<crate::bindings::Bindings>>, style: Option<R
     let controller = bindings.is_some_and(|b| b.device == crate::bindings::InputDevice::Controller);
     let l = if controller { style.map_or(ButtonStyle::Auto, |s| *s).labels(in_use.is_some_and(|u| u.playstation)) } else { Labels::Keys };
     if cfg!(not(test)) && labels() != l {
-        info!("hints: {l:?} labels");
+        crate::__nvf_fast_log_info!("hints: {l:?} labels");
         set_labels(l);
     }
 }
@@ -1631,10 +1631,10 @@ pub(crate) fn menu_button(pads: &crate::pad::ActionPads, bindings: Option<&crate
 /// A controller's arrival and departure, in the log.
 fn log_pads(added: Query<(Entity, Option<&Name>), Added<Gamepad>>, mut gone: RemovedComponents<Gamepad>) {
     for (e, name) in &added {
-        info!("controller: {} connected ({e})", name.map_or("a controller", |n| n.as_str()));
+        crate::__nvf_fast_log_info!("controller: {} connected ({e})", name.map_or("a controller", |n| n.as_str()));
     }
     for e in gone.read() {
-        info!("controller: {e} disconnected");
+        crate::__nvf_fast_log_info!("controller: {e} disconnected");
     }
 }
 

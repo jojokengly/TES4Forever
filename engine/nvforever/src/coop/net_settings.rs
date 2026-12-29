@@ -46,16 +46,16 @@ fn coop_value(text: &str, key: &str) -> Option<String> {
 fn apply_self_hosting(text: &str) {
     if let Some(url) = signal_url(text) {
         if std::env::var_os(nvf_coop::signal_io::SERVICE_ENV).is_none() {
-            info!("co-op: matchmaking server {url} ([Coop] SignalUrl)");
+            crate::__nvf_fast_log_info!("co-op: matchmaking server {url} ([Coop] SignalUrl)");
             std::env::set_var(nvf_coop::signal_io::SERVICE_ENV, &url);
         }
     }
     match relay(text) {
         Some(Ok(at)) => {
-            info!("co-op: hosted relay {at} ([Coop] Relay)");
+            crate::__nvf_fast_log_info!("co-op: hosted relay {at} ([Coop] Relay)");
             prefs::set_hosted_relay(Some(at));
         }
-        Some(Err(v)) => warn!("co-op: [Coop] Relay={v}: not a host:port this PC can resolve"),
+        Some(Err(v)) => crate::__nvf_fast_log_warn!("co-op: [Coop] Relay={v}: not a host:port this PC can resolve"),
         None => {}
     }
 }

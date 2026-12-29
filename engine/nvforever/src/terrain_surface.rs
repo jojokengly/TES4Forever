@@ -37,7 +37,7 @@ use bevy::render::render_phase::{CachedRenderPipelinePhaseItem, DrawFunctions, R
 use bevy::core_pipeline::core_3d::{Opaque3d, Transparent3d};
 use bevy::ecs::{query::ROQueryItem, system::SystemParamItem};
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU64, Ordering}}};
-use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureUsages};
+use bevy::render::render_resource::{AsBindGroup, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat, TextureUsages};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialGate, MaterialPipeline, MaterialPipelineKey};
 use bevy::shader::ShaderRef;
@@ -116,20 +116,7 @@ pub struct SurfaceCaptureMaterial {
     pub depth_bias: f32,
 }
 
-/// [design] terrain_capture.wesl `SurfaceCapture`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType, Reflect)]
-pub struct SurfaceCaptureUniform {
-    /// Linear material colour; alpha the material's opacity.
-    pub colour: Vec4,
-    /// The texture coordinate transform's x axis (xy) and y axis (zw).
-    pub uv_axes: Vec4,
-    /// xy the transform's translation; z 1 with a diffuse texture; w 1 for a layer.
-    pub uv_offset_flags: Vec4,
-    /// [design] #2551: x the world units per texture repeat of an anti-tiled source
-    /// (`NifSurface::terrain_repeat`), 0 when the source reads its texture plainly; y, z, w
-    /// unused.
-    pub anti_tiling: Vec4,
-}
+pub use nvf_shader_types::SurfaceCaptureUniform;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct SurfaceCaptureKey { layer: bool, raster_bias: i32, anti_tiling: bool }
@@ -672,13 +659,13 @@ impl SurfaceCache {
         let Some(max) = max_texture_dimension_2d else { return };
         let width = atlas_width(resolution);
         if resolution_supported(resolution, max) {
-            info!("mesh terrain blend: colour atlas resolution={resolution} atlas={width}x{width} rgba16f colour-mib={} levels={} max-texture-dimension-2d={max}", mib(colour_bytes(resolution)), colour_levels(resolution));
+            crate::__nvf_fast_log_info!("mesh terrain blend: colour atlas resolution={resolution} atlas={width}x{width} rgba16f colour-mib={} levels={} max-texture-dimension-2d={max}", mib(colour_bytes(resolution)), colour_levels(resolution));
         } else {
-            warn!("mesh terrain blend: rejected resolution={resolution}: atlas {width} texels wide exceeds max-texture-dimension-2d={max}; no colour cache is baked");
+            crate::__nvf_fast_log_warn!("mesh terrain blend: rejected resolution={resolution}: atlas {width} texels wide exceeds max-texture-dimension-2d={max}; no colour cache is baked");
             self.rejected = true;
         }
         if !height_atlas_supported(layout, detail, max) {
-            warn!("mesh terrain blend: rejected height atlas subdiv={} atlas={}x{}: exceeds max-texture-dimension-2d={max}; no colour cache is baked", layout.sub(), layout.width(), height_atlas_rows(layout, detail));
+            crate::__nvf_fast_log_warn!("mesh terrain blend: rejected height atlas subdiv={} atlas={}x{}: exceeds max-texture-dimension-2d={max}; no colour cache is baked", layout.sub(), layout.width(), height_atlas_rows(layout, detail));
             self.rejected = true;
         }
     }
@@ -1737,7 +1724,7 @@ pub fn update_cache(
             cache.revision += 1;
             let mut publication = job.publication;
             publication.revision = cache.revision;
-            info!("{}", job.report);
+            crate::__nvf_fast_log_info!("{}", job.report);
             cache.published = Some(publication);
         }
         return;
@@ -1755,7 +1742,7 @@ pub fn update_cache(
     // allocation per `SETTLE_FRAMES` frames that way).
     if unsettled {
         if cache.unsettled_frames <= SETTLE_FRAMES { return; }
-        warn!("mesh terrain blend: settlement wait expired revision={} frames={}; the replacement starts", cache.published.as_ref().map_or(0, |p| p.revision), cache.unsettled_frames);
+        crate::__nvf_fast_log_warn!("mesh terrain blend: settlement wait expired revision={} frames={}; the replacement starts", cache.published.as_ref().map_or(0, |p| p.revision), cache.unsettled_frames);
         cache.unsettled_frames = 0;
     }
     cache.generation += 1;
@@ -1852,7 +1839,7 @@ pub fn update_cache(
     let receipt = Receipt { epoch: cache.epoch, request: cache.generation, destination: colour.id(), source_revision };
     let baked_cells: Vec<_> = resident.iter().filter(|(_, c)| !copied.contains(&c.grid) && !c.quadrants.is_empty()).map(|(_, c)| colour_rectangle(c.grid, origin, resolution)).collect();
     let baked = baked_cells.len();
-    info!("mesh terrain blend: assembly epoch={} request={} copied={} baked={} retained-origin={:?} destination-origin={origin:?} levels={}", cache.epoch, cache.generation, copied.len(), baked, cache.published.as_ref().map(|p| p.origin), colour_levels(resolution));
+    crate::__nvf_fast_log_info!("mesh terrain blend: assembly epoch={} request={} copied={} baked={} retained-origin={:?} destination-origin={origin:?} levels={}", cache.epoch, cache.generation, copied.len(), baked, cache.published.as_ref().map(|p| p.origin), colour_levels(resolution));
     if expected.is_empty() && copied.is_empty() {
         cache.ready = Some(receipt);
     } else {
@@ -1919,14 +1906,14 @@ struct ContinuityProbe {
 pub fn install_continuity_probe(app: &mut App) {
     let Ok(value) = std::env::var("NVF_PLAY_TEST_MESH_BLEND_CONTINUITY") else { return };
     let Some((start, duration)) = value.split_once(':').and_then(|(a, b)| Some((a.parse::<f64>().ok()?, b.parse::<f64>().ok()?))) else {
-        warn!("mesh terrain blend: continuity rejected aid; expected start-seconds:duration-seconds"); return;
+        crate::__nvf_fast_log_warn!("mesh terrain blend: continuity rejected aid; expected start-seconds:duration-seconds"); return;
     };
     if !start.is_finite() || !duration.is_finite() || start < 0.0 || !(1.0..=120.0).contains(&duration) { return; }
     let crossing = match std::env::var("NVF_PLAY_TEST_MESH_BLEND_CROSSING") {
         Err(_) => None,
         Ok(v) => match Crossing::parse(&v) {
             Some(c) => Some(c),
-            None => { warn!("mesh terrain blend: continuity rejected crossing aid; expected y:z:delay/x[,delay/x...]"); return; }
+            None => { crate::__nvf_fast_log_warn!("mesh terrain blend: continuity rejected crossing aid; expected y:z:delay/x[,delay/x...]"); return; }
         },
     };
     app.insert_resource(ContinuityProbe {
@@ -2023,8 +2010,8 @@ fn continuity_crossing(
     c.next += 1;
     (c.last_at, c.last_frame, c.last_target) = (now, frame, Some(fnv_world::cell_of(x, c.y)));
     readiness.hold(c.hold());
-    info!("mesh terrain blend: continuity crossing step={} x={x:.0} y={:.0} frame={frame} world-secs={now:.2} gated={gated} pending={pending} timeouts={}", c.next, c.y, c.timeouts);
-    if c.next == c.steps.len() { info!("mesh terrain blend: continuity crossing done steps={} timeouts={}", c.next, c.timeouts); }
+    crate::__nvf_fast_log_info!("mesh terrain blend: continuity crossing step={} x={x:.0} y={:.0} frame={frame} world-secs={now:.2} gated={gated} pending={pending} timeouts={}", c.next, c.y, c.timeouts);
+    if c.next == c.steps.len() { crate::__nvf_fast_log_info!("mesh terrain blend: continuity crossing done steps={} timeouts={}", c.next, c.timeouts); }
 }
 type ProbeShapes<'w, 's> = Query<'w, 's, (Entity, &'static nvf_assets::nif_surface_blend::BlendShape, &'static GlobalTransform, Option<&'static MeshMaterial3d<nvf_assets::nif_surface_blend::NifBlendMaterial>>)>;
 #[allow(clippy::too_many_arguments)]
@@ -2039,7 +2026,7 @@ fn continuity_probe(
     if now >= probe.start + probe.duration || probe.frames >= 20000 {
         probe.done = true;
         let settled = cache.job.is_none() && cache.published.as_ref().is_some_and(|p| ready.settled(p.revision));
-        info!("mesh terrain blend: continuity summary frames={} crossings={} pending-frames={} retained-lookups={} pending-retained-lookups={} unwitnessed-pending-frames={} replacements={} published-false={} missing-enabled={} missing-prepared={} failures={} copied={} baked={} settled={settled} recentres={} pending-reversals={}", probe.frames, probe.transitions, probe.pending, probe.retained, probe.pending_retained, probe.unwitnessed_pending, probe.replacements, probe.unpublished, probe.missing_enabled, probe.missing_prepared, probe.failures, probe.copied, probe.baked, probe.recentres, probe.pending_reversals);
+        crate::__nvf_fast_log_info!("mesh terrain blend: continuity summary frames={} crossings={} pending-frames={} retained-lookups={} pending-retained-lookups={} unwitnessed-pending-frames={} replacements={} published-false={} missing-enabled={} missing-prepared={} failures={} copied={} baked={} settled={settled} recentres={} pending-reversals={}", probe.frames, probe.transitions, probe.pending, probe.retained, probe.pending_retained, probe.unwitnessed_pending, probe.replacements, probe.unpublished, probe.missing_enabled, probe.missing_prepared, probe.failures, probe.copied, probe.baked, probe.recentres, probe.pending_reversals);
         return;
     }
     let camera_cell = camera.single().ok().map(|c| { let p = bevy_to_game(c.translation()); fnv_world::cell_of(p.x, p.y) });
@@ -2061,7 +2048,7 @@ fn continuity_probe(
         probe.armed = true; probe.camera = camera_cell; probe.colour = Some(front.colour.id()); probe.selected = cache.selected_centre;
         // The crossing sequence's clock starts at arming (the world clock, as the probe's).
         if let Some(c) = probe.crossing.as_mut() { c.last_at = now; }
-        info!("mesh terrain blend: continuity armed witnesses={}", probe.witnesses.len());
+        crate::__nvf_fast_log_info!("mesh terrain blend: continuity armed witnesses={}", probe.witnesses.len());
     }
     probe.frames += 1;
     let transition = matches!((camera_cell, probe.camera), (Some(a), Some(b)) if a != b);
@@ -2110,7 +2097,7 @@ fn continuity_probe(
     probe.missing_enabled += missing_enabled;
     probe.missing_prepared += missing_prepared;
     probe.failures += failures;
-    info!("mesh terrain blend: continuity frame={} camera-cell={camera_cell:?} transition={transition} pending={pending} published={} retained={retained} missing-enabled={missing_enabled} missing-prepared={missing_prepared} failures={failures} copied={} baked={}", probe.frames, cache.published.is_some(), probe.copied, probe.baked);
+    crate::__nvf_fast_log_info!("mesh terrain blend: continuity frame={} camera-cell={camera_cell:?} transition={transition} pending={pending} published={} retained={retained} missing-enabled={missing_enabled} missing-prepared={missing_prepared} failures={failures} copied={} baked={}", probe.frames, cache.published.is_some(), probe.copied, probe.baked);
 }
 
 #[cfg(test)]

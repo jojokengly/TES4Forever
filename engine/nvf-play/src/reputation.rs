@@ -225,7 +225,7 @@ pub(crate) fn watch(
         let rep = FormId(r);
         let [inf, fam] = gf::reputation_real(g, rep);
         let name = name(g, rep);
-        info!("reputation: {name} {} -> {} (fame {fam}, infamy {inf})", title(f0, i0), title(fame, infamy));
+        crate::__nvf_fast_log_info!("reputation: {name} {} -> {} (fame {fam}, infamy {inf})", title(f0, i0), title(fame, infamy));
         // The player's tweak keeps reputation changes quiet [design: docs/design/tweaks.md].
         if tweaks.as_ref().is_some_and(|t| t.no_reputation_messages) {
             continue;

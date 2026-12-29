@@ -34,10 +34,10 @@ impl Plugin for GameDigestPlugin {
         let Ok(v) = std::env::var(ENV) else { return };
         match parse_times(&v) {
             Ok(times) => {
-                info!("test aid {ENV}: a game digest at {} s", times.iter().map(f32::to_string).collect::<Vec<_>>().join(", "));
+                crate::__nvf_fast_log_info!("test aid {ENV}: a game digest at {} s", times.iter().map(f32::to_string).collect::<Vec<_>>().join(", "));
                 app.insert_resource(Due(times)).add_systems(Last, log_digest);
             }
-            Err(e) => warn!("{ENV}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("{ENV}: {e}"),
         }
     }
 }
@@ -65,11 +65,11 @@ fn log_digest(time: Res<Time>, mut due: ResMut<Due>, script: Option<Res<nvf_play
     while due.0.first().is_some_and(|&t| t <= now) {
         let t = due.0.remove(0);
         let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) else {
-            info!("game digest t={t}: no game running");
+            crate::__nvf_fast_log_info!("game digest t={t}: no game running");
             continue;
         };
         let high = residents.as_deref().map(|r| r.high_process_ids()).unwrap_or_default();
-        info!("{}", digest_line(t, rt.game.loaded_cells.iter().map(|c| c.0), high.into_iter(), rt.triggers.entered, rt.game.zone_levels_set, rt.game.onload_runs));
+        crate::__nvf_fast_log_info!("{}", digest_line(t, rt.game.loaded_cells.iter().map(|c| c.0), high.into_iter(), rt.triggers.entered, rt.game.zone_levels_set, rt.game.onload_runs));
     }
 }
 

@@ -79,10 +79,10 @@ pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: 
             match sim.world.add_item(actor, l.weapon, 1) {
                 Ok(_) => {
                     stats.kept += 1;
-                    info!("thrown: {} thrown by {} struck {actor}: it keeps it", name, l.by);
+                    crate::__nvf_fast_log_info!("thrown: {} thrown by {} struck {actor}: it keeps it", name, l.by);
                     continue;
                 }
-                Err(e) => warn!("thrown: {name} could not go to {actor} ({e}); it is put down instead"),
+                Err(e) => crate::__nvf_fast_log_warn!("thrown: {name} could not go to {actor} ({e}); it is put down instead"),
             }
         }
         let cell = sim.world.peek(l.by).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
@@ -91,11 +91,11 @@ pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: 
             Ok(id) => {
                 stats.landed += 1;
                 changed.write(RefChanged::new(id.0));
-                info!("thrown: {name} ({}) thrown by {} landed at ({:.0}, {:.0}, {:.0}) as reference {id}, to be picked up", l.proj, l.by, at[0], at[1], at[2]);
+                crate::__nvf_fast_log_info!("thrown: {name} ({}) thrown by {} landed at ({:.0}, {:.0}, {:.0}) as reference {id}, to be picked up", l.proj, l.by, at[0], at[1], at[2]);
             }
             Err(e) => {
                 stats.failed += 1;
-                warn!("thrown: {name} could not be put down: {e}");
+                crate::__nvf_fast_log_warn!("thrown: {name} could not be put down: {e}");
             }
         }
     }
@@ -103,7 +103,7 @@ pub(crate) fn land(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut stats: 
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<ThrownStats>) {
     if exit.read().next().is_some() {
-        info!("thrown summary: {} thrown weapons landed to be picked up, {} kept by the actor they struck, {} could not be put down", stats.landed, stats.kept, stats.failed);
+        crate::__nvf_fast_log_info!("thrown summary: {} thrown weapons landed to be picked up, {} kept by the actor they struck, {} could not be put down", stats.landed, stats.kept, stats.failed);
     }
 }
 

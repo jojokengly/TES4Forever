@@ -647,11 +647,11 @@ fn force_ref(r: &mut Repl, id: u8, reference: u32, mine: &[Value], starting: boo
     let shadow = r.shadows.entry(id).or_default();
     if starting {
         r.start_fixes += 1;
-        info!("replication: player {}'s own game holds {name} {rf} unlike the host: sent", id + 1);
+        crate::__nvf_fast_log_info!("replication: player {}'s own game holds {name} {rf} unlike the host: sent", id + 1);
     } else {
         r.desyncs += 1;
         let what: Vec<String> = mine.iter().filter(|v| !shadow.of(reference).any(|s| s == *v)).map(|v| format!("{v:?}")).collect();
-        info!("replication desync: player {} holds {name} {rf} unlike the host ({}): sent again", id + 1, if what.is_empty() { "its own change".to_string() } else { what.join(", ") });
+        crate::__nvf_fast_log_info!("replication desync: player {} holds {name} {rf} unlike the host ({}): sent again", id + 1, if what.is_empty() { "its own change".to_string() } else { what.join(", ") });
     }
     shadow.forget(reference);
     r.forced.entry(id).or_default().insert(reference);
@@ -732,12 +732,12 @@ pub(super) fn replicate(
         // when that save was loaded solo [observed: buckallobill, in game, FNV 1.4.0.525]. The stream waits in the inbox meanwhile.
         if !coop.repl.held_for_solo && !coop.repl.inbox.is_empty() {
             coop.repl.held_for_solo = true;
-            info!("replication: the host's stream waits until this game is kept as the guest's own");
+            crate::__nvf_fast_log_info!("replication: the host's stream waits until this game is kept as the guest's own");
         }
         Vec::new()
     } else {
         if std::mem::take(&mut coop.repl.held_for_solo) {
-            info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", coop.repl.inbox.len());
+            crate::__nvf_fast_log_info!("replication: this game is kept as the guest's own; the host's stream ({} messages waiting) is applied", coop.repl.inbox.len());
         }
         guest_side(&mut commands, coop, sim, script.as_deref_mut(), residents.as_deref_mut(), (loc.as_deref(), player.as_deref(), phys.as_deref()), now)
     };
@@ -793,7 +793,7 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
     match (held, r.carrying) {
         (Some(id), Some((was, _))) if id == was => r.carrying = Some((id, None)),
         (Some(id), _) => {
-            info!("replication: carrying {id:#010X}: its pose goes to the other players");
+            crate::__nvf_fast_log_info!("replication: carrying {id:#010X}: its pose goes to the other players");
             r.carrying = Some((id, None));
         }
         (None, Some((id, None))) => r.carrying = Some((id, Some(now))),
@@ -813,7 +813,7 @@ fn send_carry(coop: &mut Coop, grab: Option<&nvf_play::grab::GrabState>, phys: O
     let _ = link.send_reliable(None, repl::pack_carry(&repl::Carry { reference: id, pos, rot, done }));
     r.carries_sent += 1;
     if done {
-        info!("replication: {id:#010X} at rest at {pos:?}: its last pose went to the other players");
+        crate::__nvf_fast_log_info!("replication: {id:#010X} at rest at {pos:?}: its last pose went to the other players");
         r.carrying = None;
     }
 }
@@ -902,7 +902,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                         nav.zip(settled.iter().find(|g| g.0 == *id)).is_some_and(|(graph, g)| no_way(graph, &sim.world, nav_place(g.1, g.2), to))
                     });
                     let names = |ids: &[u8]| ids.iter().map(|i| format!("player {}", i + 1)).collect::<Vec<_>>().join(", ");
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "replication: a script moved the host to {cell} {:?}: {} go with it{}{}",
                         s.pos,
                         if near.is_empty() { "no guest within sight".to_string() } else { names(&near) },
@@ -923,25 +923,25 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         // The lobby's rules: when they change, and again for a stream started anew.
         if r.rules_sent != Some(coop.friendly_fire) {
             r.rules_sent = Some(coop.friendly_fire);
-            info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("replication: the rules go to the guests: friendly fire {}", if coop.friendly_fire { "on" } else { "off" });
             effects.push(Effect::Rules { friendly_fire: coop.friendly_fire });
         }
         if r.games_sent != Some(coop.extra_games) {
             r.games_sent = Some(coop.extra_games);
-            info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("replication: the extra games go to the guests: {}", if coop.extra_games { "on" } else { "off" });
             effects.push(Effect::Games { extra: coop.extra_games });
         }
         // The lobby settings (every row by key: a new row needs no new message).
         if !coop.lobby_rows.is_empty() && r.lobby_sent.as_ref() != Some(&coop.lobby_rows) {
             r.lobby_sent = Some(coop.lobby_rows.clone());
-            info!("replication: the lobby settings go to the guests: {} row(s)", coop.lobby_rows.len());
+            crate::__nvf_fast_log_info!("replication: the lobby settings go to the guests: {} row(s)", coop.lobby_rows.len());
             effects.push(Effect::Lobby { rows: coop.lobby_rows.clone() });
         }
         // Shared faction standing: the host's real reputations, for the guests' Pip-Boys.
         let standing = standing_of(g);
         if r.standing_sent.as_ref() != Some(&standing) {
             if r.standing_sent.as_ref().is_none_or(|(was, _)| *was != standing.0) {
-                info!("replication: shared faction standing goes to the guests: {}", if standing.0 { "on" } else { "off" });
+                crate::__nvf_fast_log_info!("replication: shared faction standing goes to the guests: {}", if standing.0 { "on" } else { "off" });
             }
             effects.push(Effect::Standing { shared: standing.0, reps: standing.1.clone() });
             r.standing_sent = Some(standing);
@@ -964,9 +964,9 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         };
         for id in std::mem::take(&mut r.anims_for) {
             if asked.is_empty() {
-                info!("replication: player {} is told the 0 animation groups the host's scripts last asked (none asked yet)", id + 1);
+                crate::__nvf_fast_log_info!("replication: player {} is told the 0 animation groups the host's scripts last asked (none asked yet)", id + 1);
             } else {
-                info!("replication: player {} is told the {} animation groups the host's scripts last asked", id + 1, asked.len());
+                crate::__nvf_fast_log_info!("replication: player {} is told the {} animation groups the host's scripts last asked", id + 1, asked.len());
                 r.effects_sent += asked.len() as u64;
                 for item in repl::pack_effects(&asked, ITEM) {
                     // A full stream refuses it; the stream starts again and resends the whole state.
@@ -982,7 +982,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 fnv_game::coop::CoopNotice::Heard { to, sound, system } => (to, Effect::Heard { sound: sound.0, system }),
             };
             let Some((&id, _)) = actors_of.iter().find(|(_, a)| **a == to) else { continue };
-            info!("replication: player {} is shown or played a thing a script asked for it alone: {effect:?}", id + 1);
+            crate::__nvf_fast_log_info!("replication: player {} is shown or played a thing a script asked for it alone: {effect:?}", id + 1);
             r.effects_sent += 1;
             for item in repl::pack_effects(std::slice::from_ref(&effect), ITEM) {
                 let _ = link.send_reliable(Some(id), item);
@@ -993,7 +993,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         for id in told {
             if let Some(list) = r.perks_in.remove(&id) {
                 let n = g.set_coop_perks(actors_of[&id], &list);
-                info!("replication: player {} holds {n} perks and traits the host knows", id + 1);
+                crate::__nvf_fast_log_info!("replication: player {} holds {n} perks and traits the host knows", id + 1);
             }
         }
         // A guest that left before its actor was made takes its perks with it.
@@ -1036,7 +1036,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 r.starting.insert(id);
                 r.start_round.remove(&id);
                 r.start_backlog.remove(&id);
-                info!("replication: player {} starts again: the whole area goes to it", id + 1);
+                crate::__nvf_fast_log_info!("replication: player {} starts again: the whole area goes to it", id + 1);
             }
             Event::Reliable { id, item } => {
                 let guest = guests.iter().find(|g| g.0 == id).map(|&(_, place, feet, _)| checks::Guest { space: super::space_of(place), feet });
@@ -1064,7 +1064,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                     }
                     r.carries_heard += 1;
                     if c.done {
-                        info!("replication: player {} put {} {rf} down at {:?}", id + 1, sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
+                        crate::__nvf_fast_log_info!("replication: player {} put {} {rf} down at {:?}", id + 1, sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
                     }
                     if let Some(values) = world_values(&sim.world, rf) {
                         let shadow = r.shadows.entry(id).or_default();
@@ -1081,7 +1081,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                             continue;
                         }
                         match host_disarms(sim, &mut r.refreshed, guest.as_ref(), FormId(reference), pick_up, |answer| link.send_reliable(Some(id), repl::pack_trap(&answer))) {
-                            Ok(()) => info!("replication: player {} disarmed {reference:#010X}: gone for every player", id + 1),
+                            Ok(()) => crate::__nvf_fast_log_info!("replication: player {} disarmed {reference:#010X}: gone for every player", id + 1),
                             Err(why) => super::refused_by(host_checks, id, why, now),
                         }
                         continue;
@@ -1119,7 +1119,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                                 r.poses.remove(&id);
                                 continue;
                             }
-                            info!("replication: player {} asks to be synced ({serial}): its whole area goes again", id + 1);
+                            crate::__nvf_fast_log_info!("replication: player {} asks to be synced ({serial}): its whole area goes again", id + 1);
                             r.shadows.remove(&id);
                             r.sent_at.remove(&id);
                             r.poses.remove(&id);
@@ -1142,7 +1142,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         if to.is_empty() {
             continue;
         }
-        info!("replication: an explosion {:#010X} {} goes to {} guest(s)", b.explosion, from.map_or("here".to_string(), |f| format!("of player {}", f + 1)), to.len());
+        crate::__nvf_fast_log_info!("replication: an explosion {:#010X} {} goes to {} guest(s)", b.explosion, from.map_or("here".to_string(), |f| format!("of player {}", f + 1)), to.len());
         let item = repl::pack_blast(&b);
         r.effects_sent += to.len() as u64;
         for id in to {
@@ -1255,7 +1255,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
         if sweep {
             if let Some(i) = r.sync_asked.iter().position(|(g, _)| *g == id) {
                 let (_, serial) = r.sync_asked.remove(i);
-                info!("replication: player {} is synced ({serial}): {} changes of its area sent before the answer", id + 1, changes.len());
+                crate::__nvf_fast_log_info!("replication: player {} is synced ({serial}): {} changes of its area sent before the answer", id + 1, changes.len());
                 for item in repl::pack_effects(&[Effect::Sync { serial, done: true }], ITEM) {
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), item);
@@ -1281,7 +1281,7 @@ fn host_side(coop: &mut Coop, sim: &mut nvf_play::sim::SimState, mut script: Opt
                 poses.push(pose);
                 if super::traced(n.reference) && r.pose_traced_at.get(&n.reference).is_none_or(|at| now - at >= 1.0) {
                     r.pose_traced_at.insert(n.reference, now);
-                    info!("co-op trace: {:08X} host sends to player {} at {now:.3}: ({:.0}, {:.0}, {:.0}) in {:08X}", n.reference, id + 1, n.feet[0], n.feet[1], n.feet[2], n.space);
+                    crate::__nvf_fast_log_info!("co-op trace: {:08X} host sends to player {} at {now:.3}: ({:.0}, {:.0}, {:.0}) in {:08X}", n.reference, id + 1, n.feet[0], n.feet[1], n.feet[2], n.space);
                 }
             }
         }
@@ -1339,7 +1339,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
     for e in std::mem::take(&mut r.inbox) {
         match e {
             Event::RelReset { .. } => {
-                info!("replication: the host's stream starts again");
+                crate::__nvf_fast_log_info!("replication: the host's stream starts again");
                 r.perks_sent = None;
                 // A host started again counts its clock from zero: the lag is measured over
                 // the new run's lowest (124204 ms read after a load's handoff, 2-6 ms
@@ -1366,7 +1366,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             if enabled && !deleted {
                                 coop.host_disabled.remove(&c.reference);
                             } else if coop.host_disabled.insert(c.reference) && coop.npcs.remove(&c.reference).is_some() {
-                                info!("replication: the host disabled {:#010X}: not followed here any more", c.reference);
+                                crate::__nvf_fast_log_info!("replication: the host disabled {:#010X}: not followed here any more", c.reference);
                             }
                         }
                         if let Value::Pose { bones } = &c.value {
@@ -1377,7 +1377,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                             if g.follow_host_destroyed(FormId(c.reference), *on) {
                                 r.corrections += 1;
                                 *r.corrected.entry((c.reference, comp::DESTROYED)).or_default() += 1;
-                                info!("replication: {:#010X} is {} in the host's world: here too", c.reference, if *on { "destroyed" } else { "not destroyed" });
+                                crate::__nvf_fast_log_info!("replication: {:#010X} is {} in the host's world: here too", c.reference, if *on { "destroyed" } else { "not destroyed" });
                             }
                         }
                         // This player's own pickup of the item, in this very frame, before the
@@ -1440,7 +1440,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         moved.push(c.reference);
                     }
                     if c.done {
-                        info!("replication: the host put {} {rf} down at {:?}", sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
+                        crate::__nvf_fast_log_info!("replication: the host put {} {rf} down at {:?}", sim.ref_name(None, rf.0).as_deref().unwrap_or("?"), c.pos);
                     }
                 } else if let Some(l) = repl::unpack_loose(&item) {
                     guest_loose(link, r, sim, l, &mut moved);
@@ -1466,7 +1466,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 Effect::Sound { sound, at_ref, .. } => g.sound_requests.push(fnv_game::sound::SoundRequest { sound: FormId(sound), at: Some(FormId(at_ref)), system: false, id: 0, point: None }),
                                 Effect::Music { music } => g.music_requests.push(FormId(music)),
                                 Effect::Summon { interior, world, pos, yaw } => {
-                                    info!("replication: the host's script moved it: this player goes too");
+                                    crate::__nvf_fast_log_info!("replication: the host's script moved it: this player goes too");
                                     r.summon = Some((interior, world, pos, yaw));
                                 }
                                 Effect::Anim { on, group, flag, settled } => {
@@ -1486,26 +1486,26 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 Effect::Dismember { .. } => r.dismembered.push(e),
                                 Effect::Sync { serial, done } => {
                                     if done {
-                                        info!("replication: the host's answer {serial}: this game holds the host's world here");
+                                        crate::__nvf_fast_log_info!("replication: the host's answer {serial}: this game holds the host's world here");
                                         r.sync_done = Some(serial);
                                     }
                                 }
                                 Effect::Games { extra } => {
                                     if coop.host_extra != Some(extra) {
-                                        info!("replication: the host's extra games: {}", if extra { "on" } else { "off" });
+                                        crate::__nvf_fast_log_info!("replication: the host's extra games: {}", if extra { "on" } else { "off" });
                                     }
                                     coop.host_extra = Some(extra);
                                 }
                                 Effect::Standing { shared, reps } => {
                                     let heard: Option<std::collections::BTreeMap<FormId, [f64; 2]>> = shared.then(|| reps.iter().map(|&(rep, [infamy, fame])| (FormId(rep), [f64::from(infamy), f64::from(fame)])).collect());
                                     if g.coop_standing.host_reputation.is_some() != heard.is_some() {
-                                        info!("replication: the host's faction standing: {}", if shared { "shared" } else { "this player's own" });
+                                        crate::__nvf_fast_log_info!("replication: the host's faction standing: {}", if shared { "shared" } else { "this player's own" });
                                     }
                                     g.coop_standing.host_reputation = heard;
                                 }
                                 Effect::Lobby { rows } => {
                                     if coop.host_lobby.as_ref() != Some(&rows) {
-                                        info!("replication: the host's lobby settings: {} row(s)", rows.len());
+                                        crate::__nvf_fast_log_info!("replication: the host's lobby settings: {} row(s)", rows.len());
                                     }
                                     coop.host_lobby = Some(rows);
                                 }
@@ -1515,7 +1515,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                                 Effect::Heard { sound, system } => g.sound_requests.push(fnv_game::sound::SoundRequest { sound: FormId(sound), at: None, system, id: 0, point: None }),
                                 Effect::Rules { friendly_fire } => {
                                     if coop.friendly_fire != friendly_fire {
-                                        info!("replication: the host's rules: friendly fire {}", if friendly_fire { "on" } else { "off" });
+                                        crate::__nvf_fast_log_info!("replication: the host's rules: friendly fire {}", if friendly_fire { "on" } else { "off" });
                                     }
                                     coop.friendly_fire = friendly_fire;
                                 }
@@ -1551,7 +1551,7 @@ fn guest_side(commands: &mut Commands, coop: &mut Coop, sim: &mut nvf_play::sim:
                         space: s.space,
                     };
                     if super::traced(p.reference) {
-                        info!("co-op trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
+                        crate::__nvf_fast_log_info!("co-op trace: {:08X} pose heard at {now:.3}: ({:.0}, {:.0}, {:.0})", p.reference, n.feet[0], n.feet[1], n.feet[2]);
                     }
                     let t = coop.npcs.entry(p.reference).or_default();
                     if t.samples.back().is_some_and(|(at, was)| {
@@ -1667,11 +1667,11 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             }
             match w.place_as(rf, FormId(*base), (*cell != 0).then_some(FormId(*cell)), *pos, *rot) {
                 Ok(_) => {
-                    info!("replication: the host's {} {rf} made here", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
+                    crate::__nvf_fast_log_info!("replication: the host's {} {rf} made here", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
                     true
                 }
                 Err(e) => {
-                    warn!("replication: the host's {rf} cannot be made here: {e:?}");
+                    crate::__nvf_fast_log_warn!("replication: the host's {rf} cannot be made here: {e:?}");
                     false
                 }
             }
@@ -1694,11 +1694,11 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
                         st.extra = extra;
                         st.player_drop = true;
                     }
-                    info!("replication: a player's dropped {} x{count} {rf} lies here too", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
+                    crate::__nvf_fast_log_info!("replication: a player's dropped {} x{count} {rf} lies here too", w.forms.get(FormId(*base)).and_then(|b| b.edid.clone()).unwrap_or_default());
                     true
                 }
                 Err(e) => {
-                    warn!("replication: a player's dropped {rf} cannot be made here: {e:?}");
+                    crate::__nvf_fast_log_warn!("replication: a player's dropped {rf} cannot be made here: {e:?}");
                     false
                 }
             }
@@ -1731,7 +1731,7 @@ fn apply(sim: &mut nvf_play::sim::SimState, slow: &mut HashMap<u32, Slow>, c: &C
             let items: Vec<FormId> = worn.iter().map(|&i| FormId(i)).collect();
             let dressed = w.wear_as(rf, &items).unwrap_or(false);
             if dressed {
-                info!("replication: {rf} dressed as in the host's game ({} items)", items.len());
+                crate::__nvf_fast_log_info!("replication: {rf} dressed as in the host's game ({} items)", items.len());
                 if let Some(res) = residents {
                     res.redraw(commands, c.reference);
                 }
@@ -1765,16 +1765,16 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
             match host_make_drop(sim, base, cell_of, pos, rot, count, &data) {
                 Ok(made) => {
                     r.loose += 1;
-                    info!("replication: player {} dropped {} x{count}{} at {pos:?} in cell {:#010X}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).as_deref().unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") }, cell_of.map_or(0, |c| c.0));
+                    crate::__nvf_fast_log_info!("replication: player {} dropped {} x{count}{} at {pos:?} in cell {:#010X}: made here as {made}, every player sees it", id + 1, sim.name(FormId(base)).as_deref().unwrap_or("?"), if data.is_plain() { String::new() } else { format!(" ({data:?})") }, cell_of.map_or(0, |c| c.0));
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Made { local, host: made.0 }));
                     // A guest's drops lying here are bounded: its oldest goes.
                     if let Some(old) = host_checks.dropped(id, made.0) {
                         let _ = sim.world.set_deleted(FormId(old), true);
-                        info!("replication: player {}'s oldest drop {old:#010X} taken away: at most {} of its drops lie in the world", id + 1, checks::DROPS_KEPT);
+                        crate::__nvf_fast_log_info!("replication: player {}'s oldest drop {old:#010X} taken away: at most {} of its drops lie in the world", id + 1, checks::DROPS_KEPT);
                     }
                 }
-                Err(e) => warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1),
+                Err(e) => crate::__nvf_fast_log_warn!("replication: player {}'s dropped {base:#010X} cannot be made here: {e:?}", id + 1),
             }
         }
         Loose::Took { reference } => {
@@ -1787,19 +1787,19 @@ fn host_loose(link: &Link, r: &mut Repl, (host_checks, guest, phys): (&mut check
             let name = sim.ref_name(None, reference).as_deref().unwrap_or("?").to_string();
             match decide_take(sim, host_checks, reference, reach) {
                 Take::Grant { count } => {
-                    info!("replication: player {} took {name} x{count} {reference:#010X}: gone for every player", id + 1);
+                    crate::__nvf_fast_log_info!("replication: player {} took {name} x{count} {reference:#010X}: gone for every player", id + 1);
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Granted { reference }));
                 }
                 Take::Refuse { base, count, data, why } => {
                     match why {
                         Some(why) => super::refused_by(host_checks, id, why, now),
-                        None => info!("replication: player {} took {name} {reference:#010X}, but it was already taken: it does not get it", id + 1),
+                        None => crate::__nvf_fast_log_info!("replication: player {} took {name} {reference:#010X}, but it was already taken: it does not get it", id + 1),
                     }
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base, count, data }));
                 }
                 Take::Unknown => {
-                    warn!("replication: player {} took {reference:#010X}, which is no player's dropped item here: refused", id + 1);
+                    crate::__nvf_fast_log_warn!("replication: player {} took {reference:#010X}, which is no player's dropped item here: refused", id + 1);
                     let _ = link.send_reliable(Some(id), repl::pack_loose(&Loose::Refused { reference, base: 0, count: 0, data: ItemData::default() }));
                 }
             }
@@ -1940,11 +1940,11 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
                     if !moved.contains(&host) {
                         moved.push(host);
                     }
-                    info!("replication: this player's dropped {} {lf} is {hf} in the host's world", sim.name(s.base).as_deref().unwrap_or("?"));
+                    crate::__nvf_fast_log_info!("replication: this player's dropped {} {lf} is {hf} in the host's world", sim.name(s.base).as_deref().unwrap_or("?"));
                 }
                 None => {
                     // Taken back here before the host had it: taken there too.
-                    info!("replication: this player's dropped {lf} was taken back before the host made it ({hf}): taken there too");
+                    crate::__nvf_fast_log_info!("replication: this player's dropped {lf} was taken back before the host made it ({hf}): taken there too");
                     // A full stream refuses it; the stream starts again and resends the whole state.
                     let _ = link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: host }));
                 }
@@ -1955,11 +1955,11 @@ fn guest_loose(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, l: 
             match r.held.remove(&reference) {
                 Some(held) => {
                     let n = settle_pickup(sim, held, true);
-                    info!("replication: the host gave this player {reference:#010X}: {n} in the inventory now");
+                    crate::__nvf_fast_log_info!("replication: the host gave this player {reference:#010X}: {n} in the inventory now");
                 }
                 // A pickup this game did not hold (its own drop taken back before the host
                 // made it): its inventory has the item already.
-                None => info!("replication: the host confirmed {reference:#010X}"),
+                None => crate::__nvf_fast_log_info!("replication: the host confirmed {reference:#010X}"),
             }
         }
         Loose::Refused { reference, base, count, data } => {
@@ -1976,13 +1976,13 @@ fn guest_refused(r: &mut Repl, sim: &mut nvf_play::sim::SimState, reference: u32
     if let Some(held) = r.held.remove(&reference) {
         // Held out of the inventory: nothing to give back, and nothing doubled.
         let _ = settle_pickup(sim, held, false);
-        info!("replication: another player took {reference:#010X} first: this player does not get it");
+        crate::__nvf_fast_log_info!("replication: another player took {reference:#010X} first: this player does not get it");
     } else {
         // Not held (its units went back after the 30 s, or its own drop taken back
         // before the host made it): exactly the units the refusal names come out,
         // none if there are none.
         let back = give_back(sim, FormId(base), count, data);
-        info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).as_deref().unwrap_or("?"));
+        crate::__nvf_fast_log_info!("replication: another player took {} {reference:#010X} first: {back} of {count} given back", sim.name(FormId(base)).as_deref().unwrap_or("?"));
     }
 }
 
@@ -2033,13 +2033,13 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, phy
         r.drops_sent.insert(k.0);
         r.drops_waiting.remove(&k.0);
         r.loose += 1;
-        info!("replication: this player dropped {} x{count} {k}, at rest at {pos:?}: it goes to the host", sim.name(FormId(base)).as_deref().unwrap_or("?"));
+        crate::__nvf_fast_log_info!("replication: this player dropped {} x{count} {k}, at rest at {pos:?}: it goes to the host", sim.name(FormId(base)).as_deref().unwrap_or("?"));
     }
     // A host that never answered (it is gone): the units go back.
     let stale: Vec<u32> = r.held.iter().filter(|(_, h)| now - h.at > HELD_SECONDS).map(|(k, _)| *k).collect();
     for k in stale {
         if let Some(held) = r.held.remove(&k) {
-            warn!("replication: the host did not answer this player's pickup of {k:#010X} in {HELD_SECONDS} s: the item goes back in the inventory");
+            crate::__nvf_fast_log_warn!("replication: the host did not answer this player's pickup of {k:#010X} in {HELD_SECONDS} s: the item goes back in the inventory");
             let _ = settle_pickup(sim, held, true);
         }
     }
@@ -2055,7 +2055,7 @@ fn guest_drops(link: &Link, r: &mut Repl, sim: &mut nvf_play::sim::SimState, phy
         if let Some(held) = sim.world.peek(FormId(k)).map(|s| (s.base, s.extra, s.count)).and_then(|(b, e, n)| hold_pickup(sim, b, &e, n, now)) {
             r.held.insert(k, held);
         }
-        info!("replication: this player took the dropped {} {k:#010X}: asked of the host", sim.ref_name(None, k).as_deref().unwrap_or("?"));
+        crate::__nvf_fast_log_info!("replication: this player took the dropped {} {k:#010X}: asked of the host", sim.ref_name(None, k).as_deref().unwrap_or("?"));
         // A full stream refuses it; the stream starts again and resends the whole state.
         let _ = link.send_reliable(None, repl::pack_loose(&Loose::Took { reference: k }));
     }
@@ -2068,7 +2068,7 @@ fn perf_line(coop: &mut Coop, now: f32) {
         let since = *r.perf.since.get_or_insert(now);
         if now - since >= PERF_EVERY {
             let f = &r.perf.frames;
-            info!("replication perf: solo frame avg {:.2} ms p95 {:.2} p99 {:.2} ({} frames)", average(f), percentile(f, 0.95), percentile(f, 0.99), f.len());
+            crate::__nvf_fast_log_info!("replication perf: solo frame avg {:.2} ms p95 {:.2} p99 {:.2} ({} frames)", average(f), percentile(f, 0.95), percentile(f, 0.99), f.len());
             r.perf.frames.clear();
             r.perf.spent.clear();
             r.perf.since = Some(now);
@@ -2130,7 +2130,7 @@ fn perf_line(coop: &mut Coop, now: f32) {
         r.poses_heard = 0;
         r.lag.clear();
     }
-    info!("{line}");
+    crate::__nvf_fast_log_info!("{line}");
     if std::env::var(HUD_ENV).is_ok_and(|v| v == "1") {
         coop.repl_hud = Some(line);
     }
@@ -2202,7 +2202,7 @@ fn host_disarms(
     reward.extra.owner = owner;
     reward.player_drop = true;
     refreshed.push(left.0);
-    info!("replication: disarmed {mine} left one item {left} in the host's world");
+    crate::__nvf_fast_log_info!("replication: disarmed {mine} left one item {left} in the host's world");
     Ok(())
 }
 
@@ -2211,7 +2211,7 @@ pub(super) fn dismember_out(mut coop: ResMut<Coop>, mut gone: MessageReader<nvf_
     let host = coop.link.as_ref().is_some_and(|l| l.is_host()) && coop.peers.values().any(|p| !p.lost);
     for d in gone.read() {
         if host {
-            info!("replication: {:#010X} lost part {} ({}): the guests see it too", d.form_id, d.part, if d.exploded { "exploded" } else { "severed" });
+            crate::__nvf_fast_log_info!("replication: {:#010X} lost part {} ({}): the guests see it too", d.form_id, d.part, if d.exploded { "exploded" } else { "severed" });
             coop.repl.dismembered.push(Effect::Dismember { actor: d.form_id, data: d.data.0, part: d.part as u16, location: d.location, exploded: d.exploded, point: d.point, dir: d.dir });
         }
     }
@@ -2230,7 +2230,7 @@ pub(super) fn dismember_in(mut coop: ResMut<Coop>, mut script: Option<ResMut<nvf
         if g.dismember(FormId(actor), &[(location, exploded)], None).is_empty() {
             continue;
         }
-        info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
+        crate::__nvf_fast_log_info!("replication: the host's {actor:#010X} lost part {part} ({}): taken off here too", if exploded { "exploded" } else { "severed" });
         out.write(nvf_play::dismember::Dismembered { form_id: actor, data: FormId(data), part: usize::from(part), location, exploded, point, dir });
     }
 }
@@ -2385,7 +2385,7 @@ pub(super) fn blasts_in(
             _ => ExplosionLook::Own,
         };
         let id = FormId(b.explosion);
-        debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
+        crate::__nvf_fast_log_debug!("replication: an explosion {id} went off at {:?} in another game: shown and heard here", b.pos);
         booms.write(nvf_play::combat::ExplosionFx { explosion: id, point: b.pos, cause: None, normal: None, look, gore: false, shared: false, own: false, remote: true });
         if let Some(e) = sfx.as_deref().and_then(|s| s.forms.explosions.get(&id)) {
             for sound in e.sound_1.into_iter().chain(e.sound_2) {
@@ -2498,7 +2498,7 @@ pub(super) fn corpses_in(
                 continue;
             }
             if c.body_bones().len() != pose.len() {
-                warn!("replication: the host's body {id:#010X} has {} ragdoll bodies, {} here: its pose is not used", pose.len(), c.body_bones().len());
+                crate::__nvf_fast_log_warn!("replication: the host's body {id:#010X} has {} ragdoll bodies, {} here: its pose is not used", pose.len(), c.body_bones().len());
                 continue;
             }
             if c.live {
@@ -2512,7 +2512,7 @@ pub(super) fn corpses_in(
             continue;
         }
         let at = pose.iter().flatten().next().map(|i| i.translation).unwrap_or_default();
-        info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
+        crate::__nvf_fast_log_info!("replication: the host's body {id:#010X} lies at rest at ({:.0}, {:.0}, {:.0}): laid down here in its pose", at[0], at[1], at[2]);
         ragdolls.rest.insert(id, pose);
         ragdolls.falling.remove(&id);
     }

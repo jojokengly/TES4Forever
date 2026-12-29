@@ -543,7 +543,7 @@ pub(super) fn write_system(
         match st.built_now(&game.ui_tree) {
             Tiled::Yes => st.menu = game.ui_tree.menu(RECIPE_MENU),
             Tiled::No(reason) if !st.warned => {
-                warn!("{RECIPE_MENU} drawn by hand: {reason}");
+                crate::__nvf_fast_log_warn!("{RECIPE_MENU} drawn by hand: {reason}");
                 st.warned = true;
             }
             Tiled::No(_) => {}
@@ -583,7 +583,7 @@ pub(super) fn write_system(
     mark_tiles(ui);
     if let (true, Some(s)) = (told, st.shown.as_ref()) {
         let selected = s.selected.and_then(|i| s.rows.get(i)).map_or("none", |r| r.text.as_str());
-        info!("tiles: {RECIPE_MENU} drawn from tiles: {} rows, {} ready; filtered {}; selected {selected:?}; ingredients {}; figures: {}",
+        crate::__nvf_fast_log_info!("tiles: {RECIPE_MENU} drawn from tiles: {} rows, {} ready; filtered {}; selected {selected:?}; ingredients {}; figures: {}",
             s.rows.len(), s.rows.iter().filter(|r| r.ready).count(), s.filtered, s.ingredients.len(), super::item_card::describe(ui, CARD));
     }
 }

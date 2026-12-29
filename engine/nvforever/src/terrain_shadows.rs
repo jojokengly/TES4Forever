@@ -1122,7 +1122,7 @@ impl Plugin for TerrainShadowsPlugin {
         bevy::asset::embedded_asset!(app, "terrain_shadows.wesl");
         let forced = nvf_play::dialogue::debug_switch(std::env::var("NVF_PLAY_DEBUG_TERRAIN_SHADOWS").ok().as_deref());
         if forced {
-            info!("terrain shadows: on by NVF_PLAY_DEBUG_TERRAIN_SHADOWS, whatever the settings row says");
+            crate::__nvf_fast_log_info!("terrain shadows: on by NVF_PLAY_DEBUG_TERRAIN_SHADOWS, whatever the settings row says");
             app.insert_resource(TerrainShadowsWanted(true))
                 .insert_resource(TerrainShadowsProducerWanted(true))
                 .insert_resource(SunHeightfieldWanted(true));
@@ -1132,12 +1132,12 @@ impl Plugin for TerrainShadowsPlugin {
         app.insert_resource(TerrainShadowsForced(forced));
         let far_aid = far_aid_allows(crate::dev_aids::var("NVF_PLAY_DEBUG_TERRAIN_SHADOWS_FAR").as_deref());
         if !far_aid {
-            info!("terrain shadows: no far map (NVF_PLAY_DEBUG_TERRAIN_SHADOWS_FAR)");
+            crate::__nvf_fast_log_info!("terrain shadows: no far map (NVF_PLAY_DEBUG_TERRAIN_SHADOWS_FAR)");
         }
         app.insert_resource(FarAid(far_aid));
         let statics_aid = far_aid_allows(crate::dev_aids::var("NVF_PLAY_DEBUG_TERRAIN_SHADOWS_STATICS").as_deref());
         if !statics_aid {
-            info!("terrain shadows: no placed statics (NVF_PLAY_DEBUG_TERRAIN_SHADOWS_STATICS)");
+            crate::__nvf_fast_log_info!("terrain shadows: no placed statics (NVF_PLAY_DEBUG_TERRAIN_SHADOWS_STATICS)");
         }
         app.insert_resource(StaticsAid(statics_aid));
         let path = std::env::var_os("NVF_PLAY_DEBUG_TERRAIN_SHADOW_DUMP").filter(|v| !v.is_empty()).map(PathBuf::from);
@@ -1240,7 +1240,7 @@ fn stop_terrain_shadows(mut producer: ResMut<Producer>, mut job: ResMut<ShadowJo
     if had {
         let version = out.version + 1;
         *out = TerrainShadows { version, reason: "off", ..default() };
-        info!("terrain shadows: off");
+        crate::__nvf_fast_log_info!("terrain shadows: off");
     }
 }
 
@@ -1267,7 +1267,7 @@ fn go_dark(why: &'static str, producer: &mut Producer, job: &mut ResMut<ShadowJo
         out.far = None;
         out.reason = why;
         out.version += 1;
-        info!("terrain shadows: none ({why})");
+        crate::__nvf_fast_log_info!("terrain shadows: none ({why})");
     }
 }
 
@@ -1303,7 +1303,7 @@ fn update_terrain_shadows(
         out.far = None;
         out.version += 1;
         producer.far_basis = None;
-        info!("terrain shadows (far): none");
+        crate::__nvf_fast_log_info!("terrain shadows (far): none");
     }
     // A job the render world has recorded becomes the publication, if it is of these heights'
     // generation (always so after the check above; checked again where it is accepted).
@@ -1516,7 +1516,7 @@ fn publish(p: &Pending, image: Handle<Image>, now: f32, far_ok: bool, producer: 
         producer.far_basis = far_basis;
         if producer.last_log.is_none_or(|t| now - t >= LOG_INTERVAL_SECS) {
             producer.last_log = Some(now);
-            info!(
+            crate::__nvf_fast_log_info!(
                 "terrain shadows: published v{} for sun elevation {:.2} azimuth {:.1}, heightfield v{}, {} steps, {}",
                 out.version,
                 elevation.to_degrees(),
@@ -1532,7 +1532,7 @@ fn publish(p: &Pending, image: Handle<Image>, now: f32, far_ok: bool, producer: 
         if producer.last_far_log.is_none_or(|t| now - t >= LOG_INTERVAL_SECS) {
             producer.last_far_log = Some(now);
             let (_, far_elevation, _) = light_angles(b.toward_game).unwrap_or_default();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "terrain shadows (far): marched v{} for sun elevation {:.2}, far heightfield v{}, span {:.0} units, texel {}, near window skipped at texels ({:.0},{:.0})-({:.0},{:.0}), {}",
                 out.version,
                 far_elevation.to_degrees(),
@@ -1658,7 +1658,7 @@ fn produce_terrain_shadows(
     if !near_fits {
         if !pipe.warned {
             pipe.warned = true;
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "terrain shadows: textures do not fit the job (side {side}; target {}x{} {:?}); not computed",
                 target.texture.width(),
                 target.texture.height(),
@@ -1716,7 +1716,7 @@ fn produce_terrain_shadows(
     };
     if job.far.is_some() && far_group.is_none() && far_copy.is_none() && !pipe.far_warned {
         pipe.far_warned = true;
-        warn!("terrain shadows (far): the far half's textures do not fit its job (side {side}, target {}x{}); published without it", target.texture.width(), target.texture.height());
+        crate::__nvf_fast_log_warn!("terrain shadows (far): the far half's textures do not fit its job (side {side}, target {}x{}); published without it", target.texture.width(), target.texture.height());
     }
     if near_group.is_some() || far_group.is_some() {
         let diagnostics = ctx.diagnostic_recorder();
@@ -1790,7 +1790,7 @@ fn dump_terrain_shadows(mut aid: ResMut<DumpAid>, out: Res<TerrainShadows>, fiel
     }
     aid.asked = true;
     let mut snapshot = Some(DumpSnapshot { heights: field.heights.clone(), valid: field.valid.clone(), side: field.side, min: out.min, max: out.max, version: out.version });
-    info!("terrain shadows: reading back v{} for {}", out.version, path.display());
+    crate::__nvf_fast_log_info!("terrain shadows: reading back v{} for {}", out.version, path.display());
     commands.spawn((Name::new("Terrain shadow dump"), ReadbackOnce::texture(image))).observe(move |ev: On<ReadbackComplete>| {
         if let Some(s) = snapshot.take() {
             write_dump(&path, &ev.data, &s);
@@ -1824,7 +1824,7 @@ fn write_dump(path: &Path, data: &[u8], s: &DumpSnapshot) {
     let (side, n) = (s.side, s.side * s.side);
     let stride = OUTPUT_TEXEL_BYTES;
     if data.len() < n * stride || s.heights.len() < n || s.valid.len() < n {
-        warn!("terrain shadows: dump read back {} bytes for a {side}x{side} map; nothing written", data.len());
+        crate::__nvf_fast_log_warn!("terrain shadows: dump read back {} bytes for a {side}x{side} map; nothing written", data.len());
         return;
     }
     let base_y = 0.5 * (s.min + s.max);
@@ -1855,11 +1855,11 @@ fn write_dump(path: &Path, data: &[u8], s: &DumpSnapshot) {
     let files = [(path.to_path_buf(), shadow), (sibling(path, "height"), height), (sibling(path, "mask"), mask)];
     for (file, pixels) in &files {
         if let Err(e) = write_grey(file, pixels, side as u32) {
-            warn!("terrain shadows: cannot write {}: {e}", file.display());
+            crate::__nvf_fast_log_warn!("terrain shadows: cannot write {}: {e}", file.display());
             return;
         }
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "terrain shadows: dumped v{} to {} (and -height, -mask): S and heights {lo:.0}..{hi:.0} mapped to 0..255 (no shadow and invalid 0), north up; mask lit 255, shaded 80, invalid 0; {:.1}% of valid ground shaded",
         s.version,
         path.display(),

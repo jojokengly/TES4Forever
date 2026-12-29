@@ -563,11 +563,11 @@ pub fn install(app: &mut App) {
                     format!("{} s ({}{pose})", s.at, if s.hold { "hold" } else { "flip" })
                 })
                 .collect();
-            info!("test aid {ENV}: {} sequences of three shots: {}", specs.len(), listed.join(", "));
+            crate::__nvf_fast_log_info!("test aid {ENV}: {} sequences of three shots: {}", specs.len(), listed.join(", "));
             let dir = std::env::var_os("NVF_PLAY_TEST_SHOT_DIR").map_or_else(|| PathBuf::from("."), PathBuf::from);
             app.insert_resource(Ab { queue: specs.into(), run: None, captured: [None, None, None], dir, spot: None }).add_systems(Update, tick);
         }
-        Err(e) => error!("test aid {ENV}: FAIL {e}"),
+        Err(e) => crate::__nvf_fast_log_error!("test aid {ENV}: FAIL {e}"),
     }
 }
 
@@ -575,10 +575,10 @@ fn set_switch(graphics: Option<&mut crate::graphics::Graphics>, on: bool, at: f3
     match graphics {
         Some(g) if g.terrain_parallax != on => {
             g.terrain_parallax = on;
-            info!("terrain parallax ab at {at} s: switch {}", if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: switch {}", if on { "on" } else { "off" });
         }
         Some(_) => {}
-        None => warn!("terrain parallax ab at {at} s: no graphics settings to switch"),
+        None => crate::__nvf_fast_log_warn!("terrain parallax ab at {at} s: no graphics settings to switch"),
     }
 }
 
@@ -593,11 +593,11 @@ fn pose_player(ab: &mut Ab, pose: Pose, base: bool, at: f32, land: &Land, phys: 
             _ => Err("no landscape state to look in".into()),
         };
         match &found {
-            Ok((spot, described)) => info!(
+            Ok((spot, described)) => crate::__nvf_fast_log_info!(
                 "terrain parallax ab: spot ({:.0}, {:.0}, {:.0}) for the readback, {described}; the grazing pose stands at ({:.0}, {:.0}) heading {}",
                 spot.target[0], spot.target[1], spot.target[2], spot.stand[0], spot.stand[1], spot.heading_deg
             ),
-            Err(e) => warn!("terrain parallax ab: FAIL no spot: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("terrain parallax ab: FAIL no spot: {e}"),
         }
         ab.spot = Some(found.map(|(s, _)| s));
     }
@@ -617,7 +617,7 @@ fn pose_player(ab: &mut Ab, pose: Pose, base: bool, at: f32, land: &Land, phys: 
         }
         _ => (player.heading, player.pitch) = (spot.heading_deg.to_radians(), -MAX_PITCH),
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "terrain parallax ab at {at} s: pose {}: feet ({:.0}, {:.0}, {:.0}), heading {:.1}, pitch {:.1}",
         if pose == Pose::Grazing { "grazing" } else { "head-on" },
         feet[0], feet[1], feet[2], player.heading.to_degrees(), player.pitch.to_degrees()
@@ -629,13 +629,13 @@ fn pose_player(ab: &mut Ab, pose: Pose, base: bool, at: f32, land: &Land, phys: 
 /// anything else, `None` when it cannot be told.
 fn under_centre(at: f32, land: &Land, phys: Option<&mut PhysState>, player: Option<&Player>) -> Option<f32> {
     let (Some(phys), Some(player)) = (phys, player) else {
-        info!("terrain parallax ab at {at} s: under the centre: not known (no physics or player)");
+        crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: under the centre: not known (no physics or player)");
         return None;
     };
     let mut filter = Filter::default();
     filter.exclude_layers.insert(layers::TRIGGER);
     let Some(hit) = phys.ray(player.eye(), player.look_dir(), 8000.0, filter) else {
-        info!("terrain parallax ab at {at} s: under the centre: nothing within 8000 units");
+        crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: under the centre: nothing within 8000 units");
         return Some(0.0);
     };
     let p = hit.point;
@@ -647,17 +647,17 @@ fn under_centre(at: f32, land: &Land, phys: Option<&mut PhysState>, player: Opti
             };
             match cover {
                 Some(c) => {
-                    info!("terrain parallax ab at {at} s: under the centre: the landscape at ({:.0}, {:.0}, {:.0}), {:.0} units away, {}", p[0], p[1], p[2], hit.distance, c.describe());
+                    crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: under the centre: the landscape at ({:.0}, {:.0}, {:.0}), {:.0} units away, {}", p[0], p[1], p[2], hit.distance, c.describe());
                     Some(c.shifted())
                 }
                 None => {
-                    info!("terrain parallax ab at {at} s: under the centre: the landscape at ({:.0}, {:.0}, {:.0}), its layers not known", p[0], p[1], p[2]);
+                    crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: under the centre: the landscape at ({:.0}, {:.0}, {:.0}), its layers not known", p[0], p[1], p[2]);
                     None
                 }
             }
         }
         other => {
-            info!("terrain parallax ab at {at} s: under the centre: {other:?} at ({:.0}, {:.0}, {:.0}), {:.0} units away (not the landscape)", p[0], p[1], p[2], hit.distance);
+            crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: under the centre: {other:?} at ({:.0}, {:.0}, {:.0}), {:.0} units away (not the landscape)", p[0], p[1], p[2], hit.distance);
             Some(0.0)
         }
     }
@@ -680,12 +680,12 @@ fn tick(
             let placed = match (phys.as_deref_mut(), player.as_deref_mut()) {
                 (Some(phys), Some(player)) => pose_player(ab, spec.pose, spec.base, spec.at, &land, phys, player),
                 _ => {
-                    warn!("terrain parallax ab at {} s: FAIL no physics or player to pose", spec.at);
+                    crate::__nvf_fast_log_warn!("terrain parallax ab at {} s: FAIL no physics or player to pose", spec.at);
                     false
                 }
             };
             if !placed {
-                warn!("terrain parallax ab at {} s: FAIL sequence skipped (no pose)", spec.at);
+                crate::__nvf_fast_log_warn!("terrain parallax ab at {} s: FAIL sequence skipped (no pose)", spec.at);
                 return;
             }
         }
@@ -733,9 +733,9 @@ fn tick(
                     _ if unsettled => "unsettled",
                     v => v,
                 };
-                info!("terrain parallax ab at {at} s ({mode}): {}; {verdict}", describe(&m));
+                crate::__nvf_fast_log_info!("terrain parallax ab at {at} s ({mode}): {}; {verdict}", describe(&m));
             }
-            Err(e) => warn!("terrain parallax ab at {at} s ({mode}): FAIL {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("terrain parallax ab at {at} s ({mode}): FAIL {e}"),
         }
         return;
     }
@@ -769,12 +769,12 @@ fn tick(
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         let _ = std::fs::create_dir_all(dir);
     }
-    info!("terrain parallax ab at {at} s: shot {} with the switch {state} (after {waited:.1} s, {busy} pipelines busy): {}", NAMES[phase], path.display());
+    crate::__nvf_fast_log_info!("terrain parallax ab at {at} s: shot {} with the switch {state} (after {waited:.1} s, {busy} pipelines busy): {}", NAMES[phase], path.display());
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path)).observe(move |ev: On<ScreenshotCaptured>, mut ab: ResMut<Ab>| {
         let size = ev.image.texture_descriptor.size;
         let luma = ev.image.data.as_deref().and_then(|d| Luma::from_pixels(d, size.width as usize, size.height as usize));
         if luma.is_none() {
-            warn!("terrain parallax ab: shot {} not four bytes a pixel ({:?}); measured as empty", NAMES[phase], ev.image.texture_descriptor.format);
+            crate::__nvf_fast_log_warn!("terrain parallax ab: shot {} not four bytes a pixel ({:?}); measured as empty", NAMES[phase], ev.image.texture_descriptor.format);
         }
         ab.captured[phase] = Some(luma.unwrap_or_default());
     });

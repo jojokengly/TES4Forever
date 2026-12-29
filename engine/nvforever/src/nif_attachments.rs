@@ -583,7 +583,7 @@ fn produce_game_with_cache(
             .model_for_attachment(&path)
             .filter(|model| valid(model))
         else {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "attachment {:08X}: model {path:?} could not supply a complete graph",
                 key.reference
             );

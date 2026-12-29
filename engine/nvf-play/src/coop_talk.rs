@@ -132,15 +132,15 @@ fn world_ends_talk(g: &Game, loading: bool, apart: Option<f32>, left: Option<f32
 fn end_talk(g: &mut Game, actor: FormId, why: &'static str) {
     if why != WALKED_AWAY_WHY {
         if g.break_off_dialogue() {
-            info!("co-op talk: this player's conversation with {actor} ends: {why}");
+            crate::__nvf_fast_log_info!("co-op talk: this player's conversation with {actor} ends: {why}");
         }
         return;
     }
     let asked = g.breaks_off_after_line().is_some();
     if g.break_off_after_line(why) {
-        info!("co-op talk: this player's conversation with {actor} ends: {why}");
+        crate::__nvf_fast_log_info!("co-op talk: this player's conversation with {actor} ends: {why}");
     } else if !asked && g.breaks_off_after_line().is_some() {
-        info!("co-op talk: this player's conversation with {actor} ends after the line being said: {why}");
+        crate::__nvf_fast_log_info!("co-op talk: this player's conversation with {actor} ends after the line being said: {why}");
     }
 }
 
@@ -204,7 +204,7 @@ pub(crate) fn share(
     st.talkers = st.heard.iter().map(|(p, (a, _))| (*a, tables.name(*p))).collect();
     let set = talking(own, &st.heard, now);
     if set != g.coop_talking {
-        info!("co-op talk: in conversation now: {:?}", set.iter().map(|r| r.to_string()).collect::<Vec<_>>());
+        crate::__nvf_fast_log_info!("co-op talk: in conversation now: {:?}", set.iter().map(|r| r.to_string()).collect::<Vec<_>>());
         g.coop_talking = set;
     }
 }

@@ -434,7 +434,7 @@ impl ReadAhead {
     pub fn from_env() -> ReadAhead {
         let off = std::env::var("NVF_PLAY_TEST_NO_READ_AHEAD").is_ok_and(|v| v.trim() == "1");
         if off {
-            info!("test aid NVF_PLAY_TEST_NO_READ_AHEAD: actors are not read ahead");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_NO_READ_AHEAD: actors are not read ahead");
         }
         ReadAhead { off, ..default() }
     }
@@ -625,7 +625,7 @@ pub fn read_ahead(
             }
         }
         ahead.actors_listed += listed.len();
-        info!("actor read-ahead: under the start's screen, {} actors of the {} loaded cells listed", listed.len(), if streamer.interior.is_some() { 1 } else { streamer.loaded.len() });
+        crate::__nvf_fast_log_info!("actor read-ahead: under the start's screen, {} actors of the {} loaded cells listed", listed.len(), if streamer.interior.is_some() { 1 } else { streamer.loaded.len() });
     }
     // Outdoors, once the start's cells are in.
     let centre = streamer.centre.filter(|_| streamer.interior.is_none() && streamer.settled);
@@ -649,13 +649,13 @@ pub fn read_ahead(
         ahead.rings += 1;
         ahead.actors_listed += listed.len();
         let (x, y) = centre.unwrap_or_default();
-        debug!("actor read-ahead: around cell {x},{y}: {} actors in the {} cells of the ring", listed.len(), cells.len());
+        crate::__nvf_fast_log_debug!("actor read-ahead: around cell {x},{y}: {} actors in the {} cells of the ring", listed.len(), cells.len());
     }
     let indoors = streamer.interior.is_some();
     if indoors && !ahead.indoors {
         let dropped = ahead.drop_exterior_work();
         if dropped > 0 {
-            debug!("actor read-ahead: indoors: {dropped} job(s) queued for the exterior ring dropped");
+            crate::__nvf_fast_log_debug!("actor read-ahead: indoors: {dropped} job(s) queued for the exterior ring dropped");
         }
     } else if indoors {
         // Unresolved exterior actors listed since (none are listed indoors).
@@ -803,7 +803,7 @@ pub fn report(mut exit: MessageReader<AppExit>, ahead: Res<ReadAhead>) {
     }
     let a = &*ahead;
     let (drawn, ms) = clock();
-    info!(
+    crate::__nvf_fast_log_info!(
         "actor read-ahead summary: {} rings, {} actors listed, {} parts read ahead, {} prepared ahead, {} skeletons' clip sets loaded ahead, {} FaceGen files read ahead ({:.0} ms in {} frames, slowest {:.1} ms); {} actors drawn ({:.0} ms): {} ready at once, {} after waiting for their parts (longest {:.0} ms)",
         a.rings,
         a.actors_listed,

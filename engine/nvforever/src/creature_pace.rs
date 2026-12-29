@@ -360,12 +360,12 @@ fn first_pace(
         let s = paced_speeds(&paced, lo, default);
         if let Some(s) = s {
             if (mult - 100.0).abs() >= 0.5 {
-                info!("npc pace: {} {id} walks {:.0} and runs {:.0} units/s (Speed Mult {mult:.0})", game.data.name(id), s.calm.walk, s.calm.run);
+                crate::__nvf_fast_log_info!("npc pace: {} {id} walks {:.0} and runs {:.0} units/s (Speed Mult {mult:.0})", game.data.name(id), s.calm.walk, s.calm.run);
                 stats.npcs += 1;
                 stats.paced += 1;
             }
             if (share - 1.0).abs() >= 1e-3 {
-                info!("person pace: {} {id} walks {:.0} and runs {:.0} units/s ({:.1}% of the people's speeds for its armour)", game.data.name(base), s.calm.walk, s.calm.run, share * 100.0);
+                crate::__nvf_fast_log_info!("person pace: {} {id} walks {:.0} and runs {:.0} units/s ({:.1}% of the people's speeds for its armour)", game.data.name(base), s.calm.walk, s.calm.run, share * 100.0);
                 stats.people += 1;
             }
         }
@@ -376,7 +376,7 @@ fn first_pace(
     let paced = Paced { mult, kind: PaceKind::Creature { scale, share, turn: creature_turn_rate(tnam, scale), tnam } };
     let s = paced_speeds(&paced, lo, default);
     if let Some(s) = &s {
-        info!("{}", creature_line(&game.data.name(base), id, &paced, s, lo.alert.is_some()));
+        crate::__nvf_fast_log_info!("{}", creature_line(&game.data.name(base), id, &paced, s, lo.alert.is_some()));
         stats.paced += 1;
     }
     (paced, s)
@@ -470,7 +470,7 @@ fn refresh_speeds(
             if (mult - before.mult).abs() >= 1e-3 {
                 stats.repaced += 1;
                 match paced.kind {
-                    PaceKind::Person { armour } => info!(
+                    PaceKind::Person { armour } => crate::__nvf_fast_log_info!(
                         "npc pace: {} {id} walks {:.0} and runs {:.0} units/s (Speed Mult {mult:.0} now, {:.0} before; {:.1}% of the people's speeds for its armour)",
                         game.data.name(id),
                         s.calm.walk,
@@ -478,12 +478,12 @@ fn refresh_speeds(
                         before.mult,
                         armour * 100.0
                     ),
-                    _ => info!("{}, Speed Mult {:.0} before", creature_line(&game.data.name(base), id, &paced, &s, lo.alert.is_some()), before.mult),
+                    _ => crate::__nvf_fast_log_info!("{}, Speed Mult {:.0} before", creature_line(&game.data.name(base), id, &paced, &s, lo.alert.is_some()), before.mult),
                 }
             }
             if let (PaceKind::Person { armour }, PaceKind::Person { armour: was }) = (paced.kind, before.kind) {
                 if (armour - was).abs() >= 1e-3 {
-                    info!("person pace: {} {id} walks {:.0} and runs {:.0} units/s ({:.1}% of the people's speeds for its armour)", game.data.name(base), s.calm.walk, s.calm.run, armour * 100.0);
+                    crate::__nvf_fast_log_info!("person pace: {} {id} walks {:.0} and runs {:.0} units/s ({:.1}% of the people's speeds for its armour)", game.data.name(base), s.calm.walk, s.calm.run, armour * 100.0);
                     stats.people += 1;
                 }
             }
@@ -533,7 +533,7 @@ fn stance(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut L
                 stats.swaps += 1;
                 if stats.swaps <= SWAPS_LOGGED {
                     let v = lo.velocity[0].hypot(lo.velocity[1]);
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "creature pace: {} {id} changes to its {} clip at {v:.0} units/s in its own scale ({:.0} at its clips' pace){}",
                         game.data.name(FormId(rig.base)),
                         if fast { "run" } else { "walk" },
@@ -553,14 +553,14 @@ fn stance(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut L
             } else {
                 stats.calmed += 1;
             }
-            info!("creature pace: {} {id} {}", game.data.name(FormId(rig.base)), if want { "takes its alert stance" } else { "is calm again" });
+            crate::__nvf_fast_log_info!("creature pace: {} {id} {}", game.data.name(FormId(rig.base)), if want { "takes its alert stance" } else { "is calm again" });
         }
     }
 }
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<PaceStats>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "creature pace summary: {} creatures given their own speeds ({} people by Speed Mult), people given their armour's speeds {} times; alert stance taken {} times and left {} times; {} frames of their moves, {} changes between walk and run clips; speeds given again for a new Speed Mult {} times",
             stats.paced - stats.npcs, stats.npcs, stats.people, stats.alerted, stats.calmed, stats.moving_frames, stats.swaps, stats.repaced
         );

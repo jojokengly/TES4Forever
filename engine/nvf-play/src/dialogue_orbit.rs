@@ -331,14 +331,14 @@ pub(crate) fn orbit(
         };
         if back && orbit.engaged {
             orbit.release();
-            info!("dialogue orbit: back onto the close-up (asked)");
+            crate::__nvf_fast_log_info!("dialogue orbit: back onto the close-up (asked)");
         }
         let moved = turn != Vec2::ZERO || pull != 0.0;
         if moved && !orbit.engaged {
             if let (Some(f), Ok(t)) = (face_now, cams.single()) {
                 let from = if orbit.active() { orbit.last } else { space::to_game(t.translation) };
                 orbit.engage(f, from);
-                info!("dialogue orbit: the camera leaves the close-up, {:.0} units from the face", orbit.close);
+                crate::__nvf_fast_log_info!("dialogue orbit: the camera leaves the close-up, {:.0} units from the face", orbit.close);
             }
         }
         if orbit.engaged {
@@ -346,7 +346,7 @@ pub(crate) fn orbit(
             orbit.zoom(pull);
         }
         if orbit.step(dt, holds, face_now) {
-            info!("dialogue orbit: the camera is back on the close-up");
+            crate::__nvf_fast_log_info!("dialogue orbit: the camera is back on the close-up");
         }
     }
     zoom.set_widen(orbit.widen());
@@ -382,7 +382,7 @@ impl Plugin for DialogueOrbitPlugin {
                 .after(crate::script_camera::script_camera),
         );
         if app.world().resource::<OrbitSettings>().enabled {
-            info!("dialogue orbit: the camera may be moved in conversations (--dialogue-free-camera)");
+            crate::__nvf_fast_log_info!("dialogue orbit: the camera may be moved in conversations (--dialogue-free-camera)");
         }
         crate::settings::add_setting(
             app,

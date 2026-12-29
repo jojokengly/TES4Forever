@@ -737,7 +737,7 @@ fn sync_render_fx(
                 let shader_handle = shaders.add(Shader::from_wgsl(wrapped_wgsl, path));
                 let shader_handle_msaa =
                     shaders.add(Shader::from_wgsl(wrapped_msaa, path_msaa));
-                info!(
+                crate::__nvf_fast_log_info!(
                     "render-fx[{}]: registered Naga-validated post-shader {:?} (priority {})",
                     owner.mod_id, spec.shader_key, spec.priority
                 );
@@ -802,7 +802,7 @@ fn sync_render_fx(
                     ec.insert(fog);
                 }
                 let camera_entity = ec.id();
-                info!(
+                crate::__nvf_fast_log_info!(
                     "render-fx[{}]: spawned RTT camera {:?} ({}x{}, {:.0} Hz)",
                     owner.mod_id, spec.camera_key, spec.width, spec.height, spec.update_hz
                 );

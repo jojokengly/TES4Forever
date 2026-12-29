@@ -216,7 +216,7 @@ impl Driver {
     /// A line at most every [`SAY_AGAIN`] for each `key`.
     fn say(&mut self, key: &'static str, line: String) {
         if self.said.get(key).is_none_or(|t| t.elapsed() >= SAY_AGAIN) {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
             self.said.insert(key, Instant::now());
         }
     }
@@ -240,7 +240,7 @@ impl Driver {
     fn end(&mut self, commands: &mut Commands, why: &str) {
         let Some(place) = self.place else { return };
         if self.scene.is_some() || self.revision > 0 || self.scenes.busy() {
-            info!("rtgi window: {:08X} visit {}: ended ({why}); its scene, points and texture let go", place.cell, place.travels);
+            crate::__nvf_fast_log_info!("rtgi window: {:08X} visit {}: ended ({why}); its scene, points and texture let go", place.cell, place.travels);
         }
         self.let_go_work();
         let (scene, install) = {
@@ -357,7 +357,7 @@ pub(super) fn drive(mut commands: Commands, mut driver: ResMut<Driver>, frame: F
                     changed = watch.decision(now, &d.source_budget);
                     if changed == Some(Refresh::Relight) {
                         watch.accept_light(now);
-                        info!("rtgi window: scene {}: settled translucent source change; repacking source emission", d.gen);
+                        crate::__nvf_fast_log_info!("rtgi window: scene {}: settled translucent source change; repacking source emission", d.gen);
                         d.emission_dirty = true;
                     }
                 }
@@ -391,7 +391,7 @@ pub(super) fn drive(mut commands: Commands, mut driver: ResMut<Driver>, frame: F
     match taken {
         Ok(mut taken) => {
             if changed == Some(Refresh::Rebuild) {
-                info!("rtgi window: scene {}: settled translucent source change in membership or geometry; taking a new scene", d.gen);
+                crate::__nvf_fast_log_info!("rtgi window: scene {}: settled translucent source change in membership or geometry; taking a new scene", d.gen);
             }
             if let Some(watch) = &watch {
                 capture.window_sources(&watch.poses(), &mut taken.observed);
@@ -480,7 +480,7 @@ pub(super) fn open_of(open_aid: Option<String>, look_aid: Option<String>, look: 
     };
     let Some(text) = open_aid else { return of_look };
     text.trim().parse::<f32>().ok().filter(|o| o.is_finite()).map(|o| o.clamp(0.0, 1.0)).unwrap_or_else(|| {
-        warn!("{SUN_OPEN_AID}={text:?} is no number; using {of_look}");
+        crate::__nvf_fast_log_warn!("{SUN_OPEN_AID}={text:?} is no number; using {of_look}");
         of_look
     })
 }
@@ -586,7 +586,7 @@ fn light_line(here: Place, gen: u64, light: &SceneLight) {
             format!("the sun bounced with shadow rays, towards ({x:.3}, {y:.3}, {z:.3}) display ({r:.3}, {g:.3}, {b:.3})")
         }).collect::<Vec<_>>().join(", ")
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "rtgi window: {:08X} visit {}: scene {gen}'s light: {suns}; ambient ({:.3}, {:.3}, {:.3}); {} lamps of the window's cells; sun gain {:.2}, open {:.2}",
         here.cell,
         here.travels,
@@ -639,7 +639,7 @@ fn poll(d: &mut Driver, here: Place, commands: &mut Commands) {
         Polled::Done(Ok((gen, centre, take_ms, Ok(done)))) => {
             let SceneDone { scene, origin, tables, gpu, summary, build_ms, tables_ms, waited_ms, upload_ms, structures_ms, charge, table_bytes, points, boxes, light, lamps } = done;
             let usage = d.budget.usage();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "rtgi window: {:08X} visit {}: scene {gen} around ({:.0}, {:.0}, {:.0}), shapes from ({:.0}, {:.0}, {:.0}) to ({:.0}, {:.0}, {:.0}) for the points' box from ({:.0}, {:.0}, {:.0}): {summary}; take {take_ms:.2} ms on the main thread, build {build_ms:.1} ms, tables {tables_ms:.1} ms ({} rays), last scene let go in {waited_ms:.1} ms, tables' upload {upload_ms:.1} ms, structures {structures_ms:.1} ms, points {:.1} ms; charged {} bytes of structures ({}), {table_bytes} of tables, {} of build scratch while built; {:.1} MiB held of {} MiB",
                 here.cell,
                 here.travels,
@@ -732,7 +732,7 @@ fn publish(d: &mut Driver, here: Place, p: PointsDone, commands: &mut Commands) 
     let request = match RtgiRequest::window_cleared(here, revision, Arc::new(cleared(p.low, &shape)), sky_strength(), 1.0) {
         Ok(r) => r.written_live().with_charge(Arc::new(charge)).viewed(sky_view()).with_sun_gain(sun_gain()).with_sun_open(sun_open()),
         Err(why) => {
-            error!("rtgi window: the cleared window: {why}");
+            crate::__nvf_fast_log_error!("rtgi window: the cleared window: {why}");
             return;
         }
     };
@@ -875,13 +875,13 @@ impl Driver {
         match self.published {
             Some(old) => {
                 let kept = schedule::overlap(old, low, shape.points).map_or(0, |o| o.size.iter().map(|s| *s as usize).product());
-                info!(
+                crate::__nvf_fast_log_info!(
                     "rtgi window: recentred to {low:?} (spacing {}), revision {revision}: {kept} of {} points kept, the rest the stock light until solved; made in {made_ms:.1} ms",
                     shape.spacing,
                     shape.points.iter().product::<u32>(),
                 );
             }
-            None => info!("rtgi window: {:08X} visit {}: the window from {low:?} asked for, revision {revision}, {:?} points {} apart", here.cell, here.travels, shape.points, shape.spacing),
+            None => crate::__nvf_fast_log_info!("rtgi window: {:08X} visit {}: the window from {low:?} asked for, revision {revision}, {:?} points {} apart", here.cell, here.travels, shape.points, shape.spacing),
         }
         (self.revision, self.published) = (revision, Some(low));
         Some(true)

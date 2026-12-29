@@ -336,7 +336,7 @@ fn remember(budget_mb: u64) {
         let _ = std::fs::create_dir_all(dir);
     }
     if let Err(e) = std::fs::write(&file, format!("{budget_mb}\n")) {
-        warn!("memory budget: the GPU budget could not be kept for the next run ({e})");
+        crate::__nvf_fast_log_warn!("memory budget: the GPU budget could not be kept for the next run ({e})");
     }
 }
 
@@ -546,20 +546,20 @@ pub fn at_travel(budget: Option<&mut MemoryBudget>, trim: Option<&mut nvf_assets
     if !USE_GPU_PRESSURE {
         // Where the GPU figures do not drive pressure (Android's unified heap), they do not
         // press the caches before a travel either.
-        debug!("memory budget: a travel: the GPU figures do not drive pressure here: nothing let go first");
+        crate::__nvf_fast_log_debug!("memory budget: a travel: the GPU figures do not drive pressure here: nothing let go first");
         return;
     }
     let Some(plan) = travel_plan(budget.vram_use_mb, budget.travel.most_growth_mb) else {
-        debug!("memory budget: a travel with no reading of this process's GPU use: nothing let go first");
+        crate::__nvf_fast_log_debug!("memory budget: a travel with no reading of this process's GPU use: nothing let go first");
         return;
     };
     let tight = plan.tight();
     budget.travel.start(plan.used_mb, tight);
     if !tight {
-        info!("memory budget: a travel: {}: room enough, nothing let go first", plan.text());
+        crate::__nvf_fast_log_info!("memory budget: a travel: {}: room enough, nothing let go first", plan.text());
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "memory budget: a travel: {}: over {:.0} %, so the caches are pressed and trimmed before the place entered loads",
         plan.text(),
         TRAVEL_PEAK_SHARE * 100.0
@@ -609,11 +609,11 @@ fn aid_mb(name: &str) -> Option<u64> {
     let v = std::env::var(name).ok()?;
     match v.trim().parse::<u64>() {
         Ok(mb) if mb > 0 => {
-            info!("test aid {name}: {mb} MB");
+            crate::__nvf_fast_log_info!("test aid {name}: {mb} MB");
             Some(mb)
         }
         _ => {
-            warn!("{name}={v}: expected megabytes, a whole number over 0");
+            crate::__nvf_fast_log_warn!("{name}={v}: expected megabytes, a whole number over 0");
             None
         }
     }
@@ -951,10 +951,10 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
     };
     let bound = texture_bound_for(vram_mb);
     let bound_text = bound.0.map_or("no byte bound on unused textures".to_string(), |b| format!("unused textures at most {} MB", b / MB));
-    info!("memory budget: {ram_text}, {vram_text}; caches keep unused models and textures {:.0} s, at most {} per cache; {bound_text}", base.secs, base.max);
+    crate::__nvf_fast_log_info!("memory budget: {ram_text}, {vram_text}; caches keep unused models and textures {:.0} s, at most {} per cache; {bound_text}", base.secs, base.max);
     if let Ok(v) = &vram {
         if let Some(detail) = &v.detail {
-            info!("memory budget: {detail}");
+            crate::__nvf_fast_log_info!("memory budget: {detail}");
         }
         // The device's own budget, not the test aid's: the next run's blocks follow it.
         if USE_GPU_PRESSURE || v.used_mb.is_some() {
@@ -966,7 +966,7 @@ fn read_budgets(mut commands: Commands, device: Option<Res<RenderDevice>>, adapt
             Blocks::Large => "large (128 to 256 MB)",
             Blocks::Small => "small (8 to 64 MB)",
         };
-        info!("memory budget: GPU memory is taken in {size} blocks: {why}");
+        crate::__nvf_fast_log_info!("memory budget: GPU memory is taken in {size} blocks: {why}");
     }
     let vram_use_mb = vram.as_ref().ok().and_then(|v| v.used_mb.map(|used| (used, vram_mb.unwrap_or(v.budget_mb))));
     let vram_capacity_mb = vram.as_ref().ok()
@@ -1013,7 +1013,7 @@ fn watch_use(
     if let Some(end) = budget.travel.check(now, gpu.map(|(_, used)| used), loading_now) {
         let b = gpu.map_or(budget.vram_mb.unwrap_or(0), |(b, _)| b);
         let held = gpu.map_or("?".to_string(), |(_, used)| used.to_string());
-        info!(
+        crate::__nvf_fast_log_info!(
             "memory budget: after a travel this process holds {held} of {b} MB; the load's peak was {} MB ({:.0} %), {} MB over the {} MB held at the travel; the most a travel's load added this run: {} MB",
             end.peak_mb,
             end.peak_mb as f64 / b.max(1) as f64 * 100.0,
@@ -1032,21 +1032,21 @@ fn watch_use(
         shares.push((share, GPU_PRESSURE));
         if share > TELL_SHARE && !budget.told {
             budget.told = true;
-            warn!("memory budget: the GPU memory is almost full (this process holds {used} of {b} MB); the player is told once");
+            crate::__nvf_fast_log_warn!("memory budget: the GPU memory is almost full (this process holds {used} of {b} MB); the player is told once");
             commands.queue(|world: &mut World| say_held(world, "almost full"));
             if let Some(c) = corner.as_mut() {
                 c.push(TELL_TEXT.to_string().into());
             }
         }
         if let Some((step, before)) = budget.shed_before.take() {
-            info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
+            crate::__nvf_fast_log_info!("memory budget: after {} this process holds {used} of {b} MB (it held {before} MB)", step.what());
         }
         budget.over_checks = if share > SHED_SHARE && (!loading_now || tight_travel) { budget.over_checks + 1 } else { 0 };
         if budget.over_checks >= SHED_AFTER_CHECKS && budget.shed_at.is_none_or(|t| now - t >= SHED_WAIT_SECS) {
             budget.shed_at = Some(now);
             commands.queue(move |world: &mut World| {
                 let Some(step) = shed_one(world) else { return };
-                warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {SHED_AFTER_CHECKS} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
+                crate::__nvf_fast_log_warn!("memory budget: over {:.0} % of the GPU budget ({used} of {b} MB) at {SHED_AFTER_CHECKS} checks in a row: {} to give memory back", SHED_SHARE * 100.0, step.what());
                 let mut m = world.resource_mut::<MemoryBudget>();
                 m.shed.push(step);
                 m.shed_before = Some((step, used));
@@ -1068,7 +1068,7 @@ fn watch_use(
     *limits = if now_pressed { PRESSED } else { budget.base };
     let gpu_text = gpu.map_or("?".to_string(), |(b, used)| format!("{used} of {b} MB"));
     let ram_text = ram.map_or("?".to_string(), |r| format!("{:.0} % in use", ram_share(r, budget.aid_ram) * 100.0));
-    info!(
+    crate::__nvf_fast_log_info!(
         "memory budget: {} (GPU: this process uses {gpu_text}; RAM: {ram_text}); caches keep unused {:.0} s, at most {} per cache",
         if now_pressed { "near a budget, caches pressed" } else { "back under the budgets" },
         limits.secs,
@@ -1096,10 +1096,10 @@ fn say_held(world: &mut World, why: &str) {
         )
     });
     let land = world.get_resource::<crate::lod::LodState>().map_or("no distant land".to_string(), crate::lod::LodState::held_text);
-    info!("memory budget: held when {why}: {images} images ({:.0} MB), {meshes} meshes; {cells}; {land}", image_bytes as f64 / (1024.0 * 1024.0));
+    crate::__nvf_fast_log_info!("memory budget: held when {why}: {images} images ({:.0} MB), {meshes} meshes; {cells}; {land}", image_bytes as f64 / (1024.0 * 1024.0));
     // The engine's own count beside the driver's (measurement only; `GpuLedger`).
     if let Some(l) = world.get_resource::<nvf_assets::release::GpuLedger>() {
-        info!("memory budget: the engine's own count when {why}: {}", l.text());
+        crate::__nvf_fast_log_info!("memory budget: the engine's own count when {why}: {}", l.text());
     }
 }
 
@@ -1109,7 +1109,7 @@ fn say_peak(mut exit: MessageReader<AppExit>, budget: Res<MemoryBudget>) {
         return;
     }
     if let Some((_, b)) = budget.vram_use_mb {
-        info!("memory budget: this process held at most {} of the {b} MB GPU budget in this run", budget.vram_peak_mb);
+        crate::__nvf_fast_log_info!("memory budget: this process held at most {} of the {b} MB GPU budget in this run", budget.vram_peak_mb);
     }
 }
 

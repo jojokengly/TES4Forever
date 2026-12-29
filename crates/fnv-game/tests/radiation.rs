@@ -322,3 +322,17 @@ fn set_radius_and_radiation_extra_data_drive_all_consumers_and_session_transfer(
     same_run.tick();
     assert_eq!(same_run.radiation().level, 0.0);
 }
+
+#[test]
+fn t152a_fallout_water_tick_is_unchanged() {
+    let mut f = fixture();
+    f.data.water_damage.insert(FormId(WATER), 3.0);
+    let mut g = game(&f, 5000.0, 0.0);
+    assert!(!g.is_oblivion());
+    g.toggles.god_mode = true;
+    g.cfg.frame_seconds = 1.25;
+    g.set_player_water(Some(WaterContact { water: FormId(WATER), swimming: true }));
+    g.tick();
+    assert_eq!(g.radiation().water_hits, 1);
+    assert_eq!(g.radiation().water_clock, 0.25);
+}

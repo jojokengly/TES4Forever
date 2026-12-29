@@ -318,6 +318,21 @@ fn scan_and_apply_disable_all_mines(
     idle_key: &mut Option<MinesIdleKey>,
     mut emit_changed: impl FnMut(RefChanged),
 ) -> Option<HashMap<FormId, V3>> {
+    scan_and_apply_disable_all_mines_dyn(m, sim, phys, asked, had_settled, away, idle_key, &mut emit_changed)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[inline(never)]
+fn scan_and_apply_disable_all_mines_dyn(
+    m: &mut Mines,
+    sim: &mut SimState,
+    phys: &PhysState,
+    asked: Option<u64>,
+    had_settled: bool,
+    away: &[FormId],
+    idle_key: &mut Option<MinesIdleKey>,
+    emit_changed: &mut dyn FnMut(RefChanged),
+) -> Option<HashMap<FormId, V3>> {
     let cur_idle_key = mines_idle_key(sim, phys, asked, away.len());
     if !had_settled && m.live.is_empty() && m.burning.is_empty() && *idle_key == Some(cur_idle_key) {
         return None;
@@ -351,13 +366,13 @@ fn scan_and_apply_disable_all_mines(
         let off: Vec<FormId> = live.keys().copied().filter(|&id| here.is_some() && cell_of(id) == here).collect();
         for &id in &off {
             if let Err(e) = put_out(&mut sim.world, id) {
-                warn!("mines: mine {id} could not be disabled: {e}");
+                crate::__nvf_fast_log_warn!("mines: mine {id} could not be disabled: {e}");
             }
             emit_changed(RefChanged::new(id.0));
             live.remove(&id);
             m.burning.remove(&id);
         }
-        info!("mines: {} mine(s) of the player's cell disabled (DisableAllMines)", off.len());
+        crate::__nvf_fast_log_info!("mines: {} mine(s) of the player's cell disabled (DisableAllMines)", off.len());
     }
     if live.is_empty() && m.live.is_empty() && m.burning.is_empty() {
         *idle_key = Some(cur_idle_key);
@@ -399,14 +414,14 @@ pub(crate) fn tick(
         m.placed = sim.refs.refs.values().filter(|r| &r.sig == b"PGRE" && kinds.contains(&r.base)).map(|r| r.id).collect();
         m.items = c.forms.weapons.iter().filter(|(_, w)| w.projectile.is_some_and(|p| kinds.contains(&p))).map(|(&id, _)| id).collect();
         m.rules = MineRules::from_forms(&c.forms);
-        info!("mines: {} mine projectile(s), {} placed mine(s)", kinds.len(), m.placed.len());
+        crate::__nvf_fast_log_info!("mines: {} mine projectile(s), {} placed mine(s)", kinds.len(), m.placed.len());
         m.kinds = Some(kinds);
     }
     for id in std::mem::take(&mut m.set_off) {
         if guest {
             continue;
         }
-        info!("mines: mine {id} set off by a failed disarm (tweak)");
+        crate::__nvf_fast_log_info!("mines: mine {id} set off by a failed disarm (tweak)");
         m.burning.insert(id, Burning { fuse: Fuse::new(0.0), by: Some(FormId::PLAYER_REF) });
         if m.coop_host {
             m.fuse_out.push((id, 0.0));
@@ -423,7 +438,7 @@ pub(crate) fn tick(
     for (lay, owner, peer) in std::mem::take(&mut m.lay_in) {
         // The guest has lost its mine unless it is answered: it gets it back.
         if guest || !m.kinds.as_ref().is_some_and(|k| k.contains(&lay.proj)) {
-            warn!("mines: a mine of {} from {owner} is none here", lay.proj);
+            crate::__nvf_fast_log_warn!("mines: a mine of {} from {owner} is none here", lay.proj);
             if !guest {
                 give_back(m, &sim, peer, lay.proj);
             }
@@ -436,10 +451,10 @@ pub(crate) fn tick(
                     r.extra.owner = Some(owner);
                 }
                 changed.write(RefChanged::new(id.0));
-                info!("mines: {owner}, a guest's actor, put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", lay.proj, lay.pos[0], lay.pos[1], lay.pos[2]);
+                crate::__nvf_fast_log_info!("mines: {owner}, a guest's actor, put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", lay.proj, lay.pos[0], lay.pos[1], lay.pos[2]);
             }
             Err(e) => {
-                warn!("mines: a guest's thrown mine could not be placed: {e}");
+                crate::__nvf_fast_log_warn!("mines: a guest's thrown mine could not be placed: {e}");
                 give_back(m, &sim, peer, lay.proj);
             }
         }
@@ -453,7 +468,7 @@ pub(crate) fn tick(
         let cell = sim.world.peek(s.actor).and_then(|a| a.cell).or_else(|| sim.world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
         if guest && m.kinds.as_ref().is_some_and(|k| k.contains(&s.proj)) {
             m.lay_out.push(MineLay { proj: s.proj, cell, pos: s.point, heading: heading(s.dir) });
-            info!("mines: {} put down mine {} at ({:.0}, {:.0}, {:.0}): it goes to the host's world", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
+            crate::__nvf_fast_log_info!("mines: {} put down mine {} at ({:.0}, {:.0}, {:.0}): it goes to the host's world", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
             continue;
         }
         match sim.world.place(s.proj, cell, s.point, [0.0, 0.0, heading(s.dir)], 1) {
@@ -465,12 +480,12 @@ pub(crate) fn tick(
                 // A charge that waits for its detonator (C-4, #1986): a reference too, so
                 // it is saved and stays in its cell; `crate::combat` sets it off.
                 if c.forms.projectiles.get(&s.proj).is_some_and(|p| p.has("Detonates")) {
-                    info!("explosives: {} put down charge {id} ({}) at ({:.0}, {:.0}, {:.0}), waiting for its detonator", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
+                    crate::__nvf_fast_log_info!("explosives: {} put down charge {id} ({}) at ({:.0}, {:.0}, {:.0}), waiting for its detonator", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
                     continue;
                 }
-                info!("mines: {} put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
+                crate::__nvf_fast_log_info!("mines: {} put down mine {id} ({}) at ({:.0}, {:.0}, {:.0}), armed", s.actor, s.proj, s.point[0], s.point[1], s.point[2]);
             }
-            Err(e) => warn!("mines: a thrown mine could not be placed: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("mines: a thrown mine could not be placed: {e}"),
         }
     }
 
@@ -481,8 +496,8 @@ pub(crate) fn tick(
             None => sim.world.add_item(FormId::PLAYER_REF, item, 1),
         };
         match added {
-            Ok(_) => info!("mines: the host gave back the thrown {}", sim.name(item).map_or_else(|| item.to_string(), |n| n.to_string())),
-            Err(e) => warn!("mines: the {item} could not be added: {e}"),
+            Ok(_) => crate::__nvf_fast_log_info!("mines: the host gave back the thrown {}", sim.name(item).map_or_else(|| item.to_string(), |n| n.to_string())),
+            Err(e) => crate::__nvf_fast_log_warn!("mines: the {item} could not be added: {e}"),
         }
     }
 
@@ -513,7 +528,7 @@ pub(crate) fn tick(
             if let Some(sound) = sound {
                 sounds.write(PlaySound { sound, at: Some(pos) });
             }
-            info!("mines: mine {id} disarmed");
+            crate::__nvf_fast_log_info!("mines: mine {id} disarmed");
         }
     }
     m.burning.retain(|id, _| live.contains_key(id));
@@ -579,7 +594,7 @@ pub(crate) fn tick(
                 };
                 if chance <= 0.0 {
                     if m.spared.insert((id, a)) {
-                        info!("mines: {a} does not set off mine {id} at {d:.0} units (Calculate Mine Explode Chance {chance}: Light Step)");
+                        crate::__nvf_fast_log_info!("mines: {a} does not set off mine {id} at {d:.0} units (Calculate Mine Explode Chance {chance}: Light Step)");
                     }
                     continue;
                 }
@@ -596,7 +611,7 @@ pub(crate) fn tick(
                 // The player's tweak: a mine stood on goes off at once [design: docs/design/tweaks.md].
                 let contact = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| if a == FormId::PLAYER_REF || rt.game.is_coop_actor(a) { rt.game.tweaks.contact_mines_player } else { rt.game.tweaks.contact_mines_npcs });
                 let secs = if contact && d <= CONTACT_DISTANCE { 0.0 } else { m.rules.fuse(&p, skill) };
-                info!("mines: {a} sets off mine {id} at {d:.0} units (trigger radius {radius:.0}): fuse {secs:.2} s at Explosives {skill:.0}");
+                crate::__nvf_fast_log_info!("mines: {a} sets off mine {id} at {d:.0} units (trigger radius {radius:.0}): fuse {secs:.2} s at Explosives {skill:.0}");
                 m.burning.insert(id, Burning { fuse: Fuse::new(secs), by: Some(a) });
                 if m.coop_host {
                     m.fuse_out.push((id, secs));
@@ -624,7 +639,7 @@ pub(crate) fn tick(
             FuseStep::Done => {
                 let by = m.burning.remove(&id).and_then(|b| b.by);
                 if let Err(e) = put_out(&mut sim.world, id) {
-                    warn!("mines: mine {id} could not be disabled: {e}");
+                    crate::__nvf_fast_log_warn!("mines: mine {id} could not be disabled: {e}");
                 }
                 changed.write(RefChanged::new(id.0));
                 // The blast is the hits of whoever put it down (an actor reference).
@@ -633,7 +648,7 @@ pub(crate) fn tick(
                 match p.explodes() {
                     Some(e) => {
                         c.mine_goes_off(e, [pos[0], pos[1], pos[2] + DESTRUCTION_BLAST_HEIGHT], owner.zip(weapon));
-                        info!("mines: mine {id} goes off");
+                        crate::__nvf_fast_log_info!("mines: mine {id} goes off");
                         // The player's tweak: the blast is an explosion event the actors
                         // near measure as any other, its owner whoever put the mine down,
                         // else whoever set it off [design: docs/design/tweaks.md].
@@ -643,7 +658,7 @@ pub(crate) fn tick(
                             }
                         }
                     }
-                    None => warn!("mines: mine {id} has no explosion"),
+                    None => crate::__nvf_fast_log_warn!("mines: mine {id} has no explosion"),
                 }
                 continue;
             }
@@ -651,7 +666,7 @@ pub(crate) fn tick(
         lit.insert(id.0, b.fuse.lit);
     }
     if live.len() != m.live.len() {
-        info!("mines: {} live mine(s) in the loaded cells", live.len());
+        crate::__nvf_fast_log_info!("mines: {} live mine(s) in the loaded cells", live.len());
     }
     // Scripts' GetMineArmed (`fnv_game::nvse_gaps`): live mines not going off and not
     // the player's.
@@ -718,7 +733,7 @@ fn show_lights(mines: Res<Mines>, sim: Res<SimState>, script: Option<Res<ScriptS
             continue;
         };
         if told.insert(r.0) {
-            info!("mines: 0x{:08X} drawn with its light parts", r.0);
+            crate::__nvf_fast_log_info!("mines: 0x{:08X} drawn with its light parts", r.0);
         }
         if !drawn(&sim, script, r.0) {
             continue;

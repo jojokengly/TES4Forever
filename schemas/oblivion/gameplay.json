@@ -2151,48 +2151,26 @@
           "confidence": "observed"
         },
         "DATA": {
-          "name": "Data",
+          "name": "Related Idle Animations",
           "type": {
             "struct": [
               {
-                "name": "animation_group_section",
-                "type": "u8"
+                "name": "parent",
+                "type": "formid"
               },
               {
-                "name": "loop_min",
-                "type": "u8"
-              },
-              {
-                "name": "loop_max",
-                "type": "u8"
-              },
-              {
-                "name": "unused",
-                "type": "u8"
-              },
-              {
-                "name": "replay_delay",
-                "type": "i16"
-              },
-              {
-                "name": "flags",
-                "type": {
-                  "flags": "u8",
-                  "bits": {
-                    "0": "No attacking"
-                  }
-                },
-                "optional": true
-              },
-              {
-                "name": "unused2",
-                "type": "u8",
-                "optional": true
+                "name": "previous",
+                "type": "formid"
               }
             ]
           },
           "confidence": "observed",
-          "note": "TES4 IDLE.DATA (681 occurrences across official Oblivion plugins, 8 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+          "note": "TES4 IDLE.DATA stores parent and previous sibling FormIDs (8 bytes; UESP Tes4Mod:Mod File Format/IDLE)."
+        },
+        "CTDA": {
+          "name": "Condition",
+          "type": "Condition",
+          "confidence": "observed"
         },
         "CTDT": {
           "name": "Condition (Legacy)",

@@ -395,7 +395,7 @@ fn assist(
     if !want_slow && !want_lock {
         st.look_scale = ease(st.look_scale, 1.0, dt);
         if st.lock.take().is_some() {
-            info!("aim assist: lock-on let go (assist unavailable)");
+            crate::__nvf_fast_log_info!("aim assist: lock-on let go (assist unavailable)");
         }
         return;
     }
@@ -459,19 +459,19 @@ fn assist(
     };
     let Some(target) = target else {
         if let Some(l) = st.lock.take() {
-            info!("aim assist: lock-on let go of 0x{:08X} (dead, gone from sight, the cone or range)", l.form_id);
+            crate::__nvf_fast_log_info!("aim assist: lock-on let go of 0x{:08X} (dead, gone from sight, the cone or range)", l.form_id);
         }
         return;
     };
     let mut lock = match st.lock {
         Some(l) if !aiming => {
-            info!("aim assist: lock-on let go of 0x{:08X} (aiming ended)", l.form_id);
+            crate::__nvf_fast_log_info!("aim assist: lock-on let go of 0x{:08X} (aiming ended)", l.form_id);
             st.lock = None;
             return;
         }
         Some(l) => l,
         None => {
-            info!("aim assist: lock-on to 0x{:08X} at {:.0} units, {:.1}° off the crosshair", target.form_id, target.distance, target.angle.to_degrees());
+            crate::__nvf_fast_log_info!("aim assist: lock-on to 0x{:08X} at {:.0} units, {:.1}° off the crosshair", target.form_id, target.distance, target.angle.to_degrees());
             st.since_lock = 0.0;
             Lock { form_id: target.form_id, left: LOCK_SECS }
         }
@@ -479,7 +479,7 @@ fn assist(
     let (want_h, want_p) = heading_pitch_to(origin, target.aim);
     let turn = pull_step(player.heading, player.pitch, want_h, want_p, settings.lock, dt);
     if breaks_lock(crate::pad::stick(&pads, false), turn, bindings.invert_y) {
-        info!("aim assist: lock-on to 0x{:08X} broken by the right stick", lock.form_id);
+        crate::__nvf_fast_log_info!("aim assist: lock-on to 0x{:08X} broken by the right stick", lock.form_id);
         st.lock = None;
         return;
     }
@@ -489,7 +489,7 @@ fn assist(
     st.lock = if lock.left > 0.0 {
         Some(lock)
     } else {
-        info!("aim assist: lock-on to 0x{:08X} done", lock.form_id);
+        crate::__nvf_fast_log_info!("aim assist: lock-on to 0x{:08X} done", lock.form_id);
         None
     };
 }

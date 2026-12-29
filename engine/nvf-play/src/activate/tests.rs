@@ -14,6 +14,7 @@ use fnv_sim::{FormStore, RefTable, SimConfig, World};
 use fnv_world::{Cell, WorldIndex};
 
 mod creature_onactivate_tests;
+mod t145f_tests;
 mod crosshair_bars_tests;
 mod crosshair_bed_item_tests;
 mod crosshair_prompt_tests;
@@ -592,3 +593,100 @@ fn restored_unloaded_changes_are_summarised_while_live_and_drawn_changes_log_ind
     app.update();
     assert_eq!(app.world().get::<Visibility>(stim), Some(&Visibility::Hidden));
 }
+
+
+#[test]
+fn t137a_c5_m2_saturated_shift_quick_use_does_not_consume_or_delete() {
+    let mut app = scene(&[(STIM_REF, 60.0)]);
+    app.add_message::<crate::ItemUsed>();
+    let mut script = crate::script::ScriptState::over_plugins(&[]);
+    script.rt.as_mut().unwrap().game.tweaks.quick_use = true;
+    app.insert_resource(script);
+
+    // 1. Full saturation (i32::MAX stimpaks): Shift+E must NOT consume an already-held stimpak,
+    //    must NOT delete STIM_REF, and must NOT emit RefChanged or added HUD toast.
+    app.world_mut()
+        .resource_mut::<SimState>()
+        .world
+        .add_item(FormId::PLAYER_REF, FormId(STIMPAK), i32::MAX)
+        .unwrap();
+    app.update();
+    assert_eq!(target(&app), Some((STIM_REF, Source::Collision)));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    press_e(&mut app);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+    {
+        let sim = app.world().resource::<SimState>();
+        assert_eq!(
+            sim.world.peek(FormId::PLAYER_REF).unwrap().inventory.as_ref().unwrap().count(FormId(STIMPAK)),
+            i32::MAX,
+            "refused saturated Shift+E pickup must NOT consume an existing stimpak"
+        );
+        assert!(sim.present(STIM_REF), "refused saturated pickup must leave STIM_REF in world");
+    }
+    assert!(drain::<RefChanged>(&mut app).is_empty());
+    assert!(drain::<crate::ItemUsed>(&mut app).is_empty());
+    assert_eq!(app.world().resource::<HudMessage>().text, "");
+
+    // 2. Positive control (1-unit headroom on STIM_REF stack of 3): Shift+E takes 1 unit
+    //    (leaving 2 on STIM_REF), emits RefChanged, and quick-uses 1 stimpak cleanly!
+    app.world_mut()
+        .resource_mut::<SimState>()
+        .world
+        .remove_item(FormId::PLAYER_REF, FormId(STIMPAK), 1)
+        .unwrap();
+    app.update();
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    press_e(&mut app);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+    {
+        let sim = app.world().resource::<SimState>();
+        assert_eq!(
+            sim.world.peek(FormId(STIM_REF)).unwrap().count,
+            2,
+            "positive 1-unit headroom pickup must take 1 unit from STIM_REF stack of 3"
+        );
+        assert_eq!(
+            sim.world.peek(FormId::PLAYER_REF).unwrap().inventory.as_ref().unwrap().count(FormId(STIMPAK)),
+            i32::MAX - 1,
+            "picked-up stimpak must be quick-used cleanly (+1 picked, -1 used)"
+        );
+    }
+    assert_eq!(drain::<RefChanged>(&mut app).iter().map(|m| m.form_id).collect::<Vec<_>>(), vec![STIM_REF]);
+    assert_eq!(drain::<crate::ItemUsed>(&mut app).len(), 1);
+}
+
+mod t145b;
+mod t160b;
+
+#[test]
+fn t147a_manual_portal_uses_live_travel_request() {
+    nvf_assets::data::set_oblivion_game(true);
+    for random in [false,true] {
+        let plugins=Box::leak(Box::new([super::gate_tests::portal_plugin(1,4,random)]));
+        let lo=Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+        let schema=Box::leak(Box::new(fnv_esm::Schema::load_dir(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion")).unwrap()));
+        let index=Box::leak(Box::new(WorldIndex::build(lo,schema)));
+        let mut sim=SimState::new_with_mod_roots(lo,schema,index,&[]);
+        let pc=sim.world.get(FormId::PLAYER_REF).unwrap();
+        pc.rot[2]=0.625;
+        let door=0x7902;
+        let mut app=scene(&[(door,50.)]);
+        app.insert_resource(PlayWorld(PlayData{lo,schema,index,world:0x7900,..play_data(index)}))
+           .insert_resource(sim).insert_resource(crate::script::ScriptState::over_plugins(plugins));
+        app.update();
+        assert_eq!(target(&app),Some((door,Source::Collision)));
+        press_e(&mut app);
+        let events=drain::<TravelRequest>(&mut app);
+        assert_eq!(events.len(),1);
+        assert_eq!(events[0].0.world,Some(0x7a00));
+        let g=&app.world().resource::<crate::script::ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(g.oblivion_world.gates.active_gate_ref,Some(FormId(door)));
+        assert_eq!(g.oblivion_world.gates.return_anchor.unwrap().rot_z,0.625);
+    }
+}
+
+mod t149a_tests;

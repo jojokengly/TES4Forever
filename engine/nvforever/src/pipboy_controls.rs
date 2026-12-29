@@ -194,7 +194,7 @@ impl Turn {
             } else if (t - self.target).abs() > f32::EPSILON {
                 // Rads creeping up in a radiated place would say this every frame.
                 if !self.moving && (t - self.angle).abs() >= 1.0 {
-                    info!("pipboy: {name} moving from {:.1} deg to {t:.1} deg", self.angle);
+                    crate::__nvf_fast_log_info!("pipboy: {name} moving from {:.1} deg to {t:.1} deg", self.angle);
                     self.moving = true;
                 }
                 self.target = t;
@@ -246,13 +246,13 @@ impl ControlAngles {
         self.up_for = r.tab.map(|_| self.up_for.unwrap_or(0.0) + dt);
         self.last = Readings { rads: r.rads.or(self.last.rads), tab: r.tab.or(self.last.tab), row: r.row.or(self.last.row) };
         if self.needle.advance(r.rads.map(needle_angle), NEEDLE_SPEED, dt, "needle") {
-            info!("pipboy: needle settled at {:.1} deg for {:.0} rads", self.needle.angle, self.last.rads.unwrap_or_default());
+            crate::__nvf_fast_log_info!("pipboy: needle settled at {:.1} deg for {:.0} rads", self.needle.angle, self.last.rads.unwrap_or_default());
         }
         if self.knob.advance(r.tab.map(knob_angle), KNOB_SPEED, dt, "tab knob") {
-            info!("pipboy: tab knob settled at {:.1} deg (tab {})", self.knob.angle, self.last.tab.unwrap_or_default());
+            crate::__nvf_fast_log_info!("pipboy: tab knob settled at {:.1} deg (tab {})", self.knob.angle, self.last.tab.unwrap_or_default());
         }
         if self.wheel.advance(r.row.map(wheel_angle), WHEEL_SPEED, dt, "scroll wheel") {
-            info!("pipboy: scroll wheel settled at {:.1} deg (row {})", self.wheel.angle, self.last.row.unwrap_or_default());
+            crate::__nvf_fast_log_info!("pipboy: scroll wheel settled at {:.1} deg (row {})", self.wheel.angle, self.last.row.unwrap_or_default());
         }
     }
 
@@ -264,7 +264,7 @@ impl ControlAngles {
             _ => (2, "scroll wheel"),
         };
         if !self.skips_said[i] {
-            warn!("pipboy: {name} left still: its shape is {why}");
+            crate::__nvf_fast_log_warn!("pipboy: {name} left still: its shape is {why}");
             self.skips_said[i] = true;
         }
     }
@@ -315,7 +315,7 @@ fn pose_controls(commands: &mut Commands, r: Readings, dt: f32, angles: &mut Con
                         }
                         _ => "no positions".to_string(),
                     };
-                    info!("pipboy: {part:?} bound at {:?}, rotation XYZ ({:.1}, {:.1}, {:.1}) deg, scale {:?}; mesh {bounds}", t.translation, x.to_degrees(), y.to_degrees(), z.to_degrees(), t.scale);
+                    crate::__nvf_fast_log_info!("pipboy: {part:?} bound at {:?}, rotation XYZ ({:.1}, {:.1}, {:.1}) deg, scale {:?}; mesh {bounds}", t.translation, x.to_degrees(), y.to_degrees(), z.to_degrees(), t.scale);
                 }
                 commands.entity(e).insert(ControlBind(bind));
                 bind

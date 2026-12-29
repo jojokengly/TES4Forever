@@ -172,7 +172,7 @@ fn visual_frame(world: &mut World) {
     {
         adapter.with_frame(world, || {
             if let Err(error) = host.lock().unwrap().visual_frame(dt, budget) {
-                error!("codemod[host]: visual frame: {error:#}");
+                crate::__nvf_fast_log_error!("codemod[host]: visual frame: {error:#}");
             }
         });
         adapter.clear_stopped(&mut world.resource_mut::<BoneOverrides>());

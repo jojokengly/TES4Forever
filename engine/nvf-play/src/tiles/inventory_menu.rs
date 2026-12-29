@@ -970,28 +970,28 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut Inve
         let pieces = fonts.set_out(ui, menu);
         let places = tab_places(ui, &w.tabs);
         if w.places_told.as_ref() != Some(&places) {
-            info!("tiles: {INVENTORY_MENU} tabs stand: {places}");
+            crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} tabs stand: {places}");
             w.places_told = Some(places);
         }
         w.counted = usable(ui, menu, &tiles.view, &w.tabs, tab, &pieces)?;
         if let Some(missed) = w.counted.tab_missed.clone() {
             if w.fallbacks.insert(told_once(&missed)) {
-                warn!("{INVENTORY_MENU}: {missed}");
+                crate::__nvf_fast_log_warn!("{INVENTORY_MENU}: {missed}");
             }
         }
         tiles.pieces = pieces;
         if std::mem::take(&mut w.tell) {
-            info!("{}", describe(ui, w));
+            crate::__nvf_fast_log_info!("{}", describe(ui, w));
         }
         let panel = w.shown.as_ref().and_then(|s| s.panel);
         if w.panel_told != panel {
             match panel {
-                Some(slot) => info!("tiles: {INVENTORY_MENU} hotkey panel shown, key {}", slot + 1),
-                None => info!("tiles: {INVENTORY_MENU} hotkey panel hidden"),
+                Some(slot) => crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} hotkey panel shown, key {}", slot + 1),
+                None => crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} hotkey panel hidden"),
             }
             w.panel_told = panel;
         }
-        tiles.view.check_drawn(ui, &mut |line: String| info!("{line}"));
+        tiles.view.check_drawn(ui, &mut |line: String| crate::__nvf_fast_log_info!("{line}"));
         if virtualize {
             w.steady = Some(SteadyCache {
                 menu,
@@ -1281,7 +1281,7 @@ fn tell_counts(p: &ItemsPage<'_, '_>, before: Option<((u64, u64), std::time::Ins
     let (writes, changed) = (writes_now - writes, changes_now - changes);
     if late {
         let c = &p.tiles.written.counted;
-        info!(
+        crate::__nvf_fast_log_info!(
             "tile counts: {INVENTORY_MENU} pass=late writes={writes} changed={changed} micros={micros} rows={} rows_in_clip={} hit_tests={} candidates={} pieces={}",
             c.rows,
             c.rows_in_clip,
@@ -1290,7 +1290,7 @@ fn tell_counts(p: &ItemsPage<'_, '_>, before: Option<((u64, u64), std::time::Ins
             p.tiles.pieces.len(),
         );
     } else {
-        info!("tile counts: {INVENTORY_MENU} pass=early writes={writes} changed={changed} micros={micros}");
+        crate::__nvf_fast_log_info!("tile counts: {INVENTORY_MENU} pass=early writes={writes} changed={changed} micros={micros}");
     }
 }
 
@@ -1306,7 +1306,7 @@ pub(crate) fn write(mut p: ItemsPage) {
 /// out, and the one decision every reader of this frame shares.
 pub(crate) fn settle(mut p: ItemsPage) {
     if p.tiles.cut_until.is_some_and(|until| p.time.elapsed_secs() >= until) {
-        info!("test aid: {CUT_AID} over");
+        crate::__nvf_fast_log_info!("test aid: {CUT_AID} over");
         p.tiles.cut = None;
         p.tiles.cut_until = None;
         p.tiles.written.checked.clear();
@@ -1332,7 +1332,7 @@ pub(crate) fn settle(mut p: ItemsPage) {
             w.failed(tried, tree);
             let line = format!("{INVENTORY_MENU} drawn by hand: {reason}");
             if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) && !nvf_assets::data::oblivion_game() {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             w.reason = reason;
             None
@@ -1394,9 +1394,9 @@ fn rebuild_menu(game: &mut fnv_game::Game<'_>) {
     match game.ui_tree.load_menu(files, path) {
         Ok(_) => {
             game.ui_tree.update();
-            info!("test aid: {INVENTORY_MENU} built again from {path}");
+            crate::__nvf_fast_log_info!("test aid: {INVENTORY_MENU} built again from {path}");
         }
-        Err(e) => warn!("test aid: {INVENTORY_MENU} not built again: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("test aid: {INVENTORY_MENU} not built again: {e}"),
     }
 }
 
@@ -1453,7 +1453,7 @@ fn send_on_row(out: &mut FeedOut<'_>, view: &MenuTiles, index: usize, on_it: boo
         out.commands.write(MenuInput(Command::Expect(guard)));
     }
     for &cmd in commands {
-        info!("tiles: {INVENTORY_MENU} {cmd:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} {cmd:?} on its tiles");
         out.commands.write(MenuInput(cmd));
     }
 }
@@ -1601,11 +1601,11 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
             }
         }
         let Some(tile) = items_tile(ui, &tiles.view, tabs, c.tile) else { continue };
-        info!("tiles: {INVENTORY_MENU} {tile:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} {tile:?} on its tiles");
         match tile {
             ItemsTile::Row(index) => {
                 let Some(index) = tiles.view.row_at(m, Side::Player, index).filter(|_| !row_acted) else {
-                    info!("tiles: {INVENTORY_MENU} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {INVENTORY_MENU} a click on a row no longer there is ignored");
                     continue;
                 };
                 row_acted = true;

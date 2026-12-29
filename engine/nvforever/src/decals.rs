@@ -485,7 +485,7 @@ fn place(
                 }
                 None => {
                     if st.off_body < MISSES_LOGGED {
-                        info!("decals: a hit on actor {actor:08X} meets none of its {tried} drawn shapes along the shot; the nearest posed vertex is {nearest:.1} from the hit point");
+                        crate::__nvf_fast_log_info!("decals: a hit on actor {actor:08X} meets none of its {tried} drawn shapes along the shot; the nearest posed vertex is {nearest:.1} from the hit point");
                     }
                     st.off_body += 1;
                     continue;
@@ -538,7 +538,7 @@ fn place(
         let a = &mut models;
         let Some(base) = a.textures.get(&texture_path(diffuse), true, &a.data, &mut a.images, a.formats.as_deref()) else {
             if st.reported.insert(hit.impact) {
-                warn!("decals: {}: texture {diffuse} not found", impact.edid.as_deref().unwrap_or("?"));
+                crate::__nvf_fast_log_warn!("decals: {}: texture {diffuse} not found", impact.edid.as_deref().unwrap_or("?"));
             }
             continue;
         };
@@ -597,7 +597,7 @@ fn place(
             .spawn((ForwardDecal, MeshMaterial3d(material.clone()), place, Visibility::default(), RenderLayers::layer(DECAL_LAYER), Decal { age: 0.0, fading: is_actor, material }, ChildOf(parent)))
             .id();
         if hit.splatter && st.splatters_placed == 0 {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "decals: {} splatters blood ({}) on the world behind a shot actor at ({:.0}, {:.0}, {:.0}), facing ({:.2}, {:.2}, {:.2}): side {side:.0}, front fade {WORLD_FRONT_FADE:.0}",
                 impact.edid.as_deref().unwrap_or("?"),
                 set.edid.as_deref().unwrap_or("?"),
@@ -611,7 +611,7 @@ fn place(
         }
         st.splatters_placed += u32::from(hit.splatter);
         if !hit.splatter && st.reported.insert(hit.impact) {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "decals: {} leaves {} ({}) on {}: side {side:.0} of {:.0}-{:.0}, depth {:.0}",
                 impact.edid.as_deref().unwrap_or("?"),
                 set.edid.as_deref().unwrap_or("?"),
@@ -714,22 +714,22 @@ fn report(mut exit: MessageReader<AppExit>, st: Res<Decals>, cfg: Option<Res<Dec
     let limit = cfg.as_deref().map_or(MAX_DECALS, |c| c.world_limit);
     let ceiling = hard_ceiling(limit);
     if exit_seen && st.placed + st.near_another + st.no_body + st.no_cell > 0 {
-        info!(
+        crate::__nvf_fast_log_info!(
             "decals summary: {} placed ({} on actors), at most {} alive (limit {limit}, ceiling {ceiling}), {} still alive; {} within the placement radius of another, {} over the {MAX_DECALS_PER_FRAME} a frame, {} on actors without a skeleton drawn, {} outside the drawn cells; {} removed at the ceiling, {} faded out after {DECAL_LIFETIME} s, {} gone with their cell or actor",
             st.placed, st.on_actors, st.peak, st.live.len(), st.near_another, st.over_frame_cap, st.no_body, st.no_cell, st.over_cap, st.faded, st.unloaded
         );
     }
     if exit_seen && st.off_body + st.actor_limit > 0 {
-        info!(
+        crate::__nvf_fast_log_info!(
             "decals: on actors, {} hits whose line met no drawn shape left none, {} were left out by the actor limits ({MAX_PER_ACTOR} alive, one each {ACTOR_GAP} s)",
             st.off_body, st.actor_limit
         );
     }
     if exit_seen && st.splatters > 0 {
-        info!("decals: blood on the world behind shot actors: {} splatters sent, {} placed", st.splatters, st.splatters_placed);
+        crate::__nvf_fast_log_info!("decals: blood on the world behind shot actors: {} splatters sent, {} placed", st.splatters, st.splatters_placed);
     }
     if exit_seen && st.no_decal > 0 {
-        info!("decals: {} hits on actors flagged No Blood Decal left none", st.no_decal);
+        crate::__nvf_fast_log_info!("decals: {} hits on actors flagged No Blood Decal left none", st.no_decal);
     }
 }
 

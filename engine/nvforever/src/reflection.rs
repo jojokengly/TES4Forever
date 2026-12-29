@@ -896,19 +896,19 @@ fn update_reflection_with_readback(
     if camera.is_active != height.is_some() {
         camera.is_active = height.is_some();
         match (height, seen) {
-            (Some(_), Some(SeenWater::Cell(c))) => info!("water reflection: on (the water of cell {},{} on screen)", c.0, c.1),
-            (Some(_), Some(SeenWater::Placed(r))) => info!("water reflection: on (placed water {r:08X} on screen)"),
-            (Some(_), Some(SeenWater::Synthetic)) => info!("water reflection: on (benchmark pool on screen)"),
+            (Some(_), Some(SeenWater::Cell(c))) => crate::__nvf_fast_log_info!("water reflection: on (the water of cell {},{} on screen)", c.0, c.1),
+            (Some(_), Some(SeenWater::Placed(r))) => crate::__nvf_fast_log_info!("water reflection: on (placed water {r:08X} on screen)"),
+            (Some(_), Some(SeenWater::Synthetic)) => crate::__nvf_fast_log_info!("water reflection: on (benchmark pool on screen)"),
             (Some(_), None) => {}
-            (None, _) if !mirror => info!("water reflection: off (mirrored water switched off)"),
-            (None, _) if !water_drawn => info!("water reflection: off (water hidden)"),
-            (None, _) if under => info!("water reflection: off (camera under water)"),
-            (None, _) if gpu == GpuWater::Hidden => info!(
+            (None, _) if !mirror => crate::__nvf_fast_log_info!("water reflection: off (mirrored water switched off)"),
+            (None, _) if !water_drawn => crate::__nvf_fast_log_info!("water reflection: off (water hidden)"),
+            (None, _) if under => crate::__nvf_fast_log_info!("water reflection: off (camera under water)"),
+            (None, _) if gpu == GpuWater::Hidden => crate::__nvf_fast_log_info!(
                 "water reflection: off (no water pixels sampled for {GPU_HIDDEN_HOLD} s)"
             ),
-            (None, _) if near_water.is_some() && !same_plane => info!("water reflection: off (plane changed)"),
-            (None, _) if near_water.is_some() => info!("water reflection: off (out of view for {KEEP_UNSEEN} s)"),
-            (None, _) => info!("water reflection: off (no eligible plane)"),
+            (None, _) if near_water.is_some() && !same_plane => crate::__nvf_fast_log_info!("water reflection: off (plane changed)"),
+            (None, _) if near_water.is_some() => crate::__nvf_fast_log_info!("water reflection: off (out of view for {KEEP_UNSEEN} s)"),
+            (None, _) => crate::__nvf_fast_log_info!("water reflection: off (no eligible plane)"),
         }
     }
     let (Some(h), Some((_, main_gt, Projection::Perspective(p), main_fog))) = (height, main) else { return };

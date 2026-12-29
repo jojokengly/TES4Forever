@@ -301,7 +301,7 @@ impl Plugin for CreatorPlugin {
     fn build(&self, app: &mut App) {
         let aid = match std::env::var("NVF_PLAY_TEST_CREATOR") {
             Ok(v) => parse_aid(&v).unwrap_or_else(|e| {
-                warn!("NVF_PLAY_TEST_CREATOR: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_CREATOR: {e}");
                 Vec::new()
             }),
             Err(_) => Vec::new(),
@@ -327,14 +327,14 @@ impl Plugin for CreatorPlugin {
 /// What the creator has to offer, once (smoke tests read it).
 fn say_data(data: Option<Res<CreatorData>>) {
     match data {
-        Some(d) => info!(
+        Some(d) => crate::__nvf_fast_log_info!(
             "creator: data: {} races, {} sliders, {} authored faces{}",
             d.0.catalogue.races.len(),
             d.0.sliders[0].len(),
             d.0.catalogue.faces.len(),
             d.0.ctl_problem.as_deref().map_or(String::new(), |p| format!(" ({p})"))
         ),
-        None => info!("creator: no data; the race menu stays the placeholder"),
+        None => crate::__nvf_fast_log_info!("creator: no data; the race menu stays the placeholder"),
     }
 }
 
@@ -363,7 +363,10 @@ fn sync(
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     world: Option<Res<crate::PlayWorld>>,
 ) {
-    let open = script.as_deref().and_then(crate::chargen::open_code) == Some(menus::RACE) && data.is_some();
+    // TES4 renders its own race panel and owns the confirmation callback.
+    let open = !nvf_assets::data::oblivion_game()
+        && script.as_deref().and_then(crate::chargen::open_code) == Some(menus::RACE)
+        && data.is_some();
     if open == st.model.is_some() {
         return;
     }
@@ -375,7 +378,7 @@ fn sync(
         st.touch.clear();
         st.dirty = true;
         control.portrait = None;
-        info!("creator: closed");
+        crate::__nvf_fast_log_info!("creator: closed");
         return;
     }
     let (Some(data), Some(script)) = (data, script) else { return };
@@ -389,7 +392,7 @@ fn sync(
         Some(fnv_actor::Look { race: r.id, female: false, hair: r.default_hair[0], hair_color: None, eyes: r.eyes[0].first().map(|e| e.id), head_parts: Vec::new(), facegen: fnv_actor::creator::full(&FaceGen::default()) })
     });
     let Some(start) = start else {
-        warn!("creator: no race to start from; the placeholder stays");
+        crate::__nvf_fast_log_warn!("creator: no race to start from; the placeholder stays");
         return;
     };
     let kind = rt.game.race_menu;
@@ -400,21 +403,21 @@ fn sync(
     let home_root = st.home_root_override.clone().or_else(fnv_install::EngineHome::default_root);
     m.attach_presets(home_root, plugins);
     if let Some(p) = &data.0.ctl_problem {
-        warn!("creator: {p}; no sliders");
+        crate::__nvf_fast_log_warn!("creator: {p}; no sliders");
     }
-    info!("creator: open on {} ({} sliders, {} races, {} beards, {} starting faces)", m.caption(), m.sliders().len(), data.0.catalogue.races.len(), data.0.catalogue.facial_hair.len(), data.0.catalogue.presets(m.look.race, m.look.female).len());
+    crate::__nvf_fast_log_info!("creator: open on {} ({} sliders, {} races, {} beards, {} starting faces)", m.caption(), m.sliders().len(), data.0.catalogue.races.len(), data.0.catalogue.facial_hair.len(), data.0.catalogue.presets(m.look.race, m.look.female).len());
     match kind {
-        model::RaceMenu::Barber => info!("creator: as the barber (ShowBarberMenu): the hair, its colour and the beard only"),
-        model::RaceMenu::Surgeon => info!("creator: as the plastic surgeon (ShowPlasticSurgeonMenu): the face, eyes and brows only"),
+        model::RaceMenu::Barber => crate::__nvf_fast_log_info!("creator: as the barber (ShowBarberMenu): the hair, its colour and the beard only"),
+        model::RaceMenu::Surgeon => crate::__nvf_fast_log_info!("creator: as the plastic surgeon (ShowPlasticSurgeonMenu): the face, eyes and brows only"),
         model::RaceMenu::Creator => {}
     }
     let c = m.camera();
     let what = if kind == model::RaceMenu::Barber { "the hair" } else { "the face" };
-    info!("creator: camera on opening: {:.0} units away, looking {:.0} under the eye ({what})", c.distance, c.drop);
+    crate::__nvf_fast_log_info!("creator: camera on opening: {:.0} units away, looking {:.0} under the eye ({what})", c.distance, c.drop);
     control.portrait = Some(c);
     st.studio = rt.game.race_menu_studio;
     if st.studio {
-        info!("creator: in the studio (the gene projector)");
+        crate::__nvf_fast_log_info!("creator: in the studio (the gene projector)");
     }
     st.written = Some(m.look.clone());
     st.model = Some(m);
@@ -478,7 +481,7 @@ fn input(
     let now = time.world_secs();
     while aid.0.first().is_some_and(|(t, _)| now.is_some_and(|now| *t <= now)) {
         let (_, op) = aid.0.remove(0);
-        info!("test aid: creator {op:?}");
+        crate::__nvf_fast_log_info!("test aid: creator {op:?}");
         ops.push((op, "test aid NVF_PLAY_TEST_CREATOR"));
     }
     use KeyCode::*;
@@ -889,7 +892,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
                 _ => m.view = model::View { turn: 0.0, ..model::View::default() },
             }
             let c = m.camera();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "creator: camera ({how}): turned {:.0}°, tilted {:.0}°, {:.0} units away, looking {:.0} under the eye, panned ({:.0}, {:.0})",
                 c.yaw.to_degrees(),
                 c.pitch.to_degrees(),
@@ -1011,11 +1014,11 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
             m.select_row(i);
             match m.save_custom_preset() {
                 Ok(overwrote) => {
-                    info!("creator: {} preset {:?} ({how})", if overwrote { "overwrote" } else { "saved" }, m.preset_name);
+                    crate::__nvf_fast_log_info!("creator: {} preset {:?} ({how})", if overwrote { "overwrote" } else { "saved" }, m.preset_name);
                     event = Some(UiEvent::Picked);
                 }
                 Err(why) => {
-                    warn!("creator: save preset refused ({how}): {why}");
+                    crate::__nvf_fast_log_warn!("creator: save preset refused ({how}): {why}");
                     event = Some(UiEvent::Refused);
                 }
             }
@@ -1024,11 +1027,11 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
             m.select_row(i);
             match m.load_selected_custom_preset() {
                 Ok(warnings) => {
-                    info!("creator: loaded preset {:?} ({how}, {} notice(s)): {}", m.preset_name, warnings.len(), describe(m));
+                    crate::__nvf_fast_log_info!("creator: loaded preset {:?} ({how}, {} notice(s)): {}", m.preset_name, warnings.len(), describe(m));
                     event = Some(UiEvent::Picked);
                 }
                 Err(why) => {
-                    warn!("creator: load preset refused ({how}): {why}");
+                    crate::__nvf_fast_log_warn!("creator: load preset refused ({how}): {why}");
                     event = Some(UiEvent::Refused);
                 }
             }
@@ -1036,7 +1039,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         Op::ArmDeleteCustomPreset(i) => {
             m.select_row(i);
             if m.arm_delete_selected_custom_preset() {
-                info!("creator: armed delete preset {:?} ({how})", m.confirm_delete);
+                crate::__nvf_fast_log_info!("creator: armed delete preset {:?} ({how})", m.confirm_delete);
                 event = Some(UiEvent::Focus);
             } else {
                 event = Some(UiEvent::Refused);
@@ -1044,7 +1047,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         }
         Op::CancelDeleteCustomPreset => {
             if m.cancel_delete_custom_preset() {
-                info!("creator: cancelled delete preset ({how})");
+                crate::__nvf_fast_log_info!("creator: cancelled delete preset ({how})");
                 event = Some(UiEvent::Focus);
             }
         }
@@ -1055,11 +1058,11 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
             } else {
                 match m.delete_selected_custom_preset() {
                     Ok(name) => {
-                        info!("creator: deleted preset {name:?} ({how})");
+                        crate::__nvf_fast_log_info!("creator: deleted preset {name:?} ({how})");
                         event = Some(UiEvent::Reset);
                     }
                     Err(why) => {
-                        warn!("creator: delete preset refused ({how}): {why}");
+                        crate::__nvf_fast_log_warn!("creator: delete preset refused ({how}): {why}");
                         event = Some(UiEvent::Refused);
                     }
                 }
@@ -1068,12 +1071,12 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         Op::Act(Action::Randomise) => {
             let mut rng = <rand_chacha::ChaCha8Rng as rand_core::SeedableRng>::seed_from_u64(fastrand_seed());
             m.randomise(&mut rng);
-            info!("creator: randomised ({how}): {}", describe(m));
+            crate::__nvf_fast_log_info!("creator: randomised ({how}): {}", describe(m));
             event = Some(UiEvent::Picked);
         }
         Op::Act(Action::Undo) => {
             if m.undo() {
-                info!("creator: undone ({how})");
+                crate::__nvf_fast_log_info!("creator: undone ({how})");
                 event = Some(UiEvent::Reset);
             } else {
                 event = Some(UiEvent::Refused);
@@ -1081,7 +1084,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         }
         Op::Act(Action::Reset) => {
             if m.reset() {
-                info!("creator: reset ({how})");
+                crate::__nvf_fast_log_info!("creator: reset ({how})");
             }
             event = Some(UiEvent::Reset);
         }
@@ -1090,7 +1093,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
             let said = describe(m);
             let (Some(script), Some(sim)) = (script.as_deref_mut(), sim.as_deref_mut()) else { return None };
             if crate::chargen::finish(script, sim, menus::RACE, how, |g| rules::apply_look(g, look)) {
-                info!("creator: done ({how}): {said}");
+                crate::__nvf_fast_log_info!("creator: done ({how}): {said}");
                 st.answered = true;
                 st.dirty = true;
                 return Some(UiEvent::Accepted);
@@ -1099,7 +1102,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         }
         Op::Named(label, by) => {
             let Some((t, i)) = find_row(m, &label) else {
-                warn!("test aid: creator: no row {label:?}");
+                crate::__nvf_fast_log_warn!("test aid: creator: no row {label:?}");
                 return None;
             };
             m.set_tab(t);
@@ -1110,7 +1113,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
         }
         Op::SetNamed(label, f) => {
             let Some((t, i)) = find_row(m, &label) else {
-                warn!("test aid: creator: no row {label:?}");
+                crate::__nvf_fast_log_warn!("test aid: creator: no row {label:?}");
                 return None;
             };
             m.set_tab(t);
@@ -1141,7 +1144,7 @@ fn apply(st: &mut CreatorMenu, script: &mut Option<ResMut<ScriptState>>, sim: &m
                 RowView::SavePreset { label, name, .. } => format!("{label} {name}"),
             };
             if how != "drag" && how != "key held" {
-                info!("creator: {shown} ({how})");
+                crate::__nvf_fast_log_info!("creator: {shown} ({how})");
             }
         }
     }

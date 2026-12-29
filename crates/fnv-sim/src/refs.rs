@@ -17,6 +17,7 @@ use fnv_world::{RefEntry, WorldIndex};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::extract::{self, all, first, global, has_flag, int, local_fid, num, text, Issues};
 use crate::form::{FormId, FormMap};
@@ -283,8 +284,146 @@ struct SigIndex {
     persistent: HashMap<[u8; 4], Vec<FormId>>,
 }
 
+static NEXT_PLACED_REFS_ID: AtomicU64 = AtomicU64::new(1);
+static NEXT_CELL_MAP_ID: AtomicU64 = AtomicU64::new(1);
+
+#[inline]
+fn next_placed_refs_id() -> u64 {
+    NEXT_PLACED_REFS_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+#[inline]
+fn next_cell_map_id() -> u64 {
+    NEXT_CELL_MAP_ID.fetch_add(1, Ordering::Relaxed)
+}
+
+/// Ordered cell -> placed-reference membership map with automatic identity and
+/// mutation tracking so [`RefTable`] derived indexes invalidate in O(1) on any
+/// insert, removal, in-place same-length edit, or whole-map replacement.
+#[derive(Debug)]
+pub struct CellMap {
+    inner: BTreeMap<FormId, Vec<FormId>>,
+    instance_id: u64,
+    mutation_gen: u64,
+}
+
+impl Default for CellMap {
+    fn default() -> Self {
+        Self {
+            inner: BTreeMap::new(),
+            instance_id: next_cell_map_id(),
+            mutation_gen: 0,
+        }
+    }
+}
+
+impl Clone for CellMap {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            instance_id: next_cell_map_id(),
+            mutation_gen: 0,
+        }
+    }
+}
+
+impl PartialEq for CellMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+impl Eq for CellMap {}
+
+impl PartialEq<BTreeMap<FormId, Vec<FormId>>> for CellMap {
+    fn eq(&self, other: &BTreeMap<FormId, Vec<FormId>>) -> bool {
+        &self.inner == other
+    }
+}
+
+impl CellMap {
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    #[inline]
+    pub fn mutation_gen(&self) -> u64 {
+        self.mutation_gen
+    }
+}
+
+impl std::ops::Deref for CellMap {
+    type Target = BTreeMap<FormId, Vec<FormId>>;
+
+    #[inline]
+    fn deref(&self) -> &Self::Target {
+        &self.inner
+    }
+}
+
+impl std::ops::DerefMut for CellMap {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        &mut self.inner
+    }
+}
+
+impl std::ops::Index<&FormId> for CellMap {
+    type Output = Vec<FormId>;
+
+    #[inline]
+    fn index(&self, key: &FormId) -> &Self::Output {
+        &self.inner[key]
+    }
+}
+
+impl<'a> IntoIterator for &'a CellMap {
+    type Item = (&'a FormId, &'a Vec<FormId>);
+    type IntoIter = std::collections::btree_map::Iter<'a, FormId, Vec<FormId>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.inner.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut CellMap {
+    type Item = (&'a FormId, &'a mut Vec<FormId>);
+    type IntoIter = std::collections::btree_map::IterMut<'a, FormId, Vec<FormId>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
+        self.inner.iter_mut()
+    }
+}
+
+impl IntoIterator for CellMap {
+    type Item = (FormId, Vec<FormId>);
+    type IntoIter = std::collections::btree_map::IntoIter<FormId, Vec<FormId>>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.inner.into_iter()
+    }
+}
+
+impl From<BTreeMap<FormId, Vec<FormId>>> for CellMap {
+    fn from(inner: BTreeMap<FormId, Vec<FormId>>) -> Self {
+        Self {
+            inner,
+            instance_id: next_cell_map_id(),
+            mutation_gen: 0,
+        }
+    }
+}
+
+impl FromIterator<(FormId, Vec<FormId>)> for CellMap {
+    fn from_iter<T: IntoIterator<Item = (FormId, Vec<FormId>)>>(iter: T) -> Self {
+        Self::from(BTreeMap::from_iter(iter))
+    }
+}
+
 /// Ordered placement storage. The map-style accessors also support fixture edits.
-#[derive(Default)]
 pub struct PlacedRefs {
     keys: Vec<FormId>,
     entries: Vec<PlacedRef>,
@@ -292,6 +431,27 @@ pub struct PlacedRefs {
     hot: std::sync::OnceLock<Vec<PlacedHot>>,
     /// [design] Built on first use and dropped by every edit, like `hot`.
     by_sig: std::sync::OnceLock<SigIndex>,
+    /// Process-unique source identity so replacing `RefTable.refs` with another
+    /// `PlacedRefs` (even one with equal length and equal `mutation_gen`) always
+    /// invalidates derived indexes in O(1).
+    instance_id: u64,
+    /// Monotonic edit counter bumped on every `get_mut`, `insert`, or `remove` so
+    /// [`RefTable`] derived indexes invalidate automatically without manual flags.
+    mutation_gen: u64,
+}
+
+impl Default for PlacedRefs {
+    fn default() -> Self {
+        Self {
+            keys: Vec::new(),
+            entries: Vec::new(),
+            index: FormMap::default(),
+            hot: std::sync::OnceLock::new(),
+            by_sig: std::sync::OnceLock::new(),
+            instance_id: next_placed_refs_id(),
+            mutation_gen: 0,
+        }
+    }
 }
 
 impl Clone for PlacedRefs {
@@ -302,6 +462,8 @@ impl Clone for PlacedRefs {
             index: self.index.clone(),
             hot: std::sync::OnceLock::new(),
             by_sig: std::sync::OnceLock::new(),
+            instance_id: next_placed_refs_id(),
+            mutation_gen: self.mutation_gen,
         }
     }
 }
@@ -338,10 +500,21 @@ impl PlacedRefs {
         Some(&self.entries[*self.index.get(id)? as usize])
     }
 
+    #[inline]
+    pub fn instance_id(&self) -> u64 {
+        self.instance_id
+    }
+
+    #[inline]
+    pub fn mutation_gen(&self) -> u64 {
+        self.mutation_gen
+    }
+
     pub fn get_mut(&mut self, id: &FormId) -> Option<&mut PlacedRef> {
         let slot = *self.index.get(id)? as usize;
         self.hot.take();
         self.by_sig.take();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         Some(&mut self.entries[slot])
     }
 
@@ -386,6 +559,7 @@ impl PlacedRefs {
         }
         self.hot.take();
         self.by_sig.take();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         let slot = if self.keys.last().is_none_or(|&last| last < id) {
             self.keys.len()
         } else {
@@ -401,6 +575,7 @@ impl PlacedRefs {
         let slot = self.index.remove(id)? as usize;
         self.hot.take();
         self.by_sig.take();
+        self.mutation_gen = self.mutation_gen.wrapping_add(1);
         self.keys.remove(slot);
         let value = self.entries.remove(slot);
         self.reindex_from(slot);
@@ -471,7 +646,22 @@ pub struct RefTable {
     /// Lower-case Editor ID -> reference.
     pub edids: HashMap<String, FormId>,
     /// References by cell, in FormID order.
-    pub by_cell: BTreeMap<FormId, Vec<FormId>>,
+    pub by_cell: CellMap,
+    /// Placed `ACHR`/`ACRE` actor references in FormID order (populated by [`RefTable::from_index`]).
+    /// Guarded by `indexed_snapshot` so direct mutations or replacements on `refs` or `by_cell`
+    /// invalidate automatically in O(1).
+    actor_refs: Vec<FormId>,
+    /// Placed `ACHR`/`ACRE` actor references grouped by cell in FormID order
+    /// (populated by [`RefTable::from_index`]).
+    actors_by_cell: HashMap<FormId, Vec<FormId>>,
+    /// Winning XTEL candidates in an interior cell or exterior worldspace.
+    /// Only static membership is indexed. Live access is actor-specific.
+    pub teleport_refs: HashMap<FormId, Vec<FormId>>,
+    /// `(refs.instance_id(), refs.mutation_gen(), by_cell.instance_id(), by_cell.mutation_gen())`
+    /// captured at the end of [`RefTable::from_index`]. Any subsequent `refs` or `by_cell`
+    /// mutation, in-place same-length edit, or whole-collection replacement invalidates
+    /// derived indexes automatically in O(1) without requiring manual flags.
+    indexed_snapshot: Option<(u64, u64, u64, u64)>,
     /// Lower-case cell Editor ID -> cell.
     pub cell_edids: HashMap<String, FormId>,
     /// Cells that belong to a worldspace (exterior cells and the persistent cell).
@@ -645,8 +835,17 @@ impl RefTable {
                 if let Some(e) = &pr.edid {
                     t.edids.insert(e.to_ascii_lowercase(), pr.id);
                 }
+                if matches!(&pr.sig, b"ACHR" | b"ACRE") {
+                    t.actor_refs.push(pr.id);
+                }
                 if let Some(c) = pr.cell {
                     t.by_cell.entry(c).or_default().push(pr.id);
+                    if matches!(&pr.sig, b"ACHR" | b"ACRE") {
+                        t.actors_by_cell.entry(c).or_default().push(pr.id);
+                    }
+                    if pr.teleport.is_some() {
+                        t.teleport_refs.entry(c).or_default().push(pr.id);
+                    }
                 }
                 if let Some(m) = pr.merchant_container {
                     t.merchant_containers.entry(m).or_default().push(pr.id);
@@ -657,8 +856,64 @@ impl RefTable {
                 t.refs.insert(pr.id, pr);
             }
         }
+        // Preserve portal search order: persistent cell first, then the
+        // world's grid order, then FormID within each cell. Keep cell lists
+        // too, for local queries. Cell and world FormIDs are distinct.
+        for (&world, grid) in &t.world_grid {
+            let doors: Vec<_> = t.world_persistent.get(&world).into_iter()
+                .chain(grid.values())
+                .flat_map(|cell| t.teleport_refs.get(cell).into_iter().flatten().copied())
+                .collect();
+            if !doors.is_empty() {
+                t.teleport_refs.insert(world, doors);
+            }
+        }
         t.refs.hot_rows();
+        t.indexed_snapshot = Some((
+            t.refs.instance_id(),
+            t.refs.mutation_gen(),
+            t.by_cell.instance_id(),
+            t.by_cell.mutation_gen(),
+        ));
         t
+    }
+
+    /// Whether derived indexes (`actor_refs`, `actors_by_cell`, `teleport_refs`) are
+    /// still guaranteed current with `self.refs` and `self.by_cell`. Automatically
+    /// becomes `false` in O(1) on any `refs` edit/replacement or any `by_cell`
+    /// edit/replacement (including equal-size swaps).
+    #[inline]
+    pub fn indexes_current(&self) -> bool {
+        self.indexed_snapshot
+            == Some((
+                self.refs.instance_id(),
+                self.refs.mutation_gen(),
+                self.by_cell.instance_id(),
+                self.by_cell.mutation_gen(),
+            ))
+    }
+
+    /// Placed `ACHR`/`ACRE` references in FormID order when derived indexes are current.
+    #[inline]
+    pub fn actor_refs(&self) -> Option<&[FormId]> {
+        self.indexes_current().then_some(self.actor_refs.as_slice())
+    }
+
+    /// Placed `ACHR`/`ACRE` references in `cell` in FormID order when derived indexes
+    /// are current.
+    #[inline]
+    pub fn actors_in_cell(&self, cell: FormId) -> Option<&[FormId]> {
+        self.indexes_current().then(|| {
+            self.actors_by_cell
+                .get(&cell)
+                .map_or(&[][..], Vec::as_slice)
+        })
+    }
+
+    /// Derived `teleport_refs` map when guaranteed current with `self.refs` and `self.by_cell`.
+    #[inline]
+    pub fn indexed_teleport_refs(&self) -> Option<&HashMap<FormId, Vec<FormId>>> {
+        self.indexes_current().then_some(&self.teleport_refs)
     }
 
     /// The exterior cell at `pos` in the worldspace that `cell` belongs to, if `cell` is
@@ -1069,5 +1324,123 @@ mod tests {
         assert_eq!((link(9).kind, link(9).mutual), (LinkKind::InteriorExterior, false));
         assert!(t.door_link(FormId(10)).is_none());
         assert!(link(1).kind.has_interior() && link(3).kind.has_interior() && !link(5).kind.has_interior() && !link(7).kind.has_interior());
+    }
+
+    /// T131 Cycle-3 M2 regression: equal-size `PlacedRefs` replacement (identical IDs and
+    /// `mutation_gen`, changing `ACHR` to `REFR`), same-length in-place `by_cell` edits,
+    /// whole `by_cell` replacement, and clean `get_mut` alone MUST all invalidate
+    /// `indexes_current()` in O(1) without touching any manual flag.
+    #[test]
+    fn t131_c3_m2_equal_size_replacement_and_raw_by_cell_edits_invalidate_indexes() {
+        let sub = |sig: &[u8; 4], data: &[u8]| {
+            let mut v = sig.to_vec();
+            v.extend((data.len() as u16).to_le_bytes());
+            v.extend(data);
+            v
+        };
+        let rec = |sig: &[u8; 4], id: u32, body: &[u8]| {
+            let mut v = sig.to_vec();
+            v.extend((body.len() as u32).to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(id.to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(body);
+            v
+        };
+        let group = |label: [u8; 4], ty: u32, body: &[u8]| {
+            let mut v = b"GRUP".to_vec();
+            v.extend(((body.len() + 20) as u32).to_le_bytes());
+            v.extend(label);
+            v.extend(ty.to_le_bytes());
+            v.extend([0u8; 4]);
+            v.extend(body);
+            v
+        };
+        let cell_id = 0xE510u32;
+        let ref_a = 0xE520u32;
+        let ref_b = 0xE521u32;
+        let base_npc = 0xE530u32;
+        let base_stat = 0xE531u32;
+
+        let build_table = |sig_a: &[u8; 4], base_a: u32| -> RefTable {
+            let h = sub(
+                b"HEDR",
+                &[1f32.to_le_bytes(), 1u32.to_le_bytes(), 4096u32.to_le_bytes()].concat(),
+            );
+            let mut bytes = rec(b"TES4", 0, &h);
+            bytes[8] = 1;
+            bytes.extend(group(*b"NPC_", 0, &rec(b"NPC_", base_npc, &sub(b"EDID", b"T131M2Npc\0"))));
+            bytes.extend(group(*b"STAT", 0, &rec(b"STAT", base_stat, &sub(b"EDID", b"T131M2Stat\0"))));
+            let zpos = [0f32; 6].iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<_>>();
+            let refs_chunk = [
+                rec(sig_a, ref_a, &[sub(b"NAME", &base_a.to_le_bytes()), sub(b"DATA", &zpos)].concat()),
+                rec(b"REFR", ref_b, &[sub(b"NAME", &base_stat.to_le_bytes()), sub(b"DATA", &zpos)].concat()),
+            ]
+            .concat();
+            let cell = [
+                rec(b"CELL", cell_id, &[sub(b"EDID", b"T131M2Cell\0"), sub(b"DATA", &[1])].concat()),
+                group(cell_id.to_le_bytes(), 6, &group(cell_id.to_le_bytes(), 9, &refs_chunk)),
+            ]
+            .concat();
+            bytes.extend(group(*b"CELL", 0, &cell));
+            let plugins = [fnv_esm::Plugin::parse(&bytes, "T131M2.esm".into()).unwrap()];
+            let lo = LoadOrder::new(&plugins).unwrap();
+            let schema = Schema::load_dir(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion"),
+            )
+            .unwrap();
+            RefTable::build(&lo, &schema)
+        };
+
+        // 1. Equal-size `PlacedRefs` replacement with IDENTICAL `mutation_gen` and `by_cell`,
+        //    changing `ref_a` from `ACHR` to `REFR`.
+        let mut t_actor = build_table(b"ACHR", base_npc);
+        let t_static = build_table(b"REFR", base_stat);
+        assert!(t_actor.indexes_current());
+        assert_eq!(t_actor.refs.mutation_gen(), t_static.refs.mutation_gen());
+        assert_eq!(t_actor.by_cell, t_static.by_cell);
+        assert_eq!(t_actor.actor_refs(), Some(&[FormId(ref_a)][..]));
+        assert_eq!(t_actor.actors_in_cell(FormId(cell_id)), Some(&[FormId(ref_a)][..]));
+        // Replace `refs` wholesale: `instance_id` differs, so derived indexes MUST invalidate!
+        t_actor.refs = t_static.refs;
+        assert!(!t_actor.indexes_current(), "equal-size PlacedRefs replacement must invalidate indexes");
+        assert!(t_actor.actor_refs().is_none());
+        assert!(t_actor.actors_in_cell(FormId(cell_id)).is_none());
+        assert!(t_actor.indexed_teleport_refs().is_none());
+        assert_eq!(t_actor.refs.get(&FormId(ref_a)).unwrap().sig, *b"REFR");
+
+        // 2. Same-length in-place `by_cell` edit (swapping an actor ID for a non-actor ID
+        //    without changing `by_cell.len()` or `by_cell[&cell_id].len()` or touching `refs`).
+        let mut t_swap = build_table(b"ACHR", base_npc);
+        assert!(t_swap.indexes_current());
+        let len_before = t_swap.by_cell[&FormId(cell_id)].len();
+        t_swap.by_cell.get_mut(&FormId(cell_id)).unwrap()[0] = FormId(ref_b);
+        assert_eq!(t_swap.by_cell[&FormId(cell_id)].len(), len_before);
+        assert!(!t_swap.indexes_current(), "same-length in-place by_cell edit must invalidate indexes");
+        assert!(t_swap.actors_in_cell(FormId(cell_id)).is_none());
+        assert!(t_swap.actor_refs().is_none());
+
+        // 3. Whole `by_cell` replacement with an independently constructed `CellMap` of identical shape.
+        let mut t_cell_replace = build_table(b"ACHR", base_npc);
+        assert!(t_cell_replace.indexes_current());
+        let other_cells: CellMap = [(FormId(cell_id), vec![FormId(ref_b), FormId(ref_b)])]
+            .into_iter()
+            .collect();
+        t_cell_replace.by_cell = other_cells;
+        assert!(!t_cell_replace.indexes_current(), "whole CellMap replacement must invalidate indexes");
+        assert!(t_cell_replace.actors_in_cell(FormId(cell_id)).is_none());
+
+        // 4. Clean `refs.get_mut` alone (no prior `insert` or `by_cell` edit).
+        let mut t_get_mut = build_table(b"ACHR", base_npc);
+        assert!(t_get_mut.indexes_current());
+        t_get_mut.refs.get_mut(&FormId(ref_a)).unwrap().sig = *b"REFR";
+        assert!(!t_get_mut.indexes_current(), "clean get_mut alone must invalidate indexes");
+        assert!(t_get_mut.actors_in_cell(FormId(cell_id)).is_none());
+
+        // 5. Cloning and assigning back `refs.clone()` or `by_cell.clone()` also invalidates.
+        let mut t_clone = build_table(b"ACHR", base_npc);
+        let cloned_refs = t_clone.refs.clone();
+        t_clone.refs = cloned_refs;
+        assert!(!t_clone.indexes_current(), "cloned PlacedRefs assignment must invalidate indexes");
     }
 }

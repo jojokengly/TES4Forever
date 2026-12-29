@@ -79,7 +79,7 @@ fn keys(
         return;
     };
     let (amount, _) = *st.open.get_or_insert_with(|| {
-        info!("script: quantity menu open, {initial} of up to {most}");
+        crate::__nvf_fast_log_info!("script: quantity menu open, {initial} of up to {most}");
         (initial, most)
     });
     let mut to = amount;
@@ -121,7 +121,7 @@ fn keys(
         None
     };
     if let Some(amount) = done {
-        info!("script: quantity menu {}", amount.map_or("cancelled".to_string(), |n| format!("done, {n}")));
+        crate::__nvf_fast_log_info!("script: quantity menu {}", amount.map_or("cancelled".to_string(), |n| format!("done, {n}")));
         crate::script::with_world(rt, &mut sim, |rt| rt.game.finish_quantity(amount));
         st.open = None;
     }

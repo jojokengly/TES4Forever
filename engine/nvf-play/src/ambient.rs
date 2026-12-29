@@ -239,7 +239,7 @@ fn start_loop(
     let crate::file_bytes::Got::Ready(bytes) = amb.files.fetch(&path, vfs, "ambient") else { return None };
     let bytes = bytes?;
     let Some((music, level)) = LayeredMusic::single(bytes, true) else {
-        warn!("ambient: {name}: {path}: not decoded");
+        crate::__nvf_fast_log_warn!("ambient: {name}: {path}: not decoded");
         amb.files.mark_broken(path);
         return None;
     };
@@ -250,7 +250,7 @@ fn start_loop(
     } else {
         music
     };
-    debug!("ambient: {name} {path} loops");
+    crate::__nvf_fast_log_debug!("ambient: {name} {path} loops");
     let speed = (1.0 + s.frequency_adjust_percent / 100.0).clamp(0.25, 4.0);
     let playback = PlaybackSettings::DESPAWN.with_speed(speed);
     let entity = match &pan {
@@ -354,15 +354,15 @@ fn play(
     };
     if amb.held_why != held_why {
         match held_why {
-            Some(why) => info!("ambient: world sounds held ({why}, {} loops)", amb.loops.len()),
-            None => info!("ambient: world sounds go on ({} loops)", amb.loops.len()),
+            Some(why) => crate::__nvf_fast_log_info!("ambient: world sounds held ({why}, {} loops)", amb.loops.len()),
+            None => crate::__nvf_fast_log_info!("ambient: world sounds go on ({} loops)", amb.loops.len()),
         }
         amb.held_why = held_why;
     }
     let under_film = film_keeps == Some(true) && held_why.is_none();
     if under_film != amb.under_film {
         if under_film {
-            info!("ambient: world sounds go on under the film (PlayBink muteAudio 0, {} loops)", amb.loops.len());
+            crate::__nvf_fast_log_info!("ambient: world sounds go on under the film (PlayBink muteAudio 0, {} loops)", amb.loops.len());
         }
         amb.under_film = under_film;
     }
@@ -447,7 +447,7 @@ fn play(
             continue;
         }
         if m.source && amb.sources_heard.insert(m.key) {
-            debug!("ambient: source {:X} sounds {} at {:?}", m.key, s.edid.as_deref().unwrap_or("?"), m.at);
+            crate::__nvf_fast_log_debug!("ambient: source {:X} sounds {} at {:?}", m.key, s.edid.as_deref().unwrap_or("?"), m.at);
         }
         if s.has("Loop") || m.looping {
             // Under water a sound so flagged is held silent (audio.md §15.2).
@@ -636,7 +636,7 @@ fn region_sounds(
             let all: Vec<u32> = space.into_iter().chain(audio::cell_regions_merged(d.lo, d.schema, cell, d.index.merge_region_lists)).collect();
             let mut with: Vec<u32> = all.iter().copied().filter(|r| places.forms.region_sounds.contains_key(r)).collect();
             with.dedup();
-            debug!("ambient: cell {cell:08X}: regions {:08X?}, with sounds {:08X?}", all, with);
+            crate::__nvf_fast_log_debug!("ambient: cell {cell:08X}: regions {:08X?}, with sounds {:08X?}", all, with);
             with
         })
         .clone();
@@ -663,7 +663,7 @@ fn region_sounds(
             let d = r.min_distance.max(100.0) + rng.next_f32() * (r.max_distance * 0.5 - r.min_distance).max(0.0);
             [eye[0] + a.cos() * d, eye[1] + a.sin() * d, eye[2]]
         });
-        debug!("ambient: region sound {} ({:.0}%){}", rec.and_then(|r| r.edid.as_deref()).unwrap_or("?"), s.chance, if at.is_some() { " about the listener" } else { " at the listener" });
+        crate::__nvf_fast_log_debug!("ambient: region sound {} ({:.0}%){}", rec.and_then(|r| r.edid.as_deref()).unwrap_or("?"), s.chance, if at.is_some() { " about the listener" } else { " at the listener" });
         out.write(crate::sfx::PlaySound { sound: FormId(s.sound), at });
         amb.region_played += 1;
         break;
@@ -672,7 +672,7 @@ fn region_sounds(
 
 fn report(mut exit: MessageReader<AppExit>, amb: Res<Ambient>) {
     if exit.read().last().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "ambient summary: {} placed loops started, {} random sounds played, {} background loops started; things that sound (objects, creatures, water, weapons, effects): {} heard, {} loops started, {} random sounds played; {} loops started at a random position; {} region sounds played",
             amb.loops_started,
             amb.random_played,

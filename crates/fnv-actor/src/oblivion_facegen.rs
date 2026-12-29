@@ -70,6 +70,13 @@ pub fn oblivion_age_bracket(age_years: f32) -> u8 {
 /// Estimates an Oblivion actor's age in years from combined FaceGen coefficients (`fg`)
 /// and the FaceGen `si.ctl` age control (`ctl_age`), falling back cleanly to `30.0`
 /// for neutral/absent data.
+///
+/// The `.ctl` age control is a linear functional of the face coefficients: value =
+/// `offset + dot(dir, coeffs)` [documented: FaceGen SDK manual, "File Formats", CTL —
+/// matching [`crate::facegen::OffsetControl`] linear projection]. The result is used
+/// directly, without normalizing by `|dir|^2`. A control whose direction is all zero (or
+/// non-finite) carries no age information and is ignored; if neither the shape nor the
+/// texture part is usable the estimate falls back to `30.0` [design].
 pub fn estimate_oblivion_face_age(
     fg: Option<&FaceGen>,
     ctl_age: Option<&crate::facegen::OffsetControl>,
@@ -83,17 +90,19 @@ pub fn estimate_oblivion_face_age(
             if n == 0 {
                 return None;
             }
-            let mut norm2 = 0.0f64;
+            let mut has_dir = false;
             let mut dot = 0.0f64;
             for i in 0..n {
                 let d = f64::from(dir[i]);
                 let c = sanitize_f64(coeffs[i]);
                 if d.is_finite() {
-                    norm2 += d * d;
+                    if d.abs() > 1e-9 {
+                        has_dir = true;
+                    }
                     dot += d * c;
                 }
             }
-            (norm2 > 1e-12).then(|| f64::from(offset) + dot / norm2)
+            has_dir.then(|| f64::from(offset) + dot)
         };
         let s = project(&ctl.shape, &fg.fggs, ctl.shape_offset);
         let t = project(&ctl.texture, &fg.fgts, ctl.texture_offset);
@@ -107,6 +116,27 @@ pub fn estimate_oblivion_face_age(
         }
     }
     30.0
+}
+
+/// Strip a trailing ASCII `<f|m><10|20|30|40|50|60>` suffix on a valid UTF-8 char
+/// boundary so accented or multibyte asset paths never panic (`B135`).
+fn strip_age_sex_suffix(stem: &str) -> &str {
+    let bytes = stem.as_bytes();
+    if bytes.len() < 3 {
+        return stem;
+    }
+    let cut = bytes.len() - 3;
+    if !stem.is_char_boundary(cut) {
+        return stem;
+    }
+    let b = &bytes[cut..];
+    let is_sex = matches!(b[0].to_ascii_lowercase(), b'f' | b'm');
+    let is_age = matches!(&b[1..], b"10" | b"20" | b"30" | b"40" | b"50" | b"60");
+    if is_sex && is_age {
+        &stem[..cut]
+    } else {
+        stem
+    }
 }
 
 /// Resolves Oblivion's sex + age face diffuse & normal maps (`B34`/`B46`).
@@ -133,20 +163,9 @@ pub fn resolve_oblivion_face_texture(
         .strip_suffix(".dds")
         .or_else(|| norm.strip_suffix(".DDS"))
         .unwrap_or(&norm);
-    // Strip any already-suffixed `<f|m><10|20|30|40|50|60>` so we always return the base skin diffuse.
-    let base_stem = if stem.len() >= 3 {
-        let tail = &stem[stem.len() - 3..];
-        let b = tail.as_bytes();
-        let is_sex = matches!(b[0].to_ascii_lowercase(), b'f' | b'm');
-        let is_age = matches!(&b[1..], b"10" | b"20" | b"30" | b"40" | b"50" | b"60");
-        if is_sex && is_age {
-            &stem[..stem.len() - 3]
-        } else {
-            stem
-        }
-    } else {
-        stem
-    };
+    // Strip any already-suffixed `<f|m><10|20|30|40|50|60>` safely on UTF-8 char
+    // boundaries so accented or multibyte asset paths never panic (`B135`).
+    let base_stem = strip_age_sex_suffix(stem);
     let age_normal = format!("{base_stem}{sex_ch}{bracket}_n.dds");
     let clean_base = if norm.to_ascii_lowercase().ends_with(".dds") {
         format!("{base_stem}.dds")
@@ -180,7 +199,7 @@ pub enum HairTintMode {
     /// Existing FNV path: unclamped `2.0 * channel / 255.0` in sRGB space before
     /// converting to linear (`engine/nvforever/src/actors.rs`).
     FnvUnclampedLegacy,
-    /// Oblivion path: normalized `channel / 255.0` strictly clamped to `[0.0, 1.0]`
+    /// Oblivion path: `2.0 * channel / 255.0` (2x modulate) capped to `[0.0, 1.85]`
     /// before converting to linear with the IEC 61966-2-1 transfer function.
     OblivionClampedSrgb,
 }
@@ -219,10 +238,17 @@ pub fn srgb_to_linear(c: f32) -> f32 {
 }
 
 /// Convert an `HCLR` RGB triplet into sRGB tint multipliers using `mode`.
+///
+/// Oblivion mode applies the hair colour as a 2x modulate (`2.0 * channel / 255.0`), the
+/// same factor the FNV path already uses, so a mid-gray `HCLR` leaves the hair texture's
+/// own brightness unchanged instead of halving it [hypothesis: 2x hair-colour modulate for
+/// TES4 hair textures; re-verify against 2006 GOG GOTY Deluxe v1.2.0416 rendering]. The
+/// Oblivion tint is capped at `1.85` sRGB so near-white `HCLR` cannot blow out highlights
+/// [design].
 pub fn hair_tint_rgb_srgb_for_mode(hclr: [u8; 3], mode: HairTintMode) -> [f32; 3] {
     match mode {
         HairTintMode::OblivionClampedSrgb => {
-            hclr.map(|c| (f32::from(c) / 255.0).clamp(0.0, 1.0))
+            hclr.map(|c| (2.0 * f32::from(c) / 255.0).clamp(0.0, 1.85))
         }
         HairTintMode::FnvUnclampedLegacy => hclr.map(|c| 2.0 * f32::from(c) / 255.0),
     }
@@ -230,7 +256,7 @@ pub fn hair_tint_rgb_srgb_for_mode(hclr: [u8; 3], mode: HairTintMode) -> [f32; 3
 
 /// Convert an `HCLR` RGB triplet into sRGB tint multipliers.
 ///
-/// - `oblivion == true`: normalized to `[0.0, 1.0]` with no `2×` blow-out.
+/// - `oblivion == true`: 2x modulate capped to `[0.0, 1.85]`.
 /// - `oblivion == false`: preserves FNV's unclamped `2.0 * c / 255.0` formula.
 pub fn hair_tint_rgb_srgb(hclr: [u8; 3], oblivion: bool) -> [f32; 3] {
     hair_tint_rgb_srgb_for_mode(hclr, hair_tint_mode(oblivion))
@@ -608,6 +634,39 @@ pub fn lip_path_for_voice(voice_path: &str) -> String {
     format!("{trimmed}.lip")
 }
 
+/// Applies a TES4 hair `.tri` `HairMorph` differential morph scaled by `NPC_.LNAM`
+/// (`hair_length`, typically `0.0..=1.0`) directly to a hair shape's vertex positions.
+/// Returns `true` if a matching morph was applied, or `false` if vertex counts differ,
+/// `hair_length` is non-finite/near-zero, or no morph is present.
+pub fn apply_hair_length_morph(
+    positions: &mut [[f32; 3]],
+    tri: &crate::tri::Tri,
+    hair_length: f32,
+) -> bool {
+    if !hair_length.is_finite() || hair_length.abs() <= 1e-5 || positions.len() != tri.vertices {
+        return false;
+    }
+    // Require an explicit `HairMorph` channel name — never apply an arbitrary unrelated
+    // singleton morph whose semantic meaning is unknown.
+    let morph = tri
+        .morphs
+        .iter()
+        .find(|m| m.label.eq_ignore_ascii_case("hairmorph"));
+    let Some(morph) = morph else {
+        return false;
+    };
+    if morph.deltas.len() != positions.len() || !morph.scale.is_finite() {
+        return false;
+    }
+    let weight = hair_length.clamp(0.0, 2.0) * morph.scale;
+    for (p, d) in positions.iter_mut().zip(&morph.deltas) {
+        p[0] += f32::from(d[0]) * weight;
+        p[1] += f32::from(d[1]) * weight;
+        p[2] += f32::from(d[2]) * weight;
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,12 +678,6 @@ mod tests {
             out.extend_from_slice(&v.to_le_bytes());
         }
         out
-    }
-
-    fn channel_spread(rgb: [f32; 3]) -> f32 {
-        let max = rgb[0].max(rgb[1]).max(rgb[2]);
-        let min = rgb[0].min(rgb[1]).min(rgb[2]);
-        max - min
     }
 
     #[test]
@@ -650,30 +703,68 @@ mod tests {
     }
 
     #[test]
-    fn uriel_septim_oblivion_hair_tint_is_clamped_and_neutral() {
-        let uriel = decode_tes4_hclr([0x9f, 0x9a, 0x97, 0x00]).unwrap();
-        let srgb = hair_tint_rgb_srgb(uriel, true);
-        let linear = hair_tint_rgb_linear(uriel, true);
-
-        for c in srgb.into_iter().chain(linear) {
-            assert!((0.0..=1.0).contains(&c), "channel out of [0,1]: {c}");
+    fn oblivion_hair_tint_is_2x_modulate_capped_and_neutral() {
+        // Synthetic warm neutral gray HCLR (original test value).
+        let hclr = [160u8, 155, 150];
+        let srgb = hair_tint_rgb_srgb(hclr, true);
+        for (c, raw) in srgb.iter().zip(hclr) {
+            assert!((*c - 2.0 * f32::from(raw) / 255.0).abs() < 1e-6, "2x modulate: {c}");
         }
-        assert!(
-            channel_spread(linear) < 0.05,
-            "Uriel Septim linear hair tint spread too large: {linear:?}"
-        );
-        // Warm neutral gray: R >= G >= B (no teal shift).
-        assert!(linear[0] >= linear[1] && linear[1] >= linear[2]);
+        let linear = hair_tint_rgb_linear(hclr, true);
+        assert!(linear[0] >= linear[1] && linear[1] >= linear[2], "no hue shift: {linear:?}");
 
-        let tinted = apply_hair_texture_tint([0.8, 0.8, 0.8], uriel, true);
-        for c in tinted {
-            assert!((0.0..=1.0).contains(&c));
-        }
-        assert!(channel_spread(tinted) < 0.05);
+        // Cap: near-white HCLR never exceeds 1.85 sRGB; black stays 0; mid-gray is identity.
+        assert_eq!(hair_tint_rgb_srgb([255, 255, 255], true), [1.85; 3]);
+        assert_eq!(hair_tint_rgb_srgb([0, 0, 0], true), [0.0; 3]);
+        let mid = hair_tint_rgb_srgb([127, 128, 128], true);
+        assert!(mid.iter().all(|c| (c - 1.0).abs() < 0.01), "mid-gray ~ identity: {mid:?}");
+        // FNV mode stays uncapped for the same input.
+        assert!(hair_tint_rgb_srgb([255, 255, 255], false)[0] > 1.85);
 
-        let exact_gray = apply_hair_texture_tint([0.5, 0.5, 0.5], [128, 128, 128], true);
+        // Oblivion multiply keeps neutral textures neutral and clamps output to [0, 1].
+        let exact_gray = apply_hair_texture_tint([0.25, 0.25, 0.25], [128, 128, 128], true);
         assert_eq!(exact_gray[0], exact_gray[1]);
         assert_eq!(exact_gray[1], exact_gray[2]);
+        let bright = apply_hair_texture_tint([0.9, 0.9, 0.9], [255, 255, 255], true);
+        assert!(bright.iter().all(|c| (0.0..=1.0).contains(c)), "clamped: {bright:?}");
+    }
+
+    fn age_ctl(shape: Vec<f32>, shape_offset: f32, texture: Vec<f32>, texture_offset: f32) -> crate::facegen::OffsetControl {
+        crate::facegen::OffsetControl { shape, shape_offset, texture, texture_offset }
+    }
+
+    #[test]
+    fn face_age_is_offset_plus_dot_without_norm_scaling() {
+        // Arbitrary synthetic control and coefficients: shape 20 + (2*3 + 0.5*-4) = 24,
+        // texture 40 + 10*1 = 50; the estimate averages both parts -> 37.
+        let fg = FaceGen { fggs: vec![3.0, -4.0], fgga: vec![], fgts: vec![1.0] };
+        let ctl = age_ctl(vec![2.0, 0.5], 20.0, vec![10.0], 40.0);
+        assert!((estimate_oblivion_face_age(Some(&fg), Some(&ctl)) - 37.0).abs() < 1e-4);
+        // Scaling the direction scales the contribution linearly (no |dir|^2 division).
+        let ctl2 = age_ctl(vec![4.0, 1.0], 20.0, vec![20.0], 40.0);
+        assert!((estimate_oblivion_face_age(Some(&fg), Some(&ctl2)) - 44.0).abs() < 1e-4);
+        // Shape-only control (texture direction all zero) uses the shape part alone.
+        let shape_only = age_ctl(vec![2.0, 0.5], 20.0, vec![0.0], 40.0);
+        assert!((estimate_oblivion_face_age(Some(&fg), Some(&shape_only)) - 24.0).abs() < 1e-4);
+        // Result is clamped to the supported bracket range.
+        let old = age_ctl(vec![100.0], 0.0, vec![], 0.0);
+        assert_eq!(estimate_oblivion_face_age(Some(&FaceGen { fggs: vec![5.0], ..FaceGen::default() }), Some(&old)), 65.0);
+    }
+
+    #[test]
+    fn face_age_zero_norm_and_missing_inputs_fall_back_safely() {
+        let fg = FaceGen { fggs: vec![3.0, -4.0], fgga: vec![], fgts: vec![1.0] };
+        // All-zero / non-finite directions carry no age information.
+        let zero = age_ctl(vec![0.0, 0.0], 55.0, vec![f32::NAN], 55.0);
+        assert_eq!(estimate_oblivion_face_age(Some(&fg), Some(&zero)), 30.0);
+        // Empty coefficient lists, absent control, absent FaceGen.
+        assert_eq!(estimate_oblivion_face_age(Some(&FaceGen::default()), Some(&age_ctl(vec![1.0], 50.0, vec![1.0], 50.0))), 30.0);
+        assert_eq!(estimate_oblivion_face_age(Some(&fg), None), 30.0);
+        assert_eq!(estimate_oblivion_face_age(None, Some(&zero)), 30.0);
+        // Non-finite coefficients are sanitized instead of poisoning the estimate.
+        let nan_fg = FaceGen { fggs: vec![f64::NAN, 1.0], fgga: vec![], fgts: vec![] };
+        let est = estimate_oblivion_face_age(Some(&nan_fg), Some(&age_ctl(vec![1.0, 2.0], 30.0, vec![], 0.0)));
+        assert!(est.is_finite() && (10.0..=65.0).contains(&est));
     }
 
     #[test]
@@ -915,5 +1006,55 @@ mod tests {
             r"sound\voice\oblivion.esm\imperial\line_1.lip"
         );
         assert_eq!(lip_path_for_voice(""), "");
+    }
+
+    #[test]
+    fn hair_length_morph_requires_explicit_hairmorph_channel_and_ignores_unrelated_singleton() {
+        let unrelated_tri = crate::tri::Tri {
+            vertices: 2,
+            triangles: vec![],
+            quads: 0,
+            positions: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 10.0]],
+            morphs: vec![crate::tri::TriMorph {
+                label: "BlinkLeft".to_string(),
+                scale: 0.01,
+                deltas: vec![[0, 0, 500], [0, 0, 800]],
+            }],
+            modifiers: Vec::new(),
+            residue: 0,
+        };
+        let mut verts = unrelated_tri.positions.clone();
+        assert!(
+            !apply_hair_length_morph(&mut verts, &unrelated_tri, 1.0),
+            "unrelated single TRI morph must never be inferred as HairMorph"
+        );
+        assert_eq!(verts, unrelated_tri.positions);
+
+        let named_tri = crate::tri::Tri {
+            morphs: vec![crate::tri::TriMorph {
+                label: "HairMorph".to_string(),
+                scale: 0.01,
+                deltas: vec![[0, 0, 0], [0, 0, 500]],
+            }],
+            ..unrelated_tri
+        };
+        assert!(apply_hair_length_morph(&mut verts, &named_tri, 1.0));
+        assert!((verts[1][2] - 15.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn age_sex_suffix_strip_handles_multibyte_utf8_stems_without_panicking() {
+        assert_eq!(strip_age_sex_suffix("headf20"), "head");
+        assert_eq!(strip_age_sex_suffix("headM60"), "head");
+        // Multibyte characters where `len - 3` falls inside a UTF-8 codepoint.
+        assert_eq!(strip_age_sex_suffix("tête"), "tête");
+        assert_eq!(strip_age_sex_suffix("日本語"), "日本語");
+        assert_eq!(strip_age_sex_suffix("é"), "é");
+        // Valid ASCII suffix after multibyte prefix strips cleanly.
+        assert_eq!(strip_age_sex_suffix("têtem30"), "tête");
+        // Full resolver path must not panic on multibyte input with missing age normals.
+        let (base, normal) = resolve_oblivion_face_texture("textures\\tête.dds", false, 30.0, |_| false);
+        assert_eq!(base, "textures\\tête.dds");
+        assert!(normal.is_none());
     }
 }

@@ -93,6 +93,7 @@ pub fn torch_flicker_intensity(time_secs: f32, base_intensity: f32) -> f32 {
 /// torch instance so re-equipping an exhausted torch never refills it.
 #[derive(Resource, Debug, Clone, PartialEq)]
 pub struct OblivionTorchState {
+    pub held: Option<crate::torch::HeldLight>,
     pub equipped_left_hand: bool,
     pub submerged_extinguished: bool,
     pub base_intensity: f32,
@@ -107,6 +108,7 @@ pub struct OblivionTorchState {
 impl Default for OblivionTorchState {
     fn default() -> Self {
         Self {
+            held: None,
             equipped_left_hand: false,
             submerged_extinguished: false,
             base_intensity: 1.0,
@@ -939,8 +941,157 @@ pub fn resolve_horse_attach_bone(available_bones: &[&str]) -> &'static str {
 /// Seated rider eye height above horse ground origin when mounted (`B58`).
 pub const HORSE_RIDER_SEATED_EYE_HEIGHT: f32 = 148.0;
 
+/// Mounted steering turn speed in radians per second when steering with Left/Right (`A`/`D`).
+pub const HORSE_TURN_RATE_RAD_PER_SEC: f32 = 2.2;
+
+/// Vertical lift applied before horizontal capsule obstacle sweeps while mounted so flat
+/// ground and gentle slopes never trigger immediate `fraction == 0.0` floor contact locks
+/// [design: 24u clears step edges while staying well below low doorway lintels].
+pub const HORSE_STEP_CLEARANCE: f32 = 24.0;
+
+/// Minimum upward-facing surface normal Z (`cos(~49.5 deg)`) accepted as walkable ground for
+/// mounted horse travel and dismount placement [design]. Downward ceilings (`normal.z < 0`)
+/// and steep cliffs (`normal.z < 0.65`) are strictly rejected.
+pub const HORSE_WALKABLE_NORMAL_Z: f32 = 0.65;
+
+/// Horizontal obstacle sweep capsule radius (game units) while mounted [design].
+pub const HORSE_SWEEP_RADIUS: f32 = 26.0;
+
+/// Horizontal obstacle sweep capsule height (game units, starting at `pos[2] + HORSE_STEP_CLEARANCE`)
+/// [design].
+pub const HORSE_SWEEP_HEIGHT: f32 = 72.0;
+
+/// Downward ground probe origin height and cast length (game units) while mounted [design].
+pub const HORSE_GROUND_PROBE_UP: f32 = 48.0;
+pub const HORSE_GROUND_PROBE_DIST: f32 = 128.0;
+
+/// Allowed per-step elevation change (game units) for grounded horse locomotion [design].
+pub const HORSE_MAX_STEP_DOWN: f32 = 64.0;
+pub const HORSE_MAX_STEP_UP: f32 = 40.0;
+
+/// Candidate lateral and longitudinal dismount offsets (game units) tested in order
+/// (left flank, right flank, rear, front) so dismounting clears the horse's collision capsule
+/// [design: horse capsule radius ~26u + standing player radius 16u + clearance margin].
+pub const HORSE_DISMOUNT_LEFT_OFFSET: f32 = 54.0;
+pub const HORSE_DISMOUNT_REAR_OFFSET: f32 = 72.0;
+pub const HORSE_DISMOUNT_FRONT_OFFSET: f32 = 72.0;
+
+/// Allowed vertical delta (game units) between the horse's ground Z and a validated dismount floor
+/// [design].
+pub const HORSE_DISMOUNT_MAX_STEP_DOWN: f32 = 48.0;
+pub const HORSE_DISMOUNT_MAX_STEP_UP: f32 = 40.0;
+
+/// Standing player capsule dimensions (game units) used for dismount clearance verification
+/// [design: matches `nvf_play` player character capsule].
+pub const HORSE_DISMOUNT_PLAYER_RADIUS: f32 = 16.0;
+pub const HORSE_DISMOUNT_PLAYER_HEIGHT: f32 = 128.0;
+
+/// Observed unarmed `idle.kf` track priority across all 73 male skeleton tracks
+/// [observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion - Meshes.bsa `idle.kf`].
+pub const OBLIVION_UNARMED_IDLE_PRIORITY: i32 = 20;
+
+/// Lifted upper-body track priority for Oblivion weapon stance idle (`EquipClip::Aim`) tracks
+/// originally authored at priority 20 [design: +1 over `idle.kf` (20), strictly below observed
+/// `onehandattackleft.kf` lower-body (25), `onehandblockidle.kf` lower-body (26),
+/// `onehandblockhit.kf` lower-body (27), `sneakidle.kf` lower-body (28), locomotion (30),
+/// `blockidle.kf` upper-body (46..66), attack/recoil upper-body (55), and stagger (70..90)].
+pub const OBLIVION_STANCE_UPPER_PRIORITY: i32 = 21;
+
+/// Marker component attached to the dedicated `Transform::IDENTITY` Oblivion NPC weapon mount
+/// holder entity so every teardown path (broken weapon, outfit replacement, unequip, creature
+/// rearming) despawns holders deterministically with zero leaked entities [design].
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OblivionWeaponMount {
+    pub reference: u32,
+}
+
+/// Maps generic sheathe node aliases (`WeaponHip` / `WeaponBack`) to Oblivion's actual
+/// `characters\_male\skeleton.nif` mount bone names (`SideWeapon` / `BackWeapon`)
+/// [observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion - Meshes.bsa `skeleton.nif`].
+#[inline]
+pub fn oblivion_sheathe_bone_alias(node_name: &str) -> Option<&'static str> {
+    if node_name.eq_ignore_ascii_case("WeaponHip") {
+        Some("SideWeapon")
+    } else if node_name.eq_ignore_ascii_case("WeaponBack") {
+        Some("BackWeapon")
+    } else {
+        None
+    }
+}
+
+/// Returns `true` for Oblivion skeleton upper-body, arm, hand, and weapon mount bones whose
+/// priority-20 tracks in weapon stance idles (`onehandidle.kf`, `twohandidle.kf`, `bowidle.kf`,
+/// `handtohandidle.kf`, `sneak*idle.kf`) conflict with unarmed `idle.kf` (also priority 20),
+/// while excluding pelvis/root/leg bones (`Bip01`, `Bip01 NonAccum`, `Bip01 Pelvis`, thighs,
+/// calves, feet, toes) so crouch/locomotion/combat lower-body precedence is preserved
+/// [observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion - Meshes.bsa].
+pub fn is_oblivion_stance_upper_body_bone(bone_name: &str) -> bool {
+    stance_bone(bone_name, true)
+}
+
+/// Only the arm chains and equipment sockets belong to a standing grip.
+pub fn is_oblivion_grip_bone(bone_name: &str) -> bool {
+    stance_bone(bone_name, false)
+}
+
+fn stance_bone(bone_name: &str, include_torso: bool) -> bool {
+    if bone_name.eq_ignore_ascii_case("Weapon")
+        || bone_name.eq_ignore_ascii_case("SideWeapon")
+        || bone_name.eq_ignore_ascii_case("BackWeapon")
+        || bone_name.eq_ignore_ascii_case("Quiver")
+        || bone_name.eq_ignore_ascii_case("Shield")
+        || bone_name.eq_ignore_ascii_case("Torch")
+    {
+        return true;
+    }
+    let Some(rest) = bone_name.strip_prefix("Bip01 ").or_else(|| {
+        bone_name
+            .get(..6)
+            .filter(|p| p.eq_ignore_ascii_case("Bip01 "))
+            .map(|_| &bone_name[6..])
+    }) else {
+        return false;
+    };
+    let lower = rest.to_ascii_lowercase();
+    (include_torso && (lower.starts_with("spine") || lower.starts_with("neck") || lower.starts_with("head")))
+        || lower.starts_with("l clavicle")
+        || lower.starts_with("r clavicle")
+        || lower.starts_with("l upperarm")
+        || lower.starts_with("r upperarm")
+        || lower.starts_with("l forearm")
+        || lower.starts_with("r forearm")
+        || lower.starts_with("l hand")
+        || lower.starts_with("r hand")
+        || lower.starts_with("l finger")
+        || lower.starts_with("r finger")
+        || lower.starts_with("l weapon")
+        || lower.starts_with("r weapon")
+}
+
+/// Adjusts an Oblivion stance clip track priority safely: ONLY weapon stance idle clips
+/// (`is_aim_idle_clip == true`) on upper-body/weapon bones authored at priority `20` are lifted
+/// to `21`, leaving `Equip`/`Unequip`, lower-body/crouch tracks (`28`), locomotion (`30`),
+/// attacks (`25`/`55`), blocks (`26`/`46..66`), block hits (`27`/`75`), recoil (`25`/`55`),
+/// and stagger (`70`/`90`) strictly untouched [observed + design].
+#[inline]
+pub fn adjust_oblivion_stance_track_priority(
+    is_aim_idle_clip: bool,
+    bone_name: &str,
+    authored_priority: i32,
+) -> i32 {
+    if is_aim_idle_clip
+        && authored_priority == OBLIVION_UNARMED_IDLE_PRIORITY
+        && is_oblivion_stance_upper_body_bone(bone_name)
+    {
+        OBLIVION_STANCE_UPPER_PRIORITY
+    } else {
+        authored_priority
+    }
+}
+
 /// Authored `ActorParent` node offset (`[x, y, z]` in game units, child of `Bip02 Spine2`)
-/// from `meshes\creatures\horse\skeleton.nif` (`B58`).
+/// from `meshes\creatures\horse\skeleton.nif`
+/// [observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion - Meshes.bsa `horse\skeleton.nif`].
 ///
 /// In 2006 Oblivion, the mounted player's actor world position (`Player::feet`) stays at
 /// `horse_origin` (`delta = 0`), while the 3rd-person rider rig is mounted at `ActorParent`
@@ -950,26 +1101,606 @@ pub const HORSE_RIDER_SEATED_EYE_HEIGHT: f32 = 148.0;
 /// the horse's belly.
 pub const HORSE_ACTOR_PARENT_OFFSET: [f32; 3] = [0.39, -0.01, 55.06];
 
-/// Computes the player root (`Player::feet`) world position when mounted on a horse (`B58`).
-///
-/// In original 2006 Oblivion, the mounted player's root origin matches the horse's root origin
-/// (`XYZ offset == 0`), while the dual-skeleton `meshes\creatures\horse\*.kf` clips drive the
-/// rider's `Bip01` pelvis into the saddle and straddle the legs around the horse's flanks.
-/// Placing `Player::feet` at the `+92..97u` `Bip02 Spine1` saddle bone instead makes the rider
-/// stand upright on top of the saddle.
+/// Rotated `ActorParent` offset in game space (`+Z` up, heading clockwise from `+Y`) used
+/// for both the 3P mounted rider root and the 1P mounted arms/camera rig so 1P eye height
+/// (`~176u`) sits cleanly above the horse's neck/head (`Bip02 Head` at `139.59u`) and matches
+/// the seated 3P rider's `Bip01 Head` (`171.60u`).
+#[inline]
+pub fn horse_actor_parent_world_offset(heading: f32) -> [f32; 3] {
+    let v = Quat::from_rotation_z(-heading) * Vec3::from_array(HORSE_ACTOR_PARENT_OFFSET);
+    v.to_array()
+}
+
+/// Computes the player root (`Player::feet`) world position when mounted on a horse
+/// [observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 `creatures\horse\*.kf`].
 #[inline]
 pub const fn horse_rider_mount_position(horse_origin: [f32; 3]) -> [f32; 3] {
     horse_origin
 }
 
+/// Generic horse creature statistics decoded from the winning TES4 `CREA` record with zero
+/// FormID identity special-cases [documented: `schemas/oblivion/gameplay.json` `CREA.DATA`,
+/// `schemas/oblivion/common.json` `Tes4Acbs`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DecodedHorseRecordStats {
+    pub base_health: f32,
+    pub speed_mult: f32,
+    pub is_essential: bool,
+}
+
+impl Default for DecodedHorseRecordStats {
+    fn default() -> Self {
+        Self {
+            base_health: 300.0,
+            speed_mult: 1.5,
+            is_essential: false,
+        }
+    }
+}
+
+/// Maps a TES4 `CREA.DATA` Speed attribute (`0..=255`) to a clamped mounted movement speed
+/// multiplier (`1.0..=3.0`) [design: maps observed `Oblivion.esm` horse speeds `23..=33`
+/// proportionally to `1.28..=1.83`].
+#[inline]
+pub fn horse_speed_mult_from_attribute(speed_attr: u8) -> f32 {
+    if speed_attr == 0 {
+        return 1.5;
+    }
+    (f32::from(speed_attr) / 18.0).clamp(1.0, 3.0)
+}
+
+/// Decodes winning `CREA` record health (`DATA[6..8]`), speed attribute (`DATA[16]`), and
+/// `Essential` flag (`ACBS[0..4] & 0x0002`) from `lo` with zero hardcoded FormID branches
+/// [documented: `schemas/oblivion/gameplay.json` `CREA.DATA`, `schemas/oblivion/common.json`
+/// `Tes4Acbs`].
+pub fn decode_horse_creature_stats(
+    lo: &fnv_esm::LoadOrder,
+    base_form_id: FormId,
+) -> DecodedHorseRecordStats {
+    let mut stats = DecodedHorseRecordStats::default();
+    let Some((_, rec)) = lo.winner(base_form_id.0) else {
+        return stats;
+    };
+    if &rec.header.sig != b"CREA" {
+        return stats;
+    }
+    let _ = rec.visit_subrecords(|sig, data| {
+        if sig == b"ACBS" && data.len() >= 4 {
+            let flags = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+            // [documented: schemas/oblivion/common.json Tes4Acbs flags bit 1 = Essential]
+            stats.is_essential = (flags & 0x0002) != 0;
+        } else if sig == b"DATA" && data.len() >= 17 {
+            // [documented: schemas/oblivion/gameplay.json CREA.DATA bytes 6..8 = health (u16),
+            // byte 16 = Tes4Attributes8.speed (u8)]
+            let hp = u16::from_le_bytes([data[6], data[7]]);
+            if hp > 0 {
+                stats.base_health = f32::from(hp);
+            }
+            stats.speed_mult = horse_speed_mult_from_attribute(data[16]);
+        }
+    });
+    stats
+}
+
+/// Resolves generic player ownership for a placed horse (`ACRE` or `REFR`) reference from
+/// winning `XOWN`, live script ownership (`owned_horses`), or live reference owner
+/// (`extra.owner`), honoring deleted-record (`0x0020`) flags and plugin FormID remapping
+/// with zero FormID identity special-cases.
+pub fn is_horse_player_owned(
+    lo: Option<&fnv_esm::LoadOrder>,
+    horse_ref: FormId,
+    in_owned_horses: bool,
+    live_extra_owner: Option<FormId>,
+) -> bool {
+    let winner = lo.and_then(|order| order.winner(horse_ref.0));
+    if let Some((_, rec)) = winner {
+        if (rec.header.flags & fnv_esm::raw::record_flags::DELETED) != 0 {
+            return false;
+        }
+    }
+    if let Some(owner) = live_extra_owner {
+        return owner == FormId::PLAYER_REF || owner == FormId::PLAYER_BASE;
+    }
+    if in_owned_horses {
+        return true;
+    }
+    let (Some(lo), Some((plugin, rec))) = (lo, winner) else {
+        return false;
+    };
+    if !matches!(&rec.header.sig, b"ACRE" | b"REFR") {
+        return false;
+    }
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        return false;
+    };
+    let mut raw_owner: Option<u32> = None;
+    let _ = rec.visit_subrecords(|sig, data| {
+        if sig == b"XOWN" && data.len() >= 4 {
+            raw_owner = Some(u32::from_le_bytes([data[0], data[1], data[2], data[3]]));
+        }
+    });
+    raw_owner
+        .and_then(|raw| lo.to_global(pi, raw))
+        .map(FormId)
+        .is_some_and(|owner| owner == FormId::PLAYER_REF || owner == FormId::PLAYER_BASE)
+}
+
+/// Effective mounting access classification for a horse reference.
+/// Distinguishes public/unowned, player-owned, faction-authorized (legal without permanent
+/// acquisition), foreign-owned (theft), and deleted references.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HorseMountAccess {
+    Public,
+    PlayerOwned,
+    FactionAuthorized(FormId),
+    ForeignOwned(FormId),
+    Deleted,
+}
+
+impl HorseMountAccess {
+    /// Returns `true` when mounting does not constitute theft.
+    #[inline]
+    pub const fn is_authorized(self) -> bool {
+        matches!(self, Self::Public | Self::PlayerOwned | Self::FactionAuthorized(_))
+    }
+}
+
+/// Resolves effective horse mount access using the engine's canonical `Game::ownership_in`
+/// and `Game::counts_as_owner` checks (handling `ACRE`/`REFR` `XOWN`, cell inheritance,
+/// `XRNK` faction rank, and live `extra.owner` overrides over `owned_horses`).
+pub fn resolve_horse_mount_access(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::world::World<'_>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    horse_ref: FormId,
+) -> HorseMountAccess {
+    if lo
+        .and_then(|order| order.winner(horse_ref.0))
+        .is_some_and(|(_, rec)| (rec.header.flags & fnv_esm::raw::record_flags::DELETED) != 0)
+    {
+        return HorseMountAccess::Deleted;
+    }
+    match nvf_play::activate::resolve_oblivion_horse_access(game, world, horse_ref) {
+        nvf_play::activate::HorseAccess::Public => HorseMountAccess::Public,
+        nvf_play::activate::HorseAccess::PlayerOwned => HorseMountAccess::PlayerOwned,
+        nvf_play::activate::HorseAccess::FactionAuthorized(f) => {
+            HorseMountAccess::FactionAuthorized(f)
+        }
+        nvf_play::activate::HorseAccess::ForeignOwned(o) => HorseMountAccess::ForeignOwned(o),
+    }
+}
+
+/// Revalidates that a horse reference is still alive, enabled, undeleted, and a horse base
+/// immediately before mutating mount state or crime bounty.
+pub fn is_horse_mount_still_available(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::world::World<'_>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    horse_ref: FormId,
+    is_horse_base: bool,
+) -> bool {
+    if !is_horse_base || game.is_dead(horse_ref) {
+        return false;
+    }
+    if !world.present_or(horse_ref, true) {
+        return false;
+    }
+    if lo
+        .and_then(|order| order.winner(horse_ref.0))
+        .is_some_and(|(_, rec)| (rec.header.flags & fnv_esm::raw::record_flags::DELETED) != 0)
+    {
+        return false;
+    }
+    true
+}
+
+/// Reports horse theft only when `access` is [`HorseMountAccess::ForeignOwned`], at least
+/// one live witness sees the player (`Game::crime_witnesses`), and theft from this exact
+/// `(horse_ref, owner)` pair has not already been reported. Reads `iCrimeGoldStealHorse`
+/// through `World::setting_value` (honoring live `SetNumericGameSetting` / `setgs` overrides
+/// before loaded record values), falling back to `steal_horse_bounty()` when absent.
+/// Unobserved attempts are never recorded. Returns the bounty added to
+/// `game.oblivion_scripts.crime_gold`.
+pub fn report_horse_theft_if_witnessed(
+    game: &mut fnv_game::Game<'_>,
+    horse_ref: FormId,
+    access: HorseMountAccess,
+    reported_thefts: &mut BTreeSet<(FormId, FormId)>,
+) -> i32 {
+    let HorseMountAccess::ForeignOwned(owner) = access else {
+        return 0;
+    };
+    if reported_thefts.contains(&(horse_ref, owner)) {
+        return 0;
+    }
+    let witnesses: Vec<FormId> = game
+        .crime_witnesses()
+        .into_iter()
+        .filter(|&w| !game.is_dead(w) && !game.extra.get(&w).is_some_and(|e| e.ignore_crime))
+        .collect();
+    if witnesses.is_empty() {
+        return 0;
+    }
+    let bounty = match game.world.setting_value("icrimegoldstealhorse") {
+        Some(fnv_sim::settings::Setting::Int(v)) => (*v).max(0),
+        Some(fnv_sim::settings::Setting::Float(v)) if v.is_finite() => (*v as i32).max(0),
+        _ => fnv_game::oblivion_living_world::steal_horse_bounty().max(0),
+    };
+    let owner_faction = game
+        .data
+        .sig(owner)
+        .is_some_and(|s| &s == b"FACT")
+        .then_some(owner);
+    reported_thefts.insert((horse_ref, owner));
+    // Always route through the single canonical crime + faction + OnAlarm path using
+    // the loaded horse bounty setting (`B139`).
+    let _ = fnv_game::oblivion_systems::report_crime_with_alarm_value(
+        game,
+        fnv_game::oblivion_systems::CrimeKind::HorseTheft,
+        FormId::PLAYER_REF,
+        bounty,
+        owner_faction,
+        &witnesses,
+    );
+    bounty
+}
+
+/// Executes horse mounting, live witness checking, and theft bounty reporting against the
+/// played `sim.world` via [`nvf_play::script::with_world`], returning `(mounted_ok, bounty)`.
+pub fn try_mount_horse_and_report_theft(
+    rt: &mut nvf_play::script::Runtime,
+    sim: Option<&mut nvf_play::sim::SimState>,
+    horse_ref: FormId,
+    access: HorseMountAccess,
+    hs: &mut HorseState,
+    reported_thefts: &mut BTreeSet<(FormId, FormId)>,
+) -> (bool, i32) {
+    let mut run = |rt: &mut nvf_play::script::Runtime| {
+        let ok = fnv_game::oblivion_living_world::try_mount_horse(&mut rt.game, hs);
+        let added = if ok {
+            report_horse_theft_if_witnessed(&mut rt.game, horse_ref, access, reported_thefts)
+        } else {
+            0
+        };
+        (ok, added)
+    };
+    match sim {
+        Some(s) => nvf_play::script::with_world(rt, s, run),
+        None => run(rt),
+    }
+}
+
+/// Returns `true` when activating an unconscious essential mount should open that specific
+/// horse reference's own simulation inventory (`sim.world`), strictly isolated per reference
+/// (never copying any shared/global item map onto unrelated essential mounts).
+#[inline]
+pub const fn should_open_unconscious_horse_inventory(is_essential: bool, unconscious: bool) -> bool {
+    is_essential && unconscious
+}
+
+/// Fail-closed standing occupancy gate for horse dismount: returns `false` whenever the
+/// player collider is unavailable (e.g. during initialization/transitions) or when occupancy
+/// validation at `(feet, radius, height)` reports an obstruction (walls, low ceilings, props,
+/// or other actors).
+#[inline]
+pub fn validate_dismount_standing_occupancy(
+    has_player_collider: bool,
+    feet: [f32; 3],
+    radius: f32,
+    height: f32,
+    mut check_occupancy: impl FnMut([f32; 3], f32, f32) -> bool,
+) -> bool {
+    if !has_player_collider
+        || !feet.iter().all(|v| v.is_finite())
+        || !radius.is_finite()
+        || radius <= 0.0
+        || !height.is_finite()
+        || height <= 0.0
+    {
+        return false;
+    }
+    check_occupancy(feet, radius, height)
+}
+
+/// Computes the ordered dismount candidate `(x, y)` coordinates around a horse:
+/// left flank, right flank, behind horse, in front of horse [design].
+pub fn horse_dismount_candidates(horse_origin: [f32; 3], heading: f32) -> [[f32; 2]; 4] {
+    let (sin, cos) = heading.sin_cos();
+    // Compass heading is clockwise from +Y:
+    // forward = (+sin, +cos), right = (+cos, -sin), left = (-cos, +sin).
+    [
+        [horse_origin[0] - cos * HORSE_DISMOUNT_LEFT_OFFSET, horse_origin[1] + sin * HORSE_DISMOUNT_LEFT_OFFSET],
+        [horse_origin[0] + cos * HORSE_DISMOUNT_LEFT_OFFSET, horse_origin[1] - sin * HORSE_DISMOUNT_LEFT_OFFSET],
+        [horse_origin[0] - sin * HORSE_DISMOUNT_REAR_OFFSET, horse_origin[1] - cos * HORSE_DISMOUNT_REAR_OFFSET],
+        [horse_origin[0] + sin * HORSE_DISMOUNT_FRONT_OFFSET, horse_origin[1] + cos * HORSE_DISMOUNT_FRONT_OFFSET],
+    ]
+}
+
+/// Validates and selects a safe standing dismount position around the horse.
+///
+/// Tests ordered candidates (left flank, right flank, rear, front). Every candidate must pass:
+/// 1. Horizontal path clearance from the horse's origin (`horizontal_clear`),
+/// 2. Upward-facing walkable supporting floor (`normal.z >= HORSE_WALKABLE_NORMAL_Z`) within
+///    `[-HORSE_DISMOUNT_MAX_STEP_DOWN, +HORSE_DISMOUNT_MAX_STEP_UP]` (`floor_probe`),
+/// 3. Unobstructed full standing player capsule occupancy at the resolved floor (`standing_clear`).
+///
+/// Returns `None` if no candidate is safe — callers MUST preserve the mounted state rather than
+/// teleporting into a wall or dropping over a void/cliff [design].
+pub fn resolve_safe_horse_dismount_position(
+    horse_origin: [f32; 3],
+    heading: f32,
+    mut horizontal_clear: impl FnMut([f32; 3], [f32; 3], f32, f32) -> bool,
+    mut floor_probe: impl FnMut([f32; 3]) -> Option<(f32, [f32; 3])>,
+    mut standing_clear: impl FnMut([f32; 3], f32, f32) -> bool,
+) -> Option<[f32; 3]> {
+    let sweep_z = horse_origin[2] + HORSE_STEP_CLEARANCE;
+    let sweep_height = (HORSE_DISMOUNT_PLAYER_HEIGHT - HORSE_STEP_CLEARANCE).max(32.0);
+    // Prefer the four normal exits. Wedged between rocks the clear path
+    // can be diagonal. Keep the same reach, sweep and occupancy contract.
+    let exits = horse_dismount_candidates(horse_origin, heading);
+    let diagonal = horse_dismount_candidates(horse_origin, heading + std::f32::consts::FRAC_PI_4);
+    for [cx, cy] in exits.into_iter().chain(diagonal) {
+        if !horizontal_clear(
+            [horse_origin[0], horse_origin[1], sweep_z],
+            [cx, cy, sweep_z],
+            HORSE_DISMOUNT_PLAYER_RADIUS,
+            sweep_height,
+        ) {
+            continue;
+        }
+        let Some((floor_z, floor_normal)) =
+            floor_probe([cx, cy, horse_origin[2] + HORSE_GROUND_PROBE_UP])
+        else {
+            continue;
+        };
+        if !floor_z.is_finite()
+            || !floor_normal[2].is_finite()
+            || floor_normal[2] < HORSE_WALKABLE_NORMAL_Z
+        {
+            continue;
+        }
+        let dz = floor_z - horse_origin[2];
+        if !(-HORSE_DISMOUNT_MAX_STEP_DOWN..=HORSE_DISMOUNT_MAX_STEP_UP).contains(&dz) {
+            continue;
+        }
+        let candidate = [cx, cy, floor_z];
+        if !standing_clear(candidate, HORSE_DISMOUNT_PLAYER_RADIUS, HORSE_DISMOUNT_PLAYER_HEIGHT) {
+            continue;
+        }
+        return Some(candidate);
+    }
+    None
+}
+
+/// Steps mounted horse movement for one frame using a ground-clearance-lifted horizontal
+/// obstacle sweep (`+HORSE_STEP_CLEARANCE` Z) and a downward walkable-floor probe.
+///
+/// Enforces strictly positive walkable surface normals (`normal.z >= HORSE_WALKABLE_NORMAL_Z`):
+/// downward ceilings (`normal.z < 0`), steep slopes (`normal.z < 0.65`), vertical walls, thin
+/// obstacles, and unsupported cliffs/voids (missing or out-of-range floor support) are cleanly
+/// blocked instead of clipping or air-walking. Returns
+/// `(next_pos, next_heading, forward_speed_units, effective_ratio)`.
+#[allow(clippy::too_many_arguments)]
+pub fn step_oblivion_horse_motion(
+    pos: [f32; 3],
+    heading: f32,
+    forward_input: f32,
+    right_input: f32,
+    walk: bool,
+    speed_mult: f32,
+    dt: f32,
+    mut sweep: impl FnMut([f32; 3], [f32; 3], f32, f32) -> Option<(f32, [f32; 3])>,
+    mut ground_probe: impl FnMut([f32; 3]) -> Option<(f32, [f32; 3])>,
+) -> ([f32; 3], f32, f32, f32) {
+    let fwd = if forward_input.is_finite() { forward_input.clamp(-1.0, 1.0) } else { 0.0 };
+    let right = if right_input.is_finite() { right_input.clamp(-1.0, 1.0) } else { 0.0 };
+    let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+    let next_heading = heading + right * HORSE_TURN_RATE_RAD_PER_SEC * dt;
+    let run_scale = if walk { 0.45 } else { 1.0 };
+    let effective_ratio = fwd * run_scale;
+    let speed_units = 260.0 * speed_mult.max(0.1) * effective_ratio;
+    if speed_units.abs() <= 0.1 || dt <= 0.0 {
+        return (pos, next_heading, 0.0, effective_ratio);
+    }
+    let desired_xy = [
+        pos[0] + next_heading.sin() * speed_units * dt,
+        pos[1] + next_heading.cos() * speed_units * dt,
+    ];
+    let sweep_from = [pos[0], pos[1], pos[2] + HORSE_STEP_CLEARANCE];
+    let sweep_to = [desired_xy[0], desired_xy[1], pos[2] + HORSE_STEP_CLEARANCE];
+    // At an existing overlap a shape cast can report zero in every
+    // direction. Only release motion away from the contact, with a
+    // reverse sweep from a clear capsule on the same side. The probe
+    // never changes the length of the actual input step.
+    let mut blocked = |from: [f32; 3], to: [f32; 3]| {
+        let (fraction, normal) = sweep(from, to, HORSE_SWEEP_RADIUS, HORSE_SWEEP_HEIGHT)?;
+        let n = Vec3::from(normal);
+        if !n.is_finite() || !fraction.is_finite() {
+            return Some((0., Vec3::ZERO));
+        }
+        if n.z >= HORSE_WALKABLE_NORMAL_Z {
+            return None;
+        }
+        let delta = Vec3::from(to) - Vec3::from(from);
+        let dir = delta.normalize_or_zero();
+        if fraction <= f32::EPSILON && n.dot(dir) > 0.1 && n.z > -HORSE_WALKABLE_NORMAL_Z {
+            let probe_len = delta.length().max(HORSE_SWEEP_RADIUS);
+            let end = Vec3::from(from) + dir * probe_len;
+            let reverse = sweep(end.into(), from, HORSE_SWEEP_RADIUS, HORSE_SWEEP_HEIGHT);
+            if reverse.is_none_or(|(f, back)| {
+                let back = Vec3::from(back);
+                // The reverse cast must cover the entire gap beyond the
+                // starting footprint even during a long sprint step.
+                f > 0.05 && f * probe_len + HORSE_SWEEP_RADIUS >= probe_len
+                    && back.dot(n) > 0.5 && back.dot(dir) > 0.1
+            }) {
+                return None;
+            }
+        }
+        Some((fraction, n))
+    };
+    let mut next_xy = desired_xy;
+    let mut needs_step = false;
+    if let Some((fraction, normal)) = blocked(sweep_from, sweep_to) {
+        let start = Vec3::from(sweep_from);
+        let step = Vec3::from(sweep_to) - start;
+        let fraction = (fraction - 0.05).clamp(0., 1.);
+        let contact = start + step * fraction;
+        let wall = normal.truncate().normalize_or_zero();
+        let rest = step.truncate() * (1. - fraction);
+        let slide = rest - wall * rest.dot(wall);
+        let end = contact + slide.extend(0.);
+        if wall != Vec2::ZERO && normal.z.abs() < HORSE_WALKABLE_NORMAL_Z
+            && slide.length() > 0.01 && blocked(contact.into(), end.into()).is_none()
+        {
+            next_xy = [end.x, end.y];
+        } else if fraction > 0. {
+            next_xy = [contact.x, contact.y];
+        } else if wall != Vec2::ZERO && normal.z >= 0. {
+            // A low riser can block the level cast. Only a higher support
+            // at the actual endpoint and clear lift + raised casts admit it.
+            needs_step = true;
+        } else {
+            return (pos, next_heading, 0., 0.);
+        }
+    }
+    // Require valid upward-facing walkable floor support within step bounds before committing
+    // horizontal travel — never air-walk over cliffs/voids or climb sheer ledges.
+    let Some((floor_z, floor_normal)) =
+        ground_probe([next_xy[0], next_xy[1], pos[2] + HORSE_GROUND_PROBE_UP])
+    else {
+        return (pos, next_heading, 0.0, 0.0);
+    };
+    if !floor_z.is_finite()
+        || !floor_normal[2].is_finite()
+        || floor_normal[2] < HORSE_WALKABLE_NORMAL_Z
+    {
+        return (pos, next_heading, 0.0, 0.0);
+    }
+    let dz = floor_z - pos[2];
+    if (needs_step && dz <= 1.) || !(-HORSE_MAX_STEP_DOWN..=HORSE_MAX_STEP_UP).contains(&dz) {
+        return (pos, next_heading, 0.0, 0.0);
+    }
+    // If stepping upward onto a higher surface, verify the raised swept volume clears low ceilings.
+    if dz > 1.0 {
+        let raised_from = [pos[0], pos[1], floor_z + HORSE_STEP_CLEARANCE];
+        let raised_to = [next_xy[0], next_xy[1], floor_z + HORSE_STEP_CLEARANCE];
+        if (needs_step && blocked(sweep_from, raised_from).is_some()) || blocked(raised_from, raised_to).is_some() {
+            return (pos, next_heading, 0.0, 0.0);
+        }
+    }
+    ([next_xy[0], next_xy[1], floor_z], next_heading, speed_units, effective_ratio)
+}
+
+/// Authoritative inputs for per-frame Oblivion horse mount lifecycle reconciliation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OblivionMountLifecycleInput {
+    pub is_oblivion: bool,
+    /// `true` strictly in `PlayState::Playing` when not paused, loading, in dialogue/menu, or
+    /// behind a modal overlay.
+    pub in_active_gameplay: bool,
+    pub player_dead: bool,
+    /// Raw canonical script riding flag (`oblivion_scripts.riding_horse` or
+    /// `other.drivables.horses.mounted.is_some()`), read independently of `player_dead` so
+    /// death always clears canonical script mount state before revival.
+    pub raw_script_riding: bool,
+    /// Alive/usable mounted horse reference (`mounted_oblivion_horse_id`).
+    pub script_horse_ref: Option<u32>,
+    /// Mirror mount flag from `OblivionHorseMountState`.
+    pub resource_mounted: bool,
+    pub resource_horse_ref: Option<u32>,
+    /// Whether the target horse's live `ActorRig` entity exists.
+    pub live_rig_present: bool,
+    /// Whether the target horse reference/rig is verified to belong to the active destination
+    /// cell/space (preventing stale still-live rigs from a previous cell from resuming mount).
+    pub rig_in_destination_cell: bool,
+    pub horse_dead: bool,
+    /// Active cell/worldspace identifier compared against the cell where the horse was last
+    /// driven so cell/fast-travel transitions clear stale cached poses.
+    pub current_cell_id: Option<u32>,
+    pub last_mounted_cell_id: Option<u32>,
+}
+
+/// Lifecycle decision produced by [`evaluate_oblivion_mount_lifecycle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OblivionMountLifecycleAction {
+    /// Non-Oblivion or paused/menu/loading/modal: do not move mount or drop mount state.
+    Inactive,
+    /// Not mounted in either script state or mount resource; nothing to drive.
+    Unmounted,
+    /// Mount state is invalid (player dead, horse dead, rig missing/unloaded or outside the
+    /// destination cell during active gameplay, or script/resource desync after external
+    /// dismount): clear mount state and restore on-foot player control immediately before
+    /// `PlaySet::Physics`.
+    ClearAndRestoreOnFoot {
+        clear_script_mount: bool,
+        restore_standing_eye: bool,
+    },
+    /// Valid live mount in the destination cell during active gameplay: drive horse movement
+    /// and sync rider pose.
+    DriveMount {
+        horse_ref: u32,
+        reset_cached_pose: bool,
+    },
+}
+
+/// Unified authoritative lifecycle evaluator shared between `sync_oblivion_horse_mount`
+/// (before `PlaySet::Physics`) and `player::step` (during `PlaySet::Physics`).
+pub fn evaluate_oblivion_mount_lifecycle(
+    input: OblivionMountLifecycleInput,
+) -> OblivionMountLifecycleAction {
+    if !input.is_oblivion || !input.in_active_gameplay {
+        return OblivionMountLifecycleAction::Inactive;
+    }
+    let any_mounted =
+        input.raw_script_riding || input.script_horse_ref.is_some() || input.resource_mounted;
+    if !any_mounted {
+        return OblivionMountLifecycleAction::Unmounted;
+    }
+    if input.player_dead {
+        return OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: input.raw_script_riding || input.script_horse_ref.is_some(),
+            restore_standing_eye: true,
+        };
+    }
+    // Authoritative script state says not riding (e.g. external script dismount) while resource
+    // still thought it was mounted: reconcile to on-foot cleanly.
+    let Some(horse_ref) = input.script_horse_ref else {
+        return OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: input.raw_script_riding,
+            restore_standing_eye: true,
+        };
+    };
+    // Missing/unloaded, wrong-cell stale rig, or dead horse rig during active Playing gameplay:
+    // never leave the player frozen on an absent or cross-cell mount — clear mount state and
+    // restore normal on-foot physics!
+    if !input.live_rig_present || !input.rig_in_destination_cell || input.horse_dead {
+        return OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: true,
+            restore_standing_eye: true,
+        };
+    }
+    let cell_changed = input.last_mounted_cell_id.is_some()
+        && input.current_cell_id.is_some()
+        && input.last_mounted_cell_id != input.current_cell_id;
+    let ref_changed =
+        input.resource_horse_ref.is_some() && input.resource_horse_ref != Some(horse_ref);
+    OblivionMountLifecycleAction::DriveMount {
+        horse_ref,
+        reset_cached_pose: cell_changed || ref_changed,
+    }
+}
+
 /// Runtime player mount state tracking active horse animation, live entity binding,
-/// verified `Bip02 Spine1` attachment, armor NIFs, and Shadowmere unconscious storage.
+/// verified `Bip02 Spine1` attachment, armor NIFs, and essential-mount unconscious storage.
 #[derive(Resource, Debug, Clone, PartialEq)]
 #[allow(dead_code)]
 pub struct OblivionHorseMountState {
     pub mounted: bool,
     pub mount_form_id: Option<u32>,
     pub mounted_entity: Option<Entity>,
+    /// Transient controller and animation sample. Rebound to the live rig on load.
+    pub ride: crate::riding::Ride,
     pub attach_bone: &'static str,
     pub attach_bone_entity: Option<Entity>,
     pub armor_kind: OblivionHorseArmorKind,
@@ -981,6 +1712,36 @@ pub struct OblivionHorseMountState {
     pub airborne: bool,
     pub swimming: bool,
     pub active_kf: &'static str,
+    /// Last live horse `(pos, heading)` observed in the current cell; cleared on dismount,
+    /// death, fast travel / cell transition, save hydration, and full reset (never kept in a
+    /// Bevy `Local` across save loads).
+    pub last_mounted_pose: Option<([f32; 3], f32)>,
+    /// Cell identifier where `last_mounted_pose` was recorded.
+    pub mounted_cell_id: Option<u32>,
+    /// Set of `(horse_ref, victim_owner)` thefts already reported while witnessed for this
+    /// game/save lifetime so remounting or cycling owners (`A -> B -> A`) never charges
+    /// the same `(horse_ref, owner)` pair twice. Persisted in `OblivionWorldCacheSnapshot`
+    /// and cleared on New Game / profile reset.
+    pub reported_horse_thefts: BTreeSet<(FormId, FormId)>,
+}
+
+impl OblivionHorseMountState {
+    /// Uniformly clears active mount runtime fields while preserving persisted saddlebag
+    /// storage (`shadowmere_storage`).
+    pub fn clear_mount_runtime(&mut self, kf: &'static str) {
+        self.mounted = false;
+        self.mount_form_id = None;
+        self.mounted_entity = None;
+        self.ride = Default::default();
+        self.attach_bone_entity = None;
+        self.horse_state = None;
+        self.speed_ratio = 0.0;
+        self.airborne = false;
+        self.swimming = false;
+        self.active_kf = kf;
+        self.last_mounted_pose = None;
+        self.mounted_cell_id = None;
+    }
 }
 
 impl Default for OblivionHorseMountState {
@@ -989,6 +1750,7 @@ impl Default for OblivionHorseMountState {
             mounted: false,
             mount_form_id: None,
             mounted_entity: None,
+            ride: Default::default(),
             attach_bone: HORSE_ATTACH_BONE,
             attach_bone_entity: None,
             armor_kind: OblivionHorseArmorKind::None,
@@ -1000,6 +1762,9 @@ impl Default for OblivionHorseMountState {
             airborne: false,
             swimming: false,
             active_kf: HORSE_IDLE_KF,
+            last_mounted_pose: None,
+            mounted_cell_id: None,
+            reported_horse_thefts: BTreeSet::new(),
         }
     }
 }
@@ -1011,6 +1776,8 @@ impl Default for OblivionHorseMountState {
 /// Marker on the spawned left-hand `Torch02` BSA NIF root entity.
 #[derive(Component)]
 pub struct OblivionTorchVisual {
+    pub form: FormId,
+    pub socket: Entity,
     pub lit: bool,
 }
 
@@ -1139,6 +1906,7 @@ pub struct OblivionWorldCacheSnapshot {
     pub mounted_horse_ref: Option<u32>,
     pub horse_state: Option<HorseState>,
     pub shadowmere_storage: BTreeMap<FormId, u32>,
+    pub reported_horse_thefts: BTreeSet<(FormId, FormId)>,
     pub respawn_tracker: CellRespawnTracker,
     pub active_cell_id: Option<u32>,
     pub flora_nodes: BTreeMap<FormId, FloraNode>,
@@ -1191,38 +1959,6 @@ pub fn hydrate_torch_from(snap: &OblivionWorldCacheSnapshot, torch: &mut Oblivio
     torch.submerged_extinguished = snap.torch_submerged_extinguished;
 }
 
-/// Classifies an Oblivion dungeon trap kind from record EDID and model NIF path
-/// rather than hardcoding `SwingingBlade`.
-pub fn classify_ayleid_trap_kind(
-    edid: Option<&str>,
-    model_path: Option<&str>,
-) -> fnv_game::oblivion_living_world::AyleidTrapKind {
-    use fnv_game::oblivion_living_world::AyleidTrapKind;
-    let combined = format!(
-        "{} {}",
-        edid.unwrap_or(""),
-        model_path.unwrap_or("")
-    )
-    .to_ascii_lowercase();
-    if combined.contains("spike") || combined.contains("ironmaiden") || combined.contains("spear") {
-        AyleidTrapKind::Spike
-    } else if combined.contains("dart") || combined.contains("arrow") {
-        AyleidTrapKind::Dart
-    } else if combined.contains("gas") || combined.contains("poison") || combined.contains("vent") {
-        AyleidTrapKind::Gas
-    } else if combined.contains("collapse")
-        || combined.contains("boulder")
-        || combined.contains("rock")
-        || combined.contains("log")
-        || combined.contains("floor")
-        || combined.contains("fall")
-    {
-        AyleidTrapKind::CollapseFloor
-    } else {
-        AyleidTrapKind::SwingingBlade
-    }
-}
-
 /// Captures a pure, entity-free snapshot of Oblivion world caches.
 pub fn snapshot_oblivion_world_caches(
     horse: &OblivionHorseMountState,
@@ -1234,6 +1970,7 @@ pub fn snapshot_oblivion_world_caches(
         mounted_horse_ref: horse.mount_form_id,
         horse_state: horse.horse_state.clone(),
         shadowmere_storage: horse.shadowmere_storage.clone(),
+        reported_horse_thefts: horse.reported_horse_thefts.clone(),
         respawn_tracker: leveled.respawn_tracker.clone(),
         active_cell_id: leveled.active_cell_id,
         flora_nodes: interactables.flora_nodes.clone(),
@@ -1268,9 +2005,14 @@ pub fn hydrate_oblivion_world_caches(
     horse.horse_state = snap.horse_state.clone();
     horse.shadowmere_storage = snap.shadowmere_storage.clone();
     horse.mounted_entity = None;
+    horse.ride = Default::default();
+    if horse.mounted { horse.ride.rebind = 2.; }
     horse.attach_bone_entity = None;
     horse.armor_attached_entity = None;
     horse.shadowmere_storage_open = false;
+    horse.last_mounted_pose = None;
+    horse.mounted_cell_id = None;
+    horse.reported_horse_thefts = snap.reported_horse_thefts.clone();
 
     leveled.respawn_tracker = snap.respawn_tracker.clone();
     leveled.active_cell_id = snap.active_cell_id;
@@ -1795,63 +2537,6 @@ mod tests {
     }
 }
 
-/// Swept feet against a local trigger box, ignoring continued occupancy.
-pub fn enters_trap(
-    previous: Option<[f32; 3]>,
-    feet: [f32; 3],
-    center: [f32; 3],
-    radius: f32,
-) -> bool {
-    let start = previous.unwrap_or(feet);
-    let extent = [radius, radius, 72.0];
-    let (mut near, mut far) = (0.0_f32, 1.0_f32);
-    let mut inside = true;
-    for axis in 0..3 {
-        let offset = center[axis] - start[axis];
-        let delta = feet[axis] - start[axis];
-        let half = extent[axis];
-        if !offset.is_finite() || !delta.is_finite() {
-            return false;
-        }
-        inside &= offset.abs() <= half;
-        if delta.abs() < f32::EPSILON {
-            if offset.abs() > half {
-                return false;
-            }
-        } else {
-            let a = (offset - half) / delta;
-            let b = (offset + half) / delta;
-            near = near.max(a.min(b));
-            far = far.min(a.max(b));
-        }
-    }
-    near <= far && (!inside || previous.is_none())
-}
-
-#[cfg(test)]
-#[test]
-fn trap_contact_crossing_and_reset() {
-    let origin = [0.0; 3];
-    assert!(enters_trap(None, origin, origin, 48.0));
-    assert!(enters_trap(
-        Some([-100., 0., 0.]),
-        [100., 0., 0.],
-        origin,
-        48.0
-    ));
-    assert!(!enters_trap(Some(origin), origin, origin, 48.0));
-    assert!(!enters_trap(None, [0., 0., 100.], origin, 48.0));
-    let mut trap = AyleidTrapState::new(
-        classify_ayleid_trap_kind(Some("ARTrapSpikePit01"), None),
-        35.,
-        5.,
-    );
-    assert_eq!(trap.trigger(), Some(35.));
-    assert_eq!(trap.trigger(), None);
-    trap.tick_reset(5.);
-    assert_eq!(trap.trigger(), Some(35.));
-}
-
 /// Interior floor fall-through guard for corpses when `terrain_z` is `None`.
 /// Returns `true` when a ragdoll's lowest bone has dropped far below its actor root
 /// (or turned non-finite), preventing corpses from falling into the void and stretching.
@@ -1893,100 +2578,151 @@ fn ragdoll_interior_fall_and_stretch_guards_clamp_explosions() {
     assert_eq!(clamp_ragdoll_bone_translation(Vec3::NAN, bind), bind);
 }
 
-/// Verified Oblivion Natural Caverns tripwire & log/mace trap base FormIDs (`Oblivion.esm`).
-pub const FORM_CG_TRIG_TRIPWIRE_01: FormId = FormId(0x000C_D4CC);
-pub const FORM_CTRAP_SWING_MACE_LONG_01: FormId = FormId(0x0005_1ABF);
-pub const FORM_CTRAP_LOGS_01: FormId = FormId(0x0005_1AC1);
-/// Verified Imperial Prison hanging cell chains `STAT` base (`PrisonCellChains01`, `Oblivion.esm`).
-pub const FORM_PRISON_CELL_CHAINS_01: FormId = FormId(0x0008_5A44);
+/// Hanging / swinging fixtures (chains, signs, lamps, roots) are recognised only from
+/// generic record and physics traits: a base record type that may carry a constrained
+/// Havok rig (`havok_objects::is_oblivion_constrained_base`) whose model mixes at least one
+/// fixed/keyframed anchor body with at least one dynamic body joined by at least one
+/// Havok constraint (`bhkRagdollConstraint`, `bhkLimitedHingeConstraint`, ...). No FormID,
+/// EditorID or model-path matching.
+pub fn is_hanging_fixture(
+    record_sig: &[u8; 4],
+    dynamic_bodies: usize,
+    anchor_bodies: usize,
+    constraints: usize,
+) -> bool {
+    crate::havok_objects::is_oblivion_constrained_base(record_sig)
+        && crate::havok_objects::should_auto_release_oblivion_rig(dynamic_bodies, anchor_bodies, constraints)
+}
 
-/// Classification of live Oblivion dungeon triggers and linked mechanical traps.
+/// [`is_hanging_fixture`] read from a decoded model rig: dynamic bodies with mass, every
+/// other body an anchor, and the rig's constraint count.
+pub fn is_hanging_fixture_rig(record_sig: &[u8; 4], rig: &fnv_collide::ragdoll::Ragdoll) -> bool {
+    let dynamic = rig
+        .bodies
+        .iter()
+        .filter(|b| b.object.motion == fnv_collide::Motion::Dynamic && b.object.mass > 0.0)
+        .count();
+    is_hanging_fixture(record_sig, dynamic, rig.bodies.len() - dynamic, rig.joints.len())
+}
+
+/// Release decision for an Oblivion constrained Havok rig (`swing_traps.rs`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OblivionCaveTrapKind {
-    Tripwire,
-    PressurePlate,
-    SwingingMace,
-    RollingLogs,
-    FallingBoulders,
+pub enum OblivionRigReleaseKind {
+    /// Keep held in place (cocked scripted trap waiting for trigger, or non-fixture rig).
+    Hold,
+    /// Release as a triggered mechanical trap (`release_oblivion_trap_ragdoll`).
+    TrapRelease,
+    /// Auto-release on stream-in as an ambient hanging fixture (`prepare_oblivion_hanging_ragdoll`).
+    AmbientHangingFixture,
 }
 
-/// Classifies an Oblivion cave/ruin trigger or mechanical boulder/log/mace trap by
-/// verified base FormID or EditorID, returning `(kind, trap_category_name, sfx_form_id, trigger_radius_units)`.
-pub fn classify_oblivion_tripwire_or_trap(
-    base: FormId,
-    edid: Option<&str>,
-) -> Option<(OblivionCaveTrapKind, &'static str, u32, f32)> {
-    match base {
-        FORM_CG_TRIG_TRIPWIRE_01 => {
-            return Some((OblivionCaveTrapKind::Tripwire, "Tripwire", 0x0008_4A96, 56.0));
-        }
-        FORM_CTRAP_SWING_MACE_LONG_01 => {
-            return Some((OblivionCaveTrapKind::SwingingMace, "SwingBlade", 0x0008_4A96, 112.0));
-        }
-        FORM_CTRAP_LOGS_01 => {
-            return Some((OblivionCaveTrapKind::RollingLogs, "SpikePit", 0x0008_4A96, 128.0));
-        }
-        _ => {}
-    }
-    let low = edid?.to_ascii_lowercase();
-    if low.contains("tripwire") {
-        Some((OblivionCaveTrapKind::Tripwire, "Tripwire", 0x0008_4A96, 56.0))
-    } else if low.contains("pressureplate") {
-        Some((OblivionCaveTrapKind::PressurePlate, "PressurePlate", 0x0000_0F25, 56.0))
-    } else if low.contains("trapswingmace")
-        || low.contains("swingmace")
-        || low.contains("trapswinglog")
-        || low.contains("swinglog")
+/// Decides whether an Oblivion Havok rig should release as a triggered trap, auto-release
+/// as an ambient hanging fixture, or stay held — strictly from verified engine script
+/// trigger operations (`PlayGroup Unequip`, `SetDestroyed`), base record signature, and
+/// Havok rig physics traits (ZERO model-path substrings and ZERO script-variable-name
+/// heuristics).
+///
+/// - When an engine trigger operation (`unequip_asked || destroyed`) has fired and the rig
+///   carries releasable positive-mass bodies, returns [`OblivionRigReleaseKind::TrapRelease`].
+/// - Otherwise, when the rig carries cocked positive-mass `Motion::Keyframed` bodies,
+///   returns [`OblivionRigReleaseKind::Hold`] until triggered.
+/// - Otherwise, when a verified base record signature (`Some(sig)`) carries an anchored
+///   dynamic Havok rig ([`is_hanging_fixture_rig`]), returns
+///   [`OblivionRigReleaseKind::AmbientHangingFixture`], producing identical physics
+///   regardless of NIF path or mod-authored script variable names.
+/// - Unresolved/missing placed references or missing base records (`base_sig == None`)
+///   return [`OblivionRigReleaseKind::Hold`] unless an explicit engine trigger authorized
+///   release — never fabricating a synthetic `STAT` signature.
+pub fn decide_oblivion_rig_release(
+    base_sig: Option<&[u8; 4]>,
+    rag: &fnv_collide::ragdoll::Ragdoll,
+    unequip_asked: bool,
+    destroyed: bool,
+) -> OblivionRigReleaseKind {
+    if (unequip_asked || destroyed)
+        && crate::havok_objects::has_releasable_trap_bodies(rag)
     {
-        Some((OblivionCaveTrapKind::SwingingMace, "SwingBlade", 0x0008_4A96, 112.0))
-    } else if low.contains("trapcavein")
-        || low.contains("caveintrap")
-        || low.contains("fallingboulder")
-        || (low.contains("cavein") && low.contains("trap"))
+        return OblivionRigReleaseKind::TrapRelease;
+    }
+    let has_cocked_keyframed_mass = rag
+        .bodies
+        .iter()
+        .any(|b| b.object.motion == fnv_collide::Motion::Keyframed && b.object.mass > 0.0);
+    if !has_cocked_keyframed_mass
+        && base_sig.is_some_and(|sig| is_hanging_fixture_rig(sig, rag))
     {
-        Some((OblivionCaveTrapKind::FallingBoulders, "SpikePit", 0x0008_4A96, 128.0))
-    } else if low.contains("traplogs") || low.contains("logtrap") {
-        Some((OblivionCaveTrapKind::RollingLogs, "SpikePit", 0x0008_4A96, 128.0))
-    } else {
-        None
+        return OblivionRigReleaseKind::AmbientHangingFixture;
     }
+    OblivionRigReleaseKind::Hold
 }
 
-/// Returns `true` when `base` / `edid` represents hanging prison/dungeon chains that should
-/// gently sway when bumped by the player without destabilizing Havok/Rapier physics.
-pub fn is_hanging_chain_base(base: FormId, edid: Option<&str>) -> bool {
-    if base == FORM_PRISON_CELL_CHAINS_01 {
-        return true;
-    }
-    edid.is_some_and(|e| {
-        let low = e.to_ascii_lowercase();
-        low.contains("cellchains") || low.contains("hangingchain")
-    })
+/// Evaluates the live release decision for a placed Oblivion Havok rig directly from
+/// authoritative [`fnv_game::Game`] state (`PlayGroup Unequip` animation requests,
+/// `SetDestroyed` flag, base record signature) and the decoded Havok [`fnv_collide::ragdoll::Ragdoll`].
+///
+/// Used directly by `nvforever::swing_traps::let_go`; never inspects model-path substrings,
+/// mod-authored script variable identifiers, or fabricated fallback record signatures.
+pub fn evaluate_oblivion_rig_release(
+    game: &fnv_game::Game<'_>,
+    fid: FormId,
+    rag: &fnv_collide::ragdoll::Ragdoll,
+) -> OblivionRigReleaseKind {
+    let unequip_asked = game
+        .anims
+        .asked(fid)
+        .is_some_and(|(_, n)| n.eq_ignore_ascii_case("Unequip"))
+        || game.anims.requests.iter().any(|req| {
+            req.on == fid
+                && req
+                    .name
+                    .as_deref()
+                    .is_some_and(|n| n.eq_ignore_ascii_case("Unequip"))
+        });
+    let destroyed = game.extra.get(&fid).is_some_and(|e| e.destroyed);
+    let base_sig = game
+        .world
+        .placed
+        .get(fid)
+        .and_then(|r| game.world.forms.sig(r.base));
+    decide_oblivion_rig_release(base_sig.as_ref(), rag, unequip_asked, destroyed)
 }
 
-/// Returns `true` when `edid` / `model` represents a hanging Oblivion inn or shop sign
-/// (e.g. `SignAleswellInn`, `Clutter\Signs\Sign*.nif`, `SignInnOakCrosier`) that should
-/// collide solidly with the player and swing smoothly when brushed.
-pub fn is_hanging_sign_base(edid: Option<&str>, model: Option<&str>) -> bool {
-    if let Some(m) = model {
-        let low = m.replace('/', "\\").to_ascii_lowercase();
-        if low.contains("clutter\\signs\\sign") || low.contains("signinnoak") {
-            return true;
-        }
-    }
-    edid.is_some_and(|e| {
-        let low = e.to_ascii_lowercase();
-        low.starts_with("sign")
-            && (low.contains("inn")
-                || low.contains("tavern")
-                || low.contains("shop")
-                || low.contains("aleswell")
-                || low.contains("guild")
-                || low.contains("blacksmith")
-                || low.contains("arms")
-                || low.contains("books")
-                || low.contains("alchem"))
-    })
+/// Generic record + physics trap archetype classification.
+///
+/// Constrained Havok pendulum/hinge physics is a fixture property ([`is_hanging_fixture`]),
+/// NOT evidence of a specific trap archetype (scripted hanging signs and lamps also carry
+/// constrained dynamic rigs on `ACTI`). Without a verified trap-archetype subrecord, this
+/// explicitly returns `None` rather than fabricating `SwingingBlade`; all Oblivion trap
+/// damage and trigger semantics are driven by the winning `ACTI.SCRI` script and Havok
+/// release.
+pub fn classify_mechanical_trap_kind(
+    _record_sig: &[u8; 4],
+    _has_script: bool,
+    _dynamic_bodies: usize,
+    _anchor_bodies: usize,
+    _constraints: usize,
+) -> Option<fnv_game::oblivion_living_world::AyleidTrapKind> {
+    None
+}
+
+/// [`classify_mechanical_trap_kind`] evaluated from a decoded NIF Havok rig.
+pub fn classify_mechanical_trap_kind_rig(
+    record_sig: &[u8; 4],
+    has_script: bool,
+    rig: &fnv_collide::ragdoll::Ragdoll,
+) -> Option<fnv_game::oblivion_living_world::AyleidTrapKind> {
+    let dynamic = rig
+        .bodies
+        .iter()
+        .filter(|b| b.object.motion == fnv_collide::Motion::Dynamic && b.object.mass > 0.0)
+        .count();
+    classify_mechanical_trap_kind(
+        record_sig,
+        has_script,
+        dynamic,
+        rig.bodies.len().saturating_sub(dynamic),
+        rig.joints.len(),
+    )
 }
 
 /// Smooth underdamped pendulum integrator for hanging prison chains and hanging inn/shop signs.
@@ -2033,26 +2769,15 @@ pub fn step_chain_sway(angle_rad: f32, ang_vel: f32, impulse: f32, dt: f32) -> (
 
 #[cfg(test)]
 #[test]
-fn oblivion_tripwire_trap_and_hanging_chain_sway_work_cleanly() {
-    assert_eq!(
-        classify_oblivion_tripwire_or_trap(FORM_CG_TRIG_TRIPWIRE_01, None).map(|t| t.0),
-        Some(OblivionCaveTrapKind::Tripwire)
-    );
-    assert_eq!(
-        classify_oblivion_tripwire_or_trap(FORM_CTRAP_SWING_MACE_LONG_01, None).map(|t| t.0),
-        Some(OblivionCaveTrapKind::SwingingMace)
-    );
-    assert_eq!(
-        classify_oblivion_tripwire_or_trap(FORM_CTRAP_LOGS_01, None).map(|t| t.0),
-        Some(OblivionCaveTrapKind::RollingLogs)
-    );
-    assert_eq!(
-        classify_oblivion_tripwire_or_trap(FormId(0x9999), Some("CTrigTripwire02")).map(|t| t.0),
-        Some(OblivionCaveTrapKind::Tripwire)
-    );
-    assert!(is_hanging_chain_base(FORM_PRISON_CELL_CHAINS_01, None));
-    assert!(is_hanging_chain_base(FormId(0x1), Some("PrisonCellChains02")));
-    assert!(!is_hanging_chain_base(FormId(0x1), Some("ImperialWall01")));
+fn hanging_fixture_traits_and_pendulum_sway_work_cleanly() {
+    // Positive: an anchored dynamic rig with a constraint on a constrainable record type.
+    assert!(is_hanging_fixture(b"STAT", 3, 1, 3));
+    assert!(is_hanging_fixture(b"ACTI", 1, 1, 1));
+    // Negative: no constraint, no anchor, no dynamic body, or a non-fixture record type.
+    assert!(!is_hanging_fixture(b"STAT", 3, 1, 0));
+    assert!(!is_hanging_fixture(b"STAT", 3, 0, 2));
+    assert!(!is_hanging_fixture(b"ACTI", 0, 2, 1));
+    assert!(!is_hanging_fixture(b"NPC_", 1, 1, 1));
 
     // Bump imparts sway, stays bounded, and decays cleanly over time.
     let (mut ang, mut vel) = step_chain_sway(0.0, 0.0, 2.2, 0.016);
@@ -2118,4 +2843,1413 @@ fn scripted_objects_apply_once_and_reject_nonfinite_mass() {
     apply_script_objects(&ops, &mut applied, &mut world, |_, open| changes.push(open));
     assert_eq!(changes, [true, false]);
     assert_eq!(world.peek(id).and_then(|s| s.actor_values.get("mass")), Some(&25.));
+}
+
+#[cfg(test)]
+#[test]
+fn horse_motion_enforces_positive_walkable_normals_and_valid_floor_support() {
+    // 1. Positive flat/gentle ground contact (normal Z = +1.0, fraction = 0.0) advances cleanly.
+    let (p1, h1, spd1, ratio1) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |from, to, _r, _h| {
+            assert!(
+                from[2] >= 100.0 + HORSE_STEP_CLEARANCE - 1e-3 && to[2] >= 100.0 + HORSE_STEP_CLEARANCE - 1e-3,
+                "horizontal capsule sweep must be lifted off the ground by HORSE_STEP_CLEARANCE"
+            );
+            Some((0.0, [0.0, 0.0, 1.0]))
+        },
+        |_probe| Some((102.5, [0.0, 0.0, 1.0])),
+    );
+    assert!(p1[1] > 35.0, "horse must advance forward along +Y (got y={})", p1[1]);
+    assert!((p1[2] - 102.5).abs() < 1e-3, "horse must follow gentle ground slope Z (got z={})", p1[2]);
+    assert!((h1 - 0.0).abs() < 1e-5);
+    assert!(spd1 > 300.0 && (ratio1 - 1.0).abs() < 1e-4);
+
+    // 2. Steering with A/D turns heading smoothly.
+    let (_, h_right, _, _) = step_oblivion_horse_motion(
+        p1,
+        0.0,
+        0.0,
+        1.0,
+        false,
+        1.5,
+        0.5,
+        |_, _, _, _| None,
+        |_| Some((102.5, [0.0, 0.0, 1.0])),
+    );
+    assert!(
+        (h_right - HORSE_TURN_RATE_RAD_PER_SEC * 0.5).abs() < 1e-4,
+        "pressing right while mounted must turn horse heading"
+    );
+
+    // 3. Downward-facing ceiling normal (normal.z = -1.0) MUST be rejected, never treated as walkable!
+    let (p_ceil, _, spd_ceil, ratio_ceil) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |_, _, _, _| Some((0.0, [0.0, 0.0, -1.0])),
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+    );
+    assert_eq!(p_ceil, [0.0, 0.0, 100.0], "downward ceiling contact must block travel");
+    assert_eq!(spd_ceil, 0.0);
+    assert_eq!(ratio_ceil, 0.0);
+
+    // 4. Missing floor (cliff/void) MUST NOT air-walk horizontally!
+    let (p_void, _, spd_void, _) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |_, _, _, _| None,
+        |_| None,
+    );
+    assert_eq!(p_void, [0.0, 0.0, 100.0], "missing floor over void must stop horizontal motion");
+    assert_eq!(spd_void, 0.0);
+
+    // 5. Steep drop beyond HORSE_MAX_STEP_DOWN (cliff edge) MUST NOT air-walk!
+    let (p_cliff, _, _, _) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |_, _, _, _| None,
+        |_| Some((10.0, [0.0, 0.0, 1.0])),
+    );
+    assert_eq!(p_cliff, [0.0, 0.0, 100.0], "cliff drop > HORSE_MAX_STEP_DOWN must stop motion");
+
+    // 6. Steep unwalkable slope normal (normal.z = 0.4 < 0.65) MUST be rejected!
+    let (p_steep, _, _, _) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |_, _, _, _| None,
+        |_| Some((110.0, [0.0, -0.9165, 0.4])),
+    );
+    assert_eq!(p_steep, [0.0, 0.0, 100.0], "steep slope floor normal < 0.65 must reject travel");
+
+    // 7. Thin vertical wall blocks forward motion safely at fraction - 0.05.
+    let (p_wall, _, _, _) = step_oblivion_horse_motion(
+        [0.0, 0.0, 100.0],
+        0.0,
+        1.0,
+        0.0,
+        false,
+        1.5,
+        0.1,
+        |_, _, _, _| Some((0.25, [0.0, -1.0, 0.0])),
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+    );
+    assert!(p_wall[1] > 0.0 && p_wall[1] < 10.0, "vertical wall must clamp travel safely (got y={})", p_wall[1]);
+
+    // 8. Mounted 1P ActorParent lift clears horse head (139.59u) when added to standing 1P eye (~120u).
+    let off = horse_actor_parent_world_offset(0.0);
+    assert!((off[2] - HORSE_ACTOR_PARENT_OFFSET[2]).abs() < 1e-3);
+    assert!(120.0 + off[2] > 170.0, "mounted 1P eye must clear horse neck/head (139.59u)");
+}
+
+#[cfg(test)]
+#[test]
+fn safe_horse_dismount_handles_walls_corridors_and_voids() {
+    let origin = [10.0, 20.0, 100.0];
+    let cands = horse_dismount_candidates(origin, 0.0);
+
+    // 1. Wall blocking left flank -> automatically dismounts onto valid right flank.
+    let right_pick = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_from, to, _r, _h| to[0] > origin[0],
+        |probe| Some((99.0, [0.0, 0.0, 1.0])).filter(|_| probe[0].is_finite()),
+        |_pos, _r, _h| true,
+    );
+    assert_eq!(right_pick, Some([cands[1][0], cands[1][1], 99.0]));
+
+    // 2. Enclosed corridor (both left and right flanks blocked by walls) -> falls back to rear!
+    let rear_pick = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_from, to, _r, _h| (to[0] - origin[0]).abs() < 1.0,
+        |_| Some((100.5, [0.0, 0.0, 1.0])),
+        |_pos, _r, _h| true,
+    );
+    assert_eq!(rear_pick, Some([cands[2][0], cands[2][1], 100.5]));
+
+    // 3. Standing capsule blocked by low ceiling/prop everywhere -> cleanly refused (`None`)!
+    let boxed = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |_pos, _r, _h| false,
+    );
+    assert_eq!(boxed, None, "standing capsule collision must refuse dismount");
+
+    // 4. Cliff / void (missing floor OR steep floor normal) -> cleanly refused (`None`), never
+    //    falling back to horse origin Z!
+    let void_refused = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| None,
+        |_, _, _| true,
+    );
+    assert_eq!(void_refused, None, "missing floor over void must refuse dismount");
+
+    let steep_refused = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| Some((100.0, [0.0, 0.9, 0.3])),
+        |_, _, _| true,
+    );
+    assert_eq!(steep_refused, None, "unwalkable steep floor must refuse dismount");
+
+    // 5. Missing player collider MUST fail closed (refuse dismount and stay mounted)!
+    let missing_collider = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |pos, r, h| validate_dismount_standing_occupancy(false, pos, r, h, |_, _, _| true),
+    );
+    assert_eq!(missing_collider, None, "absent player collider must fail closed");
+
+    // 6. Low-ceiling obstruction at destination (ceiling Z = 210 < floor 100 + height 128)
+    //    rejects dismount using supplied `(radius, height)`, whereas ceiling Z = 260 clears!
+    let low_ceiling = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |pos, r, h| {
+            validate_dismount_standing_occupancy(true, pos, r, h, |p, _rad, height| {
+                p[2] + height <= 210.0
+            })
+        },
+    );
+    assert_eq!(low_ceiling, None, "low ceiling obstructing standing capsule height must refuse dismount");
+
+    let high_ceiling = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| true,
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |pos, r, h| {
+            validate_dismount_standing_occupancy(true, pos, r, h, |p, _rad, height| {
+                p[2] + height <= 260.0
+            })
+        },
+    );
+    assert_eq!(high_ceiling, Some([cands[0][0], cands[0][1], 100.0]));
+}
+
+#[cfg(test)]
+#[test]
+fn horse_mount_lifecycle_handles_pause_missing_rig_death_and_hydration() {
+    let base = OblivionMountLifecycleInput {
+        is_oblivion: true,
+        in_active_gameplay: true,
+        player_dead: false,
+        raw_script_riding: true,
+        script_horse_ref: Some(0x0003_2BF5),
+        resource_mounted: true,
+        resource_horse_ref: Some(0x0003_2BF5),
+        live_rig_present: true,
+        rig_in_destination_cell: true,
+        horse_dead: false,
+        current_cell_id: Some(0x100),
+        last_mounted_cell_id: Some(0x100),
+    };
+
+    // 1. Active gameplay with live rig in destination cell drives mount normally.
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(base),
+        OblivionMountLifecycleAction::DriveMount {
+            horse_ref: 0x0003_2BF5,
+            reset_cached_pose: false,
+        }
+    );
+
+    // 2. Pause / Menu / Loading / Modal blocks motion without falsely dropping mount state.
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            in_active_gameplay: false,
+            live_rig_present: false,
+            rig_in_destination_cell: false,
+            ..base
+        }),
+        OblivionMountLifecycleAction::Inactive
+    );
+
+    // 3. Missing / unloaded rig during active Playing gameplay clears mount & restores on-foot!
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            live_rig_present: false,
+            ..base
+        }),
+        OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: true,
+            restore_standing_eye: true,
+        }
+    );
+
+    // 4. Player death when `mounted_oblivion_horse_id` ALREADY returns `None` MUST STILL set
+    //    `clear_script_mount: true` via `raw_script_riding` so canonical `riding_horse` is
+    //    cleared and stays cleared after revival!
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            player_dead: true,
+            raw_script_riding: true,
+            script_horse_ref: None,
+            ..base
+        }),
+        OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: true,
+            restore_standing_eye: true,
+        }
+    );
+
+    // 5. Cell transition with a stale still-live rig from the old cell (`rig_in_destination_cell
+    //    == false`) MUST clear mount state rather than resuming `DriveMount`!
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            current_cell_id: Some(0x200),
+            live_rig_present: true,
+            rig_in_destination_cell: false,
+            ..base
+        }),
+        OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+            clear_script_mount: true,
+            restore_standing_eye: true,
+        }
+    );
+
+    // 6. Cell transition where the horse rig IS verified present in the destination cell resumes
+    //    `DriveMount` and resets cached pose.
+    assert_eq!(
+        evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            current_cell_id: Some(0x200),
+            live_rig_present: true,
+            rig_in_destination_cell: true,
+            ..base
+        }),
+        OblivionMountLifecycleAction::DriveMount {
+            horse_ref: 0x0003_2BF5,
+            reset_cached_pose: true,
+        }
+    );
+
+    // 7. End-to-end death -> canonical clear -> revival on live `fnv_game::Game`:
+    //    `riding_horse` and `mounted_oblivion_horse_id` stay cleared upon revival!
+    {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::Plugin;
+        let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+        let rec20 = |sig: &[u8; 4], fid: u32, body: &[u8]| {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&fid.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        let hedr = [0.8f32.to_le_bytes().as_slice(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+        let bytes = rec20(b"TES4", 0, &write_subrecords(&[sub(b"HEDR", &hedr)]));
+        let mut script = nvf_play::script::ScriptState::over_plugins(&[
+            Plugin::parse(&bytes, "DeathRevive.esm".into()).unwrap(),
+        ]);
+        let game = &mut script.rt.as_mut().unwrap().game;
+        nvf_assets::data::set_oblivion_game(true);
+        let horse_ref = FormId(0x0007_2222);
+        game.oblivion_scripts.riding_horse = true;
+        game.oblivion_scripts.last_ridden_horse = Some(horse_ref);
+        game.other.drivables.horses.mounted = Some(horse_ref);
+        assert_eq!(nvf_play::activate::mounted_oblivion_horse_id(game), Some(horse_ref.0));
+
+        // Kill player: mounted_oblivion_horse_id becomes None while raw_script_riding is true!
+        game.kill(FormId::PLAYER_REF, None);
+        assert!(game.is_dead(FormId::PLAYER_REF));
+        let raw_riding = game.oblivion_scripts.riding_horse || game.other.drivables.horses.mounted.is_some();
+        let live_href = nvf_play::activate::mounted_oblivion_horse_id(game);
+        assert!(raw_riding && live_href.is_none());
+        let decision = evaluate_oblivion_mount_lifecycle(OblivionMountLifecycleInput {
+            player_dead: true,
+            raw_script_riding: raw_riding,
+            script_horse_ref: live_href,
+            ..base
+        });
+        assert_eq!(
+            decision,
+            OblivionMountLifecycleAction::ClearAndRestoreOnFoot {
+                clear_script_mount: true,
+                restore_standing_eye: true,
+            }
+        );
+        // Apply canonical clear and revive player: must stay dismounted on revival!
+        let _ = fnv_game::oblivion_systems::dismount_horse(game);
+        game.oblivion_scripts.riding_horse = false;
+        game.other.drivables.horses.mounted = None;
+        game.resurrect(FormId::PLAYER_REF, false);
+        assert!(!game.is_dead(FormId::PLAYER_REF));
+        assert!(!game.oblivion_scripts.riding_horse);
+        assert_eq!(nvf_play::activate::mounted_oblivion_horse_id(game), None);
+        nvf_assets::data::set_oblivion_game(false);
+    }
+
+    // 8. Save hydration and full reset ALWAYS clear `last_mounted_pose` and `mounted_cell_id`.
+    let mut horse = OblivionHorseMountState {
+        mounted: true,
+        mount_form_id: Some(0x0003_2BF5),
+        last_mounted_pose: Some(([10.0, 20.0, 30.0], 1.2)),
+        mounted_cell_id: Some(0x100),
+        ..Default::default()
+    };
+    let snap = snapshot_oblivion_world_caches(
+        &horse,
+        &OblivionLeveledWorldState::default(),
+        &OblivionInteractablesState::default(),
+        &OblivionStealthState::default(),
+    );
+    let mut leveled = OblivionLeveledWorldState::default();
+    let mut interactables = OblivionInteractablesState::default();
+    let mut stealth = OblivionStealthState::default();
+    hydrate_oblivion_world_caches(&snap, &mut horse, &mut leveled, &mut interactables, &mut stealth);
+    assert_eq!(horse.last_mounted_pose, None);
+    assert_eq!(horse.mounted_cell_id, None);
+    horse.last_mounted_pose = Some(([5.0, 6.0, 7.0], 0.5));
+    reset_oblivion_world_caches(&mut horse, &mut leveled, &mut interactables, &mut stealth);
+    assert!(!horse.mounted);
+    assert_eq!(horse.last_mounted_pose, None);
+    assert_eq!(horse.mounted_cell_id, None);
+}
+
+#[cfg(test)]
+#[test]
+fn unconscious_essential_horses_keep_isolated_per_reference_inventories() {
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    use fnv_esm::Plugin;
+
+    let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+    let rec20 = |sig: &[u8; 4], fid: u32, body: &[u8]| {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let grup = |label: [u8; 4], kind: u32, body: &[u8]| {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let hedr = [0.8f32.to_le_bytes().as_slice(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let mut bytes = rec20(b"TES4", 0, &write_subrecords(&[sub(b"HEDR", &hedr)]));
+    let item_gold = FormId(0x0000_000F);
+    let horse_base = 0x0000_9200u32;
+    let horse_a = FormId(0x0000_9201);
+    let horse_b = FormId(0x0000_9202);
+    let cell_id = 0x0000_9250u32;
+    let mut acbs = [0u8; 16];
+    acbs[0..4].copy_from_slice(&0x0002u32.to_le_bytes());
+    bytes.extend_from_slice(&grup(*b"MISC", 0, &rec20(b"MISC", item_gold.0, &write_subrecords(&[sub(b"EDID", b"Gold\0")]))));
+    bytes.extend_from_slice(&grup(*b"CREA", 0, &rec20(b"CREA", horse_base, &write_subrecords(&[sub(b"ACBS", &acbs)]))));
+    let cell_rec = rec20(b"CELL", cell_id, &write_subrecords(&[sub(b"EDID", b"StableCell\0"), sub(b"DATA", &[1u8])]));
+    let mut acres = rec20(b"ACRE", horse_a.0, &write_subrecords(&[sub(b"NAME", &horse_base.to_le_bytes())]));
+    acres.extend_from_slice(&rec20(b"ACRE", horse_b.0, &write_subrecords(&[sub(b"NAME", &horse_base.to_le_bytes())])));
+    let cell_children = grup(cell_id.to_le_bytes(), 6, &grup(cell_id.to_le_bytes(), 8, &acres));
+    let mut cell_pair = cell_rec;
+    cell_pair.extend_from_slice(&cell_children);
+    bytes.extend_from_slice(&grup(*b"CELL", 0, &grup(0u32.to_le_bytes(), 2, &grup(0u32.to_le_bytes(), 3, &cell_pair))));
+
+    let plugins = [Plugin::parse(&bytes, "Horses.esm".into()).unwrap()];
+    let mut script = nvf_play::script::ScriptState::over_plugins(&plugins);
+    let world = &mut script.rt.as_mut().unwrap().game.world;
+
+    assert!(should_open_unconscious_horse_inventory(true, true));
+    assert!(!should_open_unconscious_horse_inventory(true, false));
+    assert!(!should_open_unconscious_horse_inventory(false, true));
+
+    // Store items on essential horse A only; unrelated essential horse B must stay empty (no
+    // shared/global storage leakage between mounts!).
+    world.add_item(horse_a, item_gold, 150).unwrap();
+    assert_eq!(world.item_count(horse_a, item_gold).unwrap(), 150);
+    assert_eq!(world.item_count(horse_b, item_gold).unwrap(), 0);
+}
+
+#[cfg(test)]
+#[test]
+fn mounted_oblivion_horse_id_gates_on_oblivion_riding_and_alive_state() {
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    use fnv_esm::Plugin;
+    let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+    let rec20 = |sig: &[u8; 4], fid: u32, body: &[u8]| {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let hedr = [0.8f32.to_le_bytes().as_slice(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let bytes = rec20(b"TES4", 0, &write_subrecords(&[sub(b"HEDR", &hedr)]));
+    let mut script = nvf_play::script::ScriptState::over_plugins(&[
+        Plugin::parse(&bytes, "HorseMount.esm".into()).unwrap(),
+    ]);
+    let game = &mut script.rt.as_mut().unwrap().game;
+
+    let horse_ref = FormId(0x0007_1234);
+    game.oblivion_scripts.riding_horse = true;
+    game.oblivion_scripts.last_ridden_horse = Some(horse_ref);
+
+    // Outside Oblivion (FNV/TTW): MUST always return None so FNV/TTW is untouched.
+    nvf_assets::data::set_oblivion_game(false);
+    assert_eq!(nvf_play::activate::mounted_oblivion_horse_id(game), None);
+
+    // Inside Oblivion while alive & mounted: returns exact mounted horse ref.
+    nvf_assets::data::set_oblivion_game(true);
+    assert_eq!(nvf_play::activate::mounted_oblivion_horse_id(game), Some(horse_ref.0));
+
+    // After dismount: returns None again so `[E] Ride` works when looking back at the horse.
+    game.oblivion_scripts.riding_horse = false;
+    assert_eq!(nvf_play::activate::mounted_oblivion_horse_id(game), None);
+
+    nvf_assets::data::set_oblivion_game(false);
+}
+
+#[cfg(test)]
+#[test]
+fn oblivion_weapon_mount_holder_teardown_and_priority_ordering() {
+    // 1. Sheathe alias maps synthetic WeaponHip/WeaponBack -> SideWeapon/BackWeapon.
+    assert_eq!(oblivion_sheathe_bone_alias("WeaponHip"), Some("SideWeapon"));
+    assert_eq!(oblivion_sheathe_bone_alias("WeaponBack"), Some("BackWeapon"));
+    assert_eq!(oblivion_sheathe_bone_alias("Weapon"), None);
+
+    // 2. Stance track priority lift constrains strictly to Aim idle upper-body priority-20 tracks
+    //    so idle (20) < lifted stance upper (21) < attack lower (25) < block lower (26) <
+    //    blockhit lower (27) < sneak lower (28) < locomotion (30) < block upper (46/56) <
+    //    attack/recoil upper (55) < stagger (70/90).
+    let idle = OBLIVION_UNARMED_IDLE_PRIORITY;
+    let stance_upper = adjust_oblivion_stance_track_priority(true, "Bip01 R Hand", 20);
+    let stance_weapon = adjust_oblivion_stance_track_priority(true, "Weapon", 20);
+    let stance_lower = adjust_oblivion_stance_track_priority(true, "Bip01 Pelvis", 20);
+    let sneak_lower = adjust_oblivion_stance_track_priority(true, "Bip01 L Thigh", 28);
+    let equip_weapon = adjust_oblivion_stance_track_priority(false, "Weapon", 85);
+    let equip_upper = adjust_oblivion_stance_track_priority(false, "Bip01 Spine", 55);
+    assert_eq!(stance_upper, 21);
+    assert_eq!(stance_weapon, 21);
+    assert_eq!(stance_lower, 20, "lower body stance track must never be lifted");
+    assert_eq!(sneak_lower, 28, "crouch lower body track must never be lifted above locomotion");
+    assert_eq!(equip_weapon, 85, "Equip/Unequip tracks must never be lifted");
+    assert_eq!(equip_upper, 55, "Equip/Unequip spine track must stay below block/recoil");
+    assert!(idle < stance_upper);
+    assert!(stance_upper < 25, "must stay strictly below light-attack lower-body priority 25");
+    assert!(stance_upper < 26, "must stay strictly below block-idle lower-body priority 26");
+    assert!(stance_upper < 27, "must stay strictly below block-hit lower-body priority 27");
+    assert!(stance_upper < 30, "must stay strictly below locomotion priority 30");
+    assert!(stance_upper < 46, "must stay strictly below block-idle upper-body priority 46");
+    assert!(stance_upper < 55, "must stay strictly below attack/recoil upper-body priority 55");
+
+    // 3. Repeated equip / draw / holster / swap / unequip cycles in a live Bevy World keep
+    //    OblivionWeaponMount holder count <= 1 (and 0 after unequip) while keeping Weapon bone
+    //    permanently parented under Bip01 R Hand.
+    let mut world = World::new();
+    let pelvis = world.spawn(Transform::IDENTITY).id();
+    let side_weapon = world.spawn((Transform::IDENTITY, ChildOf(pelvis))).id();
+    let r_hand = world.spawn(Transform::IDENTITY).id();
+    let weapon_bone = world
+        .spawn((Transform::from_rotation(Quat::from_rotation_x(88f32.to_radians())), ChildOf(r_hand)))
+        .id();
+    let actor_ref = 0x000A_1234u32;
+
+    let count_holders = |w: &mut World| {
+        w.query::<&OblivionWeaponMount>()
+            .iter(w)
+            .filter(|h| h.reference == actor_ref)
+            .count()
+    };
+    let clear_holders = |w: &mut World| {
+        let to_despawn: Vec<Entity> = w
+            .query::<(Entity, &OblivionWeaponMount)>()
+            .iter(w)
+            .filter(|(_, h)| h.reference == actor_ref)
+            .map(|(e, _)| e)
+            .collect();
+        for e in to_despawn {
+            w.entity_mut(e).despawn();
+        }
+    };
+
+    for _cycle in 0..4 {
+        clear_holders(&mut world);
+        assert_eq!(count_holders(&mut world), 0);
+        // Equip: spawn one holder under Weapon with a child shape.
+        let holder = world
+            .spawn((
+                OblivionWeaponMount { reference: actor_ref },
+                Transform::IDENTITY,
+                ChildOf(weapon_bone),
+            ))
+            .id();
+        let _shape = world.spawn((Transform::IDENTITY, ChildOf(holder))).id();
+        assert_eq!(count_holders(&mut world), 1);
+        // Holster: move holder onto SideWeapon; Weapon stays under R Hand!
+        world.entity_mut(side_weapon).add_child(holder);
+        assert_eq!(world.get::<ChildOf>(holder).map(|c| c.parent()), Some(side_weapon));
+        assert_eq!(world.get::<ChildOf>(weapon_bone).map(|c| c.parent()), Some(r_hand));
+        // Draw: move holder onto Weapon; Weapon stays under R Hand!
+        world.entity_mut(weapon_bone).add_child(holder);
+        assert_eq!(world.get::<ChildOf>(holder).map(|c| c.parent()), Some(weapon_bone));
+        assert_eq!(world.get::<ChildOf>(weapon_bone).map(|c| c.parent()), Some(r_hand));
+        assert_eq!(count_holders(&mut world), 1);
+    }
+    // Unequip / break: centralized holder teardown leaves 0 holders!
+    clear_holders(&mut world);
+    assert_eq!(count_holders(&mut world), 0);
+    assert_eq!(world.get::<ChildOf>(weapon_bone).map(|c| c.parent()), Some(r_hand));
+}
+
+#[cfg(test)]
+#[test]
+fn horse_stats_and_ownership_resolve_generically_from_winning_crea_records() {
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    use fnv_esm::{LoadOrder, Plugin};
+
+    let sub = |sig: &[u8; 4], data: &[u8]| Subrecord { sig: *sig, data: data.to_vec(), extended: false };
+    let rec20 = |sig: &[u8; 4], fid: u32, body: &[u8]| {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    };
+    let make_crea = |fid: u32, essential: bool, health: u16, speed: u8| {
+        let mut acbs = [0u8; 16];
+        if essential {
+            acbs[0..4].copy_from_slice(&0x0002u32.to_le_bytes());
+        }
+        let mut cdata = [0u8; 20];
+        cdata[0] = 4; // Creature type: Horse
+        cdata[6..8].copy_from_slice(&health.to_le_bytes());
+        cdata[16] = speed;
+        rec20(b"CREA", fid, &write_subrecords(&[sub(b"ACBS", &acbs), sub(b"DATA", &cdata)]))
+    };
+    let make_acre = |fid: u32, flags: u32, base_crea: u32, owner: Option<u32>| {
+        let mut subs = vec![sub(b"NAME", &base_crea.to_le_bytes())];
+        if let Some(o) = owner {
+            subs.push(sub(b"XOWN", &o.to_le_bytes()));
+        }
+        let body = write_subrecords(&subs);
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"ACRE");
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&body);
+        out
+    };
+    let hedr = [0.8f32.to_le_bytes().as_slice(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+    let tes4 = rec20(b"TES4", 0, &write_subrecords(&[sub(b"HEDR", &hedr)]));
+
+    // Master plugin defines two synthetic CREA horses + ACRE placed creature refs.
+    let horse_a = 0x0000_9001u32;
+    let horse_b = 0x0000_9002u32;
+    let foreign_owner = 0x0000_9999u32;
+    let acre_owned = 0x0000_9101u32;
+    let acre_unowned = 0x0000_9102u32;
+    let acre_foreign = 0x0000_9103u32;
+    let acre_deleted = 0x0000_9104u32;
+    let mut base_bytes = tes4.clone();
+    base_bytes.extend_from_slice(&make_crea(horse_a, false, 250, 26));
+    base_bytes.extend_from_slice(&make_crea(horse_b, true, 500, 33));
+    base_bytes.extend_from_slice(&make_acre(acre_owned, 0, horse_a, Some(FormId::PLAYER_BASE.0)));
+    base_bytes.extend_from_slice(&make_acre(acre_unowned, 0, horse_a, None));
+    base_bytes.extend_from_slice(&make_acre(acre_foreign, 0, horse_b, Some(foreign_owner)));
+    base_bytes.extend_from_slice(&make_acre(acre_deleted, fnv_esm::raw::record_flags::DELETED, horse_a, Some(FormId::PLAYER_BASE.0)));
+
+    let base_plugins = [Plugin::parse(&base_bytes, "Base.esm".into()).unwrap()];
+    let base_lo = LoadOrder::new(&base_plugins).unwrap();
+    let st_a = decode_horse_creature_stats(&base_lo, FormId(horse_a));
+    let st_b = decode_horse_creature_stats(&base_lo, FormId(horse_b));
+    assert_eq!(st_a.base_health, 250.0);
+    assert!(!st_a.is_essential);
+    assert!((st_a.speed_mult - horse_speed_mult_from_attribute(26)).abs() < 1e-4);
+    assert_eq!(st_b.base_health, 500.0);
+    assert!(st_b.is_essential);
+    assert!(st_b.speed_mult > st_a.speed_mult);
+
+    // Generic ACRE ownership: player ACRE.XOWN -> owned; absent/foreign/deleted -> not owned.
+    assert!(is_horse_player_owned(Some(&base_lo), FormId(acre_owned), false, None));
+    assert!(!is_horse_player_owned(Some(&base_lo), FormId(acre_unowned), false, None));
+    assert!(is_horse_player_owned(Some(&base_lo), FormId(acre_unowned), true, None));
+    assert!(!is_horse_player_owned(Some(&base_lo), FormId(acre_foreign), false, None));
+    assert!(!is_horse_player_owned(Some(&base_lo), FormId(acre_deleted), false, None));
+    assert!(!is_horse_player_owned(Some(&base_lo), FormId(acre_deleted), true, None));
+
+    // Winning plugin override (Base.esm as master 0):
+    // - changes horse_a's CREA health/speed/Essential
+    // - flips acre_foreign from foreign -> player AND acre_owned from player -> foreign!
+    let ov_tes4 = rec20(
+        b"TES4",
+        0,
+        &write_subrecords(&[
+            sub(b"HEDR", &hedr),
+            sub(b"MAST", b"Base.esm\0"),
+            sub(b"DATA", &[0u8; 8]),
+        ]),
+    );
+    let mut ov_bytes = ov_tes4;
+    ov_bytes.extend_from_slice(&make_crea(horse_a, true, 620, 36));
+    ov_bytes.extend_from_slice(&make_acre(acre_foreign, 0, horse_b, Some(FormId::PLAYER_BASE.0)));
+    ov_bytes.extend_from_slice(&make_acre(acre_owned, 0, horse_a, Some(foreign_owner)));
+    let ov_plugins = [
+        Plugin::parse(&base_bytes, "Base.esm".into()).unwrap(),
+        Plugin::parse(&ov_bytes, "Override.esp".into()).unwrap(),
+    ];
+    let ov_lo = LoadOrder::new(&ov_plugins).unwrap();
+    let st_a_ov = decode_horse_creature_stats(&ov_lo, FormId(horse_a));
+    assert_eq!(st_a_ov.base_health, 620.0);
+    assert!(st_a_ov.is_essential);
+    assert!((st_a_ov.speed_mult - horse_speed_mult_from_attribute(36)).abs() < 1e-4);
+    assert!(is_horse_player_owned(Some(&ov_lo), FormId(acre_foreign), false, None));
+    assert!(!is_horse_player_owned(Some(&ov_lo), FormId(acre_owned), false, None));
+}
+
+#[cfg(test)]
+#[test]
+fn installed_bsa_mounted_1p_eye_clears_horse_head_and_side_weapon_clears_horizontal_axis() {
+    use std::collections::HashMap;
+    let Some(data_root) = std::env::var_os("NVF_OBLIVION_DATA") else {
+        return;
+    };
+    let p = std::path::PathBuf::from(data_root);
+    let data_dir = if p.join("Oblivion.esm").exists() { p } else { p.join("Data") };
+    if !data_dir.join("Oblivion - Meshes.bsa").exists() {
+        return;
+    }
+    nvf_assets::data::set_oblivion_game(true);
+    let nif_schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+    let assets = nvf_assets::data::GameData::open_for_plugins(
+        &data_dir,
+        &["Oblivion.esm"],
+        &nif_schema_dir,
+    )
+    .expect("open Oblivion BSAs");
+
+    // 1. Verify mounted 1P eye height clears horse/skeleton.nif Bip02 Head Z (139.59u).
+    let hbytes = assets.read(HORSE_SKELETON_NIF).expect("horse skeleton");
+    let hfile = fnv_nif::NifFile::parse(&hbytes, Some(&assets.schema)).expect("parse");
+    let hdec = fnv_nif::scene::Decoded::new(&hfile, &hbytes, &assets.schema);
+    let hobjs = fnv_nif::scene::scene_objects(&hfile, &hdec);
+    let hby: HashMap<usize, &fnv_nif::scene::SceneObject> = hobjs.iter().map(|o| (o.block, o)).collect();
+    let world_z = |name: &str| -> f32 {
+        let obj = hobjs.iter().find(|o| o.name.as_deref() == Some(name)).expect(name);
+        let mut chain = Vec::new();
+        let mut cur = Some(obj.block);
+        while let Some(b) = cur {
+            if let Some(&n) = hby.get(&b) { chain.push(n); cur = n.parent; } else { break; }
+        }
+        chain.reverse();
+        let mut w = Mat4::IDENTITY;
+        for n in &chain {
+            let rm = n.transform.rotation;
+            let r = Mat3::from_cols_array_2d(&[[rm[0], rm[3], rm[6]], [rm[1], rm[4], rm[7]], [rm[2], rm[5], rm[8]]]);
+            w *= Mat4::from_translation(Vec3::from(n.transform.translation)) * Mat4::from_mat3(r) * Mat4::from_scale(Vec3::splat(n.transform.scale));
+        }
+        w.w_axis.z
+    };
+    let horse_head_z = world_z("Bip02 Head");
+    let seated_1p_eye_z = 120.0 + horse_actor_parent_world_offset(0.0)[2];
+    assert!(
+        seated_1p_eye_z > horse_head_z + 25.0,
+        "mounted 1P eye ({seated_1p_eye_z:.2}u) must sit cleanly above horse Bip02 Head ({horse_head_z:.2}u)"
+    );
+
+    // 2. Verify SideWeapon & BackWeapon +Y blade axes hang downward (|Y.z| > 0.7), whereas
+    //    buggy SideWeapon * Weapon.local rotated the blade horizontally sideways (|Y.z| < 0.2)!
+    let sbytes = assets.read(r"meshes\characters\_male\skeleton.nif").expect("male skeleton");
+    let sfile = fnv_nif::NifFile::parse(&sbytes, Some(&assets.schema)).expect("parse");
+    let sdec = fnv_nif::scene::Decoded::new(&sfile, &sbytes, &assets.schema);
+    let sobjs = fnv_nif::scene::scene_objects(&sfile, &sdec);
+    let sby: HashMap<usize, &fnv_nif::scene::SceneObject> = sobjs.iter().map(|o| (o.block, o)).collect();
+    let world_mat = |name: &str| -> Mat4 {
+        let obj = sobjs.iter().find(|o| o.name.as_deref() == Some(name)).expect(name);
+        let mut chain = Vec::new();
+        let mut cur = Some(obj.block);
+        while let Some(b) = cur {
+            if let Some(&n) = sby.get(&b) { chain.push(n); cur = n.parent; } else { break; }
+        }
+        chain.reverse();
+        let mut w = Mat4::IDENTITY;
+        for n in &chain {
+            let rm = n.transform.rotation;
+            let r = Mat3::from_cols_array_2d(&[[rm[0], rm[3], rm[6]], [rm[1], rm[4], rm[7]], [rm[2], rm[5], rm[8]]]);
+            w *= Mat4::from_translation(Vec3::from(n.transform.translation)) * Mat4::from_mat3(r) * Mat4::from_scale(Vec3::splat(n.transform.scale));
+        }
+        w
+    };
+    let side_y = world_mat("SideWeapon").y_axis.truncate();
+    let back_y = world_mat("BackWeapon").y_axis.truncate();
+    assert!(side_y.z < -0.7, "SideWeapon +Y blade axis must angle down along hip (got {side_y:?})");
+    assert!(back_y.z < -0.7, "BackWeapon +Y blade axis must angle down along back (got {back_y:?})");
+
+    // 3. Verify real 2006 GOG `.kf` priority hierarchy after constrained stance lift:
+    //    idle.kf (20) < lifted onehandidle.kf R Hand/Weapon (21) < attack/block/recoil/locomotion!
+    let prio_of = |clip_name: &str, bone: &str, is_aim: bool| -> i32 {
+        let clip = nvf_assets::actor::read_game_clip(&assets, &format!(r"meshes\characters\_male\{clip_name}"))
+            .expect(clip_name);
+        clip.tracks
+            .iter()
+            .zip(&clip.priorities)
+            .find(|((n, _), _)| n.eq_ignore_ascii_case(bone))
+            .map(|((n, _), &p)| adjust_oblivion_stance_track_priority(is_aim, n, p))
+            .unwrap_or_else(|| panic!("{bone} missing from {clip_name}"))
+    };
+    let idle_hand = prio_of("idle.kf", "Bip01 R Hand", false);
+    let stance_hand = prio_of("onehandidle.kf", "Bip01 R Hand", true);
+    let stance_pelvis = prio_of("onehandidle.kf", "Bip01 Pelvis", true);
+    let sneak_pelvis = prio_of("sneakonehandidle.kf", "Bip01 Pelvis", true);
+    let walk_hand = prio_of("onehandforward.kf", "Bip01 R Hand", false);
+    let atk_hand = prio_of("onehandattackleft.kf", "Bip01 R Hand", false);
+    let atk_pelvis = prio_of("onehandattackleft.kf", "Bip01 Pelvis", false);
+    let blk_hand = prio_of("onehandblockidle.kf", "Bip01 R Hand", false);
+    let blk_pelvis = prio_of("onehandblockidle.kf", "Bip01 Pelvis", false);
+    let hit_hand = prio_of("onehandblockhit.kf", "Bip01 R Hand", false);
+    let recoil_hand = prio_of("onehandrecoil_01.kf", "Bip01 R Hand", false);
+    assert!(idle_hand < stance_hand, "lifted stance hand ({stance_hand}) must beat idle ({idle_hand})");
+    assert!(stance_pelvis < atk_pelvis, "stance pelvis ({stance_pelvis}) must stay below attack ({atk_pelvis})");
+    assert!(stance_pelvis < blk_pelvis, "stance pelvis ({stance_pelvis}) must stay below block ({blk_pelvis})");
+    assert!(sneak_pelvis < walk_hand, "crouch stance pelvis ({sneak_pelvis}) must stay below walk ({walk_hand})");
+    assert!(stance_hand < walk_hand, "stance hand ({stance_hand}) must stay below walk ({walk_hand})");
+    assert!(stance_hand < atk_hand, "stance hand ({stance_hand}) must stay below attack ({atk_hand})");
+    assert!(stance_hand < blk_hand, "stance hand ({stance_hand}) must stay below block ({blk_hand})");
+    assert!(stance_hand < hit_hand, "stance hand ({stance_hand}) must stay below blockhit ({hit_hand})");
+    assert!(stance_hand < recoil_hand, "stance hand ({stance_hand}) must stay below recoil ({recoil_hand})");
+}
+
+#[test]
+fn h1_horse_access_bounty_witness_override_and_remount_controls() {
+    use fnv_esm::{LoadOrder, Plugin};
+    use fnv_game::oblivion_living_world::{try_mount_horse, HorseState};
+    use fnv_game::oblivion_systems::HorseDef;
+    use fnv_sim::world::{SimConfig, World as SimWorld};
+    use fnv_sim::FormId;
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn rec20(sig: &[u8; 4], id: u32, flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+    fn grup(label: [u8; 4], kind: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + payload.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + payload.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    let horse_base = 0x0003_1001u32;
+    let fact_id = 0x0003_1101u32;
+    let owner_a = 0x0003_1201u32;
+    let owner_b = 0x0003_1202u32;
+    let witness_npc = 0x0003_1203u32;
+    let cell_id = 0x0003_1301u32;
+    let ref_public = 0x0003_1401u32;
+    let ref_faction = 0x0003_1402u32;
+    let ref_foreign = 0x0003_1403u32;
+    let ref_refr_horse = 0x0003_1404u32;
+    let ref_deleted = 0x0003_1405u32;
+    let witness_ref = 0x0003_1406u32;
+    let ref_foreign_2 = 0x0003_1407u32;
+
+    let mut crea_data = vec![0u8; 17];
+    crea_data[0] = fnv_sim::forms::TES4_CREATURE_TYPE_HORSE;
+    let crea = rec20(b"CREA", horse_base, 0, &[sub(b"EDID", b"H1Horse\0"), sub(b"DATA", &crea_data)].concat());
+    let make_placed = |sig: &[u8; 4], id: u32, flags: u32, owner: Option<(u32, Option<i32>)>| {
+        let mut body = sub(b"NAME", &horse_base.to_le_bytes());
+        if let Some((own, rank)) = owner {
+            body.extend(sub(b"XOWN", &own.to_le_bytes()));
+            if let Some(r) = rank {
+                body.extend(sub(b"XRNK", &r.to_le_bytes()));
+            }
+        }
+        body.extend(sub(b"DATA", &[0u8; 24]));
+        rec20(sig, id, flags, &body)
+    };
+    let mut hedr = [0u8; 12];
+    hedr[..4].copy_from_slice(&1.0f32.to_le_bytes());
+    let mut base_bytes = rec20(b"TES4", 0, 0, &sub(b"HEDR", &hedr));
+    base_bytes.extend(grup(
+        *b"GMST",
+        0,
+        &rec20(
+            b"GMST",
+            0x0003_1099,
+            0,
+            &[sub(b"EDID", b"iCrimeGoldStealHorse\0"), sub(b"DATA", &375i32.to_le_bytes())].concat(),
+        ),
+    ));
+    base_bytes.extend(grup(*b"FACT", 0, &rec20(b"FACT", fact_id, 0, &sub(b"EDID", b"H1Order\0"))));
+    base_bytes.extend(grup(
+        *b"NPC_",
+        0,
+        &[
+            rec20(b"NPC_", owner_a, 0, &sub(b"EDID", b"H1OwnerA\0")),
+            rec20(b"NPC_", owner_b, 0, &sub(b"EDID", b"H1OwnerB\0")),
+            rec20(b"NPC_", witness_npc, 0, &sub(b"EDID", b"H1Witness\0")),
+        ]
+        .concat(),
+    ));
+    base_bytes.extend(grup(*b"CREA", 0, &crea));
+    let mut refs = Vec::new();
+    refs.extend(make_placed(b"ACRE", ref_public, 0, None));
+    refs.extend(make_placed(b"ACRE", ref_faction, 0, Some((fact_id, Some(2)))));
+    refs.extend(make_placed(b"ACRE", ref_foreign, 0, Some((owner_a, None))));
+    refs.extend(make_placed(b"ACRE", ref_foreign_2, 0, Some((owner_a, None))));
+    refs.extend(make_placed(b"REFR", ref_refr_horse, 0, Some((FormId::PLAYER_BASE.0, None))));
+    refs.extend(make_placed(b"ACRE", ref_deleted, fnv_esm::raw::record_flags::DELETED, Some((owner_a, None))));
+    refs.extend(rec20(b"ACHR", witness_ref, 0, &[sub(b"NAME", &witness_npc.to_le_bytes()), sub(b"DATA", &[0u8; 24])].concat()));
+    let mut cell_block = rec20(b"CELL", cell_id, 0, &sub(b"EDID", b"H1Cell\0"));
+    cell_block.extend(grup(cell_id.to_le_bytes(), 6, &grup(cell_id.to_le_bytes(), 9, &refs)));
+    base_bytes.extend(grup(*b"CELL", 0, &cell_block));
+
+    let plugins = [Plugin::parse(&base_bytes, "H1Base.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let mut script = nvf_play::script::ScriptState::over_plugins(&plugins);
+    let rt = script.rt.as_mut().unwrap();
+    let mut sim_world = SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default());
+    let game = &mut rt.game;
+    let mut reported = BTreeSet::new();
+
+    // (a) Unowned/public horse: legal, 0 bounty even with witness, never added to owned_horses.
+    game.detection.pairs.insert(
+        (FormId(witness_ref), FormId::PLAYER_REF),
+        (
+            fnv_game::detection::Detection {
+                band: fnv_game::detection::Band::Detected,
+                ..Default::default()
+            },
+            game.time,
+        ),
+    );
+    assert!(!game.crime_witnesses().is_empty(), "placed witness ACHR must be detected as a live witness");
+    let pub_acc = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_public));
+    assert_eq!(pub_acc, HorseMountAccess::Public);
+    assert!(pub_acc.is_authorized());
+    let mut pub_hs = HorseState::from_def(&HorseDef { form_id: FormId(ref_public), name: "Public".into(), speed_mult: 1.0 }, 200.0, false, false);
+    assert!(try_mount_horse(game, &mut pub_hs));
+    assert!(!game.oblivion_scripts.owned_horses.contains(&FormId(ref_public)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_public), pub_acc, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 0);
+
+    // (b) Faction-rank authorized horse: legal, 0 bounty, NOT promoted to owned_horses.
+    game.extra
+        .entry(FormId::PLAYER_REF)
+        .or_default()
+        .factions
+        .insert(FormId(fact_id), 2);
+    let fac_acc = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_faction));
+    assert_eq!(fac_acc, HorseMountAccess::FactionAuthorized(FormId(fact_id)));
+    assert!(fac_acc.is_authorized());
+    let mut fac_hs = HorseState::from_def(&HorseDef { form_id: FormId(ref_faction), name: "Faction".into(), speed_mult: 1.0 }, 200.0, false, false);
+    assert!(try_mount_horse(game, &mut fac_hs));
+    assert!(!game.oblivion_scripts.owned_horses.contains(&FormId(ref_faction)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_faction), fac_acc, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 0);
+
+    // (c) Foreign-owned horse: unwitnessed = 0 bounty and NOT recorded in reported set.
+    game.detection.pairs.clear();
+    let for_acc = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_foreign));
+    assert_eq!(for_acc, HorseMountAccess::ForeignOwned(FormId(owner_a)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), for_acc, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 0);
+    assert!(
+        !reported.contains(&(FormId(ref_foreign), FormId(owner_a))),
+        "unwitnessed attempt must NOT be recorded in reported_horse_thefts"
+    );
+    game.detection.pairs.insert(
+        (FormId(witness_ref), FormId::PLAYER_REF),
+        (
+            fnv_game::detection::Detection {
+                band: fnv_game::detection::Band::Detected,
+                ..Default::default()
+            },
+            game.time,
+        ),
+    );
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), for_acc, &mut reported), 375);
+    assert_eq!(game.oblivion_scripts.crime_gold, 375);
+    assert!(reported.contains(&(FormId(ref_foreign), FormId(owner_a))));
+
+    // (d) Repeated dismount/remount on same foreign-owned horse charges 0 additional bounty.
+    assert!(fnv_game::oblivion_living_world::try_mount_horse(game, &mut pub_hs));
+    let _ = fnv_game::oblivion_living_world::try_dismount_horse(game, &mut pub_hs);
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), for_acc, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 375);
+
+    // (e) A -> B -> A owner cycle on the same horse charges exactly twice (A once, B once, A again = 0).
+    game.oblivion_scripts.owned_horses.insert(FormId(ref_foreign));
+    sim_world.get(FormId(ref_foreign)).unwrap().extra.owner = Some(FormId(owner_b));
+    let changed_acc = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_foreign));
+    assert_eq!(changed_acc, HorseMountAccess::ForeignOwned(FormId(owner_b)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), changed_acc, &mut reported), 375);
+    assert_eq!(game.oblivion_scripts.crime_gold, 750);
+    // Cycle back to owner A on the same horse: must charge 0.
+    sim_world.get(FormId(ref_foreign)).unwrap().extra.owner = Some(FormId(owner_a));
+    let back_to_a = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_foreign));
+    assert_eq!(back_to_a, HorseMountAccess::ForeignOwned(FormId(owner_a)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), back_to_a, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 750);
+
+    // (e2) A second distinct horse owned by owner A still charges once.
+    let horse2_acc = resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_foreign_2));
+    assert_eq!(horse2_acc, HorseMountAccess::ForeignOwned(FormId(owner_a)));
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign_2), horse2_acc, &mut reported), 375);
+    assert_eq!(game.oblivion_scripts.crime_gold, 1125);
+    assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign_2), horse2_acc, &mut reported), 0);
+    assert_eq!(game.oblivion_scripts.crime_gold, 1125);
+
+    // (e3) Snapshot/hydrate round-trip preserves reported_horse_thefts; reset clears it.
+    {
+        let mut h_src = OblivionHorseMountState::default();
+        h_src.reported_horse_thefts = reported.clone();
+        let snap = snapshot_oblivion_world_caches(
+            &h_src,
+            &OblivionLeveledWorldState::default(),
+            &OblivionInteractablesState::default(),
+            &OblivionStealthState::default(),
+        );
+        let mut h_dst = OblivionHorseMountState::default();
+        let mut l_dst = OblivionLeveledWorldState::default();
+        let mut i_dst = OblivionInteractablesState::default();
+        let mut s_dst = OblivionStealthState::default();
+        hydrate_oblivion_world_caches(&snap, &mut h_dst, &mut l_dst, &mut i_dst, &mut s_dst);
+        assert_eq!(h_dst.reported_horse_thefts, reported);
+        assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign), back_to_a, &mut h_dst.reported_horse_thefts), 0);
+        assert_eq!(report_horse_theft_if_witnessed(game, FormId(ref_foreign_2), horse2_acc, &mut h_dst.reported_horse_thefts), 0);
+        reset_oblivion_world_caches(&mut h_dst, &mut l_dst, &mut i_dst, &mut s_dst);
+        assert!(h_dst.reported_horse_thefts.is_empty());
+    }
+
+    // (e4) Stale stand-in world vs live sim.world witness & runtime GMST override via with_world.
+    {
+        let mut live_sim = nvf_play::sim::SimState {
+            forms: rt.game.world.forms,
+            refs: rt.game.world.placed,
+            world: SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+        };
+        let mut hs_tmp = HorseState::from_def(
+            &HorseDef { form_id: FormId(ref_foreign), name: "Foreign".into(), speed_mult: 1.0 },
+            200.0,
+            false,
+            false,
+        );
+        // Stand-in world has witness present, live sim.world has witness disabled -> 0 bounty, not recorded.
+        let mut live_reported = BTreeSet::new();
+        rt.game.world.set_enabled(FormId(witness_ref), true).unwrap();
+        live_sim.world.set_enabled(FormId(witness_ref), false).unwrap();
+        let (ok, added) = try_mount_horse_and_report_theft(
+            rt,
+            Some(&mut live_sim),
+            FormId(ref_foreign),
+            HorseMountAccess::ForeignOwned(FormId(owner_a)),
+            &mut hs_tmp,
+            &mut live_reported,
+        );
+        assert!(ok);
+        assert_eq!(added, 0, "witness disabled in live sim.world must NOT charge bounty");
+        assert!(live_reported.is_empty(), "disabled-witness attempt must NOT be recorded");
+
+        // Inverse: stand-in world has witness disabled, live sim.world has witness enabled -> charges 375!
+        rt.game.world.set_enabled(FormId(witness_ref), false).unwrap();
+        live_sim.world.set_enabled(FormId(witness_ref), true).unwrap();
+        let (ok2, added2) = try_mount_horse_and_report_theft(
+            rt,
+            Some(&mut live_sim),
+            FormId(ref_foreign),
+            HorseMountAccess::ForeignOwned(FormId(owner_a)),
+            &mut hs_tmp,
+            &mut live_reported,
+        );
+        assert!(ok2);
+        assert_eq!(added2, 375, "witness enabled in live sim.world MUST charge bounty");
+        assert!(live_reported.contains(&(FormId(ref_foreign), FormId(owner_a))));
+
+        // Runtime iCrimeGoldStealHorse = 0 override in live sim.world suppresses charge.
+        live_sim
+            .world
+            .change_setting("iCrimeGoldStealHorse", fnv_sim::settings::Setting::Int(0))
+            .expect("override iCrimeGoldStealHorse");
+        let before_gold = rt.game.oblivion_scripts.crime_gold;
+        let (ok3, added3) = try_mount_horse_and_report_theft(
+            rt,
+            Some(&mut live_sim),
+            FormId(ref_foreign_2),
+            HorseMountAccess::ForeignOwned(FormId(owner_b)),
+            &mut hs_tmp,
+            &mut live_reported,
+        );
+        assert!(ok3);
+        assert_eq!(added3, 0, "runtime iCrimeGoldStealHorse=0 override must suppress charge");
+        assert_eq!(rt.game.oblivion_scripts.crime_gold, before_gold);
+    }
+
+    let game = &mut rt.game;
+
+    // (f) REFR-to-CREA ownership, deleted record, and availability revalidation.
+    assert!(is_horse_player_owned(Some(&lo), FormId(ref_refr_horse), false, None));
+    assert_eq!(
+        resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_refr_horse)),
+        HorseMountAccess::PlayerOwned
+    );
+    assert_eq!(
+        resolve_horse_mount_access(game, &sim_world, Some(&lo), FormId(ref_deleted)),
+        HorseMountAccess::Deleted
+    );
+    assert!(is_horse_mount_still_available(game, &sim_world, Some(&lo), FormId(ref_public), true));
+    assert!(!is_horse_mount_still_available(game, &sim_world, Some(&lo), FormId(ref_deleted), true));
+    assert!(!is_horse_mount_still_available(game, &sim_world, Some(&lo), FormId(ref_public), false));
+    game.extra.entry(FormId(ref_public)).or_default().dead = true;
+    assert!(!is_horse_mount_still_available(game, &sim_world, Some(&lo), FormId(ref_public), true));
+}
+
+#[test]
+fn h1_h2_combined_producer_to_consumer_disable_and_owner_change_scripts() {
+    use fnv_esm::{LoadOrder, Plugin};
+    use fnv_game::oblivion_living_world::HorseState;
+    use fnv_game::oblivion_systems::HorseDef;
+    use fnv_sim::world::{SimConfig, World as SimWorld};
+    use fnv_sim::FormId;
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn rec20(sig: &[u8; 4], id: u32, flags: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&flags.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+    fn grup(label: [u8; 4], kind: u32, payload: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + payload.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + payload.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(payload);
+        out
+    }
+
+    let owner_a = 0x0003_2201u32;
+    let witness_npc = 0x0003_2202u32;
+    let cell_id = 0x0003_2301u32;
+    let scpt_disable = 0x0003_2401u32;
+    let scpt_foreign_own = 0x0003_2402u32;
+    let scpt_player_own = 0x0003_2403u32;
+    let base_disable = 0x0003_2501u32;
+    let base_foreign_own = 0x0003_2502u32;
+    let base_player_own = 0x0003_2503u32;
+    let ref_disable = 0x0003_2601u32;
+    let ref_foreign_own = 0x0003_2602u32;
+    let ref_player_own = 0x0003_2603u32;
+    let witness_ref = 0x0003_2604u32;
+
+    let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let fn_table = fnv_script::FunctionTable::load(&repo_root.join("schemas/script/functions.json"))
+        .expect("function table");
+
+    struct OwnerEnv(u32);
+    impl fnv_script::compile::Env for OwnerEnv {
+        fn form(&self, name: &str) -> Option<fnv_script::compile::FormInfo> {
+            name.eq_ignore_ascii_case("SynthNewOwner")
+                .then_some(fnv_script::compile::FormInfo {
+                    form: self.0,
+                    sig: *b"NPC_",
+                })
+        }
+        fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
+            None
+        }
+        fn editor_id(&self, _: u32) -> Option<String> {
+            None
+        }
+        fn local_form(&self, _: u32) -> Option<u32> {
+            None
+        }
+        fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
+            None
+        }
+    }
+
+    let compile_script = |id: u32, edid: &str, src: &str| -> Vec<u8> {
+        let compiled = fnv_script::compile::compile(src, &fn_table, &OwnerEnv(owner_a), None);
+        assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+        let mut schr = [0u8; 20];
+        schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+        schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+        schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+        let mut ez = edid.as_bytes().to_vec();
+        ez.push(0);
+        let mut body = Vec::new();
+        body.extend(sub(b"EDID", &ez));
+        body.extend(sub(b"SCHR", &schr));
+        body.extend(sub(b"SCDA", &compiled.bytes));
+        body.extend(sub(b"SCTX", src.as_bytes()));
+        for r in &compiled.refs {
+            match r {
+                fnv_script::unit::RefSlot::Form(f) | fnv_script::unit::RefSlot::Unmapped(f) => {
+                    body.extend(sub(b"SCRO", &f.to_le_bytes()));
+                }
+                fnv_script::unit::RefSlot::Local(v) => {
+                    body.extend(sub(b"SCRV", &v.to_le_bytes()));
+                }
+            }
+        }
+        rec20(b"SCPT", id, 0, &body)
+    };
+
+    let make_horse_crea = |id: u32, edid: &str, script: u32| -> Vec<u8> {
+        let mut crea_data = vec![0u8; 17];
+        crea_data[0] = fnv_sim::forms::TES4_CREATURE_TYPE_HORSE;
+        let mut ez = edid.as_bytes().to_vec();
+        ez.push(0);
+        let mut body = Vec::new();
+        body.extend(sub(b"EDID", &ez));
+        body.extend(sub(b"FULL", b"Steed\0"));
+        body.extend(sub(b"SCRI", &script.to_le_bytes()));
+        body.extend(sub(b"DATA", &crea_data));
+        rec20(b"CREA", id, 0, &body)
+    };
+    let make_acre = |id: u32, base: u32| -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend(sub(b"NAME", &base.to_le_bytes()));
+        body.extend(sub(b"DATA", &[0u8; 24]));
+        rec20(b"ACRE", id, 0, &body)
+    };
+
+    let mut hedr = [0u8; 12];
+    hedr[..4].copy_from_slice(&1.0f32.to_le_bytes());
+    let mut bytes = rec20(b"TES4", 0, 0, &sub(b"HEDR", &hedr));
+    bytes.extend(grup(
+        *b"GMST",
+        0,
+        &rec20(
+            b"GMST",
+            0x0003_2099,
+            0,
+            &[sub(b"EDID", b"iCrimeGoldStealHorse\0"), sub(b"DATA", &375i32.to_le_bytes())].concat(),
+        ),
+    ));
+    bytes.extend(grup(
+        *b"NPC_",
+        0,
+        &[
+            rec20(b"NPC_", owner_a, 0, &sub(b"EDID", b"SynthNewOwner\0")),
+            rec20(b"NPC_", witness_npc, 0, &sub(b"EDID", b"SynthWitness\0")),
+        ]
+        .concat(),
+    ));
+    bytes.extend(grup(
+        *b"SCPT",
+        0,
+        &[
+            compile_script(
+                scpt_disable,
+                "ScptDisableHorse",
+                "scn ScptDisableHorse\nBegin OnActivate\n  Disable\n  Activate\nEnd\n",
+            ),
+            compile_script(
+                scpt_foreign_own,
+                "ScptForeignOwnHorse",
+                "scn ScptForeignOwnHorse\nBegin OnActivate\n  SetOwnership SynthNewOwner\n  Activate\nEnd\n",
+            ),
+            compile_script(
+                scpt_player_own,
+                "ScptPlayerOwnHorse",
+                "scn ScptPlayerOwnHorse\nBegin OnActivate\n  SetOwnership\n  Activate\nEnd\n",
+            ),
+        ]
+        .concat(),
+    ));
+    bytes.extend(grup(
+        *b"CREA",
+        0,
+        &[
+            make_horse_crea(base_disable, "HDis", scpt_disable),
+            make_horse_crea(base_foreign_own, "HFor", scpt_foreign_own),
+            make_horse_crea(base_player_own, "HPla", scpt_player_own),
+        ]
+        .concat(),
+    ));
+    let mut refs = Vec::new();
+    refs.extend(make_acre(ref_disable, base_disable));
+    refs.extend(make_acre(ref_foreign_own, base_foreign_own));
+    refs.extend(make_acre(ref_player_own, base_player_own));
+    refs.extend(rec20(
+        b"ACHR",
+        witness_ref,
+        0,
+        &[sub(b"NAME", &witness_npc.to_le_bytes()), sub(b"DATA", &[0u8; 24])].concat(),
+    ));
+    let mut cell_block = rec20(b"CELL", cell_id, 0, &sub(b"EDID", b"CombinedStable\0"));
+    cell_block.extend(grup(cell_id.to_le_bytes(), 6, &grup(cell_id.to_le_bytes(), 9, &refs)));
+    bytes.extend(grup(*b"CELL", 0, &cell_block));
+
+    let prev = nvf_assets::data::oblivion_game();
+    nvf_assets::data::set_oblivion_game(true);
+
+    let plugins = [Plugin::parse(&bytes, "SynthCombined.esm".into()).unwrap()];
+    let lo = LoadOrder::new(&plugins).unwrap();
+    let mut script = nvf_play::script::ScriptState::over_plugins(&plugins);
+    let mut sim = {
+        let rt = script.rt.as_ref().unwrap();
+        nvf_play::sim::SimState {
+            forms: rt.game.world.forms,
+            refs: rt.game.world.placed,
+            world: SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+        }
+    };
+    {
+        let rt = script.rt.as_mut().unwrap();
+        rt.game.detection.pairs.insert(
+            (FormId(witness_ref), FormId::PLAYER_REF),
+            (
+                fnv_game::detection::Detection {
+                    band: fnv_game::detection::Band::Detected,
+                    ..Default::default()
+                },
+                rt.game.time,
+            ),
+        );
+    }
+    let mut reported = BTreeSet::new();
+
+    let run_pair = |script: &mut nvf_play::script::ScriptState,
+                    sim: &mut nvf_play::sim::SimState,
+                    reported: &mut BTreeSet<(FormId, FormId)>,
+                    horse_ref: u32|
+     -> (Result<bool, String>, Option<u32>, usize, i32, i32) {
+        let delegated = nvf_play::script::script_activate_horse(Some(script), sim, horse_ref)
+            .expect("scripted horse");
+        let rt = script.rt.as_mut().unwrap();
+        let fid = FormId(horse_ref);
+        let base_fid = sim.base_of(horse_ref).unwrap();
+        let is_horse = nvf_play::activate::is_oblivion_horse_base(sim, base_fid);
+        let avail = is_horse_mount_still_available(&rt.game, &sim.world, Some(&lo), fid, is_horse);
+        if delegated != Ok(true) || !avail {
+            let witnesses = nvf_play::script::with_world(rt, sim, |rt| rt.game.crime_witnesses().len());
+            return (delegated, None, witnesses, 0, rt.game.oblivion_scripts.crime_gold);
+        }
+        let access = resolve_horse_mount_access(&rt.game, &sim.world, Some(&lo), fid);
+        let mut hs = HorseState::from_def(
+            &HorseDef { form_id: fid, name: "Steed".into(), speed_mult: 1.0 },
+            200.0,
+            access == HorseMountAccess::PlayerOwned,
+            false,
+        );
+        let witnesses = nvf_play::script::with_world(rt, sim, |rt| rt.game.crime_witnesses().len());
+        let (ok, added) = try_mount_horse_and_report_theft(rt, Some(sim), fid, access, &mut hs, reported);
+        let mounted = if ok { rt.game.other.drivables.horses.mounted.map(|f| f.0) } else { None };
+        (delegated, mounted, witnesses, added, rt.game.oblivion_scripts.crime_gold)
+    };
+
+    // (1) Disabling OnActivate script: horse is disabled, blocked, not mounted, 0 bounty, nothing recorded.
+    let (d1, m1, _w1, added1, gold1) = run_pair(&mut script, &mut sim, &mut reported, ref_disable);
+    assert!(d1.is_ok(), "disabling OnActivate script must not error: {d1:?}");
+    assert!(!sim.world.present_or(FormId(ref_disable), true), "OnActivate Disable must disable horse in live sim.world");
+    assert!(
+        !is_horse_mount_still_available(
+            &script.rt.as_ref().unwrap().game,
+            &sim.world,
+            Some(&lo),
+            FormId(ref_disable),
+            true,
+        ),
+        "disabled horse must fail post-script availability revalidation"
+    );
+    assert_eq!(m1, None, "disabled horse must not mount");
+    assert_eq!(added1, 0);
+    assert_eq!(gold1, 0);
+    assert!(reported.is_empty());
+
+    // (2) Foreign-owner-changing OnActivate script: mounted exact ref, 1 live witness, +375 bounty once.
+    let (d2, m2, w2, added2, gold2) = run_pair(&mut script, &mut sim, &mut reported, ref_foreign_own);
+    assert_eq!(d2, Ok(true), "owner-changing script must delegate Activate");
+    assert_eq!(m2, Some(ref_foreign_own), "must mount the exact activated horse ref");
+    assert_eq!(w2, 1, "exactly one live witness must observe the theft");
+    assert_eq!(added2, 375);
+    assert_eq!(gold2, 375);
+    assert!(reported.contains(&(FormId(ref_foreign_own), FormId(owner_a))));
+
+    // (3) Player-granting OnActivate script: mounted exact ref, 0 additional bounty.
+    let (d3, m3, w3, added3, gold3) = run_pair(&mut script, &mut sim, &mut reported, ref_player_own);
+    assert_eq!(d3, Ok(true), "player-granting script must delegate Activate");
+    assert_eq!(m3, Some(ref_player_own));
+    assert_eq!(w3, 1);
+    assert_eq!(added3, 0);
+    assert_eq!(gold3, 375);
+
+    nvf_assets::data::set_oblivion_game(prev);
 }

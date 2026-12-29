@@ -432,7 +432,7 @@ fn current_settings(state: &mut DetectionState, g: &fnv_game::game::Game) -> Set
     }
     *state.settings.get_or_insert_with(|| {
         let s = Settings::read(g);
-        info!(
+        crate::__nvf_fast_log_info!(
             "detection: base {}, skill × {}, reach {} ({} outdoors), noticed above {}, detected above {}, view ±{}°",
             s.base_value,
             s.skill_mult,
@@ -1178,7 +1178,7 @@ fn measure(
     let player_shot = shots.get(&FormId::PLAYER_REF.0).copied().unwrap_or(0.0);
     let mut player_noise = 0.0;
     let mut player_cover = 0.0;
-    let (alert_changes, barks, held, companions) = with_world(rt, sim, |rt| {
+    let (alert_changes, barks, held, excluded, tes4) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1438,7 +1438,7 @@ fn measure(
         g.end_detection_round();
         let held = std::mem::take(&mut g.awareness.held_back);
         for (topic, who, by) in &held {
-            debug!("alert: {} does not say {topic}: {} said a line of that kind {:.0} s ago (group cooldown)", g.data.name(*who), g.data.name(*by), g.awareness.said.iter().rev().find(|s| s.speaker == *by).map_or(0.0, |s| g.time - s.time));
+            crate::__nvf_fast_log_debug!("alert: {} does not say {topic}: {} said a line of that kind {:.0} s ago (group cooldown)", g.data.name(*who), g.data.name(*by), g.awareness.said.iter().rev().find(|s| s.speaker == *by).map_or(0.0, |s| g.time - s.time));
         }
         let changes = g.awareness.take_changes();
         // Why each one that went into Combat about someone fights them (#3335: a player's
@@ -1446,8 +1446,9 @@ fn measure(
         let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().map(|o| g.combat_reason(c.actor, o))).collect();
         // The detectors with the player (teammates, followers: `Game::with_player`), left
         // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
-        let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), companions)
+        let excluded: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id)
+            .filter(|&id| !nvf_oblivion::pilot::threat_eligible(g, FormId(id))).collect();
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), std::mem::take(&mut g.awareness.barks), held.len(), excluded, g.is_oblivion())
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1457,9 +1458,9 @@ fn measure(
     if covered != state.covered {
         state.covered = covered;
         if covered {
-            info!("sound cover: the player's noise {player_noise:.0} is under the world's {player_cover:.0}: not heard");
+            crate::__nvf_fast_log_info!("sound cover: the player's noise {player_noise:.0} is under the world's {player_cover:.0}: not heard");
         } else {
-            info!("sound cover: the player's noise {player_noise:.0} is heard again (cover {player_cover:.0})");
+            crate::__nvf_fast_log_info!("sound cover: the player's noise {player_noise:.0} is heard again (cover {player_cover:.0})");
         }
     }
 
@@ -1501,16 +1502,16 @@ fn measure(
         let k = det.band as usize;
         if j == 0 {
             st.player_changes[k] += 1;
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         } else if i == 0 {
             st.own_changes[k] += 1;
             if det.band == Band::Detected {
                 st.player_saw.insert(t.id);
             }
-            debug!("{line}");
+            crate::__nvf_fast_log_debug!("{line}");
         } else {
             st.actor_changes[k] += 1;
-            debug!("{line}");
+            crate::__nvf_fast_log_debug!("{line}");
         }
     }
     log_alerts(st, &people, &alert_changes, &barks, &heard, events, hurt);
@@ -1535,14 +1536,15 @@ fn measure(
     // neither CAUTION nor DANGER (#1159; #6106: a report's log showed Boone and ED-E
     // setting it while the player sneaked with no one else about). Their detection is
     // still measured and logged above, for their own AI.
-    let top = player_bands.iter().filter(|(i, _)| !companions.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
+    let top = player_bands.iter().filter(|(i, _)| !excluded.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
     let meter = top.map_or(Band::Hidden, |(_, d)| d.band);
     st.meter_secs[meter as usize] += INTERVAL;
     if state.meter != Some(meter) {
         match top {
-            Some((i, d)) => info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
-            None if player_bands.is_empty() => info!("detection: the player is {} (no actor within reach)", meter.meter()),
-            None => info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
+            Some((i, d)) => crate::__nvf_fast_log_info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
+            None if player_bands.is_empty() => crate::__nvf_fast_log_info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None if tes4 => crate::__nvf_fast_log_info!("detection: the player is {} (no threatening observer)", meter.meter()),
+            None => crate::__nvf_fast_log_info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
         }
         state.meter = Some(meter);
     }
@@ -1557,7 +1559,7 @@ fn log_alerts(st: &mut Stats, people: &[Person], changes: &[(Change, Option<Stri
     st.events_heard += heard.len();
     st.hurt_alarms += hurt;
     for (who, ev, value, dist) in heard {
-        info!("alert: {who} heard a {} event of {} (level {:.0}, value {value:.1}, {dist:.0} units away)", ev.kind.name(), label(ev.owner), ev.level);
+        crate::__nvf_fast_log_info!("alert: {who} heard a {} event of {} (level {:.0}, value {value:.1}, {dist:.0} units away)", ev.kind.name(), label(ev.owner), ev.level);
     }
     for (c, why) in changes {
         *st.changes.entry((c.from, c.to)).or_default() += 1;
@@ -1575,20 +1577,20 @@ fn log_alerts(st: &mut Stats, people: &[Person], changes: &[(Change, Option<Stri
             _ => String::new(),
         };
         let value = c.value.map_or(String::new(), |v| format!(", value {v:.1}"));
-        info!("alert: {} {} → {}{what}{value}{away}", label(c.actor), c.from.name(), c.to.name());
+        crate::__nvf_fast_log_info!("alert: {} {} → {}{what}{value}{away}", label(c.actor), c.from.name(), c.to.name());
         if let (Some(why), Some(o)) = (why, c.about) {
-            info!("hostility: {} against {}: {why}", label(c.actor), label(o));
+            crate::__nvf_fast_log_info!("hostility: {} against {}: {why}", label(c.actor), label(o));
         }
     }
     for (topic, who, line) in barks {
         match line {
             Some(l) => {
                 st.barks += 1;
-                info!("alert: {} says {topic} line {:08X}", label(*who), l.0);
+                crate::__nvf_fast_log_info!("alert: {} says {topic} line {:08X}", label(*who), l.0);
             }
             None => {
                 st.barks_silent += 1;
-                debug!("alert: {} has no {topic} line", label(*who));
+                crate::__nvf_fast_log_debug!("alert: {} has no {topic} line", label(*who));
             }
         }
     }
@@ -1600,7 +1602,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
     }
     let s = &state.stats;
     let bands = |c: [usize; 3]| format!("{} to hidden, {} to noticed, {} to detected", c[0], c[1], c[2]);
-    info!(
+    crate::__nvf_fast_log_info!(
         "detection summary: {} measurements, {} pairs ({} at most at once), {} actors measured the player, {} had it noticed, {} detected; \
          the player's changes: {}; between actors: {}; the player was hidden {:.1} s, CAUTION {:.1} s, DANGER {:.1} s; {} shots heard; values {}; {} of {} measured under the sun in shade; the Pip-Boy light on at {} measurements, the player lit up to {:.0}; light at the player {}",
         s.measurements,
@@ -1622,7 +1624,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
         s.pip_light_most,
         s.player_light.map_or("none".into(), |(lo, hi)| format!("{lo:.1} to {hi:.1}")),
     );
-    info!(
+    crate::__nvf_fast_log_info!(
         "detection summary, out of the player's reach: {} pairs, {} measured detected; the player as a detector: {}; {} actors detected by the player",
         s.far_pairs,
         s.far_detected,
@@ -1630,7 +1632,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
         s.player_saw.len(),
     );
     let c = &s.sight;
-    info!(
+    crate::__nvf_fast_log_info!(
         "detection summary, lines of sight: {} asked through the collision world, {} answered by a line cast for another asker, {} kept for still pairs; {} rays cast; {} over the budget of {SIGHT_BUDGET} a measurement ({} without a last answer, in {} measurements){}",
         c.asked,
         c.shared,
@@ -1649,7 +1651,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<DetectionState>) {
         },
     );
     let changes: Vec<String> = s.changes.iter().map(|((f, t), n)| format!("{} → {} {n}", f.name(), t.name())).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "alert summary: {} actors became Alert; changes: {}; {} detection events ({} impacts, {} projectiles in flight, {} explosions), heard {} times; {} hits alarmed; {} Detection topic lines said, {} asked for without a line, {} held back by the group cooldown",
         s.alerted.len(),
         if changes.is_empty() { "none".into() } else { changes.join(", ") },

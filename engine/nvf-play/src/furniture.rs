@@ -74,3 +74,75 @@ pub fn set_use(script: &mut crate::script::ScriptState, actor: u32, using: Optio
         rt.game.set_furniture_use(FormId(actor), using);
     }
 }
+
+/// Match the entry selected by the furniture driver without reserving it.
+/// Only seats with independent marker slots allow concurrent users.
+pub fn free_entry(
+    record: &fnv_actor::furniture::Furniture,
+    points: &[fnv_actor::furniture::EntryPoint],
+    from: [f32; 3],
+    users: &[(usize, u32)],
+    user: u32,
+) -> Option<fnv_actor::furniture::EntryPoint> {
+    fnv_actor::furniture::nearest_entry(points, from, |p| {
+        record.marker_enabled(p.index) && unoccupied(points, p.index, users, user)
+    })
+}
+
+/// Entry and restore must agree about occupied markers on shared benches.
+pub fn unoccupied(points: &[fnv_actor::furniture::EntryPoint], index: usize, users: &[(usize, u32)], user: u32) -> bool {
+    let separate = points.len() > 1 && points.iter().all(|p| matches!(p.marker_id, 14 | 15));
+    !users.iter().any(|&(slot, actor)| actor != user && (!separate || slot == index))
+}
+
+/// An ordinary chair, as distinct from a bed or a standing work marker.
+pub fn ordinary_seat(use_: fnv_game::game::FurnitureUse) -> bool {
+    use fnv_actor::furniture::{is_bed, is_work_spot, state};
+    matches!(use_.state, state::GETTING_ON | state::ON | state::GETTING_OFF)
+        && !is_bed(use_.marker_id) && !is_work_spot(use_.marker_id)
+}
+
+/// A route cannot supply the movement key which would normally initiate
+/// getting off: its start would still be the held animation root.
+#[derive(Default)]
+pub struct Departure {
+    waiting: Option<(u32, f64)>,
+    requested: bool,
+}
+
+impl Departure {
+    pub fn pending(
+        &mut self,
+        seat: &mut PlayerSeat,
+        current: Option<fnv_game::game::FurnitureUse>,
+        now: f64,
+        locked: bool,
+        supported: impl FnOnce(u32) -> bool,
+    ) -> Result<bool, &'static str> {
+        if self.waiting.is_none() {
+            let Some(u) = current.filter(|u| ordinary_seat(*u)) else { return Ok(false) };
+            self.waiting = Some((u.reference.0, now));
+        }
+        let (id, since) = self.waiting.unwrap();
+        if now - since >= 12. {
+            return Err("seat departure timed out");
+        }
+        if seat.moved_away || seat.on.is_some_and(|on| on != id)
+            || current.is_some_and(|u| u.reference.0 != id || !ordinary_seat(u))
+        {
+            return Err("seat changed during departure");
+        }
+        if seat.hold.is_none() && seat.on.is_none() && current.is_none() && !seat.getting_off {
+            if !supported(id) { return Ok(true); }
+            *self = Self::default();
+            return Ok(false);
+        }
+        if !locked && !seat.game && !seat.bed && !seat.getting_off && seat.seated
+            && seat.on == Some(id) && seat.hold.is_some() && !self.requested
+        {
+            seat.leave = true;
+            self.requested = true;
+        }
+        Ok(true)
+    }
+}

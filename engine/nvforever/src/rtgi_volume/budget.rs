@@ -63,9 +63,9 @@ pub(crate) fn configure() {
         match ceiling_of(&text) {
             Some(mib) => {
                 nvf_rtgi_live::set_default_ceiling(mib << 20);
-                bevy::log::info!("rtgi budget: test aid {CEILING_AID}={mib}: the bounce light's ceiling {mib} MiB (default {} MiB)", nvf_rtgi_live::DEFAULT_CEILING >> 20);
+                crate::__nvf_fast_log_info!("rtgi budget: test aid {CEILING_AID}={mib}: the bounce light's ceiling {mib} MiB (default {} MiB)", nvf_rtgi_live::DEFAULT_CEILING >> 20);
             }
-            None => bevy::log::warn!("{CEILING_AID}={text:?} is not a number of MiB within {CEILING_MIB:?}; the ceiling stays {} MiB", nvf_rtgi_live::DEFAULT_CEILING >> 20),
+            None => crate::__nvf_fast_log_warn!("{CEILING_AID}={text:?} is not a number of MiB within {CEILING_MIB:?}; the ceiling stays {} MiB", nvf_rtgi_live::DEFAULT_CEILING >> 20),
         }
     }
 }

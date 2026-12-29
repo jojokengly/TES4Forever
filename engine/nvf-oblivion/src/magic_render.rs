@@ -4,10 +4,54 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use bevy::prelude::*;
-use fnv_game::oblivion_magic::{BoundSlot, MagicSchool};
+use fnv_game::oblivion_magic::{BoundSlot, MagicSchool, MgefKind, OblivionMagicData, SpellDef};
 use fnv_sim::FormId;
 use nvf_assets::nif_material::NifMaterial;
 use nvf_play::space;
+
+/// Choose a live hotkey spell. Debug access relaxes spellbook membership only.
+pub fn select_live_spell<'a>(
+    data: &'a OblivionMagicData,
+    selected_id: Option<FormId>,
+    known_spells: &[FormId],
+    shift_summon: bool,
+) -> Option<&'a SpellDef> {
+    let debug = std::env::var("NVF_OBL_DEBUG_SUMMON").is_ok_and(|v| v == "1");
+    let eligible = |s: &&SpellDef| {
+        s.spell_type.is_player_castable() && (debug || known_spells.contains(&s.form_id))
+    };
+    if shift_summon {
+        return data
+            .spells
+            .values()
+            .filter(eligible)
+            .filter(|s| {
+                s.effects.iter().any(|e| {
+                    MgefKind::from_sig(e.effect_sig).is_some_and(MgefKind::is_summon)
+                })
+            })
+            .min_by_key(|s| {
+                let preferred = s.effects.iter().any(|e| {
+                    MgefKind::from_sig(e.effect_sig) == Some(MgefKind::SummonSkeleton)
+                });
+                (!preferred, s.cost, s.form_id.0)
+            });
+    }
+
+    selected_id
+        .and_then(|id| data.spells.get(&id))
+        .filter(eligible)
+        .or_else(|| {
+            if debug {
+                data.spells.values().find(eligible)
+            } else {
+                known_spells
+                    .iter()
+                    .filter_map(|id| data.spells.get(id))
+                    .find(|s| s.spell_type.is_player_castable())
+            }
+        })
+}
 
 /// Maximum lifetime (seconds) for a rendered flying spell projectile before auto-despawn.
 pub const MAX_RENDER_PROJECTILE_LIFETIME_SECS: f32 = 10.0;
@@ -527,6 +571,63 @@ pub struct OblivionMagicRenderStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn b122_debug_fallback_checks_every_spell_type() {
+        use fnv_game::oblivion_magic::{CastDelivery, EffectItemDef, SpellType};
+
+        // Isolate the debug setting from all other tests in this process.
+        if std::env::var("NVF_OBL_DEBUG_SUMMON").as_deref() != Ok("1") {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .arg("--exact")
+                .arg(std::thread::current().name().unwrap())
+                .env("NVF_OBL_DEBUG_SUMMON", "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        let make = |id: u32, st: SpellType, sig: [u8; 4]| SpellDef {
+            form_id: FormId(id),
+            edid: format!("Synth{id:x}"),
+            name: format!("Synth {id:x}"),
+            spell_type: st,
+            cost: 10,
+            mastery: fnv_game::oblivion_rpg::MasteryTier::Novice,
+            flags: 0,
+            effects: vec![EffectItemDef {
+                effect_sig: sig,
+                magnitude: 5,
+                area: 0,
+                duration: 0,
+                delivery: CastDelivery::OnSelf,
+                actor_value: 0,
+            }],
+        };
+        for (kind, allowed) in [
+            (SpellType::Disease, false),
+            (SpellType::Ability, false),
+            (SpellType::Poison, false),
+            (SpellType::Spell, true),
+            (SpellType::Power, true),
+            (SpellType::LesserPower, true),
+        ] {
+            let mut data = OblivionMagicData::default();
+            let spell = make(42, kind, *b"ZSKE");
+            let id = spell.form_id;
+            data.spells.insert(id, spell);
+            for shift in [false, true] {
+                for selected in [None, Some(id)] {
+                    assert_eq!(
+                        select_live_spell(&data, selected, &[], shift).map(|s| s.form_id),
+                        allowed.then_some(id),
+                        "{kind:?}, shift={shift}, selected={selected:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn school_colors_and_bound_bone_candidates_are_valid() {

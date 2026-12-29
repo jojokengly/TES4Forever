@@ -231,7 +231,7 @@ impl Social {
 
     fn say(&mut self, line: impl Into<String>, now: f32) {
         let line = line.into();
-        info!("co-op social: on screen: {line:?}");
+        crate::__nvf_fast_log_info!("co-op social: on screen: {line:?}");
         self.banner = Some((line, now + BANNER_SECONDS));
     }
 
@@ -263,7 +263,7 @@ fn sweep_shots(social: Res<Social>, real: Res<Time<Real>>, mut commands: Command
         for t in times {
             due.push((at + t, std::path::Path::new(&dir).join(format!("sweep-{t:.2}.png"))));
         }
-        info!("test aid: sweep shots: the signal to draw at {at:.2}, {} shots to {dir}", due.len());
+        crate::__nvf_fast_log_info!("test aid: sweep shots: the signal to draw at {at:.2}, {} shots to {dir}", due.len());
     }
     let (fire, keep): (Vec<_>, Vec<_>) = due.drain(..).partition(|(t, _)| *t <= now);
     *due = keep;
@@ -271,7 +271,7 @@ fn sweep_shots(social: Res<Social>, real: Res<Time<Real>>, mut commands: Command
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        info!("test aid: sweep shot {} (look {:?})", path.display(), social.sweep_look(now));
+        crate::__nvf_fast_log_info!("test aid: sweep shot {} (look {:?})", path.display(), social.sweep_look(now));
         commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
     }
 }
@@ -359,7 +359,7 @@ fn input(
                 s.say(crate::caravan::refusal_line(owned), now);
                 yes = false;
             }
-            info!("co-op social: {} the invitation of player {} ({})", if yes { "accepted" } else { "declined" }, shown.with + 1, shown.kind.label());
+            crate::__nvf_fast_log_info!("co-op social: {} the invitation of player {} ({})", if yes { "accepted" } else { "declined" }, shown.with + 1, shown.kind.label());
             if let Some(Settled::Accepted { with, kind, nonce, inviter }) = s.invites.answer(yes, &mut out) {
                 start(s, with, kind, nonce, inviter, &mates, now, &mut out);
             }
@@ -392,7 +392,7 @@ fn input(
     }
     match stepped {
         Some((wheel::Step::Cancelled, ..)) => {
-            info!("co-op social: wheel closed: nothing chosen");
+            crate::__nvf_fast_log_info!("co-op social: wheel closed: nothing chosen");
             s.wheel = None;
         }
         Some((wheel::Step::Refused(why), ..)) => s.say(why, now),
@@ -401,7 +401,7 @@ fn input(
             match mates.me.map(|me| s.invites.send(me, with, kind, now, &mut out)) {
                 Some(Ok(_)) => {
                     s.stats.invites += 1;
-                    info!("co-op social: wheel: {} asked of {name} (player {})", kind.label(), with + 1);
+                    crate::__nvf_fast_log_info!("co-op social: wheel: {} asked of {name} (player {})", kind.label(), with + 1);
                     s.say(trf("Waiting for {name} to answer…", &[("name", &name)]), now);
                 }
                 Some(Err(why)) => s.say(trf("Still {why}", &[("why", &why)]), now),
@@ -503,7 +503,7 @@ fn social_aid(
 ) {
     let steps = steps.get_or_insert_with(|| match std::env::var("NVF_PLAY_TEST_SOCIAL") {
         Ok(v) => aid_steps(&v).unwrap_or_else(|e| {
-            warn!("test aid: NVF_PLAY_TEST_SOCIAL: {e}");
+            crate::__nvf_fast_log_warn!("test aid: NVF_PLAY_TEST_SOCIAL: {e}");
             Vec::new()
         }),
         Err(_) => Vec::new(),
@@ -522,7 +522,7 @@ fn social_aid(
         if k >= 1.0 {
             *turn = None;
             if then_shoot && shoot.0.is_none() {
-                info!("test aid: social drawshoot: shooting");
+                crate::__nvf_fast_log_info!("test aid: social drawshoot: shooting");
                 shoot.0 = Some(now + AID_SHOT_REACTION);
             }
         }
@@ -538,7 +538,7 @@ fn social_aid(
                     let chest = [m.feet[0], m.feet[1], m.feet[2] + BODY_HEIGHT * 0.6];
                     let (h, p) = crate::control::Crosshair::aim_at(control.crosshair.as_ref(), player.eye(), chest);
                     if (h - player.heading).abs() > 1e-3 || (p - player.pitch).abs() > 1e-3 {
-                        info!("test aid: social drawface: turning to {} over {AID_TURN_SECONDS} s", m.name);
+                        crate::__nvf_fast_log_info!("test aid: social drawface: turning to {} over {AID_TURN_SECONDS} s", m.name);
                         *turn = Some((now, AID_TURN_SECONDS, [player.heading, player.pitch], [h, p], step == AidStep::DrawShoot));
                     } else if step == AidStep::DrawShoot && shoot.0.is_none() {
                         shoot.0 = Some(now + AID_SHOT_REACTION);
@@ -557,25 +557,25 @@ fn social_aid(
                 if off.abs() < 0.2 {
                     continue;
                 }
-                info!("test aid: social turnback: from {} over {AID_TURNBACK_SECONDS} s, heading {:.0}", m.name, away.to_degrees());
+                crate::__nvf_fast_log_info!("test aid: social turnback: from {} over {AID_TURNBACK_SECONDS} s, heading {:.0}", m.name, away.to_degrees());
                 *turn = Some((now, AID_TURNBACK_SECONDS, [player.heading, player.pitch], [away, player.pitch], false));
             }
             AidStep::Face => {
                 let near = mates.mates.iter().filter(|m| m.here && !m.lost).min_by(|a, b| dist2(a.feet, player.feet).total_cmp(&dist2(b.feet, player.feet)));
                 let Some(m) = near else {
-                    info!("test aid: social face: nobody here");
+                    crate::__nvf_fast_log_info!("test aid: social face: nobody here");
                     continue;
                 };
                 let chest = [m.feet[0], m.feet[1], m.feet[2] + BODY_HEIGHT * 0.6];
                 (player.heading, player.pitch) = crate::control::Crosshair::aim_at(control.crosshair.as_ref(), player.eye(), chest);
-                info!("test aid: social face {} at ({:.0}, {:.0}, {:.0}): heading {:.1}", m.name, m.feet[0], m.feet[1], m.feet[2], player.heading.to_degrees().rem_euclid(360.0));
+                crate::__nvf_fast_log_info!("test aid: social face {} at ({:.0}, {:.0}, {:.0}): heading {:.1}", m.name, m.feet[0], m.feet[1], m.feet[2], player.heading.to_degrees().rem_euclid(360.0));
             }
             AidStep::Pick(kind) => match social.wheel.as_mut() {
                 Some(w) => {
                     w.picked = Kind::ALL.iter().position(|&k| k == kind).filter(|&i| i < w.n).unwrap_or(0);
-                    info!("test aid: social pick {}", kind.label());
+                    crate::__nvf_fast_log_info!("test aid: social pick {}", kind.label());
                 }
-                None => info!("test aid: social pick {}: no wheel open", kind.label()),
+                None => crate::__nvf_fast_log_info!("test aid: social pick {}: no wheel open", kind.label()),
             },
         }
     }
@@ -585,7 +585,7 @@ fn social_aid(
 fn social_aid_trigger(time: crate::pause::AidTime, mut shoot: ResMut<AidShoot>, social: Res<Social>, mut control: ResMut<crate::control::PlayerControl>) {
     let Some(since) = shoot.0 else { return };
     if !social.duel.as_ref().is_some_and(Duel::drawing) {
-        info!("test aid: social drawshoot: the draw is over, no more shots");
+        crate::__nvf_fast_log_info!("test aid: social drawshoot: the draw is over, no more shots");
         shoot.0 = None;
         return;
     }
@@ -664,7 +664,7 @@ fn start(s: &mut Social, with: u8, kind: Kind, nonce: u16, inviter: bool, mates:
     s.stats.accepted += 1;
     let name = name_of(mates, with);
     let me = mates.me.unwrap_or(0);
-    info!("co-op social: {} with {name} (player {}) starts ({})", kind.label(), with + 1, if inviter { "this player asked" } else { "they asked" });
+    crate::__nvf_fast_log_info!("co-op social: {} with {name} (player {}) starts ({})", kind.label(), with + 1, if inviter { "this player asked" } else { "they asked" });
     match kind {
         Kind::Duel => {
             s.stats.duels += 1;
@@ -810,7 +810,7 @@ fn target(
             // player's puppet among them) do not count.
             let hit = p.world.queries().ray(from, d, duel::ROOM_CLEAR, &f).filter(|h| !matches!(h.owner, fnv_phys::Owner::Actor { .. } | fnv_phys::Owner::Character { .. }));
             if let Some(h) = hit.as_ref().filter(|h| h.distance < duel::ROOM_CLEAR) {
-                info!("co-op social: room ray {}°: {:?} at {:.0}", i * 45, h.owner, h.distance);
+                crate::__nvf_fast_log_info!("co-op social: room ray {}°: {:?} at {:.0}", i * 45, h.owner, h.distance);
             }
             hit.map_or(duel::ROOM_CLEAR, |h| h.distance)
         });
@@ -822,7 +822,7 @@ fn target(
     if extra_games {
         w.refusals[2] = caravan_refusal(caravan_cards(script.as_deref()));
     }
-    info!("co-op social: wheel open on {} (player {}); duel: room {room} (clear N..NW {:?}, indoors {}), pistol {pistol}", m.name, m.id + 1, clear_seen.map(|d| d.round() as i32), mates.interior);
+    crate::__nvf_fast_log_info!("co-op social: wheel open on {} (player {}); duel: room {room} (clear N..NW {:?}, indoors {}), pistol {pistol}", m.name, m.id + 1, clear_seen.map(|d| d.round() as i32), mates.interior);
     social.stats.wheels += 1;
     social.wheel = Some(w);
 }
@@ -853,7 +853,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     let Some(me) = tables.me.filter(|_| tables.on) else {
         // Out of co-op: everything ends.
         if s.duel.is_some() || s.trade.is_some() || s.caravan.is_some() || s.wheel.is_some() || s.invites.out.is_some() || !s.invites.asked.is_empty() {
-            info!("co-op social: the session ended: everything with the others is off");
+            crate::__nvf_fast_log_info!("co-op social: the session ended: everything with the others is off");
             if s.caravan.as_ref().is_some_and(|c| !c.gone) {
                 wire.inbox.push(crate::caravan::PvpIn::Dropped);
             }
@@ -868,7 +868,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
             continue;
         }
         let Some(m) = Msg::decode(&blob) else {
-            warn!("co-op social: player {} sent a message this game cannot read", from + 1);
+            crate::__nvf_fast_log_warn!("co-op social: player {} sent a message this game cannot read", from + 1);
             continue;
         };
         let nonce = m.nonce();
@@ -882,9 +882,9 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 if let Some(Settled::Accepted { with, kind, nonce, inviter }) = s.invites.heard(me, from, kind, nonce, now, busy, &mut out) {
                     start(s, with, kind, nonce, inviter, &mates, now, &mut out);
                 } else if s.invites.asked.len() > shown_before {
-                    info!("co-op social: player {} asks: {}", from + 1, invite::invite_line(&name_of(&mates, from), kind));
+                    crate::__nvf_fast_log_info!("co-op social: player {} asks: {}", from + 1, invite::invite_line(&name_of(&mates, from), kind));
                 } else if busy {
-                    info!("co-op social: player {}'s invitation declined: {}", from + 1, if off { "the Extra co-op games are off" } else { "this player is busy" });
+                    crate::__nvf_fast_log_info!("co-op social: player {}'s invitation declined: {}", from + 1, if off { "the Extra co-op games are off" } else { "this player is busy" });
                 }
             }
             Msg::Answer { nonce, yes } => match s.invites.answered(from, nonce, yes) {
@@ -900,7 +900,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
             }
             Msg::Thrown { velocity, .. } => {
                 let velocity = velocity.map(|v| v as f32);
-                info!("co-op social: player {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game", from + 1, velocity[0], velocity[1], velocity[2]);
+                crate::__nvf_fast_log_info!("co-op social: player {} was thrown at ({:.0}, {:.0}, {:.0}) units/s in its own game", from + 1, velocity[0], velocity[1], velocity[2]);
             }
             m @ (Msg::Quit { .. } | Msg::DuelReady { .. } | Msg::DuelFreeze { .. } | Msg::DuelHit { .. } | Msg::DuelOver { .. }) if s.duel.as_ref().is_some_and(|d| d.nonce == nonce && d.with == from) => {
                 let d = s.duel.as_mut().unwrap();
@@ -921,7 +921,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 }
             }
             m if s.trade.as_ref().is_some_and(|t| t.book.nonce == nonce && t.book.with == from) => trade_heard(s, m, &sim, now, &mut out),
-            _ => debug!("co-op social: a message of a session that is over: {m:?}"),
+            _ => crate::__nvf_fast_log_debug!("co-op social: a message of a session that is over: {m:?}"),
         }
     }
     for st in s.invites.step(now, &mut out) {
@@ -930,7 +930,7 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
                 let line = trf("{name} did not answer {what}", &[("name", &name_of(&mates, with)), ("what", &invitation_word(kind))]);
                 s.say(line, now);
             }
-            Settled::Lapsed { with, .. } => info!("co-op social: player {}'s invitation lapsed", with + 1),
+            Settled::Lapsed { with, .. } => crate::__nvf_fast_log_info!("co-op social: player {}'s invitation lapsed", with + 1),
             _ => {}
         }
     }
@@ -948,10 +948,10 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     }
     if let Some(d) = s.duel.as_mut().filter(|d| (dropped || left(d.with)) && !d.done()) {
         let outs = if dropped {
-            info!("co-op social: duel with player {}: this player's link was lost", d.with + 1);
+            crate::__nvf_fast_log_info!("co-op social: duel with player {}: this player's link was lost", d.with + 1);
             d.this_dropped()
         } else {
-            info!("co-op social: duel with player {}: they left", d.with + 1);
+            crate::__nvf_fast_log_info!("co-op social: duel with player {}: they left", d.with + 1);
             d.other_gone()
         };
         duel_outs(s, outs, &mates, now, &mut out);
@@ -968,10 +968,10 @@ fn talk(real: Res<Time<Real>>, mut tables: ResMut<Tables>, mut social: ResMut<So
     if let Some(c) = s.caravan.as_mut().filter(|c| !c.gone && (dropped || left(c.with) || mate_dropped(c))) {
         c.gone = true;
         if dropped {
-            info!("co-op social: caravan with player {}: this player's link was lost", c.with + 1);
+            crate::__nvf_fast_log_info!("co-op social: caravan with player {}: this player's link was lost", c.with + 1);
             wire.inbox.push(crate::caravan::PvpIn::Dropped);
         } else {
-            info!("co-op social: caravan with player {}: they left", c.with + 1);
+            crate::__nvf_fast_log_info!("co-op social: caravan with player {}: they left", c.with + 1);
             wire.inbox.push(crate::caravan::PvpIn::Forfeit);
         }
     }
@@ -1018,11 +1018,11 @@ fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables:
             // What the other already said (its caps beside its answer) stays: `talk` only
             // passes on the messages of this session, so none is stale.
             wire.open = Some(crate::caravan::PvpOpen { mate: with, name: name_of(&mates, with), reference: FormId(reference), leads: c.inviter, seed: caravan_seed(nonce) });
-            info!("co-op social: caravan with player {}: the menu is asked to open", with + 1);
+            crate::__nvf_fast_log_info!("co-op social: caravan with player {}: the menu is asked to open", with + 1);
             return;
         }
         Some(at) if wire.open.is_some() && now - at >= CARAVAN_OPEN_SECONDS => {
-            info!("co-op social: caravan with player {}: this player could not open the menu in time; called off", with + 1);
+            crate::__nvf_fast_log_info!("co-op social: caravan with player {}: this player could not open the menu in time; called off", with + 1);
             wire.open = None;
             wire.out.push(crate::caravan::PvpOut::Forfeit);
         }
@@ -1034,7 +1034,7 @@ fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables:
             crate::caravan::PvpOut::Move(m) => match wire::CaravanMove::of(m) {
                 Some(mv) => vec![Msg::CaravanMove { nonce, mv }],
                 None => {
-                    warn!("co-op social: a caravan move that does not fit the wire: {m:?}");
+                    crate::__nvf_fast_log_warn!("co-op social: a caravan move that does not fit the wire: {m:?}");
                     Vec::new()
                 }
             },
@@ -1047,7 +1047,7 @@ fn caravan_bridge(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables:
     }
     // The menu closed (or never opened): the session is over.
     if c.opened.is_some() && wire.open.is_none() && wire.playing.is_none() {
-        info!("co-op social: caravan with player {} is over", with + 1);
+        crate::__nvf_fast_log_info!("co-op social: caravan with player {} is over", with + 1);
         s.caravan = None;
         wire.inbox.clear();
     }
@@ -1061,12 +1061,12 @@ fn duel_outs(s: &mut Social, outs: Vec<Out>, mates: &SocialMates, now: f32, out:
             Out::Send(m) => out.push((with, m)),
             Out::Say(line) => s.say(line, now),
             Out::Sweep => {
-                info!("co-op social: duel: the signal to draw");
+                crate::__nvf_fast_log_info!("co-op social: duel: the signal to draw");
                 s.sweep_at = Some(now);
             }
             Out::Thrown => s.fall = true,
             Out::TheyFall => {
-                info!("co-op social: duel: {} falls (it is knocked down in its own game)", name_of(mates, with));
+                crate::__nvf_fast_log_info!("co-op social: duel: {} falls (it is knocked down in its own game)", name_of(mates, with));
             }
         }
     }
@@ -1115,14 +1115,14 @@ fn duel_step(
                 });
                 wall.is_none_or(|w| w + 8.0 >= d)
             });
-            info!("co-op social: duel: a shot {}", hit.map_or("missed".to_string(), |d| format!("hit {name} at {d:.0}")));
+            crate::__nvf_fast_log_info!("co-op social: duel: a shot {}", hit.map_or("missed".to_string(), |d| format!("hit {name} at {d:.0}")));
             if hit.is_some() {
                 let outs = s.duel.as_mut().unwrap().hit(now);
                 duel_outs(s, outs, &mates, now, &mut out);
             }
         }
         if s.duel.as_ref().is_some_and(Duel::done) {
-            info!("co-op social: duel with player {} is over", with + 1);
+            crate::__nvf_fast_log_info!("co-op social: duel with player {} is over", with + 1);
             s.duel = None;
         }
     }
@@ -1133,7 +1133,7 @@ fn duel_step(
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             let down = crate::script::with_world(rt, &mut sim, |rt| rt.game.knock_down(FormId::PLAYER_REF, None, shove));
             s.thrown = down.then_some(shove);
-            info!("co-op social: duel: this player is thrown back ({shove:?}): {}", if down { "knocked down" } else { "could not be knocked down" });
+            crate::__nvf_fast_log_info!("co-op social: duel: this player is thrown back ({shove:?}): {}", if down { "knocked down" } else { "could not be knocked down" });
             // Every player's copy of this body is thrown the same.
             if down {
                 let nonce = s.duel.as_ref().map_or(0, |d| d.nonce);
@@ -1186,26 +1186,26 @@ fn trade_heard(s: &mut Social, m: Msg, sim: &SimState, now: f32, out: &mut Vec<(
             let (sale, reply) = t.book.buy_heard(deal, item, units, count, each, have(item, units));
             out.extend(reply.map(|m| (with, m)));
             if let Sale::Sell { item, units, count, each, caps } = sale {
-                info!("co-op social: trade: sold {count} × {} to player {} for {caps} caps", FormId(item), with + 1);
+                crate::__nvf_fast_log_info!("co-op social: trade: sold {count} × {} to player {} for {caps} caps", FormId(item), with + 1);
                 say = Some(trf("Sold {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.sold += 1;
                 s.sales.push(Selling { with, nonce: t.book.nonce, deal, item, units, count, each, caps });
             } else if sale == Sale::Replay {
-                info!("co-op social: trade: player {}'s deal {deal} was settled already: ignored", with + 1);
+                crate::__nvf_fast_log_info!("co-op social: trade: player {}'s deal {deal} was settled already: ignored", with + 1);
             } else {
-                info!("co-op social: trade: refused player {}'s buy of {count} × {} at {each}", with + 1, FormId(item));
+                crate::__nvf_fast_log_info!("co-op social: trade: refused player {}'s buy of {count} × {} at {each}", with + 1, FormId(item));
             }
         }
         Msg::TradeSold { deal, item, units, count, each, groups, .. } => {
             if let (true, Some(caps)) = (t.book.sold(deal, item, units, count, each, groups), trade::cost(each, count)) {
-                info!("co-op social: trade: bought {count} × {} from player {}", FormId(item), with + 1);
+                crate::__nvf_fast_log_info!("co-op social: trade: bought {count} × {} from player {}", FormId(item), with + 1);
                 say = Some(trf("Bought {count} x {item} for {caps} caps", &[("count", &count), ("item", &item_name(sim, item)), ("caps", &caps)]));
                 s.stats.bought += 1;
             }
         }
         Msg::TradeRefused { deal, item, units, count, each, .. } => {
             if let Some(back) = t.book.refused(deal, item, units, count, each) {
-                info!("co-op social: trade: player {} could not sell {}: {back} caps back", with + 1, FormId(item));
+                crate::__nvf_fast_log_info!("co-op social: trade: player {} could not sell {}: {back} caps back", with + 1, FormId(item));
                 say = Some(trf("{name} could not sell that: {back} caps given back", &[("name", &t.name), ("back", &back)]));
                 s.refund = s.refund.saturating_add(back);
             }
@@ -1262,7 +1262,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
                 // it would drop is not committed (units gone, caps unpaid): the units go
                 // back and the buy is refused.
                 if !sale_passes(sim.forms, FormId(sale.item), sale.count, &msg) {
-                    info!("co-op social: trade: the units of {} × {} are not ones the host would pass: the buy is refused", sale.count, FormId(sale.item));
+                    crate::__nvf_fast_log_info!("co-op social: trade: the units of {} × {} are not ones the host would pass: the buy is refused", sale.count, FormId(sale.item));
                     for (e, n) in taken {
                         let _ = sim.world.add_item_extra(FormId::PLAYER_REF, FormId(sale.item), n, e);
                     }
@@ -1273,7 +1273,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
                 out.push((sale.with, msg));
             }
             None => {
-                info!("co-op social: trade: {} × {} are gone from the inventory: the buy is refused", sale.count, FormId(sale.item));
+                crate::__nvf_fast_log_info!("co-op social: trade: {} × {} are gone from the inventory: the buy is refused", sale.count, FormId(sale.item));
                 out.push((sale.with, Trade::refused_msg(sale.nonce, sale.deal, sale.item, sale.units, sale.count, sale.each)));
             }
         }
@@ -1306,7 +1306,7 @@ fn trade_step(real: Res<Time<Real>>, mut social: ResMut<Social>, mut tables: Res
         let held = t.book.held();
         if held == 0 || now - since >= TRADE_LINGER {
             if held > 0 {
-                info!("co-op social: trade: {held} caps of unanswered buys given back");
+                crate::__nvf_fast_log_info!("co-op social: trade: {held} caps of unanswered buys given back");
                 let _ = sim.world.add_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, held.min(i32::MAX as u32) as i32);
             }
             s.trade = None;
@@ -1335,7 +1335,7 @@ fn trade_screen(
     let Some(t) = s.trade.as_mut().filter(|t| t.closing.is_none()) else {
         input.clear();
         if ours {
-            info!("co-op social: the trade's barter screen closes");
+            crate::__nvf_fast_log_info!("co-op social: the trade's barter screen closes");
             active.0 = None;
         }
         return;
@@ -1345,7 +1345,7 @@ fn trade_screen(
     if !t.opened {
         input.clear();
         if active.0.is_none() && *state.get() == PlayState::Playing {
-            info!("co-op social: trade with player {}: the barter screen opens", with + 1);
+            crate::__nvf_fast_log_info!("co-op social: trade with player {}: the barter screen opens", with + 1);
             active.0 = Some(barter::open(&t.name, t.puppet));
             fresh.0 = true;
             t.opened = true;
@@ -1353,7 +1353,7 @@ fn trade_screen(
     } else if !ours {
         // Shut under it (a conversation, a loading screen): the trade ends.
         input.clear();
-        info!("co-op social: trade with player {}: the barter screen was shut, the trade ends", with + 1);
+        crate::__nvf_fast_log_info!("co-op social: trade with player {}: the barter screen was shut, the trade ends", with + 1);
         out.push((with, Msg::Quit { nonce: t.book.nonce }));
         close_trade(s, now);
     } else {
@@ -1366,15 +1366,15 @@ fn trade_screen(
             for e in fx {
                 match e {
                     barter::Effect::Send(msg) => {
-                        info!("co-op social: trade: {cmd:?}: to player {}: {msg:?}", with + 1);
+                        crate::__nvf_fast_log_info!("co-op social: trade: {cmd:?}: to player {}: {msg:?}", with + 1);
                         out.push((with, msg));
                     }
                     barter::Effect::TakeCaps(n) => {
                         let _ = sim.world.remove_item(FormId::PLAYER_REF, fnv_game::caravan::CAPS, n as i32);
-                        info!("co-op social: trade: buying from player {} for {n} caps (held until they answer)", with + 1);
+                        crate::__nvf_fast_log_info!("co-op social: trade: buying from player {} for {n} caps (held until they answer)", with + 1);
                     }
                     barter::Effect::Say(line) => {
-                        info!("co-op social: trade: {cmd:?}: {line}");
+                        crate::__nvf_fast_log_info!("co-op social: trade: {cmd:?}: {line}");
                         t.event = Some((line, now));
                     }
                     barter::Effect::Close => close = true,
@@ -1382,7 +1382,7 @@ fn trade_screen(
             }
         }
         if close {
-            info!("co-op social: the trade with player {} closed", with + 1);
+            crate::__nvf_fast_log_info!("co-op social: the trade with player {} closed", with + 1);
             out.push((with, Msg::Quit { nonce: t.book.nonce }));
             active.0 = None;
             close_trade(s, now);
@@ -1408,7 +1408,7 @@ fn report(mut exit: MessageReader<AppExit>, social: Res<Social>) {
     if s.wheels + s.invites + s.accepted == 0 {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "co-op social summary: {} wheels opened, {} invitations sent, {} accepted; {} duels, {} trades ({} sold, {} bought), {} games of Caravan",
         s.wheels, s.invites, s.accepted, s.duels, s.trades, s.sold, s.bought, s.caravans
     );

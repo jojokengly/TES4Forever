@@ -170,7 +170,7 @@ fn show_knockouts(
                 if let Some(b) = body.as_mut() {
                     b.velocity = v;
                 }
-                info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
+                crate::__nvf_fast_log_info!("knockout: {:08X} thrown at ({:.0}, {:.0}, {:.0}) units/s", r.0, v[0], v[1], v[2]);
             }
             let falls = body.is_some() && phys.as_deref().is_some_and(|p| p.ready_at(nvf_play::space::to_game(gt.translation())));
             let clip = lo.filter(|lo| !falls && !lo.set.death.is_empty()).map(|lo| lo.set.death[(r.0 as usize) % lo.set.death.len()].clone());
@@ -178,7 +178,7 @@ fn show_knockouts(
             if clip.is_none() && !falls {
                 t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
             }
-            info!("knockout: {:08X} falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
+            crate::__nvf_fast_log_info!("knockout: {:08X} falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
             shows.fell += 1;
             shows.ragdolls += usize::from(falls);
             let mut ec = commands.entity(e);
@@ -206,7 +206,7 @@ fn show_knockouts(
                 if clip.is_none() && !falls {
                     t.rotate_local_x(-std::f32::consts::FRAC_PI_2);
                 }
-                info!("knockout: {:08X} killed while getting up: falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
+                crate::__nvf_fast_log_info!("knockout: {:08X} killed while getting up: falls ({})", r.0, if falls { "ragdoll" } else if clip.is_some() { "death pose" } else { "laid down" });
                 ec.insert(Dying { clip, t: 0.0 });
                 if let Some(mut c) = body {
                     c.laid_out = !falls;
@@ -254,13 +254,13 @@ fn show_knockouts(
                 match (clip, lying) {
                     (Some(clip), Some((pelvis, head))) => {
                         let length = clip.clip.length();
-                        info!("knockout: {:08X} gets up face {} ({:.1} s clip)", r.0, if side == 0 { "up" } else { "down" }, length);
+                        crate::__nvf_fast_log_info!("knockout: {:08X} gets up face {} ({:.1} s clip)", r.0, if side == 0 { "up" } else { "down" }, length);
                         shows.clips += 1;
                         commands.entity(e).insert(Dying { clip: Some(clip), t: 0.0 });
                         ko.phase = Phase::Align { pelvis, head, length };
                     }
                     _ => {
-                        info!("knockout: {:08X} stands up (no get-up clip)", r.0);
+                        crate::__nvf_fast_log_info!("knockout: {:08X} stands up (no get-up clip)", r.0);
                         rt.game.finish_getting_up(id);
                         commands.entity(e).remove::<(Dying, KnockedOut)>();
                     }
@@ -285,7 +285,7 @@ fn show_knockouts(
                         let axis = to_local.transform_vector3(Vec3::Y).normalize_or(Vec3::Z);
                         t.rotation = (Quat::from_axis_angle(axis, -angle) * t.rotation).normalize();
                         t.translation += to_local.transform_vector3(shift);
-                        info!("knockout: {:08X} laid over its ragdoll: turned {:.0}°, moved {:.0} units", r.0, angle.to_degrees(), shift.length());
+                        crate::__nvf_fast_log_info!("knockout: {:08X} laid over its ragdoll: turned {:.0}°, moved {:.0} units", r.0, angle.to_degrees(), shift.length());
                         // The body may have fallen to another level while limp: it gets up
                         // on the ground under where it lies, not at the height it stood at
                         // (#5331: Calvert Mansion's last wave is knocked out above the hole
@@ -300,11 +300,11 @@ fn show_knockouts(
                         let mut elsewhere = false;
                         match ground {
                             Some(z) if got_up_elsewhere(z, t.translation.z) => {
-                                info!("knockout: {:08X} fell {:.0} units while it lay: it gets up at z {:.0}, not {:.0}", r.0, t.translation.z - z, z, t.translation.z);
+                                crate::__nvf_fast_log_info!("knockout: {:08X} fell {:.0} units while it lay: it gets up at z {:.0}, not {:.0}", r.0, t.translation.z - z, z, t.translation.z);
                                 t.translation.z = z;
                                 elsewhere = true;
                             }
-                            _ => info!("knockout: {:08X} gets up at the height it stood at, z {:.0} (pelvis at z {:.0}, ground under it {})", r.0, t.translation.z, lying[2], ground.map_or("not found".to_string(), |z| format!("at z {z:.0}"))),
+                            _ => crate::__nvf_fast_log_info!("knockout: {:08X} gets up at the height it stood at, z {:.0} (pelvis at z {:.0}, ground under it {})", r.0, t.translation.z, lying[2], ground.map_or("not found".to_string(), |z| format!("at z {z:.0}"))),
                         }
                         // A resident is drawn where its walker is, or its physics character
                         // when it has one: the walker comes along, and the character is made
@@ -314,7 +314,7 @@ fn show_knockouts(
                             // On another level the way it was on is gone: it takes up its
                             // package afresh from where it stands (#7421).
                             if elsewhere && res.got_up_elsewhere(&mut rt.game, id, t.translation.to_array(), crate::nav::tr_heading(&t)) {
-                                info!("knockout: {:08X} takes up its package afresh where it gets up", r.0);
+                                crate::__nvf_fast_log_info!("knockout: {:08X} takes up its package afresh where it gets up", r.0);
                             }
                         }
                         if let Some(p) = phys.as_deref_mut() {
@@ -329,7 +329,7 @@ fn show_knockouts(
                     // How far anything moved it along the ground during the clip (0: it
                     // stayed put); its transform is in game space (z up).
                     let moved = (t.translation - at).truncate().length();
-                    info!("knockout: {:08X} is up: it may move again (moved {:.1} units while getting up)", r.0, moved);
+                    crate::__nvf_fast_log_info!("knockout: {:08X} is up: it may move again (moved {:.1} units while getting up)", r.0, moved);
                     rt.game.finish_getting_up(id);
                     commands.entity(e).remove::<(Dying, KnockedOut)>();
                 }
@@ -363,7 +363,7 @@ fn report(mut exit: MessageReader<AppExit>, shows: Res<KnockoutShows>) {
     if exit.read().last().is_none() || shows.fell == 0 {
         return;
     }
-    info!("knockouts shown: {} fell ({} as ragdolls), {} got up ({} with a get-up clip)", shows.fell, shows.ragdolls, shows.got_up, shows.clips);
+    crate::__nvf_fast_log_info!("knockouts shown: {} fell ({} as ragdolls), {} got up ({} with a get-up clip)", shows.fell, shows.ragdolls, shows.got_up, shows.clips);
 }
 
 #[cfg(test)]

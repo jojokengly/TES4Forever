@@ -58,12 +58,7 @@ use bevy::pbr::HoldDirectionalShadowMaps;
 use bevy::prelude::*;
 use bevy::render::extract_resource::ExtractResourcePlugin;
 
-/// `--sun-shadows=<mode>`: the mode the sun's shadows start in.
-#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SunShadowMode {
-    Performance,
-    Quality,
-}
+pub use nvf_cli::SunShadowMode;
 
 /// Whether the sun's shadows start on, before the shadow distance and the INI (`main`): a
 /// mode given (`--sun-shadows`), or a `--play` run without `--no-sun-shadows`.
@@ -197,7 +192,7 @@ pub fn set_performance(world: &mut World, on: bool) {
     } else {
         "drawn every frame"
     };
-    info!("sun shadows: {how}, {cascades} cascades");
+    crate::__nvf_fast_log_info!("sun shadows: {how}, {cascades} cascades");
 }
 
 /// A part of a SpeedTree tree (tree.rs `spawn`).
@@ -610,10 +605,10 @@ pub(crate) fn hold_cascades(
         *said = None;
     } else if mask != 0 && *said != Some(on.0) {
         if on.0 {
-            info!("sun shadows: a frame kept the shadow maps of the frame before ({} light(s))", kept.len());
+            crate::__nvf_fast_log_info!("sun shadows: a frame kept the shadow maps of the frame before ({} light(s))", kept.len());
         } else {
             // As many bits as cascades (`0b0110` of 4).
-            info!("sun shadows: a frame kept its farther cascades' maps (staggered schedule, held cascades {mask:#0width$b}, {} light(s))", kept.len(), width = count + 2);
+            crate::__nvf_fast_log_info!("sun shadows: a frame kept its farther cascades' maps (staggered schedule, held cascades {mask:#0width$b}, {} light(s))", kept.len(), width = count + 2);
         }
         *said = Some(on.0);
     }

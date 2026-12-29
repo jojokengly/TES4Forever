@@ -520,7 +520,7 @@ fn govern(
         (None, None) => target(0, false, None),
     };
     let Some(change) = governor.frame(now_ms, mode_in_force(row.0), state, time.delta_secs_f64(), waited, goal) else { return };
-    info!("adaptive quality: {}", change.describe());
+    crate::__nvf_fast_log_info!("adaptive quality: {}", change.describe());
     in_force.0 = governor.in_force();
     if change.from.shadows != change.to.shadows {
         let on = change.to.shadows;
@@ -545,10 +545,10 @@ pub fn register(app: &mut App, group: &'static str) {
         .init_resource::<QualityOverrides>()
         .add_systems(Update, govern.run_if(wanted).before(crate::upscaler::follow_request));
     if let Some(mode) = *AID {
-        info!("test aid {TEST_ENV}: adaptive quality {} whatever the row says", mode.name());
+        crate::__nvf_fast_log_info!("test aid {TEST_ENV}: adaptive quality {} whatever the row says", mode.name());
     }
     if let Some(fps) = *TARGET_AID {
-        info!("test aid {TARGET_TEST_ENV}: adaptive quality target {fps} fps whatever the cap and display, frames counted unfocused");
+        crate::__nvf_fast_log_info!("test aid {TARGET_TEST_ENV}: adaptive quality target {fps} fps whatever the cap and display, frames counted unfocused");
     }
     settings::add_choice_list(
         app,

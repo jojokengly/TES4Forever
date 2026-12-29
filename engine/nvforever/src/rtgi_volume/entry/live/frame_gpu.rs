@@ -136,16 +136,16 @@ fn open(mut fg: ResMut<FrameGpu>, device: Res<RenderDevice>, queue: Res<RenderQu
     }
     let (device, queue) = (device.wgpu_device(), &**queue);
     if fg.ring.is_none() {
-        fg.ring = Some(StampRing::new(device, queue, "rtgi_frame_gpu").map_err(|why| warn!("rtgi frame gpu: no intervals ({why}); every frame of the window is one without a timestamp")).ok());
+        fg.ring = Some(StampRing::new(device, queue, "rtgi_frame_gpu").map_err(|why| crate::__nvf_fast_log_warn!("rtgi frame gpu: no intervals ({why}); every frame of the window is one without a timestamp")).ok());
     }
     if let Some(ring) = fg.ring.as_mut().and_then(Option::as_mut) {
         for ((id, batch), ms) in ring.poll() {
             match ms {
                 Some(ms) => {
-                    info!("rtgi frame gpu: frame {id}: {ms:.3} ms{}", if batch { " batch" } else { "" });
+                    crate::__nvf_fast_log_info!("rtgi frame gpu: frame {id}: {ms:.3} ms{}", if batch { " batch" } else { "" });
                     fg.window.record(id, ms);
                 }
-                None => info!("rtgi frame gpu: frame {id}: no timestamp (its read back failed)"),
+                None => crate::__nvf_fast_log_info!("rtgi frame gpu: frame {id}: no timestamp (its read back failed)"),
             }
         }
     }
@@ -156,21 +156,21 @@ fn open(mut fg: ResMut<FrameGpu>, device: Res<RenderDevice>, queue: Res<RenderQu
     if touched && window != GpuWindow::Before {
         if let Some(last) = fg.closed.filter(|l| fg.window.holds(*l)) {
             fg.window.taint(last);
-            info!("rtgi frame gpu: frame {last}: without a timestamp (GPU work outside the markers after its close or before the next opening)");
+            crate::__nvf_fast_log_info!("rtgi frame gpu: frame {last}: without a timestamp (GPU work outside the markers after its close or before the next opening)");
         }
     }
     match window {
         GpuWindow::Before => {}
         GpuWindow::In => {
             if !std::mem::replace(&mut fg.said, true) {
-                info!("rtgi frame gpu: each interval opens with a submit of its own at the start of the render schedule, right after extraction, and closes with one after the render system (its graph's submits, the screenshot and GPU readback submit, the present); not inside it: writes staged during extraction (alike in both arms) and work other code submits on queues of its own; inside it, where the GPU waits: the render thread's preparation and recording, and a present that blocks; a frame touched by GPU work outside the markers (the bounce volume's or the sun visibility's uploads at extraction, the terrain atlas's submit in the cleanup) counts as one without a timestamp, as does the frame before it");
+                crate::__nvf_fast_log_info!("rtgi frame gpu: each interval opens with a submit of its own at the start of the render schedule, right after extraction, and closes with one after the render system (its graph's submits, the screenshot and GPU readback submit, the present); not inside it: writes staged during extraction (alike in both arms) and work other code submits on queues of its own; inside it, where the GPU waits: the render thread's preparation and recording, and a present that blocks; a frame touched by GPU work outside the markers (the bounce volume's or the sun visibility's uploads at extraction, the terrain atlas's submit in the cleanup) counts as one without a timestamp, as does the frame before it");
             }
             fg.window.inside(id);
             fg.window.bounds(fg.now.first_in, fg.now.last_in);
             let slot = fg.ring.as_ref().and_then(Option::as_ref).and_then(StampRing::take);
             if touched {
                 fg.window.taint(id);
-                info!("rtgi frame gpu: frame {id}: without a timestamp (GPU work outside the markers before its opening or after the last close: the bounce volume's or the sun visibility's uploads, the terrain atlas's submit)");
+                crate::__nvf_fast_log_info!("rtgi frame gpu: frame {id}: without a timestamp (GPU work outside the markers before its opening or after the last close: the bounce volume's or the sun visibility's uploads, the terrain atlas's submit)");
             } else if let (Some(ring), Some(slot)) = (fg.ring.as_ref().and_then(Option::as_ref), slot) {
                 let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("rtgi_frame_gpu_open") });
                 drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: Some("rtgi_frame_gpu_open"), timestamp_writes: Some(ring.writes(slot, true, false)) }));
@@ -178,7 +178,7 @@ fn open(mut fg: ResMut<FrameGpu>, device: Res<RenderDevice>, queue: Res<RenderQu
                 fg.open = Some(slot);
             } else {
                 fg.window.without.push(id);
-                info!("rtgi frame gpu: frame {id}: without a timestamp (no slot free, or no timestamps)");
+                crate::__nvf_fast_log_info!("rtgi frame gpu: frame {id}: without a timestamp (no slot free, or no timestamps)");
             }
         }
         GpuWindow::After => {
@@ -194,7 +194,7 @@ fn open(mut fg: ResMut<FrameGpu>, device: Res<RenderDevice>, queue: Res<RenderQu
             let pending = fg.ring.as_ref().and_then(Option::as_ref).map_or(0, |r| r.in_flight(|t| window.holds(t.0)).len());
             if pending == 0 || waited >= DRAIN_FRAMES {
                 let incomplete = if fg.now.interrupted { "INCOMPLETE (the visit changed in the window): " } else { "" };
-                info!("rtgi frame gpu: {incomplete}{}", fg.window.text());
+                crate::__nvf_fast_log_info!("rtgi frame gpu: {incomplete}{}", fg.window.text());
                 fg.done = true;
             }
         }

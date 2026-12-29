@@ -116,6 +116,42 @@ pub fn air_step_scaled(v: [f32; 2], key: [f32; 2], full: bool, dt: f32, scale: f
     [v[0] + g * (t[0] - v[0]), v[1] + g * (t[1] - v[1])]
 }
 
+/// Default `air_move_base` steering term for `fJumpMoveBase` when omitted `[design]`
+/// (loaded plugin GMSTs always override).
+pub const DEFAULT_AIR_MOVE_BASE: f32 = 0.0;
+
+/// Default TES4 `fJumpMoveMult` air-steering multiplier [documented: CS Wiki
+/// FJumpMoveMult (https://cs.uesp.net/wiki/FJumpMoveMult): 0.3; loaded plugin GMSTs
+/// always override].
+pub const DEFAULT_AIR_MOVE_MULT: f32 = 0.3;
+
+/// One step of horizontal velocity in the air when takeoff momentum is preserved
+/// (`CharacterParams::air_release_decay == false`):
+/// - Releasing movement keys (`is_zero(key)`) conserves `v` untouched.
+/// - Pressing a movement key steers smoothly toward `key` using `move_base + move_mult`
+///   without clamping down to [`AIR_CONTROL_SPEED`].
+///
+/// [hypothesis: per-1/60-s steering fraction `(move_base + move_mult).clamp(0.0, 1.0)`;
+/// not claimed as an observed vanilla formula.]
+pub fn air_step_preserve(
+    v: [f32; 2],
+    key: [f32; 2],
+    dt: f32,
+    move_base: f32,
+    move_mult: f32,
+) -> [f32; 2] {
+    if is_zero(key) {
+        return v;
+    }
+    let gain = if move_base.is_finite() && move_mult.is_finite() {
+        (move_base + move_mult).clamp(0.0, 1.0)
+    } else {
+        (DEFAULT_AIR_MOVE_BASE + DEFAULT_AIR_MOVE_MULT).clamp(0.0, 1.0)
+    };
+    let g = per_step(gain, dt);
+    [v[0] + g * (key[0] - v[0]), v[1] + g * (key[1] - v[1])]
+}
+
 /// Horizontal velocity in the air with no movement key: decays towards zero.
 pub fn release(v: [f32; 2], dt: f32) -> [f32; 2] {
     let s = 1.0 - per_step(AIR_GAIN, dt);
@@ -210,5 +246,33 @@ mod tests {
         assert_eq!(ground_velocity([0.0, 0.0], None, Some(3)), [0.0, 0.0]);
         assert_eq!(ground_velocity([0.0, 344.0], None, Some(LANDING_SPEEDS.len())), [0.0, 344.0]);
         assert_eq!(ground_velocity([0.0, 344.0], None, None), [0.0, 344.0]);
+    }
+
+    #[test]
+    fn air_step_preserve_keeps_momentum_on_release_and_steers_without_low_cap() {
+        let dt = 1.0 / 60.0;
+        let d = 300.0 / 2.0_f32.sqrt();
+        for takeoff in [[0.0, 300.0], [300.0, 0.0], [0.0, -300.0], [d, d]] {
+            let mut v = takeoff;
+            for _ in 0..15 {
+                v = air_step_preserve(v, [0.0, 0.0], dt, DEFAULT_AIR_MOVE_BASE, DEFAULT_AIR_MOVE_MULT);
+            }
+            let speed = len(v);
+            assert!(
+                speed >= 0.99 * len(takeoff),
+                "released-key air speed dropped from {} to {} for {takeoff:?}",
+                len(takeoff),
+                speed
+            );
+        }
+        // Late press from standing jump accelerates smoothly past AIR_CONTROL_SPEED (14.7 u/s).
+        let mut late = [0.0, 0.0];
+        for _ in 0..10 {
+            late = air_step_preserve(late, [0.0, 300.0], dt, DEFAULT_AIR_MOVE_BASE, DEFAULT_AIR_MOVE_MULT);
+        }
+        assert!(late[1] > 100.0, "expected smooth acceleration past 14.7 u/s, got {}", late[1]);
+        // Counter-steering reverses smoothly without snapping.
+        let counter = air_step_preserve([0.0, 300.0], [0.0, -300.0], dt, DEFAULT_AIR_MOVE_BASE, DEFAULT_AIR_MOVE_MULT);
+        assert!(counter[1] < 300.0 && counter[1] > 0.0, "unexpected counter-steer step: {}", counter[1]);
     }
 }

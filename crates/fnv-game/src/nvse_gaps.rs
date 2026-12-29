@@ -1297,7 +1297,7 @@ pub(crate) fn call(g: &mut Game, ctx: &RunCtx, name: &str, subject: Option<FormI
             let mut refs: Vec<FormId> = loaded.iter().flat_map(|&c| g.refs_of_base_in_cell(c, b)).collect();
             // The placed references of the base that are persistent: those the plugins
             // mark, unless an override clears them, and those an override sets.
-            let marked: Vec<FormId> = g.persistent_placed_of_base(b).to_vec();
+            let marked: Vec<FormId> = g.persistent_placed_of_base(b);
             refs.extend(marked.into_iter().filter(|&r| g.persistent(r)));
             refs.extend(g.other.persistent_overrides.iter().filter(|&(_, &on)| on).map(|(&r, _)| r).filter(|&r| g.world.placed.get(r).is_some_and(|p| p.base == b)));
             if g.world.placed.get(FormId::PLAYER_REF).is_some_and(|p| p.base == b) && g.persistent(FormId::PLAYER_REF) {

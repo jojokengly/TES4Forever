@@ -3,6 +3,9 @@
 //! interpreter to all of it. Behaviour notes with evidence: docs/spec-notes/scripts.md
 //! §4–7.
 
+mod offcell;
+mod null_receiver;
+
 use crate::cond::{self, Condition, Operand, RunOn};
 use crate::data::{Compiled, GameData, UnitId};
 use crate::functions::{self, Args, Ctx, Kind};
@@ -173,6 +176,15 @@ pub struct GameConfig {
     /// interval is about 10 seconds [documented: GECK wiki, How Are Packages Evaluated].
     #[serde(default)]
     pub package_interval: Option<f64>,
+    /// The headless host owns loaded TES4 package movement instead of a live controller.
+    #[serde(default)]
+    pub headless_packages: bool,
+    /// Opt-in headless TES4 script processing, independent of physical navigation.
+    #[serde(skip)]
+    pub headless_departures: bool,
+    /// Immediate TES4 random load doors. Deferred and live hosts stay off.
+    #[serde(skip)]
+    pub headless_random_doors: bool,
     /// A Goodbye line the player chooses closes the conversation at once and the actor
     /// finishes it in the world (`Game::say_farewell`, issue #1606). Off (the default):
     /// the line is said in the conversation and holds the player like the lines before
@@ -200,7 +212,7 @@ fn yes() -> bool {
 
 impl Default for GameConfig {
     fn default() -> Self {
-        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, goodbye_at_once: false, answer_ok_boxes: false, fast_silent_voice: false, resolve_scripted_dismemberment: false }
+        GameConfig { frame_seconds: 1.0 / 60.0, strict: false, trace_locals: false, seed: 0, max_steps: 100_000, modal_message_boxes: true, package_interval: None, headless_packages: false, headless_departures: false, headless_random_doors: false, goodbye_at_once: false, answer_ok_boxes: false, fast_silent_voice: false, resolve_scripted_dismemberment: false }
     }
 }
 
@@ -237,7 +249,11 @@ impl InstKey {
 pub struct Instance {
     pub script: Option<FormId>,
     pub vars: BTreeMap<u16, Value>,
-    /// Clock time (1/64 s steps) at which the instance's per-frame block (GameMode,
+    /// TES4 inventory copies beyond the first, keyed by zero-based stack
+    /// position. Unscripted copies and copies without locals need no entry.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub item_locals: BTreeMap<i32, BTreeMap<u16, Value>>,
+    /// Script clock time (1/64 s steps in Fallout) at which the instance's per-frame block (GameMode,
     /// ScriptEffectUpdate) last started to run, and the start of the run before it:
     /// GetSecondsPassed is the difference (docs/spec-notes/scripts.md §5).
     #[serde(skip_serializing_if = "Option::is_none", default)]
@@ -335,6 +351,10 @@ pub struct RefExtra {
     /// S.P.E.C.I.A.L. included. The current value is the permanent value minus this.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
     pub av_damage: BTreeMap<u16, f64>,
+    /// Damage absorbed by active positive temporary modifiers on TES4 player vitals
+    /// (`Health`, `Magicka`, `Fatigue`) after the unfortified stored pool hits zero (`B134`).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
+    pub obl_temp_damage: BTreeMap<u16, f64>,
     /// The temporary modifier per actor value code: the Value Modifier effects with
     /// Recover active on the actor (`crate::aid`).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", default)]
@@ -355,9 +375,18 @@ pub struct RefExtra {
     /// ([`Game::evaluate_package`]); `None` until then.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub current_package: Option<FormId>,
+    /// Unloaded TES4 movement in progress, revalidated on the next scan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub low_trip: Option<crate::ai::low_travel::Trip>,
     /// The current package reached its goal ([`Game::package_goal_met`]).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub package_goal_met: bool,
+    /// Monotonic per-actor activation counter incremented whenever a package starts,
+    /// switches, or restarts (`set_package`, `AddScriptPackage` restart, `ResetAI`,
+    /// timed-package restart), uniquely identifying each activation even across
+    /// `A -> B -> A` reactivations before deferred resident walks drain.
+    #[serde(skip)]
+    pub package_activation_gen: u64,
     /// [`Game::time`] when the current package met its goal ([`Game::package_goal_met`]):
     /// a finished script package stays current for [`crate::ai::FINISHED_SCRIPT_PACKAGE_HOLD`]
     /// from then ([`Game::select_package`]). Not saved: the clock is the session's, so
@@ -501,6 +530,18 @@ pub struct RefExtra {
     /// Self-damage per second of the destruction stage reached (burning down).
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub burning: Option<f64>,
+    /// Bound items newly conjured onto this NPC by combat AI (stripped on death so
+    /// conjured gear cannot be looted; pre-existing items with the same base FormID
+    /// are never recorded here).
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub conjured_bound_items: Vec<FormId>,
+    /// Owned clothing displaced by temporary TES4 armor, retained across saves.
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub displaced_apparel: Vec<FormId>,
+    /// Whether combat AI has already attempted to conjure `SPLO` bound gear for this
+    /// NPC's current life (cleared on death or resurrection so it re-arms cleanly).
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub bound_gear_armed: bool,
     /// Spells added with AddSpell, in order (the authored abilities among them).
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub spells: Vec<FormId>,
@@ -1582,6 +1623,9 @@ pub mod menus {
     pub const MESSAGE: u16 = 1001;
     /// The race menu (ShowRaceMenu) [observed: layer5-captures.md §10.3].
     pub const RACE: u16 = 1036;
+    // [hypothesis] TES4-specific menu identifiers, pending original menu-code traces.
+    pub const OBL_CLASS: u16 = 1020;
+    pub const OBL_BIRTHSIGN: u16 = 1037;
     /// The tag-skill menu (SetTagSkills).
     pub const TAG_SKILLS: u16 = 1048;
     /// The name menu (GetPlayerName).
@@ -2125,6 +2169,8 @@ pub(crate) struct PlacedScripted<'a> {
     refs: Vec<FormId>,
 }
 
+type PersistentByBaseCache = std::sync::Mutex<Option<(usize, std::collections::HashMap<FormId, Vec<FormId>>)>>;
+
 pub struct Game<'a> {
     pub data: &'a GameData,
     pub(crate) code_mod_events: Option<crate::code_mod::State>,
@@ -2134,6 +2180,11 @@ pub struct Game<'a> {
     /// folded additively into `temporary()` / `actor_value()` / `aggression_of()`
     /// without polluting serialized `RefExtra::av_temporary`.
     pub codemod_av_temporary: BTreeMap<(FormId, u16), f64>,
+    /// Transient, non-serialized headless TES4 airborne actor fall integration state (#135).
+    /// Zero save-schema impact; cleared on landing, invalidation, or cold save/load.
+    pub(crate) actor_falls: BTreeMap<FormId, crate::ai::headless::fall::FallState>,
+    /// Non-serialized per-session binding state for detached companion door handoffs (#95B.2d Stage 1).
+    pub(crate) detached_handoffs: BTreeMap<FormId, crate::ai::headless::companion::HandoffState>,
     /// Non-serialized Code Mods 0.2 Phase 2C layered actor-value overrides (such as
     /// `AGGRESSION` and `CONFIDENCE`), folded over live vanilla state at read time
     /// so saved state and later vanilla writes remain intact [design].
@@ -2419,6 +2470,8 @@ pub struct Game<'a> {
     /// Runtime state for Oblivion-only OBScript commands (`crate::oblivion_scripts`).
     /// Always empty for Fallout: New Vegas / TTW.
     pub oblivion_scripts: crate::oblivion_scripts::OblivionScriptState,
+    /// Derived from timed TES4 actor magic. Never part of GameSnapshot.
+    pub oblivion_charms: BTreeMap<FormId, (FormId, u8)>,
     /// Canonical persistent Oblivion world/DLC/guild/vampirism/flora/crime/horse state.
     /// Always default/empty for Fallout: New Vegas / TTW.
     pub oblivion_world: OblivionWorldState,
@@ -2473,6 +2526,7 @@ pub struct Game<'a> {
     /// (`Game::activate_idle`): only then does GetUsedItemActivate answer for an
     /// activation (`functions::furniture::get_used_item_activate`, #2349). Not saved.
     pub(crate) activate_walk: Option<FormId>,
+    pub(crate) idle_trace: Option<Box<crate::idle_trace::IdleTrace>>,
     /// Actors' weapon uses (`crate::use_weapon`: UseWeapon, Use Weapon packages), and
     /// the last number given to one. Not part of the saved state.
     pub weapon_uses: BTreeMap<FormId, crate::use_weapon::WeaponUse>,
@@ -2498,6 +2552,9 @@ pub struct Game<'a> {
     /// [design: prevents an `OnDisable`/`OnEnable` handler calling `Disable`/`Enable` on the
     /// same reference from recursing to `MAX_UDF_DEPTH` or emitting duplicate trace events].
     pub(crate) enable_event_active: BTreeSet<FormId>,
+    /// Per-actor reentrancy guard for synchronous TES4 enable-time package evaluation
+    /// (`Game::evaluate_newly_enabled_packages`). Not part of the saved state.
+    pub(crate) enable_pkg_active: BTreeSet<FormId>,
     /// Animation groups scripts asked objects to play, and what the engine reports they
     /// play (`crate::anims`). Not part of the saved state.
     pub anims: crate::anims::ObjectAnims,
@@ -2539,6 +2596,8 @@ pub struct Game<'a> {
     pub npc_stimpaks: crate::npc_stimpaks::NpcStimpaks,
     /// NPCs taking up weapons again (`crate::rearm`). Not saved.
     pub rearms: crate::rearm::Rearms,
+    /// Per-attacker next allowed headless TES4 melee swing time (`crate::ai::headless::melee`). Not saved.
+    pub(crate) headless_melee_cooldowns: BTreeMap<FormId, f64>,
     /// Teammates brought to the player when the player changed cells
     /// (`crate::followers`), for the engine's log; they are in [`Game::teleported`] too.
     /// Not part of the saved state.
@@ -2906,6 +2965,7 @@ pub struct Game<'a> {
     /// loaded cells or the data are not those they were read for ([`Game::active_refs`]).
     /// Not saved.
     pub(crate) placed_scripted: PlacedScripted<'a>,
+    departures: offcell::Roster,
     /// References other than the player that a script put somewhere (MoveTo or a door) since the
     /// layer that moves actors last took them ([`Game::take_teleported`]): it has to
     /// start them again from where they are now. Not saved.
@@ -2926,6 +2986,8 @@ pub struct Game<'a> {
     /// put back on at once (`Game::stand_everyone_up`, #3991). Filled by a load, taken once
     /// by the engine; not saved.
     pub saved_seats: BTreeMap<FormId, FormId>,
+    /// Headless phase timers only. Saved occupancy is the existing FurnitureUse.
+    pub(crate) sleepers: BTreeMap<FormId, crate::ai::headless::sleep::Claim>,
     /// Actors whose OnStartCombat block was fired and whose OnCombatEnd was not yet
     /// (`Game::combat_blocks`). Saved with the combat states, so that a load runs no block
     /// for a fight already going [documented: GECK wiki event handler table, OnStartCombat
@@ -3079,8 +3141,8 @@ pub struct Game<'a> {
     /// conversation held them, begins afresh once it is over ([`Game::restart_package`],
     /// #7046). Not saved.
     pub(crate) conversation_restarts: BTreeMap<FormId, FormId>,
-    /// The last dialogue line said, for the log of a conversation that combat breaks off
-    /// ([`Game::break_off_for_combat`]). Not saved.
+    /// Last spoken INFO. TES4 also needs it after a line finishes to refresh
+    /// its replies or release an unanswered Say Once on interruption.
     pub(crate) last_line_said: Option<FormId>,
     /// Co-op: why the world asked this player's conversation to end once the line being
     /// said has finished ([`Game::break_off_after_line`]: the player walked away); taken
@@ -3194,7 +3256,7 @@ pub struct Game<'a> {
     /// The placed references the plugins mark persistent, by base form, for GetFormRefs
     /// ([`Game::persistent_placed_of_base`]); built on first use, with the address of the
     /// placed table it was built from.
-    pub(crate) persistent_by_base: Option<(usize, std::collections::HashMap<FormId, Vec<FormId>>)>,
+    pub(crate) persistent_by_base: PersistentByBaseCache,
     /// Tests: how many times every placed actor's inventory source was worked out again.
     #[cfg(test)]
     pub(crate) actor_source_walks: u32,
@@ -3282,12 +3344,47 @@ pub struct Game<'a> {
     empty_ref_traced: BTreeSet<(u32, u16)>,
     /// Game time of the next scan for actors whose package choice is due (`crate::ai`).
     pub(crate) package_scan_due: f64,
+    pub(crate) low_travel: crate::ai::low_travel::Index,
     /// Actors choosing their package now (`Game::select_package`): a condition of one
     /// of their packages that asks for the current package gets the one they had
     /// rather than starting the choice again (`Game::current_package`). Not saved.
     pub(crate) choosing_package: Vec<FormId>,
+    /// Active TES4 per-copy `OnAdd` frames so `DropMe` / `RemoveMe` extract the exact
+    /// executing copy's locals without corrupting copy 0 or sibling slots. Not saved.
+    tes4_active_item_copies: Vec<Tes4ActiveItemCopy>,
     /// What the soft-lock watchdog reads of the events (`crate::softlock`). Not saved.
     pub softlock_seen: crate::softlock::Seen,
+}
+
+/// One active TES4 per-copy `OnAdd` execution frame on `InstKey::Item { holder, item }`.
+struct Tes4ActiveItemCopy {
+    // Only the outer receipt holds the request. Never serialized.
+    pending_read: Option<(FormId, i32)>,
+    holder: FormId,
+    item: FormId,
+    slot: i32,
+    extracted: bool,
+}
+
+/// Sparse per-copy TES4 scripted item locals for `count` arriving or popped copies.
+/// Empty local maps are omitted so unscripted or clean stacks allocate nothing per unit.
+pub struct IncomingLocals {
+    count: i32,
+    sparse: BTreeMap<i32, BTreeMap<u16, Value>>,
+}
+
+impl IncomingLocals {
+    fn empty(count: i32) -> Self {
+        Self { count: count.max(0), sparse: BTreeMap::new() }
+    }
+
+    pub(crate) fn single(vars: BTreeMap<u16, Value>) -> Self {
+        let mut sparse = BTreeMap::new();
+        if !vars.is_empty() {
+            sparse.insert(0, vars);
+        }
+        Self { count: 1, sparse }
+    }
 }
 
 /// A lambda in a save: the unit it is written in (by key), the lambda, the instance whose
@@ -3318,6 +3415,9 @@ pub struct QueuedBox {
     /// The state and labels of a form-less script box, specific to this showing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formless: Option<FormlessBox>,
+    /// Journal provenance belongs to this showing, independent of its localized text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quest_update: Option<crate::oblivion_scripts::OblivionQuestUpdate>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3405,12 +3505,19 @@ pub struct GameSnapshot {
     pub said_day_days_clock: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dialogue: Option<crate::dialogue::Conversation>,
+    /// Source of the open TES4 conversation's choices, absent in older saves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialogue_info: Option<FormId>,
     /// Who force-greeted the player into `dialogue` (`Game::force_greeter`, #7074).
     /// Absent in older saves, whose conversation counts as the player's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub force_greeter: Option<FormId>,
     pub frame: u64,
     pub time: f64,
+    /// Aggregate TES4 package scan deadline. Actor phases alone cannot recover
+    /// the minimum scan step or an immediate rescan requested by cell entry.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package_scan_due: Option<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_onload: Vec<FormId>,
     /// Template-scripted actors' OnLoad still waiting for the first frame after a load
@@ -3597,6 +3704,15 @@ pub struct GameSnapshot {
     /// Omitted on FNV/TTW saves when empty (`is_empty()` == true).
     #[serde(default, skip_serializing_if = "OblivionWorldState::is_empty")]
     pub oblivion_world: OblivionWorldState,
+    /// Oblivion load-door references whose locks were picked or forced open and not yet
+    /// consumed by `Game::arrived_through` (`crate::crime::Crimes::picked_locks`).
+    /// Omitted when empty (zero footprint on FNV/TTW saves).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub picked_locks: BTreeSet<FormId>,
+    /// The Oblivion cell the player entered through a picked or locked door, while still
+    /// inside (`crate::crime::Crimes::locked_entry_cell`). Omitted when `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked_entry_cell: Option<FormId>,
 }
 
 /// Canonical persistent Oblivion world, DLC, guild, housing, vampirism, flora, crime,
@@ -3746,6 +3862,21 @@ impl GameSnapshot {
         if let Some(fighting) = &mut self.fighting {
             fighting.retain(|id| !dropped.contains(id));
         }
+        let before = self.oblivion_scripts.random_doors.len();
+        self.oblivion_scripts.random_doors.retain(|pair| {
+            [pair.exterior, pair.interior].into_iter().all(|id| !gone(id) && !dropped.contains(&id))
+        });
+        n += before - self.oblivion_scripts.random_doors.len();
+        let before = self.oblivion_scripts.headless_charms.len();
+        self.oblivion_scripts.headless_charms.retain(|&id, row| {
+            !dropped.contains(&id) && ![id, row.caster, row.source, row.effect, row.base].into_iter().any(&gone)
+        });
+        n += before - self.oblivion_scripts.headless_charms.len();
+        let before = self.oblivion_scripts.headless_commands.len();
+        self.oblivion_scripts.headless_commands.retain(|&id, row| {
+            !dropped.contains(&id) && ![id, row.caster, row.source, row.effect, row.base].into_iter().any(&gone)
+        });
+        n += before - self.oblivion_scripts.headless_commands.len();
         let before = self.sim.deleted_created.len();
         self.sim.deleted_created.retain(|_, &mut b| !gone(b));
         n += before - self.sim.deleted_created.len();
@@ -4206,6 +4337,8 @@ impl<'a> Game<'a> {
             codemod_companion_deaths: BTreeSet::new(),
             code_mod_runtime: None,
             codemod_av_temporary: BTreeMap::new(),
+            actor_falls: BTreeMap::new(),
+            detached_handoffs: BTreeMap::new(),
             codemod_av_layers: BTreeMap::new(),
             ext: Default::default(),
             udf: Vec::new(),
@@ -4334,6 +4467,7 @@ impl<'a> Game<'a> {
             difficulty_request: None,
             tweaks,
             oblivion_scripts: Default::default(),
+            oblivion_charms: Default::default(),
             oblivion_world: Default::default(),
             light_campfires: false,
             combat_requests: Vec::new(),
@@ -4350,6 +4484,7 @@ impl<'a> Game<'a> {
             idle_picks: Vec::new(),
             activate_idles: Vec::new(),
             activate_walk: None,
+            idle_trace: data.idle_metadata.as_ref().map(|_| Box::default()),
             weapon_uses: BTreeMap::new(),
             weapon_use_seq: 0,
             walk_up_greets: BTreeMap::new(),
@@ -4358,6 +4493,7 @@ impl<'a> Game<'a> {
             texture_swaps: Default::default(),
             script_looks: Default::default(),
             enable_event_active: BTreeSet::new(),
+            enable_pkg_active: BTreeSet::new(),
             anims: Default::default(),
             barter_requests: Vec::new(),
             pipboy_requests: Vec::new(),
@@ -4371,6 +4507,7 @@ impl<'a> Game<'a> {
             companions: Default::default(),
             npc_stimpaks: Default::default(),
             rearms: Default::default(),
+            headless_melee_cooldowns: BTreeMap::new(),
             brought_along: BTreeSet::new(),
             door_pursuits: Default::default(),
             package_door_notes: Vec::new(),
@@ -4404,7 +4541,11 @@ impl<'a> Game<'a> {
             player: {
                 let mut player = PlayerState::default();
                 if data.is_oblivion() {
-                    player.oblivion = Some(crate::oblivion_rpg::OblivionCharacterState::default());
+                    player.oblivion = Some(data.actors.get(&FormId::PLAYER_BASE)
+                        .and_then(|a| a.class)
+                        .and_then(|id| data.chargen_records.skill_classes.get(&id))
+                        .map(crate::oblivion_rpg::OblivionCharacterState::starting_class)
+                        .unwrap_or_default());
                     player.oblivion_magic =
                         Some(crate::oblivion_magic::OblivionMagicState::default());
                 }
@@ -4490,11 +4631,13 @@ impl<'a> Game<'a> {
             placed_effect_actors: None,
             moved: BTreeSet::new(),
             placed_scripted: PlacedScripted::default(),
+            departures: offcell::Roster::default(),
             teleported: BTreeSet::new(),
             rotations: BTreeMap::new(),
             turned: BTreeSet::new(),
             player_heading: None,
             saved_seats: BTreeMap::new(),
+            sleepers: BTreeMap::new(),
             cell_resets: Vec::new(),
             level_news: Vec::new(),
             resurrections: Vec::new(),
@@ -4569,7 +4712,7 @@ impl<'a> Game<'a> {
             held_deaths: Vec::new(),
             dying: Vec::new(),
             actor_sources_stale: false,
-            persistent_by_base: None,
+            persistent_by_base: std::sync::Mutex::new(None),
             #[cfg(test)]
             actor_source_walks: 0,
             hits_running: Vec::new(),
@@ -4606,7 +4749,9 @@ impl<'a> Game<'a> {
             stop_run: false,
             empty_ref_traced: BTreeSet::new(),
             package_scan_due: 0.0,
+            low_travel: Default::default(),
             choosing_package: Vec::new(),
+            tes4_active_item_copies: Vec::new(),
             softlock_seen: Default::default(),
         };
         game.other.drivables = crate::drivables::DrivablesState::load(data);
@@ -4819,8 +4964,8 @@ impl<'a> Game<'a> {
             // 20 s time-out that ran out on its first run]. Not 0 either: Lucky 38's pod
             // timer (L38TimerQuest, 15 s at the quest delay of 5 s) then took a run more
             // than its time (#4851).
+            let now = functions::misc::script_timestamp(self, self.time);
             if let Some(inst) = self.instances.get_mut(&InstKey::Quest { quest: q }) {
-                let now = functions::clock_now(self.time);
                 if let Some(last) = inst.run_last.replace(now) {
                     tracing::info!("quest: {q} started again; its script's GetSecondsPassed counts from the start at {now:.2} s, not from its last run at {last:.2} s");
                 }
@@ -4882,7 +5027,7 @@ impl<'a> Game<'a> {
             self.start_quest(q);
         }
         let qst = self.quest(q);
-        qst.stages_done.insert(stage);
+        let first_visit = qst.stages_done.insert(stage);
         if let Some(cur) = qst.current_stage {
             if stage >= qst.stages_done.iter().next_back().copied().unwrap_or(stage) {
                 qst.current_stage = None;
@@ -4907,6 +5052,7 @@ impl<'a> Game<'a> {
         // with skipScript keeps from running [documented: SetOnQuestStageEventHandler].
         let skip = self.jip_skips_stage(q, stage);
         self.jip_event("queststage", None, vec![fnv_script::vm::XVal::Ref(q.0), fnv_script::vm::XVal::Num(f64::from(stage))]);
+        let mut visit_logs = Vec::new();
         for i in ran {
             let e = &entries[i];
             if self.is_oblivion() {
@@ -4914,31 +5060,31 @@ impl<'a> Game<'a> {
                     let title = def.name.as_deref().map(str::trim).unwrap_or("");
                     // Always record the evaluated journal entry in order, even when
                     // notification popups are suppressed (`quest_messages_off`).
+                    // A repeat may still run results or select a different conditional log.
+                    // Only the journal notification is idempotent. ResetQuest clears stages_done
+                    // but retains history, so re-arm each distinct log once on a fresh visit.
+                    let known = self.oblivion_scripts.quest_updates.iter()
+                        .any(|u| u.quest == q && u.stage == stage && u.log == log);
+                    let rearmed = first_visit && !visit_logs.contains(&log);
+                    if first_visit && entries.len() > 1 {
+                        visit_logs.push(log);
+                    }
                     let entry = crate::oblivion_scripts::OblivionQuestUpdate {
                         quest: q,
                         stage,
                         title: title.to_string(),
                         log: log.to_string(),
                     };
-                    if !self
-                        .oblivion_scripts
-                        .quest_updates
-                        .iter()
-                        .any(|u| u.quest == q && u.stage == stage && u.log == log)
-                    {
+                    if !known {
                         self.oblivion_scripts.quest_updates.push(entry.clone());
                     }
-                    if !self.ui.quest_messages_off {
+                    if !self.ui.quest_messages_off && (!known || rearmed) {
                         let banner = if !title.is_empty() {
                             format!("Quest Updated: {title}\n{log}")
                         } else {
                             format!("Quest Updated: {log}")
                         };
-                        let is_tutorial = q == crate::oblivion_chargen::QUEST_MQ01
-                            || title.eq_ignore_ascii_case("Tutorial");
-                        let show_modal = is_tutorial
-                            && self.cfg.modal_message_boxes
-                            && !self.cfg.answer_ok_boxes;
+                        let show_modal = self.cfg.modal_message_boxes && !self.cfg.answer_ok_boxes;
                         self.oblivion_scripts.messages.push(
                             crate::oblivion_scripts::OblivionMessage {
                                 text: banner.clone(),
@@ -4968,6 +5114,9 @@ impl<'a> Game<'a> {
                                 Some(FormlessBox { state, labels }),
                                 None,
                             );
+                            if let Some(queued) = self.queued.last_mut() {
+                                queued.quest_update = Some(entry);
+                            }
                         } else {
                             self.queue_corner_message(&banner, "", 5.0);
                             self.emit(EventKind::NoteShown {
@@ -5017,6 +5166,7 @@ impl<'a> Game<'a> {
                 }
             }
         }
+        self.wake_stage_packages(q);
         if let Ok(stage) = u16::try_from(stage) {
             self.queue_code_mod_event(crate::code_mod::Event::QuestStage { quest: q, stage });
         }
@@ -5127,12 +5277,61 @@ impl<'a> Game<'a> {
 
     // ---- instances and variables -------------------------------------------------
 
+    /// Resolve the spawn before considering any script template. Keep the pick
+    /// stream for callers that also need to walk the selected list's TNAM.
+    pub(crate) fn leveled_spawn(
+        &self,
+        base: FormId,
+        seed: FormId,
+        at: fnv_sim::zones::LevelAt,
+    ) -> Option<(FormId, crate::templates::Picks)> {
+        let mut picks = crate::templates::Picks::at(seed, at);
+        let actor = self.data.actor_base_with(base, &mut picks, &|id| self.actor_list_override(id))?;
+        Some((actor, picks))
+    }
+
     /// The script a reference runs (its base form's), if any.
     pub fn ref_script(&self, r: FormId) -> Option<FormId> {
         let base = match self.world.peek(r) {
             Some(s) => s.base,
             None => self.world.placed.get(r).map(|p| p.base).or((r == FormId::PLAYER_REF).then_some(FormId::PLAYER_BASE))?,
         };
+        // TES4 Oblivion `LVLC.TNAM` supplies `SCRI` when an actor is actually selected
+        // from the leveled list [documented: UESP TES4 Mod Format LVLC TNAM; observed:
+        // 2006 GOG GOTY Oblivion.esm v1.2.0416 record layout].
+        // [hypothesis: competing-script tie-break order on a spawned TES4 LVLC actor is
+        // TNAM.SCRI (following flagged TPLT consistently with actor records) > picked
+        // LVLO actor SCRI > LVLC.SCRI when TNAM is absent; ESM layout proves structure
+        // while runtime tie-break requires a 2006 game probe.]
+        if self.is_oblivion() && self.data.leveled_actors.contains_key(&base) {
+            let seed = self.pick_seed(r);
+            let at = self.leveled_at(r);
+            let Some((picked, mut picks)) = self.leveled_spawn(base, seed, at) else {
+                // No actor spawned (chance-none, empty/ineligible pool, or cyclic LVLO):
+                // never invent TNAM actor scripts; preserve an independently authored
+                // list-level LVLC.SCRI if present.
+                return self.base_script(base);
+            };
+            let lists = |id| self.actor_list_override(id);
+            let (tname_actor, saw_tname) = self.data.tes4_lvlc_template_with(base, &mut picks, &lists);
+            if let Some(t) = tname_actor {
+                let t_src = self
+                    .data
+                    .template_source_id_at_with(t, seed, at, |d| d.template_script, &lists)
+                    .unwrap_or(t);
+                if let Some(script) = self.base_script(t_src) {
+                    return Some(script);
+                }
+            }
+            let picked_src = self
+                .data
+                .template_source_id_at_with(picked, seed, at, |d| d.template_script, &lists)
+                .unwrap_or(picked);
+            if let Some(script) = self.base_script(picked_src) {
+                return Some(script);
+            }
+            return (!saw_tname).then(|| self.base_script(base)).flatten();
+        }
         // An actor with the template flag "Script" runs its template's script [documented:
         // GECK wiki GetActorTemplateFlag, "Use Script"].
         let base = if self.data.actors.contains_key(&base) || self.data.leveled_actors.contains_key(&base) {
@@ -5144,13 +5343,30 @@ impl<'a> Game<'a> {
         self.base_script(base)
     }
 
-    /// The instance that `form.var` addresses: a quest's script or a reference's.
+    /// The instance that `form.var` addresses: a quest's script, a placed reference's
+    /// script, or (on TES4 Oblivion only) the unique active persistent placed reference
+    /// of a scripted base form (`NPC_`/`ACTI`/etc.) when exactly one exists.
     pub fn instance_of(&self, form: FormId) -> Option<(InstKey, FormId)> {
         if let Some(q) = self.data.quests.get(&form) {
             let s = q.script.filter(|s| self.data.enabled_script(*s).is_some())?;
             return Some((InstKey::Quest { quest: form }, s));
         }
-        Some((InstKey::Ref { reference: form }, self.ref_script(form)?))
+        if let Some(s) = self.ref_script(form) {
+            return Some((InstKey::Ref { reference: form }, s));
+        }
+        // [observed: 2026-12-23, TES IV: Oblivion GOTY Deluxe 1.2.0416 Oblivion.esm]
+        // INFO result scripts may address a base form carrying SCRI via BaseForm.var when
+        // exactly one persistent placed reference exists for it. Fail closed on 0 or >=2
+        // persistent refs (or non-TES4 games) to avoid inventing or guessing state.
+        if self.is_oblivion()
+            && self.world.peek(form).is_none()
+            && !self.world.placed.refs.contains_key(&form)
+            && self.base_script(form).is_some()
+        {
+            let unique = self.unique_persistent_ref_of(form)?;
+            return Some((InstKey::Ref { reference: unique }, self.ref_script(unique)?));
+        }
+        None
     }
 
     fn instance(&mut self, key: InstKey, script: Option<FormId>) -> &mut Instance {
@@ -5331,16 +5547,16 @@ impl<'a> Game<'a> {
     /// Run statements; returns whether the run ended with `Return` (or a function that
     /// acts as one).
     fn exec(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx) -> bool {
-        self.exec_at(unit, stmts, locals, ctx, None).0
+        self.exec_at(unit, stmts, locals, ctx, None, None).0
     }
 
     /// [`Game::exec`], from the start or (`resume`) after the place a ScriptWait left;
     /// with the wait the run ended on, if it did.
-    fn exec_at(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
-        self.nested(move |g| g.exec_at_here(unit, stmts, locals, ctx, resume))
+    fn exec_at(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx, origin: Option<BlockOrigin>, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
+        self.nested(move |g| g.exec_at_here(unit, stmts, locals, ctx, origin, resume))
     }
 
-    fn exec_at_here(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
+    fn exec_at_here(&mut self, unit: &'a Compiled, stmts: &'a [Stmt], locals: Locals, ctx: RunCtx, origin: Option<BlockOrigin>, resume: Option<&[(usize, usize)]>) -> (bool, Option<(u32, fnv_script::vm::WaitPoint)>) {
         if self.depth >= MAX_DEPTH {
             self.emit(EventKind::ScriptError { unit: unit.key(), error: format!("nesting deeper than {MAX_DEPTH}") });
             return (false, None);
@@ -5351,6 +5567,7 @@ impl<'a> Game<'a> {
         let data = self.data;
         let table = &data.table;
         let mut ex = Exec::new(self, unit, locals, ctx, None).profiled();
+        ex.origin = origin;
         let mut vm = Vm::new(table, &mut ex, opts);
         let r = match resume {
             Some(at) => vm.resume(stmts, at),
@@ -7051,6 +7268,12 @@ impl<'a> Game<'a> {
     fn block_accepts(&mut self, unit: &'a Compiled, key: InstKey, block: &Block, subject: Option<Value>) -> bool {
         let Some(params) = block.params.as_ref().filter(|p| !p.is_empty()) else { return true };
         let Some(subject) = subject else { return false };
+        // TES4 actor-trigger filters are reference operands. An undecodable
+        // operand must not silently become an unrestricted trigger.
+        if self.is_oblivion() && matches!(block.event, event::ON_TRIGGER_ENTER | event::ON_TRIGGER_LEAVE)
+            && !matches!(params.as_slice(), [Arg::Ref(_)]) {
+            return false;
+        }
         let want = match &params[0] {
             Arg::Int(i) => Value::Num(*i as f64),
             Arg::Float(f) => Value::Num(*f),
@@ -7218,7 +7441,22 @@ impl<'a> Game<'a> {
             let outer = self.jip.wait_depth.replace(self.depth + 1);
             let cast_block = defer_self_cast.then_some((self.depth + 1, event));
             let outer_cast_block = std::mem::replace(&mut self.quest_self_cast_block, cast_block);
-            let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, resume.as_deref());
+            // Only the owning block supplies provenance. Nested calls get their own Exec.
+            let origin = match key {
+                InstKey::Item { item, .. } if self.is_oblivion() && data.script_of_base(item) == Some(script) => Some(BlockOrigin::Item(event)),
+                InstKey::Quest { quest } if event == event::GAME_MODE && unit.tes4_wire_av
+                    && self.is_oblivion() && ctx.quest == Some(quest)
+                    && data.quests.get(&quest).and_then(|q| q.script) == Some(script)
+                    && unit.unit.owner == (fnv_script::UnitOwner::Script { form: script.0 })
+                    && unit.unit.kind == fnv_script::unit::ScriptKind::Quest => Some(BlockOrigin::QuestGameMode),
+                InstKey::Ref { reference }
+                    if matches!(event, event::GAME_MODE | event::ON_LOAD | event::ON_ACTIVATE)
+                        && ctx.self_ref == Some(reference) && unit.tes4_wire_av && self.is_oblivion()
+                        && unit.unit.kind == fnv_script::ScriptKind::Object
+                        && unit.unit.owner == (fnv_script::UnitOwner::Script { form: script.0 }) => Some(BlockOrigin::Object(event)),
+                _ => None,
+            };
+            let (returned, wait) = self.exec_at(unit, &b.body, Locals::Instance(key), ctx, origin, resume.as_deref());
             self.jip.wait_depth = outer;
             self.quest_self_cast_block = outer_cast_block;
             // One waiting block per script: a new wait ends the old one [documented].
@@ -7284,8 +7522,16 @@ impl<'a> Game<'a> {
 
     /// Run a non-frame event on a reference's script, with a trace line.
     pub fn ref_event(&mut self, r: FormId, event: u16, subject: Option<Value>, action_ref: Option<FormId>) -> bool {
+        let tome_base = (self.is_oblivion() && matches!(event, event::ON_ACTIVATE | event::ON_EQUIP))
+            .then(|| functions::base_of(self, r).filter(|b| self.data.sig(*b).is_some_and(|s| &s == b"BOOK")))
+            .flatten();
+        let spells_before = tome_base.map(|_| self.player_spell_set());
         self.ext_event(event, r, subject);
-        self.ref_blocks(r, event, subject, action_ref)
+        let ran = self.ref_blocks(r, event, subject, action_ref);
+        if let (Some(book), Some(before)) = (tome_base, spells_before) {
+            self.note_spell_tome_delta(book, &before);
+        }
+        ran
     }
 
     /// [`Game::ref_event`] without the NVSE event handlers: the reference's own blocks
@@ -7436,13 +7682,23 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// Returns whether `target` has an enabled `Begin OnMagicEffectHit` script block
+    /// or global event handlers are registered on this session.
+    pub fn ref_hears_magic_effect_hit(&self, target: FormId) -> bool {
+        !self.handlers.is_empty()
+            || self.ref_script(target).is_some_and(|s| {
+                self.data
+                    .enabled_script(s)
+                    .is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT))
+            })
+    }
+
     /// OnMagicEffectHit on `target` for each base effect of the magic `items` that reach
     /// it (a weapon's or a blast's object effect on an object it hits, a spell on an
     /// actor), the effect as the block's parameter. Returns whether a block ran.
     pub fn magic_effect_hits(&mut self, target: FormId, items: &[FormId], caster: Option<FormId>) -> bool {
         // The extender's OnMagicEffectHit handlers hear it on targets without the block.
-        let has_block = self.ref_script(target).is_some_and(|s| self.data.enabled_script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT)));
-        if !has_block && self.handlers.is_empty() {
+        if !self.ref_hears_magic_effect_hit(target) {
             return false;
         }
         let effects: Vec<FormId> = items.iter().filter_map(|i| self.data.effect_items.get(i)).flatten().map(|e| e.effect).collect();
@@ -7467,13 +7723,69 @@ impl<'a> Game<'a> {
     /// Dispatches `Begin OnMagicEffectHit` on `target` for a single base effect `FormId`
     /// or TES4 4-byte ASCII `MGEF` FourCC packed as `FormId(u32::from_le_bytes(*b"FIDG"))`.
     pub fn on_magic_effect_hit_code(&mut self, target: FormId, effect: FormId, caster: Option<FormId>) -> bool {
-        let has_block = self.ref_script(target).is_some_and(|s| {
-            self.data.enabled_script(s).is_some_and(|u| u.has_block(event::ON_MAGIC_EFFECT_HIT))
+        if !self.ref_hears_magic_effect_hit(target) {
+            return false;
+        }
+        self.ref_event(target, event::ON_MAGIC_EFFECT_HIT, Some(Value::Ref(effect.0)), caster)
+    }
+
+    /// Dispatches `Begin OnSell` on `merchant` when the player sells `item` to it (`B138`).
+    /// Returns whether a script block or handler ran.
+    pub fn on_sell(&mut self, merchant: FormId, item: FormId) -> bool {
+        let has_block = self.ref_script(merchant).is_some_and(|s| {
+            self.data.enabled_script(s).is_some_and(|u| u.has_block(event::ON_SELL))
         });
         if !has_block && self.handlers.is_empty() {
             return false;
         }
-        self.ref_event(target, event::ON_MAGIC_EFFECT_HIT, Some(Value::Ref(effect.0)), caster)
+        self.ref_event(merchant, event::ON_SELL, Some(Value::Ref(item.0)), Some(FormId::PLAYER_REF))
+    }
+
+    /// Records `book` in `oblivion_world.dlc.spell_tomes.used_tomes` only when activating
+    /// or reading a `BOOK` record actually taught at least one new spell (by FormID set
+    /// difference, handling same-length replacements and ignoring duplicate reads, `B143`).
+    pub fn note_spell_tome_delta(&mut self, book: FormId, before: &std::collections::BTreeSet<FormId>) -> bool {
+        if !self.is_oblivion() {
+            return false;
+        }
+        let is_book = self.data.sig(book).is_some_and(|s| &s == b"BOOK");
+        if !is_book {
+            return false;
+        }
+        let after = self.player_spell_set();
+        if after.difference(before).next().is_some() {
+            self.oblivion_world.dlc.spell_tomes.used_tomes.insert(book);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Snapshots all spells currently known to the player for [`Self::note_spell_tome_delta`].
+    pub fn player_spell_set(&self) -> std::collections::BTreeSet<FormId> {
+        let mut set: std::collections::BTreeSet<FormId> = self
+            .extra
+            .get(&FormId::PLAYER_REF)
+            .map_or_else(std::collections::BTreeSet::new, |e| e.spells.iter().copied().collect());
+        if let Some(obl) = self.player.oblivion.as_ref() {
+            set.extend(obl.known_spells.iter().copied());
+        }
+        set
+    }
+
+    /// Legacy wrapper retained for callers tracking only spell count.
+    pub fn note_spell_tome_if_taught(&mut self, book: FormId, spells_before: usize) -> bool {
+        if !self.is_oblivion() {
+            return false;
+        }
+        let is_book = self.data.sig(book).is_some_and(|s| &s == b"BOOK");
+        let spells_after = self.player_spell_set().len();
+        if is_book && spells_after > spells_before {
+            self.oblivion_world.dlc.spell_tomes.used_tomes.insert(book);
+            true
+        } else {
+            false
+        }
     }
 
     /// Dispatches Oblivion `Begin OnAlarm` (`0x000D`) on `witness` for `(crime_type, criminal)`,
@@ -7695,6 +8007,9 @@ impl<'a> Game<'a> {
         // FreezeTime holds game time (`nvse_jip3`).
         if !in_menu && !self.gaps.jip3.time_frozen {
             self.time += dt;
+            if self.data.headless_magic.is_some() && self.is_oblivion() && !self.loading {
+                self.tick_headless_magic(dt as f32);
+            }
         }
         // `Disable 1` holds that ended (`functions::refs::disable`).
         let now = self.time;
@@ -7752,8 +8067,12 @@ impl<'a> Game<'a> {
             self.combat_blocks();
             // Activate children whose delay passed (`crate::traps`).
             self.activate_due_children();
+            // Unarmed fighting TES4 NPCs may pick up a settled nearby melee drop (#107).
+            self.tick_ground_weapon_pickup();
             // Fighting NPCs take up the weapon their combat style allows (`crate::style_weapon`).
             self.arm_by_style();
+            // Armed fighting TES4 NPCs swing melee weapons in headless mode (#155).
+            self.tick_headless_melee_combat();
         }
         // NVForever's fallbacks for scenes seen to stall (`crate::story_guards`), in a
         // co-op game only.
@@ -7804,6 +8123,10 @@ impl<'a> Game<'a> {
             if world_logic {
                 self.release_conversation_packages();
                 self.tick_packages();
+                if self.cfg.headless_packages && !in_menu && !self.gaps.jip3.time_frozen {
+                    self.tick_headless_packages(dt);
+                    self.tick_headless_actor_falls(dt);
+                }
             }
             self.update_image_modifiers(dt);
         }
@@ -7822,6 +8145,14 @@ impl<'a> Game<'a> {
         // A replication guest leaves the story's quests to the host (`Game::story_plugins`),
         // except those its own scripts started (`Game::guest_own_quests`).
         let story: &[u8] = if self.world_logic_off { &self.story_plugins } else { &[] };
+        let is_oblivion = self.is_oblivion();
+        let gmst_default_delay = is_oblivion
+            .then(|| self.world.setting_f32("fquestscriptdelaytime"))
+            .flatten()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .map(f64::from)
+            .unwrap_or(crate::quest::DEFAULT_QUEST_DELAY);
+        let instances = &self.instances;
         let due: Vec<(FormId, FormId)> = self
             .quests
             .iter_mut()
@@ -7832,7 +8163,32 @@ impl<'a> Game<'a> {
                 let script = def.script.filter(|s| data.enabled_script(*s).is_some())?;
                 let counter = if in_menu { &mut s.since_menu_run } else { &mut s.since_run };
                 *counter += dt;
-                let delay = crate::quest::effective_delay(s.delay, Some(def));
+                // TES4 Oblivion: a running quest script controls its own interval via its
+                // local `float fQuestDelayTime` variable (case-insensitive). A value <= 0.0
+                // or unset falls back to the quest/GMST default [documented: CS Wiki
+                // fQuestDelayTime]. FNV ignores this variable and keeps `QUST.DATA.quest_delay`
+                // / `SetQuestDelay`.
+                let var_delay = is_oblivion.then(|| {
+                    let compiled = data.enabled_script(script)?;
+                    let idx = compiled.quest_delay_var()?;
+                    let inst = instances.get(&InstKey::Quest { quest: *q })?;
+                    match inst.vars.get(&idx) {
+                        Some(Value::Num(v)) if v.is_finite() && *v > 0.0 => Some(*v),
+                        _ => None,
+                    }
+                }).flatten();
+                let delay = match var_delay {
+                    Some(d) => d,
+                    None if is_oblivion => match s.delay {
+                        Some(d) if d > 0.0 => d,
+                        Some(_) => gmst_default_delay,
+                        None => match def.delay {
+                            Some(d) if d > 0.0 => d as f64,
+                            _ => gmst_default_delay,
+                        },
+                    },
+                    None => crate::quest::effective_delay(s.delay, Some(def)),
+                };
                 (*counter + 1e-9 >= delay).then_some((*q, script))
             })
             .collect();
@@ -7867,7 +8223,8 @@ impl<'a> Game<'a> {
         }
         // Doors opened or closed since the last frame, by anyone (OnOpen, OnClose).
         self.watch_doors(&active);
-        for r in active {
+        let departures = scripts && world_logic && !in_menu && self.tracks_departures();
+        for &r in &active {
             if held(self) {
                 break;
             }
@@ -7885,10 +8242,16 @@ impl<'a> Game<'a> {
                 if !in_menu {
                     self.mark_run(key, Some(script));
                 }
+                if departures {
+                    self.remember_resident(r, script);
+                }
                 self.guest_service += u32::from(own_ref);
                 self.run_event(key, script, ev, subject, RunCtx { self_ref: Some(r), ..Default::default() });
                 self.guest_service -= u32::from(own_ref);
             }
+        }
+        if departures {
+            self.tick_departures(&active[..sorted]);
         }
         let holder = FormId::PLAYER_REF;
         for (item, script) in if scripts { self.carried_scripts(holder, ev) } else { Vec::new() } {
@@ -8006,7 +8369,7 @@ impl<'a> Game<'a> {
             .filter_map(|(q, _)| Some((*q, data.quests.get(q)?.script?)))
             .filter(|(_, s)| data.enabled_script(*s).is_some_and(|u| u.has_block(event::GAME_MODE)))
             .collect();
-        let now = functions::clock_now(self.time);
+        let now = functions::misc::script_timestamp(self, self.time);
         let seconds = seconds.max(0.0);
         for (q, script) in due {
             let Some(s) = self.quests.get_mut(&q).filter(|s| s.running) else { continue };
@@ -8018,6 +8381,13 @@ impl<'a> Game<'a> {
             inst.run_last = Some(now);
             self.run_event(key, script, event::GAME_MODE, None, RunCtx { quest: Some(q), ..Default::default() });
         }
+        // [design] A short TES4 sleep can close before the normal menu
+        // frame clock reaches the quest delay. Count the elapsed hour
+        // while the bed and menu are still active. Use the normal dispatcher
+        // so unqualified and menu-specific blocks see the same sleep state.
+        if self.is_oblivion() && self.rest.sleeping() && self.menu == Some(menus::SLEEP_WAIT) {
+            self.run_frame_blocks(true, seconds, !self.world_logic_off, false);
+        }
     }
 
     /// An instance's per-frame block is about to run: GetSecondsPassed in this run
@@ -8028,7 +8398,7 @@ impl<'a> Game<'a> {
     /// layer5-captures.md §10.7); the drops of the delay captures are the quest delay,
     /// §5.4; the rule layer5.md §3.4 planned].
     pub fn mark_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.time);
+        let now = functions::misc::script_timestamp(self, self.time);
         let inst = self.instance(key, script);
         inst.run_prev = inst.run_last;
         inst.run_last = Some(now);
@@ -8037,7 +8407,7 @@ impl<'a> Game<'a> {
     /// As [`Game::mark_run`], for a run under a page ([`Game::page_tick`]), on
     /// [`Game::page_time`].
     fn mark_page_run(&mut self, key: InstKey, script: Option<FormId>) {
-        let now = functions::clock_now(self.page_time);
+        let now = functions::misc::script_timestamp(self, self.page_time);
         let inst = self.instance(key, script);
         inst.page_prev = inst.page_last;
         inst.page_last = Some(now);
@@ -8532,7 +8902,7 @@ impl<'a> Game<'a> {
 
     fn next_queued(&mut self, buttons: Option<usize>) -> QueuedBox {
         self.box_serial += 1;
-        QueuedBox { buttons, serial: self.box_serial, formless: None }
+        QueuedBox { buttons, serial: self.box_serial, formless: None, quest_update: None }
     }
 
     /// What the box on screen (or first in line) was when shown; `None` without a box, or
@@ -8686,7 +9056,7 @@ impl<'a> Game<'a> {
             return Ok(false);
         };
         let picked = self.run_default_activation(FormId::PLAYER_REF, reference, true, false, false)?;
-        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { .. });
+        let taken = matches!(picked.activation.outcome, Outcome::PickedUp { count, .. } if count > 0);
         if taken {
             self.close_menu();
         }
@@ -8802,7 +9172,11 @@ impl<'a> Game<'a> {
         }
         if m == menus::MESSAGE && answer_box && !self.boxes.is_empty() {
             self.align_queued();
-            self.record_front_box_button(0);
+            // TES4 script choices require an explicit press. Dismissal has no reply.
+            if !(self.is_oblivion() && self.front_box().is_some_and(|q| q.formless.is_some())
+                && self.front_box_state().is_some_and(|state| state.buttons > 1)) {
+                self.record_front_box_button(0);
+            }
             let q = self.queued.remove(0);
             if let Some(state) = &mut self.code_mod_events {
                 state.remove_box(q.serial);
@@ -9438,7 +9812,10 @@ impl<'a> Game<'a> {
             // is no SayTo line [hypothesis for both]. A farewell is a conversation's
             // line that ends after its conversation closed (`Game::choose`): the same,
             // as the line would have ended in the conversation (`Game::finish_line`).
-            if s.greeting || s.farewell {
+            // TES4 also teaches the completed INFO's NAME links for scripted
+            // and ambient speech. As in finish_line, learn after the result
+            // and before continuations. Refused and cut lines never reach here.
+            if !def.add_topics.is_empty() && (s.greeting || s.farewell || (self.is_oblivion() && !s.remote)) {
                 for t in self.player.topics.learn(&def.add_topics) {
                     self.emit(EventKind::TopicAdded { topic: t, by: Some(info) });
                 }
@@ -9507,6 +9884,9 @@ impl<'a> Game<'a> {
     /// jukebox's and the broken radio's OnLoad effects were not there on the line after
     /// Enable and were there one frame later, layer5-captures.md §8.3 d].
     pub fn note_enabled(&mut self, r: FormId) {
+        if self.is_oblivion() {
+            self.queue_travel_check(r);
+        }
         // The extender's OnLoad handlers hear every reference whose 3D loads, scripted or not.
         let has = self.ref_script(r).and_then(|s| self.data.enabled_script(s)).is_some_and(|u| u.has_block(event::ON_LOAD)) || self.handled("onload");
         if has && self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c)) && !self.pending_onload.contains(&r) {
@@ -9553,7 +9933,8 @@ impl<'a> Game<'a> {
     /// wait): its script goes on where it is. Returns whether the block ran. Not for an
     /// actor in a loaded cell (the frame's own run has it), a deleted one, or one whose
     /// script has no GameMode block that tests "not in the player's cell"
-    /// ([`crate::data::Compiled::tests_away_from_player`]): the other scripts stay as they
+    /// ([`crate::data::Compiled::tests_away_from_player`]) or, in the opted-in TES4
+    /// runner, a tracked departure from an explicitly tested cell. Other scripts stay as they
     /// were, run in the loaded cells only. GetSecondsPassed in it gives the time since its
     /// last run, as for any per-frame run ([`Game::mark_run`]).
     ///
@@ -9574,7 +9955,10 @@ impl<'a> Game<'a> {
             return false;
         }
         let Some(script) = self.ref_script(actor) else { return false };
-        if !self.data.enabled_script(script).is_some_and(|u| u.tests_away_from_player()) {
+        if !self.data.enabled_script(script).is_some_and(|u| {
+            u.tests_away_from_player()
+                || self.eligible_departure(actor, script)
+        }) {
             return false;
         }
         let key = InstKey::Ref { reference: actor };
@@ -9693,6 +10077,19 @@ impl<'a> Game<'a> {
     /// loaded save's too]. References scripted by their own base are left as before.
     fn queue_template_onloads(&mut self) {
         let mut refs: BTreeSet<FormId> = self.data.template_scripted_by_cell.values().flatten().copied().collect();
+        if self.is_oblivion() {
+            // TES4 template-scripted placed refs are indexed in `scripted_by_cell` so
+            // their per-frame GameMode blocks run (`GameData::build`); include loaded
+            // stationary template-only refs here when migrating legacy saves.
+            refs.extend(
+                self.loaded_cells
+                    .iter()
+                    .filter_map(|c| self.data.scripted_by_cell.get(c))
+                    .flatten()
+                    .copied()
+                    .filter(|&r| self.template_only(r)),
+            );
+        }
         refs.extend(self.moved.iter().copied().filter(|&r| self.template_only(r)));
         for r in refs {
             let loaded = self.cell_of(r).is_some_and(|c| self.loaded_cells.contains(&c));
@@ -9770,7 +10167,13 @@ impl<'a> Game<'a> {
         for &c in &new {
             self.fix_cell_levels(c);
         }
+        if self.tracks_departures() {
+            self.departures.change(&left, &new);
+        }
         self.loaded_cells = cells;
+        if self.is_oblivion() && !new.is_empty() {
+            self.handoff_travel();
+        }
         // A `Disable 1` hold of a reference whose cell was not loaded ends as its cell
         // loads, before any of the cell's blocks run: the reference was not drawn, so no
         // fade of it was showing [hypothesis: the original fades only what it draws, as
@@ -9876,6 +10279,14 @@ impl<'a> Game<'a> {
                 self.player.fast_travel.travel_disabled = false;
             }
             if let Some(w) = placed.world_of(c) {
+                // Preserve a visit through tower interiors. Any actual
+                // return outside the planes ends the visit, including a
+                // scripted move that did not activate a reverse door.
+                if self.is_oblivion() && self.oblivion_world.gates.active_world.is_some()
+                    && !crate::oblivion_gates::is_oblivion_plane_world_in(self.data, w)
+                {
+                    self.oblivion_world.gates.clear_visit();
+                }
                 self.other.jg6.last_exterior_world = Some(w);
             } else if self.other.jg6.last_exterior_world.is_none() {
                 if let Some(w) = self.loaded_cells.iter().find_map(|&l| placed.world_of(l)) {
@@ -9919,7 +10330,7 @@ impl<'a> Game<'a> {
     /// their activation: the wiki names only doors and activators.
     pub fn activation_refused(&self, target: FormId) -> bool {
         // [design] Refuse even an explicit scripted Activate of a closed portal.
-        if self.is_oblivion() && self.oblivion_world.gates.closed_gates.contains(&target) {
+        if self.is_oblivion() && (self.oblivion_world.gates.closed_gates.contains(&target) || self.oblivion_scripts.closed_gates.contains(&target)) {
             return true;
         }
         if !self.extra.get(&target).is_some_and(|e| e.destroyed) {
@@ -9950,17 +10361,8 @@ impl<'a> Game<'a> {
         // same activation and is not heard twice [design, #2123].
         let npc_door = mode == ActMode::Default && self.in_npc_door_run(actor, target);
         if mode == ActMode::Hand {
-            if !npc_door {
-                self.activation_heard(actor, target);
-            }
-            if !self.activation_goes_on(actor, target) {
-                return Ok(serde_json::json!({"result": "destroyed"}));
-            }
-            if !self.pre_activation_allows(actor, target) {
-                return Ok(serde_json::json!({"result": "prevented"}));
-            }
-            if !self.activation_goes_on(actor, target) {
-                return Ok(serde_json::json!({"result": "destroyed"}));
+            if let Some(reason) = self.hand_refusal(actor, target)? {
+                return Ok(serde_json::json!({"result": reason}));
             }
         } else {
             // Scripted Activate runs ShowOff:OnPreScriptedActivate BEFORE xNVSE OnActivate
@@ -10015,13 +10417,58 @@ impl<'a> Game<'a> {
         }
     }
 
+    /// A stealth interaction has a different default, but a scripted hand
+    /// activation owns the entire attempt, including any delegated default.
+    pub(crate) fn pocket_hand(&mut self, target: FormId) -> Result<(), String> {
+        if let Some(script) = self.ref_script(target) {
+            let unit = self.data.enabled_script(script).ok_or("unavailable target script")?;
+            if unit.has_block(event::ON_ACTIVATE) {
+                self.activate(FormId::PLAYER_REF, target, ActMode::Hand)?;
+                return Err("script owns activation".into());
+            }
+        }
+        if let Some(reason) = self.hand_refusal(FormId::PLAYER_REF, target)? {
+            return Err(reason.into());
+        }
+        Ok(())
+    }
+
+    // The simulator deliberately permits scripted pickup of disabled items.
+    // A TES4 player hand needs a present world copy, including its enable chain.
+    fn check_hand_item(&self, actor: FormId, target: FormId) -> Result<(), String> {
+        if actor == FormId::PLAYER_REF && self.is_oblivion() && !self.present(target)
+            && functions::base_of(self, target)
+                .and_then(|base| self.world.activation_base(base))
+                .is_some_and(|form| matches!(form.data, fnv_sim::forms::BaseData::Item(_)))
+        {
+            return Err(format!("item reference {target} is unavailable"));
+        }
+        Ok(())
+    }
+
     /// What every activation does first: the extender's OnActivate handlers run, even when
     /// the activation is then refused, and do not block it [documented: NVSE Event
     /// Handling]. Whether it goes on (not [`Game::activation_refused`]), with `actor` as
     /// the target's action reference.
-    fn activation_begins(&mut self, actor: FormId, target: FormId) -> bool {
+    pub(crate) fn activation_begins(&mut self, actor: FormId, target: FormId) -> bool {
         self.activation_heard(actor, target);
         self.activation_goes_on(actor, target) && self.pre_activation_allows(actor, target) && self.activation_goes_on(actor, target)
+    }
+
+    /// Shared by hand activation and the live default-action entry. A hook
+    /// can revoke availability before the next hook or the object's block.
+    fn hand_refusal(&mut self, actor: FormId, target: FormId) -> Result<Option<&'static str>, String> {
+        self.check_hand_item(actor, target)?;
+        self.activation_heard(actor, target);
+        self.check_hand_item(actor, target)?;
+        if !self.activation_goes_on(actor, target) {
+            return Ok(Some("destroyed"));
+        }
+        if !self.pre_activation_allows(actor, target) {
+            return Ok(Some("prevented"));
+        }
+        self.check_hand_item(actor, target)?;
+        Ok((!self.activation_goes_on(actor, target)).then_some("destroyed"))
     }
 
     /// Shared dispatch for ShowOff cancellable pre-events (`ShowOff:OnPreActivate`,
@@ -10136,7 +10583,7 @@ impl<'a> Game<'a> {
         self.queue_code_mod_event(crate::code_mod::Event::Activate { target, by: actor });
     }
 
-    /// [`Game::activation_begins`] after the handlers: whether the activation goes on.
+    /// After handlers, check refusal before publishing the action reference.
     fn activation_goes_on(&mut self, actor: FormId, target: FormId) -> bool {
         if self.activation_refused(target) {
             return false;
@@ -10164,7 +10611,7 @@ impl<'a> Game<'a> {
         if self.player_interaction_disabled(target) {
             return Ok(None);
         }
-        if !self.activation_begins(player, target) {
+        if !matches!(self.hand_refusal(player, target), Ok(None)) {
             return Ok(None);
         }
         if self.request_guest_disarm(target) {
@@ -10201,11 +10648,141 @@ impl<'a> Game<'a> {
         true
     }
 
+    /// Record newly conjured bound items onto a non-player actor's save-persisted extra
+    /// state and mark bound combat gear as armed for its current life.
+    pub fn record_conjured_bound_items(&mut self, actor: FormId, items: &[FormId]) {
+        if actor == FormId::PLAYER_REF {
+            return;
+        }
+        let e = self.extra.entry(actor).or_default();
+        e.bound_gear_armed = true;
+        e.conjured_bound_items.extend_from_slice(items);
+    }
+
+    /// Unequip and remove one copy of each tracked conjured bound item from a non-player
+    /// actor's inventory, retaining any item whose lookup or removal fails so later passes
+    /// retry cleanly. Clears `bound_gear_armed` so a resurrected actor can conjure again.
+    pub fn strip_conjured_bound_items(&mut self, actor: FormId) -> usize {
+        if actor == FormId::PLAYER_REF {
+            return 0;
+        }
+        let Some(e) = self.extra.get_mut(&actor) else {
+            return 0;
+        };
+        e.bound_gear_armed = false;
+        if e.conjured_bound_items.is_empty() {
+            return 0;
+        }
+        let pending = std::mem::take(&mut e.conjured_bound_items);
+        let apparel = std::mem::take(&mut e.displaced_apparel);
+        let mut remaining = Vec::new();
+        let mut removed = 0usize;
+        for item in pending {
+            match self.world.item_count(actor, item) {
+                Ok(0) => {}
+                Ok(_) => {
+                    let _ = self.world.unequip(actor, item);
+                    if self.world.remove_item(actor, item, 1).is_ok() {
+                        removed += 1;
+                    } else {
+                        remaining.push(item);
+                    }
+                }
+                Err(_) => remaining.push(item),
+            }
+        }
+        if !remaining.is_empty() {
+            let e = self.extra.entry(actor).or_default();
+            e.conjured_bound_items = remaining;
+            e.displaced_apparel = apparel;
+        } else if self.is_oblivion() {
+            // Only return the original garments to vacant slots. A script
+            // may have removed them or dressed the actor in the meantime.
+            for item in apparel {
+                let Some(slots) = self.world.effective_slots(item) else {
+                    continue;
+                };
+                if self.world.item_count(actor, item).unwrap_or(0) > 0
+                    && self.world.equipment(actor).is_some_and(|worn| {
+                        worn.into_iter().all(|other| {
+                            self.world.effective_slots(other).unwrap_or(0) & slots == 0
+                                && !(slots & (1 << 13) != 0
+                                    && self.world.forms.sig(other) == Some(*b"LIGH"))
+                        })
+                    })
+                {
+                    let _ = self.world.equip(actor, item);
+                }
+            }
+        }
+        removed
+    }
+
     /// Credit the player once the disarm succeeds locally or the host confirms it.
     pub fn credit_disarm(&mut self) {
         self.count_stat(crate::misc_stats::MINES_DISARMED, 1.0);
         let x = crate::experience::mine_disarm_xp(self);
         crate::experience::award(self, crate::experience::Source::DisarmMine, x);
+    }
+
+    fn harvest_flora(&mut self, actor: FormId, target: FormId, base: Option<FormId>) -> Result<Option<FormId>, String> {
+        use rand_core::RngCore;
+        let Some(base) = base else { return Ok(None) };
+        let Some(&(item, production)) = self.data.flora.get(&base) else { return Ok(None) };
+        if !self.present(target) || self.world.forms.sig(item) != Some(*b"INGR")
+            || self.oblivion_world.flora.get(&target).is_some_and(|n| n.harvested)
+        {
+            return Ok(None);
+        }
+        // PFPC is spring-first, like the package calendar's seasons.
+        let month = self.world.calendar().map_or(0, |c| (c.month as usize).min(11));
+        let chance = production[(month + 10) % 12 / 3];
+        if chance == 0 || (chance < 100 && (u64::from(self.rng.next_u32()) * 100) >> 32 >= u64::from(chance)) {
+            return Ok(None);
+        }
+        // The reference script controls permanent removal. Otherwise cell
+        // reset releases the placed plant, not every plant of this base.
+        let mut plant = crate::oblivion_living_world::FloraNode {
+            form_id: base,
+            ingredient: item,
+            is_nirnroot: false,
+            harvested: false,
+            respawn_hour: None,
+            position: self.world.peek(target).map_or([0.; 3], |r| r.pos),
+        };
+        if plant.harvest(self.game_days().unwrap_or_default() * 24., f64::from(self.world.respawn_hours())).is_none() {
+            return Ok(None);
+        }
+        let added = self.world.add_item(actor, item, 1).map_err(|e| e.to_string())?;
+        self.oblivion_world.flora.insert(target, plant);
+        let count = added
+            .iter()
+            .filter(|&&(i, _)| i == item)
+            .fold(0i32, |acc, &(_, c)| acc.saturating_add(c));
+        Ok((count > 0).then_some(item))
+    }
+
+    /// NPC key passage through a local hinge is temporary. Check the live
+    /// inventory before default activation can permanently unlock the door.
+    fn keyed_local_passage(&mut self, actor: FormId, target: FormId, base: Option<FormId>) -> bool {
+        if actor == FormId::PLAYER_REF || !self.is_oblivion()
+            || base.and_then(|id| self.world.forms.sig(id)) != Some(*b"DOOR")
+            || !functions::base_of(self, actor).is_some_and(|id| crate::ai::is_actor_base(self.world.forms, id))
+            || !self.present(actor) || !self.present(target)
+        {
+            return false;
+        }
+        let placed = self.world.placed.get(target);
+        if placed.is_some_and(|r| r.teleport.is_some())
+            || self.world.peek(target).map_or_else(|| placed.is_some_and(|r| r.open_by_default), |r| r.open)
+        {
+            return false;
+        }
+        let Some(key) = self.world.lock_of(target).filter(|l| l.locked).and_then(|l| l.key) else {
+            return false;
+        };
+        self.world.item_count(actor, key).is_ok_and(|n| n > 0)
+            && !self.npc_door_locked_against(actor, target)
     }
 
     /// [`Game::default_activation`]; `enter_cell`: a player sent through a door enters the
@@ -10217,19 +10794,15 @@ impl<'a> Game<'a> {
         // Where the player was, for whoever follows them through a door
         // (`Game::bring_teammates`).
         let from = self.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
-        // [design] A scripted Activate can complete a door transfer without the
-        // engine's hand-activation travel effect. Capture the actual departure
-        // before activate_with moves the player, but commit only on success.
-        let gate_departure = if !by_hand && actor == FormId::PLAYER_REF && self.is_oblivion()
-            && base.is_some_and(crate::oblivion_gates::is_oblivion_gate_door)
+        // Immediate VM and hand transfers enter the cell here. Engine-managed
+        // travel commits the departure only after validating the travel effect.
+        let ordinary = self.cfg.headless_random_doors && self.is_oblivion() && actor == FormId::PLAYER_REF
+            && base.is_some_and(|id| crate::oblivion_gates::ordinary::recognizes(self, target, id));
+        let gate_departure = if !ordinary && enter_cell && actor == FormId::PLAYER_REF && self.is_oblivion()
+            && (self.oblivion_world.gates.active_gate_ref.is_some()
+                || base.is_some_and(|id| crate::oblivion_gates::is_oblivion_gate_door_in(self.data, id)))
         {
-            let world = self.world.worldspace_of(actor);
-            let pose = self.world.peek(actor).map(|p| (p.cell, p.pos, p.rot[2]))
-                .or_else(|| self.world.placed.get(actor).map(|p| (p.cell, p.pos, p.rot[2])));
-            pose.filter(|(_, pos, yaw)| {
-                world.is_some_and(|w| !crate::oblivion_gates::is_oblivion_plane_world(w))
-                    && pos.iter().all(|x| x.is_finite()) && yaw.is_finite()
-            }).map(|(cell, pos, rot_z)| crate::oblivion_gates::GateReturnAnchor { world, cell, pos, rot_z })
+            crate::oblivion_gates::departure(self)
         } else {
             None
         };
@@ -10237,17 +10810,64 @@ impl<'a> Game<'a> {
         let dead_actor = (self.extra.get(&target).is_some_and(|e| e.dead) || pushed)
             && base.and_then(|b| self.data.sig(b)).is_some_and(|s| matches!(&s, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"));
         let pile_of = self.ash_pile_source(target).filter(|_| self.present(target));
-        let act = if let Some(body) = pile_of {
+        let mut act = if let Some(body) = pile_of {
             tracing::info!("activate: the pile {target} opens the inventory of {body}");
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: body }, unlocked_with: None, script: None }
         } else if dead_actor && self.present(target) {
             let script = base.and_then(|b| self.world.forms.get(b)).and_then(|b| b.script);
             fnv_sim::world::Activation { outcome: Outcome::OpenedContainer { container: target }, unlocked_with: None, script }
         } else {
-            let opts = fnv_sim::world::ActivateOpts { scripted: !by_hand, defer_teleport: defer_door };
-            self.world.activate_with(actor, target, opts).map_err(|e| e.to_string())?
+            let destination = match base {
+                _ if ordinary && (!enter_cell || defer_door) => fnv_sim::world::DoorDestination::Unavailable,
+                _ if ordinary => crate::oblivion_gates::ordinary::preview(self, target),
+                Some(id) if self.is_oblivion() => crate::oblivion_gates::destination(self, actor, target, id),
+                _ => fnv_sim::world::DoorDestination::Placed,
+            };
+            let bypass_lock = matches!(destination, fnv_sim::world::DoorDestination::Placed)
+                && self.keyed_local_passage(actor, target, base);
+            let opts = fnv_sim::world::ActivateOpts { scripted: !by_hand, defer_teleport: defer_door, bypass_lock };
+            if by_hand {
+                self.check_hand_item(actor, target)?;
+            }
+            let res = self.world.activate_with_destination(actor, target, opts, destination).map_err(|e| e.to_string())?;
+            if self.is_oblivion()
+                && matches!(res.outcome, Outcome::Locked { .. })
+                && (self.faction_door_authorized(actor, target)
+                    || self.npc_owned_door_authorized(actor, target))
+            {
+                self.world
+                    .activate_with_destination(actor, target, fnv_sim::world::ActivateOpts { bypass_lock: true, ..opts }, destination)
+                    .map_err(|e| e.to_string())?
+            } else {
+                res
+            }
         };
+        // Commit before any activation child or arrival callback can re-enter.
+        // Interior destinations have no world and are not plane entrances.
+        if ordinary && enter_cell && !defer_door {
+            if let Outcome::Teleported { to_door, cell: Some(cell), .. } = act.outcome {
+                crate::oblivion_gates::ordinary::commit(self, target, to_door, cell);
+            }
+        }
+        // A script can delegate to this default and immediately disable
+        // the plant. Commit the yield and dispatch normal pickup/OnAdd now.
+        if self.is_oblivion() && actor == FormId::PLAYER_REF && matches!(act.outcome, Outcome::Activated) {
+            if let Some(item) = self.harvest_flora(actor, target, base)? {
+                act.outcome = Outcome::PickedUp { item, count: 1, owner: None };
+            }
+        }
         let v = serde_json::to_value(&act).map_err(|e| e.to_string())?;
+        // An authorized key unlock supersedes any earlier abandoned pick on this door
+        // (or its lock partner) before `arrived_through` runs (`B104`).
+        if act.unlocked_with.is_some() && actor == FormId::PLAYER_REF {
+            let lock_src = self.world.lock_source(target);
+            self.crimes.picked_locks.remove(&target);
+            self.crimes.picked_locks.remove(&lock_src);
+            if self.is_oblivion() {
+                self.oblivion_scripts.script_locked_refs.remove(&target);
+                self.oblivion_scripts.script_locked_refs.remove(&lock_src);
+            }
+        }
         // The player's tweak: a key's opening earns a share of the picking's experience
         // [design: docs/design/tweaks.md].
         if act.unlocked_with.is_some() && actor == FormId::PLAYER_REF && self.tweaks.key_xp_share > 0.0 {
@@ -10287,26 +10907,32 @@ impl<'a> Game<'a> {
         self.set_off_children(target);
         match act.outcome {
             Outcome::PickedUp { item, count, .. } => {
-                item_added_event = Some(self.events.len());
-                self.emit(EventKind::ItemAdded { to: actor, item, count, silent: false });
-                self.item_event_with(actor, item, event::ON_ADD, Some(Value::Ref(actor.0)), Some(target));
+                if count > 0 {
+                    item_added_event = Some(self.events.len());
+                    self.emit(EventKind::ItemAdded { to: actor, item, count, silent: false });
+                    if self.is_oblivion() {
+                        let incoming = if base == Some(item) {
+                            self.extract_world_item_locals(target, item, count)
+                        } else {
+                            IncomingLocals::empty(count)
+                        };
+                        self.receive_item_on_add(actor, item, incoming, Some(target));
+                    } else {
+                        self.item_event_with(actor, item, event::ON_ADD, Some(Value::Ref(actor.0)), Some(target));
+                    }
+                }
             }
             // Deferred: nobody moved yet (`Game::complete_door_crossing`).
             Outcome::Teleported { .. } if defer_door => {}
-            Outcome::Teleported { cell, pos, rot, .. } if actor == FormId::PLAYER_REF => {
-                if let Some(anchor) = gate_departure.filter(|_| pos.iter().chain(&rot).all(|x| x.is_finite())) {
-                    let destination = cell.and_then(|c| self.world.placed.world_of(c));
-                    if let Some(plane) = destination.filter(|&w| crate::oblivion_gates::is_oblivion_plane_world(w)) {
-                        if crate::oblivion_gates::record_gate_entry_anchor_on_game(self, target, plane, anchor) {
-                            tracing::info!("scripted gate {target} entered {plane}, saved return anchor {anchor:?}");
-                        }
-                    }
+            Outcome::Teleported { cell, to_door, .. } if actor == FormId::PLAYER_REF => {
+                if let (Some(anchor), Some(dest)) = (gate_departure, cell.and_then(|c| self.world.placed.world_of(c))) {
+                    crate::oblivion_gates::commit_crossing(self, target, to_door, dest, anchor);
                 }
                 self.arrived_through(target, cell);
                 if enter_cell {
                     self.player_entered(cell);
                 }
-                self.bring_through_door(Some(target), from);
+                self.bring_through_door(target, true, from);
             }
             Outcome::Teleported { cell, pos, .. } => self.note_relocated(actor, cell, pos),
             // A placed mine disarmed by the player gives its XP (`crate::experience`).
@@ -10340,16 +10966,16 @@ impl<'a> Game<'a> {
         // No fighter follows across a seamless door yet: the place left stays staged
         // behind it, and its fighters stay there (smoke `seamless-door-chase`;
         // docs/spec-notes/combat-door-pursuit.md §3) [design, #5580].
-        self.bring_through_door(None, from)
+        self.bring_through_door(door, false, from)
     }
 
     /// [`Game::bring_teammates`] after the player went through a door, logged: how many
     /// came. Through the load door `door` (behind a loading screen), the fighters pursuing
     /// the player near it are noted to follow after a delay ([`Game::note_door_pursuers`],
     /// #5580).
-    fn bring_through_door(&mut self, door: Option<FormId>, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
-        let brought = self.bring_teammates(from).len();
-        if let Some(door) = door {
+    fn bring_through_door(&mut self, door: FormId, pursuit: bool, from: Option<(Option<FormId>, [f32; 3])>) -> usize {
+        let brought = self.bring_door_companions(door, from);
+        if pursuit {
             self.note_door_pursuers(door, from);
         }
         if brought > 0 {
@@ -10392,6 +11018,600 @@ impl<'a> Game<'a> {
         self.apply_magic_item_with(actor, spell, Some(actor), false, &mods);
     }
 
+    /// [design] Pop up to `count` TES4 per-copy scripted item local maps from the end
+    /// of `(holder, item)`'s stack after `world` has already removed them (leaving
+    /// `remaining` copies), pruning stale slots `>= remaining` and removing the empty
+    /// instance when `remaining <= 0`. Operates sparsely in `O(stored_slots)`.
+    pub fn pop_item_locals(
+        &mut self,
+        holder: FormId,
+        item: FormId,
+        count: i32,
+        remaining: i32,
+    ) -> IncomingLocals {
+        if !self.is_oblivion() || count <= 0 {
+            return IncomingLocals::empty(0);
+        }
+        let Some(script) = self.data.script_of_base(item) else {
+            return IncomingLocals::empty(0);
+        };
+        let key = InstKey::Item { holder, item };
+        let rem = remaining.max(0);
+        let mut sparse = BTreeMap::new();
+        if let Some(inst) = self.instances.get_mut(&key) {
+            if inst.script == Some(script) {
+                let upper = i64::from(rem) + i64::from(count);
+                if rem == 0 {
+                    let v0 = std::mem::take(&mut inst.vars);
+                    if !v0.is_empty() {
+                        sparse.insert(count - 1, v0);
+                    }
+                }
+                let tail = inst.item_locals.split_off(&rem.max(1));
+                for (slot, vars) in tail {
+                    if i64::from(slot) < upper && !vars.is_empty() {
+                        let offset = (upper - 1 - i64::from(slot)) as i32;
+                        sparse.insert(offset, vars);
+                    }
+                }
+                inst.item_locals
+                    .retain(|&slot, vars| slot > 0 && slot < rem && !vars.is_empty());
+            }
+            if rem == 0 {
+                self.instances.remove(&key);
+            }
+        }
+        IncomingLocals { count, sparse }
+    }
+
+    /// [design] Extract the currently executing TES4 inventory item copy's locals for
+    /// `DropMe` or `RemoveMe [dest]`, compacting surviving sibling slots cleanly and
+    /// coordinating with any active `receive_item_on_add` swap/restore frame.
+    pub(crate) fn extract_executing_item_copy(
+        &mut self,
+        holder: FormId,
+        item: FormId,
+        remaining: i32,
+    ) -> BTreeMap<u16, Value> {
+        let rem = remaining.max(0);
+        let key = InstKey::Item { holder, item };
+        let active_slot = self
+            .tes4_active_item_copies
+            .iter_mut()
+            .rev()
+            .find(|f| f.holder == holder && f.item == item && !f.extracted)
+            .map(|f| {
+                f.extracted = true;
+                f.slot
+            });
+        if let Some(slot) = active_slot.filter(|&s| s > 0) {
+            let vars = self
+                .instances
+                .get_mut(&key)
+                .map(|i| std::mem::take(&mut i.vars))
+                .unwrap_or_default();
+            if rem == 0 {
+                self.instances.remove(&key);
+            } else if let Some(inst) = self.instances.get_mut(&key) {
+                let old = std::mem::take(&mut inst.item_locals);
+                for (s, v) in old {
+                    if v.is_empty() || s <= 0 || s == slot {
+                        continue;
+                    }
+                    let ns = if s > slot { s - 1 } else { s };
+                    if ns > 0 && ns < rem {
+                        inst.item_locals.insert(ns, v);
+                    }
+                }
+            }
+            return vars;
+        }
+        let Some(inst) = self.instances.get_mut(&key) else {
+            return BTreeMap::new();
+        };
+        let vars = std::mem::take(&mut inst.vars);
+        if rem == 0 {
+            self.instances.remove(&key);
+        } else {
+            let mut old = std::mem::take(&mut inst.item_locals);
+            inst.vars = old.remove(&1).unwrap_or_default();
+            for (s, v) in old {
+                if s > 1 && s - 1 < rem && !v.is_empty() {
+                    inst.item_locals.insert(s - 1, v);
+                }
+            }
+        }
+        vars
+    }
+
+    /// [design] Store an extracted TES4 item copy's locals onto `to` after a silent move
+    /// (`RemoveMe <dest>`) without firing `OnAdd`.
+    pub(crate) fn store_item_copy_locals(
+        &mut self,
+        to: FormId,
+        item: FormId,
+        added_count: i32,
+        vars: BTreeMap<u16, Value>,
+    ) {
+        if !self.is_oblivion() || added_count <= 0 || vars.is_empty() {
+            return;
+        }
+        let Some(script) = self.data.script_of_base(item) else {
+            return;
+        };
+        let total = self.world.item_count(to, item).unwrap_or(0);
+        if total <= 0 {
+            return;
+        }
+        let slot = total.saturating_sub(added_count).max(0);
+        let inst = self.instance(InstKey::Item { holder: to, item }, Some(script));
+        if slot == 0 {
+            inst.item_locals
+                .retain(|&s, v| s > 0 && s < total && !v.is_empty());
+            inst.vars = vars;
+        } else {
+            inst.item_locals.insert(slot, vars);
+        }
+    }
+
+    /// [design] Extract sparse per-copy local variable maps from a picked-up world item
+    /// reference `reference` (`InstKey::Ref`) when its script matches `item`'s base
+    /// script. Retires the reference's script instance when fully picked up (deleted),
+    /// or pops the taken tail copies while preserving remaining world-ref locals on
+    /// partial pickup under inventory saturation.
+    fn extract_world_item_locals(
+        &mut self,
+        reference: FormId,
+        item: FormId,
+        count: i32,
+    ) -> IncomingLocals {
+        if !self.is_oblivion() || count <= 0 {
+            return IncomingLocals::empty(0);
+        }
+        let Some(script) = self.data.script_of_base(item) else {
+            return IncomingLocals::empty(0);
+        };
+        let rem = self
+            .world
+            .peek(reference)
+            .map_or(0, |s| if s.deleted() { 0 } else { s.count.max(0) });
+        let key = InstKey::Ref { reference };
+        if rem > 0 {
+            let mut sparse = BTreeMap::new();
+            if let Some(inst) = self.instances.get_mut(&key) {
+                if inst.script == Some(script) {
+                    let upper = i64::from(rem) + i64::from(count);
+                    let tail = inst.item_locals.split_off(&rem.max(1));
+                    for (slot, vars) in tail {
+                        if i64::from(slot) < upper && !vars.is_empty() {
+                            let offset = (upper - 1 - i64::from(slot)) as i32;
+                            sparse.insert(offset, vars);
+                        }
+                    }
+                    inst.item_locals
+                        .retain(|&slot, vars| slot > 0 && slot < rem && !vars.is_empty());
+                }
+            }
+            return IncomingLocals { count, sparse };
+        }
+        let Some(mut inst) = self.instances.remove(&key) else {
+            return IncomingLocals::empty(count);
+        };
+        if inst.script != Some(script) {
+            self.instances.insert(key, inst);
+            return IncomingLocals::empty(count);
+        }
+        let mut sparse = BTreeMap::new();
+        if !inst.vars.is_empty() {
+            sparse.insert(0, std::mem::take(&mut inst.vars));
+        }
+        for (slot, vars) in inst.item_locals {
+            if slot > 0 && slot < count && !vars.is_empty() {
+                sparse.insert(slot, vars);
+            }
+        }
+        IncomingLocals { count, sparse }
+    }
+
+    /// [design] Attach sparse per-copy scripted item locals onto newly dropped world
+    /// references (`InstKey::Ref`), preserving copy 0 in `vars` and copies `1..c`
+    /// in `item_locals` when non-empty.
+    pub(crate) fn attach_locals_to_refs(
+        &mut self,
+        item: FormId,
+        made: &[FormId],
+        mut locals: IncomingLocals,
+    ) {
+        if !self.is_oblivion() || made.is_empty() || locals.sparse.is_empty() {
+            return;
+        }
+        let Some(script) = self.data.script_of_base(item) else {
+            return;
+        };
+        let mut cursor = 0i64;
+        for &reference in made {
+            let r_count = i64::from(self.world.peek(reference).map_or(1, |s| s.count.max(1)));
+            let end = cursor + r_count;
+            let rest = if end <= i64::from(i32::MAX) {
+                locals.sparse.split_off(&(end as i32))
+            } else {
+                BTreeMap::new()
+            };
+            let chunk = std::mem::replace(&mut locals.sparse, rest);
+            if !chunk.is_empty() {
+                let inst = self.instance(InstKey::Ref { reference }, Some(script));
+                inst.vars.clear();
+                inst.item_locals.clear();
+                for (k, vars) in chunk {
+                    if vars.is_empty() {
+                        continue;
+                    }
+                    let rel = i64::from(k) - cursor;
+                    if rel == 0 {
+                        inst.vars = vars;
+                    } else if rel > 0 && rel < r_count {
+                        inst.item_locals.insert(rel as i32, vars);
+                    }
+                }
+            }
+            cursor = end;
+            if locals.sparse.is_empty() {
+                break;
+            }
+        }
+    }
+
+    /// [design] Preserve per-copy TES4 scripted locals on world references created
+    /// by scripted `Drop` (without firing `Begin OnDrop`).
+    pub(crate) fn attach_dropped_item_locals(
+        &mut self,
+        actor: FormId,
+        item: FormId,
+        made: &[FormId],
+        count: i32,
+    ) {
+        if !self.is_oblivion() || count <= 0 {
+            return;
+        }
+        let rem = self.world.item_count(actor, item).unwrap_or(0);
+        let popped = self.pop_item_locals(actor, item, count, rem);
+        self.attach_locals_to_refs(item, made, popped);
+    }
+
+    /// [design] Handle hand/menu drops of `count` units of `item` into world
+    /// references `made`: FNV/TTW fires a single `OnDrop`; TES4 pops each dropped
+    /// copy's locals, runs `OnDrop` against each copy if authored, and attaches the
+    /// resulting locals onto `made` (`InstKey::Ref`) so re-pickup keeps copy state.
+    pub fn dropped_item_events(
+        &mut self,
+        holder: FormId,
+        item: FormId,
+        made: &[FormId],
+        count: i32,
+    ) {
+        let subject = Some(Value::Ref(holder.0));
+        if !self.is_oblivion() {
+            self.item_event(holder, item, event::ON_DROP, subject);
+            return;
+        }
+        if count <= 0 {
+            return;
+        }
+        let rem = self.world.item_count(holder, item).unwrap_or(0);
+        let mut popped = self.pop_item_locals(holder, item, count, rem);
+        let dropped_count = made
+            .iter()
+            .fold(0i32, |acc, &r| {
+                acc.saturating_add(self.world.peek(r).map_or(1, |s| s.count.max(1)))
+            })
+            .clamp(0, count);
+        popped.count = dropped_count;
+        popped.sparse.retain(|&k, _| k >= 0 && k < dropped_count);
+        let Some(script) = self.data.script_of_base(item) else {
+            return;
+        };
+        if self
+            .data
+            .enabled_script(script)
+            .is_some_and(|unit| unit.has_block(event::ON_DROP))
+        {
+            let key = InstKey::Item { holder, item };
+            for offset in 0..dropped_count {
+                let vars = popped.sparse.remove(&offset).unwrap_or_default();
+                let live_before = self.world.item_count(holder, item).unwrap_or(0);
+                let prev = if live_before > 0 {
+                    let inst = self.instance(key, Some(script));
+                    Some(std::mem::replace(&mut inst.vars, vars))
+                } else {
+                    let inst = self.instance(key, Some(script));
+                    inst.vars = vars;
+                    inst.item_locals.clear();
+                    None
+                };
+                self.item_event(holder, item, event::ON_DROP, subject);
+                let live_after = self.world.item_count(holder, item).unwrap_or(0);
+                let out_vars = if let Some(first) = prev {
+                    if live_after > 0 {
+                        let inst = self.instance(key, Some(script));
+                        std::mem::replace(&mut inst.vars, first)
+                    } else {
+                        self.instances.remove(&key).map(|i| i.vars).unwrap_or_default()
+                    }
+                } else if live_after == 0 {
+                    self.instances.remove(&key).map(|i| i.vars).unwrap_or_default()
+                } else {
+                    self.instances.get(&key).map(|i| i.vars.clone()).unwrap_or_default()
+                };
+                if !out_vars.is_empty() {
+                    popped.sparse.insert(offset, out_vars);
+                }
+            }
+        }
+        self.attach_locals_to_refs(item, made, popped);
+    }
+
+    /// [design] Emit `ItemAdded` and dispatch `OnAdd` for a batch of resolved additions
+    /// (including multi-row leveled-list rolls returning repeated bases) while assigning
+    /// disjoint per-copy TES4 slot ranges across the entire mutation and preserving exact
+    /// event order and Fallout/TTW dispatch.
+    pub fn added_items_events(&mut self, to: FormId, added: &[(FormId, i32)], silent: bool) {
+        if !self.is_oblivion() {
+            for &(item, count) in added {
+                if count <= 0 {
+                    continue;
+                }
+                self.emit(EventKind::ItemAdded { to, item, count, silent });
+                self.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
+            }
+            return;
+        }
+        let mut pending: BTreeMap<FormId, i32> = BTreeMap::new();
+        for &(item, count) in added {
+            if count <= 0 {
+                continue;
+            }
+            let Some(script) = self.data.script_of_base(item) else {
+                continue;
+            };
+            if self
+                .data
+                .enabled_script(script)
+                .is_some_and(|u| u.has_block(event::ON_ADD))
+            {
+                let entry = pending.entry(item).or_insert(0);
+                *entry = entry.saturating_add(count);
+            }
+        }
+        let mut cursors: BTreeMap<FormId, i32> = BTreeMap::new();
+        for (item, total_added) in pending {
+            let total_now = self.world.item_count(to, item).unwrap_or(0);
+            cursors.insert(item, total_now.saturating_sub(total_added).max(0));
+        }
+        for &(item, count) in added {
+            if count <= 0 {
+                continue;
+            }
+            self.emit(EventKind::ItemAdded { to, item, count, silent });
+            if let Some(cursor) = cursors.get_mut(&item) {
+                let next = self.receive_item_on_add_at(
+                    to,
+                    item,
+                    IncomingLocals::empty(count),
+                    Some(*cursor),
+                    None,
+                );
+                *cursor = next;
+            }
+        }
+    }
+
+    /// [design] Dispatch `OnAdd` for `count` newly created copies of `item` added to
+    /// `to` (via direct `AddItemHealthPercent` or menu/external inventory sync).
+    pub fn added_item_events(&mut self, to: FormId, item: FormId, count: i32) {
+        if !self.is_oblivion() {
+            if count > 0 {
+                self.item_event(to, item, event::ON_ADD, Some(Value::Ref(to.0)));
+            }
+            return;
+        }
+        if count <= 0 {
+            return;
+        }
+        self.receive_item_on_add(to, item, IncomingLocals::empty(count), None);
+    }
+
+    /// [design] Place `incoming` scripted copies into `(to, item)`'s stack slots and
+    /// run each arriving copy's `OnAdd` block with its own locals exposed in `inst.vars`.
+    fn receive_item_on_add(
+        &mut self,
+        to: FormId,
+        item: FormId,
+        incoming: IncomingLocals,
+        world_ref: Option<FormId>,
+    ) {
+        self.receive_item_on_add_at(to, item, incoming, None, world_ref);
+    }
+
+    // [design] An inventory OnAdd can identify its own base without a placed
+    // reference. A different remaining copy cannot stand in for an extracted one.
+    fn receipt_identity(&self, ctx: &Ctx) -> Option<FormId> {
+        let InstKey::Item { holder, item } = ctx.inst? else { return None };
+        if !self.is_oblivion() || ctx.in_condition || ctx.on.is_some() || ctx.self_ref.is_some()
+            || holder.0 == 0 || ctx.action_ref != Some(holder) || !self.present(holder)
+            || self.world.inspect_inventory(holder).ok()?.count(item) <= 0
+            || self.tes4_active_item_copies.last().is_some_and(|c| {
+                c.holder == holder && c.item == item && c.extracted
+            })
+        {
+            return None;
+        }
+        Some(self.unclone(item))
+    }
+
+    fn request_receipt_read(&mut self, key: Option<InstKey>) -> bool {
+        let Some(InstKey::Item { holder, item }) = key else { return false };
+        if !self.is_oblivion() || holder != FormId::PLAYER_REF
+            || self.open_book.is_some() || self.front_box().is_some()
+            || !matches!(self.menu, None | Some(menus::CONTAINER))
+        {
+            return false;
+        }
+        let Some(active) = self.tes4_active_item_copies.last() else { return false };
+        if active.holder != holder || active.item != item || active.extracted {
+            return false;
+        }
+        let slot = active.slot;
+        if !self.readable_copy(item, slot) {
+            return false;
+        }
+        // The outermost swap outlives any nested AddItem. Only its exit
+        // can open the reader, and only for the first requested copy.
+        let outer = &mut self.tes4_active_item_copies[0];
+        *outer.pending_read.get_or_insert((item, slot)) == (item, slot)
+    }
+
+    fn receive_item_on_add_at(
+        &mut self,
+        to: FormId,
+        item: FormId,
+        mut incoming: IncomingLocals,
+        start_slot: Option<i32>,
+        world_ref: Option<FormId>,
+    ) -> i32 {
+        let receiver = Some(Value::Ref(to.0));
+        if !self.is_oblivion() {
+            self.item_event_with(to, item, event::ON_ADD, receiver, world_ref);
+            return 0;
+        }
+        if incoming.count <= 0 {
+            return start_slot.unwrap_or(0);
+        }
+        let Some(script) = self.data.script_of_base(item) else {
+            return start_slot.unwrap_or(0);
+        };
+        let has_on_add = self
+            .data
+            .enabled_script(script)
+            .is_some_and(|unit| unit.has_block(event::ON_ADD));
+        if !has_on_add && incoming.sparse.is_empty() {
+            return start_slot.unwrap_or(0);
+        }
+        let total = self.world.item_count(to, item).unwrap_or(0);
+        if total <= 0 {
+            return 0;
+        }
+        let mut next_slot = start_slot.unwrap_or_else(|| total.saturating_sub(incoming.count).max(0));
+        let take = incoming.count.min(total.saturating_sub(next_slot)).max(0);
+        if take == 0 {
+            return next_slot;
+        }
+        let dest = InstKey::Item { holder: to, item };
+        if !has_on_add {
+            for (offset, vars) in incoming.sparse {
+                if offset < 0 || offset >= take || vars.is_empty() {
+                    continue;
+                }
+                let Some(slot) = next_slot.checked_add(offset) else {
+                    continue;
+                };
+                if slot >= total {
+                    continue;
+                }
+                let inst = self.instance(dest, Some(script));
+                if slot == 0 {
+                    inst.item_locals
+                        .retain(|&s, v| s > 0 && s < total && !v.is_empty());
+                    inst.vars = vars;
+                } else {
+                    inst.item_locals.insert(slot, vars);
+                }
+            }
+            return next_slot.saturating_add(take);
+        }
+        for offset in 0..take {
+            let before_count = self.world.item_count(to, item).unwrap_or(0);
+            if before_count <= 0 || next_slot >= before_count {
+                break;
+            }
+            let slot = next_slot;
+            let vars = incoming.sparse.remove(&offset).unwrap_or_default();
+            let inst = self.instance(dest, Some(script));
+            if slot == 0 {
+                inst.item_locals
+                    .retain(|&s, v| s > 0 && s < before_count && !v.is_empty());
+            }
+            let first = std::mem::replace(&mut inst.vars, vars);
+            self.tes4_active_item_copies.push(Tes4ActiveItemCopy {
+                pending_read: None,
+                holder: to,
+                item,
+                slot,
+                extracted: false,
+            });
+            self.item_event_with(to, item, event::ON_ADD, receiver, world_ref);
+            let frame = self.tes4_active_item_copies.pop().expect("active OnAdd frame");
+            let extracted = frame.extracted;
+            if extracted && to == FormId::PLAYER_REF {
+                if let Some(outer) = self.tes4_active_item_copies.first_mut() {
+                    if outer.pending_read == Some((item, slot)) {
+                        outer.pending_read = None;
+                    }
+                }
+            }
+            let after_count = self.world.item_count(to, item).unwrap_or(0);
+            if after_count <= 0 {
+                self.instances.remove(&dest);
+            } else if slot > 0 {
+                let inst = self.instance(dest, Some(script));
+                let added = std::mem::replace(&mut inst.vars, first);
+                if !extracted && slot < after_count {
+                    if added.is_empty() {
+                        inst.item_locals.remove(&slot);
+                    } else {
+                        inst.item_locals.insert(slot, added);
+                    }
+                    next_slot = next_slot.saturating_add(1);
+                } else {
+                    inst.item_locals
+                        .retain(|&s, v| s > 0 && s < after_count && !v.is_empty());
+                }
+            } else if !extracted && slot < after_count {
+                next_slot = next_slot.saturating_add(1);
+            } else if let Some(inst) = self.instances.get_mut(&dest) {
+                inst.item_locals
+                    .retain(|&s, v| s > 0 && s < after_count && !v.is_empty());
+            }
+            // Locals now belong to their original copies again. A script
+            // can remove the arriving copy or replace the menu before returning.
+            if let Some((book, index)) = frame.pending_read {
+                let removed = extracted && to == FormId::PLAYER_REF && (item, slot) == (book, index);
+                if !removed && self.readable_copy(book, index)
+                    && matches!(self.menu, None | Some(menus::CONTAINER | menus::MESSAGE))
+                {
+                    let _ = self.inventory_reader(book, true);
+                }
+            }
+        }
+        next_slot
+    }
+
+    /// [design] TES4 transfers move individual scripted copies. The VM addresses
+    /// a holder/base pair, so expose the incoming copy's locals for OnAdd and
+    /// put the first copy back afterwards. Split anonymous stacks from the end.
+    pub fn transferred_item_events(&mut self, from: FormId, to: FormId, item: FormId, count: i32) {
+        let receiver = Some(Value::Ref(to.0));
+        if !self.is_oblivion() {
+            self.item_event(to, item, event::ON_ADD, receiver);
+            return;
+        }
+        if count <= 0 || from == to {
+            return;
+        }
+        let left = self.world.item_count(from, item).unwrap_or(0);
+        let incoming = self.pop_item_locals(from, item, count, left);
+        self.receive_item_on_add(to, item, incoming, None);
+    }
+
     /// An inventory event on a scripted item (OnAdd, OnDrop, OnEquip, OnUnequip): the
     /// item's script runs in an instance per holder and item [hypothesis].
     pub fn item_event(&mut self, holder: FormId, item: FormId, ev: u16, subject: Option<Value>) -> bool {
@@ -10408,7 +11628,12 @@ impl<'a> Game<'a> {
         let key = InstKey::Item { holder, item };
         let disguise = holder == FormId::PLAYER_REF && matches!(ev, event::ON_EQUIP | event::ON_UNEQUIP);
         let before = disguise.then(|| self.player.reputation.clone());
+        let known = (holder == FormId::PLAYER_REF && ev == event::ON_EQUIP
+            && self.is_oblivion() && self.data.sig(item) == Some(*b"BOOK")).then(|| self.player_spell_set());
         let ran = self.run_event(key, script, ev, subject, RunCtx { self_ref: None, action_ref: Some(holder), quest: None });
+        if let Some(before) = known {
+            self.note_spell_tome_delta(item, &before);
+        }
         if let Some(before) = before {
             functions::reputation_hide(self, &before);
         }
@@ -10813,6 +12038,10 @@ impl<'a> Game<'a> {
         if removed == 0 {
             return Err(format!("{} carries no {}", self.data.name(actor), self.data.name(item)));
         }
+        if self.is_oblivion() {
+            let rem = self.world.item_count(actor, item).unwrap_or(0);
+            self.pop_item_locals(actor, item, removed, rem);
+        }
         self.emit(EventKind::ItemRemoved { from: actor, item, count: 1, silent: false });
         Ok(self.ingest(actor, item).effects)
     }
@@ -11140,12 +12369,43 @@ impl<'a> Game<'a> {
     /// [`Game::conditions_pass`] and the editor's debugger share, so the debugger can never
     /// disagree with the game (docs/design/editor.md §14.3).
     pub fn eval_conditions(&mut self, conds: &[Condition], subject: Option<FormId>, target: Option<FormId>, label: &str) -> Vec<cond::CondResult> {
+        self.eval_conditions_with_speaker(conds, subject, target, label, None)
+    }
+
+    /// IDLE and PACK can have no interaction partner by construction. An
+    /// unresolved explicit binding still uses the ordinary error path.
+    pub(crate) fn optional_target_conditions_pass(&mut self, conds: &[Condition], actor: FormId, label: &str) -> bool {
+        conds.is_empty() || cond::combine_results(&self.eval_condition_list(conds, Some(actor), None, label, None, (self.is_oblivion(), None)))
+    }
+
+    pub(crate) fn eval_conditions_with_speaker(&mut self, conds: &[Condition], subject: Option<FormId>, target: Option<FormId>, label: &str, speaker: Option<FormId>) -> Vec<cond::CondResult> {
+        self.eval_condition_list(conds, subject, target, label, speaker, (false, None))
+    }
+
+    pub(crate) fn traced_idle_pass(&mut self, conds: &[Condition], actor: FormId, target: Option<FormId>, idle: FormId) -> bool {
+        let optional = target.is_none() && self.is_oblivion();
+        cond::combine_results(&self.eval_condition_list(conds, Some(actor), target, &format!("IDLE {idle}"), None, (optional, Some(idle))))
+    }
+
+    fn eval_condition_list(
+        &mut self, conds: &[Condition], subject: Option<FormId>, target: Option<FormId>, label: &str,
+        speaker: Option<FormId>, (optional_target_absent, idle): (bool, Option<FormId>),
+    ) -> Vec<cond::CondResult> {
         let mut results = Vec::with_capacity(conds.len());
         if conds.is_empty() {
             return results;
         }
         let outer = std::mem::replace(&mut self.condition_target, target);
-        for c in conds {
+        for (index, c) in conds.iter().enumerate() {
+            let start = self.events.len();
+            let mut binding = None;
+            let mut finish = |game: &mut Self, result, binding| {
+                if let (Some(idle), Some(actor)) = (idle, subject) {
+                    let site = crate::idle_trace::Candidate { idle, actor, partner: target, optional: optional_target_absent, binding };
+                    game.record_idle_condition(site, index, c, result, start, label);
+                }
+                results.push(result);
+            };
             let on = match c.run_on {
                 RunOn::Subject => subject,
                 RunOn::Target => target,
@@ -11155,13 +12415,41 @@ impl<'a> Game<'a> {
                 RunOn::CombatTarget => subject.and_then(|s| self.combat_target_of(s)),
                 RunOn::Other(_) => None,
             };
-            let value = self.condition_value(c, on, label);
+            // [design hypothesis, not measured 2006 executable parity] GetInCell,
+            // IsInInterior and IsActor all require ctx.subject() (functions/refs.rs).
+            // An absent optional receiver cannot satisfy even == 0 or != 1.
+            if optional_target_absent && c.run_on == RunOn::Target && matches!(c.opcode(), 0x1043 | 0x112C | 0x1161) {
+                self.emit(EventKind::Skipped { unit: label.into(), what: format!("CTDA {:#06x}: absent target", c.opcode()) });
+                let result = cond::CondResult { value: 0.0, rhs: 0.0, passed: false, or: c.or, on: None };
+                finish(self, result, binding);
+                continue;
+            }
+            if self.is_oblivion() && crate::oblivion_systems::wire_av_operation(c.opcode())
+                && matches!(c.params.first(), Some(ArgValue::Enum(u16::MAX)))
+            {
+                self.emit(EventKind::Skipped { unit: label.into(), what: "unsupported TES4 actor value".into() });
+                let result = cond::CondResult { value: 0.0, rhs: 0.0, passed: false, or: c.or, on: on.map(|f| f.0) };
+                finish(self, result, binding);
+                continue;
+            }
+            // [design] An INFO testing the listener's trespass is relative
+            // to the speaking owner. Keep ordinary script queries global.
+            let value = if c.opcode() == 0x1091 && matches!(c.run_on, RunOn::Target)
+                && on == Some(FormId::PLAYER_REF) && self.is_oblivion() && speaker.is_some()
+            {
+                f64::from(self.trespass_cell().is_some_and(|(cell, owner)| {
+                    speaker.is_some_and(|id| self.cell_of(id) == Some(cell) && self.counts_as_owner(id, &owner))
+                }))
+            } else {
+                self.condition_value_recording(c, on, label, idle.map(|_| &mut binding))
+            };
             let rhs = match c.rhs {
                 Operand::Value(x) => x,
                 Operand::Global(Some(g)) => self.world.global(FormId(g)).map(|v| v as f64).unwrap_or(0.0),
                 Operand::Global(None) => 0.0,
             };
-            results.push(cond::CondResult { value, rhs, passed: c.cmp.test(value, rhs), or: c.or, on: on.map(|f| f.0) });
+            let result = cond::CondResult { value, rhs, passed: c.cmp.test(value, rhs), or: c.or, on: on.map(|f| f.0) };
+            finish(self, result, binding);
         }
         self.condition_target = outer;
         results
@@ -11203,6 +12491,10 @@ impl<'a> Game<'a> {
     }
 
     pub(crate) fn condition_value(&mut self, c: &Condition, on: Option<FormId>, label: &str) -> f64 {
+        self.condition_value_recording(c, on, label, None)
+    }
+
+    fn condition_value_recording(&mut self, c: &Condition, on: Option<FormId>, label: &str, binding: Option<&mut Option<crate::idle_trace::Binding>>) -> f64 {
         let ctx = Ctx {
             unit: label.into(),
             opcode: c.opcode(),
@@ -11213,6 +12505,9 @@ impl<'a> Game<'a> {
             inst: None,
             in_condition: true,
         };
+        if let Some(out) = binding {
+            *out = Some(crate::idle_trace::Binding { on: ctx.on, self_ref: ctx.self_ref });
+        }
         // Oblivion (TES4) CTDA overrides (e.g. 224 GetIsBirthsign collides with FNV GetVATSMode).
         if let Some(v) = crate::oblivion_scripts::condition_value(self, c, on, label) {
             return v;
@@ -11497,9 +12792,19 @@ impl<'a> Game<'a> {
             said_day: self.said_day.clone(),
             said_day_days_clock: true,
             dialogue: self.dialogue.clone(),
+            dialogue_info: self.last_line_said.filter(|&info| {
+                self.is_oblivion() && self.dialogue.as_ref().is_some_and(|c| {
+                    c.lines > 0 && self.said.contains(&(c.actor, info))
+                })
+            }),
             force_greeter: self.force_greeter,
             frame: self.frame,
             time: self.time,
+            package_scan_due: (self.is_oblivion()
+                && self.cfg.package_interval.is_some_and(|interval| interval > 0.0)
+                && self.package_scan_due.is_finite()
+                && self.package_scan_due >= 0.0)
+                .then_some(self.package_scan_due),
             pending_onload: self.pending_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             restored_onload: self.restored_onload.iter().copied().filter(|&id| !self.world.is_transient_reference(id)).collect(),
             perk_triggers_spent: self.coop_trigger_spent.iter().filter(|(_, p)| *p == FormId::PLAYER_REF).map(|(t, _)| *t).collect(),
@@ -11553,6 +12858,8 @@ impl<'a> Game<'a> {
             corpses_laid_out: self.corpses_laid_out.clone(),
             oblivion_scripts: self.oblivion_scripts.clone(),
             oblivion_world: self.oblivion_world.clone(),
+            picked_locks: if self.is_oblivion() { self.crimes.picked_locks.clone() } else { BTreeSet::new() },
+            locked_entry_cell: if self.is_oblivion() { self.crimes.locked_entry_cell } else { None },
         };
         snap.mark_extender_saved();
         snap
@@ -11614,8 +12921,20 @@ impl<'a> Game<'a> {
         g.oblivion_scripts = s.oblivion_scripts.clone();
         g.oblivion_world = s.oblivion_world.clone();
         if g.is_oblivion() {
-            for &gate in &g.oblivion_world.gates.closed_gates {
-                crate::oblivion_gates::disable_closed_portal(&mut g.world, gate);
+            g.crimes.picked_locks = s.picked_locks.clone();
+            g.crimes.locked_entry_cell = s.locked_entry_cell;
+        }
+        if g.is_oblivion() {
+            let closed: Vec<FormId> = g.oblivion_world.gates.closed_gates.iter().copied().collect();
+            // [design] Legacy closure disabled the reference without marking it destroyed.
+            // World saves the disabled bit, but keep_own_enable is session-only. A saved
+            // destroyed marker protects subsequent script disables from this migration.
+            for gate in closed {
+                let already_destroyed = g.extra.get(&gate).is_some_and(|e| e.destroyed);
+                crate::oblivion_gates::mark_closed_portal(&mut g, gate);
+                if !already_destroyed && s.sim.refs.get(&gate).is_some_and(|r| !r.enabled()) {
+                    crate::oblivion_gates::restore_legacy_enable(&mut g, gate);
+                }
             }
         }
         g.story_locked = g.player.reconcile_restored_controls();
@@ -11657,9 +12976,23 @@ impl<'a> Game<'a> {
             g.said_day = s.said_day.clone();
         }
         g.dialogue = s.dialogue.clone();
+        if g.is_oblivion() {
+            g.last_line_said = s.dialogue_info.filter(|info| {
+                data.infos.contains_key(info)
+                    && s.dialogue.as_ref().is_some_and(|c| c.lines > 0 && s.said.contains(&(c.actor, *info)))
+            });
+        }
         g.force_greeter = s.force_greeter;
         g.frame = s.frame;
         g.time = s.time;
+        // Restore before structural changes can invalidate the scan. A shorter
+        // host interval must never inherit an out-of-window deadline.
+        if let Some(interval) = g.cfg.package_interval.filter(|i| g.is_oblivion() && *i > 0.0) {
+            let latest = g.time + interval.max(crate::ai::SCAN_STEP);
+            g.package_scan_due = s.package_scan_due
+                .filter(|due| due.is_finite() && *due >= 0.0 && *due <= latest)
+                .unwrap_or(0.0);
+        }
         g.pending_onload = s.pending_onload.clone();
         g.restored_onload = s.restored_onload.clone();
         g.coop_trigger_spent = s.perk_triggers_spent.iter().map(|t| (*t, FormId::PLAYER_REF)).collect();
@@ -11733,6 +13066,11 @@ impl<'a> Game<'a> {
         }
         let pos: u128 = s.rng_word_pos.parse().map_err(|_| format!("bad rng_word_pos {:?}", s.rng_word_pos))?;
         g.rng.set_word_pos(pos);
+        g.rebuild_departures();
+        g.restore_headless_charms();
+        g.tick_commands(0.);
+        crate::oblivion_gates::ordinary::restore(&mut g);
+        g.restore_sleepers(s);
         Ok(g)
     }
 
@@ -12047,8 +13385,16 @@ impl<'a> Game<'a> {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BlockOrigin {
+    Item(u16),
+    QuestGameMode,
+    Object(u16),
+}
+
 /// The host the VM runs against for one script run.
 struct Exec<'g, 'a> {
+    origin: Option<BlockOrigin>,
     game: &'g mut Game<'a>,
     unit: &'a Compiled,
     locals: Locals,
@@ -12063,7 +13409,7 @@ impl<'g, 'a> Exec<'g, 'a> {
         if let Locals::Shared(slot) = locals {
             game.pin_lambda_capture(slot);
         }
-        Self { game, unit, locals, ctx, seconds, profiled: None }
+        Self { game, unit, locals, ctx, seconds, profiled: None, origin: None }
     }
 
     /// This Exec runs the VM over the unit: the script profiler, when on, counts it as a
@@ -12203,6 +13549,17 @@ pub(crate) fn is_runtime_caller(plugin: &str, owner: Option<&fnv_script::UnitOwn
         || starts_ci("scriptrunner\\")
         || starts_ci("scriptrunner/")
         || matches!(owner, Some(fnv_script::UnitOwner::Other { sig, .. }) if sig == "SR")
+}
+
+// Only a typed form and, optionally, a finite numeric duration. Do not
+// coerce malformed operands while deciding whether to diagnose the call.
+fn empty_shader_argument(args: &[ArgValue]) -> Option<FormId> {
+    let id = match args {
+        [ArgValue::Value(Value::Ref(id))] => *id,
+        [ArgValue::Value(Value::Ref(id)), ArgValue::Value(Value::Num(seconds))] if seconds.is_finite() => *id,
+        _ => return None,
+    };
+    (id != 0).then_some(FormId(id))
 }
 
 impl Host for Exec<'_, '_> {
@@ -12453,12 +13810,86 @@ impl Host for Exec<'_, '_> {
         }
     }
 
+    fn classic_dot(
+        &self,
+        site: fnv_script::vm::ClassicSite,
+        call: &fnv_script::ir::Call,
+        receiver: Value,
+        args: &[ArgValue],
+    ) -> fnv_script::vm::ClassicAction {
+        self.empty_local_call(site, call, receiver, args)
+    }
+
     fn call(&mut self, opcode: u16, on: Option<Value>, args: &[ArgValue]) -> Result<Value, String> {
         let _profiled = self.profile_opcode(opcode);
+        // Only the acquired item's own implicit, zero-operand OnAdd call
+        // may request a read. All other receivers use normal dispatch.
+        if opcode == 0x100d && self.origin == Some(BlockOrigin::Item(event::ON_ADD))
+            && on.is_none() && self.ctx.self_ref.is_none() && args.is_empty()
+            && self.ctx.action_ref == Some(FormId::PLAYER_REF)
+            && self.game.request_receipt_read(self.inst_key())
+        {
+            return Ok(Value::ZERO);
+        }
         let on = match on {
             Some(v) => match v.as_form() {
                 Some(f) => Some(FormId(f)),
                 None => {
+                    // [observed] Stock TES4 1.2.0416: placed objects continued
+                    // after PlayMagicShaderVisuals with an unset or cleared
+                    // receiver and one valid shader, including on the next tick.
+                    // [design] Keep the existing no-dispatch result without
+                    // consuming the diagnostic for a subsequent invalid call.
+                    // Include the handler's optional numeric duration.
+                    if opcode == 0x1123 && self.game.is_oblivion()
+                        && (matches!(v, Value::Ref(0)) || matches!(v, Value::Num(n) if n == 0.0))
+                    {
+                        if let (Some(r), Some(shader)) = (self.ctx.self_ref, empty_shader_argument(args)) {
+                            let world = &self.game.world;
+                            let data = self.game.data;
+                            if r.0 != 0 && self.inst_key() == Some(InstKey::Ref { reference: r })
+                                && world.placed.get(r).is_some_and(|p| p.flags & fnv_esm::raw::record_flags::DELETED == 0)
+                                && world.peek(r).is_none_or(|s| !s.deleted())
+                                && data.sig(shader) == Some(*b"EFSH")
+                                && data.form_flags.get(&shader).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED == 0
+                            {
+                                return Ok(Value::ZERO);
+                            }
+                        }
+                    }
+                    // [observed] Stock TES4 1.2.0416: placed objects with no
+                    // enable parent continued after GetParentRef.Activate
+                    // with self and an explicit 0 or 1, and ran again next tick.
+                    // [design] Classify only this typed null/self shape as a
+                    // benign send. Keep the diagnostic available for other calls.
+                    if opcode == 0x100D && self.game.is_oblivion() && v == Value::NONE {
+                        if let (Some(r), [ArgValue::Value(Value::Ref(actor)), ArgValue::Value(Value::Num(flag))]) = (self.ctx.self_ref, args) {
+                            let world = &self.game.world;
+                            if r.0 != 0 && *actor == r.0 && (*flag == 0.0 || *flag == 1.0)
+                                && self.inst_key() == Some(InstKey::Ref { reference: r })
+                                && world.placed.get(r).is_some_and(|p| p.flags & fnv_esm::raw::record_flags::DELETED == 0)
+                                && world.peek(r).is_none_or(|s| !s.deleted())
+                                && world.enable_parent(r).is_none()
+                            {
+                                return Ok(Value::ZERO);
+                            }
+                        }
+                    }
+                    // [observed] Stock TES4 1.2.0416, synthetic GameMode scripts:
+                    // unset and cleared locals both take the false HasMagicEffect
+                    // arm and continue. Only the explicit zero with a resolved
+                    // effect is a defined query. An omitted caller is distinct.
+                    if opcode == 0x10D6 && self.game.is_oblivion() && v.num() == 0.0 {
+                        if let [ArgValue::Value(Value::Ref(raw))] = args {
+                            let effect = FormId(*raw);
+                            let data = self.game.data;
+                            if data.sig(effect) == Some(*b"MGEF")
+                                && data.form_flags.get(&effect).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED == 0
+                            {
+                                return Ok(Value::ZERO);
+                            }
+                        }
+                    }
                     // Read-only query functions routinely called on uninitialized/null
                     // ref variables in vanilla & mod scripts (`GetDistance` 0x1001,
                     // `GetLocked` 0x1005, `GetDisabled` 0x1023, `GetDead` 0x102E,
@@ -12506,7 +13937,7 @@ impl Host for Exec<'_, '_> {
                 game.settle_actor_sources();
             }
         }
-        let ctx = Ctx {
+        let mut ctx = Ctx {
             // The unit's key, built once for the unit (#1389).
             unit: std::sync::Arc::clone(self.unit.shared_key()),
             opcode,
@@ -12516,6 +13947,36 @@ impl Host for Exec<'_, '_> {
             quest: self.ctx.quest,
             inst: self.inst_key(),
             in_condition: false,
+        };
+        if let Some(BlockOrigin::Item(event)) = self.origin {
+            // Limit the base receiver to this single bare GetIsID call.
+            if opcode == 0x1048 && event == event::ON_ADD && ctx.on.is_none() {
+                ctx.on = self.game.receipt_identity(&ctx);
+            }
+            functions::refs::bind_item_spatial_origin(self.game, &mut ctx, event);
+        }
+        let mut mapped;
+        let args = if self.unit.tes4_wire_av && crate::oblivion_systems::wire_av_operation(opcode) {
+            if let Some(result) = crate::oblivion_scripts::wire_reputation_mod(self.game, &ctx, args) {
+                return Ok(self.game.call_result(&ctx, result, Vec::new()).unwrap_or(Value::ZERO));
+            }
+            let operand = match args.first() {
+                Some(ArgValue::Enum(raw)) => crate::oblivion_systems::wire_av_code_for_op(opcode, *raw)
+                    .ok_or_else(|| format!("unsupported TES4 actor value {raw}")),
+                _ => Err("missing TES4 actor-value operand".into()),
+            };
+            let code = match operand {
+                Ok(code) => code,
+                Err(error) => {
+                    // Trace an unsuccessful call without aborting the enclosing script.
+                    return Ok(self.game.call_result(&ctx, Err(error), Vec::new()).unwrap_or(Value::ZERO));
+                }
+            };
+            mapped = args.to_vec();
+            mapped[0] = ArgValue::Enum(code);
+            &mapped[..]
+        } else {
+            args
         };
         Ok(self.game.dispatch_function(&ctx, args, self.seconds).unwrap_or(Value::ZERO))
     }
@@ -12995,6 +14456,24 @@ impl Host for Exec<'_, '_> {
     }
 }
 
+#[test]
+fn empty_shader_argument_keeps_malformed_operands_on_the_diagnostic_path() {
+    let shader = || ArgValue::Value(Value::Ref(1));
+    let seconds = |n| ArgValue::Value(Value::Num(n));
+    assert_eq!(empty_shader_argument(&[shader()]), Some(FormId(1)));
+    for n in [0.0, -1.0, 2.5] {
+        assert_eq!(empty_shader_argument(&[shader(), seconds(n)]), Some(FormId(1)));
+    }
+    for n in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        assert_eq!(empty_shader_argument(&[shader(), seconds(n)]), None);
+    }
+    assert_eq!(empty_shader_argument(&[]), None);
+    assert_eq!(empty_shader_argument(&[ArgValue::Value(Value::NONE)]), None);
+    assert_eq!(empty_shader_argument(&[seconds(1.0)]), None);
+    assert_eq!(empty_shader_argument(&[shader(), shader()]), None);
+    assert_eq!(empty_shader_argument(&[shader(), seconds(1.0), seconds(2.0)]), None);
+}
+
 #[cfg(test)]
 mod effect_lookup_tests {
     use super::*;
@@ -13147,6 +14626,32 @@ End
                 "other:saves/slot_01.nvfsave".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn ref_hears_magic_effect_hit_retains_global_handlers_and_blocks_only() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let table = FunctionTable::load(&path).unwrap();
+        let plugins = vec![Plugin::parse(&tes4(), "HitTest.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let catalogue = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, table, &catalogue, &refs);
+        let mut game = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        assert!(!game.ref_hears_magic_effect_hit(crate::game::FormId(0x200)));
+        game.handlers.push(crate::game::Handler {
+            event: "onmagiceffecthit".into(),
+            name: "OnMagicEffectHit".into(),
+            func: XVal::Num(0.0),
+            filters: vec![],
+            priority: 0,
+            alt: false,
+            seq: 1,
+        });
+        assert!(game.ref_hears_magic_effect_hit(crate::game::FormId(0x200)));
     }
 }
 

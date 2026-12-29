@@ -983,12 +983,12 @@ impl PassSettings {
     pub(crate) fn from_aids() -> Self {
         let warned = |r: Result<bool, String>| {
             r.unwrap_or_else(|warning| {
-                warn!("{warning}");
+                crate::__nvf_fast_log_warn!("{warning}");
                 false
             })
         };
         let aid_cut = roughness_cut(crate::dev_aids::var(ROUGHNESS_AID).as_deref()).unwrap_or_else(|warning| {
-            warn!("{warning}");
+            crate::__nvf_fast_log_warn!("{warning}");
             None
         });
         PassSettings {
@@ -1107,10 +1107,10 @@ pub(super) fn build_main(app: &mut App, settings: PassSettings) {
             buffer.buffer_usage |= BufferUsages::STORAGE | BufferUsages::COPY_SRC | BufferUsages::COPY_DST;
             commands.insert_resource(CheckCounts(buffers.add(buffer)));
             if settings.self_test {
-                info!("screen-space reflections: self-test on (developer aid {SELF_TEST_AID}); the count every {CHECK_EVERY} s");
+                crate::__nvf_fast_log_info!("screen-space reflections: self-test on (developer aid {SELF_TEST_AID}); the count every {CHECK_EVERY} s");
             }
             if settings.view {
-                info!("screen-space reflections: developer view on (developer aid {VIEW_AID}); the count every {CHECK_EVERY} s");
+                crate::__nvf_fast_log_info!("screen-space reflections: developer view on (developer aid {VIEW_AID}); the count every {CHECK_EVERY} s");
             }
         })
         .add_systems(Update, ask_counts);
@@ -1150,7 +1150,7 @@ pub(super) fn build_render(render_app: &mut bevy::app::SubApp, settings: PassSet
 fn say_reach(reach: Res<ReflectionReach>, settings: Res<PassSettings>, mut said: Local<Option<(f32, f32)>>) {
     let cut = cut_now(Some(&*settings), Some(&*reach));
     if *said != Some(cut) {
-        info!("{}", reach_line(cut, settings.aid_cut.is_some()));
+        crate::__nvf_fast_log_info!("{}", reach_line(cut, settings.aid_cut.is_some()));
         *said = Some(cut);
     }
 }
@@ -1174,9 +1174,9 @@ fn place_panel(world: &mut World, mut done: Local<bool>) {
             let material = world.resource_mut::<Assets<nvf_assets::NifMaterial>>().add(material);
             let transform = Transform::from_translation(at).with_rotation(Quat::from_rotation_arc(Vec3::Z, Vec3::Y)).with_scale(Vec3::new(80.0, 80.0, 1.0));
             world.spawn((Name::new("Screen-space reflections test panel"), Mesh3d(mesh), MeshMaterial3d(material), transform));
-            info!("screen-space reflections: test panel (developer aid {PANEL_AID}; the generated metal, roughness 0.2) at ({:.0}, {:.0}, {:.0})", at.x, at.y, at.z);
+            crate::__nvf_fast_log_info!("screen-space reflections: test panel (developer aid {PANEL_AID}; the generated metal, roughness 0.2) at ({:.0}, {:.0}, {:.0})", at.x, at.y, at.z);
         }
-        Err(why) => warn!("screen-space reflections: no test panel: {why}"),
+        Err(why) => crate::__nvf_fast_log_warn!("screen-space reflections: no test panel: {why}"),
     }
 }
 
@@ -1193,14 +1193,14 @@ fn ask_counts(mut commands: Commands, counts: Option<Res<CheckCounts>>, settings
         move |ev: On<ReadbackComplete>, mut commands: Commands| {
             if self_test {
                 match check_line(&ev.data) {
-                    Some(line) => info!("{line}"),
-                    None => warn!("screen-space reflections self-test: a readback of {} bytes, not {}", ev.data.len(), COUNT_WORDS * 4),
+                    Some(line) => crate::__nvf_fast_log_info!("{line}"),
+                    None => crate::__nvf_fast_log_warn!("screen-space reflections self-test: a readback of {} bytes, not {}", ev.data.len(), COUNT_WORDS * 4),
                 }
             }
             if view {
                 match view_line(&ev.data) {
-                    Some(line) => info!("{line}"),
-                    None => warn!("screen-space reflections view: a readback of {} bytes, not {}", ev.data.len(), COUNT_WORDS * 4),
+                    Some(line) => crate::__nvf_fast_log_info!("{line}"),
+                    None => crate::__nvf_fast_log_warn!("screen-space reflections view: a readback of {} bytes, not {}", ev.data.len(), COUNT_WORDS * 4),
                 }
             }
             commands.entity(ev.entity).despawn();
@@ -1544,7 +1544,7 @@ fn prepare(
         let holds = held.is_some();
         let active = camera && extracted_view.is_some();
         if let Some(change) = super::held_change(holds, *released, active) {
-            info!("{}", change.line("screen-space reflections"));
+            crate::__nvf_fast_log_info!("{}", change.line("screen-space reflections"));
             *released = change == super::Held::Released;
         }
         let Some(extracted_view) = extracted_view.filter(|_| camera) else {
@@ -1761,11 +1761,11 @@ fn surface_reflections(
         None => None,
     };
     if *said != Some((samples, size)) {
-        info!("{}", active_line(samples, size, settings.self_test));
+        crate::__nvf_fast_log_info!("{}", active_line(samples, size, settings.self_test));
         *said = Some((samples, size));
     }
     if *said_filter != Some((filtered, size)) {
-        info!("{}", filter_line(filtered, size));
+        crate::__nvf_fast_log_info!("{}", filter_line(filtered, size));
         *said_filter = Some((filtered, size));
     }
 

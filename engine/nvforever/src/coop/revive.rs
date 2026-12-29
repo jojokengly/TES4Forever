@@ -189,7 +189,7 @@ pub(super) fn bodies(
         let name = label(id, &p.name);
         let Some((e, v, rig, lo, mut t, gt, corpse)) = found else {
             if matches!(rising, Rising::Start { since } if now - since > START_WAIT) {
-                info!("co-op: {name}'s body is not here to get up: drawn standing");
+                crate::__nvf_fast_log_info!("co-op: {name}'s body is not here to get up: drawn standing");
                 p.rising = None;
                 p.redraw = true;
             }
@@ -206,7 +206,7 @@ pub(super) fn bodies(
                 let clip: Option<Arc<_>> = lo.and_then(|lo| lo.set.getup[side].clone().or_else(|| lo.set.getup[1 - side].clone()));
                 let (Some(clip), Some((pelvis, head)), true) = (clip, lying, corpse) else {
                     if now - since > START_WAIT || !corpse {
-                        info!("co-op: {name} stands up (no ragdoll or get-up clip): drawn standing");
+                        crate::__nvf_fast_log_info!("co-op: {name} stands up (no ragdoll or get-up clip): drawn standing");
                         p.rising = None;
                         p.redraw = true;
                     }
@@ -223,7 +223,7 @@ pub(super) fn bodies(
                     t.rotation = Quat::from_rotation_z(-s.yaw);
                 }
                 let length = clip.clip.length();
-                info!("co-op: {name} gets up face {} ({}, {length:.1} s)", if side == 0 { "up" } else { "down" }, clip.clip.name);
+                crate::__nvf_fast_log_info!("co-op: {name} gets up face {} ({}, {length:.1} s)", if side == 0 { "up" } else { "down" }, clip.clip.name);
                 commands.entity(e).insert(Dying { clip: Some(clip), t: 0.0 });
                 p.rising = Some(Rising::Align { pelvis, head, length });
             }
@@ -246,7 +246,7 @@ pub(super) fn bodies(
                         shift_local = to_local.transform_vector3(shift);
                         t.rotation = (turn * t.rotation).normalize();
                         t.translation += shift_local;
-                        info!("co-op: {name} laid over its body: turned {:.0}°, moved {:.0} units", angle.to_degrees(), shift.length());
+                        crate::__nvf_fast_log_info!("co-op: {name} laid over its body: turned {:.0}°, moved {:.0} units", angle.to_degrees(), shift.length());
                     }
                 }
                 p.rising = Some(Rising::Up { start: now, length, turn, shift: shift_local });
@@ -262,7 +262,7 @@ pub(super) fn bodies(
                 if now >= start + length {
                     commands.entity(e).remove::<Dying>();
                     p.rising = None;
-                    info!("co-op: {name} is up: follows its player again");
+                    crate::__nvf_fast_log_info!("co-op: {name} is up: follows its player again");
                 }
             }
         }

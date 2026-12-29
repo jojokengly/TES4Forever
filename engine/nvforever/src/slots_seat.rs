@@ -101,8 +101,8 @@ impl SlotClips {
             .or_insert_with(|| {
                 let c = ctx.clip(path).map(|c| Arc::new(upper_clip(&c)));
                 match &c {
-                    Some(c) => info!("slots seat: {path}: {:.2}s, {} upper-body tracks", c.stop - c.start, c.tracks.len()),
-                    None => warn!("slots seat: {path} does not load; that idle is left out"),
+                    Some(c) => crate::__nvf_fast_log_info!("slots seat: {path}: {:.2}s, {} upper-body tracks", c.stop - c.start, c.tracks.len()),
+                    None => crate::__nvf_fast_log_warn!("slots seat: {path} does not load; that idle is left out"),
                 }
                 c
             })
@@ -150,7 +150,7 @@ fn get_up(real: Res<Time<Real>>, time: nvf_play::pause::AidTime, mut slots_seat:
         Some(nvf_play::slots::Stance::Seated { stool }) => stool,
         _ => 0,
     };
-    info!("slots seat: the player gets up from stool {stool:08X}");
+    crate::__nvf_fast_log_info!("slots seat: the player gets up from stool {stool:08X}");
     seat.leave = true;
     *slots_seat = SlotsSeat { phase: SeatPhase::Leaving, since: time.elapsed_secs(), ..*slots_seat };
     *ending = None;
@@ -190,7 +190,7 @@ fn own(
         if let Some((a, serial)) = idle.playing.take() {
             if let Some(c) = pi.third.cur.as_mut().filter(|c| c.serial == serial && !c.play.ended()) {
                 c.play.stop();
-                info!("slots seat: {a:?} faded out");
+                crate::__nvf_fast_log_info!("slots seat: {a:?} faded out");
             }
         }
     };
@@ -215,7 +215,7 @@ fn own(
         let serial = pi.third.start_clip(IdleSource::Script, clip, play);
         idle.playing = Some((act, serial));
         idle.cheer_until = cheer;
-        info!("slots seat: the player plays {act:?} ({})", act.path());
+        crate::__nvf_fast_log_info!("slots seat: the player plays {act:?} ({})", act.path());
     }
     // The act's idle ended by itself.
     if let Some((_, serial)) = idle.playing {

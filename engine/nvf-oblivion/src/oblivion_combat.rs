@@ -21,12 +21,13 @@ use fnv_combat::melee::PowerDir;
 use fnv_combat::oblivion::{
     apply_armor_rating, apply_reflect_damage, apply_resist_normal_weapons, armor_hit_sfx,
     arrow_launch_speed, block_clang_sfx, bodyfall_sfx, bow_draw_sfx, bow_draw_tension,
-    bow_impact_sfx, bow_release_sfx, can_midair_attack, can_shield_bash, combat_anim_path,
+    bow_impact_sfx, bow_release_sfx, bypasses_resist_normal_weapons, can_midair_attack,
+    can_shield_bash, combat_anim_path,
     degrade_armor_on_hit_for_skill, degrade_armor_slot_roll_for_skill,
     degrade_weapon_on_hit,
     difficulty_damage_mult_with_gmst,
     is_over_encumbered, is_verified_arrow_nif, poison_apply_sfx, poison_hit_sfx,
-    repair_hammer_sfx, repair_item_with_hammer, resolve_arrow_hit, resolve_block,
+    repair_hammer_sfx, repair_item_with_hammer, resolve_arrow_hit, resolve_block, resolve_block_against,
     resolve_melee_attack, shield_block_anim_path, shield_contributes_ar_and_block,
     step_arrow_ballistics, total_armor_rating, weapon_draw_sfx, weapon_hit_sfx,
     weapon_sheathe_sfx, weapon_swish_sfx, AnimPerspective, ArmorPiece, ArrowHitInput, BlockInput,
@@ -44,7 +45,7 @@ use nvf_play::control::{PlayerControl, Pov};
 use nvf_play::hitvol::HitVolumes;
 use nvf_play::activate::HudMessage;
 use crate::oblivion_magic::{
-    build_target_effect_snapshot_with_effects, on_weapon_strike_magic, resolve_actor_soul,
+    build_target_effect_snapshot_with_load_order, on_weapon_strike_magic, resolve_actor_soul,
     OblivionBoundExpireRequest, OblivionEfshVisualRequest, OblivionMagicActorEffects,
     OblivionMagicRuntime, OblivionMagicSfxRequest, OblivionStaffCastRequest,
 };
@@ -87,7 +88,6 @@ impl Plugin for OblivionCombatPlugin {
                 Update,
                 (sync_oblivion_combat_from_world, sync_oblivion_encumbrance_and_fatigue)
                     .chain()
-                    .in_set(PlaySet::Input)
                     // Zeroes the frame's MoveIntent when the player cannot move, so it runs
                     // once the frame's input is read and after the code mods' input snapshot
                     // (play_schedule test).
@@ -243,6 +243,7 @@ pub struct OblivionArrowSpawnRequest {
 /// Impact event produced when an arrow hits a target or surface.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionArrowImpact {
+    pub velocity: [f32; 3],
     pub target: Option<u32>,
     pub position: [f32; 3],
     pub damage: f32,
@@ -266,26 +267,35 @@ pub fn place_lodged_world_arrow(
     hit_pos: [f32; 3],
     vel: [f32; 3],
 ) -> Option<FormId> {
-    let cell = world
-        .peek(shooter)
+    lodge_ammo(world, shooter, ammo_id, hit_pos, vel, None)
+}
+
+pub(crate) fn lodge_ammo(
+    world: &mut fnv_sim::world::World,
+    shooter: FormId,
+    ammo_id: FormId,
+    hit_pos: [f32; 3],
+    vel: [f32; 3],
+    actor: Option<u32>,
+) -> Option<FormId> {
+    let cell = actor
+        .and_then(|id| world.peek(FormId(id)))
+        .or_else(|| world.peek(shooter))
         .and_then(|a| a.cell)
         .or_else(|| world.peek(FormId::PLAYER_REF).and_then(|a| a.cell));
-    let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
-    let (at, rot) = if speed > 1e-4 {
-        let dir = [vel[0] / speed, vel[1] / speed, vel[2] / speed];
-        // Pull back 6 units along incoming flight so the shaft protrudes cleanly for `[E]` pickup.
-        let at = [
-            hit_pos[0] - dir[0] * 6.0,
-            hit_pos[1] - dir[1] * 6.0,
-            hit_pos[2] - dir[2] * 6.0,
-        ];
-        let yaw = dir[0].atan2(dir[1]);
-        let pitch = dir[2].clamp(-1.0, 1.0).asin();
-        (at, [pitch, 0.0, yaw])
-    } else {
-        (hit_pos, [0.0; 3])
-    };
-    world.place(ammo_id, cell, at, rot, 1).ok()
+    // AMMO flight models end at the origin and extend backwards along -Y.
+    // Store the same rotation as the flight renderer in reference Euler order.
+    let dir = Vec3::from(vel).try_normalize()?;
+    let at = (Vec3::from(hit_pos) + dir * 2.).to_array();
+    let matrix = Mat3::from_quat(crate::combat_render::arrow_flight_rotation(dir));
+    let rot = fnv_world::transform::ref_angles(&matrix.transpose().to_cols_array());
+    let placed = world.place(ammo_id, cell, at, rot, 1).ok()?;
+    let pickup = world.get(placed).ok()?;
+    pickup.lodged_projectile = true;
+    // The corpse menu can recover this same reference. Never mint a
+    // second copy in the target inventory as well as the world.
+    pickup.dropped_by = actor.map(FormId);
+    Some(placed)
 }
 
 /// Request to play a manifest-verified Oblivion combat SFX (`sound\fx\...`).
@@ -307,6 +317,8 @@ pub struct OblivionShieldSparkRequest {
 /// Request to play a manifest-verified Oblivion combat `.kf` animation clip.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionAnimRequest {
+    /// Guard delayed weapon requests across inventory changes. Spell casts have no weapon owner.
+    pub weapon_kind: Option<OblivionWeaponKind>,
     pub perspective: AnimPerspective,
     pub clip_path: &'static str,
     pub looping: bool,
@@ -360,7 +372,11 @@ pub struct OblivionIncomingHitResult {
     pub defender_staggers: bool,
     pub attacker_disarmed: bool,
     pub attacker_knocked_down: bool,
+    /// Ordered paths retained for the projectile consumer.
     pub sfx_paths: Vec<&'static str>,
+    /// Separate cues let the melee hook place each independently of its filename.
+    pub block_sfx: Option<&'static str>,
+    pub armor_sfx: Option<&'static str>,
     pub shield_spark: bool,
 }
 
@@ -522,10 +538,19 @@ impl OblivionCombatState {
                 p.clear_on_unequip();
             }
         }
-        self.weapon = Some(weapon);
-        self.bow_draw_secs = None;
-        self.attack_hold_secs = None;
+        self.sync_weapon(Some(weapon));
         None
+    }
+
+    fn sync_weapon(&mut self, weapon: Option<EquippedOblivionWeapon>) {
+        let identity = |w: &EquippedOblivionWeapon| (w.form_id, w.kind);
+        if self.weapon.as_ref().map(identity) != weapon.as_ref().map(identity) {
+            self.bow_draw_secs = None;
+            self.attack_hold_secs = None;
+            self.blocking = false;
+            self.active_anim_clip = None;
+        }
+        self.weapon = weapon;
     }
 
     /// Returns `true` when movement and jumping are rooted (over-encumbered or
@@ -791,6 +816,8 @@ impl OblivionCombatState {
                 attacker_disarmed: false,
                 attacker_knocked_down: false,
                 sfx_paths: Vec::new(),
+                block_sfx: None,
+                armor_sfx: None,
                 shield_spark: false,
             };
         }
@@ -799,7 +826,8 @@ impl OblivionCombatState {
         let is_melee_incoming = attacker_kind.is_melee();
         let reflect = apply_reflect_damage(after_resist, self.reflect_damage_pct, is_melee_incoming);
         let mut damage = reflect.remaining_damage;
-        let mut sfx_paths = Vec::new();
+        let mut block_sfx = None;
+        let mut armor_sfx = None;
         let mut shield_spark = false;
         let mut blocked = false;
         let mut attacker_recoils = false;
@@ -816,7 +844,11 @@ impl OblivionCombatState {
             } else {
                 BlockKind::Weapon
             };
-            let blk = resolve_block(&BlockInput {
+            // [observed: 2006 GOG GOTY v1.2.0416 combat/block oracle T270]
+            // Bare hands cannot stop an armed strike. Let the shared resolver
+            // decide eligibility, fatigue and recoil from both combatants.
+            let attacker_armed = !matches!(attacker_kind, OblivionWeaponKind::HandToHand);
+            let input = BlockInput {
                 incoming_damage: damage,
                 block_kind,
                 block_skill: self.skills.block,
@@ -824,19 +856,28 @@ impl OblivionCombatState {
                 incoming_power,
                 perk_roll,
                 recoil_roll,
-            });
+            };
+            // [design] The recoil and eligibility observations cover melee.
+            // Projectiles share this entry point but retain their own block rules.
+            let blk = if is_melee_incoming {
+                resolve_block_against(&input, attacker_armed)
+            } else {
+                resolve_block(&input)
+            };
             damage = blk.remaining_damage;
             self.fatigue = (self.fatigue - blk.defender_fatigue_cost).max(0.0);
-            blocked = true;
+            blocked = blk.mitigation_frac > 0.0 || blk.attacker_recoils;
             attacker_recoils = blk.attacker_recoils;
             defender_staggers = blk.defender_staggers;
             attacker_disarmed = blk.attacker_disarmed;
             attacker_knocked_down = blk.attacker_knocked_down;
-            blocked_no_degrade = !blk.degrades_equipment;
-            let heavy_shield = self.shield.as_ref().is_some_and(|s| s.heavy);
-            sfx_paths.push(block_clang_sfx(block_kind, heavy_shield, self.swing_variant));
-            shield_spark = block_kind == BlockKind::Shield;
-            if blk.degrades_equipment && !reflect.negates_armor_wear_and_xp {
+            blocked_no_degrade = blocked && !blk.degrades_equipment;
+            if blocked {
+                let heavy_shield = self.shield.as_ref().is_some_and(|s| s.heavy);
+                block_sfx = Some(block_clang_sfx(block_kind, heavy_shield, self.swing_variant));
+                shield_spark = block_kind == BlockKind::Shield;
+            }
+            if blocked && blk.degrades_equipment && !reflect.negates_armor_wear_and_xp {
                 if let Some(sh) = self.shield.as_mut() {
                     let absorbed_by_shield = (after_resist - damage).max(0.0);
                     let sh_skill = if sh.heavy {
@@ -862,7 +903,7 @@ impl OblivionCombatState {
         let absorbed_by_armor = (damage - final_damage).max(0.0);
         let any_heavy = self.armor.iter().any(|p| p.heavy && p.condition > 0.0);
         if !self.armor.is_empty() && !reflect.negates_armor_wear_and_xp {
-            sfx_paths.push(armor_hit_sfx(any_heavy, self.swing_variant));
+            armor_sfx = Some(armor_hit_sfx(any_heavy, self.swing_variant));
             let _ = degrade_armor_slot_roll_for_skill(
                 &mut self.armor,
                 usize::from(self.swing_variant),
@@ -898,7 +939,9 @@ impl OblivionCombatState {
             defender_staggers,
             attacker_disarmed,
             attacker_knocked_down,
-            sfx_paths,
+            sfx_paths: block_sfx.into_iter().chain(armor_sfx).collect(),
+            block_sfx,
+            armor_sfx,
             shield_spark,
         }
     }
@@ -975,16 +1018,121 @@ pub fn oblivion_melee_swing_duration(
     }
 }
 
-/// Decodes TES4 `WEAP` metadata (`kind`, `speed`, `reach`, `base_damage`, `max_health`, `material`, `enchanted`).
-pub(crate) fn decode_tes4_weapon(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Option<(OblivionWeaponKind, f32, f32, f32, i32, OblivionWeaponMaterial, bool)> {
-    let defs = lo.index.get(&form_id.0)?;
-    let last = defs.last()?;
-    let rec = lo.records[last.plugin as usize][last.ordinal as usize];
-    if &rec.header.sig != b"WEAP" {
+const RECORD_DELETED_FLAG: u32 = 0x20;
+
+/// Resolves a raw `ENAM` subrecord reference to a winning, non-deleted `ENCH` record
+/// with a present, full-size `ENIT` (>= 16 bytes) whose `ENIT.type` matches
+/// `expected_types` and which declares at least one semantically valid 24-byte `EFIT`
+/// magic effect (valid 4-byte ASCII effect signature and delivery type `0..=2`).
+///
+/// Never infers enchantment existence from a dangling, deleted, overridden, or malformed
+/// `ENAM` FormID, missing/truncated `ENIT`, or malformed `EFIT`.
+/// `[documented: UESP Tes4Mod:Mod File Format/ENCH ENIT 16-byte & EFIT 24-byte layouts]`
+pub(crate) fn resolve_winning_enchantment(
+    lo: &fnv_esm::LoadOrder,
+    plugin_idx: usize,
+    raw_enam: &[u8],
+    expected_types: &[u32],
+) -> Option<FormId> {
+    if raw_enam.len() != 4 {
+        return None;
+    }
+    let raw = u32::from_le_bytes([raw_enam[0], raw_enam[1], raw_enam[2], raw_enam[3]]);
+    if raw == 0 {
+        return None;
+    }
+    let global = lo.to_global(plugin_idx, raw)?;
+    let (_, rec) = lo.winner(global)?;
+    if &rec.header.sig != b"ENCH" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
         return None;
     }
     let subs = rec.subrecords().ok()?;
-    let mut edid = String::new();
+    let mut enit_type: Option<u32> = None;
+    let mut has_valid_effect = false;
+    for s in &subs {
+        match &s.sig {
+            b"ENIT" => {
+                // Reject truncated ENIT (< 16 bytes).
+                if s.data.len() < 16 {
+                    return None;
+                }
+                enit_type = Some(u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]));
+            }
+            b"EFIT" if s.data.len() >= 24 => {
+                let sig_valid = s.data[0..4].iter().all(|b| b.is_ascii_alphanumeric());
+                let delivery = u32::from_le_bytes([s.data[16], s.data[17], s.data[18], s.data[19]]);
+                if sig_valid && delivery <= 2 {
+                    has_valid_effect = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    let ty = enit_type?;
+    if !expected_types.contains(&ty) || !has_valid_effect {
+        return None;
+    }
+    Some(FormId(global))
+}
+
+/// Shared validated enchantment lookup for any winning, non-deleted `WEAP`/`ARMO`/`CLOT`
+/// item in `lo`. Remaps `ENAM` through the winning item's owning plugin (`to_global`),
+/// validates the target `ENCH` via [`resolve_winning_enchantment`] with the item's allowed
+/// `ENIT.type` values, and returns `(enchant_form_id, optional_anam_max_charge)`.
+pub(crate) fn resolve_item_enchantment(
+    lo: &fnv_esm::LoadOrder,
+    item_id: FormId,
+) -> (Option<FormId>, Option<u16>) {
+    let Some((plugin, rec)) = lo.winner(item_id.0) else {
+        return (None, None);
+    };
+    if (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return (None, None);
+    }
+    let expected_types: &[u32] = if &rec.header.sig == b"WEAP" {
+        &[1, 2]
+    } else if &rec.header.sig == b"ARMO" || &rec.header.sig == b"CLOT" {
+        &[3]
+    } else {
+        return (None, None);
+    };
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        return (None, None);
+    };
+    let Ok(subs) = rec.subrecords() else {
+        return (None, None);
+    };
+    let mut enam = None;
+    let mut anam = None;
+    for s in &subs {
+        if &s.sig == b"ENAM" {
+            enam = resolve_winning_enchantment(lo, pi, &s.data, expected_types);
+        } else if &s.sig == b"ANAM" && s.data.len() >= 2 {
+            anam = Some(u16::from_le_bytes([s.data[0], s.data[1]]));
+        }
+    }
+    (enam, anam)
+}
+
+/// Decodes TES4 `CREA.DATA` byte 0 (`creature_type`: `0=Creature, 1=Daedra, 2=Undead,
+/// 3=Humanoid, 4=Horse, 5=Giant`) directly from the winning non-deleted `CREA` record
+/// `[documented: UESP Tes4Mod:Mod File Format/CREA DATA subrecord byte 0 = creature type enum]`.
+///
+/// `schemas/oblivion/gameplay.json` currently names `CREA.DATA[0]` `"unknown"`, so
+/// `fnv_game::data::ActorDef::creature_type` (which looks up `"type"`) is `None` for
+/// TES4 creatures; reading the winning `CREA.DATA` byte 0 directly gives the exact value.
+pub fn decode_tes4_creature_type(lo: &fnv_esm::LoadOrder, base: FormId) -> Option<u8> {
+    fnv_sim::forms::decode_tes4_creature_type_in_load_order(lo, base)
+}
+
+/// Decodes TES4 `WEAP` metadata (`kind`, `speed`, `reach`, `base_damage`, `max_health`, `material`, `enchanted`).
+pub(crate) fn decode_tes4_weapon(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Option<(OblivionWeaponKind, f32, f32, f32, i32, OblivionWeaponMaterial, bool)> {
+    let (plugin, rec) = lo.winner(form_id.0)?;
+    if &rec.header.sig != b"WEAP" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return None;
+    }
+    let pi = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin))?;
+    let subs = rec.subrecords().ok()?;
     let mut kind = OblivionWeaponKind::Blade1H;
     let mut speed = 1.0f32;
     let mut reach = 1.0f32;
@@ -994,13 +1142,9 @@ pub(crate) fn decode_tes4_weapon(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Op
     let mut enchanted = false;
     for s in &subs {
         match &s.sig {
-            b"EDID" => {
-                let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
-                edid = String::from_utf8_lossy(&s.data[..end]).to_ascii_lowercase();
-            }
-            b"ENAM" if s.data.len() >= 4 => {
-                let fid = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
-                if fid != 0 {
+            b"ENAM" => {
+                // TES4 ENCH.ENIT.type: 1 = Staff, 2 = Weapon.
+                if resolve_winning_enchantment(lo, pi, &s.data, &[1, 2]).is_some() {
                     enchanted = true;
                 }
             }
@@ -1023,16 +1167,14 @@ pub(crate) fn decode_tes4_weapon(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Op
             _ => {}
         }
     }
-    let material = if edid.contains("bound") {
-        OblivionWeaponMaterial::Bound
-    } else if edid.contains("daedric") || edid.contains("dremora") {
-        OblivionWeaponMaterial::Daedric
-    } else if edid.contains("silver") {
-        OblivionWeaponMaterial::Silver
-    } else if enchanted {
+    // Derive material strictly from TES4 record fields (resolved winning ENCH and
+    // WEAP.DATA flag bit 0 "ignores normal weapon resistance"), never from EDID text.
+    // Unenchanted `ignores_normal` weapons map to `Silver` (matching TES4's bypass-normal
+    // weapon tier and `pilot::installed_portals`).
+    let material = if enchanted {
         OblivionWeaponMaterial::Enchanted
     } else if ignores_normal {
-        OblivionWeaponMaterial::Magic
+        OblivionWeaponMaterial::Silver
     } else {
         OblivionWeaponMaterial::Normal
     };
@@ -1041,12 +1183,11 @@ pub(crate) fn decode_tes4_weapon(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Op
 
 /// Decodes TES4 `ARMO` metadata (`is_shield`, `heavy`, `base_ar`, `max_health`, `enchanted`).
 pub(crate) fn decode_tes4_armor(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Option<(bool, bool, f32, i32, bool)> {
-    let defs = lo.index.get(&form_id.0)?;
-    let last = defs.last()?;
-    let rec = lo.records[last.plugin as usize][last.ordinal as usize];
-    if &rec.header.sig != b"ARMO" {
+    let (plugin, rec) = lo.winner(form_id.0)?;
+    if &rec.header.sig != b"ARMO" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
         return None;
     }
+    let pi = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin))?;
     let subs = rec.subrecords().ok()?;
     let mut is_shield = false;
     let mut heavy = false;
@@ -1060,9 +1201,9 @@ pub(crate) fn decode_tes4_armor(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Opt
                 is_shield = (flags & (1 << 13)) != 0;
                 heavy = (flags & (1 << 23)) != 0;
             }
-            b"ENAM" if s.data.len() >= 4 => {
-                let fid = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
-                if fid != 0 {
+            b"ENAM" => {
+                // TES4 ENCH.ENIT.type: 3 = Apparel.
+                if resolve_winning_enchantment(lo, pi, &s.data, &[3]).is_some() {
                     enchanted = true;
                 }
             }
@@ -1129,7 +1270,7 @@ pub(crate) fn decode_tes4_ammo(lo: &fnv_esm::LoadOrder, form_id: FormId) -> Opti
 /// (`OblivionCharacterState` skills, attributes, fatigue), and `OblivionMagicRuntime`
 /// (magic Shield AR bonus, Reflect Damage, Feather/Burden encumbrance, bound gear).
 #[allow(clippy::too_many_arguments)]
-fn sync_oblivion_combat_from_world(
+pub(crate) fn sync_oblivion_combat_from_world(
     mut state: ResMut<OblivionCombatState>,
     play_world: Option<Res<PlayWorld>>,
     mut sim: Option<ResMut<SimState>>,
@@ -1199,9 +1340,8 @@ fn sync_oblivion_combat_from_world(
     else {
         return;
     };
-    let equipped = inv.equipped();
     let mut hash = 0x517C_C1B7_2722_0A95u64;
-    for &id in &equipped {
+    for id in inv.equipped_iter() {
         hash = hash.rotate_left(9) ^ u64::from(id.0);
         if let Some(c) = inv.condition_in_use(id) {
             hash ^= u64::from(c.to_bits());
@@ -1209,7 +1349,7 @@ fn sync_oblivion_combat_from_world(
     }
     let arrow_count_hash: u64 = inv
         .iter()
-        .filter(|&(id, n)| n > 0 && decode_tes4_ammo(pw.lo, id).is_some())
+        .filter(|&(id, n)| n > 0 && sim_st.forms.sig(id) == Some(*b"AMMO"))
         .fold(0u64, |acc, (id, n)| acc.rotate_left(7) ^ u64::from(id.0) ^ (n as u64));
     hash ^= arrow_count_hash;
     // P1-08: Include magic-only bound equipment slots and active poison in the
@@ -1226,6 +1366,7 @@ fn sync_oblivion_combat_from_world(
         return;
     }
     state.last_synced_equip_hash = hash;
+    let equipped = inv.equipped();
 
     let bound_weapon = magic
         .as_deref()
@@ -1403,7 +1544,7 @@ fn sync_oblivion_combat_from_world(
         }
     }
 
-    state.weapon = next_weapon;
+    state.sync_weapon(next_weapon);
     state.weapon_reach_mult = next_reach;
     state.weapon_speed = next_speed;
     state.shield = next_shield;
@@ -1412,27 +1553,882 @@ fn sync_oblivion_combat_from_world(
     state.ammo = next_ammo;
 }
 
-/// Checks if a target actor is an ethereal Ghost/Wraith/Will-o-the-Wisp immune to
-/// normal weapons (`C2` + `GAP-04`).
-pub(crate) fn is_target_ethereal(sim: Option<&SimState>, script: Option<&ScriptState>, target: FormId) -> bool {
-    if let Some(rt) = script.and_then(|s| s.rt.as_ref()) {
-        if rt.game.is_ghost(target) {
-            return true;
+/// Sums `RSNW` (Resist Normal Weapons) magnitude across all `EFIT` entries on a
+/// winning `SPEL` or `ENCH` subrecord slice.
+fn sum_rsnw_efit_magnitude(subs: &[fnv_esm::raw::Subrecord]) -> f32 {
+    let mut total = 0.0f32;
+    for s in subs {
+        if &s.sig == b"EFIT" && s.data.len() >= 24 && &s.data[0..4] == b"RSNW" {
+            let mag = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]);
+            total += mag as f32;
         }
     }
-    if let Some(sim_st) = sim {
-        if let Some(name) = sim_st.ref_name(script.and_then(|s| s.rt.as_ref()).map(|r| &r.game), target.0) {
-            let lower = name.to_ascii_lowercase();
-            if lower.contains("ghost") || lower.contains("wraith") || lower.contains("will-o-the-wisp") {
-                return true;
+    total
+}
+
+/// Decodes TES4 `CREA.ACBS` / `NPC_.ACBS` actor level using the verified `Tes4Acbs`
+/// binary layout (`flags: u32` at `0..4`, `base_spell: u16` at `4..6`, `fatigue: u16` at
+/// `6..8`, `barter_gold: u16` at `8..10`, `level_or_level_mult_raw: i16` at `10..12`,
+/// `calc_min: u16` at `12..14`, `calc_max: u16` at `14..16`,
+/// `[documented: schemas/oblivion/common.json Tes4Acbs]`).
+///
+/// When `PC_LEVEL_MULT` (`flags & 0x80`) is set, scales against `player_level` using the
+/// same `(player_level * level_raw / 1000.0).round()` + `[calc_min, calc_max]` clamp used
+/// by `Game::actor_level`.
+pub(crate) fn decode_tes4_acbs_level(
+    subs: &[fnv_esm::raw::Subrecord],
+    player_level: u16,
+) -> Option<u16> {
+    let acbs = subs.iter().find(|s| &s.sig == b"ACBS" && s.data.len() >= 12)?;
+    let flags = u32::from_le_bytes([acbs.data[0], acbs.data[1], acbs.data[2], acbs.data[3]]);
+    let level_raw = i16::from_le_bytes([acbs.data[10], acbs.data[11]]);
+    let calc_min = if acbs.data.len() >= 14 {
+        u16::from_le_bytes([acbs.data[12], acbs.data[13]])
+    } else {
+        0
+    };
+    let calc_max = if acbs.data.len() >= 16 {
+        u16::from_le_bytes([acbs.data[14], acbs.data[15]])
+    } else {
+        0
+    };
+    if (flags & 0x80) != 0 {
+        let scaled = (f64::from(player_level.max(1)) * (f64::from(level_raw) / 1000.0)).round() as i64;
+        let lo = i64::from(calc_min.max(1));
+        let hi = if calc_max > 0 {
+            i64::from(calc_max).max(lo)
+        } else {
+            scaled.max(lo)
+        };
+        Some(scaled.clamp(lo, hi).clamp(1, i64::from(u16::MAX)) as u16)
+    } else {
+        Some(level_raw.max(1) as u16)
+    }
+}
+
+/// Resolves the authoritative effective gameplay level for `target` (with base record `base`):
+/// 1. Live `SetLevel` override (`game.extra[target].level`) if present.
+/// 2. Typed `game.data.actors[base]` (`pc_level_mult`, `level_raw`, `calc_min`, `calc_max`)
+///    scaled against live player level (`game.player.oblivion.level` or `game.player_level()`).
+/// 3. Winning `CREA`/`NPC_` `ACBS` subrecord decoded via [`decode_tes4_acbs_level`] against
+///    the live player level (defaulting to `1` only when no live `ScriptState` is supplied).
+pub(crate) fn resolve_actor_effective_level(
+    script: Option<&ScriptState>,
+    lo: &fnv_esm::LoadOrder,
+    target: FormId,
+    base: FormId,
+) -> u16 {
+    let mut player_level: u16 = 1;
+    if let Some(rt) = script.and_then(|s| s.rt.as_ref()) {
+        if let Some(explicit) = rt.game.extra.get(&target).and_then(|e| e.level) {
+            return explicit.clamp(1, i32::from(u16::MAX)) as u16;
+        }
+        player_level = rt
+            .game
+            .player
+            .oblivion
+            .as_ref()
+            .map(|o| o.level.max(1))
+            .unwrap_or_else(|| rt.game.player_level().round().max(1.0) as u32)
+            .min(u32::from(u16::MAX)) as u16;
+        if let Some(def) = rt.game.data.actors.get(&base) {
+            if def.pc_level_mult {
+                let scaled = (f64::from(player_level) * (def.level_raw as f64 / 1000.0)).round() as i64;
+                let lo_lvl = def.calc_min.max(1);
+                let hi_lvl = if def.calc_max > 0 {
+                    def.calc_max.max(lo_lvl)
+                } else {
+                    scaled.max(lo_lvl)
+                };
+                return scaled.clamp(lo_lvl, hi_lvl).clamp(1, i64::from(u16::MAX)) as u16;
+            }
+            return def.level_raw.clamp(1, i64::from(u16::MAX)) as u16;
+        }
+    }
+    lo.winner(base.0)
+        .filter(|(_, rec)| {
+            (&rec.header.sig == b"CREA" || &rec.header.sig == b"NPC_")
+                && (rec.header.flags & RECORD_DELETED_FLAG) == 0
+        })
+        .and_then(|(_, rec)| rec.subrecords().ok())
+        .and_then(|subs| decode_tes4_acbs_level(&subs, player_level))
+        .unwrap_or(1)
+}
+
+/// Returns passive `RSNW` percentage from a single winning non-deleted `SPEL` Ability
+/// (`SPIT.type == 4`). Non-Ability spells return `0.0`.
+fn ability_rsnw_pct(lo: &fnv_esm::LoadOrder, spell_id: FormId) -> f32 {
+    let Some((_, rec)) = lo.winner(spell_id.0) else {
+        return 0.0;
+    };
+    if &rec.header.sig != b"SPEL" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+        return 0.0;
+    }
+    let Ok(subs) = rec.subrecords() else {
+        return 0.0;
+    };
+    let is_ability = subs
+        .iter()
+        .find(|s| &s.sig == b"SPIT" && s.data.len() >= 4)
+        .is_some_and(|s| u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == 4);
+    if !is_ability {
+        return 0.0;
+    }
+    sum_rsnw_efit_magnitude(&subs)
+}
+
+/// Recursively collects winning passive `SPEL` Abilities (`SPIT.type == 4`) from a `SPEL`
+/// or `LVSP` leveled spell list using the caller-supplied seeded RNG (`roll_u32`) —
+/// strictly FormID-independent with full `LVLD` (chance-none), `LVLF`
+/// (`CalculateFromAllLevels` bit 0, `UseAll` bit 2), `LVLO` actor-level filtering,
+/// and recursion-stack cycle protection `[documented: UESP Tes4Mod:Mod File Format/LVSP]`.
+fn collect_passive_abilities_with_rng(
+    lo: &fnv_esm::LoadOrder,
+    actor_level: u16,
+    form_id: u32,
+    visiting: &mut std::collections::BTreeSet<u32>,
+    roll_u32: &mut impl FnMut() -> u32,
+    out: &mut Vec<FormId>,
+) {
+    if !visiting.insert(form_id) {
+        return;
+    }
+    (|| {
+        let Some((plugin, rec)) = lo.winner(form_id) else {
+            return;
+        };
+        if (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            return;
+        }
+        let Ok(subs) = rec.subrecords() else {
+            return;
+        };
+        match &rec.header.sig {
+            b"SPEL" => {
+                let is_ability = subs
+                    .iter()
+                    .find(|s| &s.sig == b"SPIT" && s.data.len() >= 4)
+                    .is_some_and(|s| {
+                        u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == 4
+                    });
+                if is_ability {
+                    out.push(FormId(form_id));
+                }
+            }
+            b"LVSP" => {
+                let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+                    return;
+                };
+                let mut chance_none: u8 = 0;
+                let mut lvlf: u8 = 0;
+                let mut entries: Vec<(u16, u32)> = Vec::new();
+                for s in &subs {
+                    match &s.sig {
+                        b"LVLD" if !s.data.is_empty() => {
+                            chance_none = s.data[0];
+                        }
+                        b"LVLF" if !s.data.is_empty() => {
+                            lvlf = s.data[0];
+                        }
+                        b"LVLO" if s.data.len() >= 8 => {
+                            let req_lvl = u16::from_le_bytes([s.data[0], s.data[1]]);
+                            let raw = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]);
+                            if raw != 0 {
+                                if let Some(child_global) = lo.to_global(pi, raw) {
+                                    entries.push((req_lvl, child_global));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if chance_none >= 100 || entries.is_empty() {
+                    return;
+                }
+                if chance_none > 0 && ((roll_u32() % 100) as u8) < chance_none {
+                    return;
+                }
+                let eligible: Vec<(u16, u32)> = entries
+                    .into_iter()
+                    .filter(|&(req_lvl, _)| req_lvl <= actor_level)
+                    .collect();
+                if eligible.is_empty() {
+                    return;
+                }
+                // LVLF bit 2 (0x04): UseAll — evaluate every eligible entry in record order.
+                if (lvlf & 0x04) != 0 {
+                    for (_, child_global) in eligible {
+                        collect_passive_abilities_with_rng(
+                            lo,
+                            actor_level,
+                            child_global,
+                            visiting,
+                            roll_u32,
+                            out,
+                        );
+                    }
+                    return;
+                }
+                // Single-entry selection: unless bit 0 (CalculateFromAllLevels) is set,
+                // pick only among entries at the highest eligible level tier.
+                let candidates: Vec<u32> = if (lvlf & 0x01) != 0 {
+                    eligible.into_iter().map(|(_, fid)| fid).collect()
+                } else {
+                    let max_lvl = eligible.iter().map(|&(l, _)| l).max().unwrap_or(0);
+                    eligible
+                        .into_iter()
+                        .filter(|&(l, _)| l == max_lvl)
+                        .map(|(_, fid)| fid)
+                        .collect()
+                };
+                if candidates.is_empty() {
+                    return;
+                }
+                let chosen = if candidates.len() == 1 {
+                    candidates[0]
+                } else {
+                    candidates[(roll_u32() as usize) % candidates.len()]
+                };
+                collect_passive_abilities_with_rng(lo, actor_level, chosen, visiting, roll_u32, out);
+            }
+            _ => {}
+        }
+    })();
+    visiting.remove(&form_id);
+}
+
+/// Resolves all passive `SPEL` Abilities (`SPIT.type == 4`) granted by `base`'s `SPLO`
+/// records (`SPEL` + `LVSP`) at `actor_level` using the caller's seeded RNG stream
+/// (`roll_u32`), with zero FormID hashing.
+pub fn resolve_actor_passive_abilities_with_rng(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+    actor_level: u16,
+    roll_u32: &mut impl FnMut() -> u32,
+) -> Vec<FormId> {
+    let Some((plugin, rec)) = lo.winner(base.0) else {
+        return Vec::new();
+    };
+    if (&rec.header.sig != b"CREA" && &rec.header.sig != b"NPC_")
+        || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+    {
+        return Vec::new();
+    }
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        return Vec::new();
+    };
+    let Ok(subs) = rec.subrecords() else {
+        return Vec::new();
+    };
+    let effective_level = actor_level.max(1);
+    let mut visiting = std::collections::BTreeSet::new();
+    let mut out = Vec::new();
+    for s in &subs {
+        if &s.sig == b"SPLO" && s.data.len() == 4 {
+            let raw = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
+            if raw != 0 {
+                if let Some(global) = lo.to_global(pi, raw) {
+                    collect_passive_abilities_with_rng(
+                        lo,
+                        effective_level,
+                        global,
+                        &mut visiting,
+                        roll_u32,
+                        &mut out,
+                    );
+                }
             }
         }
     }
-    false
+    out
+}
+
+fn fnv1a_mix_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x1000_0000_01b3);
+    }
+    hash
+}
+
+fn fnv1a_mix_u32(hash: u64, val: u32) -> u64 {
+    fnv1a_mix_bytes(hash, &val.to_le_bytes())
+}
+
+fn fnv1a_mix_u16(hash: u64, val: u16) -> u64 {
+    fnv1a_mix_bytes(hash, &val.to_le_bytes())
+}
+
+/// Mixes a load-order-index-independent stable record identity into `hash`:
+/// canonical lowercased owning plugin filename + 24-bit local ID (`form_id & 0x00FF_FFFF`),
+/// or a distinct `0xFF` tag + local ID for dynamic (`0xFF`) / out-of-range IDs.
+/// Inserting unrelated plugins before the owning plugin shifts the transient mod-index
+/// byte without changing the fingerprint.
+fn fnv1a_mix_stable_form_id(mut hash: u64, lo: &fnv_esm::LoadOrder, form_id: u32) -> u64 {
+    let mod_idx = (form_id >> 24) as usize;
+    let local_id = form_id & 0x00FF_FFFF;
+    if mod_idx < 0xFF {
+        if let Some(plugin) = lo.plugins.get(mod_idx) {
+            let lower = plugin.name.to_ascii_lowercase();
+            hash = fnv1a_mix_bytes(hash, &[0x01]);
+            hash = fnv1a_mix_u32(hash, lower.len() as u32);
+            hash = fnv1a_mix_bytes(hash, lower.as_bytes());
+            return fnv1a_mix_u32(hash, local_id);
+        }
+    }
+    hash = fnv1a_mix_bytes(hash, &[0xFF]);
+    fnv1a_mix_u32(hash, local_id)
+}
+
+fn fingerprint_passive_ability_source_node(
+    lo: &fnv_esm::LoadOrder,
+    actor_level: u16,
+    form_id: u32,
+    visiting: &mut std::collections::BTreeSet<u32>,
+    hash: &mut u64,
+) {
+    if !visiting.insert(form_id) {
+        *hash = fnv1a_mix_bytes(*hash, &[0xFE]);
+        *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+        return;
+    }
+    (|| {
+        let Some((plugin, rec)) = lo.winner(form_id) else {
+            *hash = fnv1a_mix_bytes(*hash, &[0x00]);
+            *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+            return;
+        };
+        if (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            *hash = fnv1a_mix_bytes(*hash, &[0x00]);
+            *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+            return;
+        }
+        let Ok(subs) = rec.subrecords() else {
+            *hash = fnv1a_mix_bytes(*hash, &[0x00]);
+            *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+            return;
+        };
+        match &rec.header.sig {
+            b"SPEL" => {
+                let is_ability = subs
+                    .iter()
+                    .find(|s| &s.sig == b"SPIT" && s.data.len() >= 4)
+                    .is_some_and(|s| {
+                        u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]) == 4
+                    });
+                *hash = fnv1a_mix_bytes(*hash, &[0x01, u8::from(is_ability)]);
+                *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+            }
+            b"LVSP" => {
+                let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+                    *hash = fnv1a_mix_bytes(*hash, &[0x00]);
+                    *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+                    return;
+                };
+                let mut chance_none: u8 = 0;
+                let mut lvlf: u8 = 0;
+                let mut eligible: Vec<(u16, u32)> = Vec::new();
+                for s in &subs {
+                    match &s.sig {
+                        b"LVLD" if !s.data.is_empty() => {
+                            chance_none = s.data[0];
+                        }
+                        b"LVLF" if !s.data.is_empty() => {
+                            lvlf = s.data[0];
+                        }
+                        b"LVLO" if s.data.len() >= 8 => {
+                            let req_lvl = u16::from_le_bytes([s.data[0], s.data[1]]);
+                            let raw = u32::from_le_bytes([s.data[4], s.data[5], s.data[6], s.data[7]]);
+                            if raw != 0 && req_lvl <= actor_level {
+                                if let Some(child_global) = lo.to_global(pi, raw) {
+                                    eligible.push((req_lvl, child_global));
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                *hash = fnv1a_mix_bytes(*hash, &[0x02, chance_none, lvlf]);
+                *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+                *hash = fnv1a_mix_u32(*hash, eligible.len() as u32);
+                for (req_lvl, child_global) in eligible {
+                    *hash = fnv1a_mix_u16(*hash, req_lvl);
+                    *hash = fnv1a_mix_stable_form_id(*hash, lo, child_global);
+                    fingerprint_passive_ability_source_node(
+                        lo,
+                        actor_level,
+                        child_global,
+                        visiting,
+                        hash,
+                    );
+                }
+            }
+            other => {
+                *hash = fnv1a_mix_bytes(*hash, &[0x03]);
+                *hash = fnv1a_mix_bytes(*hash, other);
+                *hash = fnv1a_mix_stable_form_id(*hash, lo, form_id);
+            }
+        }
+    })();
+    visiting.remove(&form_id);
+}
+
+/// Computes a deterministic, load-order-index-independent FNV-1a 64-bit fingerprint of
+/// the winning actor record's `SPLO` spell list and reachable `LVSP` flags, chance-none,
+/// and eligible `LVLO` entries at `actor_level` using `(owning_plugin_name, local_id)`
+/// rather than transient global mod indices. Always returns a non-zero value so legacy
+/// `0` entries safely re-evaluate on load, preserves identical hashes across plugin-index
+/// shifts, and invalidates whenever a same-ID, same-level plugin override alters `SPLO`,
+/// `LVSP`, or `SPEL` Ability status.
+pub fn actor_passive_ability_source_fingerprint(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+    actor_level: u16,
+) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    hash = fnv1a_mix_stable_form_id(hash, lo, base.0);
+    let effective_level = actor_level.max(1);
+    hash = fnv1a_mix_u16(hash, effective_level);
+    let Some((plugin, rec)) = lo.winner(base.0) else {
+        hash = fnv1a_mix_bytes(hash, &[0x00]);
+        return if hash == 0 { 1 } else { hash };
+    };
+    if (&rec.header.sig != b"CREA" && &rec.header.sig != b"NPC_")
+        || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+    {
+        hash = fnv1a_mix_bytes(hash, &[0x00]);
+        return if hash == 0 { 1 } else { hash };
+    }
+    let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+        hash = fnv1a_mix_bytes(hash, &[0x00]);
+        return if hash == 0 { 1 } else { hash };
+    };
+    let Ok(subs) = rec.subrecords() else {
+        hash = fnv1a_mix_bytes(hash, &[0x00]);
+        return if hash == 0 { 1 } else { hash };
+    };
+    hash = fnv1a_mix_bytes(hash, &rec.header.sig);
+    let mut visiting = std::collections::BTreeSet::new();
+    let mut splo_count: u32 = 0;
+    for s in &subs {
+        if &s.sig == b"SPLO" && s.data.len() == 4 {
+            let raw = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
+            if raw != 0 {
+                if let Some(global) = lo.to_global(pi, raw) {
+                    splo_count = splo_count.wrapping_add(1);
+                    hash = fnv1a_mix_stable_form_id(hash, lo, global);
+                    fingerprint_passive_ability_source_node(
+                        lo,
+                        effective_level,
+                        global,
+                        &mut visiting,
+                        &mut hash,
+                    );
+                }
+            }
+        }
+    }
+    hash = fnv1a_mix_u32(hash, splo_count);
+    if hash == 0 { 1 } else { hash }
+}
+
+/// Ensures `target`'s passive `SPEL` Abilities (including `LVSP` leveled rolls) are
+/// resolved using the live seeded `game.rng` stream and persisted on
+/// `actor_effects.target_resolved_abilities` keyed with
+/// `(base_form_id, resolved_level, source_fingerprint)`.
+///
+/// - When `(base_form_id, resolved_level, source_fingerprint)` all match the persisted
+///   entry, returns the exact persisted abilities without re-rolling.
+/// - When `SetLevel`, player level-up scaling, a winning base override, or a same-ID
+///   winning `SPLO`/`LVSP` override changes any of those fields, re-evaluates eligibility
+///   using `game.rng` and updates the persisted entry.
+/// - When no live `ScriptState` runtime is available, NEVER persists a fabricated zero-roll
+///   selection; returns the non-leveled/unambiguous read-only evaluation instead.
+pub fn ensure_actor_resolved_abilities(
+    sim: Option<&SimState>,
+    script: Option<&mut ScriptState>,
+    lo: &fnv_esm::LoadOrder,
+    actor_effects: &mut OblivionMagicActorEffects,
+    target: FormId,
+) -> Vec<FormId> {
+    let Some(base) = sim.and_then(|s| s.base_of(target.0)) else {
+        return Vec::new();
+    };
+    let actor_level = resolve_actor_effective_level(script.as_deref(), lo, target, base);
+    let source_fingerprint = actor_passive_ability_source_fingerprint(lo, base, actor_level);
+    if let Some(existing) = actor_effects.target_resolved_abilities.get(&target) {
+        if existing.base_form_id == base
+            && existing.resolved_level == actor_level
+            && existing.source_fingerprint == source_fingerprint
+        {
+            return existing.abilities.clone();
+        }
+    }
+    if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+        let abilities = resolve_actor_passive_abilities_with_rng(lo, base, actor_level, &mut || {
+            (fnv_game::blackjack::unit(&mut rt.game.rng) * (1u32 << 24) as f32) as u32
+        });
+        actor_effects.target_resolved_abilities.insert(
+            target,
+            crate::oblivion_magic::ResolvedActorAbilities {
+                base_form_id: base,
+                resolved_level: actor_level,
+                source_fingerprint,
+                abilities: abilities.clone(),
+            },
+        );
+        abilities
+    } else {
+        // No live seeded RNG available: do NOT persist a fabricated zero-roll cache entry.
+        resolve_actor_passive_abilities_with_rng(lo, base, actor_level, &mut || 0)
+    }
+}
+
+/// Computes total passive `RSNW` (Resist Normal Weapons) percentage granted by a winning
+/// `CREA` or `NPC_` record's `SPLO` list (`SPEL` Abilities + `LVSP` leveled spell lists)
+/// at `actor_level` using the caller's seeded RNG (`roll_u32`).
+pub fn base_resist_normal_weapons_pct_with_rng(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+    actor_level: u16,
+    roll_u32: &mut impl FnMut() -> u32,
+) -> f32 {
+    let abilities = resolve_actor_passive_abilities_with_rng(lo, base, actor_level, roll_u32);
+    abilities
+        .into_iter()
+        .map(|sid| ability_rsnw_pct(lo, sid))
+        .sum::<f32>()
+        .clamp(0.0, 100.0)
+}
+
+/// Computes total passive `RSNW` (Resist Normal Weapons) percentage granted by a winning
+/// `CREA` or `NPC_` record's `SPLO` list (`SPEL` Abilities + `LVSP` leveled spell lists),
+/// resolved through load-order plugin remapping (`to_global`) at `actor_level` (record-order
+/// selection when multiple mutually exclusive `LVLO` entries tie, zero FormID hashing).
+pub fn base_resist_normal_weapons_pct_at_level(
+    lo: &fnv_esm::LoadOrder,
+    base: FormId,
+    actor_level: u16,
+) -> f32 {
+    base_resist_normal_weapons_pct_with_rng(lo, base, actor_level, &mut || 0)
+}
+
+/// Computes total passive `RSNW` (Resist Normal Weapons) percentage granted by a winning
+/// `CREA` or `NPC_` record's `SPLO` list (`SPEL` Abilities + `LVSP` leveled spell lists),
+/// using the actor's `ACBS` base level (scaling at player level `1` if `PC_LEVEL_MULT`).
+pub fn base_resist_normal_weapons_pct(lo: &fnv_esm::LoadOrder, base: FormId) -> f32 {
+    let level = lo
+        .winner(base.0)
+        .filter(|(_, rec)| {
+            (&rec.header.sig == b"CREA" || &rec.header.sig == b"NPC_")
+                && (rec.header.flags & RECORD_DELETED_FLAG) == 0
+        })
+        .and_then(|(_, rec)| rec.subrecords().ok())
+        .and_then(|subs| decode_tes4_acbs_level(&subs, 1))
+        .unwrap_or(1);
+    base_resist_normal_weapons_pct_at_level(lo, base, level)
+}
+
+/// Computes total `RSNW` (Resist Normal Weapons) percentage granted by worn `ARMO`/`CLOT`
+/// equipment whose winning `ENAM` resolves to a live Apparel `ENCH` (`ENIT.type == 3`).
+pub fn equipment_resist_normal_weapons_pct(
+    lo: &fnv_esm::LoadOrder,
+    sim: Option<&SimState>,
+    target: FormId,
+) -> f32 {
+    let Some(items) = sim.and_then(|s| s.world.equipment(target)) else {
+        return 0.0;
+    };
+    let mut total = 0.0f32;
+    for item_id in items {
+        let Some((plugin, rec)) = lo.winner(item_id.0) else {
+            continue;
+        };
+        if (&rec.header.sig != b"ARMO" && &rec.header.sig != b"CLOT")
+            || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+        {
+            continue;
+        }
+        let Some(pi) = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin)) else {
+            continue;
+        };
+        let Ok(subs) = rec.subrecords() else {
+            continue;
+        };
+        for s in &subs {
+            if &s.sig == b"ENAM" {
+                if let Some(ench_id) = resolve_winning_enchantment(lo, pi, &s.data, &[3]) {
+                    if let Some((_, erec)) = lo.winner(ench_id.0) {
+                        if let Ok(esubs) = erec.subrecords() {
+                            total += sum_rsnw_efit_magnitude(&esubs);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    total.clamp(0.0, 100.0)
+}
+
+/// Returns `true` when `base` grants full (`>= 100%`) passive `RSNW` (Resist Normal
+/// Weapons) through its winning `CREA`/`NPC_` `SPLO` Ability / `LVSP` records.
+pub fn base_has_resist_normal_weapons(lo: &fnv_esm::LoadOrder, base: FormId) -> bool {
+    base_resist_normal_weapons_pct(lo, base) >= 100.0
+}
+
+/// Checks strictly whether `target` has the runtime ghost flag (`Game::is_ghost`),
+/// kept distinct from Resist Normal Weapons (`RSNW`) magnitude.
+pub fn is_target_ghost(script: Option<&ScriptState>, target: FormId) -> bool {
+    script
+        .and_then(|s| s.rt.as_ref())
+        .is_some_and(|rt| rt.game.is_ghost(target))
+}
+
+/// Aggregates real load-order-resolved `RSNW` (Resist Normal Weapons) percentage (`0..=100`)
+/// for `target` from:
+/// 1. Persisted actor-reference passive Abilities (`OblivionMagicActorEffects::target_resolved_abilities`)
+///    when present, or winning actor (`CREA`/`NPC_`) `SPLO` `SPEL` Abilities & `LVSP` lists
+///    evaluated at the actor's authoritative effective gameplay level (including `PC_LEVEL_MULT`
+///    scaling and `calc_min`/`calc_max` clamping).
+/// 2. Worn `ARMO`/`CLOT` `ENAM` -> winning Apparel `ENCH` records.
+/// 3. Active magic effects (`OblivionMagicActorEffects::target_resist_normal_weapons`).
+pub fn target_resist_normal_weapons_pct(
+    sim: Option<&SimState>,
+    script: Option<&ScriptState>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    actor_effects: Option<&OblivionMagicActorEffects>,
+    target: FormId,
+) -> f32 {
+    let mut total = 0.0f32;
+    if let Some(lo) = lo {
+        if let Some(base) = sim.and_then(|s| s.base_of(target.0)) {
+            let level = resolve_actor_effective_level(script, lo, target, base);
+            let source_fp = actor_passive_ability_source_fingerprint(lo, base, level);
+            if let Some(persisted) = actor_effects
+                .and_then(|ae| ae.target_resolved_abilities.get(&target))
+                .filter(|e| {
+                    e.base_form_id == base
+                        && e.resolved_level == level
+                        && e.source_fingerprint == source_fp
+                })
+            {
+                total += persisted
+                    .abilities
+                    .iter()
+                    .map(|&sid| ability_rsnw_pct(lo, sid))
+                    .sum::<f32>();
+            } else {
+                total += base_resist_normal_weapons_pct_at_level(lo, base, level);
+            }
+        }
+        total += equipment_resist_normal_weapons_pct(lo, sim, target);
+    }
+    if let Some(ae) = actor_effects {
+        total += ae.resist_normal_weapons_pct(target);
+    }
+    total.clamp(0.0, 100.0)
+}
+
+/// Applies distinct ghost immunity and percentage `RSNW` (Resist Normal Weapons) scaling
+/// to physical weapon damage. Returns `(scaled_damage, fully_resisted)`.
+pub fn apply_normal_weapon_defense(
+    damage: f32,
+    is_ghost: bool,
+    resist_normal_pct: f32,
+    material: OblivionWeaponMaterial,
+    weapon_kind: OblivionWeaponKind,
+    hand_to_hand_skill: u8,
+) -> (f32, bool) {
+    if !damage.is_finite() || damage <= 0.0 {
+        return (0.0, false);
+    }
+    if bypasses_resist_normal_weapons(material, weapon_kind, hand_to_hand_skill) {
+        return (damage, false);
+    }
+    let pct = if resist_normal_pct.is_finite() {
+        resist_normal_pct.clamp(0.0, 100.0)
+    } else {
+        0.0
+    };
+    if is_ghost || pct >= 100.0 {
+        (0.0, true)
+    } else {
+        (damage * ((100.0 - pct) / 100.0), false)
+    }
+}
+
+/// Evaluates the live combat normal-weapon defense pipeline for a hit against `target`:
+/// ensures per-reference passive abilities are initialized via the authoritative seeded RNG
+/// cache, queries ghost state and load-order-resolved `RSNW` percentage, and applies
+/// [`apply_normal_weapon_defense`].
+///
+/// Shared by player melee, player projectile, and NPC-vs-NPC projectile combat consumers.
+/// Returns `(scaled_damage, fully_resisted, is_ghost, rsnw_pct)`.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_combat_hit_normal_weapon_defense(
+    sim: Option<&SimState>,
+    mut script: Option<&mut ScriptState>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    mut actor_effects: Option<&mut OblivionMagicActorEffects>,
+    target: FormId,
+    damage: f32,
+    material: OblivionWeaponMaterial,
+    weapon_kind: OblivionWeaponKind,
+    hand_to_hand_skill: u8,
+) -> (f32, bool, bool, f32) {
+    if let (Some(lo_ref), Some(ae)) = (lo, actor_effects.as_deref_mut()) {
+        let _ = ensure_actor_resolved_abilities(sim, script.as_deref_mut(), lo_ref, ae, target);
+    }
+    let target_ghost = is_target_ghost(script.as_deref(), target);
+    let target_rsnw_pct = target_resist_normal_weapons_pct(
+        sim,
+        script.as_deref(),
+        lo,
+        actor_effects.as_deref(),
+        target,
+    );
+    let (scaled_damage, fully_resisted) = apply_normal_weapon_defense(
+        damage,
+        target_ghost,
+        target_rsnw_pct,
+        material,
+        weapon_kind,
+        hand_to_hand_skill,
+    );
+    (scaled_damage, fully_resisted, target_ghost, target_rsnw_pct)
+}
+
+/// Checks if a target actor is ghost-ethereal via `Game::is_ghost` flags
+/// (never from English display-name substrings). Kept distinct from partial `RSNW`.
+#[cfg(test)]
+pub(crate) fn is_target_ethereal(
+    _sim: Option<&SimState>,
+    script: Option<&ScriptState>,
+    target: FormId,
+) -> bool {
+    is_target_ghost(script, target)
+}
+
+/// Checks if a target actor is fully immune to normal weapons via either ghost state
+/// (`Game::is_ghost`) or `>= 100%` load-order-resolved `RSNW` (Ability/`LVSP`/`ENCH`/active).
+pub fn is_target_ethereal_in_load_order(
+    sim: Option<&SimState>,
+    script: Option<&ScriptState>,
+    lo: Option<&fnv_esm::LoadOrder>,
+    target: FormId,
+) -> bool {
+    is_target_ghost(script, target)
+        || target_resist_normal_weapons_pct(sim, script, lo, None, target) >= 100.0
+}
+
+// The movement capsule and the damage volume can overlap. Only the
+// latter is a contact. At point-blank range it can also protrude behind
+// the eye or through a partition, so verify the actor is on this side.
+fn melee_contact_visible(phys: &mut PhysState, origin: [f32; 3], look: Vec3, actor: u32) -> bool {
+    let Some(volume) = phys.world.actor_volume(actor) else { return true };
+    let delta = Vec3::from(volume.center()) - Vec3::from(origin);
+    if volume.dead || delta.truncate().dot(look.truncate()) < 0.0 {
+        return false;
+    }
+    let dist = delta.length();
+    if dist <= 1e-4 { return true; }
+    // The strike ray already resolved the first body (including bystanders).
+    // A second overlapping actor *behind* that contact cannot shield it.
+    // Still reject protruding hit volumes through static partitions.
+    let filter = Filter { no_actors: true, ..Default::default() };
+    phys.ray(origin, (delta / dist).into(), dist, filter).is_none()
+}
+
+/// Dead actors retain a full hit volume for looting. Skip only that
+/// volume, then resolve the next actual contact. Living interveners,
+/// character collision and solid references still stop the swing.
+fn melee_ray(
+    phys: &mut PhysState,
+    origin: [f32; 3],
+    dir: [f32; 3],
+    reach: f32,
+    mut filter: Filter,
+) -> Option<fnv_phys::RayHit> {
+    loop {
+        let hit = phys.ray(origin, dir, reach, filter.clone())?;
+        match hit.owner {
+            Owner::Actor {
+                form_id,
+                layer: fnv_phys::layers::DEAD_BIP,
+                ..
+            } => {
+                filter.exclude.push(fnv_phys::Key::Actor(form_id));
+            }
+            _ => return Some(hit),
+        }
+    }
+}
+
+/// Only present for automated TES4 input. A planned victim may veto a
+/// changed contact on release, but can never manufacture a hit.
+#[derive(Resource, Default)]
+pub struct PilotMeleeIntent {
+    pub current: Option<FormId>,
+    held: Option<FormId>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum PilotStrike {
+    Aim { point: [f32; 3], heading: f32, pitch: f32 },
+    Intercepted(FormId),
+    Approach,
+}
+
+impl OblivionCombatState {
+    pub fn melee_reach(&self) -> f32 {
+        (110.0 * self.weapon_reach_mult).clamp(64.0, 190.0)
+    }
+
+    /// Probe the same finite swing as release. The third-person shoulder
+    /// changes the view only. Neither the origin nor the arc moves with it.
+    pub fn pilot_strike(
+        &self,
+        target: FormId,
+        eye: [f32; 3],
+        phys: &mut PhysState,
+        hitvols: Option<&HitVolumes>,
+        sim: &SimState,
+        script: &ScriptState,
+    ) -> PilotStrike {
+        let game = script.rt.as_ref().map(|rt| &rt.game);
+        if !self.active_weapon_kind().is_melee() || !sim.forms.is_tes4 || target == FormId::PLAYER_REF
+            || !sim.is_actor(target.0) || !sim.present(target.0) || game.is_some_and(|g| g.is_dead(target)) {
+            return PilotStrike::Approach;
+        }
+        let volume = phys.world.actor_volume(target.0);
+        let Some(at) = phys.world.actor_aim_point(target.0).or_else(|| pilot_actor_center(&sim.world, target)) else {
+            return PilotStrike::Approach;
+        };
+        let reach = self.melee_reach();
+        let center = volume.map_or(at, |v| v.center());
+        if Vec3::from(center).truncate().distance(Vec3::from(eye).truncate()) > reach + volume.map_or(0., |v| v.radius) {
+            return PilotStrike::Approach;
+        }
+        let upper = volume.map(|v| [center[0], center[1], v.feet[2] + v.height * 0.8]);
+        let mut result = PilotStrike::Approach;
+        for point in [Some(at), (center != at).then_some(center), upper].into_iter().flatten() {
+            let (heading, pitch) = nvf_play::control::Crosshair::aim_at(None, eye, point);
+            let look = nvf_play::space::look_dir(heading, pitch);
+            if let Some((victim, _)) = detect_melee_target(
+                eye, look, reach, Some(phys), hitvols, Some(&sim.world), game,
+            ) {
+                if victim == target {
+                    return PilotStrike::Aim { point, heading, pitch };
+                }
+                result = PilotStrike::Intercepted(victim);
+            }
+        }
+        result
+    }
 }
 
 /// Sweeps a 3-ray horizontal melee arc (center, -14°, +14°) via `PhysState::ray`
-/// plus line-of-sight occluded close-range living actor fallback to find the
+/// plus a line-of-sight checked fallback cone against live actors to find the
 /// nearest struck actor without hitting through walls (`C2`, `P1-11`).
 pub(crate) fn detect_melee_target(
     origin: [f32; 3],
@@ -1443,6 +2439,9 @@ pub(crate) fn detect_melee_target(
     sim: Option<&fnv_sim::World<'_>>,
     game: Option<&fnv_game::Game<'_>>,
 ) -> Option<(FormId, [f32; 3])> {
+    let mount = game.and_then(nvf_play::activate::mounted_oblivion_horse_id);
+    let look = Vec3::from(look_dir).try_normalize()?;
+    if !reach.is_finite() || reach <= 0.0 { return None; }
     if let Some(phys_st) = phys.as_deref_mut() {
         let yaw_offsets = [0.0f32, -0.24, 0.24];
         let mut best: Option<(f32, FormId, [f32; 3])> = None;
@@ -1455,10 +2454,13 @@ pub(crate) fn detect_melee_target(
             ];
             let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-5);
             let unit = [dir[0] / len, dir[1] / len, dir[2] / len];
-            if let Some(hit) = phys_st.ray(origin, unit, reach, Filter::default()) {
+            if let Some(hit) =
+                melee_ray(phys_st, origin, unit, reach, crate::riding::attack_filter(mount))
+            {
                 if let Owner::Actor { form_id, .. } = hit.owner {
                     if form_id != FormId::PLAYER_REF.0
                         && best.is_none_or(|(d, _, _)| hit.distance < d)
+                        && melee_contact_visible(phys_st, origin, look, form_id)
                     {
                         best = Some((hit.distance, FormId(form_id), hit.point));
                     }
@@ -1484,38 +2486,79 @@ pub(crate) fn detect_melee_target(
     });
     let mut best = None;
     // A placed attacker can start combat before either its render mesh or
-    // its physics body arrives. Only consider active same-cell combatants.
-    let attackers = sim.into_iter().flat_map(|w| {
+    // its physics body arrives. Walk only active combat awareness entries
+    // inside the player's current interior or loaded exterior cells, reusing
+    // the shared `nvf_play::sim::actor_ref` classifier (zero full-world scan).
+    let attackers = sim.zip(game).into_iter().flat_map(|(w, g)| {
         let cell = w.peek(FormId::PLAYER_REF).and_then(|s| s.cell);
-        cell.and_then(|c| w.placed.by_cell.get(&c)).into_iter().flatten().filter_map(move |&id| {
-            let r = w.placed.get(id)?;
-            if !matches!(&r.sig, b"ACHR" | b"ACRE")
-                || !game.is_some_and(|g| g.awareness.state(id) == fnv_game::awareness::State::Combat)
-                || !w.is_enabled(id).unwrap_or(false) {
+        let player_world = cell.and_then(|c| w.placed.world_of(c));
+        let loaded_cells = &g.loaded_cells;
+        g.awareness.actors.iter().filter_map(move |(&id, aw)| {
+            if aw.state != fnv_game::awareness::State::Combat {
                 return None;
             }
-            let at = match w.peek(id) {
-                Some(st) if st.deleted() || st.cell != cell => return None,
-                Some(st) => st.pos,
-                None => r.pos,
+            let r = w.placed.get(id)?;
+            if !nvf_play::sim::actor_ref(Some(r.sig), w.forms.sig(r.base))
+                || !w.is_enabled(id).unwrap_or(false)
+            {
+                return None;
+            }
+            let (actor_cell, at) = match w.peek(id) {
+                Some(st) if st.deleted() => return None,
+                Some(st) => (st.cell.or(r.cell), st.pos),
+                None => (r.cell, r.pos),
             };
-            Some((id.0,at))
+            let in_loaded_space = match (cell, player_world) {
+                (Some(c), None) => actor_cell == Some(c),
+                (Some(_), Some(pw)) => actor_cell.is_some_and(|ac| {
+                    w.placed.world_of(ac) == Some(pw)
+                        && (loaded_cells.is_empty() || loaded_cells.contains(&ac))
+                }),
+                (None, _) => false,
+            };
+            in_loaded_space.then_some((id.0, at))
         })
     });
     for (fid, feet) in drawn.chain(created).chain(attackers) {
         let id = FormId(fid);
-        if id == FormId::PLAYER_REF || game.is_some_and(|g| g.is_dead(id)) { continue; }
-        let center = [feet[0], feet[1], feet[2] + 64.0];
+        if id == FormId::PLAYER_REF || mount == Some(fid) || game.is_some_and(|g| g.is_dead(id)) { continue; }
+        let half_height = phys
+            .as_deref()
+            .and_then(|p| p.actor_heights.get(&fid).copied())
+            .filter(|h| h.is_finite() && *h > 4.0)
+            .map_or(64.0, |h| (h * 0.5).clamp(16.0, 64.0));
+        let volume = phys.as_deref().and_then(|p| p.world.actor_volume(fid));
+        let center = volume.map_or([feet[0], feet[1], feet[2] + half_height], |v| v.center());
         let to = Vec3::from(center) - Vec3::from(origin);
         let dist = to.length();
-        if dist > reach || dist <= 1e-4 || !dist.is_finite() { continue; }
-        let unit = to / dist;
-        if unit.dot(look_dir.into()) < 0.65 || best.is_some_and(|(d,_,_)| d <= dist) { continue; }
-        let blocked = phys.as_deref_mut().is_some_and(|p| {
-            p.ray(origin, unit.into(), dist, Filter::default())
-                .is_some_and(|hit| !matches!(hit.owner, Owner::Actor { form_id, .. } if form_id == fid))
-        });
-        if !blocked { best = Some((dist,id,center)); }
+        // Broad phase only. A short weapon can touch a capsule without
+        // reaching its center, especially under third-person shoulder aim.
+        let bound = volume.map_or(0., |v| v.radius.max(v.height * 0.5));
+        if !dist.is_finite() || dist > reach + bound || (volume.is_none() && dist <= 1e-4)
+            || to.truncate().dot(look.truncate()) < 0.
+        {
+            continue;
+        }
+        let unit = to.try_normalize().unwrap_or(look);
+        if unit.dot(look) < 0.65 { continue; }
+        let mut contact = (dist, center);
+        if let Some(p) = phys.as_deref_mut() {
+            let mut filter = crate::riding::attack_filter(mount);
+            filter.exclude.push(fnv_phys::Key::Character(fid));
+            if let Some(hit) =
+                melee_ray(p, origin, unit.into(), reach.min(dist.max(1e-4)), filter)
+            {
+                if !matches!(hit.owner, Owner::Actor { form_id, .. } if form_id == fid)
+                    || !melee_contact_visible(p, origin, look, fid)
+                {
+                    continue;
+                }
+                contact = (hit.distance, hit.point);
+            }
+        }
+        if contact.0 <= reach && best.is_none_or(|(d, _, _)| contact.0 < d) {
+            best = Some((contact.0, id, contact.1));
+        }
     }
     best.map(|(_,id,point)| (id,point))
 }
@@ -1570,7 +2613,14 @@ fn step_oblivion_player_combat(
     time: Res<Time>,
     mut state: ResMut<OblivionCombatState>,
     (control, player, intent): (Option<Res<PlayerControl>>, Option<Res<Player>>, Option<Res<MoveIntent>>),
-    (mut phys, hitvols, mut sim, mut script): (Option<ResMut<PhysState>>, Option<Res<HitVolumes>>, Option<ResMut<SimState>>, Option<ResMut<ScriptState>>),
+    mut pilot: Option<ResMut<PilotMeleeIntent>>,
+    (mut phys, hitvols, mut sim, mut script, play_world): (
+        Option<ResMut<PhysState>>,
+        Option<Res<HitVolumes>>,
+        Option<ResMut<SimState>>,
+        Option<ResMut<ScriptState>>,
+        Option<Res<PlayWorld>>,
+    ),
     (mut magic, mut actor_effects): (Option<ResMut<OblivionMagicRuntime>>, Option<ResMut<OblivionMagicActorEffects>>),
     (mut stats, mut feedback, mut hud): (Option<ResMut<CombatStats>>, Option<ResMut<HitFeedback>>, Option<ResMut<HudMessage>>),
     (mut arrows, mut arrow_spawns): (ResMut<OblivionActiveArrows>, MessageWriter<OblivionArrowSpawnRequest>),
@@ -1614,7 +2664,7 @@ fn step_oblivion_player_combat(
         let slot = if control.weapon_out { CombatAnimSlot::Equip } else { CombatAnimSlot::Unequip };
         let clip_path = combat_anim_path(perspective, kind, slot, control.sneak);
         state.active_anim_clip = Some(clip_path);
-        anims.write(OblivionAnimRequest { perspective, clip_path, looping: false });
+        anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: false });
         sfx.write(OblivionCombatSfxRequest {
             path: if control.weapon_out {
                 weapon_draw_sfx(kind, enchanted)
@@ -1644,14 +2694,8 @@ fn step_oblivion_player_combat(
     state.was_trigger = control.trigger;
 
     let paralyzed = magic.as_deref().is_some_and(|m| m.state.paralyzed);
-    let is_riding = script
-        .as_deref()
-        .and_then(|s| s.rt.as_ref())
-        .is_some_and(|rt| {
-            rt.game.oblivion_scripts.riding_horse || rt.game.other.drivables.horses.mounted.is_some()
-        });
     let swimming_bow = kind == OblivionWeaponKind::Bow && phys.as_deref().and_then(|p| p.player.as_ref()).is_some_and(|ch| ch.swimming);
-    if swimming_bow || !control.weapon_out || state.fatigue_collapse.blocks_actions() || paralyzed || is_riding {
+    if swimming_bow || !control.weapon_out || state.fatigue_collapse.blocks_actions() || paralyzed {
         state.blocking = false;
         state.bow_draw_secs = None;
         state.attack_hold_secs = None;
@@ -1676,11 +2720,11 @@ fn step_oblivion_player_combat(
             };
         }
         state.active_anim_clip = Some(clip_path);
-        anims.write(OblivionAnimRequest { perspective, clip_path, looping: true });
+        anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: true });
     }
     if state.blocking && trigger_just_pressed && state.shield_is_active_for_combat() {
         if let Some((clip_path, bash_sfx)) = state.try_shield_bash(perspective) {
-            anims.write(OblivionAnimRequest { perspective, clip_path, looping: false });
+            anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: false });
             sfx.write(OblivionCombatSfxRequest { path: bash_sfx, at: None, tag: "shield_bash" });
             sparks.write(OblivionShieldSparkRequest {
                 at: player.eye(),
@@ -1696,7 +2740,7 @@ fn step_oblivion_player_combat(
         if trigger_just_pressed {
             let clip_path = combat_anim_path(perspective, OblivionWeaponKind::Staff, CombatAnimSlot::AttackRight, control.sneak);
             state.active_anim_clip = Some(clip_path);
-            anims.write(OblivionAnimRequest { perspective, clip_path, looping: false });
+            anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: false });
             staff_casts.write(OblivionStaffCastRequest {
                 origin: player.eye(),
                 look_dir: player.look_dir(),
@@ -1720,6 +2764,7 @@ fn step_oblivion_player_combat(
                 );
                 state.active_anim_clip = Some(draw_clip);
                 anims.write(OblivionAnimRequest {
+                    weapon_kind: Some(kind),
                     perspective,
                     clip_path: draw_clip,
                     looping: false,
@@ -1852,7 +2897,7 @@ fn step_oblivion_player_combat(
                 arrow_spawns.write(req);
                 let clip_path = combat_anim_path(perspective, OblivionWeaponKind::Bow, CombatAnimSlot::Idle, control.sneak);
                 state.active_anim_clip = Some(clip_path);
-                anims.write(OblivionAnimRequest { perspective, clip_path, looping: true });
+                anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: true });
                 sfx.write(OblivionCombatSfxRequest { path: bow_release_sfx(), at: Some(origin), tag: "bow_release" });
                 if poison.is_some() {
                     sfx.write(OblivionCombatSfxRequest { path: poison_hit_sfx(), at: Some(origin), tag: "poison_bow" });
@@ -1870,6 +2915,9 @@ fn step_oblivion_player_combat(
     }
     if control.trigger {
         if state.attack_hold_secs.is_none() {
+            if let Some(input) = pilot.as_mut() {
+                input.held = input.current;
+            }
             state.attack_hold_secs = Some(0.0);
             state.attack_dir = intent.as_deref().map_or(PowerDir::Stand, power_dir_from_intent);
         }
@@ -1882,7 +2930,7 @@ fn step_oblivion_player_combat(
         let airborne = phys
             .as_deref()
             .and_then(|p| p.player.as_ref())
-            .is_some_and(|ch| !ch.grounded);
+            .is_some_and(|ch| !ch.grounded && !ch.swimming);
         if airborne && !can_midair_attack(state.skills.acrobatics, power.is_some()) {
             return;
         }
@@ -1900,11 +2948,11 @@ fn step_oblivion_player_combat(
         {
             ch.fatigue = state.fatigue;
         }
-        anims.write(OblivionAnimRequest { perspective, clip_path: swing.clip_path, looping: false });
+        anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path: swing.clip_path, looping: false });
         sfx.write(OblivionCombatSfxRequest { path: swing.swish_sfx, at: None, tag: "melee_swish" });
 
         // C2: Real melee arc/ray hit detection against live world actors!
-        let reach = (110.0 * state.weapon_reach_mult).clamp(64.0, 190.0);
+        let reach = state.melee_reach();
         if let Some((target_fid, hit_pos)) = detect_melee_target(
             player.eye(),
             player.look_dir(),
@@ -1914,31 +2962,63 @@ fn step_oblivion_player_combat(
             sim.as_deref().map(|s| &s.world),
             script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game),
         ) {
-            let target_ethereal = is_target_ethereal(sim.as_deref(), script.as_deref(), target_fid);
+            // A trigger-up also releases a cancelled approach. If the pilot
+            // lost its line or another actor stepped into the arc, whiff.
+            if let Some(expected) = pilot.as_ref().and_then(|input| input.held) {
+                if pilot.as_ref().and_then(|input| input.current) != Some(expected)
+                    || target_fid != expected
+                    || sim.as_deref().is_none_or(|s| !s.present(expected.0))
+                    || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_dead(expected))
+                {
+                    return;
+                }
+            }
+            let lo_ref = play_world.as_deref().map(|pw| pw.0.lo);
             let perk_roll = (f32::from(state.swing_variant) * 0.137).fract();
             let weapon_id = state.weapon.as_ref().map(|w| w.form_id);
-            let is_bound = state
+            let weapon_material = state
                 .weapon
                 .as_ref()
-                .is_some_and(|w| matches!(w.material, OblivionWeaponMaterial::Bound));
-            let is_silver_daedric = state.weapon.as_ref().is_some_and(|w| {
-                matches!(
-                    w.material,
-                    OblivionWeaponMaterial::Silver
-                        | OblivionWeaponMaterial::Daedric
-                        | OblivionWeaponMaterial::Magic
-                )
-            });
+                .map_or(OblivionWeaponMaterial::Normal, |w| w.material);
+            let is_bound = matches!(weapon_material, OblivionWeaponMaterial::Bound);
+            let is_silver_daedric = matches!(
+                weapon_material,
+                OblivionWeaponMaterial::Silver
+                    | OblivionWeaponMaterial::Daedric
+                    | OblivionWeaponMaterial::Magic
+            );
+
+            // Populate per-reference passive abilities once via the live combat defense path.
+            let (_, _, target_ghost, target_rsnw_pct) = resolve_combat_hit_normal_weapon_defense(
+                sim.as_deref(),
+                script.as_deref_mut(),
+                lo_ref,
+                actor_effects.as_deref_mut(),
+                target_fid,
+                0.0,
+                weapon_material,
+                kind,
+                state.skills.hand_to_hand,
+            );
+            let target_full_normal_immune = target_ghost || target_rsnw_pct >= 100.0;
 
             let hit_res = state.confirm_melee_hit(
                 perspective,
                 control.sneak,
                 power,
                 true,
-                target_ethereal,
+                target_full_normal_immune,
                 perk_roll,
             );
-            if hit_res.resisted_ethereal {
+            let (after_rsnw_dmg, fully_resisted) = apply_normal_weapon_defense(
+                hit_res.health_damage,
+                target_ghost,
+                target_rsnw_pct,
+                weapon_material,
+                kind,
+                state.skills.hand_to_hand,
+            );
+            if hit_res.resisted_ethereal || fully_resisted {
                 if let Some(h) = hud.as_deref_mut() {
                     h.show("Your weapon has no effect!".to_string());
                 }
@@ -1976,80 +3056,10 @@ fn step_oblivion_player_combat(
                     }
                 }
             }
-            // P1-19 / P1-12: Mehrunes' Razor Luck-scaled banish roll on Razor strike
-            // (checks all DLCMehrunesRazor.esp leveled tiers, both extra & base essential flags,
-            // immune/ethereal/Oblivion-creature targets, and uses an advancing RNG roll).
-            let mut razor_banished = false;
-            if let (Some(wid), Some(sc)) = (weapon_id, script.as_deref_mut()) {
-                let base_opt = sim.as_deref().and_then(|s| s.base_of(target_fid.0));
-                let target_name_immune = base_opt
-                    .and_then(|b| sim.as_deref()?.forms.get(b))
-                    .is_some_and(|f| {
-                        let el = f.edid.as_deref().unwrap_or("").to_ascii_lowercase();
-                        let nl = f.name.as_deref().unwrap_or("").to_ascii_lowercase();
-                        el.contains("mehrunes")
-                            || el.contains("dagon")
-                            || el.contains("oblivion")
-                            || nl.contains("mehrunes dagon")
-                    });
-                let weapon_is_razor_edid = sim
-                    .as_deref()
-                    .and_then(|s| s.forms.get(wid))
-                    .is_some_and(|f| {
-                        let el = f.edid.as_deref().unwrap_or("").to_ascii_lowercase();
-                        let nl = f.name.as_deref().unwrap_or("").to_ascii_lowercase();
-                        el.contains("mehrunesrazor")
-                            || el.contains("mehrunes_razor")
-                            || nl.contains("mehrunes' razor")
-                    });
-                if let Some(rt) = sc.rt.as_mut() {
-                    let is_razor = fnv_game::oblivion_dlc::dlc_mod_index(
-                        rt.game.data,
-                        fnv_game::oblivion_dlc::PLUGIN_MEHRUNES_RAZOR,
-                    )
-                    .is_some_and(|mi| {
-                        let same_mod = (wid.0 >> 24) as u8 == mi;
-                        let exact_base =
-                            wid == fnv_game::oblivion_dlc::WEAP_MEHRUNES_RAZOR_01.with_mod_index(mi);
-                        exact_base || (same_mod && weapon_is_razor_edid)
-                    });
-                    if is_razor && !target_ethereal {
-                        let actor_def = base_opt.and_then(|b| rt.game.data.actors.get(&b));
-                        let base_essential = actor_def.is_some_and(|d| d.essential);
-                        let is_essential = rt
-                            .game
-                            .extra
-                            .get(&target_fid)
-                            .and_then(|e| e.essential)
-                            .unwrap_or(base_essential);
-                        let is_daedra_type =
-                            actor_def.is_some_and(|d| d.creature_type == Some(1));
-                        let is_creature_immune = is_daedra_type || target_name_immune;
-                        let luck = state.luck;
-                        let roll = if let Ok(dur) =
-                            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)
-                        {
-                            let seed = dur.subsec_nanos()
-                                ^ (u32::from(state.swing_variant).wrapping_mul(0x9E37_79B9))
-                                ^ target_fid.0.rotate_left(11);
-                            ((seed ^ (seed >> 16)) % 10_000) as f32 / 100.0
-                        } else {
-                            ((u32::from(state.swing_variant).wrapping_mul(2654435761)) % 10_000)
-                                as f32
-                                / 100.0
-                        };
-                        razor_banished = fnv_game::oblivion_quests_dlc::dispatch_mehrunes_razor_strike(
-                            &mut rt.game,
-                            is_essential,
-                            is_creature_immune,
-                            luck,
-                            roll,
-                        );
-                    }
-                }
-            }
 
             // Deliver authoritative damage scaled by live GMST difficulty multiplier (`P1-11`).
+            // Weapon-specific strike effects (including scripted enchantments) execute strictly
+            // through the generic enchantment / `SEFF` hit path below — never by FormID switch.
             let slider = crate::oblivion_magic::live_difficulty_slider();
             let diff_mult = difficulty_damage_mult_with_gmst(
                 slider,
@@ -2058,11 +3068,7 @@ fn step_oblivion_player_combat(
                 state.difficulty_damage_mult,
             );
             let mut target_died = false;
-            let hit_damage = if razor_banished {
-                100_000.0
-            } else {
-                hit_res.health_damage * diff_mult
-            };
+            let hit_damage = after_rsnw_dmg * diff_mult;
             if hit_damage > 0.0 {
                 if let (Some(sim_st), Some(st), Some(fb)) =
                     (sim.as_deref_mut(), stats.as_deref_mut(), feedback.as_deref_mut())
@@ -2110,14 +3116,20 @@ fn step_oblivion_player_combat(
                 } else {
                     (SoulLevel::None, false)
                 };
-                let mut target_snap = build_target_effect_snapshot_with_effects(
+                let mut target_snap = build_target_effect_snapshot_with_load_order(
                     target_fid,
                     sim.as_deref(),
                     script.as_deref(),
+                    play_world.as_deref().map(|pw| pw.0.lo),
                     actor_effects.as_deref(),
                 );
-                target_snap.is_ghost |= target_ethereal;
+                target_snap.is_ghost |= target_ghost;
                 target_snap.soul_trapped = consumed_trap;
+                let ench_source_id = m
+                    .equipped_weapon_enchant
+                    .as_ref()
+                    .map(|e| e.enchantment.form_id)
+                    .or(weapon_id);
                 let strike_m = on_weapon_strike_magic(
                     m,
                     &target_snap,
@@ -2170,7 +3182,28 @@ fn step_oblivion_player_combat(
                                 }
                             }
                         }
-                        for o in &strike_m.enchantment_outcomes {
+                        for (idx, o) in strike_m.enchantment_outcomes.iter().enumerate() {
+                            if o.script_effect_pending {
+                                if let Some(src_id) = ench_source_id {
+                                    let eff_idx = o.script_effect_index.unwrap_or(idx);
+                                    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                                        crate::oblivion_magic::dispatch_tes4_script_effect(
+                                            &mut rt.game,
+                                            src_id,
+                                            eff_idx,
+                                            Some(FormId::PLAYER_REF),
+                                            target_fid,
+                                        );
+                                    } else {
+                                        ae.pending_script_effects.push((
+                                            src_id,
+                                            eff_idx,
+                                            Some(FormId::PLAYER_REF),
+                                            target_fid,
+                                        ));
+                                    }
+                                }
+                            }
                             let per_sec = (-o.target_health_delta).max(0.0) * diff_mult;
                             let rem = (o.duration_secs - 1.0).max(0.0);
                             if per_sec > 0.0 && rem > 1e-4 {
@@ -2255,10 +3288,11 @@ fn step_oblivion_arrows(
         Option<Res<OblivionMagicRuntime>>,
         Option<ResMut<OblivionMagicActorEffects>>,
     ),
-    (mut phys, mut sim, mut script): (
+    (mut phys, mut sim, mut script, play_world): (
         Option<ResMut<PhysState>>,
         Option<ResMut<SimState>>,
         Option<ResMut<ScriptState>>,
+        Option<Res<PlayWorld>>,
     ),
     (mut stats, mut feedback, mut hud, mut fire_stats): (
         Option<ResMut<CombatStats>>,
@@ -2304,6 +3338,7 @@ fn step_oblivion_arrows(
                     seg_len,
                     arrow.shooter,
                     arrow.sure,
+                    (arrow.shooter == FormId::PLAYER_REF).then(|| crate::riding::mounted(script.as_deref())).flatten().map(|id| id.0),
                 )
             })
         } else {
@@ -2321,13 +3356,15 @@ fn step_oblivion_arrows(
                 _ => None,
             };
             if arrow.shooter != FormId::PLAYER_REF {
-                crate::oblivion_actor_fire::resolve_npc_arrow_impact(
+                if let Some(placed) = crate::oblivion_actor_fire::resolve_npc_arrow_impact(
                     &arrow,
                     hit.point,
                     hit_actor,
                     &mut state,
                     sim.as_deref_mut(),
                     script.as_deref_mut(),
+                    play_world.as_deref().map(|pw| pw.0.lo),
+                    actor_effects.as_deref_mut(),
                     stats.as_deref_mut(),
                     feedback.as_deref_mut(),
                     hud.as_deref_mut(),
@@ -2337,7 +3374,9 @@ fn step_oblivion_arrows(
                     &mut impacts,
                     &mut sfx,
                     &mut sparks,
-                );
+                ) {
+                    ref_changed.write(nvf_play::RefChanged::new(placed.0));
+                }
                 continue;
             }
             // GAP-02 / P1-12: Arrow sneak multiplier is evaluated strictly at IMPACT time!
@@ -2363,10 +3402,14 @@ fn step_oblivion_arrows(
             let mut final_damage = outcome.damage * diff_mult;
             if let Some(target_u32) = hit_actor {
                 let target_fid = FormId(target_u32);
-                let target_ethereal = is_target_ethereal(sim.as_deref(), script.as_deref(), target_fid);
-                let (after_ghost, resisted) = apply_resist_normal_weapons(
+                let lo_ref = play_world.as_deref().map(|pw| pw.0.lo);
+                let (after_ghost, resisted, _, _) = resolve_combat_hit_normal_weapon_defense(
+                    sim.as_deref(),
+                    script.as_deref_mut(),
+                    lo_ref,
+                    actor_effects.as_deref_mut(),
+                    target_fid,
                     final_damage,
-                    target_ethereal,
                     arrow.material,
                     OblivionWeaponKind::Bow,
                     state.skills.hand_to_hand,
@@ -2402,10 +3445,6 @@ fn step_oblivion_arrows(
                                 false,
                                 None,
                             );
-                            // GAP-06: 50% recoverable non-enchanted arrows added to target inventory for looting!
-                            if outcome.recoverable {
-                                let _ = sim_st.world.add_item(target_fid, arrow.ammo_id, 1);
-                            }
                         }
                         if let Some(ch) = script
                             .as_deref_mut()
@@ -2424,10 +3463,11 @@ fn step_oblivion_arrows(
                                     .as_deref()
                                     .map(|m| m.actor.clone())
                                     .unwrap_or_default();
-                                let target_snap = build_target_effect_snapshot_with_effects(
+                                let target_snap = build_target_effect_snapshot_with_load_order(
                                     target_fid,
                                     sim.as_deref(),
                                     script.as_deref(),
+                                    play_world.as_deref().map(|pw| pw.0.lo),
                                     actor_effects.as_deref(),
                                 );
                                 let mut poison_hp = 0.0f32;
@@ -2529,14 +3569,15 @@ fn step_oblivion_arrows(
                 }
             }
 
-            let placed_ref = if hit_actor.is_none() && !arrow.arrow_enchanted {
+            let placed_ref = if (hit_actor.is_none() || outcome.recoverable) && !arrow.arrow_enchanted && arrow.ammo_id.0 != 0 {
                 sim.as_deref_mut().and_then(|sim_st| {
-                    let placed = place_lodged_world_arrow(
+                    let placed = lodge_ammo(
                         &mut sim_st.world,
                         arrow.shooter,
                         arrow.ammo_id,
                         hit.point,
                         arrow.vel,
+                        hit_actor,
                     )?;
                     ref_changed.write(nvf_play::RefChanged::new(placed.0));
                     Some(placed)
@@ -2546,6 +3587,7 @@ fn step_oblivion_arrows(
             };
 
             impacts.write(OblivionArrowImpact {
+                velocity: arrow.vel,
                 target: hit_actor,
                 position: hit.point,
                 damage: final_damage,
@@ -2577,6 +3619,7 @@ fn step_oblivion_arrows(
                 recovery_roll: 0.25,
             });
             impacts.write(OblivionArrowImpact {
+                velocity: arrow.vel,
                 target: None,
                 position: arrow.pos,
                 damage: outcome.damage,
@@ -2631,13 +3674,30 @@ pub(crate) fn equip_silver(world: &mut fnv_sim::World<'_>, supply: bool) -> bool
 
 pub fn pilot_attack_reach(
     sim: &mut SimState,
-    script: &ScriptState,
+    script: &mut ScriptState,
+    lo: Option<&fnv_esm::LoadOrder>,
+    mut actor_effects: Option<&mut OblivionMagicActorEffects>,
     target: FormId,
     supply: bool,
     no_damage: bool,
 ) -> f32 {
-    // The ordinary pilot damage window also catches localized creature names.
-    if no_damage || is_target_ethereal(Some(sim), Some(script), target) {
+    // Use the SAME authoritative per-reference seeded-RNG ability resolution path as live
+    // melee and projectile combat so pilot evaluation and first hit always agree on the
+    // exact same resolved spell set.
+    if let (Some(lo_ref), Some(ae)) = (lo, actor_effects.as_deref_mut()) {
+        let _ = ensure_actor_resolved_abilities(Some(sim), Some(script), lo_ref, ae, target);
+    }
+    // Check both ghost state and resolved normal-weapon resistance (Ability/LVSP/ENCH/active).
+    let needs_magic_weapon = no_damage
+        || is_target_ghost(Some(script), target)
+        || target_resist_normal_weapons_pct(
+            Some(sim),
+            Some(script),
+            lo,
+            actor_effects.as_deref(),
+            target,
+        ) >= 100.0;
+    if needs_magic_weapon {
         equip_silver(&mut sim.world, supply);
     }
     pilot_melee_reach(&mut sim.world, supply)
@@ -2674,7 +3734,7 @@ pub fn pilot_actor_center(world: &fnv_sim::World<'_>, target: FormId) -> Option<
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -2727,6 +3787,11 @@ mod tests {
         assert_eq!(st.armor_classes_for_spell_effectiveness(), (false, false));
 
         assert!(st.equip_weapon(make_w(OblivionWeaponKind::Bow)).is_none());
+        st.bow_draw_secs = Some(0.6);
+        st.sync_weapon(Some(make_w(OblivionWeaponKind::Bow)));
+        assert_eq!(st.bow_draw_secs,Some(0.6));
+        st.sync_weapon(Some(make_w(OblivionWeaponKind::Staff)));
+        assert_eq!(st.bow_draw_secs,None);
         assert!(st.shield.is_some());
         assert!(!st.shield_is_active_for_combat());
         assert_eq!(st.current_armor_rating(), 0.0);
@@ -2905,8 +3970,7 @@ mod tests {
         assert!(st.movement_blocked());
     }
 
-    #[test]
-    fn shield_bash_fires_once_per_trigger_press() {
+    fn player_combat_app() -> App {
         let mut app = App::new();
         app.init_resource::<Time>();
         app.add_message::<OblivionArrowSpawnRequest>();
@@ -2964,6 +4028,81 @@ mod tests {
         });
         app.add_systems(Update, step_oblivion_player_combat);
 
+        app
+    }
+
+    pub(crate) fn melee_app(armed: bool, grounded: bool, swimming: bool, target: FormId) -> App {
+        let mut app = player_combat_app();
+        let mut physics = PhysState::default();
+        let mut world = fnv_phys::PhysWorld::new(Default::default());
+        let mut ch = world.add_character(FormId::PLAYER_REF.0, Default::default(), [0.; 3]);
+        ch.grounded = grounded;
+        ch.swimming = swimming;
+        physics.player = Some(ch);
+        physics.world = nvf_play::phys::deferred::DeferredWorld::new(world);
+        physics.actor_heights.insert(target.0, 32.);
+        app.insert_resource(physics);
+        let mut volumes = HitVolumes::default();
+        volumes.living.push((target.0, [0., 55., 49.]));
+        app.insert_resource(volumes);
+        let mut state = app.world_mut().resource_mut::<OblivionCombatState>();
+        state.skills.acrobatics = 5;
+        if !armed { state.weapon = None; }
+        app.world_mut().resource_mut::<Player>().pitch = -std::f32::consts::FRAC_PI_4;
+        app.world_mut().resource_mut::<PlayerControl>().aiming = false;
+        app
+    }
+
+    pub(crate) fn swing(app: &mut App) {
+        app.update();
+        app.world_mut().resource_mut::<PlayerControl>().trigger = false;
+        app.update();
+    }
+
+    #[test]
+    fn t25_swimming_melee_is_not_an_acrobatics_jump() {
+        for armed in [false, true] {
+            for (grounded, swimming, expected) in [(false, false, 0), (false, true, 1), (true, false, 1)] {
+                let mut app = melee_app(armed, grounded, swimming, FormId(801));
+                swing(&mut app);
+                let sounds = app.world().resource::<Messages<OblivionCombatSfxRequest>>();
+                let hits = sounds.get_cursor().read(sounds).filter(|s| s.tag == "melee_hit").count();
+                assert_eq!(hits, expected, "armed={armed}, grounded={grounded}, swimming={swimming}");
+            }
+        }
+    }
+
+    #[test]
+    fn t25_installed_swimming_hit_damages_creature() {
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let plugin = fnv_esm::Plugin::open(&std::path::Path::new(&root).join("Data/Oblivion.esm")).unwrap();
+        let mut script = ScriptState::over_plugins(&[plugin]);
+        let g = &mut script.rt.as_mut().unwrap().game;
+        g.new_game();
+        let target = g.world.placed.by_edid("SQ09SlaughterfishTarget01").unwrap();
+        let cell = g.cell_of(target).unwrap();
+        g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(cell);
+        g.set_loaded([cell].into_iter().collect());
+        let before = g.health_now_and_full(target).0;
+        let forms = g.world.forms;
+        let refs = g.world.placed;
+        let world = std::mem::replace(&mut g.world, fnv_sim::World::new(forms, refs, Default::default()));
+        let mut app = melee_app(false, false, true, target);
+        app.insert_resource(nvf_play::sim::SimState { forms, refs, world });
+        app.insert_resource(script);
+        app.init_resource::<CombatStats>();
+        app.init_resource::<HitFeedback>();
+        swing(&mut app);
+        let mut script = app.world_mut().remove_resource::<ScriptState>().unwrap();
+        let mut sim = app.world_mut().resource_mut::<nvf_play::sim::SimState>();
+        let after = nvf_play::script::with_world(script.rt.as_mut().unwrap(), &mut sim,
+            |rt| rt.game.health_now_and_full(target).0);
+        assert!(after < before, "expected a damaging strike, health {before} -> {after}");
+    }
+
+    #[test]
+    fn shield_bash_fires_once_per_trigger_press() {
+        let mut app = player_combat_app();
         // Hold Block + Attack across 3 consecutive frames: only 1 bash must emit.
         let mut cursor = app.world().resource::<Messages<OblivionShieldSparkRequest>>().get_cursor();
         let mut held_sparks = 0usize;

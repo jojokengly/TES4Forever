@@ -69,7 +69,7 @@ use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerD
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, BufferUsages, Extent3d, RenderPipelineDescriptor, ShaderType, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
+use bevy::render::render_resource::{AsBindGroup, BufferUsages, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
@@ -114,49 +114,9 @@ pub(crate) fn add_update_systems(app: &mut App) {
     );
 }
 
-#[derive(Clone, Copy, Debug, Default, ShaderType)]
-pub struct WaterParams {
-    pub shallow: Vec4,
-    pub deep: Vec4,
-    pub reflection: Vec4,
-    pub sky_upper: Vec4,
-    pub sky_horizon: Vec4,
-    pub above_fog: Vec4,
-    pub under_fog: Vec4,
-    pub surface: Vec4,
-    pub layers: [Vec4; 3],
-    /// Bevy y of the plane the reflection texture shows, and 1 when it is in use.
-    pub reflection_plane: Vec4,
-    /// Ripple grid: game x, y of its corner, units per cell, height scale (0: none).
-    pub ripple: Vec4,
-    /// Shore fade: the depth falloff's start and end in units of water crossed, and 1
-    /// when the type has one (`fnv_world::sky::Water::edge_falloff`).
-    pub edge: Vec4,
-    /// Visibility probe: Bevy y of the plane, whether to count it, and the two 16-bit
-    /// halves of the probe generation (`crate::reflection`, #1060).
-    pub seen_plane: Vec4,
-    /// Direction toward the outdoor sun (Bevy axes) and daylight strength.
-    pub water_sun: Vec4,
-    /// Where the reflection texture holds a point: the clip-from-world matrix the mirror
-    /// camera was placed by (the main camera's, without temporal jitter), used for the
-    /// lookup in place of the drawing camera's own while `reflection_plane.w` is 1
-    /// (`crate::reflection::reflection_lookup`, #5071). Identity while unused.
-    pub reflection_clip_from_world: Mat4,
-    shot_rings: [ShotRingUniform; MAX_SHOT_RINGS],
-}
+pub use nvf_shader_types::WaterParams;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-struct ShotRingUniform {
-    /// Game x/y, surface height, and wrapped shader start time plus one. Empty slots are zero.
-    point_time: Vec4,
-    /// Unit projectile direction projected onto the surface, or the axis of a blast's fallout.
-    travel: Vec2,
-    receiver: u32,
-    /// 0 for a bullet, 1 for a heavy projectile crossing, 2 for a blast.
-    kind: u32,
-    /// Horizontal spread and vertical strength of a blast, relative to the authored column.
-    blast_scale: Vec2,
-}
+use nvf_shader_types::ShotRingUniform;
 
 #[derive(Asset, TypePath, AsBindGroup, Debug, Clone)]
 pub struct WaterMaterial {
@@ -501,7 +461,7 @@ fn update_shot_rings(
                     nvf_play::combat::WaterImpact::HeavyEntry => "heavy entry ring",
                     nvf_play::combat::WaterImpact::Blast(_) => "blast wave",
                 };
-                debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
+                crate::__nvf_fast_log_debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
             }
         }
     }
@@ -601,7 +561,7 @@ fn sync_remaps(script: Option<Res<nvf_play::script::ScriptState>>, mut remaps: R
     let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let now = WaterRemaps(g.forms.water_remaps.iter().map(|(a, b)| (a.0, b.0)).collect());
     if *remaps != now {
-        info!("water: {} water type(s) remapped (RemapWaterType)", now.0.len());
+        crate::__nvf_fast_log_info!("water: {} water type(s) remapped (RemapWaterType)", now.0.len());
         *remaps = now;
     }
 }

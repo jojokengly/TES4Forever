@@ -150,7 +150,7 @@ fn projectiles(
             st.shots.insert(v.id, None);
             if nearest < s.max_distance {
                 st.whizzes += 1;
-                debug!("own sounds: projectile {} whizzes by, {nearest:.0} units from the listener: {}", v.id, s.edid.as_deref().unwrap_or("?"));
+                crate::__nvf_fast_log_debug!("own sounds: projectile {} whizzes by, {nearest:.0} units from the listener: {}", v.id, s.edid.as_deref().unwrap_or("?"));
                 sounds.write(PlaySound { sound, at: Some(at) });
             }
         } else {
@@ -182,7 +182,7 @@ fn idles(mut st: ResMut<OwnSounds>, sfx: Option<Res<Sfx>>, script: Option<Res<Sc
 
 fn report(mut exit: MessageReader<AppExit>, st: Res<OwnSounds>) {
     if exit.read().last().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "own sounds summary: {} add-on nodes with a sound shown; {} projectiles with a looping sound, {} whizzed by; {} actors' weapons idled",
             st.addons.len(),
             st.projectile_loops.len(),

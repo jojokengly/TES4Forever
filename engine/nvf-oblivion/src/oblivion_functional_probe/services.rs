@@ -142,7 +142,7 @@ pub(super) fn click(world: &mut World, id: &str, tick: u16, items: &mut Items) {
     trigger_click(world, entity, camera, t.translation);
 }
 
-fn button<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool) -> bool {
+pub(crate) fn button<T: Component>(world: &mut World, matches: impl Fn(&T) -> bool) -> bool {
     let mut q = world.query::<(
         Entity,
         &T,

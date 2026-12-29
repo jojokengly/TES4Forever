@@ -150,14 +150,14 @@ fn named(choices: &[f32], v: f32) -> String {
 
 fn take_near(w: &mut World, text: &str) -> bool {
     let Some(i) = choice_in(&NEAR_CHOICES, text) else { return false };
-    info!("world marks: name tags fade from {:.0} units", NEAR_CHOICES[i]);
+    crate::__nvf_fast_log_info!("world marks: name tags fade from {:.0} units", NEAR_CHOICES[i]);
     w.resource_mut::<NameTags>().near = NEAR_CHOICES[i];
     true
 }
 
 fn take_far(w: &mut World, text: &str) -> bool {
     let Some(i) = choice_in(&FAR_CHOICES, text) else { return false };
-    info!("world marks: name tags gone at {:.0} units", FAR_CHOICES[i]);
+    crate::__nvf_fast_log_info!("world marks: name tags gone at {:.0} units", FAR_CHOICES[i]);
     w.resource_mut::<NameTags>().far = FAR_CHOICES[i];
     true
 }
@@ -284,7 +284,7 @@ impl Plugin for WorldMarksPlugin {
                 switches: "",
                 get: |w| w.resource::<NameTags>().on,
                 set: |w, on| {
-                    info!("world marks: name tags {}", if on { "on" } else { "off" });
+                    crate::__nvf_fast_log_info!("world marks: name tags {}", if on { "on" } else { "off" });
                     w.resource_mut::<NameTags>().on = on;
                 },
                 slider: None,
@@ -355,7 +355,7 @@ fn ping_input(
     // Single player: Ping does nothing [owner decision 2026-11-28, #4875: nothing in the
     // social layer works in single player].
     if !crate::coop_tables::Tables::in_session(Some(&tables)) {
-        info!("world marks: Ping does nothing: not in a co-op session");
+        crate::__nvf_fast_log_info!("world marks: Ping does nothing: not in a co-op session");
         return;
     }
     let (Some(player), Some(mut phys), Some(loc)) = (player, phys, loc) else { return };
@@ -364,7 +364,7 @@ fn ping_input(
     let mut filter = fnv_phys::Filter::default();
     filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
     let Some(hit) = phys.ray(eye, dir, PING_REACH, filter) else {
-        info!("world marks: ping: nothing under the crosshair within {PING_REACH} units");
+        crate::__nvf_fast_log_info!("world marks: ping: nothing under the crosshair within {PING_REACH} units");
         return;
     };
     let (target, actor) = match hit.owner {
@@ -379,10 +379,10 @@ fn ping_input(
     let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let thing = sim.as_deref().filter(|_| target != 0).and_then(|s| s.ref_name(game, target)).map(std::borrow::Cow::into_owned);
     if msg.clear {
-        info!("world marks: ping taken away");
+        crate::__nvf_fast_log_info!("world marks: ping taken away");
     } else {
         let [x, y, z] = hit.point;
-        info!("world marks: ping at ({x:.0}, {y:.0}, {z:.0}){}", thing.as_deref().map(|t| format!(" on {t}")).unwrap_or_default());
+        crate::__nvf_fast_log_info!("world marks: ping at ({x:.0}, {y:.0}, {z:.0}){}", thing.as_deref().map(|t| format!(" on {t}")).unwrap_or_default());
     }
     let name = tr("You");
     pings.take(me, msg, label(name, thing.as_deref()), now);
@@ -410,7 +410,7 @@ fn ping_sound(
             Some(id) => {
                 sfx.placed_2d.insert(id);
             }
-            None => info!("world marks: no {PING_SOUND} in the load order: pings are silent"),
+            None => crate::__nvf_fast_log_info!("world marks: no {PING_SOUND} in the load order: pings are silent"),
         }
         id
     });
@@ -418,7 +418,7 @@ fn ping_sound(
         p.sounded = true;
         let Some(s) = sound.filter(|_| p.msg.here(&loc)) else { continue };
         let [l, r] = player.as_deref().map_or([1.0, 1.0], |pl| crate::sfx::pan_gains(pl.eye(), pl.heading, p.msg.pos));
-        info!("world marks: ping heard from ({:.0}, {:.0}, {:.0}), left {l:.2} right {r:.2}", p.msg.pos[0], p.msg.pos[1], p.msg.pos[2]);
+        crate::__nvf_fast_log_info!("world marks: ping heard from ({:.0}, {:.0}, {:.0}), left {l:.2} right {r:.2}", p.msg.pos[0], p.msg.pos[1], p.msg.pos[2]);
         out.write(crate::sfx::PlaySound { sound: s, at: Some(p.msg.pos) });
     }
 }
@@ -440,7 +440,7 @@ fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMu
     if !tables.on {
         if !pings.0.is_empty() {
             pings.0.clear();
-            info!("world marks: pings taken away: not in a co-op session");
+            crate::__nvf_fast_log_info!("world marks: pings taken away: not in a co-op session");
         }
         return;
     }
@@ -451,10 +451,10 @@ fn take_pings(real: Res<Time<Real>>, mut pings: ResMut<Pings>, mut tables: ResMu
         let thing = sim.as_deref().filter(|_| msg.target != 0).and_then(|s| s.ref_name(game, msg.target)).map(std::borrow::Cow::into_owned);
         let name = tables.name(from);
         if msg.clear {
-            info!("world marks: {name} took its ping away");
+            crate::__nvf_fast_log_info!("world marks: {name} took its ping away");
         } else {
             let [x, y, z] = msg.pos;
-            info!("world marks: {name} pinged ({x:.0}, {y:.0}, {z:.0}){}", thing.as_deref().map(|t| format!(" on {t}")).unwrap_or_default());
+            crate::__nvf_fast_log_info!("world marks: {name} pinged ({x:.0}, {y:.0}, {z:.0}){}", thing.as_deref().map(|t| format!(" on {t}")).unwrap_or_default());
         }
         pings.take(from, msg, label(&name, thing.as_deref()), now);
     }
@@ -706,7 +706,7 @@ fn trace_tags(
         let head = heads.0.get(&m.reference);
         let p = head_top(head, m.feet);
         let at = tag_point(cam, ct, size, p).map(|(s, front)| format!("({:.0}, {:.0}){}", s.x * size.x, s.y * size.y, if front { "" } else { " behind" })).unwrap_or_else(|| "-".into());
-        info!(
+        crate::__nvf_fast_log_info!(
             "world marks trace: {} {:08X} {} ({:.0}, {:.0}, {:.0}) feet ({:.0}, {:.0}, {:.0}) eye ({:.0}, {:.0}, {:.0}) fov {fov:.1} drawn {drawn:.1} window {:.0}x{:.0}: at {at}",
             m.name,
             m.reference,

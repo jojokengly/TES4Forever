@@ -484,7 +484,7 @@ pub(crate) fn real_presses(
             }
             RealInput::Wheel(_) => {}
         }
-        info!("test aid: real input {input:?} let go");
+        crate::__nvf_fast_log_info!("test aid: real input {input:?} let go");
         false
     });
     for (input, hold) in take_due(&mut p.due, now) {
@@ -512,7 +512,7 @@ pub(crate) fn real_presses(
                 wheel.write(bevy::input::mouse::MouseWheel { unit: bevy::input::mouse::MouseScrollUnit::Line, x: 0.0, y, window, phase: bevy::input::touch::TouchPhase::Moved });
             }
         }
-        info!("test aid: real input {input:?} pressed");
+        crate::__nvf_fast_log_info!("test aid: real input {input:?} pressed");
         // At least one frame down.
         p.down.push((input, now + hold.max(1e-4)));
     }
@@ -630,7 +630,7 @@ impl HandsOn {
 /// own wheel notches and scripts' fake mouse moves (`FakeMouseMovement`) come in the same
 /// messages a frame later, from where they could not be told apart.
 fn leave_out_desktop_input(app: &mut App) {
-    app.add_systems(Startup, || info!("test aid: the desktop's keys, mouse buttons and controllers are left out: the aids drive this run (NVF_PLAY_HANDS_ON=1 lets whoever watches it take part)"))
+    app.add_systems(Startup, || crate::__nvf_fast_log_info!("test aid: the desktop's keys, mouse buttons and controllers are left out: the aids drive this run (NVF_PLAY_HANDS_ON=1 lets whoever watches it take part)"))
         .add_systems(First, drop_desktop_input.after(bevy::ecs::message::MessageUpdateSystems))
         .add_systems(PreUpdate, drop_desktop_pads.after(bevy::input::InputSystems).before(crate::pad::device::automatic).before(crate::pad::menu_keys).before(crate::pad::update_stick_buttons));
 }
@@ -643,12 +643,12 @@ fn drop_desktop_input(
     use bevy::input::ButtonState::Pressed;
     if let Some(mut keys) = keys {
         for k in keys.drain().filter(|k| k.state == Pressed && !k.repeat) {
-            info!("test aid: the desktop's key {:?} left out (an unattended run)", k.key_code);
+            crate::__nvf_fast_log_info!("test aid: the desktop's key {:?} left out (an unattended run)", k.key_code);
         }
     }
     if let Some(mut buttons) = buttons {
         for b in buttons.drain().filter(|b| b.state == Pressed) {
-            info!("test aid: the desktop's mouse button {:?} left out (an unattended run)", b.button);
+            crate::__nvf_fast_log_info!("test aid: the desktop's mouse button {:?} left out (an unattended run)", b.button);
         }
     }
     if let Some(mut touches) = touches {
@@ -665,7 +665,7 @@ pub struct AidPad;
 fn drop_desktop_pads(mut commands: Commands, pads: Query<Entity, (With<Gamepad>, Without<AidPad>)>, presses: Option<Res<RealPresses>>) {
     let scripted = presses.and_then(|p| p.pad);
     for pad in pads.iter().filter(|p| Some(*p) != scripted) {
-        info!("test aid: a controller of the desktop ({pad}) left out (an unattended run)");
+        crate::__nvf_fast_log_info!("test aid: a controller of the desktop ({pad}) left out (an unattended run)");
         commands.entity(pad).remove::<Gamepad>();
     }
 }
@@ -677,12 +677,12 @@ fn switch_on_at_start(world: &mut World, keys: &[String]) {
     for key in keys {
         let found = world.get_resource::<crate::settings::Settings>().and_then(|s| s.index(key).map(|i| (i, (s.list()[i].get)(world))));
         match found {
-            None => warn!("test aid NVF_PLAY_TEST_START_SETTINGS: no row {key:?}"),
-            Some((_, true)) => info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is on already"),
+            None => crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_START_SETTINGS: no row {key:?}"),
+            Some((_, true)) => crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is on already"),
             Some((i, false)) => {
-                info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_START_SETTINGS: {key}");
                 if crate::settings::flip(world, i).is_none() {
-                    warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is not a switch that can be flipped (a list, a slider or greyed)");
+                    crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_START_SETTINGS: {key} is not a switch that can be flipped (a list, a slider or greyed)");
                 }
             }
         }
@@ -810,19 +810,19 @@ pub(crate) fn wait_ready(
             Some((_, dest)) => format!("{dest:?}, ready"),
             None => "none".to_string(),
         };
-        info!("test aid: ready after {now:.2} s (cells drawn and in physics, {}; no pipeline compiling for {READY_FRAMES} frames; staged {staged}); the aids count from 0", residents());
+        crate::__nvf_fast_log_info!("test aid: ready after {now:.2} s (cells drawn and in physics, {}; no pipeline compiling for {READY_FRAMES} frames; staged {staged}); the aids count from 0", residents());
         clock.ready(now);
         return;
     }
     if now >= READY_CAP_SECS {
-        warn!("test aid: not ready after {READY_CAP_SECS:.0} s; the aids go on (missing: {}; {})", missing.join(", "), residents());
+        crate::__nvf_fast_log_warn!("test aid: not ready after {READY_CAP_SECS:.0} s; the aids go on (missing: {}; {})", missing.join(", "), residents());
         clock.ready(now);
         return;
     }
     clock.waiting(now);
     if !missing.is_empty() && watch.told.is_none_or(|t| now - t >= READY_TELL_SECS) {
         if watch.told.is_some() {
-            info!("test aid: waiting for the game to be ready, {now:.1} s: missing {}", missing.join(", "));
+            crate::__nvf_fast_log_info!("test aid: waiting for the game to be ready, {now:.1} s: missing {}", missing.join(", "));
         }
         watch.told = Some(now);
     }
@@ -846,7 +846,7 @@ pub(crate) fn wait_crossings(
         return;
     }
     if let Some(stood) = clock.crossing(under_way, now) {
-        info!("test aid: the world aids' clock stood still {stood:.2} s for a seamless crossing (NVF_PLAY_TEST_WAIT_CROSSING)");
+        crate::__nvf_fast_log_info!("test aid: the world aids' clock stood still {stood:.2} s for a seamless crossing (NVF_PLAY_TEST_WAIT_CROSSING)");
     }
 }
 
@@ -871,7 +871,7 @@ struct Aids {
 pub(crate) fn setup(app: &mut App) {
     app.insert_resource(Unattended::from_env()).insert_resource(HandsOn::from_env());
     if HandsOn::from_env().0 {
-        app.add_systems(Startup, || info!("test aid: NVF_PLAY_HANDS_ON: the desktop's keys, mouse and controllers reach the run, the mouse grabbed, while the aids drive it"));
+        app.add_systems(Startup, || crate::__nvf_fast_log_info!("test aid: NVF_PLAY_HANDS_ON: the desktop's keys, mouse and controllers reach the run, the mouse grabbed, while the aids drive it"));
     } else if Unattended::from_env().0 {
         leave_out_desktop_input(app);
     }
@@ -880,11 +880,11 @@ pub(crate) fn setup(app: &mut App) {
         app.add_systems(PostStartup, (move |world: &mut World| switch_on_at_start(world, &keys)).after(crate::settings::apply_stored));
     }
     if crate::pause::WorldAidClock::from_env().waits_ready() {
-        app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_READY: the aids wait until the game is fully loaded, then count from 0"))
+        app.add_systems(Startup, || crate::__nvf_fast_log_info!("test aid: NVF_PLAY_TEST_WAIT_READY: the aids wait until the game is fully loaded, then count from 0"))
             .add_systems(Update, wait_ready.in_set(PlaySet::Input).before(crate::control::read_controls));
     }
     if crate::pause::WorldAidClock::from_env().waits_crossings() {
-        app.add_systems(Startup, || info!("test aid: NVF_PLAY_TEST_WAIT_CROSSING: the world aids' clock stands still while a seamless crossing is under way"))
+        app.add_systems(Startup, || crate::__nvf_fast_log_info!("test aid: NVF_PLAY_TEST_WAIT_CROSSING: the world aids' clock stands still while a seamless crossing is under way"))
             .add_systems(Update, wait_crossings.in_set(PlaySet::Input).before(crate::control::read_controls));
     }
     activation_sweep::setup(app);
@@ -897,13 +897,13 @@ pub(crate) fn setup(app: &mut App) {
                 app.add_systems(Startup, move |mut sim: ResMut<SimState>| {
                     for &(item, n) in &g {
                         match sim.world.add_item(FormId::PLAYER_REF, item, n) {
-                            Ok(_) => info!("{what}: gave the player {n} x {item}"),
-                            Err(e) => warn!("{name} {item}: {e}"),
+                            Ok(_) => crate::__nvf_fast_log_info!("{what}: gave the player {n} x {item}"),
+                            Err(e) => crate::__nvf_fast_log_warn!("{name} {item}: {e}"),
                         }
                     }
                 });
             }
-            Err(e) => warn!("{name}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("{name}: {e}"),
         }
     }
     for (name, what) in [("NVF_PLAY_TEST_EQUIP", "test aid"), ("NVF_PLAY_DEBUG_EQUIP", "debug switch")] {
@@ -916,13 +916,13 @@ pub(crate) fn setup(app: &mut App) {
                         let carried = w.item_count(FormId::PLAYER_REF, item).unwrap_or(0) > 0;
                         let r = if carried { Ok(Vec::new()) } else { w.add_item(FormId::PLAYER_REF, item, 1) };
                         match r.and_then(|_| w.equip(FormId::PLAYER_REF, item)) {
-                            Ok(e) => info!("{what}: the player equips {item} (unequipped {:?})", e.unequipped),
-                            Err(e) => warn!("{name} {item}: {e}"),
+                            Ok(e) => crate::__nvf_fast_log_info!("{what}: the player equips {item} (unequipped {:?})", e.unequipped),
+                            Err(e) => crate::__nvf_fast_log_warn!("{name} {item}: {e}"),
                         }
                     }
                 });
             }
-            Err(e) => warn!("{name}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("{name}: {e}"),
         }
     }
     melee_knockback::setup(app);
@@ -938,14 +938,14 @@ pub(crate) fn setup(app: &mut App) {
             next = now + 1.0;
             let game = &rt.game;
             let gates = &game.oblivion_world.gates;
-            info!("play watch t={now:.2} feet={:?} cell={:?} menu={:?} talk={:?} gate={:?} anchor={:?} closed={:?}",
+            crate::__nvf_fast_log_info!("play watch t={now:.2} feet={:?} cell={:?} menu={:?} talk={:?} gate={:?} anchor={:?} closed={:?}",
                 player.map(|p| p.feet), sim.world.peek(FormId::PLAYER_REF).and_then(|r| r.cell), game.menu,
                 game.dialogue.as_ref().map(|c| c.actor), gates.active_gate_ref, gates.return_anchor, gates.closed_gates);
             for &id in &watch {
                 let live = sim.world.peek(id);
                 let placed = sim.refs.get(id);
                 let package = game.extra.get(&id).and_then(|e| e.current_package);
-                info!("play watch id={:08X} name={} stage={:?} live={:?} placed={:?} package={package:?}",
+                crate::__nvf_fast_log_info!("play watch id={:08X} name={} stage={:?} live={:?} placed={:?} package={package:?}",
                     id.0, game.data.name(id), game.quests.get(&id).map(|q| q.stage()),
                     live.map(|r| (r.cell, r.pos)), placed.map(|r| (r.cell, r.pos)));
             }
@@ -959,7 +959,7 @@ pub(crate) fn setup(app: &mut App) {
                 app.insert_resource(RealPresses { due, down: Vec::new(), pad })
                     .add_systems(PreUpdate, real_presses.after(bevy::input::InputSystems).before(crate::pad::device::automatic).before(crate::pad::menu_keys).before(crate::pad::update_stick_buttons).before(bevy::ui::UiSystems::Focus));
             }
-            Err(e) => warn!("NVF_PLAY_TEST_KEYS: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_KEYS: {e}"),
         }
     }
     let mut aids = Aids::default();
@@ -973,25 +973,25 @@ pub(crate) fn setup(app: &mut App) {
     if let Some(v) = var("NVF_PLAY_TEST_LOOK") {
         match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| look_angles(r).map(|a| (s, a))).collect()) {
             Ok(l) => aids.looks = l,
-            Err(e) => warn!("NVF_PLAY_TEST_LOOK: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_LOOK: {e}"),
         }
     }
     if let Some(v) = var("NVF_PLAY_TEST_GOTO") {
         match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| point(r).map(|p| (s, p))).collect()) {
             Ok(g) => aids.gotos = g,
-            Err(e) => warn!("NVF_PLAY_TEST_GOTO: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_GOTO: {e}"),
         }
     }
     if let Some(v) = var("NVF_PLAY_TEST_MOVE") {
         match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| move_keys(r).map(|m| (s, m))).collect()) {
             Ok(m) => aids.moves = m,
-            Err(e) => warn!("NVF_PLAY_TEST_MOVE: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_MOVE: {e}"),
         }
     }
     if let Some(v) = var("NVF_PLAY_TEST_CONTROL") {
         match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| press(r).map(|p| (s, p))).collect()) {
             Ok(p) => aids.presses = p,
-            Err(e) => warn!("NVF_PLAY_TEST_CONTROL: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_CONTROL: {e}"),
         }
     }
     if aids.shots.is_empty() && aids.face.is_empty() && aids.looks.is_empty() && aids.gotos.is_empty() && aids.moves.is_empty() && aids.presses.is_empty() {
@@ -1021,7 +1021,7 @@ fn keys_and_controls(
     for m in take_due(&mut aids.moves, now) {
         // Where the feet are when the keys change: a run can check how far each hold went.
         let feet = phys.player.as_ref().map(|c| format!(", feet at ({:.0}, {:.0}, {:.0})", c.feet[0], c.feet[1], c.feet[2])).unwrap_or_default();
-        info!("test aid: movement keys forward {} right {}{}{feet}", m.forward, m.right, if m.walk { " walking" } else { "" });
+        crate::__nvf_fast_log_info!("test aid: movement keys forward {} right {}{}{feet}", m.forward, m.right, if m.walk { " walking" } else { "" });
         aids.held = Some(m);
     }
     if let Some(m) = aids.held {
@@ -1081,12 +1081,12 @@ fn keys_and_controls(
                 let carried = w.item_count(FormId::PLAYER_REF, item).unwrap_or(0) > 0;
                 let r = if carried { Ok(Vec::new()) } else { w.add_item(FormId::PLAYER_REF, item, 1) };
                 match r.and_then(|_| w.equip(FormId::PLAYER_REF, item)) {
-                    Ok(_) => info!("test aid: the player equips {item}"),
-                    Err(e) => warn!("test aid: equip {item}: {e}"),
+                    Ok(_) => crate::__nvf_fast_log_info!("test aid: the player equips {item}"),
+                    Err(e) => crate::__nvf_fast_log_warn!("test aid: equip {item}: {e}"),
                 }
             }
         }
-        info!(
+        crate::__nvf_fast_log_info!(
             "test aid: control {p:?}: sneak {} weapon out {} aiming {:?} view {:?} distance {:.0}",
             control.sneak, control.weapon_out, aids.aim_held, control.pov, control.distance
         );
@@ -1125,25 +1125,25 @@ fn aim_at_nearest_actor(phys: &PhysState, player: &mut Player, cross: Option<&Cr
     };
     let nearest = phys.world.actor_volumes().filter(|&id| keep(id)).filter_map(|id| point(id).map(|p| (id, p))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
     let Some((id, c)) = nearest else {
-        warn!("test aid: aimactor: no actor hit volume");
+        crate::__nvf_fast_log_warn!("test aid: aimactor: no actor hit volume");
         return;
     };
     (player.heading, player.pitch) = Crosshair::aim_at(cross, eye, c);
     let line = cross.map_or(String::new(), |x| format!(", the third-person crosshair's line {:.0} right and {:.0} up of the pivot", x.shoulder[0], x.shoulder[1]));
-    info!("test aid: aiming at actor {id:08X} ({:.0} units away{line})", d2(c).sqrt());
+    crate::__nvf_fast_log_info!("test aid: aiming at actor {id:08X} ({:.0} units away{line})", d2(c).sqrt());
 }
 
 /// Aim at an actor's aim point (`PhysWorld::actor_aim_point`), else at the collision body
 /// of a placed object (its first body's centre of mass).
 fn aim_at_ref(phys: &PhysState, player: &mut Player, cross: Option<&Crosshair>, id: u32) {
     let Some(c) = phys.world.actor_aim_point(id).or_else(|| phys.world.ref_center(id)) else {
-        warn!("test aid: aimref: {id:08X} has no hit volume or collision body");
+        crate::__nvf_fast_log_warn!("test aid: aimref: {id:08X} has no hit volume or collision body");
         return;
     };
     let eye = player.eye();
     let (dx, dy, dz) = (c[0] - eye[0], c[1] - eye[1], c[2] - eye[2]);
     (player.heading, player.pitch) = Crosshair::aim_at(cross, eye, c);
-    info!("test aid: aiming at {id:08X} ({:.0} units away)", (dx * dx + dy * dy + dz * dz).sqrt());
+    crate::__nvf_fast_log_info!("test aid: aiming at {id:08X} ({:.0} units away)", (dx * dx + dy * dy + dz * dz).sqrt());
 }
 
 /// Aim at the trunk of the nearest ragdoll (a dead actor's body in the physics world).
@@ -1152,11 +1152,11 @@ fn aim_at_nearest_corpse(phys: &PhysState, player: &mut Player, cross: Option<&C
     let d2 = |c: [f32; 3]| (c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2);
     let nearest = phys.world.ragdolls().filter_map(|id| phys.world.ragdoll_center(id).map(|p| (id, p))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
     let Some((id, c)) = nearest else {
-        warn!("test aid: aimcorpse: no ragdoll");
+        crate::__nvf_fast_log_warn!("test aid: aimcorpse: no ragdoll");
         return;
     };
     (player.heading, player.pitch) = Crosshair::aim_at(cross, eye, c);
-    info!("test aid: aiming at the corpse of {id:08X} ({:.0} units away, at ({:.0}, {:.0}, {:.0}))", d2(c).sqrt(), c[0], c[1], c[2]);
+    crate::__nvf_fast_log_info!("test aid: aiming at the corpse of {id:08X} ({:.0} units away, at ({:.0}, {:.0}, {:.0}))", d2(c).sqrt(), c[0], c[1], c[2]);
 }
 
 /// The other co-op player `aimmate` aims at, and where: of those here and in touch, a down
@@ -1174,12 +1174,12 @@ pub(crate) fn nearest_mate(mates: &[crate::coop_mates::Mate], eye: [f32; 3]) -> 
 fn aim_at_nearest_mate(mates: &[crate::coop_mates::Mate], player: &mut Player, cross: Option<&Crosshair>) {
     let eye = player.eye();
     let Some((m, c)) = nearest_mate(mates, eye) else {
-        warn!("test aid: aimmate: no other player here");
+        crate::__nvf_fast_log_warn!("test aid: aimmate: no other player here");
         return;
     };
     (player.heading, player.pitch) = Crosshair::aim_at(cross, eye, c);
     let d = ((c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2)).sqrt();
-    info!("test aid: aiming at player {} ({}{}) at ({:.0}, {:.0}, {:.0}), {d:.0} units away, from the eye at ({:.0}, {:.0}, {:.0})", m.id, m.name, if m.down { ", down" } else { "" }, c[0], c[1], c[2], eye[0], eye[1], eye[2]);
+    crate::__nvf_fast_log_info!("test aid: aiming at player {} ({}{}) at ({:.0}, {:.0}, {:.0}), {d:.0} units away, from the eye at ({:.0}, {:.0}, {:.0})", m.id, m.name, if m.down { ", down" } else { "" }, c[0], c[1], c[2], eye[0], eye[1], eye[2]);
 }
 
 fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands: Commands) {
@@ -1188,7 +1188,7 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
         if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
             let _ = std::fs::create_dir_all(dir);
         }
-        info!("test aid: screenshot {}", path.display());
+        crate::__nvf_fast_log_info!("test aid: screenshot {}", path.display());
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let mut shot = commands.spawn(Screenshot::primary_window());
         shot.observe(save_to_disk(path));
@@ -1205,7 +1205,7 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
                         let (levels, changed) = picture_difference(pixels, data, was.0 as usize, was.1 as usize);
                         // Three decimals: a scenario compares these printed values, and at two a tie
                         // decided its strict comparisons (#8049).
-                        info!("test aid: {name}: {levels:.3} levels of 255 from {which} (tolerance {:.3}), {changed:.1} % of the view changed", difference_tolerance(levels));
+                        crate::__nvf_fast_log_info!("test aid: {name}: {levels:.3} levels of 255 from {which} (tolerance {:.3}), {changed:.1} % of the view changed", difference_tolerance(levels));
                     }
                 }
                 if last.len() == 2 {
@@ -1222,7 +1222,7 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
                 if let Some(data) = ev.image.data.as_deref() {
                     let (w, h) = (size.width as usize, size.height as usize);
                     let [top, ground] = [(0.0, 0.3), (0.55, 0.8)].map(|(a, b)| band_levels(data, w, h, a, b, bgra));
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "test aid: {name}: levels top ({:.1}, {:.1}, {:.1}), ground ({:.1}, {:.1}, {:.1})",
                         top[0], top[1], top[2], ground[0], ground[1], ground[2]
                     );
@@ -1234,7 +1234,7 @@ fn take_shots(time: crate::pause::AidTime, mut aids: ResMut<Aids>, mut commands:
                 let size = ev.image.texture_descriptor.size;
                 if let Some(data) = ev.image.data.as_deref() {
                     let (percent, level) = one_colour(data, size.width as usize, size.height as usize);
-                    info!("test aid: {name}: {percent} % of the view is one colour (level {level} of 255)");
+                    crate::__nvf_fast_log_info!("test aid: {name}: {percent} % of the view is one colour (level {level} of 255)");
                 }
             });
         }
@@ -1318,7 +1318,7 @@ fn face_reference(time: crate::pause::AidTime, mut aids: ResMut<Aids>, sim: Res<
     // The stage's clock (`AidTime::stage_secs`): nothing is due before it starts.
     for id in take_due(&mut aids.face, time.stage_secs().unwrap_or(f32::NEG_INFINITY)) {
         let Some(at) = sim.world.peek(id).map(|s| s.pos).or_else(|| sim.refs.get(id).map(|p| p.pos)) else {
-            warn!("test aid: face {id}: unknown reference");
+            crate::__nvf_fast_log_warn!("test aid: face {id}: unknown reference");
             continue;
         };
         let feet = phys.player.as_ref().map_or(player.feet, |c| c.feet);
@@ -1331,7 +1331,7 @@ fn face_reference(time: crate::pause::AidTime, mut aids: ResMut<Aids>, sim: Res<
         player.feet = a.feet;
         player.heading = dx.atan2(dy);
         player.pitch = 0.0;
-        info!(
+        crate::__nvf_fast_log_info!(
             "test aid: face {id} at ({:.0}, {:.0}, {:.0}): feet ({:.0}, {:.0}, {:.1}), heading {:.1}",
             at[0],
             at[1],
@@ -1362,7 +1362,7 @@ fn goto_and_look(
             let hit = phys.place_player(at, 60.0, 1000.0);
             let feet = phys.player.as_ref().map_or(at, |c| c.feet);
             player.feet = feet;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "test aid: go to ({:.0}, {:.0}, {:.0}): feet ({:.1}, {:.1}, {:.1}) on {:?}",
                 at[0],
                 at[1],
@@ -1382,26 +1382,26 @@ fn goto_and_look(
         // The aid stands in for the mouse, which a zoomed conversation's lock holds
         // (`player::mouse_look`; owner decision 2026-11-13, #2254).
         if *state.get() == crate::PlayState::Dialogue && zoom.as_deref().is_some_and(crate::dialogue_look::view_locked) {
-            info!("test aid: look heading {:.1} pitch {:.1} ignored: dialogue view locked", h.to_degrees(), p.to_degrees());
+            crate::__nvf_fast_log_info!("test aid: look heading {:.1} pitch {:.1} ignored: dialogue view locked", h.to_degrees(), p.to_degrees());
             continue;
         }
         // The aid stands in for the mouse, which a script's lock holds (control.rs).
         if locks.looking {
-            info!("test aid: look heading {:.1} pitch {:.1} ignored: a script has disabled looking", h.to_degrees(), p.to_degrees());
+            crate::__nvf_fast_log_info!("test aid: look heading {:.1} pitch {:.1} ignored: a script has disabled looking", h.to_degrees(), p.to_degrees());
             stats.held[crate::control::group::LOOKING] += 1;
             continue;
         }
         // As the mouse, held while an animation drives the view (`ViewDriven`).
         if driven.as_deref().is_some_and(|d| d.0) {
-            info!("test aid: look heading {:.1} pitch {:.1} ignored: an animation drives the view", h.to_degrees(), p.to_degrees());
+            crate::__nvf_fast_log_info!("test aid: look heading {:.1} pitch {:.1} ignored: an animation drives the view", h.to_degrees(), p.to_degrees());
             continue;
         }
         // As the mouse, held while a kill camera plays (`crate::kill_cam`).
         if kill_cam.as_deref().is_some_and(|k| k.active()) {
-            info!("test aid: look heading {:.1} pitch {:.1} ignored: the kill camera has the view", h.to_degrees(), p.to_degrees());
+            crate::__nvf_fast_log_info!("test aid: look heading {:.1} pitch {:.1} ignored: the kill camera has the view", h.to_degrees(), p.to_degrees());
             continue;
         }
-        info!("test aid: look heading {:.1} pitch {:.1}", h.to_degrees(), p.to_degrees());
+        crate::__nvf_fast_log_info!("test aid: look heading {:.1} pitch {:.1}", h.to_degrees(), p.to_degrees());
         let before = (player.heading, player.pitch);
         (player.heading, player.pitch) = (h, p);
         // A mouse turn, as the scripts' GetCameraMovement sees it (`player::tell_look_turn`).

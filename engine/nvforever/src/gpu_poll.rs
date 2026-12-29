@@ -75,7 +75,7 @@ fn start_poll(device: Res<RenderDevice>, mut started: Local<bool>) {
     });
     match spawned {
         Ok(p) => *POLLER.lock().unwrap_or_else(PoisonError::into_inner) = Some(p),
-        Err(e) => warn!("gpu poll: no thread, {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("gpu poll: no thread, {e}"),
     }
     if let Some(device) = aid {
         start_exit_race(device);
@@ -105,14 +105,14 @@ fn start_exit_race(device: wgpu::Device) {
             // there), but says so once: a quiet aid would read as an exit that holds.
             if let Err(e) = device.poll(wgpu::PollType::Poll) {
                 if !std::mem::replace(&mut said, true) {
-                    warn!("test aid NVF_PLAY_TEST_EXIT_RACE: a poll failed ({e}); polling on");
+                    crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_EXIT_RACE: a poll failed ({e}); polling on");
                 }
             }
         }
     });
     match spawned {
-        Ok(_) => warn!("test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)"),
-        Err(e) => warn!("test aid NVF_PLAY_TEST_EXIT_RACE: no thread, {e}"),
+        Ok(_) => crate::__nvf_fast_log_warn!("test aid: a thread polls the GPU device until the process ends (NVF_PLAY_TEST_EXIT_RACE)"),
+        Err(e) => crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_EXIT_RACE: no thread, {e}"),
     }
 }
 
@@ -145,7 +145,7 @@ impl Poller {
                     break;
                 }
                 if let Err(e) = poll() {
-                    warn!("gpu poll: stopped, {e}");
+                    crate::__nvf_fast_log_warn!("gpu poll: stopped, {e}");
                     return;
                 }
             }
@@ -158,7 +158,7 @@ impl Poller {
     fn stop(self) {
         self.stop.store(true, Ordering::Release);
         if self.thread.join().is_err() {
-            warn!("gpu poll: the thread panicked");
+            crate::__nvf_fast_log_warn!("gpu poll: the thread panicked");
         }
     }
 }

@@ -740,7 +740,7 @@ pub(crate) fn read_help_console_label(file: Option<Res<crate::settings::Settings
     let Some(path) = file.and_then(|f| f.0.clone()) else { return };
     let Ok(text) = std::fs::read_to_string(&path) else { return };
     if let Some(label) = parse_help_console_label(&text) {
-        info!("tweaks: [{}] {HELP_CONSOLE_LABEL_KEY}={label} read from {}", crate::settings::SECTION, path.display());
+        crate::__nvf_fast_log_info!("tweaks: [{}] {HELP_CONSOLE_LABEL_KEY}={label} read from {}", crate::settings::SECTION, path.display());
         tweaks.help_console_label = label;
     }
 }
@@ -1123,27 +1123,60 @@ pub fn tweaks(world: &World) -> TweakSettings {
     world.get_resource::<TweakSettings>().cloned().unwrap_or_default()
 }
 
+struct TweakSwitch {
+    key: &'static str,
+    label: &'static str,
+    note: &'static str,
+    get: fn(&World) -> bool,
+    set: fn(&mut World, bool),
+}
+
+#[inline(never)]
+fn get_tweak_ref(w: &World) -> Option<&TweakSettings> {
+    w.get_resource::<TweakSettings>()
+}
+
+#[inline(never)]
+fn get_tweak_mut(w: &mut World) -> Option<Mut<'_, TweakSettings>> {
+    w.get_resource_mut::<TweakSettings>()
+}
+
+#[inline(never)]
+fn add_tweak_switch(app: &mut App, s: &'static TweakSwitch) {
+    add_setting(
+        app,
+        Setting {
+            key: s.key,
+            group: GROUP,
+            label: s.label,
+            note: s.note,
+            switches: "",
+            get: s.get,
+            set: s.set,
+            slider: None,
+        },
+    );
+}
+
 /// An on/off row of the Tweaks tab for the field `$($f).+` of [`TweakSettings`].
 macro_rules! switch {
-    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {
-        add_setting(
-            $app,
-            Setting {
-                key: concat!("tweak-", $key),
-                group: GROUP,
-                label: $label,
-                note: $note,
-                switches: "",
-                get: |w| w.get_resource::<TweakSettings>().is_some_and(|t| t.$($f).+),
-                set: |w, on| {
-                    if let Some(mut t) = w.get_resource_mut::<TweakSettings>() {
-                        t.$($f).+ = on;
-                    }
-                },
-                slider: None,
+    ($app:expr, $key:literal, $label:literal, $note:literal, $($f:ident).+) => {{
+        const DEF: TweakSwitch = TweakSwitch {
+            key: concat!("tweak-", $key),
+            label: $label,
+            note: $note,
+            get: |w| match get_tweak_ref(w) {
+                Some(t) => t.$($f).+,
+                None => false,
             },
-        )
-    };
+            set: |w, on| {
+                if let Some(mut t) = get_tweak_mut(w) {
+                    t.$($f).+ = on;
+                }
+            },
+        };
+        add_tweak_switch($app, &DEF)
+    }};
 }
 
 /// The S.P.E.C.I.A.L. total of choice `i`, and back.
@@ -2472,7 +2505,7 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
         return;
     }
     let Some(before) = seen.1.filter(|&w| sim.world.item_count(FormId::PLAYER_REF, w).is_ok_and(|n| n > 0)) else {
-        info!("tweaks: Last Weapon: none to go back to");
+        crate::__nvf_fast_log_info!("tweaks: Last Weapon: none to go back to");
         return;
     };
     crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
@@ -2481,9 +2514,9 @@ fn last_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
     match sim.world.equip(FormId::PLAYER_REF, before) {
         Ok(_) => {
             control.weapon_out = false;
-            info!("tweaks: Last Weapon: {before} equipped (key)");
+            crate::__nvf_fast_log_info!("tweaks: Last Weapon: {before} equipped (key)");
         }
-        Err(e) => info!("tweaks: Last Weapon: {before} not equipped: {e}"),
+        Err(e) => crate::__nvf_fast_log_info!("tweaks: Last Weapon: {before} not equipped: {e}"),
     }
 }
 
@@ -2502,7 +2535,7 @@ fn radio_volume_keys(input: crate::bindings::ControlInput, volumes: Option<Res<c
     };
     let level = ((v.get(SoundCategory::Radio) + step) * 10.0).round() / 10.0;
     v.set(SoundCategory::Radio, level.clamp(0.0, 1.0));
-    info!("tweaks: Radio volume {:.0}% (key)", v.get(SoundCategory::Radio) * 100.0);
+    crate::__nvf_fast_log_info!("tweaks: Radio volume {:.0}% (key)", v.get(SoundCategory::Radio) * 100.0);
 }
 
 /// The Drop Weapon key: the equipped weapon falls in front of the player as the
@@ -2516,11 +2549,11 @@ fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
     let forms = sim.forms;
     let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
     let Some(item) = equipped.into_iter().find(|&id| forms.item(id).is_some_and(|it| it.kind == fnv_sim::forms::ItemKind::Weapon)) else {
-        info!("tweaks: Drop Weapon: nothing in hand");
+        crate::__nvf_fast_log_info!("tweaks: Drop Weapon: nothing in hand");
         return;
     };
     if forms.item(item).is_some_and(|it| it.cant_drop || it.quest_item) {
-        info!("tweaks: Drop Weapon: {item} can't be dropped");
+        crate::__nvf_fast_log_info!("tweaks: Drop Weapon: {item} can't be dropped");
         return;
     }
     crate::script::with_itr_weapon_events(script.as_deref_mut(), &mut sim, |game| {
@@ -2533,11 +2566,11 @@ fn drop_weapon(input: crate::bindings::ControlInput, state: Res<State<crate::Pla
                 if let Ok(s) = sim.world.get(id) {
                     s.rot = [0.0, 0.0, heading];
                 }
-                info!("tweaks: Drop Weapon: {item} dropped as reference {id}");
+                crate::__nvf_fast_log_info!("tweaks: Drop Weapon: {item} dropped as reference {id}");
                 changed.write(crate::RefChanged::new(id.0));
             }
         }
-        Err(e) => info!("tweaks: Drop Weapon: {item} not dropped: {e}"),
+        Err(e) => crate::__nvf_fast_log_info!("tweaks: Drop Weapon: {item} not dropped: {e}"),
     }
 }
 
@@ -2578,7 +2611,7 @@ fn objectives_on_arrival(
         .collect();
     if !list.is_empty() {
         last.1 = now;
-        info!("tweaks: {} objective(s) of the active quest shown on arrival", list.len());
+        crate::__nvf_fast_log_info!("tweaks: {} objective(s) of the active quest shown on arrival", list.len());
         quests.push(crate::script_events::QuestNotice::Objectives(list));
     }
 }
@@ -2603,7 +2636,7 @@ fn revive_companions_on_arrival(
     let (Some(rt), Some(mut sim)) = (script.as_deref_mut().and_then(|s| s.rt.as_mut()), sim) else { return };
     let revived = crate::script::with_world(rt, &mut sim, |rt| rt.game.revive_companions_on_cell_change());
     if !revived.is_empty() {
-        info!("tweaks: {} knocked-out companion(s) revived on cell change", revived.len());
+        crate::__nvf_fast_log_info!("tweaks: {} knocked-out companion(s) revived on cell change", revived.len());
     }
 }
 
@@ -2613,7 +2646,7 @@ fn toggle_sight(input: crate::bindings::ControlInput, state: Res<State<crate::Pl
     if *state.get() == crate::PlayState::Playing && input.just_pressed(crate::bindings::Control::ToggleSightingNode) {
         let on = !SECOND_SIGHT.load(std::sync::atomic::Ordering::Relaxed);
         SECOND_SIGHT.store(on, std::sync::atomic::Ordering::Relaxed);
-        info!("tweaks: iron sights on the {} sighting node", if on { "second" } else { "first" });
+        crate::__nvf_fast_log_info!("tweaks: iron sights on the {} sighting node", if on { "second" } else { "first" });
     }
 }
 
@@ -2648,7 +2681,7 @@ fn repeat_activate(
     if let Some(mut n) = next.filter(|n| n.0.is_none()) {
         n.0 = Some(t.form_id);
         *wait = REPEAT_ACTIVATE_SECS;
-        info!("tweaks: Repeat Activate on 0x{:08X} {}", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("tweaks: Repeat Activate on 0x{:08X} {}", t.form_id, t.name);
     }
 }
 
@@ -2676,7 +2709,7 @@ fn place_marker_here(
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     let m = crate::pipboy::data::marker::CustomMarker { space, pos: feet };
     rt.game.other.jg8.custom_marker = Some(m.to_game());
-    info!("tweaks: Place Marker Here at ({:.0}, {:.0}) in {}", feet[0], feet[1], fnv_sim::FormId(space));
+    crate::__nvf_fast_log_info!("tweaks: Place Marker Here at ({:.0}, {:.0}) in {}", feet[0], feet[1], fnv_sim::FormId(space));
     if tweaks.place_marker_here_says {
         if let Some(c) = corner.as_deref_mut() {
             // NVForever's own words [design].
@@ -2706,7 +2739,7 @@ fn toggle_device(tweaks: Res<TweakSettings>, mouse: Res<ButtonInput<MouseButton>
         InputDevice::Controller if mouse.just_pressed(MouseButton::Left) => InputDevice::KeyboardMouse,
         _ => return,
     };
-    info!("controls: {} now works the controls (Toggle Controller If Attack Pressed)", want.name());
+    crate::__nvf_fast_log_info!("controls: {} now works the controls (Toggle Controller If Attack Pressed)", want.name());
     b.device = want;
 }
 
@@ -2717,7 +2750,7 @@ fn hide_hud_key(input: crate::bindings::ControlInput, state: Res<State<crate::Pl
     }
     if *state.get() == crate::PlayState::Playing && input.just_pressed(crate::bindings::Control::HideHud) {
         hidden.on = !hidden.on;
-        info!("hud: the Hide HUD key {} its parts (tweak)", if hidden.on { "hides" } else { "shows" });
+        crate::__nvf_fast_log_info!("hud: the Hide HUD key {} its parts (tweak)", if hidden.on { "hides" } else { "shows" });
     }
     let parts = (tweaks.hide_hud_compass, tweaks.hide_hud_ammo, tweaks.hide_hud_needs, tweaks.hide_hud_sneak);
     if (hidden.compass, hidden.ammo, hidden.needs, hidden.sneak) != parts {
@@ -2847,7 +2880,7 @@ fn clear_near_marker(
             if is_near && *far {
                 rt.game.other.jg8.custom_marker = None;
                 *armed = None;
-                info!("tweaks: the custom map marker is cleared, the player is within {within:.0} of it");
+                crate::__nvf_fast_log_info!("tweaks: the custom map marker is cleared, the player is within {within:.0} of it");
             } else if !is_near {
                 *far = true;
             }
@@ -2960,7 +2993,7 @@ fn hold_breath(
     let sights = held && aim == BreathAim::Sights;
     SIGHTS_STEADY.store(steadied(sights, tweaks.breath_sway).to_bits(), std::sync::atomic::Ordering::Relaxed);
     if BREATH_HELD.swap(held, std::sync::atomic::Ordering::Relaxed) != held {
-        info!("tweaks: breath {}", if !held { "let go" } else if sights { "held down the sights" } else { "held through the scope" });
+        crate::__nvf_fast_log_info!("tweaks: breath {}", if !held { "let go" } else if sights { "held down the sights" } else { "held through the scope" });
     }
 }
 
@@ -3043,7 +3076,7 @@ fn ap_costs(
             if !allowed {
                 intent.jump = false;
                 let need = tweaks.jump_ap_cost + over_jump;
-                info!("tweaks: jump refused, {ap:.0} AP of {need:.0}");
+                crate::__nvf_fast_log_info!("tweaks: jump refused, {ap:.0} AP of {need:.0}");
             }
         }
         let move_rate = if running {
@@ -3101,43 +3134,43 @@ fn keys(
             let tab = tab.unwrap_or(pip.tabs[page.index()]);
             pip.open_at = Some((page, tab));
             inventory.write(crate::menu::OpenInventory);
-            info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.title(), page.tabs()[tab]);
+            crate::__nvf_fast_log_info!("tweaks: Pip-Boy opened on {} tab {} (key)", page.title(), page.tabs()[tab]);
         }
     }
     if input.just_pressed(Control::SmoothCamera) {
         tweaks.smooth_look = !tweaks.smooth_look;
-        info!("tweaks: smooth camera {}", if tweaks.smooth_look { "on" } else { "off" });
+        crate::__nvf_fast_log_info!("tweaks: smooth camera {}", if tweaks.smooth_look { "on" } else { "off" });
     }
     if input.just_pressed(Control::ToggleCrosshair) {
         tweaks.crosshair_hidden = !tweaks.crosshair_hidden;
-        info!("tweaks: crosshair {}", if tweaks.crosshair_hidden { "hidden" } else { "shown" });
+        crate::__nvf_fast_log_info!("tweaks: crosshair {}", if tweaks.crosshair_hidden { "hidden" } else { "shown" });
     }
     if input.just_pressed(Control::ToggleSneakLabel) {
         tweaks.no_sneak_label = !tweaks.no_sneak_label;
-        info!("tweaks: sneak label {}", if tweaks.no_sneak_label { "hidden" } else { "shown" });
+        crate::__nvf_fast_log_info!("tweaks: sneak label {}", if tweaks.no_sneak_label { "hidden" } else { "shown" });
     }
     if input.just_pressed(Control::ToggleMenus) {
         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
             let c = &mut rt.game.ui.camera;
             c.menus_hidden = !c.menus_hidden;
-            info!("tweaks: menus {}", if c.menus_hidden { "hidden" } else { "shown" });
+            crate::__nvf_fast_log_info!("tweaks: menus {}", if c.menus_hidden { "hidden" } else { "shown" });
         }
     }
     if let Some(mut n) = noclip {
         if input.just_pressed(Control::NoCollision) {
             n.0 = true;
-            info!("tweaks: no collision (key held)");
+            crate::__nvf_fast_log_info!("tweaks: no collision (key held)");
         } else if input.just_released(Control::NoCollision) {
             n.0 = false;
-            info!("tweaks: collision again");
+            crate::__nvf_fast_log_info!("tweaks: collision again");
         }
     }
     if input.just_pressed(Control::ExitToMainMenu) {
-        info!("tweaks: back to the main menu (key)");
+        crate::__nvf_fast_log_info!("tweaks: back to the main menu (key)");
         to_main.write(crate::pause::MainMenuRequest);
     }
     if input.just_pressed(Control::ExitGame) {
-        info!("tweaks: quit (key)");
+        crate::__nvf_fast_log_info!("tweaks: quit (key)");
         exit.write(AppExit::Success);
     }
 }
@@ -3381,7 +3414,7 @@ fn apply_modular_stewie_inis(mut tweaks: ResMut<TweakSettings>) {
         return;
     }
     let applied = apply_modular_overrides_to_settings(&overrides, &mut tweaks);
-    info!("tweaks: applied {applied} override(s) from {files} modular Stewie INI file(s)");
+    crate::__nvf_fast_log_info!("tweaks: applied {applied} override(s) from {files} modular Stewie INI file(s)");
 }
 
 /// Hand the game's part to the running game when it differs, and log the change.
@@ -3401,7 +3434,7 @@ pub(crate) fn sync(
     // The Hotkey 2 tweak: slot 2 a hotkey like the others instead of Ammo Swap (#6527).
     if let Some(h) = hotkeys.as_mut().filter(|h| h.1 != tweaks.hotkey_two) {
         h.1 = tweaks.hotkey_two;
-        info!("tweaks: key 2 is {}", if h.1 { "a hotkey slot (Hotkey 2)" } else { "Ammo Swap" });
+        crate::__nvf_fast_log_info!("tweaks: key 2 is {}", if h.1 { "a hotkey slot (Hotkey 2)" } else { "Ammo Swap" });
     }
     if let Some(mut s) = shake {
         let want = if tweaks.scale_explosion_shake { tweaks.explosion_shake } else { 1.0 };
@@ -3555,7 +3588,7 @@ pub(crate) fn sync(
     }
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     if rt.game.tweaks != tweaks.game {
-        info!("tweaks: the game takes {:?}", tweaks.game);
+        crate::__nvf_fast_log_info!("tweaks: the game takes {:?}", tweaks.game);
         rt.game.tweaks = tweaks.game.clone();
     }
 }

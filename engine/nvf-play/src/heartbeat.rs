@@ -206,10 +206,10 @@ fn beat(
     if want != b.on {
         b.on = want;
         if want {
-            info!("heartbeat: on at {:.0}% health", view.health * 100.0);
+            crate::__nvf_fast_log_info!("heartbeat: on at {:.0}% health", view.health * 100.0);
             b.since_hurt = 0.0;
         } else {
-            info!("heartbeat: off");
+            crate::__nvf_fast_log_info!("heartbeat: off");
         }
     }
     // The player's tweak: the beat fades, and is whole again at each hurt.
@@ -226,7 +226,7 @@ fn beat(
     let pace = if !playing || want || (pace == HeartPace::Fast && fast.is_none()) { HeartPace::Off } else { pace };
     if pace != b.told {
         b.told = pace;
-        info!("sprint: heartbeat {}", pace.text());
+        crate::__nvf_fast_log_info!("sprint: heartbeat {}", pace.text());
     }
     let out = b.hearts.step(playing, want, share, pace, time.delta_secs());
     for (s, start, now) in [(Some(sound), out.a, out.a_share), (fast, out.b, out.b_share)] {

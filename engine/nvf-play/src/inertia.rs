@@ -597,7 +597,7 @@ pub fn log_switches(inertia: Res<MovementInertia>, mut last: Local<Option<[bool;
     if *last != Some(now) {
         *last = Some(now);
         let s = |b: bool| if b { "on" } else { "off" };
-        info!(
+        crate::__nvf_fast_log_info!(
             "advanced movement: Global Toggle {}, Movement Inertia {}, Weapon Handling {}, Advanced Recoil {}, Animation Smoothing {}, Sprint {}",
             s(now[0]),
             s(now[1]),
@@ -626,7 +626,7 @@ pub fn follow_weapon(mut inertia: ResMut<MovementInertia>, combat: Option<Res<cr
     let now = (inertia.equip_rate(), inertia.aim_seconds(true));
     if logged.is_none_or(|l| (l.0 - now.0).abs() > 1e-3 || (l.1 - now.1).abs() > 1e-3) {
         *logged = Some(now);
-        info!(
+        crate::__nvf_fast_log_info!(
             "weapon handling: draws at x{:.2} before perks, aims in {:.2}s ({} lb, Agility {:.0}, Strength {:.0}, Movement Weight {}, Weapon Handling {})",
             now.0,
             now.1,

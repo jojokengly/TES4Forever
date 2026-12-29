@@ -56,6 +56,20 @@ impl Game<'_> {
     /// An actor value's short name (its AVIF's ANAM), else its name (FULL), else the
     /// rules' name for it.
     pub fn av_short_name(&self, code: u16) -> String {
+        if self.is_oblivion() {
+            use crate::oblivion_rpg::OblivionAv;
+            if let Some(av) = OblivionAv::from_game_av_code(code) {
+                let label = match av {
+                    OblivionAv::Attribute(a) => a.name(),
+                    OblivionAv::Skill(s) => s.name(),
+                    OblivionAv::Health => "Health",
+                    OblivionAv::Magicka => "Magicka",
+                    OblivionAv::Fatigue => "Fatigue",
+                    OblivionAv::CarryWeight => "Carry Weight",
+                };
+                return label.to_string();
+            }
+        }
         let info = avif_form(code).and_then(|id| self.data.actor_value_infos.get(&FormId(id)));
         let pick = |t: &str| Some(t.to_string()).filter(|t| !t.trim().is_empty());
         info.and_then(|i| pick(&i.short_name).or_else(|| pick(&i.name)))
@@ -117,7 +131,9 @@ impl Game<'_> {
                 return changes_text(&changes);
             }
         }
-        let ench = (self.data.sig(self.unclone(item)) == Some(*b"ARMO"))
+        let orig = self.unclone(item);
+        let sig = self.data.sig(orig);
+        let ench = (sig == Some(*b"ARMO") || (self.is_oblivion() && sig == Some(*b"CLOT")))
             .then(|| self.object_effect(item))
             .flatten()
             .filter(|e| self.data.enchantment_types.get(e) == Some(&crate::abilities::ENCHANTMENT_APPAREL));

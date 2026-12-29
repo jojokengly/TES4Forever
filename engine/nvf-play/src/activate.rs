@@ -25,6 +25,7 @@
 //! whose script has an OnActivate block runs it instead of the default action (whose
 //! effects then come from the script's own `Activate`, applied by `script.rs`).
 
+pub mod aim;
 pub mod outcome;
 pub mod pick;
 pub mod see_through;
@@ -55,12 +56,13 @@ impl Plugin for ActivatePlugin {
     fn build(&self, app: &mut App) {
         crate::visual_root_cache::install(app);
         app.init_resource::<Target>()
+            .init_resource::<MountUnderReticle>()
             .init_resource::<touch::TouchActivation>()
             .init_resource::<HudMessage>()
             .init_resource::<ActivateNext>()
             .add_message::<OblivionActivateEvent>()
             .insert_resource(AutoActivate::from_env())
-            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).before(crate::combat::CombatSteps).run_if(in_state(PlayState::Playing)))
+            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activation_input()).chain().in_set(PlaySet::Activation).before(crate::combat::CombatSteps).run_if(in_state(PlayState::Playing)))
             .add_systems(Update, sync_visuals.in_set(PlaySet::Sync));
     }
 }
@@ -72,19 +74,15 @@ pub enum OblivionActivateKind {
     Flora,
     Bed,
     Horse,
-    AyleidWell,
-    Doomstone(fnv_game::oblivion_living_world::DoomstoneKind),
-    Runestone(fnv_game::oblivion_living_world::RunestoneKind),
     WelkyndStone,
     VarlaStone,
-    DungeonTrap,
     Pickpocket,
-    SigilStone,
 }
 
 /// Bevy message emitted by [`activate`] when the player activates an Oblivion-specific
-/// interactable (Flora, Bed, Horse, Ayleid Well, Doomstone, Runestone, Welkynd/Varla
-/// stone, Dungeon Trap, or Pickpocket target). Never emitted in FNV/TTW.
+/// interactable (Flora, Bed, Horse, Welkynd/Varla stone, or Pickpocket target).
+/// Generic `ACTI` records fall through to their winning `OnActivate` script rather than
+/// dispatching on EditorID. Never emitted in FNV/TTW.
 #[derive(Message, Debug, Clone, PartialEq, Eq)]
 pub struct OblivionActivateEvent {
     pub reference: u32,
@@ -93,123 +91,43 @@ pub struct OblivionActivateEvent {
     pub name: String,
 }
 
-/// Returns `true` when `base_id` (and optional `edid`) identifies an Oblivion Horse `CREA`.
-fn is_oblivion_horse_base(base_id: FormId, edid: Option<&str>) -> bool {
-    use fnv_game::oblivion_living_world::{
-        FORM_HORSE_PRIOR_MABOREL, FORM_HORSE_SHADOWMERE, FORM_HORSE_UNICORN,
-    };
-    if matches!(
-        base_id,
-        FORM_HORSE_SHADOWMERE | FORM_HORSE_PRIOR_MABOREL | FORM_HORSE_UNICORN
-    ) || matches!(
-        base_id.0,
-        0x0001_5B90..=0x0001_5B93
-            | 0x0001_F11A..=0x0001_F11E
-            | 0x0004_DE8D..=0x0004_DE91
-            | 0x0004_E28B
-            | 0x0005_322D
-            | 0x0005_38A5..=0x0005_38A9
-            | 0x0007_00CE..=0x0007_00DB
-            | 0x0009_14D3
-            | 0x000A_55ED
-            | 0x000C_01AC..=0x000C_01AD
-            | 0x0011_5E38
-    ) {
-        return true;
-    }
-    edid.is_some_and(|e| {
-        let low = e.to_ascii_lowercase();
-        low.starts_with("horse")
-            || low.starts_with("mqhorse")
-            || low.starts_with("implegionhorse")
-            || low.starts_with("creaturehorse")
-            || low.starts_with("dark10horse")
-            || low.contains("unicorn")
-    })
+/// Returns `true` when `base_id` is a live TES4 Horse (`CREA.DATA[0] == 4`) in Oblivion
+/// mode (`oblivion_game()`), resolved purely from the winning non-deleted `CREA` record
+/// (`FormStore::tes4_creature_type`). Always returns `false` outside Oblivion, on non-TES4
+/// plugins, on deleted records, or when `CREA.DATA` is absent.
+pub fn is_oblivion_horse_base(sim: &SimState, base_id: FormId) -> bool {
+    nvf_assets::data::oblivion_game()
+        && sim.forms.tes4_creature_type(base_id)
+            == Some(fnv_sim::forms::TES4_CREATURE_TYPE_HORSE)
 }
 
-/// Classifies an Oblivion activator EDID as a Doomstone (`20` stones), Runestone (`3` stones),
-/// Ayleid Well (`35` wells), or Dungeon Trap (`ACTI`).
-fn classify_oblivion_activator_edid(edid: &str) -> Option<OblivionActivateKind> {
-    use fnv_game::oblivion_living_world::{DoomstoneKind, RunestoneKind};
-    let low = edid.to_ascii_lowercase();
-    if low.contains("ayleidwell") || low.contains("arwell") {
-        return Some(OblivionActivateKind::AyleidWell);
-    }
-    if low.contains("runestone") || low.contains("rune") {
-        if low.contains("hestra") {
-            return Some(OblivionActivateKind::Runestone(RunestoneKind::Hestra));
-        }
-        if low.contains("reman") {
-            return Some(OblivionActivateKind::Runestone(RunestoneKind::Reman));
-        }
-        if low.contains("sidri") {
-            return Some(OblivionActivateKind::Runestone(RunestoneKind::SidriAshak));
-        }
-    }
-    if low.contains("doomstone") || low.contains("birthsign") || low.contains("heavenstone") || low.starts_with("stone") {
-        let stone = if low.contains("apprentice") {
-            Some(DoomstoneKind::Apprentice)
-        } else if low.contains("atronach") {
-            Some(DoomstoneKind::Atronach)
-        } else if low.contains("lady") {
-            Some(DoomstoneKind::Lady)
-        } else if low.contains("lord") {
-            Some(DoomstoneKind::Lord)
-        } else if low.contains("lover") {
-            Some(DoomstoneKind::Lover)
-        } else if low.contains("mage") {
-            Some(DoomstoneKind::Mage)
-        } else if low.contains("ritual") {
-            Some(DoomstoneKind::Ritual)
-        } else if low.contains("serpent") {
-            Some(DoomstoneKind::Serpent)
-        } else if low.contains("shadow") {
-            Some(DoomstoneKind::Shadow)
-        } else if low.contains("steed") {
-            Some(DoomstoneKind::Steed)
-        } else if low.contains("thief") {
-            Some(DoomstoneKind::Thief)
-        } else if low.contains("tower") {
-            Some(DoomstoneKind::Tower)
-        } else if low.contains("warrior") {
-            Some(DoomstoneKind::Warrior)
-        } else if low.contains("aetherius") {
-            Some(DoomstoneKind::Aetherius)
-        } else if low.contains("dragon") {
-            Some(DoomstoneKind::Dragon)
-        } else if low.contains("jode") {
-            Some(DoomstoneKind::Jode)
-        } else if low.contains("jone") {
-            Some(DoomstoneKind::Jone)
-        } else if low.contains("magnus") {
-            Some(DoomstoneKind::Magnus)
-        } else if low.contains("shezarr") {
-            Some(DoomstoneKind::Shezarr)
-        } else if low.contains("sithian") {
-            Some(DoomstoneKind::Sithian)
-        } else {
-            None
-        };
-        if let Some(kind) = stone {
-            return Some(OblivionActivateKind::Doomstone(kind));
-        }
-    }
-    if low.contains("artrap")
-        || low.contains("ruinstrap")
-        || low.contains("pressureplate")
-        || low.contains("gasemitter")
-        || low.contains("gasvent")
-        || low.contains("swingblade")
-        || low.contains("evilstone")
+/// Resolves the Oblivion `"Ride"` prompt override for a living creature target
+/// (`Action::Talk`), preserving the target's shown/translated display name when `base_id`
+/// is a live TES4 Horse (`CREA.DATA[0] == 4`). Returns `None` outside Oblivion, for dead
+/// horses (so they fall through to `Action::Search`), or for non-horse creatures.
+pub fn oblivion_horse_prompt(
+    sim: &SimState,
+    game: Option<&fnv_game::Game<'_>>,
+    form_id: u32,
+) -> Option<(String, Action)> {
+    if !nvf_assets::data::oblivion_game()
+        || !sim.is_creature(form_id)
+        || game.is_some_and(|g| g.is_dead(FormId(form_id)))
     {
-        return Some(OblivionActivateKind::DungeonTrap);
+        return None;
     }
-    None
+    let base_id = sim.base_of(form_id)?;
+    if !is_oblivion_horse_base(sim, base_id) {
+        return None;
+    }
+    let name = sim.ref_shown_name(game, form_id).unwrap_or_default().to_string();
+    Some((name, Action::Custom("Ride".into())))
 }
 
 /// Classifies an activation target into an [`OblivionActivateKind`].
 /// Always returns `None` outside Native Oblivion mode (`!oblivion_game()`).
+/// Generic `ACTI` records always return `None` so activation delivers directly to the
+/// winning `OnActivate` script (`script_activate_by_hand`).
 pub fn classify_oblivion_target(
     sim: &SimState,
     game: Option<&fnv_game::Game>,
@@ -219,6 +137,15 @@ pub fn classify_oblivion_target(
     if !nvf_assets::data::oblivion_game() {
         return None;
     }
+    classify_oblivion_target_inner(sim, game, form_id, action)
+}
+
+fn classify_oblivion_target_inner(
+    sim: &SimState,
+    game: Option<&fnv_game::Game>,
+    form_id: u32,
+    action: &Action,
+) -> Option<OblivionActivateKind> {
     if *action == Action::Steal {
         return Some(OblivionActivateKind::Pickpocket);
     }
@@ -243,22 +170,70 @@ pub fn classify_oblivion_target(
     {
         return Some(OblivionActivateKind::Bed);
     }
-    let base_form = sim.forms.get(base_id);
-    let edid = base_form.as_deref().and_then(|b| b.edid.as_deref());
-    if sig == Some(*b"CREA") && is_oblivion_horse_base(base_id, edid) {
+    if sig == Some(*b"CREA")
+        && *action != Action::Search
+        && !game.is_some_and(|g| g.is_dead(FormId(form_id)))
+        && is_oblivion_horse_base(sim, base_id)
+    {
         return Some(OblivionActivateKind::Horse);
     }
-    if sig == Some(*b"ACTI") {
-        if fnv_game::oblivion_gates::is_sigil_stone_activator(base_id) {
-            return Some(OblivionActivateKind::SigilStone);
-        }
-        if let Some(e) = edid {
-            if let Some(kind) = classify_oblivion_activator_edid(e) {
-                return Some(kind);
-            }
+    None
+}
+
+/// Returns the FormID of the horse the player is currently riding in Oblivion, or `None`
+/// when on foot or outside Oblivion (`!nvf_assets::data::oblivion_game()`).
+/// Used to exclude the ridden mount from crosshair targeting (`[E] Ride` prompt) and to
+/// route bare `[E]` presses to dismount.
+pub fn mounted_oblivion_horse_id(game: &fnv_game::Game<'_>) -> Option<u32> {
+    if !nvf_assets::data::oblivion_game()
+        || !game.oblivion_scripts.riding_horse
+        || game.is_dead(FormId::PLAYER_REF)
+    {
+        return None;
+    }
+    game.other
+        .drivables
+        .horses
+        .mounted
+        .or(game.oblivion_scripts.last_ridden_horse)
+        .map(|f| f.0)
+}
+
+/// A fresh Activate edge, independent of the object the rider is looking at.
+pub fn mounted_dismount(input: &crate::bindings::ControlInput, script: Option<&crate::script::ScriptState>) -> Option<u32> {
+    let rt = script?.rt.as_ref()?;
+    mounted_oblivion_horse_id(&rt.game).filter(|_| input.just_pressed(crate::bindings::Control::Activate))
+}
+
+/// HUD-only. Never put the ridden body into normal activation or combat picks.
+#[derive(Resource, Default)]
+pub struct MountUnderReticle(pub Option<u32>);
+
+pub fn mount_in_view(
+    phys: &mut PhysState, mount: u32, eye: [f32; 3], origin: [f32; 3], dir: [f32; 3],
+    visual_distance: impl FnOnce() -> Option<f32>,
+) -> bool {
+    // The ordinary third-person activation ray starts at the eye plane, which
+    // can already be beyond the saddle. Trace from the camera instead.
+    let reach = REACH + Vec3::from_array(eye).distance(Vec3::from_array(origin));
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(layers::TRIGGER);
+    let hit = phys.ray(origin, dir, reach, filter);
+    if let Some(h) = hit.as_ref() {
+        let id = match h.owner {
+            Owner::Actor { form_id, .. } | Owner::Ref { form_id, .. } => Some(form_id),
+            Owner::Character { id } => Some(id),
+            _ => None,
+        };
+        if id == Some(mount) {
+            // A camera inside a capsule has a zero-distance hit in every direction.
+            return h.distance > 0.;
         }
     }
-    None
+    if phys.world.actor_volume(mount).is_some() || phys.npcs.contains_key(&mount) {
+        return false;
+    }
+    visual_distance().is_some_and(|t| t > 0. && t <= reach && hit.is_none_or(|h| t < h.distance))
 }
 
 /// The reference under the crosshair, if it can be activated.
@@ -312,7 +287,7 @@ pub struct HudMessage {
 impl HudMessage {
     /// Note a placeholder line (replacing the last one); it is logged, not drawn.
     pub fn show(&mut self, text: String) {
-        debug!("placeholder line, not drawn: {text}");
+        crate::__nvf_fast_log_debug!("placeholder line, not drawn: {text}");
         self.text = text;
     }
 
@@ -335,6 +310,17 @@ impl HudMessage {
 /// no quest is blocked; cells-refs.md §2]. A primitive is never offered (level-design.md
 /// §4.1). Placed leveled items and explosives with no weapon to give are not offered.
 pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> Option<(String, Action)> {
+    describe_with_game(sim, index, None, form_id)
+}
+
+/// [`describe`] with live `Game` rules (so TES4 faction-authorized unkeyed `RequiresKey`
+/// doors prompt as openable travel/doors rather than red `Locked (Requires Key)`).
+pub fn describe_with_game(
+    sim: &SimState,
+    index: &fnv_world::WorldIndex,
+    game: Option<&fnv_game::Game<'_>>,
+    form_id: u32,
+) -> Option<(String, Action)> {
     if !sim.present(form_id) {
         return None;
     }
@@ -343,6 +329,20 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     if nvf_assets::data::oblivion_game() && sim.forms.sig(base_id) == Some(*b"FLOR") {
         let name = sim.name(base_id).map_or_else(|| "Flora".to_string(), |n| n.to_string());
         return Some((name, Action::Custom("Harvest".into())));
+    }
+    // A TES4 leveled actor keeps its list as the simulation base. Resolve
+    // the same instance as rendering, without creating inventory or rolling
+    // again. The picker still decides Search/Talk/refusal on the reference.
+    if sim.forms.is_tes4 && matches!(sim.forms.sig(base_id).as_ref(), Some(b"LVLC" | b"LVLN"))
+        && sim.is_actor(form_id)
+    {
+        let game = game?;
+        let (seed, level) = sim.pick(game, id);
+        let actor = game.runtime_template_source_id(base_id, seed, level, |d| d.template_base)?;
+        if !matches!(sim.forms.sig(actor).as_ref(), Some(b"NPC_" | b"CREA")) {
+            return None;
+        }
+        return Some((sim.ref_shown_name(Some(game), form_id).unwrap_or_default().into_owned(), Action::Talk));
     }
     let base = sim.world.activation_base(base_id)?;
     let name = sim.name(base.id)?.to_string();
@@ -363,7 +363,10 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     }
     // [design, #2538] Use the same applicable lock as activation, including a load
     // door's partner (`World::lock_of`, docs/spec-notes/cells-refs.md section 6).
-    let lock = sim.world.lock_of(id).filter(|l| l.locked).map(|l| (l.level, l.key));
+    let faction_ok = game.is_some_and(|g| g.faction_door_authorized_in(&sim.world, FormId::PLAYER_REF, id));
+    let lock = (!faction_ok)
+        .then(|| sim.world.lock_of(id).filter(|l| l.locked).map(|l| (l.level, l.key)))
+        .flatten();
     let carried = |k: FormId| {
         sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0)
     };
@@ -508,7 +511,8 @@ type TargetLogged = (u32, Action, bool, bool, Option<u32>);
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn find_target(
-    player: Option<Res<Player>>,
+    (player, mount_look, snapshot, frame): (Option<Res<Player>>, Option<ResMut<MountUnderReticle>>,
+        Option<ResMut<aim::PickView>>, Option<Res<bevy::diagnostic::FrameCount>>),
     mut phys: Option<ResMut<PhysState>>,
     mut sim: ResMut<SimState>,
     play: Res<PlayWorld>,
@@ -530,8 +534,23 @@ pub(crate) fn find_target(
         Option<Res<crate::Location>>,
     ),
 ) {
-    let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
+    if let Some(mut seen) = mount_look {
+        seen.0 = script.as_deref().and_then(|s| s.rt.as_ref())
+            .and_then(|rt| mounted_oblivion_horse_id(&rt.game))
+            .filter(|&id| {
+                let (Some(player), Some(ph)) = (player.as_deref(), phys.as_deref_mut()) else { return false };
+                let (origin, dir) = crosshair.map_or_else(|| (player.eye(), player.look_dir()), |c| (c.camera, c.dir));
+                let o = space::to_bevy(origin);
+                let d = space::to_bevy(dir);
+                mount_in_view(ph, id, player.eye(), origin, dir, || {
+                    visuals.iter().filter(|(r, _, _, v)| r.0 == id && v.get()).filter_map(|(_, a, gt, _)| {
+                        pick::ray_box(o, d, &gt.affine(), a.center.into(), a.half_extents.into())
+                    }).filter(|t| *t > 0.).min_by(f32::total_cmp)
+                })
+            });
+    }
+    let Some(player) = player else { return };
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
         visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here(),p2b_hooks:p2b_hooks.as_deref_mut()};
@@ -632,10 +651,10 @@ pub(crate) fn find_target(
     if *logged != key {
         *logged = key;
         if let Some(note) = note {
-            info!("{note}");
+            crate::__nvf_fast_log_info!("{note}");
         }
         match &new {
-            Some(t) => info!(
+            Some(t) => crate::__nvf_fast_log_info!(
                 "target 0x{:08X} {} ({}{}{}) by {:?}{} at {:.0}",
                 t.form_id,
                 t.name,
@@ -646,12 +665,48 @@ pub(crate) fn find_target(
                 t.through.map_or_else(String::new, |b| format!(" through 0x{b:08X}")),
                 t.distance
             ),
-            None => info!("target none"),
+            None => crate::__nvf_fast_log_info!("target none"),
         }
+    }
+    if let (Some(mut snapshot), Some(frame)) = (snapshot, frame) {
+        *snapshot = aim::PickView::capture(frame.0, new.as_ref(), eye, dir, phys.as_deref());
     }
     if target.0 != new {
         target.0 = new;
     }
+}
+
+/// Inspect ordered collision hits within `first_dist..=first_dist + pick::DOOR_SLACK`
+/// to find a recessed `DOOR` reference behind one or more non-activatable facade/doorframe
+/// solids. Stops immediately if an intervening interactive/activatable reference is hit so
+/// an interactive blocker is never skipped in favor of a door behind it.
+fn probe_door_behind(
+    first_dist: f32,
+    first_id: Option<u32>,
+    hits: impl IntoIterator<Item = (f32, Option<u32>)>,
+    is_door: impl Fn(u32) -> bool,
+    is_interactive: impl Fn(u32) -> bool,
+) -> Option<RayHit> {
+    if first_id.is_some_and(&is_interactive) {
+        return None;
+    }
+    let limit = first_dist + pick::DOOR_SLACK;
+    for (dist, hit_id) in hits {
+        if dist < first_dist || dist > limit {
+            continue;
+        }
+        let Some(id) = hit_id else { continue };
+        if Some(id) == first_id {
+            continue;
+        }
+        if is_door(id) {
+            return Some(RayHit { form_id: Some(id), distance: dist });
+        }
+        if is_interactive(id) {
+            return None;
+        }
+    }
+    None
 }
 
 struct TargetPicker<'a,'w,'s>{
@@ -686,6 +741,12 @@ impl TargetPicker<'_,'_,'_>{
     let mut behind = None;
     // An actor behind bars or a fence the ray stops on (`see_through::actor_behind`).
     let mut through = None;
+    // Exclude the horse the player is currently riding in Oblivion so `[E] Ride` never
+    // targets or prompts the mount underneath the camera.
+    let mounted_horse = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| mounted_oblivion_horse_id(&rt.game));
     let hit = phys.and_then(|p| {
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
@@ -693,6 +754,9 @@ impl TargetPicker<'_,'_,'_>{
         // Nor does what the player's grab holds in front of the eye: the crosshair names
         // what is beyond it (#6943).
         filter.exclude.extend(p.world.held_key());
+        if let Some(mid) = mounted_horse {
+            filter.exclude.extend(p.npcs.get(&mid).map(|n| n.ch.key()));
+        }
         let far_hit = p.world.queries().ray(eye, dir, fnv_game::functions::senses::RETICLE_REACH, &filter);
         far = far_hit.as_ref().map(|h| h.distance);
         far_limb = far_hit.as_ref().and_then(|h| reticle_target_limb(h.owner, parts, combat));
@@ -720,26 +784,38 @@ impl TargetPicker<'_,'_,'_>{
             Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } => Some(form_id),
             _ => None,
         };
-        let first = owner(h.owner);
-        // The first other reference within DOOR_SLACK behind it (a door set just
-        // behind a building's face, `pick::door_behind`), past the first hit's other faces.
-        let mut from = h.distance;
-        while behind.is_none() && from < h.distance + pick::DOOR_SLACK {
-            let start = [eye[0] + dir[0] * (from + NUDGE), eye[1] + dir[1] * (from + NUDGE), eye[2] + dir[2] * (from + NUDGE)];
-            let Some(b) = p.world.queries().ray(start, dir, h.distance + pick::DOOR_SLACK - from - NUDGE, &filter) else { break };
-            from += NUDGE + b.distance;
-            behind = owner(b.owner).filter(|id| Some(*id) != first).map(|id| RayHit { form_id: Some(id), distance: from });
+        let first = owner(h.owner).filter(|id| mounted_horse != Some(*id));
+        let is_door = |id: u32| {
+            sim.base_of(id)
+                .and_then(|base| sim.forms.get(base))
+                .is_some_and(|f| matches!(f.data, BaseData::Door(_)))
+        };
+        let is_interactive = |id: u32| describe(sim, play.index, id).is_some();
+        // Walk all collision hits along the view ray within DOOR_SLACK behind a
+        // non-activatable facade/doorframe solid so a recessed XTEL or animated door
+        // (even behind a thick solid box) is still targetable without ever skipping an
+        // intervening interactive object.
+        if !first.is_some_and(is_interactive) {
+            let max_probe = (h.distance + pick::DOOR_SLACK).min(REACH);
+            let all_hits = p.world.queries().ray_all(eye, dir, max_probe, &filter);
+            behind = probe_door_behind(
+                h.distance,
+                first,
+                all_hits.into_iter().map(|b| (b.distance, owner(b.owner).filter(|id| mounted_horse != Some(*id)))),
+                is_door,
+                is_interactive,
+            );
         }
         Some(RayHit { form_id: first, distance: h.distance })
     });
-    // Only a door is looked for behind a face.
-    let behind = behind.filter(|b| b.form_id.and_then(|id| sim.base_of(id)).and_then(|base| sim.forms.get(base)).is_some_and(|f| matches!(f.data, BaseData::Door(_))));
+    // `probe_door_behind` already filters to `BaseData::Door(_)`.
+    let behind = behind;
     // Render bounds are in Bevy space; distances are game units in both.
     let (o, d) = (space::to_bevy(eye), space::to_bevy(dir));
     // [design, #5771] While a seamless door holds a second place live only the current
     // place's boxes count ([`PickPlace`]); the collision rays above meet only its world.
     let place = here.map(|here| InPlace { here, sim: &*sim });
-    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
+    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && mounted_horse != Some(r.0) && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
         let t = gt.affine();
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
         let (sc, sr) = pick::bounding_sphere(&t, c, h);
@@ -769,7 +845,7 @@ impl TargetPicker<'_,'_,'_>{
         // Use the event's collision reference, even when the prompt picker below
         // promotes a different reference. Avoid formatting on steady frames.
         let preview = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
-            let (mut name, action) = describe(sim, play.index, id.0)?;
+            let (mut name, action) = describe_with_game(sim, play.index, Some(&rt.game), id.0)?;
             if matches!(action, Action::Talk) {
                 if let Some(shown) = sim.ref_shown_name(Some(&rt.game), id.0) {
                     name = shown.to_string();
@@ -869,6 +945,9 @@ impl TargetPicker<'_,'_,'_>{
         described
             .entry(id)
             .or_insert_with(|| {
+                if mounted_horse == Some(id) {
+                    return None;
+                }
                 // A body culled by its critical stage (turned to ash or goo) is gone.
                 // Nor a form type or reference scripts closed to the player
                 // (SetInteractionDisabledType, SetInteractionDisabled).
@@ -876,7 +955,7 @@ impl TargetPicker<'_,'_,'_>{
                     return None;
                 }
                 let pile = rt.as_deref().is_some_and(|rt| rt.game.ash_pile_source(FormId(id)).is_some());
-                describe(sim, play.index, id).map(|(n, a)| match a {
+                describe_with_game(sim, play.index, rt.as_deref().map(|rt| &rt.game), id).map(|(n, a)| match a {
                     // An ash or goo pile is searched as the body was (ash-piles.md §3).
                     Action::Activate if pile => (n, Action::Search),
                     Action::Activate if rt.as_deref().is_some_and(|rt| rt.game.drink_water(FormId(id)).is_some()) => {
@@ -888,19 +967,14 @@ impl TargetPicker<'_,'_,'_>{
                         (water_label(&n, h2o), Action::Drink)
                     }
                     Action::Talk => {
+                        if let Some(ride) =
+                            oblivion_horse_prompt(sim, rt.as_deref().map(|rt| &rt.game), id)
+                        {
+                            return ride;
+                        }
                         // An actor's shown name, never its base's Editor ID (#3445): one with no
                         // name in its template chain is prompted for without one.
                         let name = sim.ref_shown_name(rt.as_deref().map(|rt| &rt.game), id).unwrap_or_default().to_string();
-                        if nvf_assets::data::oblivion_game()
-                            && sim.is_creature(id)
-                            && sim.base_of(id).is_some_and(|b| {
-                                let base_form = sim.forms.get(b);
-                                let edid = base_form.as_deref().and_then(|f| f.edid.as_deref());
-                                is_oblivion_horse_base(b, edid)
-                            })
-                        {
-                            return (name, Action::Custom("Ride".into()));
-                        }
                         // The player's tweak marks someone not yet spoken to [design: docs/design/tweaks.md].
                         let unspoken = rt.as_deref().is_some_and(|rt| rt.game.tweaks.mark_unspoken && !rt.game.extra.get(&FormId(id)).is_some_and(|e| e.talked_to_pc));
                         let name = if unspoken { format!("{name} *") } else { name };
@@ -1012,9 +1086,6 @@ impl TargetPicker<'_,'_,'_>{
     (chosen, note)
     }
 }
-
-/// How far past a surface the ray behind it starts, game units.
-const NUDGE: f32 = 0.5;
 
 /// Whether `NVF_PLAY_TEST_PICK_LOG` is on: each new target logs the raw first collision
 /// hit, every render box the view ray enters (reference, entry and exit, rough, bed) and
@@ -1167,6 +1238,43 @@ fn terminal_action(rt: Option<&mut crate::script::Runtime>, sim: &mut SimState, 
 /// (`Game::player_drinks_owned_water`). Every other activator (Activate, talk, doors,
 /// furniture, terminals, bodies) is not marked, as using it is no crime in the engine;
 /// whether the original shows them red is open [hypothesis, observer check 5911].
+/// Effective ownership classification for mounting a TES4 horse reference.
+/// Shared between prompt crime highlighting ([`owned_by_other`]) and mount execution
+/// (`nvf_oblivion::world::resolve_horse_mount_access`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HorseAccess {
+    Public,
+    PlayerOwned,
+    FactionAuthorized(FormId),
+    ForeignOwned(FormId),
+}
+
+/// Resolves effective horse ownership access using `Game::ownership_in` and
+/// `Game::counts_as_owner`, with live `extra.owner` overrides taking precedence over
+/// `oblivion_scripts.owned_horses`.
+pub fn resolve_oblivion_horse_access(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::world::World<'_>,
+    horse_ref: FormId,
+) -> HorseAccess {
+    let live_extra_owner = world.peek(horse_ref).and_then(|s| s.extra.owner);
+    if live_extra_owner.is_none() && game.oblivion_scripts.owned_horses.contains(&horse_ref) {
+        return HorseAccess::PlayerOwned;
+    }
+    let Some(ownership) = game.ownership_in(world, horse_ref) else {
+        return HorseAccess::Public;
+    };
+    if game.counts_as_owner(FormId::PLAYER_REF, &ownership) {
+        if ownership.owner == FormId::PLAYER_REF || ownership.owner == FormId::PLAYER_BASE {
+            HorseAccess::PlayerOwned
+        } else {
+            HorseAccess::FactionAuthorized(ownership.owner)
+        }
+    } else {
+        HorseAccess::ForeignOwned(ownership.owner)
+    }
+}
+
 pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form_id: u32, action: &Action) -> bool {
     // Picking a pocket is theft: the prompt shows as a crime's does [design: the
     // original's steal prompt is red].
@@ -1176,6 +1284,15 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
     let Some(g) = game else { return false };
     if *action == Action::Drink {
         return g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
+    if nvf_assets::data::oblivion_game()
+        && *action != Action::Inaccessible
+        && classify_oblivion_target(sim, Some(g), form_id, action) == Some(OblivionActivateKind::Horse)
+    {
+        return matches!(
+            resolve_oblivion_horse_access(g, &sim.world, FormId(form_id)),
+            HorseAccess::ForeignOwned(_)
+        );
     }
     let container = sim.base_of(form_id).and_then(|b| sim.forms.get(b)).is_some_and(|b| matches!(b.data, BaseData::Container(_)));
     let judged = match action {
@@ -1349,16 +1466,16 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
         })
     });
     if destroyed {
-        info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", target.form_id, target.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: destroyed or prevented, it cannot be activated", target.form_id, target.name);
         if recipe_queued {
-            info!("activate 0x{:08X} {}: a script also queued a recipe menu request", target.form_id, target.name);
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a script also queued a recipe menu request", target.form_id, target.name);
         }
     } else if recipe_queued {
-        info!("activate 0x{:08X} {}: a script requested the recipe menu", target.form_id, target.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a script requested the recipe menu", target.form_id, target.name);
     } else if intercepted {
-        info!("activate 0x{:08X} {}: a pre-activation script intercepted the default action", target.form_id, target.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a pre-activation script intercepted the default action", target.form_id, target.name);
     } else {
-        info!("activate 0x{:08X} {}: default action refused", target.form_id, target.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: default action refused", target.form_id, target.name);
     }
 }
 
@@ -1366,6 +1483,26 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
 /// the crossing's clock, real time, and its hold on the controls (`crate::seamless`; absent
 /// in tests that build without them).
 type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>);
+
+// The renderer has validated the destination and pose. The common gate
+// transaction resolves the placed door and checks both winning records.
+fn record_portal_travel(
+    game: &mut fnv_game::Game<'_>,
+    door: FormId,
+    peer: FormId,
+    destination: FormId,
+    world: Option<FormId>,
+    before: (Option<FormId>, [f32; 3], [f32; 3]),
+) -> bool {
+    let (cell, pos, rot) = before;
+    let anchor = fnv_game::oblivion_gates::GateReturnAnchor { world, cell, pos, rot_z: rot[2] };
+    fnv_game::oblivion_gates::commit_crossing(game, door, peer, destination, anchor)
+}
+
+/// Bind the same gameplay input consumer to a host's activation schedule.
+pub fn activation_input() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (activate,).chain()
+}
 
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1401,7 +1538,7 @@ pub(crate) fn activate(
     let again = script.as_mut().and_then(|s| s.rt.as_mut()).and_then(|rt| rt.activate_again.take()).map(|f| (f.0, "the perks' choice list chose its default action"));
     let queued = next.and_then(|mut n| n.0.take()).map(|id| (id, "its lock was just opened")).or(again).and_then(|(id, why)| {
         let (name, action) = describe(&sim, play.index, id)?;
-        info!("activate 0x{id:08X} {name}: {why}");
+        crate::__nvf_fast_log_info!("activate 0x{id:08X} {name}: {why}");
         Some(Targeted { form_id: id, name, action, distance: 0.0, source: Source::Bounds, crime: false, empty: false, through: None })
     });
     // A press held off because the target can be held (`crate::grab`): activated now
@@ -1422,7 +1559,8 @@ pub(crate) fn activate(
     // The player's Hold to Activate tweak: on the kinds it names E must be held
     // [`HOLD_ACTIVATE`] before it acts [design: docs/design/tweaks.md].
     let kinds = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| HoldKinds::of(&rt.game.tweaks)).unwrap_or_default();
-    let needs_hold = target.0.as_ref().filter(|t| kinds.needs(&sim, t));
+    let dismount = mounted_dismount(&input, script.as_deref());
+    let needs_hold = target.0.as_ref().filter(|t| dismount.is_none() && kinds.needs(&sim, t));
     let mut pressed_now = input.just_pressed(crate::bindings::Control::Activate);
     if let Some(t) = needs_hold {
         let dt = hold_dt;
@@ -1434,7 +1572,7 @@ pub(crate) fn activate(
                 if !*done && *secs >= HOLD_ACTIVATE {
                     *done = true;
                     pressed_now = true;
-                    info!("activate 0x{:08X} {}: held {:.2} s (tweak)", t.form_id, t.name, *secs);
+                    crate::__nvf_fast_log_info!("activate 0x{:08X} {}: held {:.2} s (tweak)", t.form_id, t.name, *secs);
                 }
             }
             _ if input.just_pressed(crate::bindings::Control::Activate) => *hold = Some((t.form_id, 0.0, false)),
@@ -1445,16 +1583,16 @@ pub(crate) fn activate(
     }
     // Drinking is paced, and goes on while Activate is held on the water ([`SipPace`],
     // #5896). After the Hold to Activate tweak: its completed hold is the press.
-    match target.0.as_ref().filter(|t| t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
+    match target.0.as_ref().filter(|t| dismount.is_none() && t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
         Some(t) => {
             let down = input.pressed(crate::bindings::Control::Activate);
             let now = elapsed;
             let pressed = pressed_now;
             pressed_now = sips.sip(t.form_id, pressed, down && needs_hold.is_none(), now);
             if pressed && !pressed_now {
-                debug!("activate 0x{:08X} {}: still drinking ({SIP_SECONDS} s a sip)", t.form_id, t.name);
+                crate::__nvf_fast_log_debug!("activate 0x{:08X} {}: still drinking ({SIP_SECONDS} s a sip)", t.form_id, t.name);
             } else if pressed_now && !pressed {
-                info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {}: Activate held, the player drinks again", t.form_id, t.name);
             }
             // A new press, or Activate let go, ends the hold whose crime was counted.
             if pressed || !down {
@@ -1473,7 +1611,7 @@ pub(crate) fn activate(
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,
     // #2933].
     let full = crate::quick_loot::take_full_request();
-    if full || crate::quick_loot::holds_input() {
+    if dismount.is_none() && (full || crate::quick_loot::holds_input()) {
         pressed_now = full;
         *hold = None;
     }
@@ -1493,7 +1631,7 @@ pub(crate) fn activate(
     // holds the movement group too (`seamless::fade::HELD`), and E then is not a script's
     // lock turning it down, nor counted as one.
     if staged.as_deref().is_some_and(|s| s.crossing()) {
-        info!("activate: ignored, a seamless door is moving the player");
+        crate::__nvf_fast_log_info!("activate: ignored, a seamless door is moving the player");
         return;
     }
     // Scripts turned the player's movement off: world objects cannot be activated
@@ -1501,9 +1639,30 @@ pub(crate) fn activate(
     // outlast it by a frame; that is the crossing's, not a script's (#5771).
     if locks.is_some_and(|l| l.movement) {
         let by = crate::seamless::fade::lock_holder(crossing_hold.as_deref(), crate::control::group::MOVEMENT);
-        info!("activate: ignored, {} (movement)", by.why());
+        crate::__nvf_fast_log_info!("activate: ignored, {} (movement)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;
+        }
+        return;
+    }
+    // A physical Activate press belongs to the current mount even if
+    // another target is under the crosshair. Retain the normal input locks.
+    if let Some(mounted_id) = dismount {
+        if let Some(writer) = obl_activate.as_mut() {
+            let name = sim
+                .ref_shown_name(
+                    script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game),
+                    mounted_id,
+                )
+                .unwrap_or_default()
+                .to_string();
+            crate::__nvf_fast_log_info!("oblivion dismount 0x{:08X} {} (Horse)", mounted_id, name);
+            writer.write(OblivionActivateEvent {
+                reference: mounted_id,
+                base: sim.base_of(mounted_id).map_or(0, |b| b.0),
+                kind: OblivionActivateKind::Horse,
+                name,
+            });
         }
         return;
     }
@@ -1606,7 +1765,7 @@ pub(crate) fn activate(
         }
     }
     if let Action::HostOnly { host } = &t.action {
-        info!("activate 0x{:08X} {}: in another player's conversation, or its talk is the host's: wait for {host}", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: in another player's conversation, or its talk is the host's: wait for {host}", t.form_id, t.name);
         hud.show(trf("Wait for {host}", &[("host", host)]));
         return;
     }
@@ -1627,26 +1786,26 @@ pub(crate) fn activate(
                 match done {
                     Ok(crate::script::ByHand::Script) => {
                         sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-                        info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
+                        crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Refused) => {
                         log_refused_activation(t, script.as_deref_mut(), &mut sim, recipes_before);
                     }
                     Ok(crate::script::ByHand::Talk(_)) => {
-                        info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
+                        crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Greeted) => {
-                        info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
+                        crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Woken(_)) => {
-                        info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
+                        crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
                     }
                     Ok(crate::script::ByHand::Wheel) => {
-                        info!("activate 0x{:08X} {} ({}): the companion wheel opened", t.form_id, t.name, t.action.label());
+                        crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): the companion wheel opened", t.form_id, t.name, t.action.label());
                     }
                     Ok(_) => {}
                     Err(e) => {
-                        warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
+                        crate::__nvf_fast_log_warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
                         hud.show(format!("{}: {e}", t.name));
                     }
                 }
@@ -1655,10 +1814,10 @@ pub(crate) fn activate(
         }
         // [design, #7757] Keep scripted activation even when the guest has no conversation.
         if t.action == Action::Name && guest_cannot_talk(script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| &rt.game), &sim, t.form_id) {
-            info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or use with them: nothing to do", t.form_id, t.name);
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a co-op guest has nothing to trade or use with them: nothing to do", t.form_id, t.name);
             return;
         }
-        info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: nothing to do ({})", t.form_id, t.name, if t.action == Action::Hostile { "hostile" } else { "name only" });
         return;
     }
     if t.action == Action::Steal {
@@ -1675,116 +1834,67 @@ pub(crate) fn activate(
                         });
                     }
                 }
-                info!("activate 0x{:08X} {} (Steal): its pocket opens", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Steal): its pocket opens", t.form_id, t.name);
                 steal.write(crate::pickpocket::OpenPickpocket { victim: t.form_id });
             }
             Some(Some(fnv_game::pickpocket::Refusal::CaughtBefore)) => {
                 let line = crate::pickpocket::caught_before_line(&sim, &t.name);
-                info!("activate 0x{:08X} {} (Steal): refused, {line}", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Steal): refused, {line}", t.form_id, t.name);
                 hud.show(line);
             }
-            _ => info!("activate 0x{:08X} {} (Steal): it cannot be pickpocketed now", t.form_id, t.name),
+            _ => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Steal): it cannot be pickpocketed now", t.form_id, t.name),
         }
         return;
     }
     if t.action == Action::Inaccessible {
-        info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
         return;
     }
-    // Native Oblivion interactable dispatch (Flora, Horses, Ayleid Wells, Doomstones,
-    // Runestones, Welkynd/Varla stones, Dungeon Traps, Beds, Sigil Stones, and the
-    // Sewer Exit revision gate). Strictly gated on `nvf_assets::data::oblivion_game()`
-    // so FNV/TTW behavior is completely untouched.
+    // Native Oblivion interactables. Scripted doors continue to the normal activation path.
+    // Horses with a winning `OnActivate` script get first refusal before default Ride.
     if nvf_assets::data::oblivion_game() {
-        // Intercept `CGSewerExitGate01` (0x0004BED6) before generic door transfer so
-        // the player gets the final Race / Birthsign / Class / Exit review before MQ01 88.
-        if sim.base_of(t.form_id) == Some(fnv_game::oblivion_chargen::DOOR_SEWER_EXIT_GATE)
-            || t.form_id == fnv_game::oblivion_chargen::DOOR_SEWER_EXIT_GATE.0
-        {
-            let needs_review = script
-                .as_ref()
-                .and_then(|s| s.rt.as_ref())
-                .is_some_and(|rt| {
-                    let mq01_stage = rt
-                        .game
-                        .quests
-                        .get(&fnv_game::oblivion_chargen::QUEST_MQ01)
-                        .map_or(0, |q| q.stage());
-                    mq01_stage < fnv_game::oblivion_chargen::MQ01_EXIT_STAGE
-                });
-            if needs_review {
-                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let _ = fnv_game::oblivion_chargen::enqueue_oblivion_menu(
-                        &mut rt.game,
-                        fnv_game::oblivion_chargen::OblivionMenuKind::SewerExitReview,
-                    );
-                }
-                sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-                info!("oblivion activate 0x{:08X} {}: opening Sewer Exit final review", t.form_id, t.name);
-                return;
-            }
-        }
-        let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
-        if let Some(kind) = classify_oblivion_target(&sim, game_ref, t.form_id, &t.action) {
-            if kind == OblivionActivateKind::SigilStone {
-                let base_id = sim.base_of(t.form_id).unwrap_or(FormId(0));
-                let outcome = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| {
-                    crate::script::with_world(rt, &mut sim, |rt| {
-                        fnv_game::oblivion_gates::activate_sigil_stone_on_game(
-                            &mut rt.game,
-                            base_id,
-                            None,
-                        )
-                    })
-                });
-                match outcome {
-                    Some(fnv_game::oblivion_gates::SigilCollapseOutcome::Collapsed {
-                        gate_ref,
-                        stone_form,
-                        tier,
-                        return_anchor,
-                        total_closed,
-                        ..
-                    }) => {
-                        changed.write(RefChanged::new(gate_ref.0));
-                        changed.write(RefChanged::new(t.form_id));
-                        sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-                        hud.show(format!(
-                            "Oblivion Gate closed ({} Sigil Stone added, {} closed).",
-                            tier.name(),
-                            total_closed
-                        ));
-                        info!(
-                            "oblivion sigil stone 0x{:08X} closed gate 0x{:08X} (stone=0x{:08X}, total={total_closed})",
-                            t.form_id, gate_ref.0, stone_form.0
-                        );
-                        if let Some(anchor) = return_anchor {
-                            if let Some(s) = screen.as_deref_mut() {
-                                s.arriving = true;
-                            }
-                            travel.write(TravelRequest(Travel {
-                                world: anchor.world.map(|w| w.0),
-                                interior: anchor.cell.filter(|_| anchor.world.is_none()).map(|c| c.0),
-                                feet: anchor.pos,
-                                heading_deg: anchor.rot_z.to_degrees(),
-                                pitch_deg: None,
-                            }));
+        let initial_kind = {
+            let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+            classify_oblivion_target(&sim, game_ref, t.form_id, &t.action)
+        };
+        if let Some(kind) = initial_kind {
+            if kind == OblivionActivateKind::Horse {
+                let mut delegated_or_unscripted = true;
+                if let Some(done) = crate::script::script_activate_horse(
+                    script.as_deref_mut(),
+                    &mut sim,
+                    t.form_id,
+                ) {
+                    match done {
+                        Ok(true) => delegated_or_unscripted = true,
+                        Ok(false) => {
+                            sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+                            crate::__nvf_fast_log_info!("oblivion activate 0x{:08X} {}: horse OnActivate script consumed activation", t.form_id, t.name);
+                            delegated_or_unscripted = false;
+                        }
+                        Err(e) => {
+                            crate::__nvf_fast_log_warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
+                            hud.show(format!("{}: {e}", t.name));
+                            delegated_or_unscripted = false;
                         }
                     }
-                    Some(fnv_game::oblivion_gates::SigilCollapseOutcome::NoActiveGate) => {
-                        warn!("oblivion sigil stone 0x{:08X}: no active gate recorded", t.form_id);
-                        hud.show("The Sigil Stone cannot collapse an unknown gate.".to_string());
-                    }
-                    Some(fnv_game::oblivion_gates::SigilCollapseOutcome::AlreadyClosed(gate_ref)) => {
-                        info!("oblivion sigil stone 0x{:08X}: gate 0x{:08X} already closed", t.form_id, gate_ref.0);
-                    }
-                    Some(fnv_game::oblivion_gates::SigilCollapseOutcome::AwardFailed(stone_form)) => {
-                        warn!("oblivion sigil stone 0x{:08X}: failed to award stone 0x{:08X}; gate closure aborted", t.form_id, stone_form.0);
-                        hud.show("Could not remove the Sigil Stone.".to_string());
-                    }
-                    _ => {}
                 }
-                return;
+                if !delegated_or_unscripted {
+                    return;
+                }
+                // Revalidate live state after any OnActivate script before emitting Ride.
+                let fid = FormId(t.form_id);
+                let still_enabled = sim.world.present_or(fid, true);
+                let still_horse = {
+                    let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+                    still_enabled
+                        && classify_oblivion_target(&sim, game_ref, t.form_id, &t.action)
+                            == Some(OblivionActivateKind::Horse)
+                };
+                if !still_horse {
+                    crate::__nvf_fast_log_info!("oblivion activate 0x{:08X} {}: horse no longer mountable after OnActivate", t.form_id, t.name);
+                    return;
+                }
             }
             if let Some(writer) = obl_activate.as_mut() {
                 writer.write(OblivionActivateEvent {
@@ -1796,7 +1906,7 @@ pub(crate) fn activate(
             }
             if kind != OblivionActivateKind::Bed && kind != OblivionActivateKind::Pickpocket {
                 sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-                info!("oblivion activate 0x{:08X} {} ({kind:?})", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("oblivion activate 0x{:08X} {} ({kind:?})", t.form_id, t.name);
                 return;
             }
         }
@@ -1806,13 +1916,13 @@ pub(crate) fn activate(
     // `crate::pool`), the mod's own script is left alone. Single player never gets here.
     if crate::coop_tables::native_on(match_tables.as_deref(), match_extra.as_deref()) && crate::minigames::claims(&sim, t.form_id) {
         sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-        info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a co-op match table, played natively", t.form_id, t.name);
         return;
     }
     // A drinking contest's bottle: the contest's stake page (`crate::drink_world`), never taken
     // or drunk from.
     if fnv_game::drink_table::bar_of_bottle(FormId(t.form_id)).is_some() {
-        info!("activate 0x{:08X} {}: a drinking contest's bottle", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: a drinking contest's bottle", t.form_id, t.name);
         if let Some(b) = bottles.as_mut() {
             b.write(crate::drink_world::BottleUsed { bottle: t.form_id });
         }
@@ -1822,12 +1932,12 @@ pub(crate) fn activate(
     if t.action == Action::ReviveCompanion {
         let done = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.revive(FormId(t.form_id))));
         match done {
-            Some(Ok(())) => info!("activate 0x{:08X} {} (Revive): a Stimpak used, they get up (tweak)", t.form_id, t.name),
+            Some(Ok(())) => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Revive): a Stimpak used, they get up (tweak)", t.form_id, t.name),
             Some(Err(fnv_game::unconscious::ReviveRefusal::NoStimpak)) => {
-                info!("activate 0x{:08X} {} (Revive): no Stimpak (tweak)", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Revive): no Stimpak (tweak)", t.form_id, t.name);
                 hud.show(REVIVE_NEEDS_STIMPAK.to_string());
             }
-            _ => info!("activate 0x{:08X} {} (Revive): they cannot be revived now", t.form_id, t.name),
+            _ => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Revive): they cannot be revived now", t.form_id, t.name),
         }
         return;
     }
@@ -1849,12 +1959,12 @@ pub(crate) fn activate(
             };
             if roll() >= disarm {
                 if roll() < explode {
-                    info!("activate 0x{:08X} {}: the disarm fails and sets it off ({disarm:.0} % to disarm, {explode:.0} % to go off; tweak)", t.form_id, t.name);
+                    crate::__nvf_fast_log_info!("activate 0x{:08X} {}: the disarm fails and sets it off ({disarm:.0} % to disarm, {explode:.0} % to go off; tweak)", t.form_id, t.name);
                     if let Some(m) = mines.as_mut() {
                         m.set_off.push(FormId(t.form_id));
                     }
                 } else {
-                    info!("activate 0x{:08X} {}: the disarm fails ({disarm:.0} % to disarm; tweak)", t.form_id, t.name);
+                    crate::__nvf_fast_log_info!("activate 0x{:08X} {}: the disarm fails ({disarm:.0} % to disarm; tweak)", t.form_id, t.name);
                     hud.show(crate::tweaks::DISARM_FAILED_LINE.to_string());
                 }
                 return;
@@ -1870,11 +1980,11 @@ pub(crate) fn activate(
     // conversation; no OnActivate block, perks' choices, companion wheel or waking.
     if let Some(bars) = t.through {
         match crate::script::talk_by_hand(script.map(|s| s.into_inner()), &mut sim, t.form_id) {
-            Ok(crate::script::ByHand::Talk(_)) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
-            Ok(crate::script::ByHand::Greeted) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
-            Ok(_) => info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
+            Ok(crate::script::ByHand::Talk(_)) => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): a conversation started", t.form_id, t.name),
+            Ok(crate::script::ByHand::Greeted) => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): it said its greeting, no conversation", t.form_id, t.name),
+            Ok(_) => crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation", t.form_id, t.name),
             Err(e) => {
-                info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation: {e}", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {} (Talk through 0x{bars:08X}): no conversation: {e}", t.form_id, t.name);
                 hud.show(format!("{} has nothing to say", t.name));
             }
         }
@@ -1906,30 +2016,30 @@ pub(crate) fn activate(
                 sounds.write(crate::world_sounds::Activated { reference: t.form_id });
             }
             if t.action == Action::Drink {
-                info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {}: the player drinks from it", t.form_id, t.name);
             }
             a
         }
         Ok(crate::script::ByHand::Script) => {
             sounds.write(crate::world_sounds::Activated { reference: t.form_id });
-            info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): its script's OnActivate ran", t.form_id, t.name, t.action.label());
             return;
         }
         Ok(crate::script::ByHand::Talk(_)) => {
             // The dialogue screen opens (`crate::dialogue`).
-            info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): a conversation started", t.form_id, t.name, t.action.label());
             return;
         }
         Ok(crate::script::ByHand::Woken(_)) => {
-            info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): asleep, it wakes and gets up before talking", t.form_id, t.name, t.action.label());
             return;
         }
         Ok(crate::script::ByHand::Wheel) => {
-            info!("activate 0x{:08X} {} ({}): the companion wheel opened", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): the companion wheel opened", t.form_id, t.name, t.action.label());
             return;
         }
         Ok(crate::script::ByHand::Choices) => {
-            info!("activate 0x{:08X} {} ({}): the perks' choice list opened", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): the perks' choice list opened", t.form_id, t.name, t.action.label());
             return;
         }
         Ok(crate::script::ByHand::Refused) => {
@@ -1938,19 +2048,19 @@ pub(crate) fn activate(
         }
         Ok(crate::script::ByHand::Greeted) => {
             // Heard and shown like a SayTo line; the player stays free.
-            info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
+            crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): it said its greeting, no conversation", t.form_id, t.name, t.action.label());
             return;
         }
         Err(e) => {
-            warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
+            crate::__nvf_fast_log_warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
             hud.show(format!("{}: {e}", t.name));
             return;
         }
     };
-    info!("activate 0x{:08X} {} ({}): {:?}", t.form_id, t.name, t.action.label(), a);
+    crate::__nvf_fast_log_info!("activate 0x{:08X} {} ({}): {:?}", t.form_id, t.name, t.action.label(), a);
     // Quick Use: a weapon taken goes in hand, an aid item is used, apparel but armour goes
     // on, as its hotkey would (`crate::hotkeys::use_slot`) [design: docs/design/tweaks.md].
-    if let (true, Outcome::PickedUp { item, .. }) = (quick, &a.outcome) {
+    if let (true, Outcome::PickedUp { item, count: 1.., .. }) = (quick, &a.outcome) {
         let armour = sim.forms.item(*item).is_some_and(|i| i.kind == ItemKind::Armor && i.armor_dt.is_some_and(|dt| dt > 0.0));
         if !armour {
             let allowed = match script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
@@ -1964,16 +2074,16 @@ pub(crate) fn activate(
                         m.write(crate::ItemUsed { item: u.0, limb: None });
                     }
                 }
-                info!("activate 0x{:08X} {}: quick use: {} (tweak)", t.form_id, t.name, r.describe(&t.name));
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {}: quick use: {} (tweak)", t.form_id, t.name, r.describe(&t.name));
             } else {
-                info!("activate 0x{:08X} {}: quick use prevented by script", t.form_id, t.name);
+                crate::__nvf_fast_log_info!("activate 0x{:08X} {}: quick use prevented by script", t.form_id, t.name);
             }
         }
     }
     // Opened with the player's key: the lock's opening sound, as a picked lock's
     // (`crate::lockpick`) [owner 2026-10-27; hypothesis: the original's sound for a key].
     if a.unlocked_with.is_some() {
-        info!("activate 0x{:08X} {}: unlocked with the key, the unlock sound plays", t.form_id, t.name);
+        crate::__nvf_fast_log_info!("activate 0x{:08X} {}: unlocked with the key, the unlock sound plays", t.form_id, t.name);
         ui.write(crate::ui_sounds::UiSound { menu: crate::ui_sounds::UiMenu::Lockpick, event: crate::ui_sounds::UiEvent::Unlocked });
     }
     // Furniture's default activation: the player uses it (`crate::furniture`).
@@ -2018,15 +2128,15 @@ pub(crate) fn activate(
             let physics = staged_phys.as_deref().and_then(|p| p.0.as_deref()).is_some_and(|p| p.ready_around(link.arrival.0));
             s.pass_to(&link, physics);
             match s.cross(link, real.as_ref().map_or(0.0, |clock| clock.elapsed_secs())) {
-                crate::seamless::SwapMode::Cut => info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
-                crate::seamless::SwapMode::Held => info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
+                crate::seamless::SwapMode::Cut => crate::__nvf_fast_log_info!("seamless: door 0x{:08X} cuts to {:?}", t.form_id, link.dest),
+                crate::seamless::SwapMode::Held => crate::__nvf_fast_log_info!("seamless: door 0x{:08X} holds black into {:?} ({})", t.form_id, link.dest, s.why_held(t.form_id, link.dest)),
             }
         }
         (Some(Err(why)), _) if travels => {
             if let Some(s) = screen.as_deref_mut() {
                 s.black_next = true;
             }
-            info!("seamless: door 0x{:08X} travels behind black ({why})", t.form_id);
+            crate::__nvf_fast_log_info!("seamless: door 0x{:08X} travels behind black ({why})", t.form_id);
         }
         _ => {}
     }
@@ -2034,7 +2144,7 @@ pub(crate) fn activate(
         match e {
             Effect::RefChanged(form_id) => {
                 let change = match &a.outcome {
-                    Outcome::PickedUp { item, count, .. } if form_id == t.form_id => RefChanged {
+                    Outcome::PickedUp { item, count, .. } if *count > 0 && form_id == t.form_id => RefChanged {
                         transfer: Some((*item, *count)),
                         ..RefChanged::picked_up(form_id, FormId::PLAYER_REF.0)
                     },
@@ -2044,7 +2154,7 @@ pub(crate) fn activate(
             }
             Effect::Travel { world, interior, feet, heading_deg } => {
                 if interior.is_none() && world.is_none() {
-                    warn!("activate 0x{:08X} {}: travel refused (no valid destination cell or worldspace)", t.form_id, t.name);
+                    crate::__nvf_fast_log_warn!("activate 0x{:08X} {}: travel refused (no valid destination cell or worldspace)", t.form_id, t.name);
                     return;
                 }
                 let coords_ok = feet.iter().all(|v| v.is_finite()) && heading_deg.is_finite();
@@ -2054,53 +2164,19 @@ pub(crate) fn activate(
                     (None, None) => false,
                 };
                 if !coords_ok || !dest_exists {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "activate 0x{:08X} {}: travel refused (invalid coords={coords_ok} or missing destination interior={interior:?} world={world:?})",
                         t.form_id, t.name
                     );
                     return;
                 }
-                // Only record the Cyrodiil return anchor after confirming the travel
-                // destination exists in the load order and coordinates are finite so
-                // failed or rejected transfers never leave a stale anchor.
-                if nvf_assets::data::oblivion_game() {
-                    if let (Some(dest_world), Some(base_id), Some((cell, pos, rot))) =
-                        (world, sim.base_of(t.form_id), before)
-                    {
-                        let dest_fid = FormId(dest_world);
-                        if fnv_game::oblivion_gates::is_oblivion_gate_door(base_id)
-                            && fnv_game::oblivion_gates::is_oblivion_plane_world(dest_fid)
-                        {
-                            let already_closed = script
-                                .as_deref()
-                                .and_then(|s| s.rt.as_ref())
-                                .is_some_and(|rt| {
-                                    rt.game.oblivion_world.gates.closed_gates.contains(&FormId(t.form_id))
-                                        || rt.game.oblivion_scripts.closed_gates.contains(&FormId(t.form_id))
-                                });
-                            if !already_closed {
-                                let anchor = fnv_game::oblivion_gates::GateReturnAnchor {
-                                    world: before_world,
-                                    cell,
-                                    pos,
-                                    rot_z: rot[2],
-                                };
-                                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                                    let saved = fnv_game::oblivion_gates::record_gate_entry_anchor_on_game(
-                                        &mut rt.game,
-                                        FormId(t.form_id),
-                                        dest_fid,
-                                        anchor,
-                                    );
-                                    if saved {
-                                        info!(
-                                            "oblivion gate 0x{:08X} -> world 0x{:08X}: saved return anchor {:?}",
-                                            t.form_id, dest_world, anchor
-                                        );
-                                    }
-                                }
-                            }
-                        }
+                if let (Some(dest), Some(pose), Some(rt)) =
+                    (world, before, script.as_deref_mut().and_then(|s| s.rt.as_mut()))
+                {
+                    if let (true, Outcome::Teleported { to_door, .. }) = (rt.game.is_oblivion(), &a.outcome) {
+                        crate::script::with_world(rt, &mut sim, |rt| {
+                            record_portal_travel(&mut rt.game, FormId(t.form_id), *to_door, FormId(dest), before_world, pose);
+                        });
                     }
                 }
                 let to = match (interior, world) {
@@ -2108,7 +2184,7 @@ pub(crate) fn activate(
                     (None, Some(w)) => format!("worldspace 0x{w:08X}"),
                     (None, None) => "the worldspace".to_string(),
                 };
-                info!("travel to {to} at {feet:?} heading {heading_deg:.1}");
+                crate::__nvf_fast_log_info!("travel to {to} at {feet:?} heading {heading_deg:.1}");
                 // The player's own trip through a load door (`Loading::arriving`).
                 if let Some(s) = screen.as_deref_mut() {
                     s.arriving = true;
@@ -2119,7 +2195,7 @@ pub(crate) fn activate(
                 open.write(OpenContainer { container });
             }
             Effect::Message(m) => {
-                info!("message: {m}");
+                crate::__nvf_fast_log_info!("message: {m}");
                 hud.show(m);
             }
         }
@@ -2207,14 +2283,14 @@ pub fn sync_visuals(
             "culled (critical stage)"
         };
         if log_ref_change_individually(all_restored, n) {
-            info!("reference 0x{id:08X} {how}: {n} render entities updated");
+            crate::__nvf_fast_log_info!("reference 0x{id:08X} {how}: {n} render entities updated");
         } else {
             restored_unloaded += 1;
-            debug!("reference 0x{id:08X} {how}: 0 render entities updated");
+            crate::__nvf_fast_log_debug!("reference 0x{id:08X} {how}: 0 render entities updated");
         }
     }
     if restored_unloaded > 0 {
-        info!("references restored from save: {restored_unloaded} not drawn (0 render entities updated)");
+        crate::__nvf_fast_log_info!("references restored from save: {restored_unloaded} not drawn (0 render entities updated)");
     }
 }
 
@@ -2341,21 +2417,855 @@ mod guest_talk_tests {
 #[cfg(test)]
 mod oblivion_activate_tests {
     use super::*;
-    use fnv_game::oblivion_living_world::{DoomstoneKind, RunestoneKind};
+    use crate::script::ScriptState;
+    use fnv_esm::raw::{write_subrecords, Subrecord};
+    use fnv_esm::Plugin;
+    use fnv_sim::{SimConfig, World as SimWorld};
+
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Subrecord {
+        Subrecord {
+            sig: *sig,
+            data: data.to_vec(),
+            extended: false,
+        }
+    }
+
+    fn rec20(sig: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn grup(label: [u8; 4], kind: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&kind.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
 
     #[test]
-    fn oblivion_classifier_edids_and_horses() {
-        assert_eq!(classify_oblivion_activator_edid("AyleidWell01"), Some(OblivionActivateKind::AyleidWell));
-        assert_eq!(classify_oblivion_activator_edid("DoomstoneTower01"), Some(OblivionActivateKind::Doomstone(DoomstoneKind::Tower)));
-        assert_eq!(classify_oblivion_activator_edid("HeavenStoneDragon"), Some(OblivionActivateKind::Doomstone(DoomstoneKind::Dragon)));
-        assert_eq!(classify_oblivion_activator_edid("RunestoneHestra01"), Some(OblivionActivateKind::Runestone(RunestoneKind::Hestra)));
-        assert_eq!(classify_oblivion_activator_edid("RunestoneReman01"), Some(OblivionActivateKind::Runestone(RunestoneKind::Reman)));
-        assert_eq!(classify_oblivion_activator_edid("RunestoneSidriAshak01"), Some(OblivionActivateKind::Runestone(RunestoneKind::SidriAshak)));
-        assert_eq!(classify_oblivion_activator_edid("ARTrapSwingBladeONCE01"), Some(OblivionActivateKind::DungeonTrap));
-        assert_eq!(classify_oblivion_activator_edid("RuinsTRAPpressurePlate"), Some(OblivionActivateKind::DungeonTrap));
-        assert!(is_oblivion_horse_base(FormId(0x0003_2BF4), None));
-        assert!(is_oblivion_horse_base(FormId(0x0005_DCC9), None));
-        assert!(is_oblivion_horse_base(FormId(0x0100_2116), Some("HorsePCArmoredElvenShadowmere")));
+    fn deceptive_and_renamed_activators_never_dispatch_by_edid_and_run_on_activate_script() {
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let fn_table =
+            fnv_script::FunctionTable::load(&repo_root.join("schemas/script/functions.json"))
+                .expect("function table");
+
+        struct GlobEnv(u32);
+        impl fnv_script::compile::Env for GlobEnv {
+            fn form(&self, name: &str) -> Option<fnv_script::compile::FormInfo> {
+                name.eq_ignore_ascii_case("SynthActiHits")
+                    .then_some(fnv_script::compile::FormInfo {
+                        form: self.0,
+                        sig: *b"GLOB",
+                    })
+            }
+            fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
+                None
+            }
+            fn editor_id(&self, _: u32) -> Option<String> {
+                None
+            }
+            fn local_form(&self, _: u32) -> Option<u32> {
+                None
+            }
+            fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
+                None
+            }
+        }
+
+        let glob_id = 0x0000_4001u32;
+        let scpt_id = 0x0000_3001u32;
+        let src = "scn SynthActiScript\nBegin OnActivate\n  set SynthActiHits to SynthActiHits + 1\nEnd\n";
+        let compiled = fnv_script::compile::compile(src, &fn_table, &GlobEnv(glob_id), None);
+        assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+        let mut schr = [0u8; 20];
+        schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+        schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+        schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+        let mut scpt_subs = vec![
+            sub(b"EDID", b"SynthActiScript\0"),
+            sub(b"SCHR", &schr),
+            sub(b"SCDA", &compiled.bytes),
+            sub(b"SCTX", src.as_bytes()),
+        ];
+        for r in &compiled.refs {
+            match r {
+                fnv_script::unit::RefSlot::Form(f) | fnv_script::unit::RefSlot::Unmapped(f) => {
+                    scpt_subs.push(sub(b"SCRO", &f.to_le_bytes()));
+                }
+                fnv_script::unit::RefSlot::Local(v) => {
+                    scpt_subs.push(sub(b"SCRV", &v.to_le_bytes()));
+                }
+            }
+        }
+
+        let cases = [
+            (0x0000_1001u32, 0x0000_2001u32, "AyleidWell01"),
+            (0x0000_1002u32, 0x0000_2002u32, "DoomstoneTower01"),
+            (0x0000_1003u32, 0x0000_2003u32, "RunestoneHestra01"),
+            (0x0000_1004u32, 0x0000_2004u32, "ARTrapSwingBladeONCE01"),
+            (0x0000_1005u32, 0x0000_2005u32, "SynthRenamedPillar01"),
+        ];
+        let mut actis = Vec::new();
+        let mut refrs = Vec::new();
+        for (base_id, ref_id, edid) in cases {
+            let mut ez = edid.as_bytes().to_vec();
+            ez.push(0);
+            actis.extend(rec20(
+                b"ACTI",
+                base_id,
+                &write_subrecords(&[
+                    sub(b"EDID", &ez),
+                    sub(b"FULL", &ez),
+                    sub(b"SCRI", &scpt_id.to_le_bytes()),
+                ]),
+            ));
+            refrs.extend(rec20(
+                b"REFR",
+                ref_id,
+                &write_subrecords(&[
+                    sub(b"NAME", &base_id.to_le_bytes()),
+                    sub(b"DATA", &[0u8; 24]),
+                ]),
+            ));
+        }
+
+        let cell_id = 0x0000_0500u32;
+        let cell_rec = rec20(
+            b"CELL",
+            cell_id,
+            &write_subrecords(&[sub(b"EDID", b"ActiCell\0"), sub(b"DATA", &[1u8])]),
+        );
+        let cell_children = grup(
+            cell_id.to_le_bytes(),
+            6,
+            &grup(cell_id.to_le_bytes(), 9, &refrs),
+        );
+        let cell_group = grup(
+            *b"CELL",
+            0,
+            &grup(
+                0u32.to_le_bytes(),
+                2,
+                &grup(0u32.to_le_bytes(), 3, &[cell_rec, cell_children].concat()),
+            ),
+        );
+        let mut bytes = Vec::new();
+        // TES4 header (20-byte records)
+        let hedr = [0.8f32.to_le_bytes().as_slice(), &0u32.to_le_bytes(), &0u32.to_le_bytes()].concat();
+        bytes.extend(rec20(b"TES4", 0, &write_subrecords(&[sub(b"HEDR", &hedr)])));
+        bytes.extend(grup(
+            *b"GLOB",
+            0,
+            &rec20(
+                b"GLOB",
+                glob_id,
+                &write_subrecords(&[
+                    sub(b"EDID", b"SynthActiHits\0"),
+                    sub(b"FNAM", b"f"),
+                    sub(b"FLTV", &0.0f32.to_le_bytes()),
+                ]),
+            ),
+        ));
+        bytes.extend(grup(*b"SCPT", 0, &rec20(b"SCPT", scpt_id, &write_subrecords(&scpt_subs))));
+        bytes.extend(grup(*b"ACTI", 0, &actis));
+        bytes.extend(cell_group);
+
+        let mut script = ScriptState::over_plugins(&[Plugin::parse(&bytes, "ActiDispatch.esm".into()).unwrap()]);
+        let rt = script.rt.as_mut().unwrap();
+        let mut sim = SimState {
+            forms: rt.game.world.forms,
+            refs: rt.game.world.placed,
+            world: SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+        };
+
+        for (idx, (_, ref_id, edid)) in cases.iter().enumerate() {
+            assert_eq!(
+                classify_oblivion_target_inner(&sim, script.rt.as_ref().map(|r| &r.game), *ref_id, &Action::Activate),
+                None,
+                "ACTI with EDID {edid:?} must never be intercepted by an EDID classifier"
+            );
+            let res = crate::script::script_activate_by_hand(Some(&mut script), &mut sim, *ref_id);
+            assert!(
+                matches!(res, Some(Ok(_))),
+                "ACTI {edid:?} should deliver activation to its winning OnActivate script"
+            );
+            let hits = sim.world.global(FormId(glob_id)).unwrap();
+            assert_eq!(hits, (idx + 1) as f32);
+        }
+
         assert!(!nvf_assets::data::oblivion_game());
     }
+
+    #[test]
+    fn probe_door_behind_advances_across_full_slack_and_stops_at_intervening_interactive() {
+        const FACADE_OUTER: u32 = 0x100;
+        const DOORFRAME: u32 = 0x101;
+        const RECESSED_DOOR: u32 = 0x102;
+        const TOO_FAR_DOOR: u32 = 0x103;
+        const INTERVENING_ACTI: u32 = 0x104;
+
+        let is_door = |id| id == RECESSED_DOOR || id == TOO_FAR_DOOR;
+        let is_interactive = |id| id == RECESSED_DOOR || id == TOO_FAR_DOOR || id == INTERVENING_ACTI;
+
+        // 1. Multiple non-activatable facade/doorframe hits + recessed door 10u behind first face
+        //    (within DOOR_SLACK = 16u) succeeds.
+        let layers = [(50.0_f32, Some(FACADE_OUTER)), (54.0_f32, Some(DOORFRAME)), (60.0_f32, Some(RECESSED_DOOR))];
+        let hit = super::probe_door_behind(50.0, Some(FACADE_OUTER), layers, is_door, is_interactive);
+        assert_eq!(hit.and_then(|h| h.form_id), Some(RECESSED_DOOR));
+        assert_eq!(hit.map(|h| h.distance), Some(60.0));
+
+        // 2. Real PhysWorld solid-box test: 20u-thick static wall [50, 70] in front of solid
+        //    recessed door [60, 80] (10u behind first face, inside DOOR_SLACK = 16u).
+        let mut pw = fnv_phys::PhysWorld::new(Default::default());
+        let boxed = |half: f32| fnv_collide::CollisionObject {
+            node: None,
+            node_block: 0,
+            node_transform: fnv_collide::Iso::IDENTITY,
+            body_transform: fnv_collide::Iso::IDENTITY,
+            motion: fnv_collide::Motion::Static,
+            layer: 1,
+            mass: 0.0,
+            friction: 0.5,
+            restitution: 0.0,
+            shape: fnv_collide::Shape::Box { half_extents: [half; 3] }.into(),
+            shell: 0.0,
+            material: None,
+            wind: false,
+        };
+        let pose_at = |form_id, x| fnv_phys::RefPose {
+            form_id,
+            position: [x, 0.0, 100.0],
+            rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        };
+        pw.add_ref(&pose_at(FACADE_OUTER, 60.0), &[boxed(10.0)]);
+        pw.add_ref(&pose_at(RECESSED_DOOR, 70.0), &[boxed(10.0)]);
+        let filter = fnv_phys::Filter::default();
+        let all = pw.queries().ray_all([0.0, 0.0, 100.0], [1.0, 0.0, 0.0], 50.0 + pick::DOOR_SLACK, &filter);
+        let owner = |o: fnv_phys::Owner| match o {
+            fnv_phys::Owner::Ref { form_id, .. } | fnv_phys::Owner::Actor { form_id, .. } => Some(form_id),
+            _ => None,
+        };
+        let real_hit = super::probe_door_behind(
+            50.0,
+            Some(FACADE_OUTER),
+            all.into_iter().map(|h| (h.distance, owner(h.owner))),
+            is_door,
+            is_interactive,
+        );
+        assert_eq!(real_hit.and_then(|h| h.form_id), Some(RECESSED_DOOR));
+
+        // 3. Intervening interactive activator solid [54, 60] between facade [50, 70] and
+        //    recessed door [60, 80] MUST stop the probe so the activator is never skipped.
+        pw.add_ref(&pose_at(INTERVENING_ACTI, 57.0), &[boxed(3.0)]);
+        let blocked_all = pw.queries().ray_all([0.0, 0.0, 100.0], [1.0, 0.0, 0.0], 50.0 + pick::DOOR_SLACK, &filter);
+        let blocked = super::probe_door_behind(
+            50.0,
+            Some(FACADE_OUTER),
+            blocked_all.into_iter().map(|h| (h.distance, owner(h.owner))),
+            is_door,
+            is_interactive,
+        );
+        assert!(blocked.is_none(), "intervening interactive activator must block door_behind");
+
+        // 4. Negative control: door beyond DOOR_SLACK (50 + 16 = 66) is NOT picked.
+        let far_layers = [(50.0_f32, Some(FACADE_OUTER)), (54.0_f32, Some(DOORFRAME)), (70.0_f32, Some(TOO_FAR_DOOR))];
+        let missed = super::probe_door_behind(50.0, Some(FACADE_OUTER), far_layers, is_door, is_interactive);
+        assert!(missed.is_none());
+    }
+
+    #[test]
+    fn oblivion_horse_prompt_and_key_e_activation_emit_horse_event_and_exclude_dead_horse() {
+        use fnv_esm::Plugin;
+        use fnv_sim::world::{SimConfig, World as SimWorld};
+        use crate::script::ScriptState;
+
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec20(sig: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn grup(label: [u8; 4], kind: u32, payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + payload.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((20 + payload.len()) as u32).to_le_bytes());
+            out.extend_from_slice(&label);
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(payload);
+            out
+        }
+
+        let horse_base = 0x0002_1001u32;
+        let horse_ref = 0x0002_2001u32;
+        let cell_id = 0x0002_3001u32;
+
+        // TES4 CREA.DATA byte 0 = 4 (Horse) [documented: UESP TES4 Mod:CREA].
+        let mut crea_data = vec![0u8; 17];
+        crea_data[0] = fnv_sim::forms::TES4_CREATURE_TYPE_HORSE;
+        let mut crea_body = Vec::new();
+        crea_body.extend(sub(b"EDID", b"SynthSteedBase\0"));
+        crea_body.extend(sub(b"FULL", b"Synthetic Steed\0"));
+        crea_body.extend(sub(b"DATA", &crea_data));
+
+        let mut acre_body = Vec::new();
+        acre_body.extend(sub(b"NAME", &horse_base.to_le_bytes()));
+        acre_body.extend(sub(b"DATA", &[0u8; 24]));
+
+        let cell_rec = rec20(b"CELL", cell_id, &sub(b"EDID", b"SynthStable\0"));
+        let temp_children = grup(cell_id.to_le_bytes(), 9, &rec20(b"ACRE", horse_ref, &acre_body));
+        let mut cell_block = Vec::new();
+        cell_block.extend(cell_rec);
+        cell_block.extend(grup(cell_id.to_le_bytes(), 6, &temp_children));
+        let cell_grup = grup(*b"CELL", 0, &cell_block);
+
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x0000_0800u32.to_le_bytes());
+        let mut bytes = rec20(b"TES4", 0, &sub(b"HEDR", &hedr));
+        bytes.extend(grup(*b"CREA", 0, &rec20(b"CREA", horse_base, &crea_body)));
+        bytes.extend(cell_grup);
+
+        let prev = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+
+        let mut script = ScriptState::over_plugins(&[Plugin::parse(&bytes, "SynthHorse.esm".into()).unwrap()]);
+        let rt = script.rt.as_mut().unwrap();
+        let sim = SimState {
+            forms: rt.game.world.forms,
+            refs: rt.game.world.placed,
+            world: SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+        };
+
+        // 1. Live horse offers "Ride" and classifies as OblivionActivateKind::Horse.
+        let prompt = oblivion_horse_prompt(&sim, Some(&rt.game), horse_ref)
+            .expect("live TES4 horse must produce Ride prompt");
+        assert_eq!(prompt, ("Synthetic Steed".to_string(), Action::Custom("Ride".into())));
+        assert_eq!(
+            classify_oblivion_target(&sim, Some(&rt.game), horse_ref, &prompt.1),
+            Some(OblivionActivateKind::Horse)
+        );
+
+        // 2. Real KeyCode::KeyE press through `activate` emits OblivionActivateEvent::Horse.
+        let empty_lo: &'static fnv_esm::LoadOrder<'static> =
+            Box::leak(Box::new(fnv_esm::LoadOrder::new(&[]).expect("empty load order")));
+        let empty_schema: &'static fnv_esm::Schema = Box::leak(Box::default());
+        let empty_index: &'static fnv_world::WorldIndex = Box::leak(Box::default());
+        let play_world = PlayWorld(crate::PlayData {
+            lo: empty_lo,
+            schema: empty_schema,
+            index: empty_index,
+            world: 0x3C,
+            interior: None,
+            eye: [0.0; 3],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        });
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .init_resource::<ButtonInput<KeyCode>>()
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::bindings::Bindings>()
+            .insert_resource(Target(Some(Targeted {
+                form_id: horse_ref,
+                name: prompt.0,
+                action: prompt.1,
+                distance: 48.0,
+                source: Source::Collision,
+                crime: false,
+                empty: false,
+                through: None,
+            })))
+            .insert_resource(sim)
+            .insert_resource(play_world)
+            .insert_resource(script)
+            .init_resource::<HudMessage>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .add_message::<TravelRequest>()
+            .add_message::<OpenContainer>()
+            .add_message::<RefChanged>()
+            .add_message::<crate::furniture::UseFurniture>()
+            .add_message::<crate::world_sounds::Activated>()
+            .add_message::<crate::terminal::OpenTerminal>()
+            .add_message::<crate::lockpick::OpenLockpick>()
+            .add_message::<crate::pickpocket::OpenPickpocket>()
+            .add_message::<crate::ui_sounds::UiSound>()
+            .add_message::<OblivionActivateEvent>()
+            .add_systems(Update, activate);
+
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::KeyE);
+        app.update();
+
+        let emitted: Vec<OblivionActivateEvent> = app
+            .world()
+            .resource::<Messages<OblivionActivateEvent>>()
+            .iter_current_update_messages()
+            .cloned()
+            .collect();
+        assert_eq!(
+            emitted,
+            vec![OblivionActivateEvent {
+                reference: horse_ref,
+                base: horse_base,
+                kind: OblivionActivateKind::Horse,
+                name: "Synthetic Steed".to_string(),
+            }],
+            "pressing real KeyE on targeted TES4 horse must emit OblivionActivateEvent::Horse"
+        );
+
+        // A fresh press while looking at a different target must release the
+        // current mount once and must not activate the new target.
+        let game = &mut app.world_mut().resource_mut::<ScriptState>().into_inner().rt.as_mut().unwrap().game;
+        assert!(fnv_game::oblivion_systems::mount_horse(game, FormId(horse_ref)));
+        app.world_mut().resource_mut::<Target>().0.as_mut().unwrap().form_id = horse_ref + 1;
+        // Start after the mount message. Fixed-step message retention can
+        // keep it readable for several short Update frames.
+        let mut cursor = app.world().resource::<Messages<OblivionActivateEvent>>().get_cursor_current();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        app.update();
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyE);
+        app.update();
+        let releases: Vec<_> = cursor.read(app.world().resource::<Messages<OblivionActivateEvent>>())
+            .map(|e| (e.reference, e.kind)).collect();
+        assert_eq!(releases, [(horse_ref, OblivionActivateKind::Horse)]);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().clear();
+        app.update();
+        assert_eq!(cursor.read(app.world().resource::<Messages<OblivionActivateEvent>>()).count(), 0);
+
+        // 3. Dead horse must NOT offer "Ride" or classify as mountable (falls through to Search).
+        app.world_mut()
+            .resource_mut::<ScriptState>()
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .extra
+            .entry(FormId(horse_ref))
+            .or_default()
+            .dead = true;
+        let sim_ref = app.world().resource::<SimState>();
+        let game_ref = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+        assert_eq!(oblivion_horse_prompt(sim_ref, Some(game_ref), horse_ref), None);
+        assert_eq!(
+            classify_oblivion_target(sim_ref, Some(game_ref), horse_ref, &Action::Search),
+            None
+        );
+
+        nvf_assets::data::set_oblivion_game(prev);
+    }
+
+    #[test]
+    fn horse_on_activate_script_first_refusal_delegation_revalidation_and_prompt_ownership() {
+        use fnv_esm::Plugin;
+        use fnv_sim::world::{SimConfig, World as SimWorld};
+        use crate::script::ScriptState;
+
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec20(sig: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn grup(label: [u8; 4], kind: u32, payload: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + payload.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((20 + payload.len()) as u32).to_le_bytes());
+            out.extend_from_slice(&label);
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(payload);
+            out
+        }
+
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let fn_table =
+            fnv_script::FunctionTable::load(&repo_root.join("schemas/script/functions.json"))
+                .expect("function table");
+
+        struct GlobEnv(u32);
+        impl fnv_script::compile::Env for GlobEnv {
+            fn form(&self, name: &str) -> Option<fnv_script::compile::FormInfo> {
+                name.eq_ignore_ascii_case("SynthHorseHits")
+                    .then_some(fnv_script::compile::FormInfo {
+                        form: self.0,
+                        sig: *b"GLOB",
+                    })
+            }
+            fn info(&self, _: u32) -> Option<fnv_script::compile::FormInfo> {
+                None
+            }
+            fn editor_id(&self, _: u32) -> Option<String> {
+                None
+            }
+            fn local_form(&self, _: u32) -> Option<u32> {
+                None
+            }
+            fn script_vars(&self, _: u32) -> Option<Vec<fnv_script::VarDecl>> {
+                None
+            }
+        }
+
+        let compile_script = |id: u32, edid: &str, src: &str, glob_id: u32| -> Vec<u8> {
+            let compiled = fnv_script::compile::compile(src, &fn_table, &GlobEnv(glob_id), None);
+            assert!(compiled.errors().next().is_none(), "{:?}", compiled.diags);
+            let mut schr = [0u8; 20];
+            schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+            schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+            schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+            let mut ez = edid.as_bytes().to_vec();
+            ez.push(0);
+            let mut body = Vec::new();
+            body.extend(sub(b"EDID", &ez));
+            body.extend(sub(b"SCHR", &schr));
+            body.extend(sub(b"SCDA", &compiled.bytes));
+            body.extend(sub(b"SCTX", src.as_bytes()));
+            for r in &compiled.refs {
+                match r {
+                    fnv_script::unit::RefSlot::Form(f)
+                    | fnv_script::unit::RefSlot::Unmapped(f) => {
+                        body.extend(sub(b"SCRO", &f.to_le_bytes()));
+                    }
+                    fnv_script::unit::RefSlot::Local(v) => {
+                        body.extend(sub(b"SCRV", &v.to_le_bytes()));
+                    }
+                }
+            }
+            rec20(b"SCPT", id, &body)
+        };
+
+        let glob_id = 0x0002_6001u32;
+        let fact_id = 0x0002_6101u32;
+        let foreign_npc = 0x0002_6201u32;
+        let cell_id = 0x0002_6301u32;
+        let scpt_consume = 0x0002_6401u32;
+        let scpt_delegate = 0x0002_6402u32;
+        let scpt_kill = 0x0002_6403u32;
+        let base_consume = 0x0002_6501u32;
+        let base_delegate = 0x0002_6502u32;
+        let base_unscripted = 0x0002_6503u32;
+        let base_kill = 0x0002_6504u32;
+        let ref_consume = 0x0002_6601u32;
+        let ref_delegate = 0x0002_6602u32;
+        let ref_unscripted = 0x0002_6603u32;
+        let ref_kill = 0x0002_6604u32;
+        let ref_faction = 0x0002_6605u32;
+        let ref_foreign = 0x0002_6606u32;
+
+        let make_horse_crea = |id: u32, edid: &str, name: &str, script: Option<u32>| -> Vec<u8> {
+            let mut crea_data = vec![0u8; 17];
+            crea_data[0] = fnv_sim::forms::TES4_CREATURE_TYPE_HORSE;
+            let mut body = Vec::new();
+            let mut ez = edid.as_bytes().to_vec();
+            ez.push(0);
+            let mut nz = name.as_bytes().to_vec();
+            nz.push(0);
+            body.extend(sub(b"EDID", &ez));
+            body.extend(sub(b"FULL", &nz));
+            if let Some(s) = script {
+                body.extend(sub(b"SCRI", &s.to_le_bytes()));
+            }
+            body.extend(sub(b"DATA", &crea_data));
+            rec20(b"CREA", id, &body)
+        };
+        let make_acre = |id: u32, base: u32, owner: Option<(u32, Option<i32>)>| -> Vec<u8> {
+            let mut body = Vec::new();
+            body.extend(sub(b"NAME", &base.to_le_bytes()));
+            if let Some((own, rank)) = owner {
+                body.extend(sub(b"XOWN", &own.to_le_bytes()));
+                if let Some(r) = rank {
+                    body.extend(sub(b"XRNK", &r.to_le_bytes()));
+                }
+            }
+            body.extend(sub(b"DATA", &[0u8; 24]));
+            rec20(b"ACRE", id, &body)
+        };
+
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x0000_0800u32.to_le_bytes());
+        let mut bytes = rec20(b"TES4", 0, &sub(b"HEDR", &hedr));
+        bytes.extend(grup(
+            *b"GLOB",
+            0,
+            &rec20(
+                b"GLOB",
+                glob_id,
+                &[sub(b"EDID", b"SynthHorseHits\0"), sub(b"FNAM", b"f"), sub(b"FLTV", &0.0f32.to_le_bytes())].concat(),
+            ),
+        ));
+        bytes.extend(grup(
+            *b"FACT",
+            0,
+            &rec20(b"FACT", fact_id, &sub(b"EDID", b"SynthOrder\0")),
+        ));
+        bytes.extend(grup(
+            *b"NPC_",
+            0,
+            &rec20(b"NPC_", foreign_npc, &sub(b"EDID", b"SynthOwner\0")),
+        ));
+        let mut scripts = Vec::new();
+        scripts.extend(compile_script(
+            scpt_consume,
+            "SynthConsumeMount",
+            "scn SynthConsumeMount\nBegin OnActivate\n  set SynthHorseHits to 10\nEnd\n",
+            glob_id,
+        ));
+        scripts.extend(compile_script(
+            scpt_delegate,
+            "SynthDelegateMount",
+            "scn SynthDelegateMount\nBegin OnActivate\n  set SynthHorseHits to 20\n  Activate\nEnd\n",
+            glob_id,
+        ));
+        scripts.extend(compile_script(
+            scpt_kill,
+            "SynthKillMount",
+            "scn SynthKillMount\nBegin OnActivate\n  set SynthHorseHits to 30\n  kill\n  Activate\nEnd\n",
+            glob_id,
+        ));
+        bytes.extend(grup(*b"SCPT", 0, &scripts));
+        let mut creas = Vec::new();
+        creas.extend(make_horse_crea(base_consume, "HC", "Consumed Steed", Some(scpt_consume)));
+        creas.extend(make_horse_crea(base_delegate, "HD", "Delegated Steed", Some(scpt_delegate)));
+        creas.extend(make_horse_crea(base_unscripted, "HU", "Plain Steed", None));
+        creas.extend(make_horse_crea(base_kill, "HK", "Doomed Steed", Some(scpt_kill)));
+        bytes.extend(grup(*b"CREA", 0, &creas));
+        let mut acres = Vec::new();
+        acres.extend(make_acre(ref_consume, base_consume, None));
+        acres.extend(make_acre(ref_delegate, base_delegate, None));
+        acres.extend(make_acre(ref_unscripted, base_unscripted, None));
+        acres.extend(make_acre(ref_kill, base_kill, None));
+        acres.extend(make_acre(ref_faction, base_unscripted, Some((fact_id, Some(2)))));
+        acres.extend(make_acre(ref_foreign, base_unscripted, Some((foreign_npc, None))));
+        let cell_rec = rec20(b"CELL", cell_id, &sub(b"EDID", b"SynthStable2\0"));
+        let mut cell_block = cell_rec;
+        cell_block.extend(grup(cell_id.to_le_bytes(), 6, &grup(cell_id.to_le_bytes(), 9, &acres)));
+        bytes.extend(grup(*b"CELL", 0, &cell_block));
+
+        let prev = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+
+        let plugins = Box::leak(Box::new([Plugin::parse(&bytes, "SynthHorseH2.esm".into()).unwrap()]));
+        let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+        let schema = Box::leak(Box::<fnv_esm::Schema>::default());
+        let index = Box::leak(Box::<fnv_world::WorldIndex>::default());
+        let mut script = ScriptState::over_plugins(plugins);
+        let sim = {
+            let rt = script.rt.as_ref().unwrap();
+            SimState {
+                forms: rt.game.world.forms,
+                refs: rt.game.world.placed,
+                world: SimWorld::new(rt.game.world.forms, rt.game.world.placed, SimConfig::default()),
+            }
+        };
+
+        // Verify prompt ownership indicator for public, faction-authorized, and foreign horses
+        // regardless of prompt wording (English, translated custom verbs, or Talk).
+        {
+            let g = &script.rt.as_ref().unwrap().game;
+            for action in [
+                Action::Custom("Ride".into()),
+                Action::Custom("Montar".into()),
+                Action::Custom("Reiten".into()),
+                Action::Talk,
+            ] {
+                assert!(
+                    !owned_by_other(Some(g), &sim, ref_unscripted, &action),
+                    "public horse must not show as stolen for {action:?}"
+                );
+                assert!(
+                    owned_by_other(Some(g), &sim, ref_foreign, &action),
+                    "foreign-owned horse must show as stolen for {action:?}"
+                );
+                assert!(
+                    owned_by_other(Some(g), &sim, ref_faction, &action),
+                    "faction horse below rank must show as stolen for {action:?}"
+                );
+            }
+            assert!(
+                !owned_by_other(Some(g), &sim, ref_foreign, &Action::Inaccessible),
+                "inaccessible action must not show horse mount crime highlight"
+            );
+            assert!(
+                !owned_by_other(Some(g), &sim, ref_foreign, &Action::Search),
+                "search action must not use living horse mount ownership branch"
+            );
+        }
+        script
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .extra
+            .entry(FormId::PLAYER_REF)
+            .or_default()
+            .factions
+            .insert(FormId(fact_id), 2);
+        {
+            let g = &script.rt.as_ref().unwrap().game;
+            for action in [
+                Action::Custom("Ride".into()),
+                Action::Custom("Montar".into()),
+                Action::Talk,
+            ] {
+                assert!(
+                    !owned_by_other(Some(g), &sim, ref_faction, &action),
+                    "faction-rank authorized horse must be legal for {action:?}"
+                );
+            }
+        }
+
+        let play_world = PlayWorld(crate::PlayData {
+            lo,
+            schema,
+            index,
+            world: 0,
+            interior: Some(cell_id),
+            eye: [0.0; 3],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        });
+
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(ButtonInput::<KeyCode>::default())
+            .init_resource::<ButtonInput<MouseButton>>()
+            .init_resource::<crate::bindings::Bindings>()
+            .init_resource::<Target>()
+            .insert_resource(sim)
+            .insert_resource(play_world)
+            .insert_resource(script)
+            .init_resource::<HudMessage>()
+            .init_resource::<crate::furniture::PlayerSeat>()
+            .add_message::<TravelRequest>()
+            .add_message::<OpenContainer>()
+            .add_message::<RefChanged>()
+            .add_message::<crate::furniture::UseFurniture>()
+            .add_message::<crate::world_sounds::Activated>()
+            .add_message::<crate::terminal::OpenTerminal>()
+            .add_message::<crate::lockpick::OpenLockpick>()
+            .add_message::<crate::pickpocket::OpenPickpocket>()
+            .add_message::<crate::ui_sounds::UiSound>()
+            .add_message::<OblivionActivateEvent>()
+            .add_systems(Update, activate);
+
+        let press_on = |app: &mut App, form_id: u32| -> (Vec<OblivionActivateEvent>, f32) {
+            let prompt = {
+                let sim_ref = app.world().resource::<SimState>();
+                let game_ref = &app.world().resource::<ScriptState>().rt.as_ref().unwrap().game;
+                oblivion_horse_prompt(sim_ref, Some(game_ref), form_id).expect("horse prompt")
+            };
+            app.world_mut().resource_mut::<Target>().0 = Some(Targeted {
+                form_id,
+                name: prompt.0,
+                action: prompt.1,
+                distance: 48.0,
+                source: Source::Collision,
+                crime: false,
+                empty: false,
+                through: None,
+            });
+            app.world_mut()
+                .resource_mut::<Messages<OblivionActivateEvent>>()
+                .clear();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .press(KeyCode::KeyE);
+            app.update();
+            app.world_mut()
+                .resource_mut::<ButtonInput<KeyCode>>()
+                .release(KeyCode::KeyE);
+            let emitted = app
+                .world()
+                .resource::<Messages<OblivionActivateEvent>>()
+                .iter_current_update_messages()
+                .cloned()
+                .collect();
+            let hit_val = app
+                .world_mut()
+                .resource_mut::<SimState>()
+                .world
+                .global(FormId(glob_id))
+                .unwrap_or(0.0);
+            (emitted, hit_val)
+        };
+
+        // (a) Consuming OnActivate script runs and suppresses Ride (0 Horse events).
+        let (ev_consume, g_consume) = press_on(&mut app, ref_consume);
+        assert_eq!(g_consume, 10.0, "consuming OnActivate script must have executed");
+        assert!(ev_consume.is_empty(), "consuming OnActivate must suppress Horse event, got {ev_consume:?}");
+
+        // (b) Delegating OnActivate script runs AND emits Horse exactly once.
+        let (ev_delegate, g_delegate) = press_on(&mut app, ref_delegate);
+        assert_eq!(g_delegate, 20.0, "delegating OnActivate script must have executed");
+        assert_eq!(ev_delegate.len(), 1, "delegating OnActivate must emit exactly one Horse event");
+        assert_eq!(ev_delegate[0].reference, ref_delegate);
+        assert_eq!(ev_delegate[0].kind, OblivionActivateKind::Horse);
+
+        // (c) Unscripted horse emits Horse exactly once.
+        let (ev_plain, _) = press_on(&mut app, ref_unscripted);
+        assert_eq!(ev_plain.len(), 1, "unscripted horse must emit exactly one Horse event, got {ev_plain:?}");
+        assert_eq!(ev_plain[0].reference, ref_unscripted);
+        assert_eq!(ev_plain[0].kind, OblivionActivateKind::Horse);
+
+        // (d) Script that kills the horse before delegating Activate is revalidated and blocked.
+        let (ev_kill, g_kill) = press_on(&mut app, ref_kill);
+        assert_eq!(g_kill, 30.0);
+        assert!(ev_kill.is_empty(), "killed horse after OnActivate must NOT emit Horse event, got {ev_kill:?}");
+
+        nvf_assets::data::set_oblivion_game(prev);
+    }
 }
+
+#[cfg(test)]
+mod gate_tests;

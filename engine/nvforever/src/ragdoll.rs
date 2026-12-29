@@ -267,12 +267,12 @@ impl Ragdolls {
                 let r = match read {
                     Ok(r) => r,
                     Err(e) => {
-                        warn!("ragdoll: {key}: not read ({e}); no ragdoll for this skeleton");
+                        crate::__nvf_fast_log_warn!("ragdoll: {key}: not read ({e}); no ragdoll for this skeleton");
                         return None;
                     }
                 };
                 let mass: f32 = r.bodies.iter().map(|b| b.object.mass).sum();
-                info!("ragdoll: {key}: {} bodies ({mass:.0} mass), {} joints{}", r.bodies.len(), r.joints.len(), if r.problems.is_empty() { String::new() } else { format!(", problems: {}", r.problems.join("; ")) });
+                crate::__nvf_fast_log_info!("ragdoll: {key}: {} bodies ({mass:.0} mass), {} joints{}", r.bodies.len(), r.joints.len(), if r.problems.is_empty() { String::new() } else { format!(", problems: {}", r.problems.join("; ")) });
                 (r.bodies.len() >= 2 && !r.joints.is_empty()).then(|| Arc::new(r))
             })
             .clone()
@@ -287,7 +287,7 @@ impl Ragdolls {
             .entry(key.clone())
             .or_insert_with(|| {
                 let Some(bytes) = data.read(&key) else {
-                    info!("ragdoll template: {key}: not in the data; the skeleton's own bodies and joints");
+                    crate::__nvf_fast_log_info!("ragdoll template: {key}: not in the data; the skeleton's own bodies and joints");
                     return None;
                 };
                 let t = guarded(|| {
@@ -295,12 +295,12 @@ impl Ragdolls {
                     Ok(file.as_ref().and_then(|f| fnv_collide::ragdoll::template(f, &Decoded::new(f, &bytes, &data.schema))))
                 })
                 .unwrap_or_else(|e| {
-                    warn!("ragdoll template: {key}: not read ({e})");
+                    crate::__nvf_fast_log_warn!("ragdoll template: {key}: not read ({e})");
                     None
                 });
                 match &t {
-                    Some(t) => info!("ragdoll template: {key}: {} bones{}", t.bones.len(), if t.problems.is_empty() { String::new() } else { format!(", problems: {}", t.problems.join("; ")) }),
-                    None => warn!("ragdoll template: {key}: not a template file (no bhkRagdollTemplate); not used"),
+                    Some(t) => crate::__nvf_fast_log_info!("ragdoll template: {key}: {} bones{}", t.bones.len(), if t.problems.is_empty() { String::new() } else { format!(", problems: {}", t.problems.join("; ")) }),
+                    None => crate::__nvf_fast_log_warn!("ragdoll template: {key}: not a template file (no bhkRagdollTemplate); not used"),
                 }
                 t.map(Arc::new)
             })
@@ -327,12 +327,12 @@ impl Ragdolls {
                     let a = match guarded(|| Ok(r.apply_template(t))) {
                         Ok(a) => a,
                         Err(e) => {
-                            warn!("ragdoll template: {path} on {}: not applied ({e})", fnv_vfs::normalize(skeleton));
+                            crate::__nvf_fast_log_warn!("ragdoll template: {path} on {}: not applied ({e})", fnv_vfs::normalize(skeleton));
                             r = before;
                             continue;
                         }
                     };
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "ragdoll template: {path} on {}: {} bones, {} joints replaced, {} added{}",
                         fnv_vfs::normalize(skeleton),
                         a.bones,
@@ -709,7 +709,7 @@ fn start(
         let settle = stored.is_some() && ragdolls.settle_from_stored.contains(&rig.reference);
         let asleep = stored.is_some() && !lifted && !settle && !falling;
         if settle && !lifted {
-            info!("ragdoll: actor {:08X} starts awake from the pose its reference stores, to settle: a skeleton the stored poses' reading was not checked on", rig.reference);
+            crate::__nvf_fast_log_info!("ragdoll: actor {:08X} starts awake from the pose its reference stores, to settle: a skeleton the stored poses' reading was not checked on", rig.reference);
         }
         let velocity = std::mem::take(&mut c.velocity);
         let start = RagdollStart { form_id: rig.reference, ragdoll: &c.data, scale, nodes: &nodes, velocity, parts: &parts, asleep };
@@ -724,7 +724,7 @@ fn start(
         let r = match built {
             Ok(r) => r,
             Err(e) => {
-                warn!("ragdoll: actor {:08X}: not built ({e})", rig.reference);
+                crate::__nvf_fast_log_warn!("ragdoll: actor {:08X}: not built ({e})", rig.reference);
                 phys.world.remove_ragdoll(rig.reference);
                 c.lifts = MAX_LIFTS + 1;
                 if actor {
@@ -733,7 +733,7 @@ fn start(
                 continue;
             }
         };
-        debug!("ragdoll: actor {:08X}: {} bodies, {} joints, {} self-collision pairs{}{}", rig.reference, r.bodies, r.joints, r.self_pairs, if asleep { ", put back at rest" } else { "" }, if r.errors.is_empty() { String::new() } else { format!(", {} shape errors", r.errors.len()) });
+        crate::__nvf_fast_log_debug!("ragdoll: actor {:08X}: {} bodies, {} joints, {} self-collision pairs{}{}", rig.reference, r.bodies, r.joints, r.self_pairs, if asleep { ", put back at rest" } else { "" }, if r.errors.is_empty() { String::new() } else { format!(", {} shape errors", r.errors.len()) });
         if r.bodies == 0 {
             phys.world.remove_ragdoll(rig.reference);
             c.lifts = MAX_LIFTS + 1;
@@ -796,7 +796,7 @@ fn unbuilt_now(ragdolls: &mut Ragdolls, c: &mut Corpse, dying: Option<&mut Dying
         Unbuilt::OnItsBack => "laid on its back",
         Unbuilt::AsItLay | Unbuilt::AsShown => "the pose it last lay in",
     };
-    info!("ragdoll: actor {id:08X}: {why}; shown dead without it: {how}");
+    crate::__nvf_fast_log_info!("ragdoll: actor {id:08X}: {why}; shown dead without it: {how}");
 }
 
 /// A falling corpse's pose ([`Ragdolls::falling`]) whose lowest bone is more than
@@ -809,7 +809,7 @@ fn set_down(phys: &mut PhysState, id: u32, nodes: Vec<Iso>) -> (Vec<Iso>, bool) 
     let Some(t) = phys.terrain_z(first[0], first[1]) else { return (nodes, false) };
     let (top, _, onto) = phys.surface_over(first[0], first[1], t, None);
     let Some(down) = drop_onto(&nodes, top) else { return (nodes, false) };
-    info!("ragdoll: actor {id:08X} was falling when its ground unloaded: set down {down:.0} units onto {onto}");
+    crate::__nvf_fast_log_info!("ragdoll: actor {id:08X} was falling when its ground unloaded: set down {down:.0} units onto {onto}");
     (nodes.into_iter().map(|mut n| { n.translation[2] -= down; n }).collect(), true)
 }
 
@@ -852,7 +852,7 @@ fn out_of_terrain(phys: &mut PhysState, id: u32, c: &Corpse, nodes: Vec<Iso>, st
     };
     let i = lift.index;
     let name = c.data.bodies.get(i).and_then(|b| b.object.node.clone()).unwrap_or_else(|| format!("body {i}"));
-    info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under {under}: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
+    crate::__nvf_fast_log_info!("ragdoll: actor {id:08X} starts with bone {name} {:.0} under {under}: lifted {:.0} units onto {}", lift.under, lift.up, lift.onto);
     (nodes.into_iter().map(|mut n| { n.translation[2] += lift.up; n }).collect(), true)
 }
 
@@ -873,7 +873,7 @@ fn note_sinking(phys: &mut PhysState, ragdolls: &mut Ragdolls, id: u32, c: &Corp
     let state = if c.settle.is_some() { "settling" } else { "moving" };
     let under_first = phys.terrain_z(first[0], first[1]).map_or_else(|| "-".to_string(), |z| format!("{z:.0}"));
     let ground = phys.ground_hits([p[0], p[1], t.max(p[2]) + GROUND_RAY_UP], GROUND_RAY_DOWN, None);
-    info!(
+    crate::__nvf_fast_log_info!(
         "ragdoll: actor {id:08X} sank: bone {name} at ({:.0}, {:.0}, {:.0}), {depth:.0} under the terrain there (z {t:.0}), speed {speed:.0} units/s (vertical {:.0}), {state}, {:.1} s awake, {} lifts; terrain under its first bone z {under_first}; ground there: {ground}",
         p[0],
         p[1],
@@ -960,7 +960,7 @@ pub(crate) fn pose(
         let moved_away = !same_place(c.place, (phys.space, phys.worldspace));
         if moved_away || !phys.ready_at(first) {
             if moved_away {
-                info!("ragdoll: actor {id:08X} set aside: the player left the place it lies in (its pose kept)");
+                crate::__nvf_fast_log_info!("ragdoll: actor {id:08X} set aside: the player left the place it lies in (its pose kept)");
             }
             // The ground under it is gone: keep the pose for when it is back.
             ragdolls.rest.insert(id, rest());
@@ -986,7 +986,7 @@ pub(crate) fn pose(
             let torn = fnv_phys::ragdoll::widest_joint_gap(&c.data, scale, &cut, &poses)
                 .is_some_and(|(_, gap)| gap > TORN_GAP * scale.max(1.0));
             if torn || nvf_oblivion::world::interior_corpse_fell_through(lowest, root_z) {
-                warn!("ragdoll: actor {id:08X} stopped (interior fall/stretch guard: lowest_z={lowest:.0}, root_z={root_z:.0}, torn={torn})");
+                crate::__nvf_fast_log_warn!("ragdoll: actor {id:08X} stopped (interior fall/stretch guard: lowest_z={lowest:.0}, root_z={root_z:.0}, torn={torn})");
                 phys.world.remove_ragdoll(id);
                 ragdolls.rest.remove(&id);
                 ragdolls.falling.remove(&id);
@@ -997,7 +997,7 @@ pub(crate) fn pose(
             }
         }
         if let Some(t) = phys.terrain_z(first[0], first[1]).filter(|t| lowest < t - FELL_THROUGH) {
-            warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {lowest:.0}), terrain z {t:.0}: back above the ground", first[0], first[1]);
+            crate::__nvf_fast_log_warn!("ragdoll: actor {id:08X} fell through at ({:.0}, {:.0}, {lowest:.0}), terrain z {t:.0}: back above the ground", first[0], first[1]);
             // From where it last lay when that is known (its pose now may be torn), else
             // from its pose now; lifted so that its lowest bone is above the terrain.
             let from = ragdolls.rest.remove(&id).filter(|r| r.len() == nodes.len()).unwrap_or_else(rest);
@@ -1025,7 +1025,7 @@ pub(crate) fn pose(
             c.capped -= dt;
             let slowed = phys.world.cap_ragdoll_speed(id, LIFTED_SPEED, LIFTED_SPIN);
             if slowed > 0 {
-                debug!("ragdoll: actor {id:08X}: {slowed} bodies slowed to {LIFTED_SPEED} units/s after it started again");
+                crate::__nvf_fast_log_debug!("ragdoll: actor {id:08X}: {slowed} bodies slowed to {LIFTED_SPEED} units/s after it started again");
             }
         }
         let now = rest();
@@ -1140,7 +1140,7 @@ pub(crate) fn pose(
                 rest_how = Some(settle_end(s.calm, last_window));
                 if !s.calm && !moving {
                     ragdolls.held_calm += 1;
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "ragdoll: actor {id:08X} held at rest calm at its time limit after {:.1} s{} (calm for {:.2} s), settled over {:.2} s from {:.1} units/s and {:.2} rad/s to {:.1} units/s and {:.2} rad/s",
                         awake,
                         if s.crowded { ", crowded" } else { "" },
@@ -1155,7 +1155,7 @@ pub(crate) fn pose(
                 if !s.calm && moving {
                     ragdolls.held += 1;
                     ragdolls.held_crowded += usize::from(s.crowded);
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "ragdoll: actor {id:08X} held at rest still moving after {:.1} s{} (calm for {:.2} s), settled over {:.2} s from {:.1} units/s and {:.2} rad/s to {:.1} units/s and {:.2} rad/s ({} turning fastest)",
                         awake,
                         if s.crowded { ", crowded" } else { "" },
@@ -1214,12 +1214,12 @@ pub(crate) fn pose(
             // How high its trunk lies over its lowest bone: a corpse lying down is low, one
             // set at rest standing (#1049) about a body's height.
             let trunk = phys.world.ragdoll_center(id).unwrap_or(first);
-            info!("ragdoll: actor {id:08X} at rest at ({:.0}, {:.0}, {:.0}), trunk {:.0} units over its lowest bone, after {:.1} s of physics", first[0], first[1], first[2], trunk[2] - lowest, c.awake);
+            crate::__nvf_fast_log_info!("ragdoll: actor {id:08X} at rest at ({:.0}, {:.0}, {:.0}), trunk {:.0} units over its lowest bone, after {:.1} s of physics", first[0], first[1], first[2], trunk[2] - lowest, c.awake);
             if phys.world.ragdoll_in_water(id) {
                 ragdolls.floated += 1;
                 let at = phys.world.ragdoll_center(id).unwrap_or(first);
                 let surface = phys.world.water_surface_for(at).unwrap_or(f32::NAN);
-                info!("ragdoll: actor {id:08X} floats at ({:.0}, {:.0}, {:.0}), its trunk {:.0} units under the surface at {surface:.0}, {:.1} s after it started moving", at[0], at[1], at[2], surface - at[2], c.awake);
+                crate::__nvf_fast_log_info!("ragdoll: actor {id:08X} floats at ({:.0}, {:.0}, {:.0}), its trunk {:.0} units under the surface at {surface:.0}, {:.1} s after it started moving", at[0], at[1], at[2], surface - at[2], c.awake);
             }
         }
         c.settled = asleep;
@@ -1281,7 +1281,7 @@ fn probe(phys: &PhysState, ragdolls: &mut Ragdolls, c: &Corpse, id: u32, how: &'
         Some((all, one)) => (all.summary(), one.clone()),
         None => ("no settle".to_string(), "no settle".to_string()),
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "ragdoll probe: actor {id:08X} {how} ({wake}, {:.1} s awake of {limit:.1}, calm for {:.2} s, longest calm {:.2} s, hit in {} frames); fastest bone {} at {:.1} units/s, fastest turning {} at {:.2} rad/s; calm spells ended by {}; at its settle: {began}; {} at its settle: {one_began}; now: {}; {} now: {one_now}",
         c.awake,
         c.calm,
@@ -1356,10 +1356,10 @@ fn report(mut exit: MessageReader<AppExit>, ragdolls: Res<Ragdolls>, phys: Optio
         return;
     }
     if ragdolls.unbuilt > 0 {
-        info!("ragdolls: {} corpse(s) shown dead without their ragdoll (not built, or fallen through the ground too often)", ragdolls.unbuilt);
+        crate::__nvf_fast_log_info!("ragdolls: {} corpse(s) shown dead without their ragdoll (not built, or fallen through the ground too often)", ragdolls.unbuilt);
     }
     let (live, asleep) = phys.as_deref().map_or((0, 0), |p| (p.world.ragdolls().count(), p.world.ragdolls().filter(|&id| p.world.ragdoll_asleep(id)).count()));
-    info!(
+    crate::__nvf_fast_log_info!(
         "ragdolls: {} started, {} put back at rest, {} came to rest ({} held at their time limit after settling: {} still moving, {} of them crowded to {MAX_AWAKE_CROWDED} s, and {} calm by then; {} floating in water), {} shoved by hits ({} roused from rest), {} lifted back above the terrain; {live} in the world at exit ({asleep} at rest); {} laid in the pose their reference stores ({} stored poses did not fit)",
         ragdolls.started,
         ragdolls.restored,
@@ -1382,21 +1382,21 @@ fn report(mut exit: MessageReader<AppExit>, ragdolls: Res<Ragdolls>, phys: Optio
             .iter()
             .map(|((how, wake), r)| format!("{how}, {wake}: {} ({} hit again while awake, {} on another corpse and {} on a loose object as they began to settle)", r.rests, r.hit_again, r.on_ragdoll, r.on_loose))
             .collect();
-        info!("ragdoll probe summary: {}", rows.join("; "));
+        crate::__nvf_fast_log_info!("ragdoll probe summary: {}", rows.join("; "));
     }
     // Those still moving: how fast, and how near they came to resting.
     if let Some(p) = phys.as_deref() {
         for id in p.world.ragdolls().filter(|&id| !p.world.ragdoll_asleep(id)) {
             let c = ragdolls.calm.get(&id).cloned().unwrap_or_default();
             let at = p.world.ragdoll_center(id).map_or_else(|| "unknown".to_string(), |a| format!("({:.0}, {:.0}, {:.0})", a[0], a[1], a[2]));
-            info!(
+            crate::__nvf_fast_log_info!(
                 "ragdoll: actor {id:08X} not at rest at exit: its fastest bone moved {:.1} units/s (calm below {CALM_SPEED}) and turned {:.2} rad/s (below {CALM_SPIN}) over the last {CALM_WINDOW} s; calm for {:.2} s at most ({CALM_TIME} s sets it at rest); trunk at {at}",
                 c.speed, c.spin, c.longest
             );
             let mut breakers: Vec<_> = c.breakers.iter().collect();
             breakers.sort_by_key(|b| std::cmp::Reverse(b.1 .0));
             let list: Vec<String> = breakers.iter().take(6).map(|(n, (k, v, w))| format!("{n} {k}x (up to {v:.1} units/s, {w:.2} rad/s)")).collect();
-            info!("ragdoll: actor {id:08X}: calm spells ended by {}", if list.is_empty() { "nothing (never calm)".to_string() } else { list.join(", ") });
+            crate::__nvf_fast_log_info!("ragdoll: actor {id:08X}: calm spells ended by {}", if list.is_empty() { "nothing (never calm)".to_string() } else { list.join(", ") });
         }
     }
 }

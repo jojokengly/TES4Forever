@@ -458,8 +458,8 @@ fn open(
         let joined = tables.and_then(|t| t.near_at_all(a.reference, game::POOL).find_map(|(p, b)| PoolView::decode(b).filter(|v| v.owner == p && Some(p) != t.me).map(|_| p)));
         let frame = frame_of(&sim, a.reference);
         match frame {
-            Some(f) => info!("pool: open at 0x{:08X}: the table at ({:.0}, {:.0}, {:.0}), facing {:.0} degrees, scale {:.2}{}", a.reference, f.pos[0], f.pos[1], f.pos[2], f.theta.to_degrees(), f.k, joined.map(|p| format!(", {}'s table", tables.map(|t| t.name(p)).unwrap_or_default())).unwrap_or_default()),
-            None => info!("pool: open at 0x{:08X} (not placed)", a.reference),
+            Some(f) => crate::__nvf_fast_log_info!("pool: open at 0x{:08X}: the table at ({:.0}, {:.0}, {:.0}), facing {:.0} degrees, scale {:.2}{}", a.reference, f.pos[0], f.pos[1], f.pos[2], f.theta.to_degrees(), f.k, joined.map(|p| format!(", {}'s table", tables.map(|t| t.name(p)).unwrap_or_default())).unwrap_or_default()),
+            None => crate::__nvf_fast_log_info!("pool: open at 0x{:08X} (not placed)", a.reference),
         }
         screen.0 = Some(Pool {
             table_ref: a.reference,
@@ -528,7 +528,7 @@ fn start_players(p: &mut Pool, others: &[u8], rules: pool::Mode, files: &mut Mes
     p.page = Page::Stake;
     p.status.clear();
     let _ = files;
-    info!("pool: a players' game ({rules:?}): seats {:?}; the stake first, from 0", p.players);
+    crate::__nvf_fast_log_info!("pool: a players' game ({rules:?}): seats {:?}; the stake first, from 0", p.players);
 }
 
 /// The stake agreed: the players' game starts by its rules.
@@ -542,7 +542,7 @@ fn begin_players(p: &mut Pool, files: &mut MessageWriter<PlayFile>) {
     if let Some(m) = &p.multi {
         p.status = multi_notice(m, 0, 0, &|s| if s == 0 { tr("You").into() } else { trf("Seat {n}", &[("n", &(s + 1))]) });
     }
-    info!("pool: a players' game ({rules:?}) starts: seats {:?}", p.players);
+    crate::__nvf_fast_log_info!("pool: a players' game ({rules:?}) starts: seats {:?}", p.players);
 }
 
 /// A staked players' game over: the winners' games each take their share of the pot.
@@ -568,7 +568,7 @@ fn settle_stake(p: &mut Pool, rt: Option<&mut crate::script::Runtime>, sim: &mut
     } else {
         p.status = trf("You lose {v} caps.", &[("v", &v)]);
     }
-    info!("pool: the staked game is over: stake {v}, this player {}", if p.won_by(mine) { format!("paid {share}") } else { "lost it".into() });
+    crate::__nvf_fast_log_info!("pool: the staked game is over: stake {v}, this player {}", if p.won_by(mine) { format!("paid {share}") } else { "lost it".into() });
 }
 
 /// Players left the staked game before its end (`gone` of them, not this one): each lost
@@ -588,7 +588,7 @@ fn stake_left(p: &mut Pool, gone: usize, rt: Option<&mut crate::script::Runtime>
         give_caps(rt, sim, share as i64);
     }
     p.status = trf("A player left and loses their stake. You win {n} caps.", &[("n", &(share - v))]);
-    info!("pool: {gone} left the staked game: stake {v}, this player paid {share}");
+    crate::__nvf_fast_log_info!("pool: {gone} left the staked game: stake {v}, this player paid {share}");
 }
 
 /// The staked game ended with a player gone from the session without a word: this
@@ -604,7 +604,7 @@ fn stake_back(p: &mut Pool, rt: Option<&mut crate::script::Runtime>, sim: &mut S
     if let Some(rt) = rt {
         give_caps(rt, sim, p.stakes.held as i64);
     }
-    info!("pool: a player dropped out of the session: the game is off, this player's {} caps back", p.stakes.held);
+    crate::__nvf_fast_log_info!("pool: a player dropped out of the session: the game is off, this player's {} caps back", p.stakes.held);
 }
 
 /// A guest's stake, from the owner's view `b` (as darts' `guest_bets`).
@@ -615,7 +615,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
             return;
         }
         p.stakes = TableStake::fresh(false, p.players.iter().copied().filter(|x| *x != me));
-        info!("pool: stake: {owner}'s players' game, seats {:?}", p.players);
+        crate::__nvf_fast_log_info!("pool: stake: {owner}'s players' game, seats {:?}", p.players);
     }
     let Some(rt) = rt else { return };
     let ts = &mut p.stakes;
@@ -626,14 +626,14 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
         if let Some(t) = tables.as_deref_mut() {
             t.send(p.table_ref, game::POOL, PoolAction::Bet { funds: st.funds, offer: None }.encode());
         }
-        info!("pool: stake: this player has {} caps (sent)", st.funds);
+        crate::__nvf_fast_log_info!("pool: stake: this player has {} caps (sent)", st.funds);
     }
     for (x, funds, offer) in b.seats.iter().filter(|s| s.0 != me) {
         st.heard(*x, *funds, *offer, false);
     }
     if let (Some(v), true) = (b.agreed, st.open()) {
         if !st.offers.contains(&v) || v > st.max() {
-            warn!("pool: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.offers, st.funds);
+            crate::__nvf_fast_log_warn!("pool: stake: {owner} announced {v} caps, which this player did not offer ({:?}, {} caps): leaving, nothing taken", st.offers, st.funds);
             p.stakes = TableStake::default();
             if let Some(t) = tables.as_deref_mut() {
                 t.send(p.table_ref, game::POOL, PoolAction::Leave.encode());
@@ -651,7 +651,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
         (ts.taken, ts.held) = (true, v);
         p.stake = v;
         p.status = if v > 0 { trf("Stake agreed: {v} caps each.", &[("v", &v)]) } else { tr("No stake: the game is for nothing.").into() };
-        info!("pool: stake agreed: {v} caps each; the player has {} caps", caps(rt, sim));
+        crate::__nvf_fast_log_info!("pool: stake agreed: {v} caps each; the player has {} caps", caps(rt, sim));
     }
     let new: Vec<u8> = b.gone.iter().copied().filter(|x| *x != me && !p.stakes.gone.contains(x)).collect();
     if !new.is_empty() {
@@ -667,7 +667,7 @@ fn guest_stake(p: &mut Pool, b: &crate::coop_tables::StakeView, owner: u8, me: u
     // The owner counts this player among the gone: its stake is lost (as darts).
     if b.gone.contains(&me) && p.stakes.taken && !p.stakes.done {
         p.stakes.done = true;
-        info!("pool: the owner counted this player as gone: {} caps lost", p.stakes.held);
+        crate::__nvf_fast_log_info!("pool: the owner counted this player as gone: {} caps lost", p.stakes.held);
     }
 }
 
@@ -742,7 +742,7 @@ fn strike(p: &mut Pool, dir: [f32; 2], speed: f32, now: f32, files: &mut Message
     p.remote_aim = None;
     p.remote_place = None;
     files.write(PlayFile(format!("{SOUNDS}shot{}.wav", p.rng.next_u32() % 3)));
-    info!("pool: shot {} by side {} at {:.0} (way {:.2}, {:.2})", p.seq, if p.practice() { 0 } else { p.turn() }, speed, dir[0], dir[1]);
+    crate::__nvf_fast_log_info!("pool: shot {} by side {} at {:.0} (way {:.2}, {:.2})", p.seq, if p.practice() { 0 } else { p.turn() }, speed, dir[0], dir[1]);
 }
 
 /// The white put down from the hand.
@@ -787,7 +787,7 @@ fn keys(
             return;
         }
         if p.page == Page::Gather && p.joined.is_none() {
-            info!("pool: the players' game called off");
+            crate::__nvf_fast_log_info!("pool: the players' game called off");
             p.gather = None;
             p.page = Page::Main;
             return;
@@ -798,19 +798,19 @@ fn keys(
         if p.joined.is_some() && !p.stakes.taken && p.stakes.bets.as_ref().is_some_and(|st| st.sent.is_some() && st.open()) {
             // An offer is out: the owner may be agreeing to it now (as darts).
             send(&mut tables, p.table_ref, PoolAction::Leave);
-            info!("pool: leaving with a stake offer out: waiting for the owner's word");
+            crate::__nvf_fast_log_info!("pool: leaving with a stake offer out: waiting for the owner's word");
             p.leaving = Some(f32::MIN);
             return;
         }
         if let Some(owner) = p.joined {
             send(&mut tables, p.table_ref, PoolAction::Leave);
-            info!("pool: left {owner}'s table");
+            crate::__nvf_fast_log_info!("pool: left {owner}'s table");
         } else if p.page == Page::Play && !p.settled {
-            info!("pool: forfeit ({} caps lost)", p.stake);
+            crate::__nvf_fast_log_info!("pool: forfeit ({} caps lost)", p.stake);
             p.settled = true;
         }
         if p.stakes.taken && !p.stakes.done {
-            info!("pool: left the staked game: {} caps lost", p.stakes.held);
+            crate::__nvf_fast_log_info!("pool: left the staked game: {} caps lost", p.stakes.held);
             p.stakes.done = true;
         }
         p.leave = true;
@@ -848,12 +848,12 @@ fn keys(
             } else if keys.just_pressed(Control::GameChoice2) {
                 p.stake = 0;
                 start_game(p, Foe::Practice, &mut files);
-                info!("pool: practice");
+                crate::__nvf_fast_log_info!("pool: practice");
             } else if keys.just_pressed(Control::GameChoice3) {
                 if let Some(o) = p.asking.first().copied() {
                     // A game with the player who asked: seated, and the stake first.
                     start_players(p, &[o], pool::Mode::EightBall1v1, &mut files);
-                    info!("pool: a game against player {o}");
+                    crate::__nvf_fast_log_info!("pool: a game against player {o}");
                 }
             }
         }
@@ -869,7 +869,7 @@ fn keys(
                 return;
             }
             let asked: Vec<u8> = tables.as_deref().map(|t| t.near.clone()).unwrap_or_default();
-            info!("pool: a players' game ({}) asked of {:?}", mode.label, asked);
+            crate::__nvf_fast_log_info!("pool: a players' game ({}) asked of {:?}", mode.label, asked);
             p.gather = Some(Gather::new(mode, &asked, now));
             p.page = Page::Gather;
             p.status.clear();
@@ -886,7 +886,7 @@ fn keys(
             }
             if keys.just_pressed(Control::StakeAccept) {
                 if let Some(v) = st.accept() {
-                    info!("pool: stake: this player offers {v} (agreed {:?})", st.agreed);
+                    crate::__nvf_fast_log_info!("pool: stake: this player offers {v} (agreed {:?})", st.agreed);
                     if joined {
                         let funds = st.funds;
                         send(&mut tables, board, PoolAction::Bet { funds, offer: Some(v) });
@@ -908,7 +908,7 @@ fn keys(
                 give_caps(rt, &mut sim, -(p.bet as i64));
                 p.stake = p.bet;
                 start_game(p, Foe::Opponent, &mut files);
-                info!("pool: a match against the opponent for {} caps (difficulty {})", p.stake, pool::difficulty(p.stake));
+                crate::__nvf_fast_log_info!("pool: a match against the opponent for {} caps (difficulty {})", p.stake, pool::difficulty(p.stake));
             }
         }
         Page::Play => {
@@ -936,7 +936,7 @@ fn keys(
                         if p.joined.is_some() {
                             p.placed = Some(at);
                             p.charge = None;
-                            info!("pool: the white put down at ({:.0}, {:.0}); aiming", at[0], at[1]);
+                            crate::__nvf_fast_log_info!("pool: the white put down at ({:.0}, {:.0}); aiming", at[0], at[1]);
                         } else {
                             put_white(p, at);
                         }
@@ -970,7 +970,7 @@ fn keys(
                     send(&mut tables, p.table_ref, PoolAction::Shot { place: p.placed, dir: p.aim, speed });
                     p.sent_at = Some((p.seq, now));
                     p.charge = None;
-                    info!("pool: shot sent to the table's owner at {speed:.0}");
+                    crate::__nvf_fast_log_info!("pool: shot sent to the table's owner at {speed:.0}");
                 } else {
                     let aim = p.aim;
                     strike(p, aim, speed, now, &mut files);
@@ -1032,7 +1032,7 @@ fn step(
         });
         if sight != p.sight {
             p.sight = sight;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "pool: aiming line {:.0} long (Perception {}), {} bounces (Intelligence {})",
                 pool::guide_reach(sight.0),
                 sight.0,
@@ -1063,7 +1063,7 @@ fn step(
                 if !ts.funds_in {
                     st.funds = caps(rt, &mut sim);
                     ts.funds_in = true;
-                    info!("pool: stake: this player has {} caps", st.funds);
+                    crate::__nvf_fast_log_info!("pool: stake: this player has {} caps", st.funds);
                 }
                 if let (Some(v), false) = (st.agreed, ts.taken) {
                     if v > 0 {
@@ -1074,7 +1074,7 @@ fn step(
                     p.settled = true;
                     p.stake = v;
                     p.status = if v > 0 { trf("Stake agreed: {v} caps each.", &[("v", &v)]) } else { tr("No stake: the game is for nothing.").into() };
-                    info!("pool: stake agreed: {v} caps each (pot {}); the player has {} caps", v * p.players.len() as u32, caps(rt, &mut sim));
+                    crate::__nvf_fast_log_info!("pool: stake agreed: {v} caps each (pot {}); the player has {} caps", v * p.players.len() as u32, caps(rt, &mut sim));
                 }
             }
         }
@@ -1096,19 +1096,19 @@ fn step(
                 PoolAction::Answer(yes) => {
                     if let Some(g) = p.gather.as_mut() {
                         g.answer(from, yes, now);
-                        info!("pool: {} {} the players' game", t.name(from), if yes { "joins" } else { "declines" });
+                        crate::__nvf_fast_log_info!("pool: {} {} the players' game", t.name(from), if yes { "joins" } else { "declines" });
                     }
                 }
                 PoolAction::Join if p.gather.is_some() => {
                     if let Some(g) = p.gather.as_mut() {
                         g.arrive(from);
-                        info!("pool: {} is at the table", t.name(from));
+                        crate::__nvf_fast_log_info!("pool: {} is at the table", t.name(from));
                     }
                 }
                 PoolAction::Bet { funds, offer } => {
                     if let Some(st) = p.stakes.bets.as_mut().filter(|_| p.page == Page::Stake && p.players.contains(&from)) {
                         st.heard(from, funds, offer, false);
-                        info!("pool: stake: {} has {funds} caps, offers {offer:?} (agreed {:?})", t.name(from), st.agreed);
+                        crate::__nvf_fast_log_info!("pool: stake: {} has {funds} caps, offers {offer:?} (agreed {:?})", t.name(from), st.agreed);
                     }
                 }
                 PoolAction::Leave if p.page == Page::Stake && p.players.contains(&from) => {
@@ -1116,7 +1116,7 @@ fn step(
                     if let Some(st) = p.stakes.bets.as_mut() {
                         st.left(from);
                     }
-                    info!("pool: {} left before the stake was agreed", t.name(from));
+                    crate::__nvf_fast_log_info!("pool: {} left before the stake was agreed", t.name(from));
                     // The game was made for every seat: with one gone it is off, nothing taken.
                     {
                         p.stakes = TableStake::default();
@@ -1130,7 +1130,7 @@ fn step(
                         p.asking.push(from);
                     }
                     if !matches!(p.page, Page::Play | Page::Stake) || p.practice() {
-                        info!("pool: {} plays at this table", t.name(from));
+                        crate::__nvf_fast_log_info!("pool: {} plays at this table", t.name(from));
                         start_players(p, &[from], pool::Mode::EightBall1v1, &mut files);
                     } else {
                         p.status = trf("{who} wants a game (press 3 after this one).", &[("who", &t.name(from))]);
@@ -1190,7 +1190,7 @@ fn step(
                 crate::match_lobby::Off::TooFew => tr("Not enough players said yes.").into(),
                 crate::match_lobby::Off::NotCome => tr("Not everyone came to the table.").into(),
             };
-            info!("pool: the players' game is off ({off:?})");
+            crate::__nvf_fast_log_info!("pool: the players' game is off ({off:?})");
             p.gather = None;
             p.page = Page::Main;
         } else if let Some(others) = g.ready() {
@@ -1236,7 +1236,7 @@ fn step(
                 p.game.resolve(shot.start, &p.log);
                 p.status = notice(&p.game, p.mine(), side);
             }
-            info!("pool: shot {} over: first hit {}, potted {:?}; turn {}, groups {:?}, winner {:?}", p.seq, p.log.first_hit, pots, p.game.turn, p.game.groups, p.game.winner);
+            crate::__nvf_fast_log_info!("pool: shot {} over: first hit {}, potted {:?}; turn {}, groups {:?}, winner {:?}", p.seq, p.log.first_hit, pots, p.game.turn, p.game.groups, p.game.winner);
             if !p.practice() && p.game.turn == 1 && p.foe == Foe::Opponent {
                 p.ai = Some(AiTurn { since: now, plan: None });
             }
@@ -1249,7 +1249,7 @@ fn step(
             let s = p.game.start(&p.table);
             let rng = &mut p.rng;
             let plan = pool::plan(&p.table, s, p.game.in_hand, pool::difficulty(p.stake), &mut || rng.next_u32()).unwrap_or(Plan { place: Some([pool::HEAD_X, 250.0]), dir: [1.0, 0.0], speed: 500.0, pot: None });
-            info!("pool: the opponent goes for {:?}", plan.pot);
+            crate::__nvf_fast_log_info!("pool: the opponent goes for {:?}", plan.pot);
             if let (Some(at), true) = (plan.place, p.game.in_hand) {
                 put_white(p, at);
                 p.game.in_hand = true;
@@ -1273,7 +1273,7 @@ fn step(
                 give_caps(rt, &mut sim, 2 * p.stake as i64);
             }
         }
-        info!("pool: game over, side {w} won (stake {})", p.stake);
+        crate::__nvf_fast_log_info!("pool: game over, side {w} won (stake {})", p.stake);
     }
     if p.game.winner.is_some() && !p.practice() && !(p.stakes.taken && p.stakes.held > 0) {
         let won = p.won_by(0);
@@ -1376,7 +1376,7 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
                 p.page = Page::Main;
                 p.status = tr("The game is over.").into();
             }
-            info!("pool: the owner's stake is off: this player's is forgotten");
+            crate::__nvf_fast_log_info!("pool: the owner's stake is off: this player's is forgotten");
         }
     }
     // Leaving with an offer out: gone once the owner's view answers the Leave (as darts).
@@ -1385,7 +1385,7 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
         p.leaving = Some(since);
         if crate::coop_tables::leave_told(&v.players, v.bets.as_ref(), me) || now - since > OWNER_GONE {
             if p.stakes.taken && !p.stakes.done {
-                info!("pool: left the staked game: {} caps lost", p.stakes.held);
+                crate::__nvf_fast_log_info!("pool: left the staked game: {} caps lost", p.stakes.held);
                 p.stakes.done = true;
             }
             p.leave = true;
@@ -1404,7 +1404,7 @@ fn follow(p: &mut Pool, owner: u8, watch: &PoolWatch, mut tables: Option<&mut Ta
             if let Some(t) = tables.as_deref_mut() {
                 t.send(p.table_ref, game::POOL, PoolAction::Join.encode());
             }
-            info!("pool: came for the players' game at {owner}'s table");
+            crate::__nvf_fast_log_info!("pool: came for the players' game at {owner}'s table");
         }
         p.page = Page::Gather;
     } else if !in_it && p.page == Page::Gather {
@@ -1494,7 +1494,7 @@ fn pool_stand(mut screen: ResMut<PoolScreen>, mut phys: Option<ResMut<crate::phy
     player.heading = heading;
     player.pitch = 0.0;
     p.stood = true;
-    info!("pool: the player stands beside the table (feet {:?})", player.feet);
+    crate::__nvf_fast_log_info!("pool: the player stands beside the table (feet {:?})", player.feet);
 }
 
 /// While a table is open the camera looks straight down on its cloth, turned with it,
@@ -1524,7 +1524,7 @@ fn pool_camera(screen: Res<PoolScreen>, mut cams: Query<(&mut Transform, &Projec
 /// Leaving: a stake not settled is lost (the mod's forfeit).
 fn close(mut screen: ResMut<PoolScreen>) {
     if let Some(p) = screen.0.take() {
-        info!("pool: closed ({} shots)", p.seq);
+        crate::__nvf_fast_log_info!("pool: closed ({} shots)", p.seq);
     }
 }
 
@@ -1857,7 +1857,7 @@ fn watch(mut w: ResMut<PoolWatch>, tables: Option<Res<Tables>>, screen: Res<Pool
                 r.table.settle(&mut r.log, behind.saturating_sub(2));
                 r.seq = v.seq;
                 r.replaying = Some(s.age);
-                info!("pool: replaying player {p}'s shot {} from {:.2} s in", v.seq, s.age);
+                crate::__nvf_fast_log_info!("pool: replaying player {p}'s shot {} from {:.2} s in", v.seq, s.age);
             }
             None if r.seq != v.seq || !r.table.moving() => {
                 // A replay that ran to rest: how far its balls are from the owner's.
@@ -1867,7 +1867,7 @@ fn watch(mut w: ResMut<PoolWatch>, tables: Option<Res<Tables>>, screen: Res<Pool
                         (false, None) => 0.0,
                         _ => f32::INFINITY,
                     });
-                    info!("pool: shot {} replayed (from {age:.2} s in): the balls end {:.4} sim units from the owner's at most", v.seq, off.fold(0.0, f32::max));
+                    crate::__nvf_fast_log_info!("pool: shot {} replayed (from {age:.2} s in): the balls end {:.4} sim units from the owner's at most", v.seq, off.fold(0.0, f32::max));
                 }
                 lay(&mut r.table, &v);
                 r.seq = v.seq;

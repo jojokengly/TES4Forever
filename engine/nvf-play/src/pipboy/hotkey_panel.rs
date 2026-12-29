@@ -80,21 +80,21 @@ impl HotkeyHold {
         self.controller = Some(row.clone());
         self.slot = Some(0);
         self.said = None;
-        info!("pipboy hotkeys: controller opened, key 1 chosen");
+        crate::__nvf_fast_log_info!("pipboy hotkeys: controller opened, key 1 chosen");
     }
 
     fn close_controller(&mut self) {
         self.controller = None;
         self.slot = None;
         self.said = None;
-        info!("pipboy hotkeys: controller closed");
+        crate::__nvf_fast_log_info!("pipboy hotkeys: controller closed");
     }
 
     fn step_controller(&mut self, forward: bool) {
         if let Some(slot) = self.slot.as_mut().filter(|_| self.controller.is_some()) {
             *slot = (*slot + if forward { 1 } else { PAD_SLOT_COUNT - 1 }) % PAD_SLOT_COUNT;
             self.said = None;
-            info!("pipboy hotkeys: controller key {} chosen", *slot + 1);
+            crate::__nvf_fast_log_info!("pipboy hotkeys: controller key {} chosen", *slot + 1);
         }
     }
 
@@ -251,8 +251,8 @@ pub fn track(
     let now = if items { hold.aid.or_else(|| bindings.as_ref().and_then(|b| held_slot(b, &keys))) } else { None };
     if now != hold.slot {
         match now {
-            Some(s) => info!("pipboy hotkeys: key {} held", s + 1),
-            None => info!("pipboy hotkeys: let go"),
+            Some(s) => crate::__nvf_fast_log_info!("pipboy hotkeys: key {} held", s + 1),
+            None => crate::__nvf_fast_log_info!("pipboy hotkeys: let go"),
         }
         hold.slot = now;
         hold.said = None;
@@ -264,21 +264,21 @@ pub fn assign_row(hotkeys: &mut Hotkeys, slot: usize, r: &Row, deselect: bool) -
     let s = Slot { item: r.item.0, mods: r.mods, condition: r.condition };
     // The player's tweak: the slot it has already takes it off [design: docs/design/tweaks.md].
     if deselect && hotkeys.clear_if_holding(slot, s) {
-        info!("hotkeys: slot {} emptied ({} was in it)", slot + 1, r.name);
+        crate::__nvf_fast_log_info!("hotkeys: slot {} emptied ({} was in it)", slot + 1, r.name);
         return String::new();
     }
     match hotkeys.assign(slot, s, r.kind) {
         Ok(from) => {
             let moved = from.map_or_else(String::new, |f| format!(" (moved from slot {})", f + 1));
-            info!("hotkeys: slot {} holds {} ({}){moved}{}", slot + 1, r.name, r.item, s.condition_note());
+            crate::__nvf_fast_log_info!("hotkeys: slot {} holds {} ({}){moved}{}", slot + 1, r.name, r.item, s.condition_note());
             r.name.clone()
         }
         Err(Refused::AmmoSwap) => {
-            info!("hotkeys: slot 2 is Ammo Swap: {} not assigned", r.name);
+            crate::__nvf_fast_log_info!("hotkeys: slot 2 is Ammo Swap: {} not assigned", r.name);
             "Key 2 is Ammo Swap".into()
         }
         Err(Refused::NotUsable) => {
-            info!("hotkeys: {} cannot be hotkeyed", r.name);
+            crate::__nvf_fast_log_info!("hotkeys: {} cannot be hotkeyed", r.name);
             format!("Can't hotkey {}", r.name)
         }
     }
@@ -364,7 +364,7 @@ pub fn draw_over_tiles(
     for e in &roots {
         commands.entity(e).despawn();
     }
-    info!("pipboy hotkeys: panel drawn, key {} chosen{}", slot + 1, hold.said.as_ref().map_or_else(String::new, |s| format!(", says {s:?}")));
+    crate::__nvf_fast_log_info!("pipboy hotkeys: panel drawn, key {} chosen{}", slot + 1, hold.said.as_ref().map_or_else(String::new, |s| format!(", says {s:?}")));
     let mut c = Ctx::new(&mut kit, data.as_deref(), &mut images, formats.as_deref(), &glyphs);
     let root = Node { overflow: Overflow::clip(), ..at(0.0, 0.0, super::CANVAS.x, super::CANVAS.y) };
     commands

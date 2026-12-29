@@ -54,9 +54,9 @@ fn show_resets(
         );
         // A cell where nothing came back is not news.
         if r.respawned.is_empty() && r.containers.is_empty() {
-            debug!("{line}");
+            crate::__nvf_fast_log_debug!("{line}");
         } else {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         back.extend(r.respawned.iter().map(|a| a.0));
     }

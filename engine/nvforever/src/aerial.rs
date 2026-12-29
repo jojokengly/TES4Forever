@@ -536,13 +536,13 @@ fn patch_aerial(mut state: ResMut<AerialShader>, mut shaders: ResMut<Assets<Shad
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!("{PBR_FUNCTIONS}: not WESL; no aerial perspective");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: not WESL; no aerial perspective");
         PATCH.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };
     let source = crate::lights::unix_lines(source);
     let Some(patched) = aerial_patched(&source) else {
-        warn!("{PBR_FUNCTIONS}: the desert haze's fog call not as expected; no aerial perspective");
+        crate::__nvf_fast_log_warn!("{PBR_FUNCTIONS}: the desert haze's fog call not as expected; no aerial perspective");
         PATCH.store(PATCH_FAILED, Ordering::Relaxed);
         return;
     };
@@ -632,7 +632,7 @@ fn update_aerial(
     let installed = crate::fog::installed() && PATCH.load(Ordering::Relaxed) == PATCH_IN_PLACE;
     if wanted && PATCH.load(Ordering::Relaxed) == PATCH_FAILED && !state.said_not_installed {
         state.said_not_installed = true;
-        warn!("aerial: the aerial perspective's shader edit is not in place; no aerial perspective");
+        crate::__nvf_fast_log_warn!("aerial: the aerial perspective's shader edit is not in place; no aerial perspective");
     }
     let indoors = sky.as_deref().is_none_or(|s| s.interior.is_some());
     let Some(sky) = sky.filter(|_| wanted && installed && !indoors) else {
@@ -641,7 +641,7 @@ fn update_aerial(
         }
         if state.active {
             state.active = false;
-            info!("aerial: aerial perspective off{}", if wanted && indoors { " indoors" } else { "" });
+            crate::__nvf_fast_log_info!("aerial: aerial perspective off{}", if wanted && indoors { " indoors" } else { "" });
         }
         state.logged = None;
         state.derived = None;
@@ -649,12 +649,12 @@ fn update_aerial(
     };
     let multiplier = *state.debug.get_or_insert_with(|| match debug_multiplier(std::env::var(DEBUG_VAR).ok().as_deref()) {
         Ok(Some(m)) => {
-            info!("debug switch {DEBUG_VAR}: the aerial perspective's weight x{m}");
+            crate::__nvf_fast_log_info!("debug switch {DEBUG_VAR}: the aerial perspective's weight x{m}");
             m
         }
         Ok(None) => 1.0,
         Err(e) => {
-            warn!("{e}; the aerial perspective as designed");
+            crate::__nvf_fast_log_warn!("{e}; the aerial perspective as designed");
             1.0
         }
     });
@@ -706,14 +706,14 @@ fn update_aerial(
     let weights = now.map_or([1.0; 3], |a| a.weights);
     if !state.active {
         state.active = true;
-        info!("aerial: aerial perspective on: {}", describe(name, weight, multiplier, now.as_ref()));
+        crate::__nvf_fast_log_info!("aerial: aerial perspective on: {}", describe(name, weight, multiplier, now.as_ref()));
         state.logged = Some(Logged { weather: name.map(str::to_string), weight, weights });
     } else if sky.time_scale <= 0.0 {
         let notable = state.logged.as_ref().is_none_or(|l| {
             l.weather.as_deref() != name || (l.weight - weight).abs() >= 0.1 || (l.weight > 0.0) != (weight > 0.0) || l.weights.iter().zip(weights).any(|(a, b)| (a - b).abs() >= 0.1)
         });
         if notable {
-            info!("aerial: {}", describe(name, weight, multiplier, now.as_ref()));
+            crate::__nvf_fast_log_info!("aerial: {}", describe(name, weight, multiplier, now.as_ref()));
             state.logged = Some(Logged { weather: name.map(str::to_string), weight, weights });
         }
     }

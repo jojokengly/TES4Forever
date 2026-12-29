@@ -6,7 +6,7 @@ use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiPayload {
     pub bounty: i32,
@@ -16,7 +16,7 @@ pub struct AiPayload {
     pub npcs: Vec<NpcProgress>,
 }
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct NpcProgress {
     pub id: u32,
@@ -50,6 +50,27 @@ pub trait AiPersistence: Resource<Mutability = bevy::ecs::component::Mutable> {
     fn restore_payload(&mut self, payload: AiPayload);
 }
 
+fn ai_payload_to_value(payload: &AiPayload) -> Result<Value, serde_json::Error> {
+    serde_json::from_slice(&serde_json::to_vec(payload)?)
+}
+
+fn ai_payload_from_slice(bytes: &[u8]) -> Result<AiPayload, serde_json::Error> {
+    serde_json::from_slice(bytes)
+}
+
+fn ai_payload_from_value(value: &Value) -> Result<AiPayload, serde_json::Error> {
+    ai_payload_from_slice(&serde_json::to_vec(value)?)
+}
+
+fn remap_ai_payload_value(v: &mut Value, order: &PluginRemap) {
+    if let Ok(mut payload) = ai_payload_from_value(v) {
+        payload.remap(order);
+        if let Ok(mapped) = ai_payload_to_value(&payload) {
+            *v = mapped;
+        }
+    }
+}
+
 pub fn hook<T: AiPersistence>() -> nvf_play::save::SaveHook {
     nvf_play::save::SaveHook {
         key: "oblivion_ai_v1",
@@ -57,26 +78,19 @@ pub fn hook<T: AiPersistence>() -> nvf_play::save::SaveHook {
             if !nvf_assets::data::oblivion_game() {
                 return None;
             }
-            serde_json::to_value(world.get_resource::<T>()?.save_payload()).ok()
+            ai_payload_to_value(&world.get_resource::<T>()?.save_payload()).ok()
         },
         load: |world, value| {
             if nvf_assets::data::oblivion_game() {
                 if let (Some(mut state), Ok(payload)) = (
                     world.get_resource_mut::<T>(),
-                    serde_json::from_value(value.clone()),
+                    ai_payload_from_value(value),
                 ) {
                     state.restore_payload(payload);
                 }
             }
         },
-        remap: Some(|v: &mut Value, order| {
-            if let Ok(mut payload) = serde_json::from_value::<AiPayload>(v.clone()) {
-                payload.remap(order);
-                if let Ok(mapped) = serde_json::to_value(payload) {
-                    *v = mapped;
-                }
-            }
-        }),
+        remap: Some(remap_ai_payload_value),
     }
 }
 
@@ -107,7 +121,7 @@ pub(crate) fn reset_runtime(world: &mut World) {
 
 #[test]
 fn wave_h_ai_progress() {
-    let mut payload: AiPayload = serde_json::from_str("{}").unwrap();
+    let mut payload = ai_payload_from_slice(b"{}").unwrap();
     assert_eq!(payload.completed_day, None, "legacy saves without completed_day deserialize cleanly");
     payload.bounty = 77;
     payload.completed_day = Some(42);

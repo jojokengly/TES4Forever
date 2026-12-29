@@ -20,6 +20,11 @@ pub mod hotkey_wheel;
 pub mod inventory;
 pub mod journal_map;
 pub mod live_submenus;
+mod list_scroll;
+mod list_window;
+mod exchange;
+mod map_context;
+mod retained;
 pub mod magic;
 pub mod remastered;
 pub mod repair_recharge;
@@ -215,6 +220,7 @@ struct PortraitOwner(bool);
 #[derive(Resource, Default)]
 pub struct OblivionMenuCache {
     pub loaded: bool,
+    catalog: Option<&'static fnv_esm::LoadOrder<'static>>,
     pub rpg: OblivionRpgData,
     pub magic: OblivionMagicData,
 }
@@ -226,6 +232,7 @@ impl OblivionMenuCache {
         }
         let Some(pw) = play else { return };
         self.loaded = true;
+        self.catalog = Some(pw.0.lo);
         if let Ok(rpg) = OblivionRpgData::load_from_load_order(pw.0.lo, pw.0.schema) {
             self.rpg = rpg;
         }
@@ -252,6 +259,8 @@ pub fn is_oblivion() -> bool {
 /// Register Oblivion journal resources and systems onto `PipBoyPlugin`'s `App`.
 pub fn install(app: &mut App) {
     live_submenus::install(app);
+    list_window::install(app);
+    app.add_systems(PostUpdate, exchange::refresh.before(style::draw_serif_labels).run_if(is_oblivion));
     app.init_resource::<OblivionMenuState>()
         .init_resource::<OblivionMenuCache>()
         .init_resource::<OblivionUiKit>()
@@ -275,10 +284,15 @@ pub fn install(app: &mut App) {
                     .run_if(in_state(PlayState::Playing)),
                 (
                     journal_map::handle_fast_travel_popup_keys,
+                    list_scroll::input,
                     journal_keys,
                     journal_map::handle_map_pan_zoom,
                     field_wheel,
                     draw_journal,
+                    list_scroll::preview,
+                    map_context::refresh,
+                    retained::measure,
+                    retained::refresh,
                 )
                     .chain()
                     .run_if(is_oblivion),
@@ -337,7 +351,11 @@ fn dispatch_inventory_item_action(
     item_id: FormId,
     sim_state: &mut nvf_play::sim::SimState,
     cache: &OblivionMenuCache,
-    magic_rt: Option<&crate::oblivion_magic::OblivionMagicRuntime>,
+    (magic_rt, script, aim): (
+        Option<&mut crate::oblivion_magic::OblivionMagicRuntime>,
+        Option<&mut nvf_play::script::ScriptState>,
+        &mut crate::scroll::InventoryAim,
+    ),
     open_sub: &mut MessageWriter<live_submenus::OpenOblivionSubmenu>,
     potion_drinks: &mut MessageWriter<crate::oblivion_magic::OblivionPotionDrinkRequest>,
     poison_applies: &mut MessageWriter<crate::oblivion_magic::OblivionPoisonApplyRequest>,
@@ -346,6 +364,21 @@ fn dispatch_inventory_item_action(
         fnv_sim::forms::BaseData::Item(it) => Some(it.kind),
         _ => None,
     });
+    if item_kind == Some(fnv_sim::forms::ItemKind::Book) {
+        let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return false };
+        if !rt.game.data.book_enchantments.contains_key(&item_id) {
+            return nvf_play::script::with_world(rt, sim_state, |rt| {
+                rt.player_action(|g| g.read_inventory_book(item_id))
+            }).is_ok();
+        }
+        let Some(magic) = magic_rt else { return false };
+        if aim.queue_aimed(&rt.game, magic, item_id) {
+            return true;
+        }
+        return nvf_play::script::with_world(rt, sim_state, |rt| {
+            rt.player_action(|g| crate::scroll::cast_inventory_scroll(g, magic, item_id))
+        }).is_ok();
+    }
     let display_name = || {
         sim_state
             .name(item_id)
@@ -355,7 +388,7 @@ fn dispatch_inventory_item_action(
     // Wire potions and poisons through the checked magic item request handlers so
     // inventory removal only happens after potion-cap / weapon-poison validation succeeds.
     let resolved_potion = magic_rt
-        .and_then(|m| m.data.as_ref())
+        .and_then(|m| m.data.as_deref())
         .and_then(|d| d.potions.get(&item_id).map(|p| (p, d)))
         .or_else(|| cache.magic.potions.get(&item_id).map(|p| (p, &cache.magic)));
     if let Some((pot, magic_data)) = resolved_potion {
@@ -367,14 +400,13 @@ fn dispatch_inventory_item_action(
         {
             return false;
         }
-        if pot.is_poison(magic_data) {
+        if crate::oblivion_magic::drink::poison(pot,magic_data) {
             poison_applies.write(crate::oblivion_magic::OblivionPoisonApplyRequest {
                 poison_id: item_id,
             });
         } else {
-            potion_drinks.write(crate::oblivion_magic::OblivionPotionDrinkRequest {
-                potion_id: item_id,
-            });
+            let Ok(request) = crate::oblivion_magic::drink::request(sim_state,magic_data,item_id) else {return false};
+            potion_drinks.write(request);
         }
         return true;
     }
@@ -416,45 +448,73 @@ fn dispatch_inventory_item_action(
         });
         return true;
     }
-    match item_kind {
-        Some(
-            fnv_sim::forms::ItemKind::Weapon
-            | fnv_sim::forms::ItemKind::Armor
-            | fnv_sim::forms::ItemKind::Light
-            | fnv_sim::forms::ItemKind::Ammo,
-        ) => {
-            let player = FormId::PLAYER_REF;
-            let worn = sim_state
-                .world
-                .peek(player)
-                .and_then(|r| r.inventory.as_ref())
-                .is_some_and(|inv| inv.equipped().contains(&item_id));
-            if worn {
-                sim_state.world.unequip(player, item_id).unwrap_or(false)
-            } else {
-                sim_state.world.equip(player, item_id).is_ok()
-            }
-        }
-        // Non-equippable records (INGR, ALCH, MISC, KEYM, BOOK) must not call world.equip.
-        _ => false,
-    }
+    equip_inventory_item(sim_state, item_id, true).unwrap_or(false)
 }
+
+/// Shared by the Inventory row and the live pilot. A click toggles worn
+/// equipment, while an explicit request to wear it is idempotent.
+/// Return whether the inventory changed. Never consume a usable item here.
+pub(crate) fn equip_inventory_item(
+    sim: &mut nvf_play::sim::SimState,
+    id: FormId,
+    toggle: bool,
+) -> Result<bool, String> {
+    use fnv_sim::forms::ItemKind;
+    let player = FormId::PLAYER_REF;
+    let item = sim.forms.item(id).ok_or("not an inventory item")?;
+    if !matches!(
+        item.kind,
+        ItemKind::Weapon | ItemKind::Armor | ItemKind::Light | ItemKind::Ammo
+    ) || (item.kind == ItemKind::Armor && item.non_playable)
+    {
+        return Err(format!("{id} is not equippable"));
+    }
+    let inv = sim
+        .world
+        .inspect_inventory(player)
+        .map_err(|e| e.to_string())?;
+    if inv.count(id) < 1 {
+        return Err(format!("{id} is not carried"));
+    }
+    if inv.is_equipped(id) {
+        return if toggle {
+            sim.world.unequip(player, id).map_err(|e| e.to_string())
+        } else {
+            Ok(false)
+        };
+    }
+    sim.world
+        .equip_check(player, id, fnv_sim::Pick::ANY)
+        .map_err(|e| e.to_string())?;
+    sim.world
+        .equip(player, id)
+        .map(|_| true)
+        .map_err(|e| e.to_string())
+}
+
+type JournalInput<'w, 's> = (
+    Res<'w, ButtonInput<KeyCode>>,
+    Res<'w, ActiveMenu>,
+    Option<Res<'w, nvf_play::pipboy::data::DataState>>,
+    Query<'w, 's, &'static Gamepad>,
+    Option<Res<'w, live_submenus::OblivionSubmenuOverlay>>,
+);
 
 /// Keyboard input handler while the Oblivion parchment journal is open.
 #[allow(clippy::too_many_arguments)]
 fn journal_keys(
-    (keys, active, data_state): (
-        Res<ButtonInput<KeyCode>>,
-        Res<ActiveMenu>,
-        Option<Res<nvf_play::pipboy::data::DataState>>,
-    ),
+    (keys, active, data_state, pads, overlay): JournalInput,
     mut state: ResMut<OblivionMenuState>,
     mut cache: ResMut<OblivionMenuCache>,
     mut ui_settings: ResMut<OblivionUiSettings>,
     mut wheel: ResMut<HotkeyWheelState>,
     play: Res<State<PlayState>>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
-    magic_rt: Option<Res<crate::oblivion_magic::OblivionMagicRuntime>>,
+    (mut magic_rt, mut script, mut aim): (
+        Option<ResMut<crate::oblivion_magic::OblivionMagicRuntime>>,
+        Option<ResMut<nvf_play::script::ScriptState>>,
+        crate::scroll::InventoryAim,
+    ),
     console: Option<Res<nvf_play::console::Console>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut menu_out: MessageWriter<MenuInput>,
@@ -478,7 +538,7 @@ fn journal_keys(
                                 id,
                                 sim,
                                 &cache,
-                                magic_rt.as_deref(),
+                                (magic_rt.as_deref_mut(), script.as_deref_mut(), &mut aim),
                                 &mut open_sub,
                                 &mut potion_drinks,
                                 &mut poison_applies,
@@ -494,8 +554,11 @@ fn journal_keys(
         }
         return;
     }
-    // Pause journal tab/list/close hotkeys while a modal Fast Travel popup is active (`B36`).
-    if data_state.as_deref().is_some_and(|d| d.popup.is_some()) {
+    // A modal owns confirmation until dismissed.
+    if data_state.as_deref().is_some_and(|d| d.popup.is_some())
+        || overlay.is_some_and(|o| o.active.is_some())
+        || active.0.as_ref().is_some_and(|menu| menu.quantity.is_some())
+    {
         return;
     }
     if let Some(pending) = state.pending_tab.take() {
@@ -566,13 +629,7 @@ fn journal_keys(
     }
 
     // List movement / skills scroll.
-    let step_y = if keys.any_just_pressed([KeyCode::ArrowUp, KeyCode::KeyW]) {
-        -1i32
-    } else if keys.any_just_pressed([KeyCode::ArrowDown, KeyCode::KeyS]) {
-        1i32
-    } else {
-        0
-    };
+    let step_y = list_scroll::key_delta(&keys);
     if step_y != 0 {
         ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuFocus));
         match state.tab {
@@ -582,28 +639,27 @@ fn journal_keys(
                     .saturating_sub(8);
                 state.stats_skill_scroll =
                     (state.stats_skill_scroll as i32 + step_y).clamp(0, max_scroll as i32) as usize;
-                state.bump();
             }
             OblivionTab::Inventory => {
                 state.inv_selected = (state.inv_selected as i32 + step_y).max(0) as usize;
-                state.bump();
             }
             OblivionTab::Magic => {
                 state.magic_selected = (state.magic_selected as i32 + step_y).max(0) as usize;
-                state.bump();
             }
             OblivionTab::JournalMap => {
+                if journal_map::current_journal_sub_tab().is_map() {
+                    return;
+                }
                 state.quest_selected = (state.quest_selected as i32 + step_y).max(0) as usize;
-                state.bump();
             }
             OblivionTab::Stats => {}
         }
     }
 
-    // Sub-tab stepping (`Q` / `E`).
+    // Inventory reserves E for the selected item. Q still cycles categories.
     let step_sub = if keys.just_pressed(KeyCode::KeyQ) {
         -1i32
-    } else if keys.just_pressed(KeyCode::KeyE) {
+    } else if keys.just_pressed(KeyCode::KeyE) && state.tab != OblivionTab::Inventory {
         1i32
     } else {
         0
@@ -653,7 +709,10 @@ fn journal_keys(
     }
 
     // Equip / Use item or set Active Spell.
-    if keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) {
+    let confirm_inventory = state.tab == OblivionTab::Inventory
+        && (keys.just_pressed(KeyCode::KeyE)
+            || pads.iter().any(|pad| pad.just_pressed(GamepadButton::South)));
+    if confirm_inventory || keys.any_just_pressed([KeyCode::Enter, KeyCode::Space]) {
         match state.tab {
             OblivionTab::Inventory => {
                 if let (Some(item_id), Some(sim_state)) =
@@ -663,7 +722,7 @@ fn journal_keys(
                         item_id,
                         sim_state,
                         &cache,
-                        magic_rt.as_deref(),
+                        (magic_rt.as_deref_mut(), script.as_deref_mut(), &mut aim),
                         &mut open_sub,
                         &mut potion_drinks,
                         &mut poison_applies,
@@ -688,16 +747,82 @@ fn journal_keys(
     }
 }
 
+/// Non-overlapping header utility hint bar inside the Classic parchment book shell.
+/// Sits strictly below the top bronze clasp (`MAIN_TOP_CLIP`, `y <= 18px`) with reserved
+/// vertical height and bottom separation so it never collides with the clasp or the
+/// top-right Inventory column sort icons at any aspect ratio (including 21:9 ultrawide).
+pub(crate) fn classic_header_hint_node() -> Node {
+    Node {
+        width: Val::Percent(100.0),
+        min_height: Val::Px(22.0),
+        flex_direction: FlexDirection::Row,
+        align_items: AlignItems::Center,
+        justify_content: JustifyContent::FlexEnd,
+        padding: UiRect::new(Val::Px(10.0), Val::Px(14.0), Val::Px(2.0), Val::Px(8.0)),
+        margin: UiRect::bottom(Val::Px(4.0)),
+        flex_shrink: 0.0,
+        ..default()
+    }
+}
+
+#[derive(Component)]
+pub(crate) struct ClassicHeaderHintBar;
+
+/// Resolved pixel geometry for the Classic 2006 left-hand parchment book and its
+/// adjacent floating popup/wheel on any aspect ratio (including 21:9 ultrawide).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ClassicBookLayout {
+    pub book_width_px: f32,
+    pub book_height_px: f32,
+    pub margin_left_px: f32,
+}
+
+impl ClassicBookLayout {
+    /// Anchor a floating right-side card of `popup_width_px` snugly beside the book's
+    /// right edge while clamping cleanly inside safe viewport bounds.
+    pub fn popup_left_px(self, viewport_w: f32, popup_width_px: f32) -> f32 {
+        let min_left = (self.margin_left_px + 16.0).max(8.0);
+        let max_left = (viewport_w - popup_width_px - 16.0).max(min_left);
+        (self.margin_left_px + self.book_width_px + 12.0).clamp(min_left, max_left)
+    }
+}
+
+/// Compute aspect-capped pixel bounds for the Classic 2006 parchment book from viewport
+/// dimensions so ultrawide monitors keep authentic book proportions rather than stretching
+/// horizontally across half the display.
+pub fn classic_book_layout(tab: OblivionTab, viewport_w: f32, viewport_h: f32) -> ClassicBookLayout {
+    let vw = if viewport_w.is_finite() && viewport_w > 64.0 { viewport_w } else { 1280.0 };
+    let vh = if viewport_h.is_finite() && viewport_h > 64.0 { viewport_h } else { 720.0 };
+    let book_h = (vh * 0.92).max(200.0);
+    let (margin_left, max_frac, page_aspect) = match tab {
+        OblivionTab::JournalMap => (28.0_f32, 0.72_f32, 1.40_f32),
+        // [design] Single parchment page aspect (~4:5 width:height) keeps the book
+        // legible on 16:9 and prevents ultrawide (21:9) horizontal stretch.
+        _ => (32.0_f32, 0.455_f32, 0.80_f32),
+    };
+    let margin_left = margin_left.min((vw * 0.04).max(8.0));
+    let available = (vw - margin_left - 16.0).max(200.0);
+    let pct_cap = vw * max_frac;
+    let aspect_cap = book_h * page_aspect;
+    let book_w = pct_cap.min(aspect_cap).min(available).max(200.0_f32.min(available));
+    ClassicBookLayout {
+        book_width_px: book_w,
+        book_height_px: book_h,
+        margin_left_px: margin_left,
+    }
+}
+
 /// Draw cache key (all `Copy + PartialEq + Eq`).
 type DrawKey = (
     OblivionTab,
     u64,
-    usize,
+    u64,
     OblivionUiLayout,
     bool,
     usize,
     StatsSubTab,
-    usize,
+    u64,
+    u64,
     u64,
     u64,
 );
@@ -721,6 +846,7 @@ fn draw_journal(
     ),
     mut control: Option<ResMut<PlayerControl>>,
     roots: Query<Entity, With<OblivionJournalRoot>>,
+    primary_window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     (data, mut images, formats): (
         Option<Res<GameData>>,
         ResMut<Assets<Image>>,
@@ -736,7 +862,7 @@ fn draw_journal(
         Option<ResMut<nvf_play::pipboy::data::DataState>>,
         Option<ResMut<nvf_play::phys::PhysState>>,
     ),
-    (mut last_key, mut book_preloaded): (Local<Option<DrawKey>>, Local<bool>),
+    (mut last_key, mut book_preloaded, mut shell): (Local<Option<DrawKey>>, Local<bool>, Local<Option<remastered::Shell>>),
 ) {
     let is_open = active.0.as_ref().is_some_and(|m| m.mode == Mode::Inventory);
     ui_settings.sync_from_global();
@@ -750,6 +876,7 @@ fn draw_journal(
     );
 
     if !is_open {
+        *shell = None;
         if !roots.is_empty() {
             for e in &roots {
                 commands.entity(e).despawn();
@@ -785,10 +912,21 @@ fn draw_journal(
         preload_book_assets(&mut bsa, data.as_deref(), &mut images, formats.as_deref());
     }
 
-    let inv_len = sim
+    let inventory_key = sim
         .as_deref()
         .and_then(|s| s.world.peek(FormId::PLAYER_REF).and_then(|r| r.inventory.as_ref()))
-        .map_or(0, |inv| inv.iter().map(|(_, count)| count.max(0) as usize).sum());
+        .map_or(0, |inv| {
+            // A replacement can leave the total number of copies unchanged.
+            use std::hash::{Hash, Hasher};
+            let mut hash = std::collections::hash_map::DefaultHasher::new();
+            for stack in inv.iter() {
+                stack.hash(&mut hash);
+            }
+            for equipped in inv.equipped_iter() {
+                equipped.hash(&mut hash);
+            }
+            hash.finish()
+        });
     let popup_sig = data_state
         .as_deref()
         .and_then(|d| d.popup.as_ref())
@@ -800,25 +938,66 @@ fn draw_journal(
             p.buttons.len().hash(&mut h);
             h.finish().max(1)
         });
+    let (vp_w, vp_h) = primary_window
+        .single()
+        .ok()
+        .map(|w| (w.width(), w.height()))
+        .unwrap_or((1280.0, 720.0));
+    let vp_key = ((vp_w.round().max(0.0) as u64) << 32) | (vp_h.round().max(0.0) as u64);
+    // Hash active quest target IDs + live quantized world positions so moving targets
+    // redraw immediately on the Journal/Map canvas (`B136`).
+    let target_sig: u64 = if state.tab == OblivionTab::JournalMap {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0100_0000_01b3);
+        };
+        if let Some(ds) = data_state.as_deref() {
+            if let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) {
+                if let Some(aq) = ds.active_quest(Some(g)) {
+                    mix(&mut h, u64::from(aq));
+                }
+                mix(&mut h, g.ui.active_quest_count);
+            }
+            for chk in ds.marked_targets() {
+                mix(&mut h, u64::from(chk.quest.0));
+                mix(&mut h, u64::from(chk.target.0));
+                if let Some(pos) = sim.as_deref().and_then(|s| s.world.peek(chk.target).map(|r| r.pos)) {
+                    mix(&mut h, (pos[0].round() as i32) as u64);
+                    mix(&mut h, (pos[1].round() as i32) as u64);
+                    mix(&mut h, (pos[2].round() as i32) as u64);
+                }
+            }
+        }
+        h
+    } else {
+        0
+    };
     let draw_key: DrawKey = (
         state.tab,
         state.revision,
-        inv_len,
+        inventory_key,
         ui_settings.layout,
         wheel.open,
         wheel.selected_slot,
         state.stats_subtab,
-        state.stats_skill_scroll,
         local_map.revision,
         popup_sig,
+        vp_key,
+        target_sig,
     );
     if *last_key == Some(draw_key) && !roots.is_empty() {
         return;
     }
     *last_key = Some(draw_key);
 
-    for e in &roots {
-        commands.entity(e).despawn();
+    if ui_settings.layout != OblivionUiLayout::Remastered
+        || shell.as_ref().is_none_or(|s| roots.get(s.root).is_err())
+    {
+        *shell = None;
+        for e in &roots {
+            commands.entity(e).despawn();
+        }
     }
 
     // Optional Remastered full-screen overlay layout (keeps live 3D character right!).
@@ -827,37 +1006,29 @@ fn draw_journal(
         let cache_ref = &*cache;
         let kit_ref = &*kit;
         let local_ref = &*local_map;
-        commands
-            .spawn((
-                OblivionJournalRoot,
-                Node {
-                    position_type: PositionType::Absolute,
-                    width: Val::Percent(100.0),
-                    height: Val::Percent(100.0),
-                    ..default()
-                },
-                GlobalZIndex(95),
-                Name::new("Oblivion remastered journal"),
-            ))
+        let retained = shell.get_or_insert_with(|| remastered::Shell::new(&mut commands));
+        remastered::draw_remastered_journal(
+            &mut commands,
+            retained,
+            state_ref,
+            cache_ref,
+            kit_ref,
+            &mut bsa,
+            data.as_deref(),
+            &mut images,
+            formats.as_deref(),
+            sim.as_deref(),
+            combat.as_deref(),
+            script.as_deref(),
+            play.as_deref(),
+            location.as_deref(),
+            player.as_deref(),
+            data_state.as_deref(),
+            Some(local_ref),
+        );
+        commands.entity(retained.overlays)
+            .despawn_related::<Children>()
             .with_children(|root_cmds| {
-                remastered::draw_remastered_journal(
-                    root_cmds,
-                    state_ref,
-                    cache_ref,
-                    kit_ref,
-                    &mut bsa,
-                    data.as_deref(),
-                    &mut images,
-                    formats.as_deref(),
-                    sim.as_deref(),
-                    combat.as_deref(),
-                    script.as_deref(),
-                    play.as_deref(),
-                    location.as_deref(),
-                    player.as_deref(),
-                    data_state.as_deref(),
-                    Some(local_ref),
-                );
                 if wheel.open && matches!(state_ref.tab, OblivionTab::Inventory | OblivionTab::Magic) {
                     let icons = std::array::from_fn(|i| bsa.get(wheel.slots[i].as_ref()?.icon_path(), data.as_deref(), &mut images, formats.as_deref()));
                     hotkey_wheel::draw_hotkey_wheel(root_cmds, &bsa, &wheel, &icons, percent(45), percent(25));
@@ -896,6 +1067,7 @@ fn draw_journal(
     });
     if let Some((_, ref filtered)) = inv_data {
         let sel = state.inv_selected.min(filtered.len().saturating_sub(1));
+        state.inv_selected = sel;
         if let Some(row) = filtered.get(sel) {
             state.selected_item_id = Some(row.id);
             state.selected_item_entry = Some(HotkeyEntry::Item {
@@ -925,6 +1097,9 @@ fn draw_journal(
     if let Some(ref snap) = magic_snap {
         let filtered = snap.filtered_spells(state.magic_filter);
         let sel = state.magic_selected.min(filtered.len().saturating_sub(1));
+        state.magic_selected = if state.magic_filter == MagicFilter::ActiveEffects {
+            state.magic_selected.min(snap.active_effects.len().saturating_sub(1))
+        } else { sel };
         if state.magic_filter != MagicFilter::ActiveEffects {
             state.selected_spell_entry = filtered.get(sel).map(|sp| HotkeyEntry::Spell {
                 id: sp.id,
@@ -997,10 +1172,11 @@ fn draw_journal(
     let _map_mode = state.map_mode;
 
     // Classic 2006 geometry: NO opaque backdrop over the right half — live 3D character shines!
-    let (book_width, book_margin) = match tab {
-        OblivionTab::JournalMap => (Val::Percent(72.0), UiRect::left(Val::Px(28.0))),
-        _ => (Val::Percent(45.5), UiRect::left(Val::Px(32.0))),
-    };
+    // Derive pixel width from viewport height and parchment aspect ratio so ultrawide displays
+    // keep crisp book proportions and anchor floating popups directly to the book's right edge.
+    let layout = classic_book_layout(tab, vp_w, vp_h);
+    let book_width = Val::Px(layout.book_width_px);
+    let book_margin = UiRect::left(Val::Px(layout.margin_left_px));
 
     commands
         .spawn((
@@ -1025,17 +1201,9 @@ fn draw_journal(
                 book_margin,
                 tab.page_bg_path(),
                 |book| {
-                    // Subtle right-aligned utility hint tucked below the top bronze clasp
-                    // with comfortable right margin (no non-classic [1] Stats [2] Inv debug tabs).
-                    book.spawn(Node {
-                        width: Val::Percent(100.0),
-                        flex_direction: FlexDirection::Row,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::FlexEnd,
-                        padding: UiRect::new(Val::Px(6.0), Val::Px(36.0), Val::Px(4.0), Val::Px(0.0)),
-                        flex_shrink: 0.0,
-                        ..default()
-                    })
+                    // Subtle right-aligned utility hint in its own reserved row below the top
+                    // bronze clasp and above the active tab title bar (zero overlap across tabs).
+                    book.spawn((classic_header_hint_node(), ClassicHeaderHintBar))
                     .with_children(|top| {
                         top.spawn(body_text("F9:\u{00A0}Layout  |  Tab:\u{00A0}Close", 10.5, INK_MUTED));
                     });
@@ -1123,22 +1291,27 @@ fn draw_journal(
                 },
             );
 
-            // Floating right-side tooltip popup OR 8-slot brass Hotkey Wheel (`ref_13`, `ref_17`).
-            // Wheel sits slightly left (43.0%) so it stays clear of the 3D character's face.
+            // Floating right-side tooltip popup OR 8-slot brass Hotkey Wheel (`ref_13`, `ref_17`),
+            // anchored directly to the measured book right edge and clamped to viewport bounds.
             if show_wheel {
                 hotkey_wheel::draw_hotkey_wheel(
                     root,
                     &bsa,
                     &wheel,
                     &wheel_icons,
-                    Val::Percent(43.0),
+                    Val::Px(layout.popup_left_px(vp_w, 260.0)),
                     Val::Percent(25.0),
                 );
             } else if tab == OblivionTab::Inventory {
                 if let Some((_, ref filtered)) = inv_data {
                     if let Some(item) = filtered.get(inv_sel.min(filtered.len().saturating_sub(1)))
                     {
-                        inventory::draw_item_popup(root, &bsa, item);
+                        inventory::draw_item_popup(
+                            root,
+                            &bsa,
+                            item,
+                            Val::Px(layout.popup_left_px(vp_w, inventory::ITEM_POPUP_WIDTH_PX)),
+                        );
                     }
                 }
             } else if tab == OblivionTab::Magic && magic_filter != MagicFilter::ActiveEffects {
@@ -1146,7 +1319,14 @@ fn draw_journal(
                     let filtered = snap.filtered_spells(magic_filter);
                     if let Some(sp) = filtered.get(magic_sel.min(filtered.len().saturating_sub(1)))
                     {
-                        magic::draw_spell_popup(root, &bsa, snap, sp, active_spell == Some(sp.id));
+                        magic::draw_spell_popup(
+                            root,
+                            &bsa,
+                            snap,
+                            sp,
+                            active_spell == Some(sp.id),
+                            Val::Px(layout.popup_left_px(vp_w, magic::SPELL_POPUP_WIDTH_PX)),
+                        );
                     }
                 }
             }
@@ -1205,6 +1385,19 @@ fn inventory_click_actions() {
     assert_eq!(row_action(PointerButton::Secondary,false),Some(InvActionButton::Drop));
 }
 
+fn commit_click(action: InvActionButton, selected: bool, count: u8) -> bool {
+    !matches!(action, InvActionButton::EquipUse) || selected || count >= 2
+}
+
+#[test]
+fn t130_inventory_activation_requires_selection_or_double_click() {
+    use InvActionButton::*;
+    assert!(!commit_click(EquipUse, false, 1));
+    assert!(commit_click(EquipUse, true, 1));
+    assert!(commit_click(EquipUse, false, 2));
+    assert!(commit_click(Drop, false, 1));
+}
+
 fn row_action(button: PointerButton, shift: bool) -> Option<InvActionButton> {
     match (button,shift) {
         (PointerButton::Primary,false) => Some(InvActionButton::EquipUse),
@@ -1232,7 +1425,11 @@ pub(crate) fn on_inv_row_click(
     mut state: ResMut<OblivionMenuState>,
     mut cache: ResMut<OblivionMenuCache>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
-    magic_rt: Option<Res<crate::oblivion_magic::OblivionMagicRuntime>>,
+    (mut magic_rt, mut script, mut aim): (
+        Option<ResMut<crate::oblivion_magic::OblivionMagicRuntime>>,
+        Option<ResMut<nvf_play::script::ScriptState>>,
+        crate::scroll::InventoryAim,
+    ),
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut menu_out: MessageWriter<MenuInput>,
     mut open_sub: MessageWriter<live_submenus::OpenOblivionSubmenu>,
@@ -1241,9 +1438,12 @@ pub(crate) fn on_inv_row_click(
 ) {
     let action = if let Ok(row) = rows.get(click.entity) {
         let Some(action) = row_action(click.button, keys.any_pressed([KeyCode::ShiftLeft,KeyCode::ShiftRight])) else { return };
+        let selected = state.inv_selected == row.0 && state.selected_item_id == Some(row.1);
         state.inv_selected = row.0;
         state.selected_item_id = Some(row.1);
-        state.bump();
+        // Retained rows refresh selection, hotkeys and details this frame.
+        // Only a committed inventory action can invalidate the journal.
+        if !commit_click(action,selected,click.count) { return; }
         action
     } else if let Ok(btn) = btns.get(click.entity) { *btn } else { return };
     sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
@@ -1255,7 +1455,7 @@ pub(crate) fn on_inv_row_click(
                     item_id,
                     sim_state,
                     &cache,
-                    magic_rt.as_deref(),
+                    (magic_rt.as_deref_mut(), script.as_deref_mut(), &mut aim),
                     &mut open_sub,
                     &mut potion_drinks,
                     &mut poison_applies,
@@ -1318,10 +1518,19 @@ pub(crate) fn on_quest_row_click(
     click: On<PointerClick>,
     btns: Query<&QuestRowButton>,
     mut state: ResMut<OblivionMenuState>,
+    mut data_state: Option<ResMut<nvf_play::pipboy::data::DataState>>,
+    mut script: Option<ResMut<nvf_play::script::ScriptState>>,
 ) {
     if let Ok(b) = btns.get(click.entity) {
         state.quest_selected = b.1;
         state.active_quest = Some(b.0);
+        if let Some(ds) = data_state.as_deref_mut() {
+            ds.set_active_quest(Some(b.0.0));
+        }
+        if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+            rt.game.ui.active_quest = Some(b.0);
+            rt.game.refresh_current_objective();
+        }
         state.bump();
     }
 }
@@ -1429,3 +1638,6 @@ fn field_wheel(
     commands.spawn((FieldWheel,GlobalZIndex(98),Node {position_type:PositionType::Absolute,left:percent(50),top:percent(50),..default()}))
         .with_children(|p| hotkey_wheel::draw_hotkey_wheel(p,&bsa,&wheel,&icons,px(-158),px(-158)));
 }
+
+#[cfg(test)]
+mod overhaul_tests;

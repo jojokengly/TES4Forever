@@ -618,6 +618,8 @@ impl StagedIslandSolver {
         self.sync = StageSync::new(num_workers);
 
         let ctx = SharedCtx {
+            #[cfg(all(feature = "std", feature = "dim3"))]
+            recorder: bodies.recorder.clone(),
             sync: &self.sync,
             chunk_segments: &self.chunk_segments,
             num_chunks,

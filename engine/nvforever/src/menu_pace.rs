@@ -160,11 +160,11 @@ fn follow(
         if cap.0 > 0 {
             let c = *counted;
             let fps = if c.secs > 0.0 { f64::from(c.frames) / c.secs } else { 0.0 };
-            info!("menu pace: off after {:.1} s in the menu at {fps:.0} fps, {}% of its cap", c.secs, share_of_cap(c.frames, c.secs, cap.0));
+            crate::__nvf_fast_log_info!("menu pace: off after {:.1} s in the menu at {fps:.0} fps, {}% of its cap", c.secs, share_of_cap(c.frames, c.secs, cap.0));
         }
         if now > 0 {
             let play = rate.fps().map_or("not measured".to_string(), |f| format!("{f:.0} fps"));
-            info!("menu pace: at most {now} fps in the menu (play ran at {play})");
+            crate::__nvf_fast_log_info!("menu pace: at most {now} fps in the menu (play ran at {play})");
         }
         *counted = MenuFrames::default();
         cap.0 = now;

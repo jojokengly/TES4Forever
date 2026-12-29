@@ -155,7 +155,7 @@ impl Presenter {
         let thread = std::thread::Builder::new()
             .name("nvf-frame-gen-present".into())
             .spawn(move || run(&received, &surface, &device, &queue, &thread_shared))?;
-        bevy::log::info!("frame generation: presenting on a thread of its own, paced half a real frame apart");
+        crate::__nvf_fast_log_info!("frame generation: presenting on a thread of its own, paced half a real frame apart");
         Ok(Self { jobs: Some(jobs), thread: Some(thread), shared, sent: 0, said_behind: false })
     }
 
@@ -192,7 +192,7 @@ impl Presenter {
             let Some(left) = deadline.checked_duration_since(Instant::now()) else {
                 drop(copied);
                 if !std::mem::replace(&mut self.said_behind, true) {
-                    bevy::log::warn!("frame generation: the presenter thread did not take a frame within 250 ms (held in the driver); frames are left out until it does");
+                    crate::__nvf_fast_log_warn!("frame generation: the presenter thread did not take a frame within 250 ms (held in the driver); frames are left out until it does");
                 }
                 return Handed::Behind;
             };

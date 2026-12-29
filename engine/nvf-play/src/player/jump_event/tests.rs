@@ -112,3 +112,64 @@ fn itr_jump_start_ledge_and_reload_do_not_supply_a_jump_impulse() {
     tick(&mut app);
     assert!(console(&app).is_empty(), "loading cannot replay a consumed jump");
 }
+
+#[test]
+fn oblivion_jump_drains_fatigue_once_and_grants_acrobatics_xp_without_midair_collapse() {
+    let prev = nvf_assets::data::oblivion_game();
+    nvf_assets::data::set_oblivion_game(true);
+    let mut app = scene(false);
+    {
+        let mut script = app.world_mut().resource_mut::<ScriptState>();
+        let obl = script
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .player
+            .oblivion
+            .get_or_insert_with(fnv_game::oblivion_rpg::OblivionCharacterState::default);
+        obl.fatigue = 50.0;
+    }
+    let acrobatics_idx = fnv_game::oblivion_rpg::OblivionSkill::Acrobatics.index();
+    let xp_before = app
+        .world()
+        .resource::<ScriptState>()
+        .rt
+        .as_ref()
+        .unwrap()
+        .game
+        .player
+        .oblivion
+        .as_ref()
+        .unwrap()
+        .skill_xp[acrobatics_idx];
+
+    // Press jump once, then hold/repeat jump while airborne: fatigue must drain only once (30.0 -> 20.0, > 0).
+    for i in 0..10 {
+        if i == 0 || i == 2 {
+            app.world_mut().resource_mut::<MoveIntent>().jump = true;
+        }
+        tick(&mut app);
+    }
+    let obl = app
+        .world()
+        .resource::<ScriptState>()
+        .rt
+        .as_ref()
+        .unwrap()
+        .game
+        .player
+        .oblivion
+        .as_ref()
+        .unwrap();
+    assert!(
+        (obl.fatigue - 20.0).abs() < 1e-3,
+        "single jump from 50 fatigue must drain once (30.0 -> 20.0), got {}",
+        obl.fatigue
+    );
+    assert!(
+        obl.skill_xp[acrobatics_idx] > xp_before,
+        "single jump must award Acrobatics jump XP"
+    );
+    nvf_assets::data::set_oblivion_game(prev);
+}

@@ -222,7 +222,7 @@ fn gate(extra: Option<Res<ExtraGames>>, mut script: Option<ResMut<ScriptState>>,
     }
     if *last != Some(on) {
         *last = Some(on);
-        info!("arm wrestle: the extra co-op games are {}; the table is {}", if on { "on" } else { "off" }, if on { "made in the saloon" } else { "not made, and taken away where one was" });
+        crate::__nvf_fast_log_info!("arm wrestle: the extra co-op games are {}; the table is {}", if on { "on" } else { "off" }, if on { "made in the saloon" } else { "not made, and taken away where one was" });
     }
 }
 
@@ -274,7 +274,7 @@ fn look(
     let found = with_world(rt, &mut sim, |rt| at::find(&rt.game));
     let t = found.map_or_else(ArmTable::default, |t| ArmTable { table: Some(t.table), stools: t.stools.map(Some) });
     if t.table != table.table {
-        info!(
+        crate::__nvf_fast_log_info!(
             "arm wrestle: the table {}: table {:?}, chairs {:?}",
             if t.table.is_some() { "found" } else { "not there" },
             t.table.map(|r| format!("{:08X}", r.0)),
@@ -329,13 +329,13 @@ fn open(
         .and_then(|s| s.rt.as_mut())
         .map(|rt| with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::STRENGTH).unwrap_or(5.0)))
         .unwrap_or(5.0) as f32;
-    info!("arm wrestle: seated on chair {i} ({stool:08X}), Strength {player_strength}");
+    crate::__nvf_fast_log_info!("arm wrestle: seated on chair {i} ({stool:08X}), Strength {player_strength}");
     // The view turns across the table, at the other side's hands; the pitch stays.
     // From the seat itself: while getting on the body is still at the entry, to the side.
     let at = |r: FormId| sim.world.peek(r).map(|x| x.pos).or_else(|| sim.world.placed.get(r).map(|p| p.pos));
     if let (Some(from), Some(to)) = (at(FormId(stool)), table.table.and_then(at)) {
         player.heading = facing(from, to);
-        info!("arm wrestle: the view turns to the table, heading {:.0} deg", player.heading.to_degrees());
+        crate::__nvf_fast_log_info!("arm wrestle: the view turns to the table, heading {:.0} deg", player.heading.to_degrees());
     }
     screen.0 = Some(Arm {
         stool: FormId(stool),
@@ -381,7 +381,7 @@ fn watch_foe(time: AidTime, mut screen: ResMut<ArmScreen>, mut script: Option<Re
     if state == a.foe_state && (state != Foe::Seated || a.foe.is_some()) {
         return;
     }
-    info!("arm wrestle: opponent {} {state:?}", a.foe_name);
+    crate::__nvf_fast_log_info!("arm wrestle: opponent {} {state:?}", a.foe_name);
     a.foe_state = state;
     if let (Some(s), Some(npc)) = (strength, npc) {
         a.foe = Some(npc);
@@ -410,7 +410,7 @@ fn keys(input: ControlInput, time: AidTime, mut screen: ResMut<ArmScreen>, mut a
                 let seated = a.foe_seated_at.filter(|_| a.foe.is_some());
                 let start = tap || seated.is_some_and(|t| test.is_some_and(|aid| now - t >= aid.1));
                 if seated.is_some() && start && !arm.asked_npc {
-                    info!("arm wrestle: asks for the bout against {} (co-op)", a.foe_name);
+                    crate::__nvf_fast_log_info!("arm wrestle: asks for the bout against {} (co-op)", a.foe_name);
                     arm.want_npc = true;
                     arm.asked_npc = true;
                 }
@@ -446,7 +446,7 @@ fn keys(input: ControlInput, time: AidTime, mut screen: ResMut<ArmScreen>, mut a
             let start = tap || test.is_some_and(|t| now - seated_at >= t.1);
             if start {
                 let bout_seed = seed(a.other.0, now);
-                info!("arm wrestle: {} (Strength {}) against the player (Strength {}); the bout begins", a.foe_name, a.foe_strength, a.player_strength);
+                crate::__nvf_fast_log_info!("arm wrestle: {} (Strength {}) against the player (Strength {}); the bout begins", a.foe_name, a.foe_strength, a.player_strength);
                 a.bout = Some(Bout::new([a.player_strength, a.foe_strength], now));
                 a.npc = Some(NpcTapper::new(a.foe_strength, now + fnv_game::armwrestle::COUNTDOWN, bout_seed));
                 a.page = Page::Bout;
@@ -456,7 +456,7 @@ fn keys(input: ControlInput, time: AidTime, mut screen: ResMut<ArmScreen>, mut a
             let Some(b) = a.bout.as_mut() else { return };
             if up {
                 // Getting up mid-bout gives it up.
-                info!("arm wrestle: left mid-bout; the opponent wins");
+                crate::__nvf_fast_log_info!("arm wrestle: left mid-bout; the opponent wins");
                 b.winner = Some(1 - a.side);
                 b.phase = Phase::Done;
                 b.ended = Some(now);
@@ -512,7 +512,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
                 Wrestler::Npc(_) => None,
             };
             if a.page == Page::Offer && b.phase != Phase::Done {
-                info!("arm wrestle: the bout begins against {} (co-op, side {side})", a.foe_name);
+                crate::__nvf_fast_log_info!("arm wrestle: the bout begins against {} (co-op, side {side})", a.foe_name);
                 a.page = Page::Bout;
             }
             if a.page != Page::Offer {
@@ -530,7 +530,7 @@ fn step(time: AidTime, mut screen: ResMut<ArmScreen>, mut flourish: MessageWrite
     if a.page == Page::Bout && b.phase == Phase::Done {
         a.page = Page::Result;
         let won = b.winner == Some(a.side);
-        info!("arm wrestle: {} after {:.1}s, taps {:?}, meter {:.2}", if won { "won" } else { "lost" }, b.ended.unwrap_or(now) - b.started - fnv_game::armwrestle::COUNTDOWN, b.taps, b.meter);
+        crate::__nvf_fast_log_info!("arm wrestle: {} after {:.1}s, taps {:?}, meter {:.2}", if won { "won" } else { "lost" }, b.ended.unwrap_or(now) - b.started - fnv_game::armwrestle::COUNTDOWN, b.taps, b.meter);
         if won {
             flourish.write(crate::flourish::Flourish { kind: crate::flourish::Highlight::ArmWrestle, text: tr("YOU WIN").into() });
         }
@@ -583,7 +583,7 @@ fn match_camera(
     let active = screen.0.as_ref().map(|a| (a.stool, a.left_at.is_none()));
     match (active, st.as_mut()) {
         (Some((stool, true)), None) => {
-            info!("arm wrestle: the match's view: third person (was {:?})", control.pov);
+            crate::__nvf_fast_log_info!("arm wrestle: the match's view: third person (was {:?})", control.pov);
             *st = Some((stool, control.pov, Some(now)));
             control.pov = Pov::Third;
         }
@@ -599,7 +599,7 @@ fn match_camera(
             if let (Some(seat), Some(t)) = (at(stool), table.table.and_then(at)) {
                 player.heading = facing(seat, t);
                 player.pitch = MATCH_PITCH;
-                info!("arm wrestle: the view looks across the table, heading {:.0} pitch {:.0} deg", player.heading.to_degrees(), player.pitch.to_degrees());
+                crate::__nvf_fast_log_info!("arm wrestle: the view looks across the table, heading {:.0} pitch {:.0} deg", player.heading.to_degrees(), player.pitch.to_degrees());
             }
             *since = None;
         }
@@ -612,7 +612,7 @@ fn match_camera(
             if *was != Pov::Third && control.pov == Pov::Third {
                 control.pov = *was;
             }
-            info!("arm wrestle: the match's view ends ({:?} again)", control.pov);
+            crate::__nvf_fast_log_info!("arm wrestle: the match's view ends ({:?} again)", control.pov);
             *st = None;
         }
         (Some((_, false)), None) | (None, None) => {}
@@ -636,7 +636,7 @@ fn leave(
     // The Extra co-op games went off with the player at the table: up.
     if !extra_games::enabled(extra.as_deref()) {
         if let Some(a) = screen.0.as_mut().filter(|a| !a.leaving) {
-            info!("arm wrestle: the extra co-op games went off; getting up");
+            crate::__nvf_fast_log_info!("arm wrestle: the extra co-op games went off; getting up");
             a.leaving = true;
         }
     }
@@ -654,7 +654,7 @@ fn leave(
         a.leaving = true;
         a.left_at = Some(now);
         seat.leave = seat.hold.is_some();
-        info!("arm wrestle: getting up");
+        crate::__nvf_fast_log_info!("arm wrestle: getting up");
         arm.at = None;
         arm.asked_npc = false;
     }
@@ -666,7 +666,7 @@ fn leave(
             // does not restore first person before `armwrestle_end::begin` runs next frame.
             end.0 = true;
         }
-        info!("arm wrestle: up; closed");
+        crate::__nvf_fast_log_info!("arm wrestle: up; closed");
         screen.0 = None;
     }
 }

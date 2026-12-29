@@ -505,7 +505,7 @@ impl Phase2dBridge {
                 break;
             }
             if !is_valid_saved_vehicle_pose(v.last_state.pos, v.last_state.rot) {
-                warn!(
+                crate::__nvf_fast_log_warn!(
                     "codemod[vehicles]: omitting vehicle {}:{} from save due to non-finite or overflowing pose (pos={:?}, rot={:?})",
                     v.owner.mod_id, v.vehicle_key, v.last_state.pos, v.last_state.rot
                 );
@@ -548,7 +548,7 @@ impl Phase2dBridge {
                 break;
             }
             if !is_valid_saved_vehicle_pose(saved.pos, saved.rot) {
-                warn!(
+                crate::__nvf_fast_log_warn!(
                     "codemod[vehicles]: omitting saved vehicle tombstone {}:{} from save due to non-finite or overflowing pose (pos={:?}, rot={:?})",
                     saved.mod_id, saved.vehicle_key, saved.pos, saved.rot
                 );
@@ -811,7 +811,7 @@ pub(crate) fn pre_physics_vehicles(
                     just_spawned = true;
                 }
                 Err(e) => {
-                    warn!("codemod[vehicles]: failed to spawn physics body for {}: {e}", v.vehicle_key);
+                    crate::__nvf_fast_log_warn!("codemod[vehicles]: failed to spawn physics body for {}: {e}", v.vehicle_key);
                     let owner = v.owner.clone();
                     st.finished_handles.push((owner, tok));
                     st.retire_vehicle(tok);
@@ -888,7 +888,7 @@ pub(crate) fn pre_physics_vehicles(
                 }
             };
             let (Some(va_phys), Some(target_phys)) = (phys_a, phys_target) else {
-                warn!("codemod[vehicles]: retiring joint {} because endpoint is missing", jtok.get());
+                crate::__nvf_fast_log_warn!("codemod[vehicles]: retiring joint {} because endpoint is missing", jtok.get());
                 st.retire_joint(jtok, Some("endpoint-removed"));
                 continue;
             };
@@ -917,7 +917,7 @@ pub(crate) fn pre_physics_vehicles(
                     }
                 }
                 Err(e) => {
-                    warn!("codemod[vehicles]: failed to attach joint {}: {e}", jtok.get());
+                    crate::__nvf_fast_log_warn!("codemod[vehicles]: failed to attach joint {}: {e}", jtok.get());
                     st.retire_joint(jtok, Some("invalid-target"));
                 }
             }
@@ -1214,7 +1214,7 @@ pub(crate) fn post_physics_vehicles(
                     || !sim.world.peek(fid).is_some_and(|r| r.base == FormId(base))
                     || sim.world.inspect_inventory(fid).is_err()
                 {
-                    warn!("codemod vehicle trunk reference is unavailable");
+                    crate::__nvf_fast_log_warn!("codemod vehicle trunk reference is unavailable");
                     continue;
                 }
                 fid
@@ -1236,7 +1236,7 @@ pub(crate) fn post_physics_vehicles(
                 let fid = match sim.world.place(base_id, None, vehicle.last_state.pos, [0.0; 3], 1) {
                     Ok(fid) => fid,
                     Err(error) => {
-                        warn!("codemod vehicle trunk placement failed: {error}");
+                        crate::__nvf_fast_log_warn!("codemod vehicle trunk placement failed: {error}");
                         sim.forms.remove_runtime_base(base_id);
                         continue;
                     }
@@ -1248,12 +1248,12 @@ pub(crate) fn post_physics_vehicles(
                     match sim.world.add_item(fid, FormId(it.item), count) {
                         Ok(added) if added == [(FormId(it.item), count)] => {}
                         Ok(_) => {
-                            warn!("codemod vehicle trunk restore did not add the saved stack");
+                            crate::__nvf_fast_log_warn!("codemod vehicle trunk restore did not add the saved stack");
                             success = false;
                             break;
                         }
                         Err(error) => {
-                            warn!("codemod vehicle trunk restore failed: {error}");
+                            crate::__nvf_fast_log_warn!("codemod vehicle trunk restore failed: {error}");
                             success = false;
                             break;
                         }

@@ -440,6 +440,12 @@ impl OblivionBsaAssets {
         loaded
     }
 
+    #[cfg(test)]
+    pub(crate) fn insert_cached(&mut self, path: &str, handle: Option<Handle<Image>>) {
+        let key = path.replace('/', "\\").to_ascii_lowercase();
+        self.cache.insert(key, handle);
+    }
+
     /// Preload the core verified UI shell/tab/map/wheel/HUD textures once and emit
     /// an affirmative Gate-4 log line confirming exact loaded vs missing counts.
     pub fn preload_core(
@@ -610,6 +616,49 @@ pub fn skill_icon_path(name: &str) -> &'static str {
         "sneak" => "textures\\menus\\class\\attributes\\load_image_sneak_small.dds",
         "speechcraft" => "textures\\menus\\class\\attributes\\load_image_speechcraft_small.dds",
         _ => "textures\\menus\\class\\attributes\\load_image_blade_small.dds",
+    }
+}
+
+/// Large attribute illustration DDS under `textures\menus\level_up\attributes_icons\`.
+pub fn attribute_large_art_path(attr: fnv_game::oblivion_rpg::OblivionAttribute) -> &'static str {
+    use fnv_game::oblivion_rpg::OblivionAttribute::*;
+    match attr {
+        Strength => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_strength.dds",
+        Intelligence => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_intelligence.dds",
+        Willpower => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_willpower.dds",
+        Agility => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_agility.dds",
+        Speed => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_speed.dds",
+        Endurance => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_endurance.dds",
+        Personality => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_personality.dds",
+        Luck => "textures\\menus\\level_up\\attributes_icons\\attributes_icon_large_luck.dds",
+    }
+}
+
+/// Large skill illustration DDS under `textures\menus\class\attributes\`.
+pub fn skill_large_art_path(skill: fnv_game::oblivion_rpg::OblivionSkill) -> &'static str {
+    use fnv_game::oblivion_rpg::OblivionSkill::*;
+    match skill {
+        Armorer => "textures\\menus\\class\\attributes\\load_image_armorer.dds",
+        Athletics => "textures\\menus\\class\\attributes\\load_image_athletics.dds",
+        Blade => "textures\\menus\\class\\attributes\\load_image_blade.dds",
+        Block => "textures\\menus\\class\\attributes\\load_image_block.dds",
+        Blunt => "textures\\menus\\class\\attributes\\load_image_blunt.dds",
+        HandToHand => "textures\\menus\\class\\attributes\\load_image_hand to hand.dds",
+        HeavyArmor => "textures\\menus\\class\\attributes\\load_image_heavy_armor.dds",
+        Alchemy => "textures\\menus\\class\\attributes\\load_image_alchemy.dds",
+        Alteration => "textures\\menus\\class\\attributes\\load_image_alteration.dds",
+        Conjuration => "textures\\menus\\class\\attributes\\load_image_conjuration.dds",
+        Destruction => "textures\\menus\\class\\attributes\\load_image_destruction.dds",
+        Illusion => "textures\\menus\\class\\attributes\\load_image_illusion.dds",
+        Mysticism => "textures\\menus\\class\\attributes\\load_image_mysticism.dds",
+        Restoration => "textures\\menus\\class\\attributes\\load_image_restoration.dds",
+        Acrobatics => "textures\\menus\\class\\attributes\\load_image_acrobatics.dds",
+        LightArmor => "textures\\menus\\class\\attributes\\load_image_light_armor.dds",
+        Marksman => "textures\\menus\\class\\attributes\\load_image_marksman.dds",
+        Mercantile => "textures\\menus\\class\\attributes\\load_image_mercantile.dds",
+        Security => "textures\\menus\\class\\attributes\\load_image_security.dds",
+        Sneak => "textures\\menus\\class\\attributes\\load_image_sneak.dds",
+        Speechcraft => "textures\\menus\\class\\attributes\\load_image_speechcraft.dds",
     }
 }
 
@@ -793,40 +842,37 @@ pub fn magic_effect_icon_path(effect_name: &str, school: MagicSchool) -> &'stati
     }
 }
 
-/// Verified quest icon fallback when a quest record does not specify `ICON`.
-pub fn quest_fallback_icon_path(title: &str) -> &'static str {
-    let t = title.to_ascii_lowercase();
-    if t.contains("amulet") || t.contains("tutorial") || t.contains("deliver") {
-        "textures\\menus\\icons\\quest\\icon_amulet_of_king.dds"
-    } else if t.contains("dark brotherhood") || t.contains("murder") || t.contains("lucien") {
-        "textures\\menus\\icons\\quest\\icon_dark_brotherhood.dds"
-    } else if t.contains("thieves") || t.contains("gray fox") {
-        "textures\\menus\\icons\\quest\\icon_thieves_guild.dds"
-    } else if t.contains("fighters") {
-        "textures\\menus\\icons\\quest\\icon_fighters_guild.dds"
-    } else if t.contains("mage") || t.contains("recommendation") || t.contains("arcane") {
-        "textures\\menus\\icons\\quest\\icon_mages_guild.dds"
-    } else if t.contains("arena") {
-        "textures\\menus\\icons\\quest\\icon_arena.dds"
-    } else if t.contains("kvatch") {
-        "textures\\menus\\icons\\quest\\icon_kvatch.dds"
-    } else if t.contains("oblivion") || t.contains("gate") || t.contains("siege") {
-        "textures\\menus\\icons\\quest\\icon_oblivion_gate.dds"
-    } else if t.contains("bruma") {
-        "textures\\menus\\icons\\quest\\icon_bruma.dds"
-    } else if t.contains("imperial") || t.contains("coin") {
-        "textures\\menus\\icons\\quest\\icon_imperial_city.dds"
-    } else if t.contains("leyawiin") {
-        "textures\\menus\\icons\\quest\\icon_leyawiin.dds"
-    } else if t.contains("weynon") {
-        "textures\\menus\\icons\\quest\\icon_weynon_priory.dds"
-    } else if t.contains("mythic dawn") || t.contains("dagon") {
-        "textures\\menus\\icons\\quest\\icon_mythic_dawn.dds"
-    } else if t.contains("daedra") || t.contains("shrine") {
-        "textures\\menus\\icons\\quest\\icon_daedra.dds"
+/// Normalizes a TES4 `QUST.ICON` subrecord path to a lowercase VFS texture path,
+/// falling back to the neutral miscellaneous quest icon when absent or empty.
+pub fn normalize_quest_icon_path(icon: Option<&str>) -> String {
+    let Some(raw) = icon.map(str::trim).filter(|s| !s.is_empty()) else {
+        return "textures\\menus\\icons\\quest\\icon_miscellaneous.dds".to_string();
+    };
+    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    if norm.starts_with("textures\\") {
+        norm
+    } else if norm.starts_with("menus\\") {
+        format!("textures\\{norm}")
     } else {
-        "textures\\menus\\icons\\quest\\icon_miscellaneous.dds"
+        format!("textures\\menus\\icons\\{norm}")
     }
+}
+
+/// Normalizes a TES4 `WRLD.ICON` subrecord path to a lowercase VFS texture path.
+pub fn normalize_world_map_icon_path(icon: Option<&str>) -> Option<String> {
+    let raw = icon.map(str::trim).filter(|s| !s.is_empty())?;
+    let norm = raw.replace('/', "\\").to_ascii_lowercase();
+    Some(if norm.starts_with("textures\\") {
+        norm
+    } else {
+        format!("textures\\{norm}")
+    })
+}
+
+/// Neutral fallback quest icon when a quest record does not specify `QUST.ICON`.
+/// Never guesses quest icons from English quest titles.
+pub fn quest_fallback_icon_path(_title: &str) -> &'static str {
+    "textures\\menus\\icons\\quest\\icon_miscellaneous.dds"
 }
 
 /// Verified world map marker icon DDS from TES4 `REFR.TNAM` marker type byte
@@ -850,32 +896,10 @@ pub fn map_marker_icon_path_for_tnam(kind: u8, name_fallback: &str, discovered: 
     }
 }
 
-/// Verified world map marker icon DDS (name-hint fallback when `REFR.TNAM` is absent/0).
-pub fn map_marker_icon_path(kind_hint: &str, discovered: bool) -> &'static str {
-    let k = kind_hint.to_ascii_lowercase();
-    if k.contains("oblivion gate") || (k.contains("gate") && k.contains("oblivion")) {
-        paths::MAP_OBLIVION_GATE
-    } else if k.contains("city") || k.contains("imperial") || k.contains("bruma") || k.contains("anvil") || k.contains("chorrol") || k.contains("skingrad") || k.contains("cheydinhal") || k.contains("bravil") || k.contains("leyawiin") || k.contains("kvatch") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_city.dds" } else { "textures\\menus\\map\\world\\world_map_icon_city_inactive.dds" }
-    } else if k.contains("cave") || k.contains("grotto") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_cave.dds" } else { "textures\\menus\\map\\world\\world_map_icon_cave_inactive.dds" }
-    } else if k.contains("fort") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_fort_ruin.dds" } else { "textures\\menus\\map\\world\\world_map_icon_fort_ruin_inactive.dds" }
-    } else if k.contains("ruin") || k.contains("ayleid") || k.contains("welkynd") || k.contains("vilverin") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_elven_ruin.dds" } else { "textures\\menus\\map\\world\\world_map_icon_elven_ruin_inactive.dds" }
-    } else if k.contains("shrine") || k.contains("daedr") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_daedric_shrine.dds" } else { "textures\\menus\\map\\world\\world_map_icon_daedric_shrine_inactive.dds" }
-    } else if k.contains("mine") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_mine.dds" } else { "textures\\menus\\map\\world\\world_map_icon_mine_inactive.dds" }
-    } else if k.contains("peak") || k.contains("mountain") || k.contains("rock") || k.contains("landmark") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_mountain_peak.dds" } else { "textures\\menus\\map\\world\\world_map_icon_mountain_peak_inactive.dds" }
-    } else if k.contains("inn") || k.contains("tavern") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_tavern.dds" } else { "textures\\menus\\map\\world\\world_map_icon_tavern_inactive.dds" }
-    } else if k.contains("camp") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_camp.dds" } else { "textures\\menus\\map\\world\\world_map_icon_camp_inactive.dds" }
-    } else if k.contains("settlement") || k.contains("priory") || k.contains("farm") || k.contains("abbey") {
-        if discovered { "textures\\menus\\map\\world\\world_map_icon_settlement.dds" } else { "textures\\menus\\map\\world\\world_map_icon_settlement_inactive.dds" }
-    } else if discovered {
+/// Neutral fallback world map marker icon DDS when `REFR.TNAM` is absent/0.
+/// Never guesses marker icons from English place names.
+pub fn map_marker_icon_path(_kind_hint: &str, discovered: bool) -> &'static str {
+    if discovered {
         "textures\\menus\\map\\world\\world_map_icon_door.dds"
     } else {
         "textures\\menus\\map\\world\\world_map_icon_door_inactive.dds"
@@ -1014,19 +1038,16 @@ pub fn spawn_bsa_bg_layer(p: &mut ChildSpawnerCommands, handle: Handle<Image>, t
     ));
 }
 
-/// Spawn a real BSA 9-slice generic ornamental frame (top/bottom/left/right edges +
-/// corners + parchment center background). Used for Remastered panels, Pause menu, etc.
-pub fn spawn_bsa_nine_slice<F>(
+#[inline(never)]
+fn spawn_bsa_nine_slice_inner(
     p: &mut ChildSpawnerCommands,
     assets: &OblivionBsaAssets,
     width: Val,
     height: Val,
     border_px: f32,
     center_tint: Color,
-    content: F,
-) where
-    F: FnOnce(&mut ChildSpawnerCommands),
-{
+    content: &mut dyn FnMut(&mut ChildSpawnerCommands),
+) {
     p.spawn(Node {
         width,
         height,
@@ -1042,6 +1063,27 @@ pub fn spawn_bsa_nine_slice<F>(
         }
         super::style::spawn_bsa_carved_frame_edges(root, assets, border_px, Color::WHITE);
         content(root);
+    });
+}
+
+/// Spawn a real BSA 9-slice generic ornamental frame (top/bottom/left/right edges +
+/// corners + parchment center background). Used for Remastered panels, Pause menu, etc.
+pub fn spawn_bsa_nine_slice<F>(
+    p: &mut ChildSpawnerCommands,
+    assets: &OblivionBsaAssets,
+    width: Val,
+    height: Val,
+    border_px: f32,
+    center_tint: Color,
+    content: F,
+) where
+    F: FnOnce(&mut ChildSpawnerCommands),
+{
+    let mut content = Some(content);
+    spawn_bsa_nine_slice_inner(p, assets, width, height, border_px, center_tint, &mut |root| {
+        if let Some(f) = content.take() {
+            f(root);
+        }
     });
 }
 
@@ -1075,31 +1117,51 @@ pub fn spawn_bsa_button_inner(
     } else {
         paths::BUTTON_SHORT_OFF
     };
-    let tex_opt = assets.peek(path).or_else(|| {
-        assets.peek(if long {
-            paths::BUTTON_LONG_OFF
-        } else {
-            paths::BUTTON_SHORT_OFF
-        })
-    });
-    if let Some(tex) = tex_opt {
-        let mut plate = ImageNode::new(tex);
-        plate.rect = button_rect(path);
-        if !active {
-            plate.color = Color::srgb(0.89, 0.85, 0.77);
-        }
-        p.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                width: Val::Percent(100.0),
-                height: Val::Percent(100.0),
-                ..default()
-            },
-            plate,
-            Pickable::IGNORE,
-        ));
+    let fallback = if long { paths::BUTTON_LONG_OFF } else { paths::BUTTON_SHORT_OFF };
+    if let Some(tex) = assets.peek(path).or_else(|| assets.peek(fallback)) {
+        spawn_plate(p, tex, path, active);
     }
-    p.spawn((super::style::body_text(label, 16.0, text_color), ZIndex(1)));
+    p.spawn((super::style::body_text(label, 16.0, text_color).single_line(), ZIndex(1)));
+}
+
+/// [design] A single crop across the hub, including when only the long asset exists.
+pub(crate) fn spawn_hub_plate(
+    p: &mut ChildSpawnerCommands,
+    assets: &OblivionBsaAssets,
+    label: &str,
+    active: bool,
+    text_color: Color,
+) {
+    if let Some((path, tex)) = [paths::BUTTON_XTRALONG_OFF, paths::BUTTON_LONG_OFF]
+        .into_iter().find_map(|path| assets.peek(path).map(|tex| (path, tex)))
+    {
+        spawn_plate(p, tex, path, active);
+    }
+    let size = fitted_label_size(label, 384.0, 16.0);
+    p.spawn((super::style::body_text(label, size, text_color).single_line(), ZIndex(1), Pickable::IGNORE));
+}
+
+/// Reserve a full em per character, including the serif renderer's 1.18 scale.
+pub(crate) fn fitted_label_size(label: &str, available: f32, preferred: f32) -> f32 {
+    preferred.min(available / (1.18 * label.chars().count().max(1) as f32))
+}
+
+fn spawn_plate(p: &mut ChildSpawnerCommands, tex: Handle<Image>, path: &str, active: bool) {
+    let mut plate = ImageNode::new(tex);
+    plate.rect = button_rect(path);
+    if !active {
+        plate.color = Color::srgb(0.89, 0.85, 0.77);
+    }
+    p.spawn((
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.0),
+            height: Val::Percent(100.0),
+            ..default()
+        },
+        plate,
+        Pickable::IGNORE,
+    ));
 }
 
 /// Painted alpha-bounds UV fraction `(u, v)` for Oblivion HUD ribbon textures
@@ -1216,5 +1278,16 @@ mod button_tests {
             assert_eq!(button_rect(container), bounds);
         }
         assert_eq!(button_rect(paths::GEN_CENTER), None);
+    }
+}
+
+#[cfg(test)]
+impl OblivionBsaAssets {
+    pub(crate) fn with_button_plates() -> Self {
+        let mut bsa = Self::default();
+        for path in [paths::BUTTON_LONG_OFF, paths::BUTTON_XTRALONG_OFF] {
+            bsa.cache.insert(path.to_ascii_lowercase(), Some(Handle::default()));
+        }
+        bsa
     }
 }

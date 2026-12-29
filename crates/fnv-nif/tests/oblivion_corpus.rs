@@ -221,3 +221,40 @@ fn oblivion_nif_kf_corpus_decodes_and_round_trips() {
         }
     }
 }
+
+#[test]
+fn oblivion_10_0_1_0_rigid_body_meshes_decode_cleanly() {
+    let Some(data_dir) = oblivion_data_dir() else {
+        eprintln!("skipping oblivion_10_0_1_0_rigid_body_meshes_decode_cleanly (NVF_OBLIVION_DATA unset)");
+        return;
+    };
+    let schema_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+    let schema = Schema::load_dir(&schema_dir).expect("load schemas/nif");
+    let bsa_path = data_dir.join("Oblivion - Meshes.bsa");
+    let mut bsa = fnv_bsa::Archive::open(&bsa_path).expect("open Oblivion - Meshes.bsa");
+    let targets = [
+        "meshes\\clutter\\farm\\handscythe01.nif",
+        "meshes\\clutter\\farm\\oar01.nif",
+        "meshes\\clutter\\floorplane01.nif",
+        "meshes\\architecture\\basementsections\\ungrdltraphingedoor.nif",
+    ];
+    let found: Vec<_> = bsa
+        .entries()
+        .map(|e| (e.path(), e.record.clone()))
+        .filter(|(p, _)| targets.iter().any(|t| p.eq_ignore_ascii_case(t)))
+        .collect();
+    assert_eq!(found.len(), targets.len(), "expected all 4 10.0.1.0 rigid-body meshes");
+    for (path, rec) in found {
+        let data = bsa.extract(&rec).expect("extract mesh");
+        let parsed = NifFile::parse(&data, Some(&schema))
+            .unwrap_or_else(|e| panic!("failed to parse {path}: {e}"));
+        for i in 0..parsed.blocks.len() {
+            assert_eq!(
+                parsed.reencode_block(&schema, &data, i),
+                Ok(true),
+                "block {i} ({}) of {path} did not re-encode byte-identically",
+                parsed.blocks[i].type_name
+            );
+        }
+    }
+}

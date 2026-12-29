@@ -141,7 +141,7 @@ fn play(
             continue;
         }
         let Some(clip) = ctx.clip(path) else {
-            warn!("use: puppet {reference:08X}: {path} cannot be read: it shows no use");
+            crate::__nvf_fast_log_warn!("use: puppet {reference:08X}: {path} cannot be read: it shows no use");
             continue;
         };
         let clip = upper_clip(&clip);
@@ -157,7 +157,7 @@ fn play(
                 commands.entity(ent).insert(i);
             }
         }
-        info!("use: puppet {reference:08X} {what}");
+        crate::__nvf_fast_log_info!("use: puppet {reference:08X} {what}");
     }
 }
 

@@ -367,7 +367,7 @@ fn read(
     if changed {
         if let Some(model) = inventory(&mut active) {
             if let Err(error) = change_query(model, &mut sim, game, &query) {
-                warn!("inventory search: {error}");
+                crate::__nvf_fast_log_warn!("inventory search: {error}");
             }
         }
     }
@@ -380,7 +380,7 @@ fn read(
                 search.focused || !text.is_empty(),
                 text,
             );
-            debug!(
+            crate::__nvf_fast_log_debug!(
                 "inventory search: focused={}, chars={}",
                 search.focused,
                 text.chars().count()
@@ -424,7 +424,7 @@ fn finish(
     if let Some(model) = inventory(&mut active).filter(|m| !m.search_text().is_empty()) {
         match change_query(model, &mut sim, game, "") {
             Err(SearchError::QuantityOpen) => return,
-            Err(error) => warn!("inventory search: {error}"),
+            Err(error) => crate::__nvf_fast_log_warn!("inventory search: {error}"),
             Ok(()) => (),
         }
     }

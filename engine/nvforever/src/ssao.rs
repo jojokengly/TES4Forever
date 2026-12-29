@@ -136,7 +136,7 @@ fn max_screen_radius() -> f32 {
     static SHARE: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *SHARE.get_or_init(|| match crate::dev_aids::var("NVF_PLAY_DEBUG_AO_SCREEN").and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| *v > 0.0) {
         Some(v) => {
-            info!("ambient occlusion: NVF_PLAY_DEBUG_AO_SCREEN={v}");
+            crate::__nvf_fast_log_info!("ambient occlusion: NVF_PLAY_DEBUG_AO_SCREEN={v}");
             v
         }
         None => MAX_SCREEN_RADIUS,
@@ -152,29 +152,8 @@ const FADE_END: f32 = 7000.0;
 /// reads back as Quality or Off (settings.rs).
 pub const AO_CHOICES: [&str; 3] = ["Off", "Performance", "Quality"];
 
-/// How much the ambient occlusion costs while it is on: the Ambient occlusion row's
-/// Performance and Quality ([`AO_CHOICES`]; `--ambient-occlusion[=performance|quality]`).
-/// Quality is the estimate as it was before the row had levels; Performance the same pass
-/// with one slice direction a pixel ([`PERFORMANCE_SLICES`]). An Ultra level, Quality's at
-/// full resolution (a texel a pixel, four times the pass's pixels: 0.41 ms against 0.13 at 4K
-/// with DLSS Quality), was built and dropped on 2026-11-24: "basically not noticeable even at
-/// 4k native" [observed: a play test].
-#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum AoLevel {
-    Performance,
-    #[default]
-    Quality,
-}
+pub use nvf_cli::AoLevel;
 
-impl AoLevel {
-    /// The name the row shows and the INI keeps.
-    pub fn name(self) -> &'static str {
-        match self {
-            AoLevel::Performance => "Performance",
-            AoLevel::Quality => "Quality",
-        }
-    }
-}
 
 /// Ambient occlusion on a camera; the projection part is kept up to date by
 /// [`follow_projection`].
@@ -625,49 +604,49 @@ static AO_DEBUG: std::sync::LazyLock<AoDebug> = std::sync::LazyLock::new(|| {
     } else {
         let raw = std::env::var("NVF_PLAY_DEBUG_AO").ok();
         if let Some(v) = raw.as_deref().filter(|v| !v.trim().is_empty() && !v.trim().eq_ignore_ascii_case("post")) {
-            warn!("debug switch NVF_PLAY_DEBUG_AO={v}: the views need a build with the developer aids (--features dev-aids); the default (in the lighting) runs");
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO={v}: the views need a build with the developer aids (--features dev-aids); the default (in the lighting) runs");
         }
         raw.filter(|v| v.trim().eq_ignore_ascii_case("post"))
     };
     let mut debug = match AoDebug::parse(raw_mode.as_deref()) {
         Ok(debug) => debug,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO={v}: expected post, view-lighting or view; the default (in the lighting) runs");
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO={v}: expected post, view-lighting or view; the default (in the lighting) runs");
             AoDebug::default()
         }
     };
     debug.gtao_strength = match AoDebug::parse_strength(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_STRENGTH").as_deref()) {
         Ok(s) => s,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO_STRENGTH={v}: expected a number from 0 to 1; the placement's own strength");
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO_STRENGTH={v}: expected a number from 0 to 1; the placement's own strength");
             None
         }
     };
     debug.lamps = match AoDebug::parse_strength(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_LAMPS").as_deref()) {
         Ok(w) => w,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO_LAMPS={v}: expected a number from 0 to 1; lamps {}", crate::ssao_lighting::LAMPS);
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO_LAMPS={v}: expected a number from 0 to 1; lamps {}", crate::ssao_lighting::LAMPS);
             None
         }
     };
     debug.exponent = match AoDebug::parse_exponent(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_EXPONENT").as_deref()) {
         Ok(e) => e,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO_EXPONENT={v}: expected a number from 0.1 to 2; exponent {}", crate::ssao_lighting::EXPONENT);
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO_EXPONENT={v}: expected a number from 0.1 to 2; exponent {}", crate::ssao_lighting::EXPONENT);
             None
         }
     };
     debug.multibounce = match AoDebug::parse_switch(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_MULTIBOUNCE").as_deref()) {
         Ok(m) => m,
         Err(v) => {
-            warn!("debug switch NVF_PLAY_DEBUG_AO_MULTIBOUNCE={v}: expected 0 or 1; multi-bounce {}", crate::ssao_lighting::MULTIBOUNCE);
+            crate::__nvf_fast_log_warn!("debug switch NVF_PLAY_DEBUG_AO_MULTIBOUNCE={v}: expected 0 or 1; multi-bounce {}", crate::ssao_lighting::MULTIBOUNCE);
             None
         }
     };
     debug.variant = match AoVariant::parse_aid(crate::dev_aids::var("NVF_PLAY_DEBUG_AO_VARIANT").as_deref()) {
         Ok(variant) => variant,
         Err(v) => {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "debug aid NVF_PLAY_DEBUG_AO_VARIANT={v}: expected names from {} joined by + (each once; not slices3 with slices4), or none; the placement's default runs",
                 AoVariant::NAMES.join(", ")
             );
@@ -738,7 +717,7 @@ fn moving_pattern() -> bool {
     *MOVING.get_or_init(|| {
         let still = crate::dev_aids::var("NVF_PLAY_DEBUG_AO_STILL").is_some_and(|v| v.trim() == "1");
         if still {
-            info!("ambient occlusion: NVF_PLAY_DEBUG_AO_STILL=1, the sample pattern does not move with the frame");
+            crate::__nvf_fast_log_info!("ambient occlusion: NVF_PLAY_DEBUG_AO_STILL=1, the sample pattern does not move with the frame");
         }
         !still
     })
@@ -814,7 +793,7 @@ pub(crate) fn follow_projection(
 fn log_estimate(cams: Query<&AmbientOcclusion, With<FlyCam>>, mut was: Local<Option<AoLevel>>) {
     let now = cams.iter().next().map(AmbientOcclusion::level);
     if let Some(level) = now.filter(|l| *was != Some(*l)) {
-        info!("{}", AO_DEBUG.describe_with(AO_DEBUG.lighting(), Some(level)));
+        crate::__nvf_fast_log_info!("{}", AO_DEBUG.describe_with(AO_DEBUG.lighting(), Some(level)));
     }
     *was = now;
 }
@@ -1008,10 +987,10 @@ fn extract_lighting(
     let plan = lighting_plan(&cams, &bound, hook, &mut log);
     for line in &plan.lines {
         match line {
-            LightingLine::On | LightingLine::Off => info!("{}", line.text()),
+            LightingLine::On | LightingLine::Off => crate::__nvf_fast_log_info!("{}", line.text()),
             LightingLine::HookFailed => {
                 let level = cams.first().map_or(AoLevel::Quality, |(_, s)| s.level());
-                warn!("{}: {}", line.text(), AO_DEBUG.describe_with(false, Some(level)).trim_start_matches("ambient occlusion: "))
+                crate::__nvf_fast_log_warn!("{}: {}", line.text(), AO_DEBUG.describe_with(false, Some(level)).trim_start_matches("ambient occlusion: "))
             }
         }
     }
@@ -1571,10 +1550,10 @@ fn prepare(
         // Said once per change: whether the passes read the depth resolved to one sample.
         if multi && *resolving != Some(resolve.is_some()) {
             if resolve.is_some() {
-                info!("ambient occlusion: the multisampled depth resolved once to one sample for the passes");
+                crate::__nvf_fast_log_info!("ambient occlusion: the multisampled depth resolved once to one sample for the passes");
             } else {
                 let why = if *AO_RESOLVE_DEPTH { " (the view has no target size yet)" } else { " (NVF_AO_RESOLVE_DEPTH=0)" };
-                info!("ambient occlusion: the passes read the multisampled depth{why}");
+                crate::__nvf_fast_log_info!("ambient occlusion: the passes read the multisampled depth{why}");
             }
             *resolving = Some(resolve.is_some());
         }

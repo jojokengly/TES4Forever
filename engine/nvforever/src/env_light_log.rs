@@ -55,7 +55,7 @@ pub(crate) fn enabled() -> bool {
 pub(crate) fn install(app: &mut App, scene: bool) {
     if enabled() {
         app.insert_resource(EnvLightLog { scene, last: None })
-            .add_systems(Startup, || info!("env light log: on ({SWITCH}=1): one line per change of the world camera's environment sources"))
+            .add_systems(Startup, || crate::__nvf_fast_log_info!("env light log: on ({SWITCH}=1): one line per change of the world camera's environment sources"))
             .add_systems(PostUpdate, log.after(reflection_cube::attach_lights));
     }
 }
@@ -281,7 +281,7 @@ fn log(
         synthetic,
         scene: state.scene,
     };
-    info!("{}", line.text());
+    crate::__nvf_fast_log_info!("{}", line.text());
 }
 
 #[cfg(test)]

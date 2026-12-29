@@ -535,7 +535,7 @@ pub fn camera(
         if view.on.take().is_some() {
             control.scene_cam = false;
             *view = View::default();
-            info!("arm wrestle view: the player's camera again");
+            crate::__nvf_fast_log_info!("arm wrestle view: the player's camera again");
         }
         return;
     };
@@ -604,7 +604,7 @@ pub fn camera(
         let r = reach(clasp, spot(clasp, toward, true).0).1;
         let l = reach(clasp, spot(clasp, toward, false).0).1;
         let right = r <= l + 1.0;
-        info!("arm wrestle view: pulled in {r:.0} round to the right, {l:.0} to the left: the {}", if right { "right" } else { "left" });
+        crate::__nvf_fast_log_info!("arm wrestle view: pulled in {r:.0} round to the right, {l:.0} to the left: the {}", if right { "right" } else { "left" });
         if again {
             view.settled = true;
             if right != view.right {
@@ -631,7 +631,7 @@ pub fn camera(
         view.rising = true;
         view.from = view.last.or(Some(*t));
         view.start = now;
-        info!("arm wrestle view: getting up; back and up over the table");
+        crate::__nvf_fast_log_info!("arm wrestle view: getting up; back and up over the table");
     }
     let framing = if view.rising {
         Framing::Up
@@ -757,7 +757,7 @@ pub fn camera(
                 view.start = now;
             }
             if chosen != base || current.is_some() {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "arm wrestle view: clear of {} bodies: {framing:?} round {:.0} deg to the {}, at {:.2} of the reach and {:.2} of the height{} (the spot it had: {})",
                     bodies.len(),
                     chosen.turn.to_degrees(),
@@ -789,7 +789,7 @@ pub fn camera(
                         })
                         .collect();
                     let at: Vec<String> = bodies.iter().map(|(f, h, w)| format!("{}{:.0?}-{:.0}", if *w { "W" } else { "S" }, f, h[2])).collect();
-                    info!("arm wrestle view: none clean; bodies {} ; spots {}", at.join(" "), why.join(" "));
+                    crate::__nvf_fast_log_info!("arm wrestle view: none clean; bodies {} ; spots {}", at.join(" "), why.join(" "));
                 }
             }
         }
@@ -799,10 +799,10 @@ pub fn camera(
     let (want, heading, pitch) = placed(framing, pick, clasp, toward, away);
     let (out, pulled) = reach(clasp, want);
     if view.top && now - view.start > EASE_IN && !std::mem::replace(&mut view.told, true) {
-        info!("arm wrestle view: the win ({}), up over the table at {clasp:.0?} (the head at {head:.0?}): camera {out:.0?} pulled in {pulled:.0}, heading {:.0} pitch {:.0} deg", if away(pick.right) { "pinned away" } else { "pinned towards the camera" }, heading.to_degrees(), pitch.to_degrees());
+        crate::__nvf_fast_log_info!("arm wrestle view: the win ({}), up over the table at {clasp:.0?} (the head at {head:.0?}): camera {out:.0?} pulled in {pulled:.0}, heading {:.0} pitch {:.0} deg", if away(pick.right) { "pinned away" } else { "pinned towards the camera" }, heading.to_degrees(), pitch.to_degrees());
     }
     if view.on == Some(a.stool) && now - view.start > 4.0 && !std::mem::replace(&mut view.told, true) {
-        info!(
+        crate::__nvf_fast_log_info!(
             "arm wrestle view: at the {} {clasp:.0?} (the head at {head:.0?}): camera {out:.0?} pulled in {pulled:.0}, heading {:.0} pitch {:.0} deg",
             if hand.is_some() { "right hand" } else { "table's middle" },
             heading.to_degrees(),
@@ -813,7 +813,7 @@ pub fn camera(
     if view.on != Some(a.stool) {
         *view = View { on: Some(a.stool), right: view.right, told: false, settled: false, from: Some(*t), start: now, aim: view.aim, last: None, top: false, rising: false, pick: None, checked: 0.0, want: None, foe: view.foe };
         control.scene_cam = true;
-        info!("arm wrestle view: at {:08X}, looking at {clasp:.0?} from {out:.0?} pulled in {pulled:.0}, heading {:.0} pitch {:.0} deg", a.stool.0, heading.to_degrees(), pitch.to_degrees());
+        crate::__nvf_fast_log_info!("arm wrestle view: at {:08X}, looking at {clasp:.0?} from {out:.0?} pulled in {pulled:.0}, heading {:.0} pitch {:.0} deg", a.stool.0, heading.to_degrees(), pitch.to_degrees());
     }
     if !control.scene_cam {
         control.scene_cam = true;

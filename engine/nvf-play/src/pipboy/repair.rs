@@ -397,7 +397,7 @@ pub fn keys(
     let items = pip.open() && pip.page == Page::Items && active.0.as_ref().is_some_and(|m| m.mode == Mode::Inventory);
     if !items {
         if repair.0.take().is_some() {
-            info!("pipboy repair: closed with the Pip-Boy");
+            crate::__nvf_fast_log_info!("pipboy repair: closed with the Pip-Boy");
         }
         return;
     }
@@ -444,7 +444,7 @@ pub fn keys(
             }
         }
         if let RepairInput::Click(i) = step {
-            info!("pipboy repair: clicked row {i}");
+            crate::__nvf_fast_log_info!("pipboy repair: clicked row {i}");
         }
         let raw_click = matches!(step, RepairInput::Click(_));
         let tiled_shown = tiles.as_deref().is_some_and(|t| t.shown.is_some());
@@ -453,7 +453,7 @@ pub fn keys(
             (None, RepairInput::Open) => {
                 // The player's tweak: repairing only at a workbench [design: docs/design/tweaks.md].
                 if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.repair_at_workbench && !rt.game.at_workbench()) {
-                    info!("pipboy repair: refused, not at a workbench (tweak)");
+                    crate::__nvf_fast_log_info!("pipboy repair: refused, not at a workbench (tweak)");
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                     continue;
                 }
@@ -463,18 +463,18 @@ pub fn keys(
                 let preview = alt && script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.repair_preview);
                 if preview {
                     if o.parts.is_empty() {
-                        info!("pipboy repair: preview of {}: nothing carried repairs it", o.name);
+                        crate::__nvf_fast_log_info!("pipboy repair: preview of {}: nothing carried repairs it", o.name);
                         sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                         continue;
                     }
-                    info!("pipboy repair: preview of {} (tweak): {}", o.name, o.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", "));
+                    crate::__nvf_fast_log_info!("pipboy repair: preview of {} (tweak): {}", o.name, o.parts.iter().map(|p| p.name.clone()).collect::<Vec<_>>().join(", "));
                     let skill = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map_or(0.0, |rt| crate::script::with_world(rt, &mut sim, |rt| fnv_game::functions::actor_value_capped(&mut rt.game, FormId::PLAYER_REF, fnv_game::actor_values::REPAIR)) as f32);
                     let settings = MergeSettings::from_settings(|n| sim.forms.setting_f32(n));
                     repair.0 = Some(Session { offer: o, skill, settings, first: 0, selected: 0, preview: true });
                     continue;
                 }
                 if !o.usable() {
-                    info!("pipboy repair: {} at {}%: nothing to repair it with{}", o.name, fnv_combat::condition::percent(o.condition), if o.condition >= SHOWN_FULL { " (full condition)" } else { "" });
+                    crate::__nvf_fast_log_info!("pipboy repair: {} at {}%: nothing to repair it with{}", o.name, fnv_combat::condition::percent(o.condition), if o.condition >= SHOWN_FULL { " (full condition)" } else { "" });
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                     continue;
                 }
@@ -483,11 +483,11 @@ pub fn keys(
                 let wanted = script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.repair_needs_weapon_skill);
                 let need = combat.as_ref().filter(|_| wanted).and_then(|c| c.forms.weapons.get(&o.item)).map_or(0, |w| w.skill_req);
                 if need as f32 > skill {
-                    info!("pipboy repair: {} needs Repair {need} (tweak), the player has {skill:.0}", o.name);
+                    crate::__nvf_fast_log_info!("pipboy repair: {} needs Repair {need} (tweak), the player has {skill:.0}", o.name);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                     continue;
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "pipboy repair: open {} at {}% (Repair {:.0}): {}",
                     o.name,
                     fnv_combat::condition::percent(o.condition),
@@ -509,13 +509,13 @@ pub fn keys(
             (Some(s), RepairInput::Hover(i)) => s.selected = i.min(s.offer.parts.len()),
             (Some(_), RepairInput::Click(_)) => {}
             (Some(_), RepairInput::Cancel) => {
-                info!("pipboy repair: cancel");
+                crate::__nvf_fast_log_info!("pipboy repair: cancel");
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Back });
                 repair.0 = None;
             }
             (Some(_), RepairInput::Open) => {}
             (Some(s), RepairInput::Use) if s.preview => {
-                info!("pipboy repair: a preview repairs nothing (tweak)");
+                crate::__nvf_fast_log_info!("pipboy repair: a preview repairs nothing (tweak)");
                 sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
             }
             (Some(s), RepairInput::Use) => {
@@ -542,7 +542,7 @@ pub fn keys(
                             });
                         }
                     }
-                    info!("pipboy repair: {} {}% with {} {}% -> {}% (Repair {:.0})", o.name, fnv_combat::condition::percent(o.condition), part.name, fnv_combat::condition::percent(part.condition), fnv_combat::condition::percent(to), s.skill);
+                    crate::__nvf_fast_log_info!("pipboy repair: {} {}% with {} {}% -> {}% (Repair {:.0})", o.name, fnv_combat::condition::percent(o.condition), part.name, fnv_combat::condition::percent(part.condition), fnv_combat::condition::percent(to), s.skill);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Picked });
                     let groups: Vec<(FormId, Extra, i32)> = sim.world.inventory_mut(FormId::PLAYER_REF).map(|i| i.groups().collect()).unwrap_or_default();
                     let list = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| rt.game.player_repair_list(o.item, groups.iter().map(|g| g.0))).unwrap_or_default();
@@ -550,13 +550,13 @@ pub fn keys(
                     let kit = |i: FormId| kits.is_some_and(|rt| rt.game.is_weapon_repair_kit(i));
                     let after = tweak_order(after_repair_with(&groups, &sim.world, &list, o, to, &kit), script.as_deref());
                     match &after {
-                        Some(n) => info!("pipboy repair: stays open: {} at {}%, {} part(s) left", n.name, fnv_combat::condition::percent(n.condition), n.parts.len()),
-                        None if to >= SHOWN_FULL => info!("pipboy repair: closed: {} is at full condition", o.name),
-                        None => info!("pipboy repair: closed: nothing left to repair {} with", o.name),
+                        Some(n) => crate::__nvf_fast_log_info!("pipboy repair: stays open: {} at {}%, {} part(s) left", n.name, fnv_combat::condition::percent(n.condition), n.parts.len()),
+                        None if to >= SHOWN_FULL => crate::__nvf_fast_log_info!("pipboy repair: closed: {} is at full condition", o.name),
+                        None => crate::__nvf_fast_log_info!("pipboy repair: closed: nothing left to repair {} with", o.name),
                     }
                     next = after;
                 } else {
-                    info!("pipboy repair: {} with {}: the items are gone", o.name, part.name);
+                    crate::__nvf_fast_log_info!("pipboy repair: {} with {}: the items are gone", o.name, part.name);
                     sounds.write(UiSound { menu: UiMenu::Repair, event: UiEvent::Refused });
                 }
                 match next {
@@ -569,7 +569,7 @@ pub fn keys(
                 }
                 if let Some(m) = active.0.as_mut() {
                     if let Err(e) = m.refresh(&mut sim.world) {
-                        warn!("pipboy repair: the list: {e:?}");
+                        crate::__nvf_fast_log_warn!("pipboy repair: the list: {e:?}");
                     } else if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                         crate::menu::sync_ysi_model(m, &mut rt.game);
                     }

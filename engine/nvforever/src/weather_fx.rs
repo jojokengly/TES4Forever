@@ -112,10 +112,10 @@ impl Aid {
             match part.split_once('=') {
                 Some(("precip", m)) if !m.trim().is_empty() => aid.precip = Some(m.trim().to_string()),
                 Some(("sound", s)) if !s.trim().is_empty() => aid.sound = Some(s.trim().to_string()),
-                _ => warn!("test aid: NVF_PLAY_TEST_WEATHER_FX: {part:?} is not precip=<model> or sound=<SOUN>"),
+                _ => crate::__nvf_fast_log_warn!("test aid: NVF_PLAY_TEST_WEATHER_FX: {part:?} is not precip=<model> or sound=<SOUN>"),
             }
         }
-        info!("test aid: weather fx: the weather shown gets precipitation {:?} and sound {:?}", aid.precip, aid.sound);
+        crate::__nvf_fast_log_info!("test aid: weather fx: the weather shown gets precipitation {:?} and sound {:?}", aid.precip, aid.sound);
         aid
     }
 }
@@ -206,7 +206,7 @@ fn weather_fx(
     if let (Some(name), None, Some(s)) = (fx.aid.sound.clone(), fx.aid.sound_id, sfx) {
         let id = s.forms.sounds.iter().find(|(_, snd)| snd.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(&name))).map(|(id, _)| id.0);
         if id.is_none() {
-            warn!("test aid: weather fx: no SOUN {name}");
+            crate::__nvf_fast_log_warn!("test aid: weather fx: no SOUN {name}");
         }
         fx.aid.sound_id = Some(id);
     }
@@ -257,13 +257,13 @@ fn weather_fx(
     let stop: Vec<u32> = fx.loops.iter().copied().filter(|id| !want_loops.iter().any(|l| l.0 == *id)).collect();
     for id in stop {
         loops.write(LoopSound { sound: FormId(id), on: false });
-        info!("weather fx: {} stops", sound_name(sfx, id));
+        crate::__nvf_fast_log_info!("weather fx: {} stops", sound_name(sfx, id));
         fx.loops.retain(|l| *l != id);
     }
     for (id, kind, w) in &want_loops {
         if !fx.loops.contains(id) {
             loops.write(LoopSound { sound: FormId(*id), on: true });
-            info!("weather fx: {} ({kind:?}) loops for {w}", sound_name(sfx, *id));
+            crate::__nvf_fast_log_info!("weather fx: {} ({kind:?}) loops for {w}", sound_name(sfx, *id));
             fx.loops.push(*id);
         }
     }
@@ -284,7 +284,7 @@ fn weather_fx(
     if have != want_precip.as_ref().map(|p| p.0.clone()) {
         if let Some((m, e)) = fx.precip.take() {
             commands.entity(e).try_despawn();
-            info!("weather fx: precipitation {m} off (fade {:.3})", if sky.look.prev.is_some() { sky.look.fade } else { 1.0 });
+            crate::__nvf_fast_log_info!("weather fx: precipitation {m} off (fade {:.3})", if sky.look.prev.is_some() { sky.look.fade } else { 1.0 });
         }
         if let (Some((m, w)), Ok(r)) = (&want_precip, root.single()) {
             match models.model(m) {
@@ -294,11 +294,11 @@ fn weather_fx(
                     if pm.particles {
                         commands.entity(holder).insert(crate::particles::ModelEmitter::new(m.clone()));
                     }
-                    info!("weather fx: precipitation {m} on for {w}{}", if pm.particles { "" } else { " (no particle systems)" });
+                    crate::__nvf_fast_log_info!("weather fx: precipitation {m} on for {w}{}", if pm.particles { "" } else { " (no particle systems)" });
                     fx.precip = Some((m.clone(), holder));
                 }
                 None => {
-                    warn!("weather fx: precipitation model {m} of {w} not loaded");
+                    crate::__nvf_fast_log_warn!("weather fx: precipitation model {m} of {w} not loaded");
                     // Do not try every frame: remember it as drawn, with no holder.
                     fx.precip = Some((m.clone(), Entity::PLACEHOLDER));
                 }
@@ -318,7 +318,7 @@ fn weather_fx(
         let colour = if current.lightning_color.iter().all(|&c| c == 0) { [255; 3] } else { current.lightning_color }.map(srgb_to_linear);
         fx.flash = Some((0.0, colour));
         fx.flashes += 1;
-        info!("weather fx: lightning flash asked by a script in {} (colour {:?})", name(&current), current.lightning_color);
+        crate::__nvf_fast_log_info!("weather fx: lightning flash asked by a script in {} (colour {:?})", name(&current), current.lightning_color);
         if let Some(pick) = lightning.as_ref().and_then(|(_, thunder)| thunder.first().copied()) {
             let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * fx.rng.next_f32();
             fx.thunder.push((delay, pick));
@@ -332,7 +332,7 @@ fn weather_fx(
                 Some(left) => left - dt,
                 None => {
                     let wait = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
-                    info!("weather fx: lightning in {} (frequency {}), first flash in {wait:.1} s", name(w), w.lightning_frequency);
+                    crate::__nvf_fast_log_info!("weather fx: lightning in {} (frequency {}), first flash in {wait:.1} s", name(w), w.lightning_frequency);
                     wait
                 }
             };
@@ -341,7 +341,7 @@ fn weather_fx(
                 fx.flash = Some((0.0, colour));
                 fx.flashes += 1;
                 let next = lightning_wait(w.lightning_frequency, fx.rng.next_f32());
-                info!("weather fx: lightning flash in {} (colour {:?}), next in {next:.1} s", name(w), w.lightning_color);
+                crate::__nvf_fast_log_info!("weather fx: lightning flash in {} (colour {:?}), next in {next:.1} s", name(w), w.lightning_color);
                 if !thunder.is_empty() {
                     let pick = thunder[((fx.rng.next_f32() * thunder.len() as f32) as usize).min(thunder.len() - 1)];
                     let delay = THUNDER_DELAY.0 + (THUNDER_DELAY.1 - THUNDER_DELAY.0) * fx.rng.next_f32();
@@ -354,7 +354,7 @@ fn weather_fx(
         }
         None => {
             if fx.next_flash.take().is_some() {
-                info!("weather fx: lightning over");
+                crate::__nvf_fast_log_info!("weather fx: lightning over");
             }
         }
     }
@@ -369,7 +369,7 @@ fn weather_fx(
     });
     for (id, _) in due {
         plays.write(PlaySound { sound: FormId(id), at: None });
-        info!("weather fx: thunder {} after the flash", sound_name(sfx, id));
+        crate::__nvf_fast_log_info!("weather fx: thunder {} after the flash", sound_name(sfx, id));
     }
     let mut light = match &mut fx.flash {
         Some((t, colour)) if outdoors => {

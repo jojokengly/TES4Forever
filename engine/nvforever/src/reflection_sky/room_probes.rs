@@ -191,7 +191,7 @@ pub(super) fn update(
         if !ids.is_empty() || served.is_some() {
             let names: Vec<String> = ids.iter().map(|id| format!("{id:08X}")).collect();
             let scene = served.map_or(String::new(), |id| format!("; the room {id:08X} of the shown capture has none, the captured scene serves it"));
-            info!("reflection sky: room probes in {}: {} rooms ({}){scene}", cell.map_or("?".to_string(), |c| format!("{c:08X}")), ids.len(), names.join(", "));
+            crate::__nvf_fast_log_info!("reflection sky: room probes in {}: {} rooms ({}){scene}", cell.map_or("?".to_string(), |c| format!("{c:08X}")), ids.len(), names.join(", "));
         }
         state.probe_set_logged = Some((cell, ids, served));
     }
@@ -230,7 +230,7 @@ pub fn apply(
         if probe.logged.is_none() || (probe.logged == Some(false) && !r.lamps.is_empty()) {
             probe.logged = Some(!r.lamps.is_empty());
             let size = r.room.size();
-            info!(
+            crate::__nvf_fast_log_info!(
                 "reflection sky: room probe {:08X} in {}: box {:.0} x {:.0} x {:.0} game units (x y height), {} lamps, {} in reach left out past the {MAX_LAMPS} nearest, filled in {:.2} ms on a worker",
                 probe.room,
                 cell.map_or("?".to_string(), |c| format!("{c:08X}")),

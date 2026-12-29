@@ -33,7 +33,7 @@ fn learn_remote_lines(script: Res<ScriptState>, mut hud: ResMut<ScriptHud>, play
         if texts.is_empty() {
             texts = rt.game.data.infos.get(&s.info).map(|d| d.responses.iter().map(|r| r.text.clone()).collect()).unwrap_or_default();
         }
-        debug!("co-op subtitle: learned the text of {}", rt.game.data.name(s.info));
+        crate::__nvf_fast_log_debug!("co-op subtitle: learned the text of {}", rt.game.data.name(s.info));
         hud.remember_line(s.info, texts);
     }
 }

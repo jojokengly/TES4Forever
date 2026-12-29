@@ -558,7 +558,7 @@ impl<S: Source> Iterator for GuardedSource<S> {
                 Some(self.buf[0])
             }
             Err(e) => {
-                warn!("audio output: a sound's file broke while playing ({e}); it stops");
+                crate::__nvf_fast_log_warn!("audio output: a sound's file broke while playing ({e}); it stops");
                 self.dead = true;
                 self.pos = 0;
                 self.len = 0;
@@ -1428,11 +1428,11 @@ impl Plugin for AudioOutPlugin {
             .name("audio output".into())
             .spawn(move || watch(shared, rx, thread_tx, thread_stats, muted))
         {
-            warn!("audio output: no watcher thread ({e}); no sound");
+            crate::__nvf_fast_log_warn!("audio output: no watcher thread ({e}); no sound");
         }
         if muted {
             app.add_systems(Startup, || {
-                info!("test aid: muted (sound systems running): NVF_PLAY_TEST_MUTE gives the output device silence; every sound, volume and measurement is as heard")
+                crate::__nvf_fast_log_info!("test aid: muted (sound systems running): NVF_PLAY_TEST_MUTE gives the output device silence; every sound, volume and measurement is as heard")
             });
         }
         app.insert_resource(out)
@@ -1522,14 +1522,14 @@ fn play_queued<T: Decodable + Asset>(
         let Some(source) = sources.get(&player.0) else { continue };
         if settings.spatial && !*warned {
             *warned = true;
-            warn!("audio output: spatial sound is not built; {entity} plays without it");
+            crate::__nvf_fast_log_warn!("audio output: spatial sound is not built; {entity} plays without it");
         }
         // A broken file's decoder that panics while opening is that sound's failure, not
         // the game's (nvf_assets::guard): the sound is dropped.
         let decoder = match nvf_assets::guard::guarded(|| Ok(source.decoder())) {
             Ok(d) => GuardedSource::new(d),
             Err(e) => {
-                warn!("audio output: a sound could not be opened ({e}); it is skipped");
+                crate::__nvf_fast_log_warn!("audio output: a sound could not be opened ({e}); it is skipped");
                 commands.entity(entity).try_despawn();
                 continue;
             }
@@ -1615,7 +1615,7 @@ fn follow_sound_speed(
     // (below 0.995, so the speed told as slowed reads below 1.00).
     let slowed = |s: f32| s < 0.995;
     if slowed(before) != slowed(slow.0) {
-        info!("sound speed: {before:.2} -> {:.2}", slow.0);
+        crate::__nvf_fast_log_info!("sound speed: {before:.2} -> {:.2}", slow.0);
     }
     for (sink, settings, category, keeps, control) in &sinks {
         let speed = settings.speed * speed_factor(slow.0, category.copied().unwrap_or_default(), keeps);
@@ -1802,7 +1802,7 @@ fn open(shared: &Arc<Mutex<MixBus>>, tx: &Sender<Command>, stats: &Arc<Stats>, m
                     rodio::cpal::BufferSize::Default => None,
                 };
                 let lasts = buffer.map(|f| Duration::from_secs_f64(f as f64 / config.sample_rate().get() as f64));
-                info!("audio output: opened {name} ({} Hz, {} ch, {})", config.sample_rate(), config.channel_count(), buffer_text(buffer, lasts));
+                crate::__nvf_fast_log_info!("audio output: opened {name} ({} Hz, {} ch, {})", config.sample_rate(), config.channel_count(), buffer_text(buffer, lasts));
                 sink.mixer().add(Tap::new(shared.clone(), stats.clone(), muted, lasts));
                 stats.opens.fetch_add(1, Ordering::Relaxed);
                 stats.frames_at_open.store(stats.frames.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -1889,7 +1889,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
             Ok(Command::StreamFailed(of, e)) if device.is_some() && of == generation => match streak.failed(opened_at.elapsed()) {
                 None => reason = Some(format!("the stream stopped: {e}")),
                 Some(wait) => {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "audio output: the stream stopped {} times in a row, each within {} s of opening (last: {e}); trying again in {} s",
                         streak.count,
                         QUICK_FAIL.as_secs(),
@@ -1900,7 +1900,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
                     retry_at = Some(Instant::now() + wait);
                 }
             },
-            Ok(Command::StreamWarned(e)) => warn!("audio output: the device reported ({e}); only timing information, the stream plays on"),
+            Ok(Command::StreamWarned(e)) => crate::__nvf_fast_log_warn!("audio output: the device reported ({e}); only timing information, the stream plays on"),
             Ok(Command::StreamFailed(..)) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
@@ -1914,7 +1914,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         if now >= next_poll {
             next_poll = now + POLL;
             if let Some(line) = glitches.line(stats.underruns.load(Ordering::Relaxed), stats.late.load(Ordering::Relaxed), now) {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             let current = default_id();
             if current != last_default {
@@ -1938,7 +1938,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
         }
         let Some(why) = reason.take() else { continue };
         if !why.is_empty() {
-            info!("audio output: reopening ({why})");
+            crate::__nvf_fast_log_info!("audio output: reopening ({why})");
             stats.reopens.fetch_add(1, Ordering::Relaxed);
         }
         // The old stream goes first: one tap pulls the mixer at a time.
@@ -1953,7 +1953,7 @@ fn watch(shared: Arc<Mutex<MixBus>>, rx: std::sync::mpsc::Receiver<Command>, tx:
             }
             Err(e) if !reported_none => {
                 reported_none = true;
-                warn!("audio output: no device ({e}); sound runs silent until one appears");
+                crate::__nvf_fast_log_warn!("audio output: no device ({e}); sound runs silent until one appears");
             }
             Err(_) => {}
         }
@@ -1982,7 +1982,7 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
     if exit.read().last().is_some() {
         let s = &out.stats;
         let frames = s.frames.load(Ordering::Relaxed);
-        info!(
+        crate::__nvf_fast_log_info!(
             "audio output summary: opened {} times, {} reopens, {:.1} s mixed, {:.1} s since the last open",
             s.opens.load(Ordering::Relaxed),
             s.reopens.load(Ordering::Relaxed),
@@ -1991,22 +1991,22 @@ fn report(mut exit: MessageReader<AppExit>, out: Res<AudioOut>, volumes: Res<Sou
         );
         let heard = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.heard[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
         let levels = SoundCategory::ALL.map(|c| format!("{} {:.0}%", c.name(), volumes.get(c) * 100.0));
-        info!("audio categories: {} heard; volumes master {:.0}%, {}", heard.join(", "), volumes.master() * 100.0, levels.join(", "));
+        crate::__nvf_fast_log_info!("audio categories: {} heard; volumes master {:.0}%, {}", heard.join(", "), volumes.master() * 100.0, levels.join(", "));
         let audible = SoundCategory::ALL.map(|c| format!("{} {:.1} s", c.name(), volumes.0.meters.audible[c.index()].load(Ordering::Relaxed) as f64 / RATE as f64));
-        info!("audio categories after volumes: {} audible", audible.join(", "));
+        crate::__nvf_fast_log_info!("audio categories after volumes: {} audible", audible.join(", "));
         let m = s.mix();
-        info!(
+        crate::__nvf_fast_log_info!(
             "audio mix: pre peak {:.9}, {} samples over full scale; post peak {:.9}, {} samples over full scale; {} frames limited",
             m.pre_peak, m.pre_over, m.post_peak, m.post_over, m.limited
         );
         let handed = s.handed.load(Ordering::Relaxed);
-        info!(
+        crate::__nvf_fast_log_info!(
             "audio output: the device got {:.1} s, peak {:.9}{}",
             (handed / CHANNELS as u64) as f64 / RATE as f64,
             f32::from_bits(s.handed_peak.load(Ordering::Relaxed)),
             if out.muted { " (muted: NVF_PLAY_TEST_MUTE)" } else { "" }
         );
-        info!(
+        crate::__nvf_fast_log_info!(
             "audio output glitches: {} underruns, {} late pulls",
             s.underruns.load(Ordering::Relaxed),
             s.late.load(Ordering::Relaxed)

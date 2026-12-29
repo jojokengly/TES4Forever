@@ -132,7 +132,7 @@ pub fn sound(
             let ids: Vec<FormId> = a.loops.iter().filter_map(|e| found(e)).collect();
             let random: Vec<(FormId, f32, f32)> = a.now_and_then.iter().filter_map(|&(e, lo, hi)| Some((found(e)?, lo, hi))).collect();
             if !missing.is_empty() {
-                warn!("poker sound: not in the plugins: {}", missing.join(", "));
+                crate::__nvf_fast_log_warn!("poker sound: not in the plugins: {}", missing.join(", "));
             }
             for &id in &ids {
                 loops.write(LoopSound { sound: id, on: true });
@@ -140,7 +140,7 @@ pub fn sound(
             let rng = st.rng.get_or_insert_with(|| ChaCha8Rng::seed_from_u64(now.to_bits() as u64));
             let next = random.iter().map(|&(id, lo, hi)| (id, lo, hi, now + lo * unit(rng))).collect();
             table.0 = a.station;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "poker sound: {}: loops {}, now and then {}, station {}",
                 s.casino.title(),
                 a.loops.join(", "),
@@ -158,7 +158,7 @@ pub fn sound(
                     let id = *st.ids.entry(edid).or_insert_with(|| {
                         let id = find(sfx, edid);
                         if id.is_none() {
-                            warn!("poker sound: {edid} is not in the plugins");
+                            crate::__nvf_fast_log_warn!("poker sound: {edid} is not in the plugins");
                         }
                         id
                     });
@@ -183,7 +183,7 @@ pub fn sound(
                 }
             }
             table.0 = None;
-            info!("poker sound: stopped");
+            crate::__nvf_fast_log_info!("poker sound: stopped");
         }
         (None, false) => {}
     }

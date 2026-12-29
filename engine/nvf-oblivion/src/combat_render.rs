@@ -530,11 +530,13 @@ mod tests {
         assert!(queue.is_empty());
 
         let r1 = OblivionAnimRequest {
+            weapon_kind: None,
             perspective: AnimPerspective::FirstPerson,
             clip_path: r"meshes\characters\_1stperson\onehandattackright.kf",
             looping: false,
         };
         let r2 = OblivionAnimRequest {
+            weapon_kind: None,
             perspective: AnimPerspective::ThirdPerson,
             clip_path: r"meshes\characters\_male\blockidle.kf",
             looping: true,
@@ -554,6 +556,7 @@ mod tests {
 
         for i in 0..(MAX_PENDING_ANIMS + 5) {
             queue.push(OblivionAnimRequest {
+                weapon_kind: None,
                 perspective: AnimPerspective::FirstPerson,
                 clip_path: if i == 0 {
                     r"meshes\characters\_1stperson\onehandidle.kf"
@@ -597,3 +600,7 @@ mod tests {
         assert!(mesh_can_mutate_vertices(&readable));
     }
 }
+
+#[cfg(test)]
+#[path = "equipment_tests.rs"]
+mod equipment_tests;

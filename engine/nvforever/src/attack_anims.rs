@@ -844,7 +844,7 @@ fn start(
         let w = fighters.weapon(id);
         if hold.is_some() && new_pose.fighting && new_pose.aim_of != Some(weapon_prefix(w)) {
             if let Some(was) = new_pose.aim_of.replace(weapon_prefix(w)) {
-                info!("attack anims: {id:08X} aims as its {} weapon now, not its {was} one", weapon_prefix(w));
+                crate::__nvf_fast_log_info!("attack anims: {id:08X} aims as its {} weapon now, not its {was} one", weapon_prefix(w));
             }
             // The sights' forms are loaded only where the stance has sights.
             (new_pose.aim_is_up, new_pose.aim_is_down, new_pose.sneak_aim_is_up, new_pose.sneak_aim_is_down) = (None, None, None, None);
@@ -934,7 +934,7 @@ fn start(
                     Vec::new()
                 };
                 if !found.is_empty() {
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "attack anims: {id:08X} has {} power attacks for {prefix}: {}",
                         found.len(),
                         found.iter().map(|p| format!("{} (hit {:.2} s of {:.2})", p.power.group(), p.hit, p.len)).collect::<Vec<_>>().join(", ")
@@ -1111,7 +1111,7 @@ fn start(
             // The opening clips are named `<stem>reloadxstart.kf` [observed: base archives].
             let opening = a.kind == Move::Reload && name.to_ascii_lowercase().ends_with("start.kf");
             if st.logged.insert(path.to_ascii_lowercase()) {
-                info!("attack anims: {id:08X} plays {path} ({len:.2} s{}){}", hit_time(&clip).map_or(String::new(), |h| format!(", hit at {h:.2} s")), if new_pose.crouched { ", crouched" } else { "" });
+                crate::__nvf_fast_log_info!("attack anims: {id:08X} plays {path} ({len:.2} s{}){}", hit_time(&clip).map_or(String::new(), |h| format!(", hit at {h:.2} s")), if new_pose.crouched { ", crouched" } else { "" });
             }
             *st.clips.entry(name).or_default() += 1;
             let repeat = repeat_of(&clip).filter(|_| !a.melee && !reloads);
@@ -1135,7 +1135,7 @@ fn start(
             if let Some(far) = clip.carried.map(|_| clip.travel(0.0, len).length()) {
                 clips.stats.carried += 1;
                 if clips.stats.logged.insert(format!("carries {}", path.to_ascii_lowercase())) {
-                    info!("attack anims: {path} carries its actor {far:.0} units (its root's travel)");
+                    crate::__nvf_fast_log_info!("attack anims: {path} carries its actor {far:.0} units (its root's travel)");
                 }
             }
             let on_the_move = if biter && a.melee { head_only(&clip, &rig.skel.names).map(Arc::new) } else { None };
@@ -1235,7 +1235,7 @@ fn carry(mut travel: ResMut<AttackTravel>, fighters: Res<Fighters>, mut poses: Q
         let p = &mut *pose;
         let d = clamp_lunge(asked, room, k, &mut p.lunge_stopped, &mut p.lunge_last);
         if pose.lunge_stopped && !was {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "attack anims: {:08X}'s lunge stopped at its target's body ({:.0} units of room, {last:.0} carried the frame before, {:.1} asked)",
                 rig.reference,
                 room.unwrap_or(0.0),
@@ -1303,7 +1303,7 @@ fn grip_check(time: Res<Time>, mut last: Local<HashMap<u32, f32>>, rigs: Query<(
         let r_off = w.translation.distance(r.translation) / scale;
         let l_off = w.inverse().transform_point3a(l.translation).distance(grip.into());
         last.insert(rig.reference, now);
-        info!("weapon grip: {:08X} {} at {:.2} s{}: right hand {r_off:.1} units from the Weapon node, left hand {l_off:.1} units from its grip", rig.reference, a.clip.clip.name, a.t, if crouched { ", crouched" } else { "" });
+        crate::__nvf_fast_log_info!("weapon grip: {:08X} {} at {:.2} s{}: right hand {r_off:.1} units from the Weapon node, left hand {l_off:.1} units from its grip", rig.reference, a.clip.clip.name, a.t, if crouched { ", crouched" } else { "" });
     }
 }
 
@@ -1317,7 +1317,7 @@ fn report(mut exit: MessageReader<AppExit>, clips: Res<AttackClips>, travel: Res
     }
     let s = &clips.stats;
     let list = |m: &BTreeMap<String, usize>| if m.is_empty() { "none".to_string() } else { m.iter().map(|(k, n)| format!("{k} {n}")).collect::<Vec<_>>().join(", ") };
-    info!(
+    crate::__nvf_fast_log_info!(
         "attack anims summary: {} attack clips started ({} shots, {} blows, {} blows went on a combo, {} reload clips), {} shots went on with a looping clip, {} shots followed a shot still shown: {}; without a clip: {}",
         s.started,
         s.shots,
@@ -1329,7 +1329,7 @@ fn report(mut exit: MessageReader<AppExit>, clips: Res<AttackClips>, travel: Res
         list(&s.clips),
         list(&s.missing)
     );
-    info!("attack anims: {} blows carried their actor with their clip's travel, {:.0} units of travel in all", s.carried, travel.units);
+    crate::__nvf_fast_log_info!("attack anims: {} blows carried their actor with their clip's travel, {:.0} units of travel in all", s.carried, travel.units);
 }
 
 #[cfg(test)]

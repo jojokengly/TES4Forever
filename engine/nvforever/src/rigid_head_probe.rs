@@ -31,7 +31,7 @@ pub fn install(app: &mut App) {
         (!shape.trim().is_empty()).then(|| (base, shape.trim().to_ascii_lowercase()))
     });
     let Some((base, shape)) = parsed else {
-        warn!("rigid head check: expected NVF_PLAY_TEST_RIGID_HEAD=base_hex|shape_name");
+        crate::__nvf_fast_log_warn!("rigid head check: expected NVF_PLAY_TEST_RIGID_HEAD=base_hex|shape_name");
         return;
     };
     app.insert_resource(Probe {
@@ -83,7 +83,7 @@ fn sample(
             let phase = if talking { "talking" } else if probe.talked { "after" } else { "idle" };
             if time.elapsed_secs_f64() >= probe.next_report || probe.phase != phase {
                 let h = head.translation();
-                info!("rigid head check: actor={:08X} phase={phase} parent_head={} world=({:.3},{:.3},{:.3}) head=({:.3},{:.3},{:.3}) relative=({:.3},{:.3},{:.3}) error={error:.5} frame_error={frame_error:.5} turn_deg={:.2}",
+                crate::__nvf_fast_log_info!("rigid head check: actor={:08X} phase={phase} parent_head={} world=({:.3},{:.3},{:.3}) head=({:.3},{:.3},{:.3}) relative=({:.3},{:.3},{:.3}) error={error:.5} frame_error={frame_error:.5} turn_deg={:.2}",
                     rig.reference, parent.parent() == head_entity, world.x, world.y, world.z,
                     h.x, h.y, h.z, relative.x, relative.y, relative.z, probe.max_turn);
                 probe.next_report = time.elapsed_secs_f64() + 1.0;
@@ -95,7 +95,7 @@ fn sample(
 
 fn report(mut exit: MessageReader<AppExit>, probe: Res<Probe>) {
     if exit.read().next().is_some() {
-        info!("rigid head check summary: samples={} max_error={:.5} max_frame_error={:.5} turn_deg={:.2}",
+        crate::__nvf_fast_log_info!("rigid head check summary: samples={} max_error={:.5} max_frame_error={:.5} turn_deg={:.2}",
             probe.samples, probe.max_error, probe.max_frame_error, probe.max_turn);
     }
 }

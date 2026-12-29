@@ -475,6 +475,12 @@ impl Animator {
         self.held = next;
         for i in 0..self.layers.len() {
             let bound = self.bind(&self.layers[i].clip);
+            // Alignment samples are indexed by bound slot. Inserting or
+            // removing the root shifts those slots onto different bones.
+            // Re-seed changed maps from the previous model pose instead.
+            if self.layers[i].bound != bound {
+                self.layers[i].aligned.clear();
+            }
             self.layers[i].bound = bound;
         }
     }
@@ -1221,6 +1227,25 @@ mod tests {
     fn animator() -> Animator {
         let nodes = (1..=4).map(|i| Entity::from_raw_u32(i).unwrap()).collect();
         Animator::new(skeleton(), nodes, Some("Bip01"))
+    }
+
+    #[test]
+    fn t141p2_rebinding_root_invalidates_only_shifted_history() {
+        let mut a = animator();
+        let both = clip(&[("Bip01", [0.; 3], 10), ("A", [0.; 3], 10)], 1.);
+        let unchanged = turning("B", 0.4, 10);
+        a.want(&both, 1, 1., Mode::Loop, 0.);
+        a.want(&unchanged, 2, 1., Mode::Loop, 0.);
+        a.pose();
+        assert_eq!(a.layers[0].aligned.len(), 1);
+        let stable = a.layers[1].aligned.clone();
+        a.set_accum_root_held(None);
+        assert!(a.layers[0].aligned.is_empty());
+        assert_eq!(a.layers[1].aligned, stable);
+        a.pose();
+        assert_eq!(a.layers[0].aligned.len(), 2);
+        a.set_accum_root_held(Some("Bip01"));
+        assert!(a.layers[0].aligned.is_empty());
     }
 
     #[test]

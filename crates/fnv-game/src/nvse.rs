@@ -1440,14 +1440,14 @@ impl Game<'_> {
     }
 
     /// Sets the session's name of `form` (SetName and its family).
-    pub(crate) fn set_name_override(&mut self, form: FormId, name: String) {
+    pub fn set_name_override(&mut self, form: FormId, name: String) {
         self.name_overrides.insert(form, name);
         self.names_changed();
     }
 
     /// Notes a change to the set names (`name_overrides` or `forms.saved_names`) for
     /// [`Game::sync_world_names`].
-    pub(crate) fn names_changed(&mut self) {
+    pub fn names_changed(&mut self) {
         self.names_stamp += 1;
     }
 

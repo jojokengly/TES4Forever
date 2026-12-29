@@ -394,9 +394,9 @@ fn lost_in_at(queued: &Mutex<Queued>, path: &Path, build: &str, now: Instant) ->
             Noted::Done => format!("done on the queue within the last {} s", GRACE.as_secs()),
         };
         match mark(path, build, cell) {
-            Ok(true) => bevy::log::warn!("rtgi entry: the graphics device was lost with {cell:08X}'s bounce light {what}; the next start of this build gives that room the stock light ({FILE} in the cache folder)"),
+            Ok(true) => crate::__nvf_fast_log_warn!("rtgi entry: the graphics device was lost with {cell:08X}'s bounce light {what}; the next start of this build gives that room the stock light ({FILE} in the cache folder)"),
             Ok(false) => {}
-            Err(e) => bevy::log::warn!("rtgi entry: the graphics device was lost with {cell:08X}'s bounce light {what}; {FILE} could not be written: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("rtgi entry: the graphics device was lost with {cell:08X}'s bounce light {what}; {FILE} could not be written: {e}"),
         }
     }
     noted.into_iter().map(|(cell, _)| cell).collect()

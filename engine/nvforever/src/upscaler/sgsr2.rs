@@ -392,7 +392,7 @@ pub(crate) fn sgsr2_pass(
     common.expand_depth(device, encoder, prepared, &depth.texture.texture);
     span.end(encoder);
     if history.clip_from_world.is_none() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "SGSR 2 dispatch active: {}, {}x{} -> {}x{}",
             quality.name(),
             render_size.x,

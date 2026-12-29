@@ -462,7 +462,7 @@ fn start(
             Some(cache) => cache.entities(f.form_id).iter().filter(|&&e| visuals.get(e).is_ok_and(|r| r.0 == f.form_id)).count(),
             None => visuals.iter().filter(|r| r.0 == f.form_id).count(),
         };
-        info!("fade: 0x{:08X} {} over {FADE_SECONDS} s ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
+        crate::__nvf_fast_log_info!("fade: 0x{:08X} {} over {FADE_SECONDS} s ({n} meshes)", f.form_id, if f.fade_in { "in" } else { "out" });
     }
 }
 
@@ -558,9 +558,9 @@ fn step(
         let renewed = st.renewed.remove(&id).map_or(0, |m| m.len());
         let way = if fade_in { "in" } else { "out" };
         if renewed > 0 {
-            info!("fade: 0x{id:08X} {way} done; {renewed} meshes given their own material anew while it ran, drawn after it");
+            crate::__nvf_fast_log_info!("fade: 0x{id:08X} {way} done; {renewed} meshes given their own material anew while it ran, drawn after it");
         } else {
-            info!("fade: 0x{id:08X} {way} done");
+            crate::__nvf_fast_log_info!("fade: 0x{id:08X} {way} done");
         }
     }
 }

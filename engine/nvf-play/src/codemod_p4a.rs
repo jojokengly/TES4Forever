@@ -680,7 +680,7 @@ impl MotionFrame {
             if self.suspended.contains(&actor) {
                 continue;
             }
-            debug!("codemod[{mod_id}]: anim key {key:?} for {actor:#x}");
+            crate::__nvf_fast_log_debug!("codemod[{mod_id}]: anim key {key:?} for {actor:#x}");
             self.keys.push((mod_id.to_owned(), actor, key));
         }
         let taken = (self.keys.len() - before) as u64;
@@ -1540,18 +1540,18 @@ pub fn motion_prepare(
     }
     for (&actor, &why) in &unsent {
         if frame.unsent.get(&actor) != Some(&why) {
-            info!("codemod motion: claimed actor {actor:08X} is not sent: {why}");
+            crate::__nvf_fast_log_info!("codemod motion: claimed actor {actor:08X} is not sent: {why}");
         }
     }
     for actor in frame.unsent.keys() {
         if !unsent.contains_key(actor) {
-            info!("codemod motion: claimed actor {actor:08X} is sent again");
+            crate::__nvf_fast_log_info!("codemod motion: claimed actor {actor:08X} is sent again");
         }
     }
     frame.unsent = unsent;
     let claimed: HashSet<u32> = claims.iter().map(|c| c.actor).collect();
     for actor in frame.claimed.difference(&claimed) {
-        info!("codemod motion: actor {actor:08X} is no longer claimed");
+        crate::__nvf_fast_log_info!("codemod motion: actor {actor:08X} is no longer claimed");
     }
     frame.claimed = claimed;
     // Held actors keep last frame's root motion; actors gone out of range
@@ -1618,7 +1618,7 @@ pub fn motion_prepare(
                 Ok(prepared) => {
                     frame.fallbacks += prepared.refused.len() as u64;
                     for refused in &prepared.refused {
-                        debug!("codemod[{mod_id}]: motion output refused: {refused}");
+                        crate::__nvf_fast_log_debug!("codemod[{mod_id}]: motion output refused: {refused}");
                     }
                     for out in prepared.outputs {
                         displacements.insert(
@@ -1637,7 +1637,7 @@ pub fn motion_prepare(
                     if matches!(e, fnv_codemod::MotionCallError::Stopped(_)) {
                         frame.forget_mod(&mod_id);
                     }
-                    debug!("codemod[{mod_id}]: motion prepare: {e}");
+                    crate::__nvf_fast_log_debug!("codemod[{mod_id}]: motion prepare: {e}");
                 }
             }
         }
@@ -1670,7 +1670,7 @@ pub fn motion_prepare(
         }
     }
     for actor in carried.keys().filter(|a| !frame.mod_carried.contains_key(a)) {
-        info!("codemod motion: a mod's root motion carries actor {actor:08X}, standing: it gets a character");
+        crate::__nvf_fast_log_info!("codemod motion: a mod's root motion carries actor {actor:08X}, standing: it gets a character");
     }
     frame.mod_carried = carried;
 }
@@ -1681,7 +1681,7 @@ pub fn motion_prepare(
 fn step_capture(frame: &mut MotionFrame, host: &mut fnv_codemod::Host) {
     if let Some(secs) = frame.capture_request.take() {
         if host.start_motion_capture() {
-            info!("codemod motion capture: recording {secs:.0} s");
+            crate::__nvf_fast_log_info!("codemod motion capture: recording {secs:.0} s");
             frame.capture_left = Some(secs);
             frame.sent_skeleton.clear();
         }
@@ -1745,7 +1745,7 @@ pub struct PlayerPosedByMod(pub bool);
 fn publish_posed(bridge: Option<Res<Phase4aBridge>>, mut posed: ResMut<PlayerPosedByMod>) {
     let now = bridge.is_some_and(|b| b.pose_claims().iter().any(|c| c.actor == PLAYER));
     if posed.0 != now {
-        info!(
+        crate::__nvf_fast_log_info!(
             "code mods: {}",
             if now {
                 "a mod poses the player's body: the engine's lean into moves stands aside"

@@ -369,7 +369,7 @@ impl MenuInputs<'_, '_> {
             under = at.zip(*self.wait_left).and_then(|((x, _), left)| hours_at(ui, left, x));
         }
         let Some(cmd) = slider_command(what, under) else { return Some(None) };
-        info!("tiles: {SLEEP_WAIT_MENU} {cmd:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {SLEEP_WAIT_MENU} {cmd:?} on its tiles");
         self.wait_commands.write(crate::wait::WaitInput(cmd));
         let mut next = model.clone();
         next.apply(cmd);
@@ -393,7 +393,7 @@ impl MenuInputs<'_, '_> {
             return Some(());
         }
         if let Some(cmd) = tile_command(ui, what) {
-            info!("tiles: {TUTORIAL_MENU} {cmd:?} on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {TUTORIAL_MENU} {cmd:?} on its tiles");
             self.tutorial_commands.write(crate::tutorial_menu::TutorialInput(cmd));
         }
         Some(())
@@ -427,7 +427,7 @@ impl MenuInputs<'_, '_> {
             RepairServicesTile::Row(index) => {
                 let at = if *row_acted { None } else { st.row_at(index) };
                 let Some(index) = at else {
-                    info!("tiles: {REPAIR_SERVICES_MENU} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {REPAIR_SERVICES_MENU} a click on a row no longer there is ignored");
                     return Some(());
                 };
                 *row_acted = true;
@@ -445,7 +445,7 @@ impl MenuInputs<'_, '_> {
             RepairServicesTile::Bar(piece) => {
                 let value = st.value();
                 if let Some(v) = st.list_tile(ui).and_then(|l| list::after_piece(ui, l, piece, value)) {
-                    info!("tiles: {REPAIR_SERVICES_MENU} {piece:?} on its tiles");
+                    crate::__nvf_fast_log_info!("tiles: {REPAIR_SERVICES_MENU} {piece:?} on its tiles");
                     st.scroll_to(v);
                 }
                 return Some(());
@@ -464,7 +464,7 @@ impl MenuInputs<'_, '_> {
         if let (Ask::Repair, Some(i)) = (ask, selected) {
             self.repair_commands.write(Ask::Select(i));
         }
-        info!("tiles: {REPAIR_SERVICES_MENU} {ask:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {REPAIR_SERVICES_MENU} {ask:?} on its tiles");
         self.repair_commands.write(ask);
         Some(())
     }
@@ -486,7 +486,7 @@ impl MenuInputs<'_, '_> {
         let already = st.selected() == Some(index);
         if !row_acted && super::container_menu::hover_selects(moved, holds, already) && st.row_at(index).is_some() {
             let ask = Ask::Hover(index);
-            info!("tiles: {REPAIR_SERVICES_MENU} {ask:?} on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {REPAIR_SERVICES_MENU} {ask:?} on its tiles");
             self.repair_commands.write(ask);
         }
     }
@@ -519,7 +519,7 @@ impl MenuInputs<'_, '_> {
             ContainerTile::Row(side, index) => {
                 let at = if *row_acted { None } else { st.row_at(m, side, index) };
                 let Some(index) = at else {
-                    info!("tiles: {menu_name} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {menu_name} a click on a row no longer there is ignored");
                     return Some(());
                 };
                 *row_acted = true;
@@ -552,7 +552,7 @@ impl MenuInputs<'_, '_> {
             ContainerTile::Bar(side, piece) => {
                 let value = st.value(side);
                 if let Some(v) = st.list_tile(ui, side).and_then(|l| list::after_piece(ui, l, piece, value)) {
-                    info!("tiles: {menu_name} {piece:?} on its tiles");
+                    crate::__nvf_fast_log_info!("tiles: {menu_name} {piece:?} on its tiles");
                     st.scroll_to(side, v);
                 }
                 return Some(());
@@ -564,7 +564,7 @@ impl MenuInputs<'_, '_> {
             self.commands.write(MenuInput(Command::Expect(guard)));
         }
         for cmd in commands {
-            info!("tiles: {menu_name} {cmd:?} on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {menu_name} {cmd:?} on its tiles");
             self.commands.write(MenuInput(cmd));
         }
         Some(())
@@ -591,7 +591,7 @@ impl MenuInputs<'_, '_> {
             RecipeTile::Row(index) => {
                 let at = if *row_acted { None } else { st.row_at(index) };
                 let Some(index) = at else {
-                    info!("tiles: {RECIPE_MENU} a click on a row no longer there is ignored");
+                    crate::__nvf_fast_log_info!("tiles: {RECIPE_MENU} a click on a row no longer there is ignored");
                     return Some(());
                 };
                 *row_acted = true;
@@ -610,7 +610,7 @@ impl MenuInputs<'_, '_> {
             RecipeTile::Bar(list_at, piece) => {
                 let value = st.value(list_at);
                 if let Some(v) = st.list_tile(ui, list_at).and_then(|l| list::after_piece(ui, l, piece, value)) {
-                    info!("tiles: {RECIPE_MENU} {piece:?} on its tiles");
+                    crate::__nvf_fast_log_info!("tiles: {RECIPE_MENU} {piece:?} on its tiles");
                     st.scroll_to(list_at, v);
                 }
                 return Some(());
@@ -618,7 +618,7 @@ impl MenuInputs<'_, '_> {
             RecipeTile::Other => return Some(()),
         };
         if self.normal_service_command(ui,c,crate::menu::normal_services::Action::Workbench(input)){return Some(())}
-        info!("tiles: {RECIPE_MENU} {input:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {RECIPE_MENU} {input:?} on its tiles");
         self.recipe_commands.write(input);
         Some(())
     }
@@ -639,7 +639,7 @@ impl MenuInputs<'_, '_> {
         let already = st.selected() == Some(index);
         if !row_acted && super::container_menu::hover_selects(moved, holds, already) && st.row_at(index).is_some() {
             let input = RecipeInput::Hover(index);
-            info!("tiles: {RECIPE_MENU} {input:?} on its tiles");
+            crate::__nvf_fast_log_info!("tiles: {RECIPE_MENU} {input:?} on its tiles");
             self.recipe_commands.write(input);
         }
     }
@@ -669,7 +669,7 @@ impl MenuInputs<'_, '_> {
         let already = m.focus == side && m.selected[side as usize] == index;
         let holds = self.hold.as_ref().is_some_and(|h| h.held());
         if !row_acted && hover_selects(moved, holds, already) && st.row_at(m, side, index).is_some() {
-            info!("tiles: {} Hover({side:?}, {index}) on its tiles", st.name());
+            crate::__nvf_fast_log_info!("tiles: {} Hover({side:?}, {index}) on its tiles", st.name());
             if let Some(guard) = st.guard(m.mode, side, index, false, 1) {
                 self.commands.write(MenuInput(Command::Expect(guard)));
             }
@@ -738,7 +738,7 @@ impl MenuInputs<'_, '_> {
             }
             if row_button(ui, c.tile).is_some() {
                 if let Some(i) = message_pick(ui, c, physical) {
-                    info!("tiles: {} button {i} picked on its tiles", super::menus::MESSAGE_MENU);
+                    crate::__nvf_fast_log_info!("tiles: {} button {i} picked on its tiles", super::menus::MESSAGE_MENU);
                     self.click.0 = Some(i);
                 }
                 continue;
@@ -764,7 +764,7 @@ impl MenuInputs<'_, '_> {
                 None => continue,
             };
             clicked = true;
-            info!("tiles: {} {cmd:?} on its tiles", super::menus::QUANTITY_MENU);
+            crate::__nvf_fast_log_info!("tiles: {} {cmd:?} on its tiles", super::menus::QUANTITY_MENU);
             if !self.normal_pointer_commands(ui,c,&[cmd]) {
                 self.commands.write(MenuInput(cmd));
             }
@@ -827,11 +827,11 @@ pub(crate) fn check_wait_drawn(ui: &fnv_ui::Ui, check: &mut WaitSliderCheck) {
     let Some(h) = check.wrote.take() else { return };
     let Some(v) = slider_shown(ui) else { return };
     if check.drawn != Some(v) {
-        info!("tiles: {SLEEP_WAIT_MENU} slider drawn at {}", fnv_ui::Value::Num(v).text());
+        crate::__nvf_fast_log_info!("tiles: {SLEEP_WAIT_MENU} slider drawn at {}", fnv_ui::Value::Num(v).text());
         check.drawn = Some(v);
     }
     if slider_value(h) != v {
-        info!("tiles: {SLEEP_WAIT_MENU} slider drawn at {}, not the {} written", fnv_ui::Value::Num(v).text(), slider_value(h));
+        crate::__nvf_fast_log_info!("tiles: {SLEEP_WAIT_MENU} slider drawn at {}, not the {} written", fnv_ui::Value::Num(v).text(), slider_value(h));
     }
 }
 
@@ -884,19 +884,19 @@ pub(super) fn log_report(ui: &fnv_ui::Ui, report: &fnv_ui::input::Report) {
             Some(t) => {
                 let id = ui.tile(t).get("id").map_or_else(|| "no id".to_string(), |v| format!("id {}", v.text()));
                 let over = ui.tile(t).get(fnv_ui::input::MOUSEOVER).map_or(0.0, fnv_ui::Value::num);
-                info!("tiles: pointer over {} ({id}), mouseover {over}", ui.path_of(t));
+                crate::__nvf_fast_log_info!("tiles: pointer over {} ({id}), mouseover {over}", ui.path_of(t));
             }
-            None => info!("tiles: pointer over nothing"),
+            None => crate::__nvf_fast_log_info!("tiles: pointer over nothing"),
         }
     }
     for c in &report.clicks {
         if ui.is_live(c.tile) {
             let clicked = ui.tile(c.tile).get(fnv_ui::input::CLICKED).map_or(0.0, fnv_ui::Value::num);
-            info!("tiles: {}, clicked {clicked}", fnv_game::ui_input::click_line(ui, c));
+            crate::__nvf_fast_log_info!("tiles: {}, clicked {clicked}", fnv_game::ui_input::click_line(ui, c));
         }
     }
     for line in &report.unfollowed {
-        info!("tiles: key not followed: {line}");
+        crate::__nvf_fast_log_info!("tiles: key not followed: {line}");
     }
 }
 
@@ -968,12 +968,12 @@ pub(crate) fn feed(
         for (_, item) in fired {
             match item {
                 AidPointer::At { x, y, click } => {
-                    info!("test aid: tile pointer at {x} {y}{}", if click { ", click" } else { "" });
+                    crate::__nvf_fast_log_info!("test aid: tile pointer at {x} {y}{}", if click { ", click" } else { "" });
                     aid.now = Some((x, y));
                     aid_click |= click;
                 }
                 AidPointer::Off => {
-                    info!("test aid: tile pointer off");
+                    crate::__nvf_fast_log_info!("test aid: tile pointer off");
                     aid.now = None;
                 }
             }
@@ -1097,7 +1097,7 @@ pub(crate) fn feed(
         // and the scripts' clicks end and fire their events; otherwise nothing to do
         // [design: `fnv_game::ui_input::idle`].
         if fnv_game::ui_input::idle(&mut rt.game).is_some_and(|r| r.over.is_some()) {
-            info!("tiles: pointer over nothing (no menu takes input)");
+            crate::__nvf_fast_log_info!("tiles: pointer over nothing (no menu takes input)");
         }
         // Clear any stale tile-tree pointer position while no tile menu owns input so
         // GetCursorPos XML queries in hand-built menus fall back to the live window
@@ -1260,7 +1260,7 @@ pub(crate) fn setup(app: &mut App) {
         Ok(due) => {
             app.insert_resource(PointerAid { due, now: None });
         }
-        Err(e) => warn!("{AID}: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("{AID}: {e}"),
     }
 }
 

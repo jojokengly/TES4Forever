@@ -68,7 +68,7 @@ impl Tables {
         }
         let (table, blob) = match &self.out {
             Some((_, g, b)) if b.len() > VIEW_MAX => {
-                warn!("co-op matches: a view of {} is too long to send ({} bytes)", game::word(*g), b.len());
+                crate::__nvf_fast_log_warn!("co-op matches: a view of {} is too long to send ({} bytes)", game::word(*g), b.len());
                 self.sent = Some((now, self.out.clone()));
                 return;
             }
@@ -596,7 +596,7 @@ pub(crate) fn take_views(time: Res<Time<Real>>, mut tables: ResMut<Tables>, open
             Some(Some((g, v))) if view_reads(g, v) => {
                 if !heard.contains(&(from, g)) {
                     heard.push((from, g));
-                    info!("co-op matches: {} is at {} ({table:#010X})", tables.name(from), game::word(g));
+                    crate::__nvf_fast_log_info!("co-op matches: {} is at {} ({table:#010X})", tables.name(from), game::word(g));
                 }
                 tables.seen.insert(from, (table, g, v.to_vec(), now));
             }
@@ -690,7 +690,7 @@ pub(crate) fn presence(mut tables: ResMut<Tables>, real: Res<Time<Real>>, mut mi
             if !around.contains(&p) && !tables.dropped.contains(&p) {
                 tables.dropped.push(p);
             }
-            warn!("co-op matches: {} dropped out of the {} match: counted as left", tables.name(p), game::word(out.1));
+            crate::__nvf_fast_log_warn!("co-op matches: {} dropped out of the {} match: counted as left", tables.name(p), game::word(out.1));
             let blob = if out.1 == game::DARTS { DartsAction::Leave.encode() } else { crate::pool::PoolAction::Leave.encode() };
             tables.actions_in.push((p, out.0, out.1, blob));
         }

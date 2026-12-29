@@ -322,12 +322,14 @@ fn linked_pathpoint_opcodes_toggle_real_pathgrid_astar() {
 
 #[test]
 fn crime_bounty_arrest_thief_fine_jail_resist_and_yield() {
-    let (mut data, forms, refs) = synthetic_game_data(true);
+    let (mut data, mut forms, refs) = synthetic_game_data(true);
+    forms.settings.insert("icrimedaysinprisonmod".into(), fnv_sim::settings::Setting::Int(100));
     let guard_class = FormId(0x0000_4444);
     let guard_actor = FormId(0x0000_5555);
     let backup_guard = FormId(0x0000_5556);
     let town_faction = FormId(0x0000_6666);
     let stolen_cup = FormId(0x0000_7001);
+    data.sigs.insert(town_faction, *b"FACT");
     data.class_flags.insert(guard_class, CLASS_FLAG_GUARD);
     data.actors.insert(guard_actor, ActorDef { class: Some(guard_class), ..ActorDef::default() });
 
@@ -396,7 +398,25 @@ fn crime_bounty_arrest_thief_fine_jail_resist_and_yield() {
         }
         other => panic!("expected WentToJail, got {other:?}"),
     }
+    // Sentencing queues time. Only release consumes the sentence.
+    assert_eq!(g.world.global(days_id).unwrap(), days_before);
+    assert_eq!(g.oblivion_scripts.pending_jail_days, 3);
+    assert!(fnv_game::oblivion_systems::release_player_from_jail(&mut g));
+    assert!(!fnv_game::oblivion_systems::release_player_from_jail(&mut g));
     assert!((g.world.global(days_id).expect("days after") - (days_before + 3.0)).abs() < 0.01);
+
+    // A changed sentencing setting applies to the next arrest, even after a prior release.
+    g.world.change_setting("iCrimeDaysInPrisonMod", fnv_sim::settings::Setting::Int(60)).unwrap();
+    let before = g.world.global(days_id).unwrap();
+    g.oblivion_scripts.crime_gold = 250;
+    let again = resolve_arrest(&mut g, guard_actor, ArrestChoice::GoToJail, 50, &[], 7);
+    assert!(matches!(again, ArrestOutcome::WentToJail { days_served: 5, .. }));
+    assert_eq!(g.world.global(days_id).unwrap(), before);
+    assert_eq!(g.oblivion_scripts.pending_jail_days, 5);
+    assert!(fnv_game::oblivion_systems::release_player_from_jail(&mut g));
+    assert_eq!(g.oblivion_scripts.pending_jail_days, 0);
+    assert!(!fnv_game::oblivion_systems::release_player_from_jail(&mut g));
+    assert!((g.world.global(days_id).unwrap() - (before + 5.0)).abs() < 0.01);
 
     // ResistArrest marks all nearby guards hostile.
     let resist = resolve_arrest(&mut g, guard_actor, ArrestChoice::ResistArrest, 20, &[backup_guard], 1);

@@ -685,11 +685,33 @@ pub(super) unsafe fn run_worker(ctx: &SharedCtx, worker_id: usize) {
                             linvel: vels.linear,
                             angvel: vels.angular,
                         };
+                        #[cfg(all(feature = "std", feature = "dim3"))]
+                        let recording = ctx.recorder.as_ref()
+                            .filter(|r| ctx.island_bodies.get(i) == Some(&r.handle))
+                            .map(|r| (r, pose.pose()));
                         new_vels.integrate_linearized(
                             params.dt,
                             &mut pose.translation,
                             &mut pose.rotation,
                         );
+                        #[cfg(all(feature = "std", feature = "dim3"))]
+                        if let Some((recorder, start)) = recording {
+                            // Mirror integrate_linearized's actual post-cap increment.
+                            let half = vels.angular * (params.dt * 0.5);
+                            let angular = crate::math::Rotation::from_xyzw(half.x, half.y, half.z, 1.0)
+                                .normalize().to_scaled_axis();
+                            if let Ok(mut guard) = recorder.samples.lock() {
+                                if let Some(samples) = guard.as_mut() {
+                                    if samples.len() < 32 {
+                                        samples.push(crate::dynamics::IntegratedMotion {
+                                            start, end: pose.pose(), angular,
+                                        });
+                                    } else {
+                                        *guard = None;
+                                    }
+                                }
+                            }
+                        }
                     }
                     done += claimed_len;
                 }

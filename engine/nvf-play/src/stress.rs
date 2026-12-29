@@ -267,7 +267,7 @@ struct Battle {
 
 pub(crate) fn setup(app: &mut App) {
     if holds_player() {
-        info!("test aid NVF_PLAY_TEST_STRESS: conversations end at once and scripts do not move the player");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_STRESS: conversations end at once and scripts do not move the player");
         app.init_resource::<StressStats>()
             .add_systems(Update, end_conversations.after(PlaySet::Scripts).before(PlaySet::Ui))
             .add_systems(Last, report);
@@ -279,17 +279,17 @@ pub(crate) fn setup(app: &mut App) {
         };
         match std::fs::read_to_string(Path::new(path.trim())).map_err(|e| e.to_string()).and_then(|t| parse_cells(&t)) {
             Ok(stops) => {
-                info!("test aid NVF_PLAY_TEST_CELLS: {} cells from {path}, {dwell} s in each", stops.len());
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_CELLS: {} cells from {path}, {dwell} s in each", stops.len());
                 app.insert_resource(CellWalk { stops, next: 0, dwell, leg: Leg::Idle, skipped: 0 }).add_systems(Update, walk_cells.in_set(PlaySet::Input));
             }
-            Err(e) => warn!("NVF_PLAY_TEST_CELLS {path}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_CELLS {path}: {e}"),
         }
     }
     if let Ok(v) = std::env::var("NVF_PLAY_TEST_TOUR") {
         match std::fs::read_to_string(Path::new(v.trim())).map_err(|e| e.to_string()).and_then(|t| parse_route(&t)) {
             Ok(route) => {
                 let points = lap_points(&route);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "test aid NVF_PLAY_TEST_TOUR: {} waypoints, {} steps a lap ({} units, every {} s), {} laps",
                     route.points.len(),
                     points.len(),
@@ -299,7 +299,7 @@ pub(crate) fn setup(app: &mut App) {
                 );
                 app.insert_resource(Tour { route, points, lap: 1, next: 0, leg: Leg::Idle, lap_started: 0.0, travels: 0 }).add_systems(Update, tour.in_set(PlaySet::Input));
             }
-            Err(e) => warn!("NVF_PLAY_TEST_TOUR {v}: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TOUR {v}: {e}"),
         }
     }
     if let Ok(v) = std::env::var("NVF_PLAY_TEST_BATTLE") {
@@ -307,7 +307,7 @@ pub(crate) fn setup(app: &mut App) {
             Ok((at, groups)) => {
                 app.insert_resource(Battle { at, groups, done: false }).add_systems(Update, start_battle.after(PlaySet::Scripts).before(PlaySet::Ui));
             }
-            Err(e) => warn!("NVF_PLAY_TEST_BATTLE: {e}"),
+            Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_BATTLE: {e}"),
         }
     }
 }
@@ -318,13 +318,13 @@ fn end_conversations(script: Option<ResMut<ScriptState>>, mut stats: ResMut<Stre
     let Some(actor) = rt.game.dialogue.as_ref().map(|c| c.actor) else { return };
     if rt.game.end_dialogue() {
         stats.conversations_ended += 1;
-        info!("test aid NVF_PLAY_TEST_STRESS: the conversation with {} ended at once", rt.game.data.name(actor));
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_STRESS: the conversation with {} ended at once", rt.game.data.name(actor));
     }
 }
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<StressStats>) {
     if exit.read().next().is_some() {
-        info!("stress summary: {} conversations ended at once", stats.conversations_ended);
+        crate::__nvf_fast_log_info!("stress summary: {} conversations ended at once", stats.conversations_ended);
     }
 }
 
@@ -383,7 +383,7 @@ fn walk_cells(
             while walk.next < n {
                 let i = walk.next;
                 let stop = walk.stops[i].clone();
-                info!("stress cell: {}/{n} start {}", i + 1, stop.describe());
+                crate::__nvf_fast_log_info!("stress cell: {}/{n} start {}", i + 1, stop.describe());
                 let t = match &stop {
                     Stop::Interior { cell, .. } => Ok(match crate::player::safe::cell_spot(sim.refs, *cell) {
                         Some(s) => Travel { world: None, interior: Some(*cell), feet: s.feet, heading_deg: s.heading.to_degrees(), pitch_deg: None },
@@ -392,7 +392,7 @@ fn walk_cells(
                             // cell's, or the cell's origin, so the cell is load-tested too.
                             let at: Vec<[f32; 3]> = sim.refs.by_cell.get(&FormId(*cell)).into_iter().flatten().filter_map(|r| sim.refs.refs.get(r).map(|p| p.pos)).collect();
                             let feet = middle_spot(&at);
-                            info!("stress cell: {}/{n} has no marker or door: arriving at ({:.0}, {:.0}, {:.0}), by {} placed references", i + 1, feet[0], feet[1], feet[2], at.len());
+                            crate::__nvf_fast_log_info!("stress cell: {}/{n} has no marker or door: arriving at ({:.0}, {:.0}, {:.0}), by {} placed references", i + 1, feet[0], feet[1], feet[2], at.len());
                             Travel { world: None, interior: Some(*cell), feet, heading_deg: 0.0, pitch_deg: None }
                         }
                     }),
@@ -409,13 +409,13 @@ fn walk_cells(
                         return;
                     }
                     Err(why) => {
-                        info!("stress cell: {}/{n} skipped: {why}", i + 1);
+                        crate::__nvf_fast_log_info!("stress cell: {}/{n} skipped: {why}", i + 1);
                         walk.skipped += 1;
                         walk.next += 1;
                     }
                 }
             }
-            info!("stress cells: {n} cells, {} visited, {} skipped; the run ends", n - walk.skipped, walk.skipped);
+            crate::__nvf_fast_log_info!("stress cells: {n} cells, {} visited, {} skipped; the run ends", n - walk.skipped, walk.skipped);
             exit.write(AppExit::Success);
             walk.next = n + 1;
         }
@@ -430,7 +430,7 @@ fn walk_cells(
                     }
                     Stop::Interior { .. } => String::new(),
                 };
-                info!("stress cell: {}/{n} loaded in {secs:.2} s {}{ground}", i + 1, walk.stops[i].describe());
+                crate::__nvf_fast_log_info!("stress cell: {}/{n} loaded in {secs:.2} s {}{ground}", i + 1, walk.stops[i].describe());
             }
         }
         Leg::In { since } => {
@@ -463,13 +463,13 @@ fn tour(
             }
             if t.next == 0 && t.lap_started == 0.0 {
                 t.lap_started = now;
-                info!("stress tour: lap 1 starts");
+                crate::__nvf_fast_log_info!("stress tour: lap 1 starts");
             }
             let (p, wp) = t.points[t.next];
             let z = phys.player.as_ref().map_or(DROP_FROM, |c| c.feet[2]);
             if phys.ready_at([p[0], p[1], z]) {
                 if land(&mut phys, &mut player, p).is_none() {
-                    info!("stress tour: no ground at ({:.0}, {:.0}); passed over", p[0], p[1]);
+                    crate::__nvf_fast_log_info!("stress tour: no ground at ({:.0}, {:.0}); passed over", p[0], p[1]);
                 }
                 t.leg = Leg::In { since: now };
             } else {
@@ -478,7 +478,7 @@ fn tour(
                 t.leg = Leg::Going { since: now, saw_loading: false };
             }
             if t.next + 1 == t.points.len() || t.points.get(t.next + 1).is_some_and(|n| n.1 != wp) {
-                info!("stress tour: lap {} at waypoint {}/{} ({:.0}, {:.0})", t.lap, wp + 1, t.route.points.len(), p[0], p[1]);
+                crate::__nvf_fast_log_info!("stress tour: lap {} at waypoint {}/{} ({:.0}, {:.0})", t.lap, wp + 1, t.route.points.len(), p[0], p[1]);
             }
         }
         Leg::Going { .. } => {
@@ -486,7 +486,7 @@ fn tour(
             if let Some(secs) = arrived(&mut t.leg, state, now, &phys) {
                 let p = t.points[t.next].0;
                 land(&mut phys, &mut player, p);
-                info!("stress tour: travelled to ({:.0}, {:.0}) in {secs:.2} s", p[0], p[1]);
+                crate::__nvf_fast_log_info!("stress tour: travelled to ({:.0}, {:.0}) in {secs:.2} s", p[0], p[1]);
             }
         }
         Leg::In { since } => {
@@ -496,15 +496,15 @@ fn tour(
             t.leg = Leg::Idle;
             t.next += 1;
             if t.next == t.points.len() {
-                info!("stress tour: lap {} done in {:.1} s ({} travels so far)", t.lap, now - t.lap_started, t.travels);
+                crate::__nvf_fast_log_info!("stress tour: lap {} done in {:.1} s ({} travels so far)", t.lap, now - t.lap_started, t.travels);
                 t.next = 0;
                 t.lap += 1;
                 t.lap_started = now;
                 if t.lap > t.route.laps {
-                    info!("stress tour: {} laps done; the run ends", t.route.laps);
+                    crate::__nvf_fast_log_info!("stress tour: {} laps done; the run ends", t.route.laps);
                     exit.write(AppExit::Success);
                 } else {
-                    info!("stress tour: lap {} starts", t.lap);
+                    crate::__nvf_fast_log_info!("stress tour: lap {} starts", t.lap);
                 }
             }
         }
@@ -565,7 +565,13 @@ pub struct Staged {
 /// group as staged (one entry a group, in order) and how many fighters were set on an
 /// enemy; with `how.strict`, an error naming the group before anything is placed.
 pub fn stage_battle(rt: &mut crate::script::Runtime, sim: &mut SimState, phys: &PhysState, groups: &[Group], how: Staging) -> Result<(Vec<Staged>, usize), String> {
-    let refs = sim.refs;
+    with_world(rt, sim, |rt| stage_in_game(&mut rt.game, phys, groups, how))
+}
+
+/// The same strict placement and target selection for a disposable benchmark
+/// game. Its world is already attached, so the player's simulation is never swapped in.
+pub fn stage_in_game(g: &mut fnv_game::Game<'_>, phys: &PhysState, groups: &[Group], how: Staging) -> Result<(Vec<Staged>, usize), String> {
+    let refs = g.world.placed;
     let world = phys.worldspace;
     let feet_z = phys.player.as_ref().map_or(0.0, |c| c.feet[2]);
     let centre = |skip: usize| {
@@ -575,85 +581,82 @@ pub fn stage_battle(rt: &mut crate::script::Runtime, sim: &mut SimState, phys: &
     };
     let label = how.label;
     let word = how.group;
-    with_world(rt, sim, |rt| {
-        let g = &mut rt.game;
-        let bases: Vec<Result<FormId, String>> = groups
-            .iter()
-            .map(|grp| {
-                let base = fnv_game::runner::resolve(g, &grp.base)?;
-                if how.strict {
-                    fighter_base(g.data, base, &grp.base)?;
-                }
-                Ok(base)
-            })
-            .collect();
-        if how.strict {
-            if let Some((i, Err(e))) = bases.iter().enumerate().find(|(_, b)| b.is_err()) {
-                return Err(format!("{word} {}: {e}", i + 1));
+    let bases: Vec<Result<FormId, String>> = groups
+        .iter()
+        .map(|grp| {
+            let base = fnv_game::runner::resolve(g, &grp.base)?;
+            if how.strict {
+                fighter_base(g.data, base, &grp.base)?;
             }
-            // Every fighter on loaded ground, not at the player's height where it is not.
-            for (i, grp) in groups.iter().enumerate() {
-                if let Some(p) = block(grp.at, centre(i), grp.count).into_iter().find(|p| phys.terrain_z(p[0], p[1]).is_none()) {
-                    return Err(format!("{word} {}: no loaded ground at ({:.0}, {:.0}); put the side within the cells loaded around the player's spot", i + 1, p[0], p[1]));
-                }
+            Ok(base)
+        })
+        .collect();
+    if how.strict {
+        if let Some((i, Err(e))) = bases.iter().enumerate().find(|(_, b)| b.is_err()) {
+            return Err(format!("{word} {}: {e}", i + 1));
+        }
+        // Every fighter on loaded ground, not at the player's height where it is not.
+        for (i, grp) in groups.iter().enumerate() {
+            if let Some(p) = block(grp.at, centre(i), grp.count).into_iter().find(|p| phys.terrain_z(p[0], p[1]).is_none()) {
+                return Err(format!("{word} {}: no loaded ground at ({:.0}, {:.0}); put the side within the cells loaded around the player's spot", i + 1, p[0], p[1]));
             }
         }
-        let sides: Vec<Staged> = groups
-            .iter()
-            .zip(&bases)
-            .enumerate()
-            .map(|(i, (grp, base))| {
-                let base = match base {
-                    Ok(b) => *b,
-                    Err(e) => {
-                        warn!("{label}: {word} {} {}: {e}", i + 1, grp.base);
-                        return Staged { base: FormId(0), made: Vec::new() };
-                    }
-                };
-                let towards = centre(i);
-                let heading = (towards[0] - grp.at[0]).atan2(towards[1] - grp.at[1]);
-                let made: Vec<FormId> = block(grp.at, towards, grp.count)
-                    .into_iter()
-                    .filter_map(|p| {
-                        let z = phys.terrain_z(p[0], p[1]).map_or(feet_z, |z| z + 10.0);
-                        let (cx, cy) = ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32);
-                        let cell = refs.world_grid.get(&FormId(world)).and_then(|w| w.get(&(cx, cy))).copied();
-                        g.create_at(base, cell, [p[0], p[1], z], [0.0, 0.0, heading]).map_err(|e| warn!("{label}: {word} {} {}: {e}", i + 1, grp.base)).ok()
-                    })
-                    .collect();
-                let ids = match (made.first(), made.last()) {
-                    (Some(a), Some(b)) => format!(": {a}..{b}"),
-                    _ => String::new(),
-                };
-                info!("{label}: {word} {} {} ({}): {} of {} placed around ({:.0}, {:.0}){ids}", i + 1, grp.base, base, made.len(), grp.count, grp.at[0], grp.at[1]);
-                Staged { base, made }
-            })
-            .collect();
-        // Each fighter on the nearest fighter of another side.
-        let pos = |r: FormId| g.world.peek(r).map(|s| s.pos);
-        let mut pairs = Vec::new();
-        for (i, side) in sides.iter().enumerate() {
-            for &a in &side.made {
-                let Some(pa) = pos(a) else { continue };
-                let nearest = sides
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j != i)
-                    .flat_map(|(_, s)| s.made.iter().copied())
-                    .filter_map(|b| pos(b).map(|pb| (b, (pb[0] - pa[0]).hypot(pb[1] - pa[1]))))
-                    .min_by(|x, y| x.1.total_cmp(&y.1));
-                if let Some((b, _)) = nearest {
-                    pairs.push((a, b));
+    }
+    let sides: Vec<Staged> = groups
+        .iter()
+        .zip(&bases)
+        .enumerate()
+        .map(|(i, (grp, base))| {
+            let base = match base {
+                Ok(b) => *b,
+                Err(e) => {
+                    crate::__nvf_fast_log_warn!("{label}: {word} {} {}: {e}", i + 1, grp.base);
+                    return Staged { base: FormId(0), made: Vec::new() };
                 }
+            };
+            let towards = centre(i);
+            let heading = (towards[0] - grp.at[0]).atan2(towards[1] - grp.at[1]);
+            let made: Vec<FormId> = block(grp.at, towards, grp.count)
+                .into_iter()
+                .filter_map(|p| {
+                    let z = phys.terrain_z(p[0], p[1]).map_or(feet_z, |z| z + 10.0);
+                    let (cx, cy) = ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32);
+                    let cell = refs.world_grid.get(&FormId(world)).and_then(|w| w.get(&(cx, cy))).copied();
+                    g.create_at(base, cell, [p[0], p[1], z], [0.0, 0.0, heading]).map_err(|e| crate::__nvf_fast_log_warn!("{label}: {word} {} {}: {e}", i + 1, grp.base)).ok()
+                })
+                .collect();
+            let ids = match (made.first(), made.last()) {
+                (Some(a), Some(b)) => format!(": {a}..{b}"),
+                _ => String::new(),
+            };
+            crate::__nvf_fast_log_info!("{label}: {word} {} {} ({}): {} of {} placed around ({:.0}, {:.0}){ids}", i + 1, grp.base, base, made.len(), grp.count, grp.at[0], grp.at[1]);
+            Staged { base, made }
+        })
+        .collect();
+    // Each fighter on the nearest fighter of another side.
+    let pos = |r: FormId| g.world.peek(r).map(|s| s.pos);
+    let mut pairs = Vec::new();
+    for (i, side) in sides.iter().enumerate() {
+        for &a in &side.made {
+            let Some(pa) = pos(a) else { continue };
+            let nearest = sides
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, s)| s.made.iter().copied())
+                .filter_map(|b| pos(b).map(|pb| (b, (pb[0] - pa[0]).hypot(pb[1] - pa[1]))))
+                .min_by(|x, y| x.1.total_cmp(&y.1));
+            if let Some((b, _)) = nearest {
+                pairs.push((a, b));
             }
         }
-        for &(a, b) in &pairs {
-            g.start_combat(a, b);
-        }
-        let set = pairs.len();
-        info!("{label}: {} {word}s, {} fighters, {set} set on the nearest enemy", sides.len(), sides.iter().map(|s| s.made.len()).sum::<usize>());
-        Ok((sides, set))
-    })
+    }
+    for &(a, b) in &pairs {
+        g.start_combat(a, b);
+    }
+    let set = pairs.len();
+    crate::__nvf_fast_log_info!("{label}: {} {word}s, {} fighters, {set} set on the nearest enemy", sides.len(), sides.iter().map(|s| s.made.len()).sum::<usize>());
+    Ok((sides, set))
 }
 
 /// A form as the actor records see it, for [`leveled_via`].

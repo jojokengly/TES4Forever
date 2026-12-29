@@ -339,7 +339,7 @@ pub fn effects_with_corner_clear(events: &[Event], skip: &BTreeSet<usize>, clear
         .iter()
         .filter_map(|e| match &e.kind {
             EventKind::Activated { by, outcome: Some(o), .. } if *by == player => match activation_from_json(o)?.outcome {
-                Outcome::PickedUp { item, .. } => Some(item),
+                Outcome::PickedUp { item, count, .. } if count > 0 => Some(item),
                 _ => None,
             },
             _ => None,

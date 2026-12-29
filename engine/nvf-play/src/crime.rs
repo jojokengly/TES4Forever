@@ -107,7 +107,7 @@ fn report_deeds(
         // notice of the same reference is no theft either.
         if bought {
             stats.picked.insert(id);
-            debug!("crime: {} bought from its owner, not stolen", FormId(id));
+            crate::__nvf_fast_log_debug!("crime: {} bought from its owner, not stolen", FormId(id));
             continue;
         }
         // Picked up by another actor (a script's `ref.Activate actor`): not the player's
@@ -116,7 +116,7 @@ fn report_deeds(
             if s.deleted() {
                 stats.picked.insert(id);
             }
-            debug!("crime: {} picked up by {}, not the player", FormId(id), FormId(t));
+            crate::__nvf_fast_log_debug!("crime: {} picked up by {}, not the player", FormId(id), FormId(t));
             continue;
         }
         // Every confirmed activation is its own transfer, even for a reference
@@ -146,7 +146,7 @@ fn report_deeds(
                 g.player_stole(Some(r), None, base, count)
             };
             if theft {
-                info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
+                crate::__nvf_fast_log_info!("crime: the player took {} ({r}) x{count}, owned by someone else", g.data.name(base));
             }
         }
         for t in taken {
@@ -157,13 +157,13 @@ fn report_deeds(
             }
             for (item, count) in t.items {
                 if g.player_transferred_theft(None, Some(t.container), item, count) {
-                    info!("crime: the player took {} x{count} out of {}, owned by someone else", g.data.name(item), t.container);
+                    crate::__nvf_fast_log_info!("crime: the player took {} x{count} out of {}, owned by someone else", g.data.name(item), t.container);
                 }
             }
         }
         for l in locks {
             if let Some(o) = g.player_opened_lock(FormId(l.reference)) {
-                info!("crime: the player opened the lock of {} ({}), owned by {}", FormId(l.reference), l.how.word(), g.data.name(o.owner));
+                crate::__nvf_fast_log_info!("crime: the player opened the lock of {} ({}), owned by {}", FormId(l.reference), l.how.word(), g.data.name(o.owner));
             }
         }
     });
@@ -211,13 +211,16 @@ fn show_notes(
     let g = &mut rt.game;
     let major = g.crime_settings().killing_evil.abs();
     for n in notes {
+        if nvf_assets::data::oblivion_game() {
+            fnv_game::oblivion_systems::report_crime_note(g, &n);
+        }
         match n {
             Note::Karma { .. } if nvf_assets::data::oblivion_game() => continue,
             Note::Karma { change, now, why } => {
                 stats.karma_changes += 1;
                 stats.karma_first.get_or_insert(now - change);
                 stats.karma_last = Some(now);
-                info!("crime: karma {change:+} for {why}, now {now}");
+                crate::__nvf_fast_log_info!("crime: karma {change:+} for {why}, now {now}");
                 // The player's tweak keeps karma quiet [design: docs/design/tweaks.md].
                 if change == 0.0 || tweaks.as_ref().is_some_and(|t| t.no_karma_messages) {
                     continue;
@@ -240,30 +243,21 @@ fn show_notes(
                 // (which index no SOUN, so the karma sound never played, #3095).
                 match sfx.as_deref().map(|x| x.sound_by_edid(sound)) {
                     Some(Some(s)) => {
-                        info!("crime: karma sound {sound}");
+                        crate::__nvf_fast_log_info!("crime: karma sound {sound}");
                         sounds.write(PlaySound { sound: s, at: None });
                     }
-                    Some(None) => warn!("crime: karma sound {sound} not found"),
+                    Some(None) => crate::__nvf_fast_log_warn!("crime: karma sound {sound} not found"),
                     None => {}
                 }
             }
-            Note::Crime { kind, victim, seen_by, hostile } => {
+            Note::Crime { kind, victim, seen_by, hostile, .. } => {
                 let e = stats.crimes.entry(kind).or_default();
                 e.0 += 1;
                 e.1 += u32::from(!seen_by.is_empty());
                 stats.turned += hostile.len();
-                if nvf_assets::data::oblivion_game() && !seen_by.is_empty() {
-                    let fine = match kind {
-                        Kind::Theft | Kind::Lock | Kind::Pickpocket => 25,
-                        Kind::Trespass => 5,
-                        Kind::Assault => 40,
-                        Kind::Murder => 1000,
-                    };
-                    g.oblivion_scripts.crime_gold = g.oblivion_scripts.crime_gold.saturating_add(fine);
-                }
                 let seen: Vec<String> = seen_by.iter().map(|&w| name(g, w)).collect();
                 let turned: Vec<String> = hostile.iter().map(|&w| name(g, w)).collect();
-                info!(
+                crate::__nvf_fast_log_info!(
                     "crime: {} against {}; seen by [{}]; turned on the player: [{}]",
                     kind.name(),
                     victim.map_or("nobody".into(), |v| name(g, v)),
@@ -273,27 +267,27 @@ fn show_notes(
             }
             Note::Warned { actor, level } => {
                 stats.warnings += 1;
-                info!("crime: {} warns the trespassing player (warning {level})", name(g, actor));
+                crate::__nvf_fast_log_info!("crime: {} warns the trespassing player (warning {level})", name(g, actor));
             }
             // A new title shows its box (`crate::reputation`).
-            Note::Infamy { reputation, before, after } => info!("crime: infamy with {} {before} -> {after}", crate::reputation::name(g, reputation)),
+            Note::Infamy { reputation, before, after } => crate::__nvf_fast_log_info!("crime: infamy with {} {before} -> {after}", crate::reputation::name(g, reputation)),
             Note::FactionEnemy { faction } => {
                 stats.faction_enemies += 1;
-                info!("crime: the player is now an enemy of {}", g.data.name(faction));
+                crate::__nvf_fast_log_info!("crime: the player is now an enemy of {}", g.data.name(faction));
             }
             // A crime's flag or cooldown ran out (`Game::expire_crimes`, #2467, #2498).
-            Note::FactionEnemyEnded { faction, days } => info!("crime: the player is no longer an enemy of {}: the last crime against it is {:.2} game hours old", g.data.name(faction), days * 24.0),
-            Note::CrimeEnemyEnded { actor, days } => info!("crime: {} no longer counts the player's crimes: the last is {days:.2} game days old", name(g, actor)),
+            Note::FactionEnemyEnded { faction, days } => crate::__nvf_fast_log_info!("crime: the player is no longer an enemy of {}: the last crime against it is {:.2} game hours old", g.data.name(faction), days * 24.0),
+            Note::CrimeEnemyEnded { actor, days } => crate::__nvf_fast_log_info!("crime: {} no longer counts the player's crimes: the last is {days:.2} game days old", name(g, actor)),
             Note::Trespassing { cell, owner, now } => {
                 let what = if now { "trespasses in" } else { "left" };
-                info!("crime: the player {what} {} (owned by {})", g.data.name(cell), g.data.name(owner));
+                crate::__nvf_fast_log_info!("crime: the player {what} {} (owned by {})", g.data.name(cell), g.data.name(owner));
             }
-            Note::TakeBack { actor, item } => info!("crime: {} tries to take {} back before attacking", name(g, actor), g.data.name(item)),
+            Note::TakeBack { actor, item } => crate::__nvf_fast_log_info!("crime: {} tries to take {} back before attacking", name(g, actor), g.data.name(item)),
             Note::TakeBackEnded { actor, given_back, attacked } => {
                 let how = if given_back { "the player gave the item up" } else if attacked { "it turned on the player" } else { "it can no longer try" };
-                info!("crime: {}'s take-back ended: {how}", name(g, actor));
+                crate::__nvf_fast_log_info!("crime: {}'s take-back ended: {how}", name(g, actor));
             }
-            Note::NoAlarm { door, cell } => info!("crime: the player came through {door}, a No Alarm door, into {}: no trespass alarm there", g.data.name(cell)),
+            Note::NoAlarm { door, cell } => crate::__nvf_fast_log_info!("crime: the player came through {door}, a No Alarm door, into {}: no trespass alarm there", g.data.name(cell)),
         }
     }
 }
@@ -309,7 +303,7 @@ fn summary(mut exit: MessageReader<AppExit>, stats: Res<CrimeStats>) {
         (Some(a), Some(b)) => format!("from {a} to {b}"),
         _ => "unchanged".into(),
     };
-    info!(
+    crate::__nvf_fast_log_info!(
         "crime summary: {} thefts ({} seen), {} owned locks opened ({} seen), {} trespasses, {} assaults, {} murders ({} seen); {} actors turned on the player, {} trespass warnings, {} factions made enemies; karma changed {} times, {karma}",
         theft.0, theft.1, lock.0, lock.1, trespass.0, assault.0, murder.0, murder.1, s.turned, s.warnings, s.faction_enemies, s.karma_changes
     );

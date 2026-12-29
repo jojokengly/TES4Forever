@@ -79,7 +79,7 @@ fn show_resurrections(
     waiting.retain(|&(id, since)| {
         let Some(_) = roots.iter().find(|r| r.1 .0 == id && !r.3 && !r.4) else { return time.elapsed_secs() - since < 30.0 };
         let package = rt.game.current_package(FormId(id)).map_or_else(|| "none".to_string(), |p| rt.game.data.name(p));
-        info!("resurrect: {} drawn standing again {:.1} s after, package {package}", FormId(id), time.elapsed_secs() - since);
+        crate::__nvf_fast_log_info!("resurrect: {} drawn standing again {:.1} s after, package {package}", FormId(id), time.elapsed_secs() - since);
         false
     });
     for res in rt.game.take_resurrections() {
@@ -87,7 +87,7 @@ fn show_resurrections(
         let name = rt.game.data.name(rt.game.world.placed.get(res.actor).map_or(res.actor, |p| p.base));
         let root = roots.iter().find(|r| r.1 .0 == id);
         if !res.regenerated {
-            info!("resurrect: {} ({name}) healed, alive already", res.actor);
+            crate::__nvf_fast_log_info!("resurrect: {} ({name}) healed, alive already", res.actor);
             continue;
         }
         if let Ok(mut rolls) = aw.rolls.lock() {
@@ -107,7 +107,7 @@ fn show_resurrections(
         }
         let flag = if res.animate { "1, the get-up not played" } else { "0" };
         let Some((e, _, parent, dying, corpse)) = root else {
-            info!("resurrect: {} ({name}) alive again (animate {flag}), not drawn: drawn alive when its cell is", res.actor);
+            crate::__nvf_fast_log_info!("resurrect: {} ({name}) alive again (animate {flag}), not drawn: drawn alive when its cell is", res.actor);
             continue;
         };
         let was = if corpse { "ragdoll" } else if dying { "death pose" } else { "body" };
@@ -115,7 +115,7 @@ fn show_resurrections(
         let (pos, rot) = state.unwrap_or_default();
         let at = format!("({:.0}, {:.0}, {:.0})", pos[0], pos[1], pos[2]);
         if residents.as_deref_mut().is_some_and(|r| r.redraw(&mut commands, id)) {
-            info!("resurrect: {} ({name}) alive again (animate {flag}): its {was} taken away, standing at {at}, rolls {}, {} of its own items made up again; its packages take it up", res.actor, res.rolls, res.restocked);
+            crate::__nvf_fast_log_info!("resurrect: {} ({name}) alive again (animate {flag}): its {was} taken away, standing at {at}, rolls {}, {} of its own items made up again; its packages take it up", res.actor, res.rolls, res.restocked);
             waiting.push((id, time.elapsed_secs()));
             continue;
         }
@@ -123,7 +123,7 @@ fn show_resurrections(
         let hidden = !rt.game.present(res.actor);
         let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
         let Some(drawn) = respawn(&mut commands, e, parent.parent(), id, (pos, rot), hidden, &aw, sim.as_deref().map(|s| &s.world), &world, &mut ctx, &transforms, &mut spawn_stats) else { continue };
-        info!("resurrect: {} ({name}) alive again (animate {flag}): its {was} taken away, {} at {at}, rolls {}, {} of its own items made up again", res.actor, if drawn { "spawned standing" } else { "could not be drawn" }, res.rolls, res.restocked);
+        crate::__nvf_fast_log_info!("resurrect: {} ({name}) alive again (animate {flag}): its {was} taken away, {} at {at}, rolls {}, {} of its own items made up again", res.actor, if drawn { "spawned standing" } else { "could not be drawn" }, res.rolls, res.restocked);
         if drawn {
             waiting.push((id, time.elapsed_secs()));
         }

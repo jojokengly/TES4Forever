@@ -94,7 +94,7 @@ impl Plugin for GpuOcclusionPlugin {
     fn build(&self, app: &mut App) {
         let on = wanted(self.read_ini);
         app.add_systems(Startup, move || {
-            info!("occlusion culling: {}", if on { "on for the main camera" } else { "off" })
+            crate::__nvf_fast_log_info!("occlusion culling: {}", if on { "on for the main camera" } else { "off" })
         });
         if on {
             app.add_systems(PostUpdate, (add_to_main_camera, keep_first_person_unculled));

@@ -145,7 +145,7 @@ pub(super) fn record_settings(world: &mut World) {
         .unwrap_or_default();
     let none = crate::settings::benchmark_rows_stored(&text) == 0;
     if none {
-        info!(
+        crate::__nvf_fast_log_info!(
             "benchmark: a fresh install's settings: {} holds none of the {} graphics and display rows: {}",
             file.map_or_else(
                 || "TES4Forever.ini (no engine home)".to_owned(),
@@ -161,7 +161,7 @@ pub(super) fn record_settings(world: &mut World) {
             listed.join(", ")
         );
     } else {
-        info!(
+        crate::__nvf_fast_log_info!(
             "benchmark: {} stored graphics and display rows: {}",
             rows.len(),
             listed.join(", ")
@@ -198,12 +198,12 @@ pub(super) fn apply_quality(world: &mut World) {
             .get_resource::<crate::quality::QualityPresets>()
             .map(|p| p.dir.display().to_string())
             .unwrap_or_default();
-        error!("benchmark: quality preset {label} not found in {dir}");
+        crate::__nvf_fast_log_error!("benchmark: quality preset {label} not found in {dir}");
         world.write_message(AppExit::error());
         return;
     };
     for key in &kept {
-        info!("benchmark: quality {label}: {key} kept from the command line");
+        crate::__nvf_fast_log_info!("benchmark: quality {label}: {key} kept from the command line");
     }
     let keys: Vec<&str> = world
         .resource::<crate::quality::QualityPresets>()
@@ -224,7 +224,7 @@ pub(super) fn apply_quality(world: &mut World) {
         .map(|(k, v)| (k.to_owned(), v))
         .collect();
     let listed: Vec<String> = rows.iter().map(|(k, v)| format!("{k}={v}")).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "benchmark: quality preset {label}: {} rows: {}",
         rows.len(),
         listed.join(", ")
@@ -549,7 +549,7 @@ fn nanos(span: Duration) -> u64 {
     u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn pose(t: &mut Transform, cam: &mut crate::fly::FlyCam, p: Waypoint) {
+pub(super) fn pose(t: &mut Transform, cam: &mut crate::fly::FlyCam, p: Waypoint) {
     t.translation = crate::world::game_to_bevy().transform_point(Vec3::new(p.x, p.y, p.z));
     cam.yaw = -p.yaw.to_radians();
     cam.pitch = p.pitch.to_radians();
@@ -608,7 +608,7 @@ pub(super) fn tick(
                     // The overlay as drawn over the measured frames (`overlay_shown`).
                     let conditions =
                         inputs.conditions(msaa.samples(), process, ordinal, counter.show)?;
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "benchmark {}: multisampling {}x, settings {}{}",
                         run.scene().id,
                         conditions.msaa_samples,
@@ -625,7 +625,7 @@ pub(super) fn tick(
                     run.conditions = Some(conditions);
                     let start = Instant::now();
                     run.warmup_s = (start - began).as_secs_f64();
-                    info!(
+                    crate::__nvf_fast_log_info!(
                         "benchmark {}: load {:.2} s, warmup {:.2} s",
                         run.scene().id,
                         run.load_s,
@@ -808,7 +808,7 @@ pub(super) fn enter_scene(
         run.next_scene(Instant::now(), reset.pipelines.frames());
         let index = run.index;
         let scene = run.scene().clone();
-        info!(
+        crate::__nvf_fast_log_info!(
             "benchmark: scene {} of {}: {}",
             index + 1,
             run.job.scenes.len(),
@@ -865,7 +865,7 @@ pub(super) fn enter_scene(
 /// benchmark's weather seed, so the weather rolls are the ones a fresh process makes.
 /// The look the start took from the command line and the plugin INIs is kept; the
 /// previous scene's clock and weather are not (`worldspace::carry_sky` would carry both).
-fn scene_sky(
+pub(super) fn scene_sky(
     world: &WorldData,
     old: &SkyState,
     scene: &Scene,

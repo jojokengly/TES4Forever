@@ -10,7 +10,7 @@ use fnv_game::oblivion_magic::{
 };
 use fnv_game::oblivion_rpg::{MasteryTier, OblivionAttribute, OblivionCharacterState, OblivionSkill};
 use fnv_game::oblivion_systems::{
-    release_player_from_jail, send_player_to_jail, CELL_IC_BASTION,
+    release_player_from_jail, send_player_to_jail,
 };
 use fnv_sim::forms::{BaseData, BaseForm, FormStore, Item, ItemKind};
 use fnv_sim::{FormId, RefTable, World as SimWorld};
@@ -30,7 +30,7 @@ use crate::world::{
     TORCH02_FORM_ID,
 };
 
-fn empty_oblivion_game_data() -> fnv_game::data::GameData {
+pub(crate) fn empty_oblivion_game_data() -> fnv_game::data::GameData {
     let lo = fnv_esm::LoadOrder::new(&[]).unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     let schema = fnv_esm::schema::Schema::load_dir(root.join("oblivion")).unwrap();
@@ -420,14 +420,23 @@ fn t259_b43_altars_and_guard_arrest_hold_external_modal_and_unlock_cursor() {
 fn t259_b44_jail_bed_release_clears_imprisonment_and_teleports_to_prison_exterior() {
     let data = empty_oblivion_game_data();
     let forms = FormStore::default();
-    let refs = RefTable::default();
+    let mut refs = RefTable::default();
+    let player = crate::test_fixtures::placed(FormId::PLAYER_REF.0, 7, 90);
+    refs.refs.insert(player.id, player);
+    for (id, cell) in [(201, 91), (202, 92)] {
+        let mut marker = crate::test_fixtures::placed(id, 4, cell);
+        marker.pos = [id as f32, 1., 2.];
+        refs.refs.insert(marker.id, marker);
+    }
+    refs.cell_world.insert(FormId(92), FormId(93));
     let world = SimWorld::new(&forms, &refs, Default::default());
     let mut game = fnv_game::Game::new(&data, world, Default::default());
     game.player.oblivion = Some(OblivionCharacterState::default());
 
     game.oblivion_scripts.crime_gold = 100;
-    game.oblivion_scripts.jail_cell_override = Some(CELL_IC_BASTION);
+    game.oblivion_scripts.jail_cell_override = Some(FormId(91));
     let _ = send_player_to_jail(&mut game, 42);
+    assert_eq!(game.world.peek(FormId::PLAYER_REF).unwrap().pos, [201., 1., 2.]);
     assert!(game.oblivion_scripts.player_in_jail);
 
     if let Some(obl) = game.player.oblivion.as_mut() {
@@ -443,6 +452,7 @@ fn t259_b44_jail_bed_release_clears_imprisonment_and_teleports_to_prison_exterio
         "player_in_jail must be cleared after serving sentence"
     );
     assert_eq!(game.oblivion_scripts.crime_gold, 0);
+    assert_eq!(game.world.peek(FormId::PLAYER_REF).unwrap().pos, [202., 1., 2.]);
     assert!(game.oblivion_scripts.jail_cell_override.is_none());
     let obl = game.player.oblivion.as_ref().unwrap();
     assert!(
@@ -756,7 +766,7 @@ fn t259_b56_disease_ataxia_drains_strength_agility_and_cure_disease_restores() {
         }],
     };
     let mut runtime = OblivionMagicRuntime {
-        data: Some(magic_data.clone()),
+        data: Some(std::sync::Arc::new(magic_data.clone())),
         ..Default::default()
     };
 

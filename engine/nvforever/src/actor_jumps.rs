@@ -154,14 +154,33 @@ struct JumpStats {
 }
 
 /// Actors with a character: in the air by their character.
-fn in_air(phys: Option<Res<PhysState>>, mut actors: Query<(&ActorRig, &mut Locomotion)>) {
-    let Some(phys) = phys else { return };
+fn in_air(
+    phys: Option<ResMut<PhysState>>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
+    mut actors: Query<(&ActorRig, &mut Locomotion)>,
+) {
+    let Some(mut phys) = phys else { return };
     for (rig, mut lo) in &mut actors {
-        let Some(b) = phys.npcs.get(&rig.reference) else { continue };
+        if let Some(h) = mount
+            .as_deref()
+            .filter(|h| h.mounted && h.mount_form_id == Some(rig.reference))
+        {
+            lo.in_air = h.airborne;
+            continue;
+        }
+        let Some(b) = phys.npcs.get(&rig.reference) else {
+            continue;
+        };
         let c = &b.ch;
         let off = !c.grounded && !c.swimming;
-        let air = off && (lo.jump.falling() || c.vertical_speed > RISING || c.ground_gap.is_none_or(|g| g > FALL_GAP));
-        lo.in_air = air;
+        let air = off
+            && (lo.jump.falling() || c.vertical_speed > RISING || c.ground_gap.is_none_or(|g| g > FALL_GAP));
+        let feet = c.feet;
+        let check = air
+            && c.vertical_speed <= RISING
+            && nvf_assets::data::oblivion_game()
+            && (rig.skel.by_name.contains_key("ActorParent") || rig.skel.by_name.contains_key("Bip02 Pelvis"));
+        lo.in_air = air && !(check && nvf_oblivion::locomotion::supported_gait(&mut phys, feet, rig.reference));
     }
 }
 
@@ -184,10 +203,10 @@ fn count(mut stats: ResMut<JumpStats>, actors: Query<(&ActorRig, &Locomotion)>) 
             }
             match lo.jump_clip() {
                 Some(c) if stats.logged.insert((rig.reference, landing)) => {
-                    info!("actor jumps: {:08X} {} on {}", rig.reference, if landing { "lands" } else { "is in the air" }, c.clip.name);
+                    crate::__nvf_fast_log_info!("actor jumps: {:08X} {} on {}", rig.reference, if landing { "lands" } else { "is in the air" }, c.clip.name);
                 }
                 None if stats.no_clips.insert(rig.reference) => {
-                    info!("actor jumps: {:08X} is in the air with no jump clips: it keeps its movement clip", rig.reference);
+                    crate::__nvf_fast_log_info!("actor jumps: {:08X} is in the air with no jump clips: it keeps its movement clip", rig.reference);
                 }
                 _ => {}
             }
@@ -197,7 +216,7 @@ fn count(mut stats: ResMut<JumpStats>, actors: Query<(&ActorRig, &Locomotion)>) 
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<JumpStats>) {
     if exit.read().next().is_some() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "actor jumps summary: {} falls drawn (the jump loop), {} landings drawn; {} actors in the air without jump clips",
             stats.falls,
             stats.landings,

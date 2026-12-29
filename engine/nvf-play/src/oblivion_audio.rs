@@ -33,7 +33,7 @@ impl OblivionAudioCatalog {
         self.loaded = true;
         self.creatures = CreatureSoundCatalog::from_load_order(lo);
         self.cell_music = OblivionCellMusicMap::from_load_order(lo);
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion audio: loaded CreatureSoundCatalog ({} creatures, {} sounds, max_cscr_hops={MAX_CSCR_HOPS}), OblivionCellMusicMap ({} cells with XCMT), {} UI SFX cues ({} verified BSA WAVs), {} verified music tracks",
             self.creatures.creatures.len(),
             self.creatures.sounds.len(),

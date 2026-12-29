@@ -2020,7 +2020,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
         }
         let places = tab_places(ui, &w.tabs);
         if w.places_told.as_ref() != Some(&places) {
-            info!("tiles: {MAP_MENU} tabs stand: {places}");
+            crate::__nvf_fast_log_info!("tiles: {MAP_MENU} tabs stand: {places}");
             w.places_told = Some(places);
         }
         w.counted = match usable(ui, menu, w, s.tab, &pieces) {
@@ -2032,7 +2032,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
         };
         if let Some(missed) = w.counted.missed.clone() {
             if w.fallbacks.insert(told_once(&missed)) {
-                warn!("{MAP_MENU}: {missed}");
+                crate::__nvf_fast_log_warn!("{MAP_MENU}: {missed}");
             }
         }
         tiles.pieces = pieces;
@@ -2041,7 +2041,7 @@ pub(crate) fn page(ui: &mut Ui, new: Option<Shown>, late: bool, tiles: &mut MapT
         if std::mem::take(&mut w.tell) {
             let line = describe(w);
             if w.told_line.as_ref() != Some(&line) {
-                info!("{line}");
+                crate::__nvf_fast_log_info!("{line}");
                 w.told_line = Some(line);
             }
         }
@@ -2160,7 +2160,7 @@ pub(crate) fn give_outline(switch: Option<Res<TileMenus>>, pip: Option<Res<PipBo
     let outline = m.world.as_ref().and_then(|w| w.outline.as_ref());
     let tiles = tiles.bypass_change_detection();
     if sync_outline(&mut images, outline, &mut tiles.local_image) {
-        info!("tiles: {MAP_MENU} local map picture {}", outline.map_or_else(|| "taken away".to_string(), |o| format!("given, {} x {} texels", o.1.x, o.1.y)));
+        crate::__nvf_fast_log_info!("tiles: {MAP_MENU} local map picture {}", outline.map_or_else(|| "taken away".to_string(), |o| format!("given, {} x {} texels", o.1.x, o.1.y)));
     }
 }
 
@@ -2285,7 +2285,7 @@ pub(crate) fn write(mut p: MapPage) {
 /// every reader of this frame shares.
 pub(crate) fn settle(mut p: MapPage) {
     if cut_over(p.switch.as_deref().copied().unwrap_or_default(), p.tiles.cut_until, p.time.elapsed_secs()) {
-        info!("test aid: {CUT_AID} over");
+        crate::__nvf_fast_log_info!("test aid: {CUT_AID} over");
         p.tiles.cut = None;
         p.tiles.cut_until = None;
         p.tiles.written.checked.clear();
@@ -2308,7 +2308,7 @@ pub(crate) fn settle(mut p: MapPage) {
             w.failed(tried, tree);
             let line = format!("{MAP_MENU} drawn by hand: {reason}");
             if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) && !nvf_assets::data::oblivion_game() {
-                warn!("{line}");
+                crate::__nvf_fast_log_warn!("{line}");
             }
             let state = (w.failing >= FAILING_PASSES).then(|| Err(reason.clone()));
             w.reason = reason;
@@ -2332,15 +2332,15 @@ pub(crate) fn settle(mut p: MapPage) {
         (None, _) => Drew::Moving,
     };
     if let Some((tab, [tiles, failed, unprepared, moving])) = p.tiles.frames.step(counted, drew) {
-        info!("tiles: {MAP_MENU} {} frames: {tiles} from tiles, {failed} by hand after a failed pass, {unprepared} by hand with nothing prepared, {moving} by hand as the Pip-Boy came up or went down", tab_name(tab));
+        crate::__nvf_fast_log_info!("tiles: {MAP_MENU} {} frames: {tiles} from tiles, {failed} by hand after a failed pass, {unprepared} by hand with nothing prepared, {moving} by hand as the Pip-Boy came up or went down", tab_name(tab));
     }
     // One line a change of the page's draw state, on DATA (smoke reads these).
     if let Some(state) = state.filter(|_| on_data) {
         let now = Some((tab, state.clone()));
         if p.tiles.told != now {
             match &state {
-                Ok(()) => info!("tiles: {MAP_MENU} draws {} from tiles", tab_name(tab)),
-                Err(reason) => info!("tiles: {MAP_MENU} leaves {} hand-built: {reason}", tab_name(tab)),
+                Ok(()) => crate::__nvf_fast_log_info!("tiles: {MAP_MENU} draws {} from tiles", tab_name(tab)),
+                Err(reason) => crate::__nvf_fast_log_info!("tiles: {MAP_MENU} leaves {} hand-built: {reason}", tab_name(tab)),
             }
             p.tiles.told = now;
         }
@@ -2472,9 +2472,9 @@ fn rebuild_menu(game: &mut fnv_game::Game<'_>) {
     match game.ui_tree.load_menu(files, path) {
         Ok(_) => {
             game.ui_tree.update();
-            info!("test aid: {MAP_MENU} built again from {path}");
+            crate::__nvf_fast_log_info!("test aid: {MAP_MENU} built again from {path}");
         }
-        Err(e) => warn!("test aid: {MAP_MENU} not built again: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("test aid: {MAP_MENU} not built again: {e}"),
     }
 }
 
@@ -2617,7 +2617,7 @@ pub(crate) fn feed(mut script: ResMut<ScriptState>, switch: Res<TileMenus>, from
     let mut row_acted = false;
     let mut pressed_marker = false;
     for (tile, by_pointer) in clicks {
-        info!("tiles: {MAP_MENU} {tile:?} on its tiles");
+        crate::__nvf_fast_log_info!("tiles: {MAP_MENU} {tile:?} on its tiles");
         match tile {
             DataTile::Row(i) => {
                 let Some(act) = row_act(&tiles.written, tab, i, RowAct::Use).filter(|_| !row_acted) else { continue };

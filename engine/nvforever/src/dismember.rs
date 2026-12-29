@@ -442,7 +442,7 @@ fn apply_skins(
     // A redrawn shape given another mesh since (`CutMesh`): its actor is drawn again.
     for (_, r, _, mesh, cut, _) in &shapes {
         if cut.is_some_and(|c| c.0 != mesh.0.id()) && respawned.insert(r.0) {
-            info!("dismember: {:08X}'s shape was given its whole mesh back: drawn without its gone parts again", r.0);
+            crate::__nvf_fast_log_info!("dismember: {:08X}'s shape was given its whole mesh back: drawn without its gone parts again", r.0);
         }
     }
     let mut todo = Vec::new();
@@ -529,14 +529,14 @@ fn apply_skins(
             // #8177: the new meshes wait for the GPU behind the frame's other uploads (the
             // gore's models and textures); marked again over the next frames so that the
             // body is drawn once they are there.
-            info!("dismember: {:08X}: {watched} shapes given new meshes under the GPU upload limit: watched until they are drawn", rig.reference);
+            crate::__nvf_fast_log_info!("dismember: {:08X}: {watched} shapes given new meshes under the GPU upload limit: watched until they are drawn", rig.reference);
         }
         if cut.0 > 0 {
             let undrawn = if cut.2 > 0 { format!(", {} triangles of shapes without partitions of a severed part not drawn", cut.2) } else { String::new() };
-            info!("dismember: {:08X} cut apart for severed {:?}: {} shapes, {} triangles leave with the pieces{undrawn}", rig.reference, severed.iter().collect::<Vec<_>>(), cut.0, cut.1);
+            crate::__nvf_fast_log_info!("dismember: {:08X} cut apart for severed {:?}: {} shapes, {} triangles leave with the pieces{undrawn}", rig.reference, severed.iter().collect::<Vec<_>>(), cut.0, cut.1);
         }
         gore.shapes_redrawn += redrawn;
-        debug!("dismember: {:08X} drawn without {:?}, with stumps for {:?}: {redrawn} shapes", rig.reference, exploded, severed);
+        crate::__nvf_fast_log_debug!("dismember: {:08X} drawn without {:?}, with stumps for {:?}: {redrawn} shapes", rig.reference, exploded, severed);
         gore.applied.insert(rig.reference, gone);
     }
 }
@@ -563,7 +563,7 @@ fn cut_ragdolls(script: Option<Res<ScriptState>>, combat: Res<Combat>, corpses: 
             let n = phys.world.cut_ragdoll(rig.reference, &bodies);
             if n > 0 {
                 gore.joints_cut += n as u32;
-                info!("dismember: {:08X} part at location {location} cut from its ragdoll ({n} joint(s))", rig.reference);
+                crate::__nvf_fast_log_info!("dismember: {:08X} part at location {location} cut from its ragdoll ({n} joint(s))", rig.reference);
             }
         }
     }
@@ -716,7 +716,7 @@ fn throw_gore(
             commands.entity(ent).despawn();
         }
         let what = if e.exploded { "exploded" } else { "severed" };
-        info!(
+        crate::__nvf_fast_log_info!(
             "dismember: gore for {:08X} {} {what}: {thrown} pieces{}{} at ({:.0}, {:.0}, {:.0}); the pieces start within {farthest:.0} units of {} at ({:.0}, {:.0}, {:.0}){}",
             e.form_id,
             part.name.as_deref().unwrap_or("part"),
@@ -844,7 +844,7 @@ fn throw_object_debris(
             commands.entity(ent).despawn();
         }
         let who = if d.outlives { "turret death" } else { "destroyed" };
-        info!("{who}: {} throws {thrown} debris pieces of {} (within {farthest:.0} units of ({:.0}, {:.0}, {:.0}))", d.reference, d.debris, at.x, at.y, at.z);
+        crate::__nvf_fast_log_info!("{who}: {} throws {thrown} debris pieces of {} (within {farthest:.0} units of ({:.0}, {:.0}, {:.0}))", d.reference, d.debris, at.x, at.y, at.z);
     }
 }
 
@@ -930,7 +930,7 @@ fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece
         // pieces at rest 7,000 to 700,000 units from the corpse).
         let at = s.translation;
         if let Some(why) = lost_piece(phys.ready_at(at), phys.terrain_z(at[0], at[1]), at[2]) {
-            info!("dismember: gore piece {} of {:08X} {why} at ({:.0}, {:.0}, {:.0}): removed", p.id, p.actor, at[0], at[1], at[2]);
+            crate::__nvf_fast_log_info!("dismember: gore piece {} of {:08X} {why} at ({:.0}, {:.0}, {:.0}): removed", p.id, p.actor, at[0], at[1], at[2]);
             gore.lost += 1;
             if !p.settled {
                 if let Some(entry) = gore.landed.get_mut(&p.actor) {
@@ -963,8 +963,8 @@ fn move_pieces(mut commands: Commands, mut pieces: Query<(Entity, &mut GorePiece
             let flown = own.iter().map(|o| o.0).fold(0.0f32, f32::max);
             let travel = own.iter().map(|o| o.1).fold(0.0f32, f32::max);
             let lowest = own.iter().map(|o| o.2.z).fold(f32::INFINITY, f32::min);
-            info!("dismember: gore of {:08X}: pieces flew up to {flown:.0} units from their start; the corpse lies up to {travel:.0} units from where they started; lowest piece at z {lowest:.0}", p.actor);
-            info!(
+            crate::__nvf_fast_log_info!("dismember: gore of {:08X}: pieces flew up to {flown:.0} units from their start; the corpse lies up to {travel:.0} units from where they started; lowest piece at z {lowest:.0}", p.actor);
+            crate::__nvf_fast_log_info!(
                 "dismember: gore of {:08X} at rest: {} pieces lie {:.0} to {:.0} units from the corpse's trunk (median {:.0}) at ({:.0}, {:.0}, {:.0})",
                 p.actor,
                 d.len(),
@@ -1000,7 +1000,7 @@ fn lost_piece(loaded: bool, terrain: Option<f32>, z: f32) -> Option<&'static str
 
 fn report(mut exit: MessageReader<AppExit>, gore: Res<Gore>) {
     if exit.read().next().is_some() && (gore.thrown > 0 || gore.shapes_redrawn > 0) {
-        info!("dismember summary: {} shapes redrawn, {} ragdoll joints cut, {} gore pieces thrown, {} lost (out of the loaded cells or through the ground), {} still out", gore.shapes_redrawn, gore.joints_cut, gore.thrown, gore.lost, gore.pieces.len());
+        crate::__nvf_fast_log_info!("dismember summary: {} shapes redrawn, {} ragdoll joints cut, {} gore pieces thrown, {} lost (out of the loaded cells or through the ground), {} still out", gore.shapes_redrawn, gore.joints_cut, gore.thrown, gore.lost, gore.pieces.len());
     }
 }
 

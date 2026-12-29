@@ -132,7 +132,7 @@ fn take(
     if let Some(h) = rt.game.sup.pin_health.take() {
         if let Some(s) = lockpick.as_deref_mut().and_then(|l| l.0.as_mut()) {
             s.game.health = h;
-            info!("sup: the bobby pin's health set to {h}");
+            crate::__nvf_fast_log_info!("sup: the bobby pin's health set to {h}");
         }
     }
 }

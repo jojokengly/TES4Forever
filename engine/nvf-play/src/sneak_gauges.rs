@@ -204,7 +204,7 @@ fn draw(
     if *vis != want {
         *vis = want;
         if show {
-            info!("sneak gauges shown: light {:.0}, noise {:.0}", gauges.light, gauges.noise);
+            crate::__nvf_fast_log_info!("sneak gauges shown: light {:.0}, noise {:.0}", gauges.light, gauges.noise);
         }
     }
     if !show {
@@ -217,7 +217,7 @@ fn draw(
     g.cover_shown = SneakGauges::step_cover(g.cover_shown, g.cover, dt);
     let mark = SneakGauges::cover_segment(g.cover_shown);
     if mark != was {
-        debug!("sneak gauges: cover mark {} (cover {:.0}, noise {:.0})", mark.map_or("off".to_string(), |k| format!("on segment {}", k + 1)), g.cover, g.noise);
+        crate::__nvf_fast_log_debug!("sneak gauges: cover mark {} (cover {:.0}, noise {:.0})", mark.map_or("off".to_string(), |k| format!("on segment {}", k + 1)), g.cover, g.noise);
     }
     if mark.is_some() {
         g.cover_secs += dt;
@@ -254,7 +254,7 @@ fn report(mut exit: MessageReader<AppExit>, gauges: Res<SneakGauges>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "sneak gauges summary: on {}, shown {:.1} s, most light {:.0}, most noise {:.0}, cover mark {:.1} s",
         gauges.on, gauges.secs, gauges.most[0], gauges.most[1], gauges.cover_secs
     );

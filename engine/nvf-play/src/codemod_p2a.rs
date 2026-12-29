@@ -738,7 +738,7 @@ fn drive_codemod_audio(
                             state.sounds_started += 1;
                         }
                         Err(err) => {
-                            warn!("codemod[{}]: play-sound-2d failed: {err}", owner.mod_id);
+                            crate::__nvf_fast_log_warn!("codemod[{}]: play-sound-2d failed: {err}", owner.mod_id);
                             bridge.report_finished_handle(owner, token);
                         }
                     }
@@ -879,7 +879,7 @@ fn drive_codemod_audio(
                             state.sounds_started += 1;
                         }
                         Err(err) => {
-                            warn!("codemod[{}]: play-sound-3d failed: {err}", owner.mod_id);
+                            crate::__nvf_fast_log_warn!("codemod[{}]: play-sound-3d failed: {err}", owner.mod_id);
                             bridge.report_finished_handle(owner, token);
                         }
                     }
@@ -1031,7 +1031,7 @@ fn drive_codemod_audio(
                             state.sounds_started += 1;
                         }
                         Err(err) => {
-                            warn!("codemod[{}]: attach-sound-to-ref failed: {err}", owner.mod_id);
+                            crate::__nvf_fast_log_warn!("codemod[{}]: attach-sound-to-ref failed: {err}", owner.mod_id);
                             bridge.report_finished_handle(owner, token);
                         }
                     }
@@ -1158,7 +1158,7 @@ fn drive_codemod_audio(
                 match bevy::tasks::futures::check_ready(task) {
                     Some(Ok(track)) => *driver = VoiceDriver::Playing(track),
                     Some(Err(e)) => {
-                        warn!("voice: {e}");
+                        crate::__nvf_fast_log_warn!("voice: {e}");
                         audio_out::stop_sound(&mut commands, live.entity, StopReason::Script);
                         finished.push(key.clone());
                         continue;
@@ -1278,7 +1278,7 @@ fn drive_codemod_audio(
                         });
                         state.music_switches += 1;
                     } else {
-                        warn!(
+                        crate::__nvf_fast_log_warn!(
                             "codemod[{}]: music layer {:?} could not be decoded",
                             owner.mod_id,
                             name.as_str()
@@ -1286,7 +1286,7 @@ fn drive_codemod_audio(
                     }
                 }
                 Err(err) => {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "codemod[{}]: music layer {:?} load failed: {err}",
                         owner.mod_id,
                         name.as_str()

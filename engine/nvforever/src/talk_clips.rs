@@ -149,7 +149,7 @@ fn attach(mut commands: Commands, fresh: Query<Fresh, Unseen>, mut folders: ResM
                     if let Some(c) = &c {
                         let mut shapes: Vec<String> = c.materials.iter().map(|m| m.shape.to_ascii_lowercase()).collect();
                         shapes.dedup();
-                        info!("talk clip: {path} ({}, {:.2} s): {} material tracks on {}; {} bone tracks", c.name, c.length(), c.materials.len(), if shapes.is_empty() { "none".to_string() } else { shapes.join(", ") }, c.tracks.len());
+                        crate::__nvf_fast_log_info!("talk clip: {path} ({}, {:.2} s): {} material tracks on {}; {} bone tracks", c.name, c.length(), c.materials.len(), if shapes.is_empty() { "none".to_string() } else { shapes.join(", ") }, c.tracks.len());
                     }
                     c
                 })
@@ -176,7 +176,7 @@ fn levels(real: Res<Time<Real>>, voice: Res<VoiceState>, script: Option<Res<nvf_
         if !same {
             if let Some(l) = tc.line.take() {
                 let mean = if l.frames > 0 { l.sum / l.frames as f32 } else { 0.0 };
-                info!("talk clip: {} line over: {} frames, level mean {mean:.2}, peak {:.2}", name(rig.reference), l.frames, l.peak);
+                crate::__nvf_fast_log_info!("talk clip: {} line over: {} frames, level mean {mean:.2}, peak {:.2}", name(rig.reference), l.frames, l.peak);
             }
             if let Some((path, started_at, _)) = &said {
                 let lip_path = fnv_voice::lip::lip_path(path);
@@ -186,7 +186,7 @@ fn levels(real: Res<Time<Real>>, voice: Res<VoiceState>, script: Option<Res<nvf_
                 if !stats.speakers.contains(&rig.reference) {
                     stats.speakers.push(rig.reference);
                 }
-                info!(
+                crate::__nvf_fast_log_info!(
                     "talk clip: {} says {path}: {} from its .lip{}",
                     name(rig.reference),
                     tc.clip.clip.name,
@@ -215,7 +215,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<TalkStats>) {
     if exit.read().next().is_none() {
         return;
     }
-    info!("talk clip summary: {} lines by {} speakers with a Talking sequence, {} without a .lip", stats.lines, stats.speakers.len(), stats.without_lip);
+    crate::__nvf_fast_log_info!("talk clip summary: {} lines by {} speakers with a Talking sequence, {} without a .lip", stats.lines, stats.speakers.len(), stats.without_lip);
 }
 
 #[cfg(test)]

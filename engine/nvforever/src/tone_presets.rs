@@ -1339,7 +1339,7 @@ pub fn unknown_keys(table: &toml::Table) -> Vec<String> {
 /// Log a preset file's unknown keys and tables, one line per file load (the file loads).
 fn warn_unknown_keys(path: &Path, unknown: &[String]) {
     if !unknown.is_empty() {
-        warn!(
+        crate::__nvf_fast_log_warn!(
             "tonemapping presets: {} has keys this build does not read, ignored (a typo, or made for a newer build): {}",
             path.display(),
             unknown.join(", ")
@@ -2105,7 +2105,7 @@ impl TonePresets {
     pub fn pick(&mut self, name: &str) -> bool {
         let Some(found) = self.find_ref(name).map(|p| p.name.clone()) else { return false };
         if self.is_dirty() {
-            info!("tonemapping presets: unsaved edits of {} dropped", self.active);
+            crate::__nvf_fast_log_info!("tonemapping presets: unsaved edits of {} dropped", self.active);
         }
         self.draft = None;
         self.active = found;
@@ -2208,10 +2208,10 @@ impl Plugin for TonePresetsPlugin {
             seed_test_preset(&dir);
             let loaded = read_dir_with_sources(&dir);
             for (path, why) in &loaded.bad {
-                warn!("tonemapping presets: {} left out: {why}", path.display());
+                crate::__nvf_fast_log_warn!("tonemapping presets: {} left out: {why}", path.display());
             }
             if !loaded.presets.is_empty() {
-                info!("tonemapping presets: {} in {}", loaded.presets.len(), dir.display());
+                crate::__nvf_fast_log_info!("tonemapping presets: {} in {}", loaded.presets.len(), dir.display());
             }
             state.presets = loaded.presets;
             state.sources = loaded.sources;
@@ -2247,7 +2247,7 @@ impl Plugin for TonePresetsPlugin {
                 load: |w, text| {
                     let Some(mut s) = w.get_resource_mut::<TonePresets>() else { return false };
                     if !s.pick(text.trim()) {
-                        info!("tonemapping presets: {} is not in the folder; Default", text.trim());
+                        crate::__nvf_fast_log_info!("tonemapping presets: {} is not in the folder; Default", text.trim());
                         s.active = DEFAULT_NAME.into();
                         s.bypassed = false;
                     }
@@ -2277,7 +2277,7 @@ fn seed_test_preset(dir: &Path) {
         return;
     }
     if !explicit_home(std::env::var_os("TES4FOREVER_HOME")) {
-        warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty TES4FOREVER_HOME; nothing written");
+        crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TONE_PRESET: needs an explicit, non-empty TES4FOREVER_HOME; nothing written");
         return;
     }
     if mode == Some("3") {
@@ -2297,7 +2297,7 @@ LUT_3D_SIZE 2
 ";
         let cube_path = dir.join(TEST_LUT_FILE);
         if let Err(e) = std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&cube_path, cube)) {
-            warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", cube_path.display());
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", cube_path.display());
             return;
         }
     }
@@ -2399,8 +2399,8 @@ LUT_3D_SIZE 2
     };
     let path = dir.join(filename);
     match std::fs::create_dir_all(dir).and_then(|_| std::fs::write(&path, preset.to_toml())) {
-        Ok(()) => info!("NVF_PLAY_TEST_TONE_PRESET: wrote {}", path.display()),
-        Err(e) => warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", path.display()),
+        Ok(()) => crate::__nvf_fast_log_info!("NVF_PLAY_TEST_TONE_PRESET: wrote {}", path.display()),
+        Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TONE_PRESET: {}: {e}", path.display()),
     }
 }
 
@@ -2432,10 +2432,10 @@ fn toggle_visual_preset(
     }
     let Some((name, bypassed)) = state.toggle_bypass() else { return };
     let text = if bypassed {
-        info!("tonemapping presets: {name} bypassed (showing Default)");
+        crate::__nvf_fast_log_info!("tonemapping presets: {name} bypassed (showing Default)");
         format!("Visual preset bypassed (Default; was {name})")
     } else {
-        info!("tonemapping presets: {name} restored");
+        crate::__nvf_fast_log_info!("tonemapping presets: {name} restored");
         format!("Visual preset: {name}")
     };
     if let Some(m) = messages.as_mut() {
@@ -2468,7 +2468,7 @@ fn watch_active_preset(
         ReloadOutcome::Unchanged => {}
         ReloadOutcome::Reloaded { name, path } => {
             state.set_changed();
-            info!("tonemapping presets: reloaded {name} from {}", path.display());
+            crate::__nvf_fast_log_info!("tonemapping presets: reloaded {name} from {}", path.display());
             if let Some(m) = messages.as_mut() {
                 m.push(nvf_play::script_events::Note {
                     text: format!("Visual preset reloaded: {name}"),
@@ -2478,7 +2478,7 @@ fn watch_active_preset(
             }
         }
         ReloadOutcome::Failed { path, error } => {
-            warn!("tonemapping presets: reload of {} failed (keeping previous): {error}", path.display());
+            crate::__nvf_fast_log_warn!("tonemapping presets: reload of {} failed (keeping previous): {error}", path.display());
         }
     }
 }
@@ -2530,7 +2530,7 @@ pub(crate) fn apply_preset(
         // Not each change of the editor's draft (a dragged slider changes it every frame);
         // the editor logs its own lines.
         if !shown && state.draft.is_none() {
-            info!("tonemapping presets: {}", preset.log_summary(linear));
+            crate::__nvf_fast_log_info!("tonemapping presets: {}", preset.log_summary(linear));
         }
         shown = true;
     }

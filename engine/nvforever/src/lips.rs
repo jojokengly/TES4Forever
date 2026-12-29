@@ -625,7 +625,7 @@ impl LipState {
                 match Tri::parse(&bytes) {
                     Ok(t) => Some(Arc::new(t)),
                     Err(e) => {
-                        warn!("lip: {path}: {e}");
+                        crate::__nvf_fast_log_warn!("lip: {path}: {e}");
                         None
                     }
                 }
@@ -761,7 +761,7 @@ fn asked(m: &FaceMorphs, unknown: &mut HashSet<&'static str>) -> Vec<(usize, f32
             Some(s) if (HEAD_PITCH..=HEAD_YAW).contains(&s) => out.push((s, w.clamp(-1.0, 1.0))),
             _ => {
                 if unknown.insert(label) {
-                    warn!("face: no morph slot for the label {label:?} (FaceMorphs); left out");
+                    crate::__nvf_fast_log_warn!("face: no morph slot for the label {label:?} (FaceMorphs); left out");
                 }
             }
         }
@@ -803,7 +803,7 @@ fn drive(
                 continue;
             }
             if let Some((shapes, morphs)) = ensure_face(st, &mut commands, root, actor, rig, &world, &data, &mut meshes, clock) {
-                info!("lip test: holding the given weights on {shapes} shapes ({morphs} morphs) of an actor");
+                crate::__nvf_fast_log_info!("lip test: holding the given weights on {shapes} shapes ({morphs} morphs) of an actor");
             }
             if let Some(f) = st.faces.get_mut(&actor.reference) {
                 f.held = Some(w);
@@ -852,7 +852,7 @@ fn drive(
                 match ol.resolve_lip_bytes_for_path(bank, path, pw.0.lo) {
                     Some((resolved, bytes, used_fb)) => {
                         if used_fb {
-                            info!("lip: Oblivion RACE.VNAM fallback {lip_path} -> {resolved} (speaker {who})");
+                            crate::__nvf_fast_log_info!("lip: Oblivion RACE.VNAM fallback {lip_path} -> {resolved} (speaker {who})");
                         }
                         (resolved, Some(bytes))
                     }
@@ -869,12 +869,12 @@ fn drive(
             Some(Ok(l)) => Arc::new(l),
             Some(Err(e)) => {
                 st.skipped += 1;
-                info!("lip: skipped {lip_path}: {e}");
+                crate::__nvf_fast_log_info!("lip: skipped {lip_path}: {e}");
                 continue;
             }
             None => {
                 st.skipped += 1;
-                info!("lip: skipped {lip_path}: no such file (speaker {who})");
+                crate::__nvf_fast_log_info!("lip: skipped {lip_path}: no such file (speaker {who})");
                 continue;
             }
         };
@@ -887,15 +887,15 @@ fn drive(
                 continue;
             }
             st.skipped += 1;
-            info!("lip: skipped {lip_path}: speaker {who} has no face rig here (a creature, a robot, an activator, or not drawn)");
+            crate::__nvf_fast_log_info!("lip: skipped {lip_path}: speaker {who} has no face rig here (a creature, a robot, an activator, or not drawn)");
             continue;
         };
         if let Some((_, _, since)) = st.unrigged.remove(speaker) {
-            info!("lip: speaker {who} drawn {:.2} s after its response started: its face follows {lip_path} from there", now - since);
+            crate::__nvf_fast_log_info!("lip: speaker {who} drawn {:.2} s after its response started: its face follows {lip_path} from there", now - since);
         }
         let Some((shapes, morphs)) = ensure_face(st, &mut commands, root, actor, rig, &world, &data, &mut meshes, clock) else {
             st.skipped += 1;
-            info!("lip: skipped {lip_path}: speaker {who} has no shape with morphs");
+            crate::__nvf_fast_log_info!("lip: skipped {lip_path}: speaker {who} has no shape with morphs");
             continue;
         };
         st.animated += 1;
@@ -916,7 +916,7 @@ fn drive(
             (Some(b), Some((s, _))) if b.emotion.is_some_and(|(bs, _)| bs == s) => b.emotion_share(now),
             _ => 0.0,
         };
-        info!(
+        crate::__nvf_fast_log_info!(
             "lip: animating {lip_path} ({} tracks, {} applied; {} frames, {:.2} s from {:.2} s) speaker {who}: {shapes} shapes, {morphs} morphs; head turn {}{}",
             tracks.len(),
             tracks.iter().filter(|&&c| driven(c) || (HEAD_PITCH..=HEAD_YAW).contains(&c)).count(),
@@ -947,7 +947,7 @@ fn drive(
             sp.released_at = Some(now);
             if st.enabled && now < sp.ends_at - CUT_SECONDS {
                 st.cut += 1;
-                info!("lip: cut {} {:.2} s into its {:.2} s (the response was skipped or its speaker interrupted)", sp.path, now - sp.started_at - sp.held_secs, sp.ends_at - sp.started_at - sp.held_secs);
+                crate::__nvf_fast_log_info!("lip: cut {} {:.2} s into its {:.2} s (the response was skipped or its speaker interrupted)", sp.path, now - sp.started_at - sp.held_secs, sp.ends_at - sp.started_at - sp.held_secs);
             }
         }
         if sp.released_at.is_some() && sp.ease(now) <= 0.0 {
@@ -991,7 +991,7 @@ fn drive(
             }
             if near.abs_diff(st.logged_near) >= 5 {
                 st.logged_near = near;
-                info!("face idle: {near} faces near the camera");
+                crate::__nvf_fast_log_info!("face idle: {near} faces near the camera");
             }
         }
     }
@@ -1076,7 +1076,7 @@ fn drive(
             if st.asked_shown.insert(reference) {
                 let carried = |s: usize| face.shapes.iter().any(|m| m.morphs.iter().any(|(ms, _)| *ms == s));
                 let names: Vec<String> = list.iter().map(|&(s, x)| format!("{} {x:.2}{}", slot_name(s), if carried(s) { "" } else { " (no morph)" })).collect();
-                info!("face: {reference:08X} shows asked morphs: {}", names.join(", "));
+                crate::__nvf_fast_log_info!("face: {reference:08X} shows asked morphs: {}", names.join(", "));
             }
             let mut head: Weights = [0.0; SLOTS];
             for (s, x) in list {
@@ -1182,7 +1182,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<LipState>) {
     }
     let st = &*state;
     let emotions: Vec<String> = st.emotions.iter().map(|(k, v)| format!("{k} {v}")).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "lip summary: {} responses animated, {} skipped, {} cut; head turned on {} (largest {:.1}°, lost on {} of {} frames); emotions shown on {} ({})",
         st.animated,
         st.skipped,
@@ -1197,7 +1197,7 @@ fn report(mut exit: MessageReader<AppExit>, state: Res<LipState>) {
     if st.idle && st.enabled {
         let blinks = st.blinks + st.faces.values().map(|f| u64::from(f.idle.blinks)).sum::<u64>();
         let glances = st.glances + st.faces.values().map(|f| u64::from(f.idle.glances)).sum::<u64>();
-        info!(
+        crate::__nvf_fast_log_info!(
             "face idle summary: {} actors had an idle face; {blinks} blinks, {glances} glances, eyes followed a head-tracking target on {} of them",
             st.idle_actors.len(),
             st.followed.len()
@@ -1274,7 +1274,7 @@ fn mfg(mut commands: Commands, script: Option<Res<nvf_play::script::ScriptState>
         }
         if want != before {
             let list: Vec<String> = want.iter().map(|(l, v)| format!("{l} {v:.0}")).collect();
-            info!("face: {:08X} MFG {}", rig.reference, if list.is_empty() { "reset".to_string() } else { list.join(", ") });
+            crate::__nvf_fast_log_info!("face: {:08X} MFG {}", rig.reference, if list.is_empty() { "reset".to_string() } else { list.join(", ") });
         }
         if !want.is_empty() {
             shown.insert(e, want);
@@ -1295,7 +1295,7 @@ fn face_test(mut commands: Commands, test: Res<FaceTest>, new: Query<(Entity, &A
             m.set(label, w);
         }
         let shown: Vec<String> = test.0.iter().map(|&(l, _)| format!("{l} {:.2}", m.get(l))).collect();
-        info!("face test: {:08X} asks for {}", actor.reference, shown.join(", "));
+        crate::__nvf_fast_log_info!("face test: {:08X} asks for {}", actor.reference, shown.join(", "));
         commands.entity(e).insert(m);
     }
 }
@@ -1311,7 +1311,7 @@ impl Plugin for LipsPlugin {
         let hold = std::env::var("NVF_LIP_TEST_HOLD").ok().and_then(|v| match parse_hold(&v) {
             Ok(w) => Some(w),
             Err(e) => {
-                warn!("NVF_LIP_TEST_HOLD: {e}");
+                crate::__nvf_fast_log_warn!("NVF_LIP_TEST_HOLD: {e}");
                 None
             }
         });
@@ -1336,13 +1336,13 @@ impl Plugin for LipsPlugin {
             Ok(Ok(m)) => {
                 app.insert_resource(FaceTest(m)).add_systems(Update, face_test.before(drive));
             }
-            Ok(Err(e)) => warn!("NVF_FACE_TEST_MORPHS: {e}"),
+            Ok(Err(e)) => crate::__nvf_fast_log_warn!("NVF_FACE_TEST_MORPHS: {e}"),
             Err(_) => {}
         }
         if !self.enabled {
-            info!("lip sync is off (--no-lip)");
+            crate::__nvf_fast_log_info!("lip sync is off (--no-lip)");
         } else if !self.idle {
-            info!("face idle: off (--no-face-idle)");
+            crate::__nvf_fast_log_info!("face idle: off (--no-face-idle)");
         }
     }
 }

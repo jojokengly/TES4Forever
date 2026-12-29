@@ -146,7 +146,7 @@ pub(crate) fn add(app: &mut App) {
         return;
     }
     if super::made::wanted() {
-        return warn!("rtgi entry: not with NVF_PLAY_DEBUG_RTGI_MADE, which asks for a volume of its own; the stock light");
+        return crate::__nvf_fast_log_warn!("rtgi entry: not with NVF_PLAY_DEBUG_RTGI_MADE, which asks for a volume of its own; the stock light");
     }
     // Under Physical lighting the bounce's gain and floor, fixed and said at the start (the look's).
     if super::light_source() == nvf_rtgi::Source::Physical {
@@ -163,7 +163,7 @@ pub(crate) fn add(app: &mut App) {
         s.refuse = crate::dev_aids::var(REFUSE_AID).as_deref() == Some("1");
         (s.live_wanted, s.budget) = (live, budget.clone());
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "rtgi entry: on, each interior lit under its loading screen within {} s of its arming, else once solved within {} s, faded in over {} s; else the stock light",
         limits.hold.as_secs_f64(),
         limits.give_up.as_secs_f64(),
@@ -171,7 +171,7 @@ pub(crate) fn add(app: &mut App) {
     );
     let again = crate::dev_aids::var(AGAIN_AID).as_deref() == Some("1");
     if again {
-        info!("rtgi entry: test aid {AGAIN_AID}: the first travel's visit is travelled into again while its room is solved");
+        crate::__nvf_fast_log_info!("rtgi entry: test aid {AGAIN_AID}: the first travel's visit is travelled into again while its room is solved");
     }
     app.insert_resource(Entry { visits, worker: Worker::default(), link: link.clone(), budget, taken: None, again: again.then_some(None), travelled: None, mode: Mode::default(), fading: None, remove: None, shown: None })
         .add_systems(Last, (entry.before(nvf_play::loading::LoadingFinish), uncovered.after(nvf_play::loading::LoadingFinish)));
@@ -182,7 +182,7 @@ pub(crate) fn add(app: &mut App) {
     if live {
         live::add(app);
     } else {
-        info!("rtgi live: off (NVF_PLAY_DEBUG_RTGI_LIVE=0): the entry's light alone, nothing kept, watched or written after it");
+        crate::__nvf_fast_log_info!("rtgi live: off (NVF_PLAY_DEBUG_RTGI_LIVE=0): the entry's light alone, nothing kept, watched or written after it");
     }
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         device::add(render_app, link);
@@ -345,7 +345,7 @@ fn entry(
             Do::Forget => {
                 // An unarmed one (the start's before its game) did nothing to say.
                 if let Some(v) = before.filter(|v| !v.done() && v.armed.is_some()) {
-                    info!("rtgi entry: {:08X} visit {}: left before it was done (a travel, a load or the exit); its work dropped, nothing of it bound", v.place.cell, v.place.travels);
+                    crate::__nvf_fast_log_info!("rtgi entry: {:08X} visit {}: left before it was done (a travel, a load or the exit); its work dropped, nothing of it bound", v.place.cell, v.place.travels);
                 }
                 // Only the left visit's request: the exterior window's (another place) stays.
                 if let Some(v) = before {
@@ -371,7 +371,7 @@ fn entry(
                     // The test aid: the same travel again while this one is solved.
                     Ok(()) if place.travels > 0 && e.again == Some(None) => {
                         if let Some(t) = e.travelled {
-                            info!("rtgi entry: test aid {AGAIN_AID}: {:08X} visit {}: the same travel again while its room is solved", place.cell, place.travels);
+                            crate::__nvf_fast_log_info!("rtgi entry: test aid {AGAIN_AID}: {:08X} visit {}: the same travel again while its room is solved", place.cell, place.travels);
                             again.write(nvf_play::loading::TravelRequest(t));
                             e.again = Some(Some(place));
                         }
@@ -430,7 +430,7 @@ fn flip(keys: Option<Res<ButtonInput<KeyCode>>>, mut entry: ResMut<Entry>, reque
     // and view.
     let mine = entry.visits.visit().map(|v| v.place);
     let solved = request.filter(|r| Some(r.place) == mine).is_some_and(|mut r| shown(&mut r, entry.mode, level));
-    info!("rtgi entry: F8: {}{}", entry.mode.name(), if solved { "" } else { " (no solved volume now; kept for the next)" });
+    crate::__nvf_fast_log_info!("rtgi entry: F8: {}{}", entry.mode.name(), if solved { "" } else { " (no solved volume now; kept for the next)" });
 }
 
 #[derive(Component)]
@@ -582,7 +582,7 @@ impl Entry {
                     (Some(lifted), Some(fade)) => {
                         let drawn = v.published.map_or(0.0, |p| ms(fade.saturating_duration_since(p)));
                         let after = ms(fade.saturating_duration_since(lifted));
-                        info!(
+                        crate::__nvf_fast_log_info!(
                             "{at}: admitted late, {after:.0} ms after the screen lifted; fading in over {:.2} s: {points} points, atlas {atlas:?}, fit b {b:.3} g {g:.3}, peak {peak:.1} MiB; {way}; published {published:.0} ms after arming, drawn {drawn:.0} ms later; the screen held {held:.2} s for it",
                             self.visits.limits().fade.as_secs_f64()
                         );
@@ -590,7 +590,7 @@ impl Entry {
                     }
                     _ => {
                         let drawn = v.ended.zip(v.published).map_or(0.0, |(e, p)| ms(e.saturating_duration_since(p)));
-                        info!(
+                        crate::__nvf_fast_log_info!(
                             "{at}: admitted, bound before the screen lifts: {points} points, atlas {atlas:?}, fit b {b:.3} g {g:.3}, peak {peak:.1} MiB; {way}; published {published:.0} ms after arming, drawn {drawn:.0} ms later; the screen held {held:.2} s for it"
                         );
                     }
@@ -616,7 +616,7 @@ impl Entry {
                     Stocked::Kept => {}
                 }
                 (self.fading, self.shown) = (None, None);
-                info!("{at}: refused, {why}; stock light for the visit; {way}; the screen held {held:.2} s for it");
+                crate::__nvf_fast_log_info!("{at}: refused, {why}; stock light for the visit; {way}; the screen held {held:.2} s for it");
             }
             Do::Lifted(_, why) => self.lifted_line(why),
             _ => {}
@@ -661,7 +661,7 @@ impl Entry {
         let Some(shown) = self.shown.take_if(|s| s.shown(run)) else { return };
         let place = shown.place();
         let (frames, secs) = run.stretch(place).map_or((0, 0.0), |(n, d)| (n, d.as_secs_f64()));
-        info!(
+        crate::__nvf_fast_log_info!(
             "rtgi entry: {:08X} visit {}: its volume drawn in {frames} frames in a row; the lost-room guard let go ({secs:.1} s steady, no two frames more than {} s apart)",
             place.cell,
             place.travels,
@@ -673,7 +673,7 @@ impl Entry {
     fn lifted_line(&self, why: &str) {
         let Some(v) = self.visits.visit().copied() else { return };
         let way = self.taken.as_ref().map_or_else(|| "no capture".into(), times);
-        info!(
+        crate::__nvf_fast_log_info!(
             "rtgi entry: {:08X} visit {}: the screen lifted {why}; the room is still being solved (given up {} s after arming), the stock light meanwhile; {way}",
             v.place.cell,
             v.place.travels,
@@ -696,7 +696,7 @@ impl Entry {
         let (place, frames) = (*place, *frames);
         self.fading = None;
         let secs = self.visits.visit().and_then(|v| v.fade).map_or(0.0, |f| now.saturating_duration_since(f).as_secs_f64());
-        info!("rtgi entry: {:08X} visit {}: faded in after {secs:.2} s ({frames} frames); the bounce light at full share", place.cell, place.travels);
+        crate::__nvf_fast_log_info!("rtgi entry: {:08X} visit {}: faded in after {secs:.2} s ({frames} frames); the bounce light at full share", place.cell, place.travels);
     }
 }
 
@@ -763,7 +763,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     })?;
     let threads = threads();
     let tally = &collected.tally;
-    info!("rtgi entry: {:08X} visit {}: {} emitting materials ({} with a glow map) on {} shapes", here.cell, here.travels, tally.emitters, tally.with_glow, tally.emitting_shapes);
+    crate::__nvf_fast_log_info!("rtgi entry: {:08X} visit {}: {} emitting materials ({} with a glow map) on {} shapes", here.cell, here.travels, tally.emitters, tally.with_glow, tally.emitting_shapes);
     let (light, seeds, parts) = (collected.light, collected.seeds, collected.parts);
     let mut scene = Progress::stage(progress, "scene", || nvf_rtgi::prepare(collected.scene, &SceneLimits::default(), threads, &stop)).map_err(|e| if stop() { late("the scene") } else { format!("the scene: {e}") })?;
     let mut samples = collected.emission_samples;
@@ -788,7 +788,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
             ..Default::default()
         };
         direction = look.direction;
-        info!("rtgi entry: pronounced light balance, share {:.3}, least {:.3}, pull {:.3}, directional spill {direction:.3}", fit.share, fit.least, fit.pull);
+        crate::__nvf_fast_log_info!("rtgi entry: pronounced light balance, share {:.3}, least {:.3}, pull {:.3}, directional spill {direction:.3}", fit.share, fit.least, fit.pull);
         config.fit = Some(fit);
     }
     // Look development for #7082 (a developer aid, rt_settings.rs `KNEE_AID`): the knee on the look's
@@ -798,7 +798,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     if let Some(knee) = crate::rt_settings::knee().filter(|_| light.source == nvf_rtgi::Source::Display) {
         let fit = config.fit.unwrap_or_else(|| nvf_rtgi::FitConfig { emission: config.gather.emission, offset: config.offset, threads, ..Default::default() });
         static SAID: std::sync::Once = std::sync::Once::new();
-        SAID.call_once(|| info!("rtgi entry: test aid {}: the fit's pay x {knee:.3} (share {:.3}, least {:.3}, pull {:.3}, cap {:.1})", crate::rt_settings::KNEE_AID, fit.share, fit.least, fit.pull, fit.cap));
+        SAID.call_once(|| crate::__nvf_fast_log_info!("rtgi entry: test aid {}: the fit's pay x {knee:.3} (share {:.3}, least {:.3}, pull {:.3}, cap {:.1})", crate::rt_settings::KNEE_AID, fit.share, fit.least, fit.pull, fit.cap));
         config.fit = Some(nvf_rtgi::FitConfig { knee, ..fit });
     }
     // Live updates admitted: the room is kept on success (its reservations stay taken) and handed to
@@ -821,7 +821,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
     // Under Physical lighting (rtgi_volume.rs `light_source`): one line a visit that its light is the physical
     // source's; its fit makes no constants (nvf_rtgi `PHYSICAL_FITTED`) and refuses only for no receivers or no bounce.
     if light.source == nvf_rtgi::Source::Physical {
-        info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
+        crate::__nvf_fast_log_info!("rtgi entry: {:08X} visit {}: solved in physical mode: lamps and directional lit as the physical light loop draws them, no ambient, no display fit", here.cell, here.travels);
     }
     let kept = std::mem::replace(&mut entered.kept, Err(String::new()));
     {
@@ -882,7 +882,7 @@ fn solve(observed: Observed, here: Place, disk: &Disk, link: &Link, budget: &Bud
         }
         Err(why) => {
             if live {
-                info!("rtgi live: {:08X} visit {}: the room is not kept ({why}); the entry's light alone", here.cell, here.travels);
+                crate::__nvf_fast_log_info!("rtgi live: {:08X} visit {}: the room is not kept ({why}); the entry's light alone", here.cell, here.travels);
             }
         }
     }

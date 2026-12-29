@@ -117,7 +117,7 @@ pub fn parse_aid(text: Option<&str>) -> Option<f32> {
     let text = text?;
     let v = text.trim().parse::<f32>().ok().filter(|v| AID_RANGE.contains(v));
     if v.is_none() {
-        warn!("{AID}={text:?} is not a factor within {AID_RANGE:?}; the row's height is used");
+        crate::__nvf_fast_log_warn!("{AID}={text:?} is not a factor within {AID_RANGE:?}; the row's height is used");
     }
     v
 }
@@ -236,7 +236,7 @@ pub(crate) fn follow_cloud_height(
     let archetype = march.is_some_and(|m| m.archetype());
     let mut next = *height;
     if let Some(l) = follow(&mut next, setting, aid_factor(), archetype, time.delta_secs(), crate::cloud_shadows::plane_above_ground()) {
-        info!("{l}");
+        crate::__nvf_fast_log_info!("{l}");
     }
     height.set_if_neq(next);
 }

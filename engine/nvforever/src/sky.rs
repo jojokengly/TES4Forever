@@ -172,7 +172,7 @@ impl FairSun {
         *AID.get_or_init(|| {
             let Some(text) = crate::dev_aids::var("NVF_PLAY_DEBUG_FAIR_SUN") else { return Self::DEFAULT };
             let f = Self::parse(&text);
-            info!("sky: fair sun aid: {f:?}");
+            crate::__nvf_fast_log_info!("sky: fair sun aid: {f:?}");
             f
         })
     }
@@ -548,14 +548,14 @@ impl SkyStepsAid {
                 match Self::parse(text.as_deref()) {
                     Ok(aid) => {
                         if aid.steps == SkySteps::Old {
-                            info!("{SKY_STEPS_AID}=old: the Physical sky's dawn and dusk terms as before #8403");
+                            crate::__nvf_fast_log_info!("{SKY_STEPS_AID}=old: the Physical sky's dawn and dusk terms as before #8403");
                         } else if aid.rise != DAWN_GLOW_RISE_Y {
-                            info!("{SKY_STEPS_AID}: the dawn glow rises over a sun height of {} (shipped {DAWN_GLOW_RISE_Y})", aid.rise);
+                            crate::__nvf_fast_log_info!("{SKY_STEPS_AID}: the dawn glow rises over a sun height of {} (shipped {DAWN_GLOW_RISE_Y})", aid.rise);
                         }
                         aid
                     }
                     Err(why) => {
-                        warn!("{SKY_STEPS_AID}={:?}: {why}; the defaults are used", text.unwrap_or_default());
+                        crate::__nvf_fast_log_warn!("{SKY_STEPS_AID}={:?}: {why}; the defaults are used", text.unwrap_or_default());
                         Self::DEFAULT
                     }
                 }
@@ -1426,7 +1426,7 @@ impl SkyState {
                     .then(|| oblivion_tamriel_climate(world))
                     .flatten()
                     .inspect(|id| {
-                        info!("sky: worldspace {:08X} has no climate; using Oblivion TamrielClimate ({id:08X})", world.world);
+                        crate::__nvf_fast_log_info!("sky: worldspace {:08X} has no climate; using Oblivion TamrielClimate ({id:08X})", world.world);
                     })
             })
             .ok_or("worldspace has no climate")?;
@@ -1441,7 +1441,7 @@ impl SkyState {
     pub fn fallback(world: &WorldData, pinned: Option<&str>, start: Option<&str>, hour: f32, seed: u64) -> Result<SkyState, String> {
         if let Some(clim_id) = oblivion_tamriel_climate(world) {
             if let Ok(s) = SkyState::with_climate(world, clim_id, pinned, start, hour, seed) {
-                info!("sky: the start uses Oblivion TamrielClimate ({clim_id:08X})");
+                crate::__nvf_fast_log_info!("sky: the start uses Oblivion TamrielClimate ({clim_id:08X})");
                 return Ok(s);
             }
         }
@@ -1458,7 +1458,7 @@ impl SkyState {
         });
         for (id, clim, _) in spaces {
             if let Ok(s) = SkyState::with_climate(world, clim, pinned, start, hour, seed) {
-                info!("sky: the start uses worldspace {id:08X}'s climate");
+                crate::__nvf_fast_log_info!("sky: the start uses worldspace {id:08X}'s climate");
                 return Ok(s);
             }
         }
@@ -1474,7 +1474,7 @@ impl SkyState {
             (None, Some(n)) => match find_weather(world, n) {
                 Some(id) => id,
                 None => {
-                    warn!("weather: the saved weather {n} is not in the load order; the climate's instead");
+                    crate::__nvf_fast_log_warn!("weather: the saved weather {n} is not in the load order; the climate's instead");
                     most_likely()?
                 }
             },
@@ -1506,7 +1506,7 @@ impl SkyState {
         let world_image_space_id = worldspace_image_space_id(world);
         let image_space = world_image_space_id.and_then(|id| {
             let c = image_space(world.lo, world.schema, id);
-            info!("image space {id:#010x}: {c:?}");
+            crate::__nvf_fast_log_info!("image space {id:#010x}: {c:?}");
             c
         });
         let adapters = choices
@@ -1599,7 +1599,7 @@ impl SkyState {
         // went on into the Mojave, whose volatility of 0 never rolls it away) [hypothesis].
         let unheld_elsewhere = from.script.is_some_and(|sw| !sw.hold) && from.climate.form_id != self.climate.form_id && !from.pinned;
         if unheld_elsewhere {
-            info!("weather: {} ({:08X}), a script's and not held, stays behind in the other climate", from.weather.edid.as_deref().unwrap_or("?"), from.weather.form_id);
+            crate::__nvf_fast_log_info!("weather: {} ({:08X}), a script's and not held, stays behind in the other climate", from.weather.edid.as_deref().unwrap_or("?"), from.weather.form_id);
         }
         if (from.script.is_none() && !from.pinned) || unheld_elsewhere {
             // A fade under way is not carried: this sky shows its own weather at once, so a drawn
@@ -1627,7 +1627,7 @@ impl SkyState {
         }
         self.changed = true;
         if self.script.is_some_and(|sw| sw.hold) {
-            info!("weather: {} ({:08X}) held after sky replacement", self.weather.edid.as_deref().unwrap_or("?"), self.weather.form_id);
+            crate::__nvf_fast_log_info!("weather: {} ({:08X}) held after sky replacement", self.weather.edid.as_deref().unwrap_or("?"), self.weather.form_id);
         }
     }
 
@@ -1688,7 +1688,7 @@ impl SkyState {
         // Said here, not in `new`, which runs before the log is set up.
         if first {
             let real_hour = self.real_hour();
-            info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, real_hour as u32 % 24, (real_hour.fract() * 60.0) as u32);
+            crate::__nvf_fast_log_info!("weather: the sky starts on day {:.0} at {:02}:{:02}", self.days_passed, real_hour as u32 % 24, (real_hour.fract() * 60.0) as u32);
         }
         if first && !self.regions.is_empty() {
             let names: Vec<String> = self
@@ -1696,20 +1696,20 @@ impl SkyState {
                 .iter()
                 .map(|r| format!("{} (priority {}, {} weathers)", r.region.edid.as_deref().unwrap_or("?"), r.region.priority, r.choices.len()))
                 .collect();
-            info!("weather: {} region(s) override the climate here: {}", self.regions.len(), names.join(", "));
+            crate::__nvf_fast_log_info!("weather: {} region(s) override the climate here: {}", self.regions.len(), names.join(", "));
         }
         if first && self.script.is_some_and(|sw| sw.hold) {
-            info!("load: the weather stays held as a script left it");
+            crate::__nvf_fast_log_info!("load: the weather stays held as a script left it");
         }
         if first {
             if let Some(ml) = self.moonlight {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "sky: loaded {MOONLIGHT_INI_PATH} (bMoonPhaseBrightness={}, mults={:?})",
                     ml.phase_brightness, ml.phase_mults
                 );
             }
             if let Some(cu) = self.cloud_upgrade {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "sky: loaded {CLOUD_UPGRADE_INI_PATH} (Speed={}, MaxSpeed={}, Volatility={})",
                     cu.speed, cu.max_speed, cu.volatility
                 );
@@ -1807,7 +1807,7 @@ impl SkyState {
             self.rolled_for = Some(key);
             self.hour_index = Some(self.hour_index_now());
             self.pick = self.weather.form_id;
-            info!("weather: kept through a short fast travel (tweak)");
+            crate::__nvf_fast_log_info!("weather: kept through a short fast travel (tweak)");
             return;
         }
         let mut why = None;
@@ -1822,7 +1822,7 @@ impl SkyState {
                 self.pick = p;
                 self.rolled_for = Some(key.clone());
                 why = None;
-                info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
+                crate::__nvf_fast_log_info!("weather: {} kept from the saved game ({})", self.name_of(p), self.list().1);
             }
         }
         let (source, idx) = self.hour_index_now();
@@ -1844,7 +1844,7 @@ impl SkyState {
                 self.rolls += 1;
                 let total: i32 = el.iter().map(|w| w.chance.max(0)).sum();
                 let chance = el.iter().find(|w| w.weather == p).map_or(0, |w| w.chance);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "weather roll: {} ({chance} of {total} among {} eligible) from {} {why}, at {:02}:{:02}",
                     self.name_of(p),
                     el.len(),
@@ -1860,7 +1860,7 @@ impl SkyState {
                 return;
             }
             self.script = None;
-            info!("weather: the climate takes over from the script's weather");
+            crate::__nvf_fast_log_info!("weather: the climate takes over from the script's weather");
         }
         let pick = self.pick;
         if pick == self.weather.form_id {
@@ -1899,7 +1899,7 @@ impl SkyState {
     fn switch_to(&mut self, w: Weather, instant: bool) {
         let h = self.real_hour();
         self.fade_to(w, instant);
-        info!("weather: {} at {:02}:{:02}", self.weather.edid.as_deref().unwrap_or("?"), h as u32, (h.fract() * 60.0) as u32);
+        crate::__nvf_fast_log_info!("weather: {} at {:02}:{:02}", self.weather.edid.as_deref().unwrap_or("?"), h as u32, (h.fract() * 60.0) as u32);
         self.changed = true;
     }
 
@@ -1987,7 +1987,7 @@ impl SkyState {
     pub fn script_weather(&mut self, w: Weather, adapters: [Option<Adapter>; 6], instant: bool, hold: bool) {
         self.adapters.entry(w.form_id).or_insert(adapters);
         self.script = Some(ScriptWeather { hold, roll: self.rolls });
-        info!(
+        crate::__nvf_fast_log_info!(
             "weather: {} by a script ({}{})",
             w.edid.as_deref().unwrap_or("?"),
             if instant { "at once" } else { "fading in" },
@@ -2018,12 +2018,12 @@ impl SkyState {
     pub fn release_script_weather(&mut self) {
         match self.script {
             Some(sw) if !sw.hold => {
-                info!("weather: a script releases the weather, which is not held: it stays until the next roll");
+                crate::__nvf_fast_log_info!("weather: a script releases the weather, which is not held: it stays until the next roll");
                 return;
             }
             Some(_) => {
                 self.script = None;
-                info!("weather: a script releases its weather");
+                crate::__nvf_fast_log_info!("weather: a script releases its weather");
             }
             None => {}
         }
@@ -2346,8 +2346,8 @@ impl SkyState {
         if self.look.length_logged != Some(length) && (self.look.stretched || self.look.length_logged.is_some()) {
             let real = fade_length_words(length, self.time_scale_now());
             match self.look.length_logged {
-                None => info!("weather: the drawn fade takes {length:.4} game hours, {real} ({})", self.fade_length_reason()),
-                Some(_) => info!("weather: the drawn fade under way, {:.0} % done, now takes {length:.4} game hours, {real} ({})", self.look.fade * 100.0, self.fade_length_reason()),
+                None => crate::__nvf_fast_log_info!("weather: the drawn fade takes {length:.4} game hours, {real} ({})", self.fade_length_reason()),
+                Some(_) => crate::__nvf_fast_log_info!("weather: the drawn fade under way, {:.0} % done, now takes {length:.4} game hours, {real} ({})", self.look.fade * 100.0, self.fade_length_reason()),
             }
             self.look.length_logged = Some(length);
         }
@@ -2377,7 +2377,7 @@ impl SkyState {
         let released = self.look.prev.as_ref().filter(|_| self.look.stretched).map(name);
         self.look.advance_over(hours, length);
         if let (None, Some(p)) = (&self.look.prev, released) {
-            info!("weather: the stretched drawn fade to {} is over, {p} released", name(&self.weather));
+            crate::__nvf_fast_log_info!("weather: the stretched drawn fade to {} is over, {p} released", name(&self.weather));
         }
         self.note_look_precipitation();
         self.changed = true;
@@ -2428,7 +2428,7 @@ impl SkyState {
                 return;
             }
             (Some(_), Some(_)) => {
-                info!("weather: the row is off and the drawn fade, from another weather than the game's, goes on by itself");
+                crate::__nvf_fast_log_info!("weather: the row is off and the drawn fade, from another weather than the game's, goes on by itself");
                 self.look.catch_up = None;
                 return;
             }
@@ -3401,13 +3401,13 @@ struct SkyShape {
 /// the game's sky meshes [observed]).
 fn sky_shapes(data: &GameData, path: &str) -> Vec<SkyShape> {
     let Some(bytes) = data.read(path) else {
-        warn!("{path}: not found; using the fallback sky");
+        crate::__nvf_fast_log_warn!("{path}: not found; using the fallback sky");
         return Vec::new();
     };
     // A panic reading a broken file counts as a file with no shapes (the fallback sky).
     let read = nvf_assets::guard::guarded(|| Ok(read_sky_shapes(data, &bytes)));
     read.unwrap_or_else(|e| {
-        warn!("{path}: not read ({e}); using the fallback sky");
+        crate::__nvf_fast_log_warn!("{path}: not read ({e}); using the fallback sky");
         Vec::new()
     })
 }
@@ -3649,17 +3649,38 @@ pub fn setup_sky(
         if !enabled {
             continue;
         }
-        let size = if secunda { MOON_SIZE * 0.56 } else { MOON_SIZE };
+        let size = if nvf_assets::data::oblivion_game() {
+            nvf_oblivion::moons::tes4_moon_quad_size(SUN_DISTANCE, secunda)
+        } else if secunda {
+            MOON_SIZE * 0.56
+        } else {
+            MOON_SIZE
+        };
         // A script's texture for a phase in place of the phase's own (SetMoonTexture).
+        let is_oblivion = nvf_assets::data::oblivion_game();
+        let mut missing = 0usize;
         let phases = MOON_PHASES
             .iter()
             .zip(&sky.moon_textures)
-            .map(|(p, set)| match set {
-                _ if secunda => textures.get(&format!("{}_{p}.dds", nvf_oblivion::landscape::SECUNDA), true, &data, &mut images, None),
-                Some(t) => textures.get(t, true, &data, &mut images, None),
-                None => textures.get(&format!("sky\\masser_{p}.dds"), true, &data, &mut images, None),
+            .map(|(p, set)| {
+                let path = match set {
+                    _ if secunda => format!("{}_{p}.dds", nvf_oblivion::landscape::SECUNDA),
+                    Some(t) => t.clone(),
+                    None => format!("sky\\masser_{p}.dds"),
+                };
+                let tex = textures.get(&path, true, &data, &mut images, None);
+                if tex.is_none() {
+                    missing += 1;
+                    if is_oblivion {
+                        crate::__nvf_fast_log_warn!("sky: missing moon texture {path} ({})", if secunda { "secondary" } else { "primary" });
+                    }
+                }
+                tex
             })
             .collect();
+        if is_oblivion && missing == MOON_PHASES.len() {
+            crate::__nvf_fast_log_warn!("sky: all {} moon phase textures missing for {}", missing, if secunda { "secondary" } else { "primary" });
+        }
         commands.spawn((
             Name::new("Moon disc"),
             MoonDisc { secunda, phases, shown: None },
@@ -4168,7 +4189,7 @@ pub fn log_sun_cascades(
         let Some(list) = cascades.cascades.get(&cam).filter(|l| l.len() == config.bounds.len()) else { continue };
         let bounds: Vec<String> = config.bounds.iter().map(|b| format!("{b:.0}")).collect();
         let texels: Vec<String> = list.iter().map(|c| format!("{:.3}", c.texel_size)).collect();
-        info!("sun shadows: cascades far bounds [{}] texels [{}] units", bounds.join(", "), texels.join(", "));
+        crate::__nvf_fast_log_info!("sun shadows: cascades far bounds [{}] texels [{}] units", bounds.join(", "), texels.join(", "));
         said.0.clone_from(&config.bounds);
         said.1 = side;
     }
@@ -4286,7 +4307,7 @@ pub fn update_clouds(
                     // no fault to report (#2408): the layer stays without a texture.
                     let absent = official_plugin(w.plugin.as_deref()) && !data.vfs.exists(&nvf_assets::texture::resolved_path(p, |q| data.vfs.exists(q)));
                     if absent {
-                        debug!("clouds: layer {} of {}: {p} is in no archive (named by {}): no texture", cl.layer, w.edid.as_deref().unwrap_or("?"), w.plugin.as_deref().unwrap_or("?"));
+                        crate::__nvf_fast_log_debug!("clouds: layer {} of {}: {p} is in no archive (named by {}): no texture", cl.layer, w.edid.as_deref().unwrap_or("?"), w.plugin.as_deref().unwrap_or("?"));
                         return None;
                     }
                     textures.get(p, true, &data, &mut images, None)
@@ -4301,7 +4322,7 @@ pub fn update_clouds(
         if cl.set == 0 && cl.layer == 0 && *logged != Some(w.form_id) {
             *logged = Some(w.form_id);
             let rates = [0, 1, 2, 3].map(|i| format!("{:.5}", sky.cloud_scroll(w, i)));
-            info!(
+            crate::__nvf_fast_log_info!(
                 "clouds: {} layer speeds {:?} (ONAM), scrolling {} texture repeats/s",
                 w.edid.as_deref().unwrap_or("?"),
                 w.cloud_speeds,
@@ -4362,17 +4383,28 @@ pub fn update_night_sky(
         }
     }
     for (mut t, m, mut disc) in &mut moon {
-        let moon_dir = if disc.secunda { Quat::from_rotation_z(0.32) * Quat::from_rotation_y(0.42) * -sun_dir } else { -sun_dir };
-        if indoors || moon_vis <= 0.0 || moon_dir.y < MOON_HIDDEN_Y {
-            t.scale = Vec3::ZERO;
-            continue;
-        }
+        let (moon_dir, phase, alpha) = if nvf_assets::data::oblivion_game() {
+            let phase_idx = nvf_oblivion::moons::tes4_moon_phase(sky.days_passed, sky.hour, sky.climate.moons);
+            let has_tex = disc.phases.get(phase_idx).is_some_and(Option::is_some);
+            let s = nvf_oblivion::moons::sample_tes4_moon(sky.climate.moons, indoors, sky.days_passed, sky.hour, has_tex, disc.secunda);
+            if !s.visible {
+                t.scale = Vec3::ZERO;
+                continue;
+            }
+            (s.dir_bevy, s.phase, s.alpha)
+        } else {
+            let dir = if disc.secunda { Quat::from_rotation_z(0.32) * Quat::from_rotation_y(0.42) * -sun_dir } else { -sun_dir };
+            if indoors || moon_vis <= 0.0 || dir.y < MOON_HIDDEN_Y {
+                t.scale = Vec3::ZERO;
+                continue;
+            }
+            (dir, sky.moon_phase(), moon_vis)
+        };
         t.scale = Vec3::ONE;
         t.translation = cam_pos + moon_dir * SUN_DISTANCE;
         t.look_at(cam_pos, Vec3::Y);
-        let phase = sky.moon_phase();
         if refresh || disc.shown != Some(phase) {
-            let color = Color::LinearRgba(LinearRgba::new(1.0, 1.0, 1.0, moon_vis));
+            let color = Color::LinearRgba(LinearRgba::new(1.0, 1.0, 1.0, alpha));
             // Read first, as the stars.
             if materials.get(&m.0).is_some_and(|mat| mat.base.base_color_texture != disc.phases[phase] || mat.base.base_color != color) {
                 if let Some(mut mat) = materials.get_mut(&m.0) {
@@ -4444,7 +4476,7 @@ pub fn interior_clip(sky: Res<SkyState>, mut cam: Query<&mut Projection, With<Fl
         if let Projection::Perspective(pp) = &mut *p {
             pp.far = far;
             *last = Some(far);
-            info!("sky: the camera's far plane at {far:.0} units{}", if sky.interior.is_some() && far < OUTDOOR_FAR { " (the cell's fog clip distance)" } else { "" });
+            crate::__nvf_fast_log_info!("sky: the camera's far plane at {far:.0} units{}", if sky.interior.is_some() && far < OUTDOOR_FAR { " (the cell's fog clip distance)" } else { "" });
         }
     }
 }
@@ -4469,7 +4501,7 @@ pub fn tell_grade_sources(world: Option<Res<WorldData>>, sky: Option<Res<SkyStat
     }
     *told = Some(now);
     let climate = Some(now.0).filter(|&c| c != 0);
-    info!("sky: sources: {}", fnv_world::imagespace::grade_sources(world.lo, world.schema, climate, now.1, now.2));
+    crate::__nvf_fast_log_info!("sky: sources: {}", fnv_world::imagespace::grade_sources(world.lo, world.schema, climate, now.1, now.2));
 }
 
 /// The sky's colours now, for GetCurrentSkyColor (`fnv_game::nvse_jg9`); populated in
@@ -4748,9 +4780,9 @@ pub fn update_sky(
         if *last_interior_fog != Some(fog_key) {
             *last_interior_fog = Some(fog_key);
             if interior_fog_active(l) {
-                info!("interior lighting: fog {:.0}..{:.0} power {:.2}", l.fog_near, l.fog_far, l.fog_power);
+                crate::__nvf_fast_log_info!("interior lighting: fog {:.0}..{:.0} power {:.2}", l.fog_near, l.fog_far, l.fog_power);
             } else {
-                info!("interior lighting: fog none (stored {:.0}..{:.0} power {:.2})", l.fog_near, l.fog_far, l.fog_power);
+                crate::__nvf_fast_log_info!("interior lighting: fog none (stored {:.0}..{:.0} power {:.2})", l.fog_near, l.fog_far, l.fog_power);
             }
         }
         return;
@@ -4764,7 +4796,7 @@ pub fn update_sky(
     if let Ok((_, _, mut t)) = dome.single_mut() {
         t.translation = cam_pos;
         if t.scale == Vec3::ZERO {
-            info!("sky: outdoors again, the sky dome (with the sun disc and glare) shown");
+            crate::__nvf_fast_log_info!("sky: outdoors again, the sky dome (with the sun disc and glare) shown");
         }
         t.scale = sky_transform(cam_pos).scale;
     }
@@ -4869,7 +4901,7 @@ pub fn update_sky(
     let shown = [upper[0], upper[1], upper[2], lower[0], lower[1], lower[2], horizon[0], horizon[1], horizon[2]];
     if let Some((m, weights, _)) = dome.single().ok().filter(|(m, _, _)| dome_needs_colour(*dome_shown, m.0.id(), shown)) {
         if dome_shown.is_none_or(|(was, _)| was != m.0.id()) {
-            info!("sky: a new dome coloured from {}'s sky colours", sky.weather.edid.as_deref().unwrap_or("the weather"));
+            crate::__nvf_fast_log_info!("sky: a new dome coloured from {}'s sky colours", sky.weather.edid.as_deref().unwrap_or("the weather"));
         }
         *dome_shown = Some((m.0.id(), shown));
         if let Some(mut mesh) = meshes.get_mut(&m.0) {
@@ -4922,7 +4954,7 @@ pub fn update_sky(
             None => "none".into(),
         };
         let g = sky.cinematic();
-        info!(
+        crate::__nvf_fast_log_info!(
             "sky: {}  fog {desc}  sun x{:.2}  grade: saturation {:.2} contrast {:.2} around {:.2} brightness {:.2} tint ({:.2}, {:.2}, {:.2}) x{:.2}",
             sky.describe(),
             sky.sun_scale(),
@@ -4936,7 +4968,7 @@ pub fn update_sky(
             g.tint_amount
         );
         if nvf_assets::authored::physical_pbr() && sky.interior.is_none() {
-            info!("sky: {}", sky.twilight_line());
+            crate::__nvf_fast_log_info!("sky: {}", sky.twilight_line());
         }
     }
 }
@@ -5055,11 +5087,7 @@ fn oblivion_interior_ambient(ambient: [u8; 3], directional: [u8; 3], oblivion: b
     if !oblivion {
         return ambient.map(|b| b as f32 / 255.0);
     }
-    let has_dir = directional != [0; 3];
-    ambient.map(|b| {
-        let v = b as f32 / 255.0;
-        if has_dir { (v * 1.15 + 0.05).min(0.55) } else { (v * 1.25 + 0.08).min(0.55) }
-    })
+    nvf_oblivion::lighting::tes4_interior_ambient(ambient, directional)
 }
 
 #[cfg(test)]
@@ -8586,15 +8614,17 @@ mod tests {
     fn oblivion_interior_ambient_lifts_dark_tes4_without_touching_fnv() {
         // FNV/TTW exact identity.
         assert_eq!(oblivion_interior_ambient([21, 22, 23], [0, 0, 0], false), [21.0 / 255.0, 22.0 / 255.0, 23.0 / 255.0]);
-        // TES4 without directional light (e.g. ImperialDungeon01/02): balanced lift without floor blowout.
+        // TES4 dark cave/dungeon without directional light: subtle warm bounce without blowout.
         let lifted = oblivion_interior_ambient([21, 22, 23], [0, 0, 0], true);
-        assert!(lifted[0] > 0.18 && lifted[0] < 0.19);
-        assert!(lifted[2] > 0.19 && lifted[2] < 0.20);
-        // TES4 with directional light (e.g. AnvilMagesGuild).
-        let dir_lifted = oblivion_interior_ambient([26, 27, 40], [80, 70, 60], true);
-        assert!(dir_lifted[0] > 0.16 && dir_lifted[0] < 0.18);
-        assert!(dir_lifted[2] > 0.22 && dir_lifted[2] < 0.24);
-        // Clamps high values at 0.55.
-        assert_eq!(oblivion_interior_ambient([255, 255, 255], [0, 0, 0], true), [0.55, 0.55, 0.55]);
+        assert!(lifted[0] > 0.08 && lifted[0] < 0.12);
+        assert!(lifted[2] > 0.08 && lifted[2] < 0.12);
+        // TES4 lit room with directional light stays restrained below authored 1.0x.
+        let dir_lifted = oblivion_interior_ambient([70, 70, 70], [20, 20, 20], true);
+        assert!(dir_lifted[0] > 0.20 && dir_lifted[0] < 0.25);
+        // Clamps high values at TES4_INTERIOR_AMBIENT_MAX.
+        assert_eq!(
+            oblivion_interior_ambient([255, 255, 255], [0, 0, 0], true),
+            [nvf_oblivion::lighting::TES4_INTERIOR_AMBIENT_MAX; 3]
+        );
     }
 }

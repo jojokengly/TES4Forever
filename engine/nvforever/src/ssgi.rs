@@ -35,8 +35,7 @@ use bevy::render::render_resource::{
     CachedPipelineState, CachedRenderPipelineId, ColorTargetState, ColorWrites, CompareFunction,
     DepthStencilState, Extent3d, FilterMode, FragmentState, PipelineCache,
     RenderPassColorAttachment, RenderPassDepthStencilAttachment, RenderPassDescriptor,
-    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages,
-    ShaderType, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
+    RenderPipelineDescriptor, Sampler, SamplerBindingType, SamplerDescriptor, ShaderStages, TextureDescriptor, TextureDimension, TextureFormat, TextureSampleType,
     TextureUsages, TextureView, TextureViewDescriptor, TextureViewId, UniformBuffer,
 };
 use bevy::render::renderer::{RenderContext, RenderDevice, RenderQueue, ViewQuery};
@@ -187,13 +186,7 @@ fn follow_ssgi(
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, ShaderType)]
-struct SsgiUniform {
-    params: Vec4,
-    proj: Vec4,
-    render_scale: Vec4,
-    flags: Vec4,
-}
+use nvf_shader_types::SsgiUniform;
 
 #[derive(Resource, Default)]
 struct SsgiUniformBuffers(HashMap<Entity, (UniformBuffer<SsgiUniform>, SsgiUniform)>);
@@ -767,7 +760,7 @@ fn ssgi_pass(
                         err,
                         ShaderCacheError::ShaderImportNotYetAvailable | ShaderCacheError::ShaderNotLoaded(_)
                     ) {
-                        warn!("ssgi: {name} pipeline compilation failed: {err:?}");
+                        crate::__nvf_fast_log_warn!("ssgi: {name} pipeline compilation failed: {err:?}");
                         *error_logged = true;
                     }
                 }
@@ -787,7 +780,7 @@ fn ssgi_pass(
                         err,
                         ShaderCacheError::ShaderImportNotYetAvailable | ShaderCacheError::ShaderNotLoaded(_)
                     ) {
-                        warn!("ssgi: resolve pipeline compilation failed: {err:?}");
+                        crate::__nvf_fast_log_warn!("ssgi: resolve pipeline compilation failed: {err:?}");
                         *error_logged = true;
                     }
                 }
@@ -804,7 +797,7 @@ fn ssgi_pass(
     // creates an equivalent depth-only view each frame.
     let prepass_depth_view = &depth_tex.texture.default_view;
     if !*active_logged {
-        info!(
+        crate::__nvf_fast_log_info!(
             "ssgi: active (1-bounce HDR half-res trace + plane-aware denoise, {})",
             if ssgi.multi { "MSAA resolved depth" } else { "single-sampled depth" }
         );

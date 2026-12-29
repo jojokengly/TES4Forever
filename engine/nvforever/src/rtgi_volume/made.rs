@@ -59,7 +59,7 @@ pub(super) fn sky_view() -> f32 {
         Some("2") => 2.0,
         Some("3") => 3.0,
         Some(other) => {
-            warn!("{SKY_VIEW_AID}={other:?} is not 0, 1, 2 or 3; the light");
+            crate::__nvf_fast_log_warn!("{SKY_VIEW_AID}={other:?} is not 0, 1, 2 or 3; the light");
             0.0
         }
     }
@@ -395,11 +395,11 @@ pub(super) struct MadePlugin;
 impl Plugin for MadePlugin {
     fn build(&self, app: &mut App) {
         if sky_wanted() {
-            info!("rtgi: NVF_PLAY_DEBUG_RTGI_MADE=sky: a window's volume made by hand outdoors, strength {:.2}", sky_strength());
+            crate::__nvf_fast_log_info!("rtgi: NVF_PLAY_DEBUG_RTGI_MADE=sky: a window's volume made by hand outdoors, strength {:.2}", sky_strength());
             app.add_systems(PostUpdate, ask_sky);
             return;
         }
-        info!("rtgi: NVF_PLAY_DEBUG_RTGI_MADE: a volume made by hand in every interior, its read checked once on the GPU");
+        crate::__nvf_fast_log_info!("rtgi: NVF_PLAY_DEBUG_RTGI_MADE: a volume made by hand in every interior, its read checked once on the GPU");
         load_internal_asset!(app, SHADER, "../rtgi_readback.wesl", |s, _| Shader::from_wesl(s, "embedded://nvforever/rtgi_readback.wesl"));
         let told = Told::default();
         app.init_resource::<Aid>().insert_resource(told.clone()).add_systems(PostUpdate, (ask, follow).chain());
@@ -495,15 +495,15 @@ pub(super) fn complete(read: On<ReadbackComplete>, mut commands: Commands, mut a
     let Some(job) = aid.job.take_if(|j| j.reader == Some(read.entity) && wanted == Some(j.key)) else { return };
     aid.done = true;
     let Some(worst) = judge(&read.data, &job.checks) else {
-        warn!("rtgi: readback FAILED: {} bytes for {} reads", read.data.len(), job.checks.len());
+        crate::__nvf_fast_log_warn!("rtgi: readback FAILED: {} bytes for {} reads", read.data.len(), job.checks.len());
         return;
     };
     let of: Vec<String> = KINDS.iter().zip(worst).map(|((_, name), w)| format!("{name} {w:.3}")).collect();
     let line = format!("{} reads, the largest difference over its bound: {}", job.checks.len(), of.join(", "));
     if passes(&worst) {
-        info!("rtgi: readback passed: {line}");
+        crate::__nvf_fast_log_info!("rtgi: readback passed: {line}");
     } else {
-        warn!("rtgi: readback FAILED: {line}; a wrong slab, place or uniform, or a coarser filter than is let through: this adapter is to be looked at");
+        crate::__nvf_fast_log_warn!("rtgi: readback FAILED: {line}; a wrong slab, place or uniform, or a coarser filter than is let through: this adapter is to be looked at");
     }
 }
 
@@ -542,7 +542,7 @@ fn ask(
             }
             commands.insert_resource(request);
         }
-        Err(why) => error!("rtgi: the made volume: {why}"),
+        Err(why) => crate::__nvf_fast_log_error!("rtgi: the made volume: {why}"),
     }
 }
 
@@ -583,10 +583,10 @@ fn ask_sky(
     match RtgiRequest::window(here, revision, Arc::new(made_sky(low)), sky_strength(), 1.0) {
         Ok(request) => {
             *centre = Some(sky_point(about));
-            info!("rtgi: the made window, revision {revision}: {:?} points from {low:?} (spacing {SPACING}), strength {:.2}", SKY_POINTS, sky_strength());
+            crate::__nvf_fast_log_info!("rtgi: the made window, revision {revision}: {:?} points from {low:?} (spacing {SPACING}), strength {:.2}", SKY_POINTS, sky_strength());
             commands.insert_resource(request.viewed(sky_view()));
         }
-        Err(why) => error!("rtgi: the made window: {why}"),
+        Err(why) => crate::__nvf_fast_log_error!("rtgi: the made window: {why}"),
     }
 }
 
@@ -650,7 +650,7 @@ fn dispatch(
     if let CachedPipelineState::Err(e) = cache.get_compute_pipeline_state(id) {
         if !crate::pipeline_gate::retried(e) {
             said.failed = true;
-            error!("rtgi: readback FAILED: its pipeline: {e}");
+            crate::__nvf_fast_log_error!("rtgi: readback FAILED: its pipeline: {e}");
         }
         return;
     }

@@ -117,18 +117,18 @@ pub fn script_sky(
                 if sky.is_previewing_hour() {
                     s.set_preview_hour(sky.hour);
                 }
-                info!("sky: climate {:08X} -> {c:08X}{}: {}", sky.climate.form_id, if wanted.is_some() { " (a script's)" } else { "" }, s.describe());
+                crate::__nvf_fast_log_info!("sky: climate {:08X} -> {c:08X}{}: {}", sky.climate.form_id, if wanted.is_some() { " (a script's)" } else { "" }, s.describe());
                 *sky = s;
                 remake = true;
             }
             Err(e) => {
-                warn!("sky: climate {c:08X}: {e}; keeping {:08X}", sky.climate.form_id);
+                crate::__nvf_fast_log_warn!("sky: climate {c:08X}: {e}; keeping {:08X}", sky.climate.form_id);
                 *failed = Some(c);
             }
         }
     }
     if sky.moon_textures != moons {
-        info!("sky: moon textures set by a script: {:?}", moons.iter().enumerate().filter_map(|(k, t)| Some((k, t.as_deref()?))).collect::<Vec<_>>());
+        crate::__nvf_fast_log_info!("sky: moon textures set by a script: {:?}", moons.iter().enumerate().filter_map(|(k, t)| Some((k, t.as_deref()?))).collect::<Vec<_>>());
         sky.moon_textures = moons;
         remake = true;
     }
@@ -157,7 +157,7 @@ pub fn switch(
     let drawn = world.world;
     let Some(to) = msgs.read().last().and_then(|t| t.world).filter(|&w| w != drawn) else { return };
     if !world.index.worldspaces.contains_key(&to) {
-        warn!("travel into worldspace {to:08X}: not in the world index; staying in {:08X}", world.world);
+        crate::__nvf_fast_log_warn!("travel into worldspace {to:08X}: not in the world index; staying in {:08X}", world.world);
         return;
     }
     let pinned = args.weather.as_deref();
@@ -195,13 +195,13 @@ pub(crate) fn switch_to<S: Into<Option<SkyState>>>(
     make_sky: impl FnOnce(&WorldData, &SkyState) -> Result<S, String>,
 ) -> Result<(), String> {
     let name = world.index.worldspaces.get(&to).and_then(|ws| ws.edid.clone()).unwrap_or_default();
-    info!("render: worldspace {:08X} -> {to:08X} ({name})", world.world);
+    crate::__nvf_fast_log_info!("render: worldspace {:08X} -> {to:08X} ({name})", world.world);
     world.set_world(to);
 
     match make_sky(world, sky) {
         Ok(replacement) => {
             if let Some(s) = replacement.into() {
-                info!("render: {name}: {}", s.describe());
+                crate::__nvf_fast_log_info!("render: {name}: {}", s.describe());
                 *sky = s;
             }
             for e in sky_entities {
@@ -210,7 +210,7 @@ pub(crate) fn switch_to<S: Into<Option<SkyState>>>(
             commands.run_system_cached(sky::setup_sky);
         }
         Err(e) if strict => return Err(format!("sky of {name}: {e}")),
-        Err(e) => warn!("render: sky of {name}: {e}; keeping the previous worldspace's sky"),
+        Err(e) => crate::__nvf_fast_log_warn!("render: sky of {name}: {e}; keeping the previous worldspace's sky"),
     }
 
     lod.set_enabled(commands, false);
@@ -222,7 +222,7 @@ pub(crate) fn switch_to<S: Into<Option<SkyState>>>(
             Ok(job) => Some(GenState::new(job, args.lodgen_radius.max(0))),
             Err(e) if strict => return Err(format!("generated LOD for {name}: {e}")),
             Err(e) => {
-                warn!("render: generated LOD for {name}: {e}");
+                crate::__nvf_fast_log_warn!("render: generated LOD for {name}: {e}");
                 None
             }
         }

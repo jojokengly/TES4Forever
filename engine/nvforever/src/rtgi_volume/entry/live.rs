@@ -319,23 +319,23 @@ pub(super) fn add(app: &mut App) {
     let aid = crate::dev_aids::var(LAMP_AID).filter(|v| !v.trim().is_empty());
     let parsed = aid.as_deref().and_then(lamp_aid);
     match (&aid, parsed) {
-        (Some(v), None) => error!("rtgi live: {LAMP_AID}={v}: not <seconds>[:<later seconds>]; no lamp is switched"),
-        (Some(_), Some(a)) => info!("rtgi live: test aid {LAMP_AID}: once, the lamp nearest the camera out of sight {} s after the first visit is shown lit{}", a.off, a.on.map_or(String::new(), |on| format!(", back at {on} s"))),
+        (Some(v), None) => crate::__nvf_fast_log_error!("rtgi live: {LAMP_AID}={v}: not <seconds>[:<later seconds>]; no lamp is switched"),
+        (Some(_), Some(a)) => crate::__nvf_fast_log_info!("rtgi live: test aid {LAMP_AID}: once, the lamp nearest the camera out of sight {} s after the first visit is shown lit{}", a.off, a.on.map_or(String::new(), |on| format!(", back at {on} s"))),
         _ => {}
     }
     if checks() {
-        info!("rtgi live: test aid {CHECK_AID}: each round read back and held against the entry's volume");
+        crate::__nvf_fast_log_info!("rtgi live: test aid {CHECK_AID}: each round read back and held against the entry's volume");
     }
     if lines() {
-        info!("rtgi live: test aid {LINES_AID}: the lines of each batch and each light of an episode said");
+        crate::__nvf_fast_log_info!("rtgi live: test aid {LINES_AID}: the lines of each batch and each light of an episode said");
     }
-    info!("rtgi live: on: a lamp switched, moved or recoloured lights the room again on the GPU; nothing is done while it is settled");
+    crate::__nvf_fast_log_info!("rtgi live: on: a lamp switched, moved or recoloured lights the room again on the GPU; nothing is done while it is settled");
     let lane = lane_aids();
     let update = update_aids();
     app.insert_resource(LiveLight { aid: parsed, lane, ..default() }).add_systems(Last, (watch_light.after(super::uncovered), report));
     // F7, a developer's key: only in a build with the aids.
     if lane.on && crate::dev_aids::ON {
-        info!("rtgi live: {BOUNCE_NAME} switches the Pip-Boy bounce off and on");
+        crate::__nvf_fast_log_info!("rtgi live: {BOUNCE_NAME} switches the Pip-Boy bounce off and on");
         app.add_systems(Update, bounce_key);
     }
     let frame_gpu = update.frame_gpu;
@@ -343,7 +343,7 @@ pub(super) fn add(app: &mut App) {
         app.insert_resource(UpdateAids { full: lane.full, ..update }).init_resource::<RealFrame>().add_systems(Update, in_update.after(nvf_play::PlaySet::Input).before(nvf_play::PlaySet::Physics));
     }
     if let Some(cell) = crate::dev_aids::var(TRAVEL_AID).filter(|v| !v.trim().is_empty()) {
-        info!("rtgi live: test aid {TRAVEL_AID}: once, to {cell} as soon as a round has recorded its first batch and is unfinished");
+        crate::__nvf_fast_log_info!("rtgi live: test aid {TRAVEL_AID}: once, to {cell} as soon as a round has recorded its first batch and is unfinished");
         app.insert_resource(TravelAid(Some(cell.trim().to_string()))).add_systems(Update, travel_in_round);
     }
     if parsed.is_some() {
@@ -353,7 +353,7 @@ pub(super) fn add(app: &mut App) {
     if let Some(render_app) = app.get_sub_app_mut(bevy::render::RenderApp) {
         let pace = crate::dev_aids::var(PACE_AID).and_then(|v| v.trim().parse::<f32>().ok()).filter(|s| s.is_finite() && *s > 0.0).unwrap_or(0.0);
         if pace > 0.0 {
-            info!("rtgi live: test aid {PACE_AID}: a batch every {pace} s at the most");
+            crate::__nvf_fast_log_info!("rtgi live: test aid {PACE_AID}: a batch every {pace} s at the most");
         }
         render::add(render_app, checks(), pace, lane.on, lane.full.then_some(lane.ring));
         if frame_gpu {
@@ -400,9 +400,9 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
             let Accepted { revision, why, as_entry, lamps, frame: at, torch, pose, room_rev, gen, .. } = live.packing.take().expect("there is one").of;
             match packed {
                 // A light with the Pip-Boy light accepted before a press of its switch: not handed on.
-                Ok(_) if !torch_taken(torch, gen, live.lane.off, live.lane.gen) => info!("rtgi live: {:08X} visit {}: light {revision} not handed on: the Pip-Boy bounce was switched after it was accepted", place.cell, place.travels),
+                Ok(_) if !torch_taken(torch, gen, live.lane.off, live.lane.gen) => crate::__nvf_fast_log_info!("rtgi live: {:08X} visit {}: light {revision} not handed on: the Pip-Boy bounce was switched after it was accepted", place.cell, place.travels),
                 Ok(light) => live.latest = Some(Arc::new(Relit { place, revision, light, lamps, as_entry, why, frame: at, torch, pose, room_rev, gen })),
-                Err(e) => warn!("rtgi live: {:08X} visit {}: light {revision} is refused: {e}; the one before stays", place.cell, place.travels),
+                Err(e) => crate::__nvf_fast_log_warn!("rtgi live: {:08X} visit {}: light {revision} is refused: {e}; the one before stays", place.cell, place.travels),
             }
             live.packing = live.queued.pop_front().map(Packing::start);
         }
@@ -415,7 +415,7 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
         Ok(now) => now,
         Err(why) => {
             if !std::mem::replace(&mut live.refused, true) {
-                warn!("rtgi live: {:08X} visit {}: the light is not read ({why}); the last accepted stays", place.cell, place.travels);
+                crate::__nvf_fast_log_warn!("rtgi live: {:08X} visit {}: the light is not read ({why}); the last accepted stays", place.cell, place.travels);
             }
             return;
         }
@@ -434,7 +434,7 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
                 match lighting.torch() {
                     Ok((torch, count)) => {
                         if count > 1 && !std::mem::replace(&mut live.torches_said, true) {
-                            info!("rtgi live: {:08X} visit {}: {count} Pip-Boy lights in frame {frame}: the first is taken", place.cell, place.travels);
+                            crate::__nvf_fast_log_info!("rtgi live: {:08X} visit {}: {count} Pip-Boy lights in frame {frame}: the first is taken", place.cell, place.travels);
                         }
                         live.torch.frame(torch, dt)
                     }
@@ -460,7 +460,7 @@ fn watch_light(mut live: ResMut<LiveLight>, entry: Res<Entry>, world: World, lig
     let (lamps, as_entry) = (accepted.lamps.len() + usize::from(torch.is_some()), lane_as_entry(watch.as_entry(), torch.is_some()));
     let (light, _) = light_of(accepted.ambient, accepted.lamps.iter().map(|r| r.lamp).chain(torch).collect(), accepted.directionals.clone());
     if acceptance_said(why, as_entry, lines()) {
-        info!("rtgi live: {:08X} visit {}: light {} accepted in frame {frame}: {}, {lamps} lamps{}", place.cell, place.travels, live.revision, why.text(), if as_entry { ", the entry's light again" } else { "" });
+        crate::__nvf_fast_log_info!("rtgi live: {:08X} visit {}: light {} accepted in frame {frame}: {}, {lamps} lamps{}", place.cell, place.travels, live.revision, why.text(), if as_entry { ", the entry's light again" } else { "" });
     }
     let accepted = Accepted { light, revision: live.revision, why, as_entry, lamps, frame, torch: torch.is_some(), pose, room_rev: live.room_rev, gen: live.lane.gen };
     if live.packing.is_some() {
@@ -483,17 +483,17 @@ fn switch_lamp(mut live: ResMut<LiveLight>, camera: Query<&GlobalTransform, crat
         let nearest = live.watch.as_ref().and_then(|w| w.accepted().lamps.iter().min_by(|a, b| off(a).total_cmp(&off(b))).copied());
         match nearest {
             Some(r) => {
-                info!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: lamp {} out of sight {secs:.2} s after the visit was shown lit ({:.0} units off, range {:.0})", place.cell, place.travels, r.entity, off(&r), r.lamp.range);
+                crate::__nvf_fast_log_info!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: lamp {} out of sight {secs:.2} s after the visit was shown lit ({:.0} units off, range {:.0})", place.cell, place.travels, r.entity, off(&r), r.lamp.range);
                 live.away.lamp = Some(r.entity);
             }
-            None => error!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: no lamp shines", place.cell, place.travels),
+            None => crate::__nvf_fast_log_error!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: no lamp shines", place.cell, place.travels),
         }
     }
     if let (Some(on), false, true) = (aid.on, live.away.on_done, live.away.off_done) {
         if secs >= on {
             live.away.on_done = true;
             if let Some(lamp) = live.away.lamp.take() {
-                info!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: lamp {lamp} back {secs:.2} s after the visit was shown lit", place.cell, place.travels);
+                crate::__nvf_fast_log_info!("rtgi live: test aid {LAMP_AID}: {:08X} visit {}: lamp {lamp} back {secs:.2} s after the visit was shown lit", place.cell, place.travels);
                 // Propagated again as the game has it.
                 if let Ok(mut v) = of_game.get_mut(lamp) {
                     v.set_changed();
@@ -518,10 +518,10 @@ fn travel_in_round(mut aid: ResMut<TravelAid>, entry: Res<Entry>, sim: Option<Re
     let Some((place, round)) = entry.link.lock().round_on else { return };
     match nvf_play::console::coc(&sim, cell) {
         Ok((t, name)) => {
-            info!("rtgi live: test aid {TRAVEL_AID}: {:08X} visit {}: round {round} on after its first batch: travelling to {name}", place.cell, place.travels);
+            crate::__nvf_fast_log_info!("rtgi live: test aid {TRAVEL_AID}: {:08X} visit {}: round {round} on after its first batch: travelling to {name}", place.cell, place.travels);
             travel.write(nvf_play::loading::TravelRequest(t));
         }
-        Err(why) => error!("rtgi live: test aid {TRAVEL_AID}: {why}"),
+        Err(why) => crate::__nvf_fast_log_error!("rtgi live: test aid {TRAVEL_AID}: {why}"),
     }
     aid.0 = None;
 }
@@ -538,7 +538,7 @@ fn report(mut exit: MessageReader<AppExit>, entry: Res<Entry>) {
     };
     let [rounds, batches, lights, readbacks] = counts;
     let quiet = quiet.map_or_else(|| "no room's points made".to_string(), |q| format!("quiet for the last {:.1} s", q.elapsed().as_secs_f64()));
-    info!("rtgi live: in this run {lights} lights accepted, {rounds} rounds, {batches} batches, {readbacks} readbacks; {quiet}");
+    crate::__nvf_fast_log_info!("rtgi live: in this run {lights} lights accepted, {rounds} rounds, {batches} batches, {readbacks} readbacks; {quiet}");
 }
 
 /// A light of the transient lane gives the entry's volume again: the room's light is the entry's and
@@ -594,17 +594,17 @@ fn lane_aids() -> Lane {
         None => {
             let g = crate::rt_settings::tuning().map_or(1.0, |t| t.gain);
             if g != 1.0 {
-                info!("rtgi live: the bounce light look: the Pip-Boy light's bounce x {g}");
+                crate::__nvf_fast_log_info!("rtgi live: the bounce light look: the Pip-Boy light's bounce x {g}");
             }
             g
         }
         Some(v) => match gain_aid(&v) {
             Some(x) => {
-                info!("rtgi live: test aid {GAIN_AID}: the Pip-Boy light's bounce x {x}");
+                crate::__nvf_fast_log_info!("rtgi live: test aid {GAIN_AID}: the Pip-Boy light's bounce x {x}");
                 x
             }
             None => {
-                error!("rtgi live: {GAIN_AID}={v}: not a number above 0 and at most 4; the bounce as it is");
+                crate::__nvf_fast_log_error!("rtgi live: {GAIN_AID}={v}: not a number above 0 and at most 4; the bounce as it is");
                 1.0
             }
         },
@@ -613,19 +613,19 @@ fn lane_aids() -> Lane {
         None => rounds::RING_BATCHES,
         Some(v) => match ring_aid(&v) {
             Some(r) => {
-                info!("rtgi live: test aid {RING_AID}: the full lane's near ring {r} batches");
+                crate::__nvf_fast_log_info!("rtgi live: test aid {RING_AID}: the full lane's near ring {r} batches");
                 r
             }
             None => {
-                error!("rtgi live: {RING_AID}={v}: not a whole number of batches, 1 and more; the ring {} batches", rounds::RING_BATCHES);
+                crate::__nvf_fast_log_error!("rtgi live: {RING_AID}={v}: not a whole number of batches, 1 and more; the ring {} batches", rounds::RING_BATCHES);
                 rounds::RING_BATCHES
             }
         },
     };
     if full {
-        info!("rtgi live: {by}: the full transient lane on: the Pip-Boy light in the live light (never the entry's), a near ring of {ring} batches, a far sweep and a closing sweep, a batch a real frame, paced by its guard on whole frames (a batch costing its frame more than {} ms), in rooms of any size", rounds::BUDGET_MS);
+        crate::__nvf_fast_log_info!("rtgi live: {by}: the full transient lane on: the Pip-Boy light in the live light (never the entry's), a near ring of {ring} batches, a far sweep and a closing sweep, a batch a real frame, paced by its guard on whole frames (a batch costing its frame more than {} ms), in rooms of any size", rounds::BUDGET_MS);
     } else if on {
-        info!("rtgi live: {by}: the transient lane on: the Pip-Boy light in the live light (never the entry's), whole rounds a batch a real frame, in rooms of at most {} batches, a batch within {} ms of GPU", rounds::LANE_BATCHES, rounds::BUDGET_MS);
+        crate::__nvf_fast_log_info!("rtgi live: {by}: the transient lane on: the Pip-Boy light in the live light (never the entry's), whole rounds a batch a real frame, in rooms of at most {} batches, a batch within {} ms of GPU", rounds::LANE_BATCHES, rounds::BUDGET_MS);
     }
     Lane { on, gain, full, ring, off: false, gen: 0 }
 }
@@ -678,7 +678,7 @@ fn bounce_key(keys: Option<Res<ButtonInput<KeyCode>>>, mut live: ResMut<LiveLigh
     }
     live.lane.off = !live.lane.off;
     live.lane.gen = live.lane.gen.wrapping_add(1);
-    info!("rtgi live: {BOUNCE_NAME}: the Pip-Boy bounce {}", if live.lane.off { "off" } else { "on" });
+    crate::__nvf_fast_log_info!("rtgi live: {BOUNCE_NAME}: the Pip-Boy bounce {}", if live.lane.off { "off" } else { "on" });
 }
 
 fn ring_aid(value: &str) -> Option<u32> {
@@ -775,11 +775,11 @@ fn update_aids() -> UpdateAids {
     let torch = match torch.as_deref().map(|v| (v, lamp_aid(v))) {
         None => None,
         Some((v, None)) => {
-            error!("rtgi live: {TORCH_AID}={v}: not <seconds>[:<later seconds>]; the Pip-Boy light is not switched");
+            crate::__nvf_fast_log_error!("rtgi live: {TORCH_AID}={v}: not <seconds>[:<later seconds>]; the Pip-Boy light is not switched");
             None
         }
         Some((_, Some(a))) => {
-            info!("rtgi live: test aid {TORCH_AID}: once, the Pip-Boy light on {} s after the first visit is shown lit{}", a.off, a.on.map_or(String::new(), |off| format!(", off at {off} s")));
+            crate::__nvf_fast_log_info!("rtgi live: test aid {TORCH_AID}: once, the Pip-Boy light on {} s after the first visit is shown lit{}", a.off, a.on.map_or(String::new(), |off| format!(", off at {off} s")));
             Some(a)
         }
     };
@@ -787,17 +787,17 @@ fn update_aids() -> UpdateAids {
     let turn = match turn.as_deref().map(|v| (v, turn_aid(v))) {
         None => None,
         Some((v, None)) => {
-            error!("rtgi live: {TURN_AID}={v}: not <deg/s>[@<start>[+<secs>]]; nothing is turned");
+            crate::__nvf_fast_log_error!("rtgi live: {TURN_AID}={v}: not <deg/s>[@<start>[+<secs>]]; nothing is turned");
             None
         }
         Some((_, Some(t))) => {
-            info!("rtgi live: test aid {TURN_AID}: once, the player turned {} deg/s for {} s, from {}", t.rate, t.secs, t.start.map_or("the torch aid's switch-on".to_string(), |s| format!("{s} s after the first visit is shown lit")));
+            crate::__nvf_fast_log_info!("rtgi live: test aid {TURN_AID}: once, the player turned {} deg/s for {} s, from {}", t.rate, t.secs, t.start.map_or("the torch aid's switch-on".to_string(), |s| format!("{s} s after the first visit is shown lit")));
             Some(t)
         }
     };
     let frame_gpu = crate::dev_aids::var(FRAME_GPU_AID).as_deref() == Some("1");
     if frame_gpu {
-        info!("rtgi live: test aid {FRAME_GPU_AID}: a whole-frame GPU interval of every real frame from 5 s before the torch aid's switch-on to 25 s after (without it, the first 30 s shown lit)");
+        crate::__nvf_fast_log_info!("rtgi live: test aid {FRAME_GPU_AID}: a whole-frame GPU interval of every real frame from 5 s before the torch aid's switch-on to 25 s after (without it, the first 30 s shown lit)");
     }
     UpdateAids { torch, turn, frame_gpu, ..default() }
 }
@@ -829,7 +829,7 @@ fn in_update(mut aids: ResMut<UpdateAids>, live: Res<LiveLight>, entry: Res<Entr
             if light.on != on {
                 light.toggle();
             }
-            info!("rtgi live: test aid {TORCH_AID}: {:08X} visit {}: the Pip-Boy light {} {secs:.2} s after the visit was shown lit", place.cell, place.travels, if on { "on" } else { "off" });
+            crate::__nvf_fast_log_info!("rtgi live: test aid {TORCH_AID}: {:08X} visit {}: the Pip-Boy light {} {secs:.2} s after the visit was shown lit", place.cell, place.travels, if on { "on" } else { "off" });
         };
         if !aids.torch_on_done && secs >= t.off {
             aids.torch_on_done = true;
@@ -846,7 +846,7 @@ fn in_update(mut aids: ResMut<UpdateAids>, live: Res<LiveLight>, entry: Res<Entr
         // The full lane: from the first frame the far sweep is said unfinished after a ring.
         if aids.full && t.start.is_none() && aids.turn_from.is_none() {
             if let Some((_, left, cursor, n)) = entry.link.lock().sweep_open.filter(|o| o.0 == place) {
-                info!("rtgi live: test aid {TURN_AID}: {:08X} visit {}: the far sweep unfinished after the ring: {left} far points left, cursor {cursor} of {n}, at {secs:.2} s", place.cell, place.travels);
+                crate::__nvf_fast_log_info!("rtgi live: test aid {TURN_AID}: {:08X} visit {}: the far sweep unfinished after the ring: {left} far points left, cursor {cursor} of {n}, at {secs:.2} s", place.cell, place.travels);
                 aids.turn_from = Some(secs);
             }
         }
@@ -857,7 +857,7 @@ fn in_update(mut aids: ResMut<UpdateAids>, live: Res<LiveLight>, entry: Res<Entr
         };
         if start.is_some_and(|s| secs >= s && secs < s + t.secs) {
             if !std::mem::replace(&mut aids.turn_said, true) {
-                info!("rtgi live: test aid {TURN_AID}: {:08X} visit {}: turning {} deg/s for {} s from {secs:.2} s after the visit was shown lit", place.cell, place.travels, t.rate, t.secs);
+                crate::__nvf_fast_log_info!("rtgi live: test aid {TURN_AID}: {:08X} visit {}: turning {} deg/s for {} s from {secs:.2} s after the visit was shown lit", place.cell, place.travels, t.rate, t.secs);
             }
             player.heading = (player.heading + t.rate.to_radians() * time.delta_secs()).rem_euclid(std::f32::consts::TAU);
         }

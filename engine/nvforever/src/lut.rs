@@ -497,7 +497,7 @@ fn refresh_cache(cache: &mut LutCache, images: &mut Assets<Image>, rel: &str, st
     cache.key = Some((rel.to_string(), stamp));
     match read_cube_under(&base, rel) {
         Ok(parsed) => {
-            info!(
+            crate::__nvf_fast_log_info!(
                 "visual preset LUT: loaded {} ({}x{}x{}, strength {:.0}%)",
                 rel,
                 parsed.size,
@@ -517,7 +517,7 @@ fn refresh_cache(cache: &mut LutCache, images: &mut Assets<Image>, rel: &str, st
         Err(err) => {
             let err_key = (rel.to_string(), err.clone());
             if cache.last_error.as_ref() != Some(&err_key) {
-                warn!("visual preset LUT: could not load {rel}: {err}");
+                crate::__nvf_fast_log_warn!("visual preset LUT: could not load {rel}: {err}");
                 cache.last_error = Some(err_key);
             }
             if cache.texture.as_ref().is_some_and(|(r, _)| r != rel) {
@@ -668,7 +668,7 @@ fn lut_pass(
     }
 
     static DRAWN: std::sync::Once = std::sync::Once::new();
-    DRAWN.call_once(|| info!("visual preset LUT: the pass draws (first frame of this run)"));
+    DRAWN.call_once(|| crate::__nvf_fast_log_info!("visual preset LUT: the pass draws (first frame of this run)"));
 
     let layout = cache.get_bind_group_layout(&pipelines.layout);
     let post = target.post_process_write();

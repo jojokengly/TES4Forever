@@ -119,7 +119,7 @@ pub(super) fn poll(inbox: Res<Inbox>, mut warned: Local<bool>) {
         Err(error) => {
             inbox.lock().invalidate();
             if !*warned {
-                warn!("Android controller metadata unavailable: {error}");
+                crate::__nvf_fast_log_warn!("Android controller metadata unavailable: {error}");
                 *warned = true;
             }
         }

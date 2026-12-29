@@ -797,7 +797,7 @@ pub fn play_npc_sequences(
                 c.play.stop();
             }
         }
-        info!("anim sequence: {:08X}'s {} stops", s.actor, s.path);
+        crate::__nvf_fast_log_info!("anim sequence: {:08X}'s {} stops", s.actor, s.path);
         false
     });
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
@@ -813,7 +813,7 @@ pub fn play_npc_sequences(
         let Ok((e, _, rig, slot, _)) = actors.get_mut(e) else { continue };
         let bound = ctx.clip(&path).map(|clip| (bind_clip(&rig.skel, clip.clone()), clip));
         let Some((bound, clip)) = bound.filter(|(b, _)| !b.tracks.is_empty()) else {
-            warn!("anim sequence: {actor:08X}'s {p} does not load or drives no node of its skeleton");
+            crate::__nvf_fast_log_warn!("anim sequence: {actor:08X}'s {p} does not load or drives no node of its skeleton");
             started.push(NpcSequence { actor: *actor, path: p.clone(), serial: 0 });
             continue;
         };
@@ -835,7 +835,7 @@ pub fn play_npc_sequences(
                 serial
             }
         };
-        info!("anim sequence: {actor:08X} plays {p} ({})", if once { "once" } else { "looping" });
+        crate::__nvf_fast_log_info!("anim sequence: {actor:08X} plays {p} ({})", if once { "once" } else { "looping" });
         started.push(NpcSequence { actor: *actor, path: p.clone(), serial });
     }
     // Clear previous frame's layered NPC script sequences before rebuilding active ones.
@@ -854,7 +854,7 @@ pub fn play_npc_sequences(
             continue;
         }
         let Some(clip) = ctx.clip(&path) else {
-            warn!("anim sequence: {:08X}'s {:?} could not load; not rendered", actor.0, request.path);
+            crate::__nvf_fast_log_warn!("anim sequence: {:08X}'s {:?} could not load; not rendered", actor.0, request.path);
             let norm = request.path.replace('/', "\\").to_ascii_lowercase();
             game.anim_paths.sequences.remove(&(actor, false, norm));
             if let Some(paths) = game.anim_paths.played.get_mut(&actor) {
@@ -1061,7 +1061,7 @@ fn cancel_inspect(
         return;
     }
     let Some(action) = player_idles.interrupt_inspect(&control) else { return };
-    info!("idle: first-person inspection interrupted by {action}");
+    crate::__nvf_fast_log_info!("idle: first-person inspection interrupted by {action}");
     if let Some(game) = game {
         let idle = player_idles.first.playing().or(player_idles.third.playing()).map(|p| p.idle);
         game.set_idle_playing(FormId::PLAYER_REF, idle.map(FormId));
@@ -1143,7 +1143,7 @@ pub fn drive(
     // Script packages RemoveScriptPackage took off (#6148).
     let package_stops = std::mem::take(&mut game.package_idle_stops);
     for &(actor, package) in &package_stops {
-        info!("idle: {} lost its script package {}: an idle it asked for that loops until replaced stops", game.data.name(actor), game.data.name(package));
+        crate::__nvf_fast_log_info!("idle: {} lost its script package {}: an idle it asked for that loops until replaced stops", game.data.name(actor), game.data.name(package));
     }
     let owner_now = |game: &Game, actor: u32, source: IdleSource| match source {
         IdleSource::MarkerIdles => standing.get(&actor).copied().flatten(),
@@ -1288,7 +1288,7 @@ pub fn drive(
                 None
             };
             if let Some(why) = why {
-                info!("idle hold: {} ({:08X}) breaks out of its idle {why}", game.data.name(FormId(v.0)), v.0);
+                crate::__nvf_fast_log_info!("idle hold: {} ({:08X}) breaks out of its idle {why}", game.data.name(FormId(v.0)), v.0);
                 c.play.stop();
             }
         }
@@ -1431,7 +1431,7 @@ pub fn drive(
                 }
                 None => {
                     st.stats.no_panic += 1;
-                    info!("idle: {} ({:08X}) has a live explosive and no panic idle for its kind: it stands", game.data.name(FormId(v.0)), v.0);
+                    crate::__nvf_fast_log_info!("idle: {} ({:08X}) has a live explosive and no panic idle for its kind: it stands", game.data.name(FormId(v.0)), v.0);
                 }
             }
         }
@@ -1638,7 +1638,7 @@ pub fn drive(
                 } else {
                     "it turns on the spot"
                 };
-                info!("talk gesture: {} waits: {why}", game.data.name(part.actor));
+                crate::__nvf_fast_log_info!("talk gesture: {} waits: {why}", game.data.name(part.actor));
             }
             continue;
         }
@@ -1667,7 +1667,7 @@ pub fn drive(
         let data = game.data;
         let way: Vec<String> = way.iter().map(|n| data.name(*n)).collect();
         let line = key.info.map_or(String::new(), |i| format!(", line {} response {}", data.name(i), key.response + 1));
-        info!("talk gesture: {} {} ({}{line}): {} by {}", data.name(FormId(actor)), if key.talking { "talks" } else { "listens" }, data.name(talk_parts.iter().find(|p| p.actor.0 == actor).map_or(FormId(0), |p| p.partner)), data.name(idle), way.join(" > "));
+        crate::__nvf_fast_log_info!("talk gesture: {} {} ({}{line}): {} by {}", data.name(FormId(actor)), if key.talking { "talks" } else { "listens" }, data.name(talk_parts.iter().find(|p| p.actor.0 == actor).map_or(FormId(0), |p| p.partner)), data.name(idle), way.join(" > "));
         if key.talking {
             st.stats.talk_gestures += 1;
         } else {
@@ -1690,7 +1690,7 @@ pub fn drive(
         let folder = if actor.0 == player_ref { Some(PEOPLE_FOLDER.to_string()) } else { actors.iter().find(|(_, v, ..)| v.0 == actor.0).and_then(|(_, _, rig, ..)| skeleton_folder(&rig.skeleton)) };
         let name = game.data.name(actor);
         let Some(folder) = folder else {
-            debug!("pick idle: {name} is not drawn: plays nothing");
+            crate::__nvf_fast_log_debug!("pick idle: {name} is not drawn: plays nothing");
             continue;
         };
         let (clock, last, data) = (st.clock, &st.fidget_last, game.data);
@@ -1702,11 +1702,11 @@ pub fn drive(
         with_world(game, &mut |game| pick = game.pick_idle(actor, &folder, &held_back));
         match pick {
             Some(idle) => {
-                info!("pick idle: {name} picks {}", game.data.name(idle));
+                crate::__nvf_fast_log_info!("pick idle: {name} picks {}", game.data.name(idle));
                 st.fidget_last.insert((actor.0, idle.0), st.clock);
                 game.ask_idle(actor, idle, IdleSource::Picked);
             }
-            None => info!("pick idle: {name} finds no idle whose conditions it meets"),
+            None => crate::__nvf_fast_log_info!("pick idle: {name} finds no idle whose conditions it meets"),
         }
     }
 
@@ -1729,11 +1729,11 @@ pub fn drive(
         match pick {
             Some((idle, way)) => {
                 let way: Vec<String> = way.iter().map(|i| game.data.name(*i)).collect();
-                info!("activate idle: {name} activating {what}: {} by {}", game.data.name(idle), way.join(" > "));
+                crate::__nvf_fast_log_info!("activate idle: {name} activating {what}: {} by {}", game.data.name(idle), way.join(" > "));
                 st.fidget_last.insert((actor.0, idle.0), st.clock);
                 game.ask_idle(actor, idle, IdleSource::Activate);
             }
-            None => debug!("activate idle: {name} activating {what}: the tree has no idle for it"),
+            None => crate::__nvf_fast_log_debug!("activate idle: {name} activating {what}: the tree has no idle for it"),
         }
     }
 
@@ -1767,7 +1767,7 @@ pub fn drive(
                 if let Some(c) = st.collections.get_mut(&actor.0).filter(|_| matches!(source, IdleSource::PackageIdles | IdleSource::MarkerIdles)) {
                     c.retry = RETRY_SECONDS;
                 }
-                debug!("idle: {name} does not play {} ({source:?}): {why}", game.data.name(idle));
+                crate::__nvf_fast_log_debug!("idle: {name} does not play {} ({source:?}): {why}", game.data.name(idle));
             };
             if actor.0 != player_ref && !drawn.contains_key(&actor.0) {
                 st.stats.not_drawn += 1;
@@ -1790,13 +1790,13 @@ pub fn drive(
             }
             if !ready {
                 st.stats.clip_read_late += 1;
-                debug!("idle: {name}: the clip of {} was not read in {} ms: read now", game.data.name(idle), CLIP_WAIT.as_millis());
+                crate::__nvf_fast_log_debug!("idle: {name}: the clip of {} was not read in {} ms: read now", game.data.name(idle), CLIP_WAIT.as_millis());
             }
             let (clip, play, resolved_path) = match load(&mut ctx, game, actor, pov, idle, &mut st.rng, source) {
                 Ok(l) => l,
                 Err(why) => {
                     st.stats.no_clip += 1;
-                    warn!("idle: {name} cannot play {} ({source:?}): {why}", game.data.name(idle));
+                    crate::__nvf_fast_log_warn!("idle: {name} cannot play {} ({source:?}): {why}", game.data.name(idle));
                     failed(st, &why);
                     continue;
                 }
@@ -1851,7 +1851,7 @@ pub fn drive(
                     format!(", at ({:.1}, {:.1}, {:.1}) facing {:.0} degrees, pitch {:.0}", at[0], at[1], at[2], p.heading.to_degrees(), p.pitch.to_degrees())
                 });
                 let again = if started { "" } else { " again: not started over" };
-                info!("idle: the player plays {what}{again} on the {} rig ({source:?}){facing}", if first { "first-person" } else { "third-person" });
+                crate::__nvf_fast_log_info!("idle: the player plays {what}{again} on the {} rig ({source:?}){facing}", if first { "first-person" } else { "third-person" });
                 continue;
             }
             let Ok((e, _, rig, slot, lo, _)) = actors.get_mut(drawn[&actor.0]) else { continue };
@@ -1859,7 +1859,7 @@ pub fn drive(
             if let Some(theirs) = file.as_deref().and_then(|f| foreign_creature_clip(&rig.skeleton, f)) {
                 st.stats.no_clip += 1;
                 st.stats.foreign_clips += 1;
-                info!("idle: {name} does not play {} ({source:?}): its clip is made for the skeleton in {theirs}, not this actor's", game.data.name(idle));
+                crate::__nvf_fast_log_info!("idle: {name} does not play {} ({source:?}): its clip is made for the skeleton in {theirs}, not this actor's", game.data.name(idle));
                 failed(st, "its clip is another creature's");
                 continue;
             }
@@ -1912,9 +1912,9 @@ pub fn drive(
                 _ => st.stats.started += 1,
             }
             match source {
-                IdleSource::PackageIdles | IdleSource::MarkerIdles | IdleSource::Gesture => debug!("idle: {name} plays {what} ({source:?})"),
-                _ if !started => info!("idle: {name} plays {what} again: not started over ({source:?})"),
-                _ => info!("idle: {name} plays {what} ({source:?}){}", if holds { ", its legs held" } else { "" }),
+                IdleSource::PackageIdles | IdleSource::MarkerIdles | IdleSource::Gesture => crate::__nvf_fast_log_debug!("idle: {name} plays {what} ({source:?})"),
+                _ if !started => crate::__nvf_fast_log_info!("idle: {name} plays {what} again: not started over ({source:?})"),
+                _ => crate::__nvf_fast_log_info!("idle: {name} plays {what} ({source:?}){}", if holds { ", its legs held" } else { "" }),
             }
         }
     }
@@ -1969,10 +1969,10 @@ pub fn drive(
     std::mem::swap(&mut st.told, now);
     game.set_waiting_script_idles(waiting_script_idles(&st.waiting));
     for a in holding.difference(&holds.held) {
-        info!("idle hold: {} ({a:08X}) stands while its idle shows", game.data.name(FormId(*a)));
+        crate::__nvf_fast_log_info!("idle hold: {} ({a:08X}) stands while its idle shows", game.data.name(FormId(*a)));
     }
     for a in holds.held.difference(holding) {
-        info!("idle hold: {} ({a:08X}) may walk again: its idle has gone", game.data.name(FormId(*a)));
+        crate::__nvf_fast_log_info!("idle hold: {} ({a:08X}) may walk again: its idle has gone", game.data.name(FormId(*a)));
     }
     std::mem::swap(&mut holds.held, holding);
     std::mem::swap(&mut holds.carried_off, carried_off);
@@ -2147,7 +2147,7 @@ fn holstered_off(game: &Game, actor: u32, moving: bool, talking: bool, marker: O
 fn holstered_roll_aid() -> Option<u32> {
     let roll = std::env::var("NVF_PLAY_TEST_HOLSTERED_ROLL").ok().and_then(|v| v.trim().parse::<u32>().ok()).map(|v| v.min(99));
     if let Some(r) = roll {
-        info!("test aid: GetRandomPercent reads {r} in the walks for fidgets with the weapon away (NVF_PLAY_TEST_HOLSTERED_ROLL)");
+        crate::__nvf_fast_log_info!("test aid: GetRandomPercent reads {r} in the walks for fidgets with the weapon away (NVF_PLAY_TEST_HOLSTERED_ROLL)");
     }
     roll
 }
@@ -2204,38 +2204,38 @@ pub fn report(mut exit: MessageReader<AppExit>, st: Res<Idles>) {
         return;
     }
     let s = st.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "idle summary: {} idles asked for ({} by scripts, {} by packages' begin, end and change, {} from collections, {} by dialogue lines); {} started on actors, {} on the player; {} for actors not drawn, {} without a usable clip ({} of them another creature's)",
         s.asked, s.script, s.package, s.collection, s.dialogue, s.started, s.player_started, s.not_drawn, s.no_clip, s.foreign_clips
     );
-    info!("fidget summary: {} drawn-weapon fidgets started on actors, {} on the player", s.actor_fidgets, s.player_fidgets);
-    info!("holstered fidget summary: {} fidgets started on NPCs standing with their weapon away; {} NPCs looked at", s.holstered_fidgets, st.holstered.len());
+    crate::__nvf_fast_log_info!("fidget summary: {} drawn-weapon fidgets started on actors, {} on the player", s.actor_fidgets, s.player_fidgets);
+    crate::__nvf_fast_log_info!("holstered fidget summary: {} fidgets started on NPCs standing with their weapon away; {} NPCs looked at", s.holstered_fidgets, st.holstered.len());
     // One line per NPC looked at, so a run can tell who fidgeted and who did not.
     let mut each: Vec<(&String, &HashMap<String, u32>)> = st.holstered.values().map(|(l, b)| (l, b)).collect();
     each.sort_by(|a, b| a.0.cmp(b.0));
     if each.len() > HOLSTERED_LINES {
-        info!("holstered fidgets: {} NPCs looked at; the first {HOLSTERED_LINES} by name follow", each.len());
+        crate::__nvf_fast_log_info!("holstered fidgets: {} NPCs looked at; the first {HOLSTERED_LINES} by name follow", each.len());
     }
     for (label, by_idle) in each.into_iter().take(HOLSTERED_LINES) {
         let mut picks: Vec<(&String, &u32)> = by_idle.iter().collect();
         picks.sort();
         let list: Vec<String> = picks.iter().map(|(i, n)| format!("{i} {n}")).collect();
-        info!("holstered fidgets: {label}: {} started{}", by_idle.values().sum::<u32>(), if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) });
+        crate::__nvf_fast_log_info!("holstered fidgets: {label}: {} started{}", by_idle.values().sum::<u32>(), if list.is_empty() { String::new() } else { format!(" ({})", list.join(", ")) });
     }
-    info!("creature combat idle summary: {} combat idles started on alerted creatures", s.combat_idles);
-    info!("creature calm idle summary: {} idles from the tree started on calm creatures standing still", s.calm_idles);
-    info!(
+    crate::__nvf_fast_log_info!("creature combat idle summary: {} combat idles started on alerted creatures", s.combat_idles);
+    crate::__nvf_fast_log_info!("creature calm idle summary: {} idles from the tree started on calm creatures standing still", s.calm_idles);
+    crate::__nvf_fast_log_info!(
         "idle clip summary: {} idles waited for their clip to be read on a worker thread (longest {:.0} ms); {} read in the frame they started after {} ms",
         s.clip_waits,
         s.longest_clip_wait_ms,
         s.clip_read_late,
         CLIP_WAIT.as_millis()
     );
-    info!("furniture fidget summary: {} fidgets on furniture started on actors, {} on the player", s.actor_furniture_fidgets, s.player_furniture_fidgets);
-    info!("talk gesture summary: {} gestures picked while talking, {} while listening; {} walks of the tree gave none", s.talk_gestures, s.listen_gestures, s.no_gesture);
-    info!("cower summary: {} cower idles started on fleeing actors", s.cowers);
+    crate::__nvf_fast_log_info!("furniture fidget summary: {} fidgets on furniture started on actors, {} on the player", s.actor_furniture_fidgets, s.player_furniture_fidgets);
+    crate::__nvf_fast_log_info!("talk gesture summary: {} gestures picked while talking, {} while listening; {} walks of the tree gave none", s.talk_gestures, s.listen_gestures, s.no_gesture);
+    crate::__nvf_fast_log_info!("cower summary: {} cower idles started on fleeing actors", s.cowers);
     if s.panics + s.no_panic > 0 {
-        info!("panic summary: {} panic idles started on actors with a live explosive, {} with none for their kind", s.panics, s.no_panic);
+        crate::__nvf_fast_log_info!("panic summary: {} panic idles started on actors with a live explosive, {} with none for their kind", s.panics, s.no_panic);
     }
 }
 

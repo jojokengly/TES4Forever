@@ -191,7 +191,7 @@ impl SprintTuning {
         let read = |name: &str, lo: f32, hi: f32| std::env::var(name).ok().and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| v.clamp(lo, hi));
         let t = SprintTuning { speed: read("NVF_SPRINT_SPEED", 1.0, 3.0).unwrap_or(SPRINT_SPEED), ap_per_second: read("NVF_SPRINT_AP_PER_SECOND", 0.0, 1000.0).unwrap_or(SPRINT_AP_PER_SECOND) };
         if t != SprintTuning::default() {
-            info!("sprint: test aid: {:.2} x the run, {:.1} AP a second", t.speed, t.ap_per_second);
+            crate::__nvf_fast_log_info!("sprint: test aid: {:.2} x the run, {:.1} AP a second", t.speed, t.ap_per_second);
         }
         t
     }
@@ -640,20 +640,20 @@ pub fn update(
     }
     let ap_text = |a: Option<Ap>| a.map_or("AP unlimited".to_string(), |a| format!("{:.0} of {:.0} AP", a.now.max(0.0), a.max));
     if step.started {
-        info!("sprint: started, {} ({:.2} x the run, {:.1} AP a second)", ap_text(ap), tuning.speed, tuning.ap_per_second);
+        crate::__nvf_fast_log_info!("sprint: started, {} ({:.2} x the run, {:.1} AP a second)", ap_text(ap), tuning.speed, tuning.ap_per_second);
     }
     if let Some(why) = step.ended {
         let left = ap.map(|a| Ap { now: a.now - step.spend, max: a.max });
-        info!("sprint: ended ({}) after {:.1} s, {:.1} AP spent, {} left", why.text(), sprint.seconds, sprint.spent, ap_text(left));
+        crate::__nvf_fast_log_info!("sprint: ended ({}) after {:.1} s, {:.1} AP spent, {} left", why.text(), sprint.seconds, sprint.spent, ap_text(left));
     }
     if let Some(why) = step.refused {
-        info!("sprint: pressed but blocked ({}), {}", why.text(), ap_text(ap));
+        crate::__nvf_fast_log_info!("sprint: pressed but blocked ({}), {}", why.text(), ap_text(ap));
         if let (Some(text), Some(corner)) = (refusal_note(why), corner.as_deref_mut()) {
             corner.push(text.into());
         }
     }
     if let Some(w) = step.winded {
-        info!("sprint: out of breath, strength {w:.2}");
+        crate::__nvf_fast_log_info!("sprint: out of breath, strength {w:.2}");
     }
     stance.sprinting = sprint.sprinting;
     stance.sprint_share = sprint.share();

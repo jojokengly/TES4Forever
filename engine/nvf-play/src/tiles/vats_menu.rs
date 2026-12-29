@@ -904,12 +904,12 @@ impl VatsTiles {
         self.aid_due.retain(|(t, ..)| *t > now);
         let name = if step < 0 { "left" } else { "right" };
         let Some((r, window, scale)) = self.boxes.as_ref().and_then(|(arrows, _, w, s)| arrows.iter().find(|(st, _)| *st == step).map(|(_, r)| (*r, *w, *s))) else {
-            warn!("{POINTER_AID}: the {name} arrow is not drawn: dropped");
+            crate::__nvf_fast_log_warn!("{POINTER_AID}: the {name} arrow is not drawn: dropped");
             return false;
         };
         let unit = f64::from(window.1 / 960.0 * scale);
         let at = (((r.left + r.width / 2.0) * unit) as f32, ((r.top + r.height / 2.0) * unit) as f32);
-        info!("{POINTER_AID}: the pointer comes onto the {name} arrow at {:.0}, {:.0}{}", at.0, at.1, if click { " and clicks in the same frame" } else { "" });
+        crate::__nvf_fast_log_info!("{POINTER_AID}: the pointer comes onto the {name} arrow at {:.0}, {:.0}{}", at.0, at.1, if click { " and clicks in the same frame" } else { "" });
         self.aid_pointer = Some(at);
         click
     }
@@ -929,12 +929,12 @@ pub(crate) fn setup(app: &mut App) {
     };
     let on = !text.as_deref().is_some_and(switched_off);
     if !on {
-        info!("tiles: {VATS_MENU} not drawn from its file ({from}): the classic VATS screen is the engine's own");
+        crate::__nvf_fast_log_info!("tiles: {VATS_MENU} not drawn from its file ({from}): the classic VATS screen is the engine's own");
     }
     let aid_due = match std::env::var(POINTER_AID).ok().as_deref().map(pointer_aid) {
         Some(Ok(due)) => due,
         Some(Err(e)) => {
-            warn!("{POINTER_AID}: {e}");
+            crate::__nvf_fast_log_warn!("{POINTER_AID}: {e}");
             Vec::new()
         }
         None => Vec::new(),
@@ -984,7 +984,7 @@ pub(crate) fn write_system(
     }
     let status = if game.ui_tree.menu(VATS_MENU).is_some() { built(&game.ui_tree) } else { Tiled::No(format!("{VATS_MENU}: its file did not build")) };
     if let Tiled::No(reason) = status {
-        warn!("{VATS_MENU} drawn by hand: {reason}");
+        crate::__nvf_fast_log_warn!("{VATS_MENU} drawn by hand: {reason}");
         st.failed = Some(reason);
         release_crop(&mut game.ui_tree, &mut st.crop);
         game.ui_vats = false;
@@ -1039,7 +1039,7 @@ pub(crate) fn write_system(
     if !shown.bare && !pad && kinds != st.buttons_told {
         if !kinds.is_empty() {
             let each = |(b, r): &(ScreenButton, super::layout::Rect)| format!("{b:?} at {:.0}, {:.0} ({:.0} x {:.0})", r.left, r.top, r.width, r.height);
-            info!("tiles: {VATS_MENU}: the pointer can click {}", boxes.buttons.iter().filter(|(b, _)| *b != ScreenButton::Select).map(each).collect::<Vec<_>>().join("; "));
+            crate::__nvf_fast_log_info!("tiles: {VATS_MENU}: the pointer can click {}", boxes.buttons.iter().filter(|(b, _)| *b != ScreenButton::Select).map(each).collect::<Vec<_>>().join("; "));
         }
         st.buttons_told = kinds;
     }
@@ -1059,7 +1059,7 @@ pub(crate) fn write_system(
     st.drawn = true;
     let told = shown.told();
     if st.told.as_ref() != Some(&told) {
-        info!("{}", describe(&shown));
+        crate::__nvf_fast_log_info!("{}", describe(&shown));
         st.told = Some(told);
     }
 }

@@ -71,7 +71,7 @@ fn bug4_installed_oblivion_mp3_voices_decode_and_resample_cleanly() {
     let Some(data) = oblivion_data_dir() else { return };
     let vfs = open_oblivion_vfs(&data);
     for path in [
-        r"sound\voice\oblivion.esm\dark elf\m\charactergen_chargentaunt2_0003334e_1.mp3",
+        r"sound\voice\oblivion.esm\high elf\m\charactergen_chargentaunt2_0003334e_1.mp3",
         r"sound\voice\oblivion.esm\imperial\m\generic_hit_0002379c_1.mp3",
         r"sound\voice\oblivion.esm\imperial\m\generic_assault_00062500_1.mp3",
         r"sound\voice\oblivion.esm\imperial\m\nqdguard_greeting_0018bc8d_1.mp3",

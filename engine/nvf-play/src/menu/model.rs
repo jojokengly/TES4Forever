@@ -460,6 +460,17 @@ fn mark_dim(rows: &mut [Row], firable: Option<&[FormId]>) {
     }
 }
 
+/// Display groups in a TES4 exchange. Sort the model itself before restoring
+/// stack focus so keyboard, pointer and transfer all address the same rows.
+pub fn tes4_section(kind: Option<ItemKind>) -> usize {
+    match kind {
+        Some(ItemKind::Weapon | ItemKind::Ammo) => 0,
+        Some(ItemKind::Armor) => 1,
+        Some(ItemKind::Aid | ItemKind::Ingredient | ItemKind::Apparatus) => 2,
+        _ => 3,
+    }
+}
+
 fn sort_rows(rows: &mut [Row]) {
     sort_rows_by(rows, true);
 }
@@ -468,15 +479,11 @@ fn sort_rows(rows: &mut [Row]) {
 pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimError> {
     let forms = world.forms;
     let renames = world.renames();
-    let hardcore = world.config().hardcore;
-    // The holder's perks (Pack Rat, Heavyweight) in the total (perk-entry-points.md §7).
-    let rules = world.weight_rules(holder);
     let s = world.get(holder)?;
     if s.deleted() {
         return Err(SimError::Deleted(holder));
     }
     let inv = s.inventory.as_ref().ok_or(SimError::NoInventory(holder))?;
-    let totals = inv.totals_with(forms, hardcore, &rules);
     let mut rows: Vec<Row> = Vec::new();
     let mut hidden = 0;
     for (item, extra, count) in inv.groups() {
@@ -522,8 +529,9 @@ pub fn listing(world: &mut World<'_>, holder: FormId) -> Result<Listing, SimErro
         r.quest = world.is_quest_item(r.item);
     }
     sort_rows(&mut rows);
+    let weight = world.inspect_carried_weight(holder)?;
     let value = rows.iter().map(|r| (r.value.unwrap_or(0) + r.mods_value) as i64 * r.count as i64).sum();
-    Ok(Listing { rows, weight: totals.weight, value, hidden })
+    Ok(Listing { rows, weight, value, hidden })
 }
 
 /// Add to a container column the weapons its holder dropped as it died and that still
@@ -1126,7 +1134,7 @@ pub struct Applied {
     /// Power armour the player has no training for was refused: the runtime shows the
     /// game's message (`fnv_game::functions::refuse_power_armor`).
     pub power_armor_refused: bool,
-    /// Pickpocketing: items the player put into the victim's pocket, with their counts.
+    /// Items actually stored in the other inventory, including reverse pickpocketing.
     pub given: Vec<(FormId, i32)>,
     /// Pickpocketing: the roll for this item failed, the victim noticed (the menu closes).
     pub caught: Option<FormId>,
@@ -1143,7 +1151,7 @@ pub struct Applied {
 /// come with it and it leaves the world. Returns the units taken.
 fn take_reference(world: &mut World<'_>, r: FormId, picked: &mut Vec<FormId>) -> Result<i32, SimError> {
     match world.activate(PLAYER, r)?.outcome {
-        fnv_sim::world::Outcome::PickedUp { count, .. } => {
+        fnv_sim::world::Outcome::PickedUp { count, .. } if count > 0 => {
             picked.push(r);
             Ok(count)
         }
@@ -1686,6 +1694,11 @@ impl MenuModel {
         }
         let columns = self.columns();
         self.search.filter(&mut self.lists, columns);
+        if self.mode != Mode::Inventory && nvf_assets::data::oblivion_game() {
+            for &side in columns {
+                self.lists[side as usize].rows.sort_by_key(|row| tes4_section(row.kind));
+            }
+        }
         for &side in columns {
             let i = side as usize;
             let rows = &self.lists[i].rows;
@@ -1777,6 +1790,16 @@ impl MenuModel {
         sort_by_tag: bool,
         add_icons: bool,
         mut resolve: impl FnMut(FormId) -> Option<fnv_game::ui_ysi::YsiItemDisplay>,
+    ) {
+        self.apply_ysi_options_dyn(sort_by_tag, add_icons, &mut resolve);
+    }
+
+    #[inline(never)]
+    fn apply_ysi_options_dyn(
+        &mut self,
+        sort_by_tag: bool,
+        add_icons: bool,
+        resolve: &mut dyn FnMut(FormId) -> Option<fnv_game::ui_ysi::YsiItemDisplay>,
     ) {
         self.ysi_icons = add_icons;
         let has_ysi_cats = self.mode == Mode::Inventory && !self.ysi_categories.categories.is_empty();
@@ -2475,7 +2498,7 @@ impl MenuModel {
     /// [design: docs/spec-notes/quantity-select-short-keys.md].
     fn row_is_weightless(world: &World<'_>, r: &Row) -> bool {
         let rules = world.weight_rules(PLAYER);
-        let ammo_has_weight = rules.ammo_weight.unwrap_or(world.config().hardcore);
+        let ammo_has_weight = rules.ammo_weight.unwrap_or(world.ammo_counts_weight_default());
         if r.kind == Some(ItemKind::Ammo) && !ammo_has_weight {
             return true;
         }
@@ -2490,7 +2513,7 @@ impl MenuModel {
     /// authored weight gives it.
     fn unit_weight_for(world: &World<'_>, holder: FormId, r: &Row) -> f32 {
         let rules = world.weight_rules(holder);
-        let ammo_has_weight = rules.ammo_weight.unwrap_or(world.config().hardcore);
+        let ammo_has_weight = rules.ammo_weight.unwrap_or(world.ammo_counts_weight_default());
         let w = r.weight.unwrap_or(0.0).max(0.0);
         match r.kind {
             Some(ItemKind::Ammo) if !ammo_has_weight => 0.0,
@@ -2653,7 +2676,9 @@ impl MenuModel {
                     let fits = self.teammate_fits(world, c, r, r.count);
                     left |= fits < r.count;
                     if fits > 0 {
-                        n += world.transfer_at(PLAYER, c, r.item, fits, r.pick())? as i64;
+                        let moved = world.transfer_at(PLAYER, c, r.item, fits, r.pick())?;
+                        if moved > 0 { out.given.push((r.item, moved)); }
+                        n += i64::from(moved);
                     }
                 }
                 out.changed = n > 0;
@@ -2721,7 +2746,7 @@ impl MenuModel {
                 if self.focus == Side::Container && n > 0 {
                     out.taken.push((r.item, n));
                 }
-                if self.focus == Side::Player && n > 0 && self.steal.is_some() {
+                if self.focus == Side::Player && n > 0 {
                     out.given.push((r.item, n));
                 }
                 if left {
@@ -2853,6 +2878,47 @@ impl MenuModel {
         if t.balance < 0 && !t.affordable() {
             return Ok("You don't have enough caps.".into());
         }
+        let paid = t.paid();
+        // Atomic saturation preflight: verify every player->merchant row, merchant->player
+        // row, and currency settlement fits within `i32::MAX` headroom before mutating any
+        // inventory or purse (summing duplicate condition/mod rows per base FormId).
+        let mut stock_in: BTreeMap<FormId, i64> = BTreeMap::new();
+        for (u, &n) in &t.offered[player] {
+            if n > 0 {
+                *stock_in.entry(u.0).or_default() += i64::from(n);
+            }
+        }
+        let mut player_in: BTreeMap<FormId, i64> = BTreeMap::new();
+        for (u, &n) in &t.offered[merchant] {
+            if n > 0 {
+                *player_in.entry(u.0).or_default() += i64::from(n);
+            }
+        }
+        if paid > 0 {
+            *player_in.entry(t.caps).or_default() += paid;
+        } else if paid < 0 {
+            *stock_in.entry(t.caps).or_default() += -paid;
+        }
+        if t.stock != PLAYER {
+            for (&item, &add) in &stock_in {
+                let cur = i64::from(world.item_count(t.stock, item)?);
+                if cur + add > i64::from(i32::MAX) {
+                    return Ok("Trade cannot be completed: merchant inventory is full.".into());
+                }
+            }
+            for (&item, &add) in &player_in {
+                let cur = i64::from(world.item_count(PLAYER, item)?);
+                let out_of_player = stock_in.get(&item).copied().unwrap_or(0);
+                let freed = if item == t.caps && paid < 0 {
+                    out_of_player - (-paid)
+                } else {
+                    out_of_player
+                };
+                if cur - freed + add > i64::from(i32::MAX) {
+                    return Ok("Trade cannot be completed: player inventory is full.".into());
+                }
+            }
+        }
         for (u, &n) in &t.offered[player] {
             world.transfer_at(PLAYER, t.stock, u.0, n, units_pick(u))?;
         }
@@ -2870,7 +2936,6 @@ impl MenuModel {
                 buy_owned_loose(world, t.merchant, u.0, n - moved, &mut out.bought)?;
             }
         }
-        let paid = t.paid();
         match paid {
             p if p > 0 => world.transfer(t.stock, PLAYER, t.caps, p as i32)?,
             p if p < 0 => world.transfer(PLAYER, t.stock, t.caps, (-p) as i32)?,

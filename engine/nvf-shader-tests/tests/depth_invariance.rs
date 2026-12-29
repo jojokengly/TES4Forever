@@ -1,7 +1,7 @@
 //! Compose production WESL through Bevy's cache, then validate its position contract
 //! with the same Naga version used by the renderer. No render device is created.
 
-mod support;
+use crate::support;
 use support::{Compiled, Compiler};
 
 fn invariant_position(compiled: &Compiled) -> Result<(), &'static str> {
@@ -103,7 +103,12 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
         ("nvforever/grass.wesl", &["GRASS_INSTANCED"][..]),
         ("nvforever/grass.wesl", &["GRASS_INSTANCED", "GRASS_TUFT_NORMALS"][..]),
         ("nvforever/tree.wesl", &[][..]),
+        ("nvforever/tree.wesl", &["TREE_BARK"][..]),
         ("nvforever/tree.wesl", &["TREE_LEAVES"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "NVF_CANOPY"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "OBLIVION_FOLIAGE", "SOFT_EDGES"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "OBLIVION_FOLIAGE", "PREPASS_COVERAGE"][..]),
+        ("nvforever/tree.wesl", &["TREE_LEAVES", "TREE_SUN_SHADOW"][..]),
         ("nvforever/tree.wesl", &["TREE_BILLBOARD"][..]),
     ] {
         for extra in [
@@ -129,6 +134,73 @@ fn production_grass_and_tree_positions_are_invariant_in_both_passes() {
                 .expect("moving geometry must be invariant in both passes");
             assert_spirv_position_invariant(&compiled);
         }
+    }
+}
+
+/// Both visible passes must read curvature. Only the sun shadow pass
+/// should read the radius. Inspect compiled vertex IR, not source text.
+#[test]
+fn tree_controls_are_consumed_by_the_correct_passes() {
+    use naga::{Expression, TypeInner};
+    let mut compiler = Compiler::new(&[]);
+    for (defs, expected) in [
+        (&["TREE_LEAVES"][..], true),
+        (
+            &["TREE_LEAVES", "OBLIVION_FOLIAGE", "NVF_CROWN_SHADOW", "VERTEX_COLORS"][..],
+            true,
+        ),
+        (
+            &[
+                "TREE_LEAVES",
+                "PREPASS_PIPELINE",
+                "NORMAL_PREPASS",
+                "NORMAL_PREPASS_OR_DEFERRED_PREPASS",
+            ][..],
+            true,
+        ),
+        (
+            &["TREE_LEAVES", "PREPASS_PIPELINE", "TREE_SUN_SHADOW"][..],
+            true,
+        ),
+        (&["TREE_LEAVES", "PREPASS_PIPELINE"][..], false),
+        (&["TREE_BARK"][..], false),
+    ] {
+        let shader = compiler.compile("nvforever/tree.wesl", defs);
+        let module = &shader.module;
+        let vertex = &module
+            .entry_points
+            .iter()
+            .find(|e| e.stage == naga::ShaderStage::Vertex)
+            .unwrap()
+            .function;
+        let reads_shape = vertex.expressions.iter().any(|(handle, e)| {
+            let Expression::AccessIndex { base, index } = *e else {
+                return false;
+            };
+            let Expression::GlobalVariable(global) = vertex.expressions[base] else {
+                return false;
+            };
+            let TypeInner::Struct { ref members, .. } =
+                module.types[module.global_variables[global].ty].inner
+            else {
+                return false;
+            };
+            if members[index as usize].name.as_deref() != Some("leaf_shape") {
+                return false;
+            }
+            let lane = u32::from(defs.contains(&"TREE_SUN_SHADOW"));
+            let mut found = false;
+            for (_, use_expr) in vertex.expressions.iter() {
+                if let Expression::AccessIndex { base, index } = *use_expr {
+                    if base == handle || matches!(vertex.expressions[base], Expression::Load { pointer } if pointer == handle) {
+                        assert_eq!(index, lane, "wrong leaf control for {defs:?}");
+                        found = true;
+                    }
+                }
+            }
+            found
+        });
+        assert_eq!(reads_shape, expected, "tree control usage for {defs:?}");
     }
 }
 

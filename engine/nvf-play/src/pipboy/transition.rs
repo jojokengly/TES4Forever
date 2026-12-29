@@ -307,8 +307,8 @@ pub fn run(time: Res<Time<Real>>, paused: Res<crate::pause::Paused>, pip: Res<Pi
     if let Some(kind) = started {
         let ms = kind.millis();
         match kind {
-            Kind::Tab => info!("pipboy: tab change transition {} ({ms} ms)", kind.name()),
-            _ => info!("pipboy: page change transition {} ({ms} ms)", kind.name()),
+            Kind::Tab => crate::__nvf_fast_log_info!("pipboy: tab change transition {} ({ms} ms)", kind.name()),
+            _ => crate::__nvf_fast_log_info!("pipboy: page change transition {} ({ms} ms)", kind.name()),
         }
     }
     if *look != next {

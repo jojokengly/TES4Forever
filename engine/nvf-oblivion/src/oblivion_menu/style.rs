@@ -160,15 +160,48 @@ pub struct SerifLabel {
     size: f32,
     pub(crate) color: Color,
     pub(crate) outlined: bool,
+    centered: bool,
+    single_line: bool,
 }
 
 pub fn body_text(text: impl Into<String>, size: f32, color: Color) -> SerifLabel {
-    SerifLabel { text: text.into(), size: size * 1.18, color, outlined: false }
+    SerifLabel { text: text.into(), size: size * 1.18, color, outlined: false, centered: false, single_line: false }
 }
 
+impl SerifLabel {
+    pub(crate) fn single_line(mut self) -> Self {
+        self.single_line = true;
+        self
+    }
+
+    pub(crate) fn centered(mut self) -> Self {
+        self.centered = true;
+        self
+    }
+}
+
+// The bitmap is a shared alpha atlas. Keep the foreground runs distinct
+// from the outline so selection changes never change glyph geometry.
+#[derive(Component, Clone, Copy)]
+pub(super) struct SerifInk(bool);
+
+#[derive(Component)]
+pub(super) struct SerifLayout {
+    viewport: (f32, f32),
+    text: String,
+    size: f32,
+    outlined: bool,
+    centered: bool,
+    single_line: bool,
+}
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub(super) fn draw_serif_labels(
     mut commands: Commands,
-    labels: Query<(Entity, &SerifLabel), Changed<SerifLabel>>,
+    labels: Query<(Entity, Ref<SerifLabel>, Option<&SerifLayout>)>,
+    mut last_view: Local<Option<(f32, f32)>>,
+    children: Query<&Children>,
+    mut inks: Query<(&SerifInk, Option<&mut ImageNode>, Option<&mut TextColor>)>,
     mut kit: ResMut<OblivionUiKit>,
     data: Option<Res<GameData>>,
     mut images: ResMut<Assets<Image>>,
@@ -178,21 +211,60 @@ pub(super) fn draw_serif_labels(
         return;
     }
     kit.ensure_loaded(data.as_deref(), &mut images, formats.as_deref());
-    for (entity, label) in &labels {
+    let viewport = nvf_play::interface::view_px();
+    let resized = last_view.replace(viewport) != Some(viewport);
+    for (entity, label, layout) in &labels {
+        if !resized && !label.is_changed() { continue; }
+        if layout.is_some_and(|old| old.viewport == viewport && old.text == label.text && old.size == label.size
+            && old.single_line == label.single_line && old.centered == label.centered && old.outlined == label.outlined)
+        {
+            for child in children.iter_descendants(entity) {
+                if let Ok((SerifInk(true), image, text)) = inks.get_mut(child) {
+                    if let Some(mut image) = image {
+                        if image.color != label.color {
+                            image.color = label.color;
+                        }
+                    }
+                    if let Some(mut text) = text {
+                        text.set_if_neq(TextColor(label.color));
+                    }
+                }
+            }
+            continue;
+        }
+        commands.entity(entity).insert(SerifLayout {
+            viewport,
+            text: label.text.clone(),
+            size: label.size,
+            outlined: label.outlined,
+            centered: label.centered,
+            single_line: label.single_line,
+        });
         commands.entity(entity).despawn_related::<Children>().with_children(|parent| {
             let Some(face) = kit.header_face.as_ref() else {
-                parent.spawn((fallback_text(&label.text, label.size / 1.18, label.color), Pickable::IGNORE));
+                parent.spawn((
+                    fallback_text(&label.text, label.size / 1.18, label.color),
+                    Node { min_width: px(0), max_width: percent(100), ..default() },
+                    TextLayout::new(if label.centered { Justify::Center } else { Justify::Left }, if label.single_line { bevy::text::LineBreak::NoWrap } else { bevy::text::LineBreak::WordOrCharacter }),
+                    SerifInk(true),
+                    Pickable::IGNORE,
+                ));
                 return;
             };
             // These parchment controls use logical pixels. Bound the glyph
             // scale on tall windows so fixed-height buttons retain their margins.
             let (height, dpi) = nvf_play::interface::view_px();
-            let size = label.size * (960.0 * dpi / height.max(1.0)).min(1.0);
+            let size = label.size * if height > 0. && dpi > 0. {
+                (960.0 * dpi / height).min(1.0)
+            } else {
+                1.0
+            };
             let scale = size / face.font.size.max(1.0);
             let u = nvf_play::interface::u;
             parent.spawn((
                 Node {
                     flex_direction: FlexDirection::Column,
+                    min_width: px(0),
                     max_width: Val::Percent(100.0),
                     ..default()
                 },
@@ -201,7 +273,10 @@ pub(super) fn draw_serif_labels(
                 for paragraph in label.text.lines() {
                     column.spawn((
                         Node {
-                            flex_wrap: FlexWrap::Wrap,
+                            flex_wrap: if label.single_line { FlexWrap::NoWrap } else { FlexWrap::Wrap },
+                            max_width: percent(100),
+                            min_width: px(0),
+                            justify_content: if label.centered { JustifyContent::Center } else { JustifyContent::FlexStart },
                             min_height: u(size * 1.15),
                             column_gap: u(face.font.glyph_of(' ').advance() * scale),
                             ..default()
@@ -220,17 +295,17 @@ pub(super) fn draw_serif_labels(
                                 Pickable::IGNORE,
                             )).with_children(|glyphs| {
                                 let base = size * 0.86;
-                                let mut paint = |x, y, color| nvf_play::interface::set_scaled_bitmap_line(
-                                    glyphs, face, &line, x, base + y, scale, color, Pickable::IGNORE,
+                                let mut paint = |x, y, color, foreground| nvf_play::interface::set_scaled_bitmap_line(
+                                    glyphs, face, &line, x, base + y, scale, color, (Pickable::IGNORE, SerifInk(foreground)),
                                 );
                                 if label.outlined {
                                     for (x, y) in [(-1.2, 0.0), (1.2, 0.0), (0.0, -1.2), (0.0, 1.2)] {
-                                        paint(x, y, Color::BLACK);
+                                        paint(x, y, Color::BLACK, false);
                                     }
                                 } else {
-                                    paint(0.7, 0.9, Color::srgba(0.0, 0.0, 0.0, 0.28));
+                                    paint(0.7, 0.9, Color::srgba(0.0, 0.0, 0.0, 0.28), false);
                                 }
-                                paint(0.0, 0.0, label.color);
+                                paint(0.0, 0.0, label.color, true);
                             });
                         }
                     });
@@ -342,7 +417,7 @@ pub fn spawn_script_block(
             g.after *= scale;
             g.ascent *= scale;
         }
-        let line_h = (scaled.font.size * 1.18).max(16.0);
+        let line_h = (scaled.font.size * 1.24).max(16.0);
         for para in text.split('\n') {
             let trimmed = para.trim();
             if trimmed.is_empty() {
@@ -844,7 +919,7 @@ pub fn spawn_bsa_book_shell<F>(
                             padding: UiRect::new(
                                 Val::Px(10.0),
                                 Val::Px(10.0),
-                                Val::Px(16.0),
+                                Val::Px(22.0),
                                 Val::Px(4.0),
                             ),
                             border: UiRect::all(Val::Px(1.0)),
@@ -958,12 +1033,12 @@ pub fn spawn_bsa_book_shell<F>(
 pub fn spawn_bsa_scrollbar(
     p: &mut ChildSpawnerCommands,
     bsa: &OblivionBsaAssets,
-    scroll_frac: f32,
-    visible_frac: f32,
+    total: usize,
+    visible: usize,
+    start: usize,
 ) {
-    let thumb_pct = (visible_frac.clamp(0.12, 1.0) * 100.0).min(100.0);
-    let max_top_pct = (100.0 - thumb_pct).max(0.0);
-    let top_pct = scroll_frac.clamp(0.0, 1.0) * max_top_pct;
+    let thumb_pct = (visible as f32 / total.max(1) as f32).clamp(0.18, 1.0)*100.;
+    let top_pct = start as f32 / total.saturating_sub(visible).max(1) as f32 * (100.-thumb_pct);
 
     p.spawn(Node {
         width: Val::Px(18.0),
@@ -975,6 +1050,7 @@ pub fn spawn_bsa_scrollbar(
         padding: UiRect::vertical(Val::Px(2.0)),
         ..default()
     })
+    .insert(bevy::ui::RelativeCursorPosition::default())
     .with_children(|sb| {
         if let Some(up) = bsa.peek(paths::SCROLL_UP) {
             spawn_bsa_image(sb, up, Val::Px(16.0), Val::Px(16.0), Color::WHITE);
@@ -988,6 +1064,8 @@ pub fn spawn_bsa_scrollbar(
             justify_content: JustifyContent::Center,
             ..default()
         })
+        .insert((bevy::ui::RelativeCursorPosition::default(),
+            super::list_scroll::Rail {total,visible,start, thumb: thumb_pct/100. }))
         .with_children(|track| {
             if let Some(line) = bsa.peek(paths::SCROLL_VERT) {
                 track.spawn((
@@ -1008,6 +1086,7 @@ pub fn spawn_bsa_scrollbar(
             }
             if let Some(marker) = bsa.peek(paths::SCROLL_MARKER) {
                 track.spawn((
+                    super::retained::Thumb,
                     Node {
                         position_type: PositionType::Absolute,
                         left: Val::Px(0.0),
@@ -1250,7 +1329,8 @@ pub fn spawn_bsa_inv_header(
     _header_tex_path: &str,
     label: &str,
     column_icons: &[&str],
-) {
+) -> Entity {
+    let mut title = None;
     p.spawn(Node {
         width: Val::Percent(100.0),
         height: Val::Px(32.0),
@@ -1287,7 +1367,7 @@ pub fn spawn_bsa_inv_header(
                 20.0,
                 11.0,
             );
-            center.spawn(body_text(label, 17.5, INK_ROYAL_BLUE));
+            title = Some(center.spawn((body_text(label, 16., INK_ROYAL_BLUE), Pickable::IGNORE)).id());
             spawn_cropped_flourish(
                 center,
                 bsa,
@@ -1322,6 +1402,7 @@ pub fn spawn_bsa_inv_header(
             }
         });
     });
+    title.expect("inventory header title")
 }
 
 /// Spawn one authentic bottom icon tab tile (`TAB_SEL_ON` / `TAB_SEL_OFF` + 64×64 icon DDS)
@@ -1658,4 +1739,179 @@ pub fn spawn_bsa_hud_dock(
             .observe(super::on_dock_tab_click);
         }
     });
+}
+
+#[cfg(test)]
+pub(crate) mod identity_tests {
+    use super::*;
+
+    pub(crate) fn bitmap(app: &mut App) {
+        app.init_resource::<Assets<Image>>();
+        let image = app.world_mut().resource_mut::<Assets<Image>>().add(Image::default());
+        let mut font = plain_font(20., 0.);
+        for glyph in &mut font.glyphs {
+            glyph.width = 9.;
+            glyph.height = 17.;
+            glyph.uv = [0., 0., 1., 1.];
+        }
+        app.insert_resource(OblivionUiKit {
+            loaded: true,
+            header_face: Some(Face { font, image: Some((image, Vec2::splat(128.))), vector: None }),
+            ..default()
+        }).add_systems(PostUpdate, draw_serif_labels);
+    }
+
+    pub(crate) fn ids(w: &mut World) -> Vec<Entity> {
+        let mut ids: Vec<_> = w.query_filtered::<Entity, With<SerifLabel>>().iter(w).collect();
+        ids.sort();
+        assert!(!ids.is_empty());
+        ids
+    }
+
+    pub(crate) fn glyphs(w: &mut World) -> Vec<(Entity, AssetId<Image>)> {
+        let mut images: Vec<_> = w.query::<(Entity, &ImageNode)>().iter(w)
+            .map(|(e, n)| (e, n.image.id())).collect();
+        images.sort_by_key(|p| p.0);
+        assert!(!images.is_empty());
+        images
+    }
+
+    type Runs = std::collections::BTreeMap<Entity, (String, Vec<(Entity, AssetId<Image>)>)>;
+
+    pub(crate) fn unchanged(w: &mut World) -> Runs {
+        w.query::<(Entity, &SerifLabel)>().iter(w).map(|(id, l)| {
+            let mut stack = vec![id];
+            let mut glyphs = vec![];
+            while let Some(e) = stack.pop() {
+                if let Some(n) = w.get::<ImageNode>(e) { glyphs.push((e, n.image.id())); }
+                if let Some(children) = w.get::<Children>(e) { stack.extend(children.iter()); }
+            }
+            (id, (l.text.clone(), glyphs))
+        }).collect()
+    }
+
+    pub(crate) fn check(w: &mut World, before: Runs) {
+        let now = unchanged(w);
+        assert!(!before.is_empty());
+        assert!(before.keys().eq(now.keys()));
+        let mut compared = 0;
+        for (e, (text, glyphs)) in before {
+            if text == now[&e].0 {
+                compared += glyphs.len();
+                assert_eq!(glyphs, now[&e].1);
+            }
+        }
+        assert!(compared > 0);
+    }
+
+    #[test]
+    fn t100_tint_preserves_glyphs_and_shadows() {
+        let mut app = App::new();
+        bitmap(&mut app);
+        let id = app.world_mut().spawn(body_text("Été", 16., Color::WHITE)).id();
+        app.update();
+        let before = glyphs(app.world_mut());
+        app.world_mut().get_mut::<SerifLabel>(id).unwrap().color = BRASS;
+        app.update();
+        assert_eq!(before, glyphs(app.world_mut()));
+        let w = app.world_mut();
+        assert!(w.query::<&ImageNode>().iter(w).any(|n| n.color == BRASS));
+        assert!(w.query::<&ImageNode>().iter(w).any(|n| n.color == Color::srgba(0.,0.,0.,0.28)));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn t100_long_message_has_inner_margins() {
+        use bevy::app::{HierarchyPropagatePlugin, PropagateSet, TaskPoolPlugin};
+        use bevy::camera::{ComputedCameraValues, RenderTargetInfo};
+        use bevy::text::{FontCx, RemSize, ScaleCx, TextPipeline};
+        use bevy::ui::{ComputedUiRenderTargetInfo, UiScale, ui_layout_system,
+            ui_surface::UiSurface, update::propagate_ui_target_cameras};
+
+        for (width, height) in [(1280, 720), (800, 600), (640, 360)] {
+            let mut app = App::new();
+            app.add_plugins(TaskPoolPlugin::default())
+                .add_plugins(HierarchyPropagatePlugin::<ComputedUiTargetCamera>::new(PostUpdate))
+                .add_plugins(HierarchyPropagatePlugin::<ComputedUiRenderTargetInfo>::new(PostUpdate))
+                .init_resource::<UiScale>().init_resource::<UiSurface>()
+                .init_resource::<TextPipeline>().init_resource::<FontCx>()
+                .init_resource::<RemSize>().init_resource::<ScaleCx>()
+                .init_resource::<Assets<Image>>()
+                .add_systems(PostUpdate, (propagate_ui_target_cameras, ui_layout_system).chain())
+                .configure_sets(PostUpdate, PropagateSet::<ComputedUiTargetCamera>::default()
+                    .after(propagate_ui_target_cameras).before(ui_layout_system))
+                .configure_sets(PostUpdate, PropagateSet::<ComputedUiRenderTargetInfo>::default()
+                    .after(propagate_ui_target_cameras).before(ui_layout_system));
+            identity_tests::bitmap(&mut app);
+
+            let world = app.world_mut();
+            // PointerTraversal queries optional Window components even on a headless target.
+            world.register_component::<Window>();
+            let camera = world.spawn((Camera2d, Camera {
+                computed: ComputedCameraValues {
+                    target_info: Some(RenderTargetInfo {
+                        physical_size: UVec2::new(width, height), scale_factor: 1.0,
+                    }),
+                    ..default()
+                },
+                ..default()
+            })).id();
+
+            let text = "Un message beaucoup plus long que la ligne de ce parchemin. ".repeat(3);
+            let view = super::submenus::MessageBoxView { body: text.clone(), ..default() };
+            world.commands().spawn((Node {
+                width: percent(100), height: percent(100), justify_content: JustifyContent::Center,
+                align_items: AlignItems::Center, ..default()
+            }, UiTargetCamera(camera))).with_children(|root| {
+                super::submenus::spawn_message_box_bsa_with_buttons(root, &default(), &default(), &view, |_| {});
+            });
+            world.flush();
+            app.update();
+            app.update();
+            let world = app.world_mut();
+            let mut rows = std::collections::BTreeSet::new();
+            let mut count = 0;
+            let half = (width as f32 * 0.94).min(540.) * 0.5 - 40.;
+            for (ink, node, transform) in world.query::<(&SerifInk, &ComputedNode, &UiGlobalTransform)>().iter(world) {
+                if !ink.0 { continue; }
+                let p = transform.to_scale_angle_translation().2;
+                assert!(node.size().x > 0.);
+                assert!((p.x - width as f32 / 2.).abs() + node.size().x * 0.5 <= half, "{width}: {p:?}");
+                rows.insert(p.y.round() as i32);
+                count += 1;
+            }
+            assert_eq!(count, text.split_whitespace().map(str::len).sum::<usize>());
+            assert!(rows.len() >= 2);
+        }
+}
+
+#[test]
+fn t130_resize_refreshes_bitmap_metrics_without_replacing_the_button() {
+    use bevy::window::PrimaryWindow;
+    let mut app = App::new();
+    identity_tests::bitmap(&mut app);
+    app.add_systems(PreUpdate, nvf_play::interface::follow_view);
+    let window = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+    let label = app
+        .world_mut()
+        .spawn(body_text("Photo Mode", 16., INK_DARK).single_line())
+        .id();
+    let mut previous = None;
+    for (w, h) in [(800, 600), (1920, 1080), (1024, 768)] {
+        app.world_mut()
+            .get_mut::<Window>(window)
+            .unwrap()
+            .resolution
+            .set_physical_resolution(w, h);
+        app.update();
+        let world = app.world_mut();
+        let layout = world.get::<SerifLayout>(label).unwrap();
+        assert_eq!(layout.viewport.0, h as f32);
+        let ids = identity_tests::glyphs(world);
+        assert_ne!(previous.as_ref(), Some(&ids));
+        previous = Some(ids.clone());
+        app.update();
+        assert_eq!(identity_tests::glyphs(app.world_mut()), ids);
+    }
 }

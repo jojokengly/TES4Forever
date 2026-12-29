@@ -1,0 +1,28 @@
+[package]
+name = "fnv-save-convert"
+description = "Classic Fallout 3/NV (.fos + .nvse) and TES4 Oblivion (.ess) save converters to native .nvfsave snapshots"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+autotests = false
+
+[dependencies]
+fnv-esm = { path = "../fnv-esm" }
+fnv-game = { path = "../fnv-game" }
+fnv-oblivion = { path = "../fnv-oblivion" }
+fnv-save = { path = "../fnv-save" }
+fnv-script = { path = "../fnv-script" }
+fnv-sim = { path = "../fnv-sim" }
+fnv-util = { path = "../fnv-util" }
+fnv-world = { path = "../fnv-world" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+png = "0.18"
+
+[dev-dependencies]
+nvf-test-data = { path = "../nvf-test-data" }
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"

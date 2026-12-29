@@ -890,7 +890,7 @@ fn collect<D: Files>(seen: &Observed, files: &D, shared: &mut Shared<'_, D::File
         let start = output.len();
         kept_shapes += emit_shapes(id, &shapes, assigned, &mut output, tally);
         tally.translucent_sources += usize::from(output.len() > start);
-        bevy::log::debug!(
+        crate::__nvf_fast_log_debug!(
             "rtgi translucent: placed source {id:08X}, {} samples, area {:.3}, flux {:.3}, RGB energy {:?}",
             output.len() - start,
             output[start..]
@@ -907,7 +907,7 @@ fn collect<D: Files>(seen: &Observed, files: &D, shared: &mut Shared<'_, D::File
             for s in &mut output[start..] {
                 s.radiance = V3::ZERO;
             }
-            bevy::log::info!("rtgi translucent: muted sampled light from placed source {id:08X}");
+            crate::__nvf_fast_log_info!("rtgi translucent: muted sampled light from placed source {id:08X}");
         }
     }
     tally.translucent_dropped = seen.emissive_blends.len() - kept_shapes;

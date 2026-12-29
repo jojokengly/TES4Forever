@@ -91,7 +91,7 @@ impl Probe {
     fn fail(&mut self, why: impl Into<String>) {
         if self.failed.is_none() {
             let why = why.into();
-            error!("projectile launch probe: FAIL {why}; stage={:?} requests={} accepted={}", self.stage, self.requests, self.accepted);
+            crate::__nvf_fast_log_error!("projectile launch probe: FAIL {why}; stage={:?} requests={} accepted={}", self.stage, self.requests, self.accepted);
             self.failed = Some(why);
         }
     }
@@ -147,7 +147,7 @@ impl Probe {
         query(game, &source)?;
         self.stage = Stage::FirstPending;
         self.one_queued_request(game)?;
-        info!("projectile launch probe: armed loaded={} weapon={weapon} ammo={ammo:?} projectile={projectile} sentinel={sentinel:?} original={original:?}", self.edid);
+        crate::__nvf_fast_log_info!("projectile launch probe: armed loaded={} weapon={weapon} ammo={ammo:?} projectile={projectile} sentinel={sentinel:?} original={original:?}", self.edid);
         Ok(())
     }
     fn one_queued_request(&self, game: &Game<'_>) -> Result<(), String> {
@@ -187,7 +187,7 @@ impl Probe {
             && flying.by.ammo == b.ammo && flying.by.actor == FormId::PLAYER_REF && flying.p.shooter == Some(PLAYER)
             && self.last_visual != Some(flying.id) && count(world, b.weapon) == expected_weapon_count
             && b.ammo.is_none_or(|a| count(world, a) == b.ammo_before + 2);
-        info!("projectile launch probe: physical stage={:?} visual={} velocity={:?} speed={} force={} projectile={} weapon={} ammo={:?} weapon_count={} ammo_count={:?}", self.stage, flying.id, flying.p.vel, speed, flying.force, flying.proj, flying.by.weapon, flying.by.ammo, count(world, b.weapon), b.ammo.map(|a| count(world, a)));
+        crate::__nvf_fast_log_info!("projectile launch probe: physical stage={:?} visual={} velocity={:?} speed={} force={} projectile={} weapon={} ammo={:?} weapon_count={} ammo_count={:?}", self.stage, flying.id, flying.p.vel, speed, flying.force, flying.proj, flying.by.weapon, flying.by.ammo, count(world, b.weapon), b.ammo.map(|a| count(world, a)));
         if !valid { self.fail("actual physical insertion/identity/inventory does not match the independent stage oracle"); return; }
         self.last_visual = Some(flying.id); self.accepted += 1;
         self.stage = if self.accepted == 1 { Stage::Restore } else { Stage::Cleanup };
@@ -227,7 +227,7 @@ pub(super) fn install(app: &mut App) {
                 .add_systems(OnExit(PlayState::Playing), cancel)
                 .add_systems(Last, finish.before(report));
         }
-        Err(why) => error!("projectile launch probe: FAIL configuration: {why}"),
+        Err(why) => crate::__nvf_fast_log_error!("projectile launch probe: FAIL configuration: {why}"),
     }
 }
 
@@ -256,7 +256,7 @@ fn cleanup(probe: &mut Probe, script: Option<&mut ScriptState>, sim: &mut SimSta
     let result = script.and_then(|s| s.rt.as_mut()).ok_or_else(|| "runtime retired before cleanup; no replacement Game is touched".to_string())
         .and_then(|rt| with_world(rt, sim, |rt| probe.cleanup(&mut rt.game)));
     if let Err(why) = result {
-        error!("projectile launch probe: FAIL cleanup attempt={} {why}", probe.cleanup_attempts);
+        crate::__nvf_fast_log_error!("projectile launch probe: FAIL cleanup attempt={} {why}", probe.cleanup_attempts);
         probe.fail(format!("cleanup: {why}"));
         if probe.cleanup_attempts >= 3 { probe.stage = Stage::Done; }
     }
@@ -275,7 +275,7 @@ fn finish(mut probe: ResMut<Probe>, mut script: Option<ResMut<ScriptState>>, mut
         cleanup(&mut probe, script.as_deref_mut(), &mut sim);
         if probe.failed.is_none() && probe.cleaned && probe.requests == 2 && probe.accepted == 2 {
             probe.passed = true;
-            info!("projectile launch probe: PASS stages=2 requests=2 physical_insertions=2 exact_fields_restored=true inventory_restored=true");
+            crate::__nvf_fast_log_info!("projectile launch probe: PASS stages=2 requests=2 physical_insertions=2 exact_fields_restored=true inventory_restored=true");
         }
         if probe.cleaned { probe.stage = Stage::Done; }
     }

@@ -337,11 +337,14 @@ pub fn subtitle(g: &Game, sim: &SimState) -> Option<String> {
     response_text(g).map(|text| format!("{}: {text}", speaker_name(g, sim, c.actor)))
 }
 
-fn offers(g: &Game, choices: &[Choice]) -> Vec<Offer> {
-    choices
-        .iter()
-        .map(|c| Offer { topic: c.topic, edid: g.data.edid_of.get(&c.topic).cloned(), text: shown_text(&g.shown_choice_text(c)), goodbye: c.goodbye, only_leaves: g.choice_only_leaves(c) })
-        .collect()
+fn offer_for(g: &Game, c: &Choice) -> Offer {
+    Offer {
+        topic: c.topic,
+        edid: g.data.edid_of.get(&c.topic).cloned(),
+        text: shown_text(&g.shown_choice_text(c)),
+        goodbye: c.goodbye,
+        only_leaves: g.choice_only_leaves(c),
+    }
 }
 
 /// What a choice reads: a check's tag and the line [observed: two spaces between them on
@@ -407,17 +410,28 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
     }
     if c.line.is_some() || c.choices.is_empty() {
         // Talk subtitles off: the line is heard, not shown (#7519, `crate::voice::talk_line`).
-        return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), crate::voice::dialogue_subtitles()), choices: Vec::new(), goodbye: false });
+        // Honor TES4 `ShowDialogSubtitles` script override when set (`B142`).
+        let show_subs = if g.is_oblivion() {
+            g.oblivion_scripts
+                .show_dialog_subtitles_override
+                .unwrap_or_else(crate::voice::dialogue_subtitles)
+        } else {
+            crate::voice::dialogue_subtitles()
+        };
+        return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), show_subs), choices: Vec::new(), goodbye: false });
     }
-    let choices = c
-        .choices
-        .iter()
-        .map(|ch| {
+    let choices = g.visible_dialogue_choices()
+        .map(|(idx, ch)| {
             let fallback = g.data.name(ch.topic);
             // The player's tweak leaves the skill tags off [design: docs/design/tweaks.md].
             let tag = ch.challenge.as_ref().filter(|_| !g.tweaks.no_skill_tags).map(|t| tag_of(g, t));
             let short = ch.challenge.as_ref().is_some_and(|t| matches!((t.needed, t.have), (Some(n), Some(h)) if h < n));
-            ChoiceRow { label: row_label(&g.shown_choice_text(ch), &fallback, tag), darkened: ch.darkened, short }
+            ChoiceRow {
+                label: row_label(&g.shown_choice_text(ch), &fallback, tag),
+                darkened: ch.darkened,
+                short,
+                source_index: Some(idx),
+            }
         })
         .collect();
     // The hint stands where Tab leaves: a Goodbye choice, or a topic list (`resolve`).
@@ -432,13 +446,13 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
 pub(crate) fn log_event(data: &GameData, e: &Event) {
     let n = |f: FormId| data.name(f);
     match &e.kind {
-        EventKind::DialogueStarted { actor, topic } => info!("dialogue: conversation with {} started (topic {})", n(*actor), n(*topic)),
+        EventKind::DialogueStarted { actor, topic } => crate::__nvf_fast_log_info!("dialogue: conversation with {} started (topic {})", n(*actor), n(*topic)),
         EventKind::ResponseSaid { speaker, info, number, seconds, .. } => {
             let def = data.infos.get(info);
             let topic = def.and_then(|d| d.topic).map_or_else(|| "?".to_string(), n);
             let (k, of) = def.map_or((0, 0), |d| (d.response_order().iter().position(|&r| d.responses[r].number == *number).map_or(0, |p| p + 1), d.responses.len()));
             let text = def.and_then(|d| d.responses.iter().find(|r| r.number == *number)).map_or("", |r| r.text.trim());
-            info!("dialogue: {} says [{topic}] {} response {k}/{of} ({seconds:.2} s): {text:?}", n(*speaker), n(*info));
+            crate::__nvf_fast_log_info!("dialogue: {} says [{topic}] {} response {k}/{of} ({seconds:.2} s): {text:?}", n(*speaker), n(*info));
         }
         EventKind::ChoicesOffered { actor, choices } => {
             let list: Vec<String> = choices
@@ -450,20 +464,20 @@ pub(crate) fn log_event(data: &GameData, e: &Event) {
                     format!("{i}) {:?} [{}]{marks}", data.choice_text(c.topic, c.info), n(c.topic))
                 })
                 .collect();
-            info!("dialogue: {} offers {} choices: {}", n(*actor), choices.len(), list.join("; "));
+            crate::__nvf_fast_log_info!("dialogue: {} offers {} choices: {}", n(*actor), choices.len(), list.join("; "));
         }
         EventKind::ChoiceMade { actor, index, topic, info } => {
-            info!("dialogue: choice {index} made: {:?} [{}], {} answers with {}", data.choice_text(*topic, *info), n(*topic), n(*actor), n(*info))
+            crate::__nvf_fast_log_info!("dialogue: choice {index} made: {:?} [{}], {} answers with {}", data.choice_text(*topic, *info), n(*topic), n(*actor), n(*info))
         }
-        EventKind::TopicAdded { topic, by } => info!("dialogue: topic {} added{}", n(*topic), by.map_or_else(String::new, |b| format!(" by line {}", n(b)))),
-        EventKind::DialogueEnded { actor, reason, lines } => info!("dialogue: conversation with {} ended ({reason}, {lines} lines)", n(*actor)),
+        EventKind::TopicAdded { topic, by } => crate::__nvf_fast_log_info!("dialogue: topic {} added{}", n(*topic), by.map_or_else(String::new, |b| format!(" by line {}", n(b)))),
+        EventKind::DialogueEnded { actor, reason, lines } => crate::__nvf_fast_log_info!("dialogue: conversation with {} ended ({reason}, {lines} lines)", n(*actor)),
         EventKind::ActorConversationStarted { speaker, target, topic } => {
-            info!("dialogue: conversation between {} and {} started (topic {})", n(*speaker), n(*target), n(*topic))
+            crate::__nvf_fast_log_info!("dialogue: conversation between {} and {} started (topic {})", n(*speaker), n(*target), n(*topic))
         }
         EventKind::ActorConversationEnded { speaker, target, reason, lines } => {
-            info!("dialogue: conversation between {} and {} ended ({reason}, {lines} lines)", n(*speaker), n(*target))
+            crate::__nvf_fast_log_info!("dialogue: conversation between {} and {} ended ({reason}, {lines} lines)", n(*speaker), n(*target))
         }
-        EventKind::NoLine { speaker, topic } => debug!("dialogue: {} has no line of {} to say", n(*speaker), n(*topic)),
+        EventKind::NoLine { speaker, topic } => crate::__nvf_fast_log_debug!("dialogue: {} has no line of {} to say", n(*speaker), n(*topic)),
         _ => {}
     }
 }
@@ -481,7 +495,7 @@ pub(crate) fn log_farewell(g: &mut Game, e: &Event) {
         return;
     }
     if let Some((speaker, info)) = g.farewell_said.take() {
-        info!("dialogue: the conversation ends on the Goodbye choice; {} finishes the line {} in the world", g.data.name(speaker), g.data.name(info));
+        crate::__nvf_fast_log_info!("dialogue: the conversation ends on the Goodbye choice; {} finishes the line {} in the world", g.data.name(speaker), g.data.name(info));
     }
 }
 
@@ -536,7 +550,7 @@ impl TalkAid {
             if s.who.is_some() {
                 named = Some(s);
             } else {
-                info!("test aid NVF_PLAY_TEST_TALK: {} steps wait for the next conversation a script starts", s.steps.len());
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: {} steps wait for the next conversation a script starts", s.steps.len());
                 self.armed.push_back(s);
             }
         }
@@ -604,11 +618,11 @@ impl DialogueScreen {
         let aid_delay_env = std::env::var("NVF_PLAY_TEST_TALK_DELAY").ok().and_then(|d| d.trim().parse::<f32>().ok()).filter(|v| v.is_finite() && *v >= 0.0);
         let aid_delay = aid_delay_env.unwrap_or(AID_CHOOSE_SECONDS);
         if let Some(d) = aid_delay_env {
-            info!("test aid NVF_PLAY_TEST_TALK_DELAY: holding dialogue choices for {d:.2}s");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK_DELAY: holding dialogue choices for {d:.2}s");
         }
         let debug_break = debug_switch(std::env::var("NVF_PLAY_DEBUG_TALK_BREAK").ok().as_deref());
         if debug_break {
-            info!("debug switch NVF_PLAY_DEBUG_TALK_BREAK: Shift+Tab breaks a conversation off (no end script runs)");
+            crate::__nvf_fast_log_info!("debug switch NVF_PLAY_DEBUG_TALK_BREAK: Shift+Tab breaks a conversation off (no end script runs)");
         }
         DialogueScreen { aid: TalkAid { waiting: talks, ..default() }, unattended, aid_delay, debug_break, ..default() }
     }
@@ -632,7 +646,7 @@ impl DialogueScreen {
     fn conversation_over(&mut self) {
         if let Some(d) = self.aid.driver.take() {
             if !d.steps.is_empty() {
-                warn!("test aid NVF_PLAY_TEST_TALK: the conversation ended with {} steps unused: {:?}", d.steps.len(), d.steps);
+                crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_TALK: the conversation ended with {} steps unused: {:?}", d.steps.len(), d.steps);
             }
         }
         (self.selected, self.list, self.framed) = (0, None, false);
@@ -691,6 +705,37 @@ fn resolve(act: Act, leave: Option<usize>, topic_list: bool) -> Act {
         (Act::Leave { force: true }, None) => Act::BreakOff,
         (a, _) => a,
     }
+}
+
+/// Filtered row numbers are not VM choice indices. Only an eligible visible
+/// farewell can be selected implicitly, even when the speaker offers commands
+/// whose result would also end the conversation.
+fn resolve_visible(act: Act, topic_list: bool, mut rows: impl Iterator<Item = (usize, bool)>) -> Act {
+    let exit = rows.find_map(|(source, only_leaves)| only_leaves.then_some(source));
+    resolve(act, exit, topic_list)
+}
+
+/// One unforced Tab-equivalent action on the current conversation. The caller
+/// owns speech timing. A held conversation must keep its menu and response.
+pub fn end_talk(g: &mut Game) -> Result<bool, String> {
+    let Some(c) = g.dialogue.as_ref() else { return Ok(true) };
+    if held(g) {
+        return Err("end_talk blocked by a menu, handle it explicitly first".into());
+    }
+    if c.line.is_some() || c.ending {
+        return Ok(false);
+    }
+    let act = resolve_visible(
+        Act::Leave { force: false },
+        c.topic_list,
+        g.visible_dialogue_choices().map(|(source, choice)| (source, g.choice_only_leaves(choice))),
+    );
+    match act {
+        Act::Choose(source) => { g.choose(source)?; }
+        Act::LeaveTopicList => { g.end_dialogue(); }
+        _ => return Err("end_talk requires an explicit dialogue choice".into()),
+    }
+    Ok(g.dialogue.is_none())
 }
 
 /// Which screen of the conversation a view's input was for: its actor, its generation
@@ -800,11 +845,11 @@ impl Plugin for DialoguePlugin {
         let talks = match std::env::var("NVF_PLAY_TEST_TALK") {
             Ok(v) => match parse_talks(&v) {
                 Ok(t) => {
-                    info!("test aid NVF_PLAY_TEST_TALK: {} conversation(s)", t.len());
+                    crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: {} conversation(s)", t.len());
                     t
                 }
                 Err(e) => {
-                    warn!("NVF_PLAY_TEST_TALK: {e}");
+                    crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_TALK: {e}");
                     Vec::new()
                 }
             },
@@ -829,6 +874,30 @@ impl Plugin for DialoguePlugin {
 /// sets): it holds the conversation's lines and takes the keys first.
 pub fn held(g: &Game) -> bool {
     g.menu.is_some()
+}
+
+/// Translate a displayed choice to its original conversation index exactly once.
+pub fn choice_from_input(
+    keys: &ButtonInput<KeyCode>,
+    visible: &[usize],
+    selected: usize,
+    confirm: bool,
+    clicked: Option<usize>,
+    by_tiles: bool,
+) -> Option<(usize, &'static str)> {
+    use KeyCode::*;
+    let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+    let digit = (0..9).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i]));
+    if let Some(&source) = digit.and_then(|i| visible.get(i)) {
+        Some((source, "number key"))
+    } else if let Some(&source) = clicked.and_then(|i| visible.get(i)) {
+        Some((source, if by_tiles { "tile click" } else { "click" }))
+    } else if confirm {
+        visible.get(selected).map(|&source| (source, "Enter"))
+    } else {
+        None
+    }
 }
 
 /// The test aid's due steps and the player's keys and clicks, as actions on the runtime.
@@ -894,19 +963,19 @@ pub(crate) fn input(
         });
         let error = match r {
             Ok((r, ByHand::Talk(_))) => {
-                info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); {} steps answer the conversation", s.steps.len());
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); {} steps answer the conversation", s.steps.len());
                 sc.aid.driver = rt.game.dialogue_actor().map(|actor| Driver { actor, steps: s.steps.into() });
                 None
             }
             Ok((r, ByHand::Greeted)) => {
-                info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); it said its greeting at the player (a Goodbye line), no conversation to answer");
+                crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: the player activated {who} ({r}); it said its greeting at the player (a Goodbye line), no conversation to answer");
                 None
             }
             Ok(_) => Some(format!("activating {who} started no conversation")),
             Err(e) => Some(e),
         };
         if let Some(e) = &error {
-            warn!("test aid NVF_PLAY_TEST_TALK: {who}: {e}");
+            crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_TALK: {who}: {e}");
         }
         notes.push(serde_json::json!({"kind": "talk_input", "op": "activate", "who": who, "by": "test aid", "error": error}));
     }
@@ -924,7 +993,7 @@ pub(crate) fn input(
     }
     if sc.aid.driver.is_none() {
         if let Some(s) = sc.aid.armed.pop_front() {
-            info!("test aid NVF_PLAY_TEST_TALK: {} steps answer the conversation with {}", s.steps.len(), rt.game.data.name(conv.actor));
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: {} steps answer the conversation with {}", s.steps.len(), rt.game.data.name(conv.actor));
             sc.aid.driver = Some(Driver { actor: conv.actor, steps: s.steps.into() });
         }
     }
@@ -956,7 +1025,8 @@ pub(crate) fn input(
     let mut asked = asked.for_list(list_now.as_ref());
     // What the view asked is held to its list; the hand-built buttons carry theirs below.
     let by_tiles = asked.list.is_some() && !touch_active;
-    let offered = offers(&rt.game, &conv.choices);
+    let (visible, offered): (Vec<_>, Vec<_>) = rt.game.visible_dialogue_choices()
+        .map(|(index, choice)| (index, offer_for(&rt.game, choice))).unzip();
     let chosen_for = |since: Option<f32>, limit: f32| since.is_some_and(|t| now - t >= limit);
 
     // The aid.
@@ -981,7 +1051,7 @@ pub(crate) fn input(
                     if sc.debug_break {
                         act = Some((Act::BreakOff, "test aid (Shift+Tab)"));
                     } else {
-                        info!("test aid NVF_PLAY_TEST_TALK: step Break: Shift+Tab does nothing (NVF_PLAY_DEBUG_TALK_BREAK is not set)");
+                        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: step Break: Shift+Tab does nothing (NVF_PLAY_DEBUG_TALK_BREAK is not set)");
                     }
                 }
             }
@@ -989,18 +1059,18 @@ pub(crate) fn input(
                 d.steps.pop_front();
                 act = Some(match step {
                     None => {
-                        info!("test aid NVF_PLAY_TEST_TALK: no steps left: leaving the conversation");
+                        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: no steps left: leaving the conversation");
                         (Act::Leave { force: true }, "test aid")
                     }
                     Some(Step::Leave) => (Act::Leave { force: true }, "test aid"),
                     Some(Step::Tab) => (Act::Leave { force: false }, "test aid (Tab)"),
                     Some(step) => match pick(&step, &offered) {
                         Ok(i) => {
-                            info!("test aid NVF_PLAY_TEST_TALK: step {step:?} picks choice {i}");
-                            (Act::Choose(i), "test aid")
+                            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_TALK: step {step:?} picks choice {i}");
+                            (Act::Choose(visible[i]), "test aid")
                         }
                         Err(e) => {
-                            warn!("test aid NVF_PLAY_TEST_TALK: step {step:?}: {e}; leaving the conversation");
+                            crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_TALK: step {step:?}: {e}; leaving the conversation");
                             d.steps.clear();
                             (Act::Leave { force: true }, "test aid")
                         }
@@ -1010,11 +1080,11 @@ pub(crate) fn input(
             _ => {}
         }
     } else if sc.unattended && !piloted() && choosing && chosen_for(sc.choosing_since, UNATTENDED_CHOOSE_SECONDS.max(sc.aid_delay)) {
-        info!("dialogue: unattended run and no NVF_PLAY_TEST_TALK script for this conversation: leaving it");
+        crate::__nvf_fast_log_info!("dialogue: unattended run and no NVF_PLAY_TEST_TALK script for this conversation: leaving it");
         act = Some((Act::Leave { force: true }, "unattended run"));
     }
     if sc.unattended && !piloted() && chosen_for(sc.talk_since, UNATTENDED_TALK_LIMIT.max(sc.aid_delay + 60.0)) {
-        warn!("dialogue: unattended run: the conversation has run for {UNATTENDED_TALK_LIMIT} s: breaking it off");
+        crate::__nvf_fast_log_warn!("dialogue: unattended run: the conversation has run for {UNATTENDED_TALK_LIMIT} s: breaking it off");
         act = Some((Act::BreakOff, "unattended run"));
     }
 
@@ -1041,9 +1111,7 @@ pub(crate) fn input(
                 act = Some((Act::Skip, if asked.skip { "tile click" } else { "key or click" }));
             }
         } else if choosing {
-            let len = conv.choices.len();
-            let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
-            let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+            let len = visible.len();
             // The free camera has the wheel and the pointer while the right button holds it
             // (`crate::dialogue_orbit`, #6623): no scrolling and no hover then.
             let camera_holds = orbit.as_deref().is_some_and(|o| o.grabs(controls.mouse.pressed(MouseButton::Right)));
@@ -1051,9 +1119,10 @@ pub(crate) fn input(
             // The hand-built buttons ask as the tiles do, for the list they were spawned or last
             // brought up to date for.
             for (i, b) in clicks.iter().filter(|(_, b)| !touch_active && b.1 == list_now) {
+                let Some(row) = visible.iter().position(|&source| source == b.0) else { continue };
                 match i {
-                    PointerState::Pressed => asked.pick = Some(b.0),
-                    PointerState::Hovered => asked.hover = Some(b.0),
+                    PointerState::Pressed => asked.pick = Some(row),
+                    PointerState::Hovered => asked.hover = Some(row),
                     PointerState::None => {}
                 }
             }
@@ -1069,14 +1138,9 @@ pub(crate) fn input(
             let selected = asked.selection(sc.selected, len, up && !first_press, down && !first_press);
             sc.framed |= moved_by_key || asked.hover.is_some();
             sc.keyed += u64::from(moved_by_key);
-            let clicked = asked.pick;
             sc.selected = selected;
-            if let Some(i) = (0..9).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i])).filter(|&i| i < len) {
-                act = Some((Act::Choose(i), "number key"));
-            } else if let Some(i) = clicked.filter(|&i| i < len) {
-                act = Some((Act::Choose(i), if by_tiles { "tile click" } else { "click" }));
-            } else if confirm {
-                act = Some((Act::Choose(selected), "Enter"));
+            if let Some((source, by)) = choice_from_input(&keys, &visible, selected, confirm, asked.pick, by_tiles) {
+                act = Some((Act::Choose(source), by));
             } else if asked.leave || keys.just_pressed(Tab) {
                 act = Some((Act::Leave { force: false }, if asked.leave { "power button" } else { "Tab" }));
             }
@@ -1084,14 +1148,15 @@ pub(crate) fn input(
     }
 
     if let Some((act, by)) = act {
-        let leave = offered.iter().position(|o| o.only_leaves);
         let goodbye = offered.iter().any(|o| o.goodbye);
-        let act = resolve(act, leave, conv.topic_list);
+        let act = resolve_visible(
+            act, conv.topic_list, visible.iter().copied().zip(offered.iter().map(|o| o.only_leaves)),
+        );
         match act {
             Act::LeaveTopicList if goodbye => {
-                info!("dialogue: {by} leaves {}: every Goodbye offered does something (a command, a script), so none is chosen (#6090)", conv.actor)
+                crate::__nvf_fast_log_info!("dialogue: {by} leaves {}: every Goodbye offered does something (a command, a script), so none is chosen (#6090)", conv.actor)
             }
-            Act::LeaveTopicList => info!("dialogue: {by} leaves {}'s topic list, which offers no Goodbye (#1595: the data's or a condition's gap)", conv.actor),
+            Act::LeaveTopicList => crate::__nvf_fast_log_info!("dialogue: {by} leaves {}'s topic list, which offers no Goodbye (#1595: the data's or a condition's gap)", conv.actor),
             _ => {}
         }
         let (op, index, error) = with_world(rt, &mut sim, |rt| {
@@ -1105,10 +1170,10 @@ pub(crate) fn input(
             })
         });
         match (&error, act) {
-            (Some(e), Act::Leave { .. }) => info!("dialogue: Tab refused: {e}"),
-            (Some(e), _) => warn!("dialogue: {op} by {by}: {e}"),
-            (None, Act::BreakOff) => info!("dialogue: the conversation is broken off ({by})"),
-            (None, _) => info!("dialogue: {op} {index:?} by {by}"),
+            (Some(e), Act::Leave { .. }) => crate::__nvf_fast_log_info!("dialogue: Tab refused: {e}"),
+            (Some(e), _) => crate::__nvf_fast_log_warn!("dialogue: {op} by {by}: {e}"),
+            (None, Act::BreakOff) => crate::__nvf_fast_log_info!("dialogue: the conversation is broken off ({by})"),
+            (None, _) => crate::__nvf_fast_log_info!("dialogue: {op} {index:?} by {by}"),
         }
         notes.push(serde_json::json!({"kind": "talk_input", "op": op, "index": index, "by": by, "error": error}));
         sc.keep_in(rt.game.dialogue.as_ref());
@@ -1323,6 +1388,34 @@ mod tests {
         b.set_pad_binding(Control::Activate, Some(PadBinding::Press(PadInput::Button(GamepadButton::South))));
         assert!(activate_is_enter(&b));
         assert!(!confirm_of(false, true, true, false) && confirm_of(false, true, false, true) && confirm_of(true, true, false, false));
+    }
+
+    #[test]
+    fn t151d2_visible_exit_uses_source_and_never_rewrites_explicit_input() {
+        // The shared human resolver must remain equivalent to the former
+        // displayed-index mapping for both sibling games and TES4.
+        for mask in 0..8 {
+            for list in [true, false] {
+                for force in [true, false] {
+                    let act = Act::Leave { force };
+                    let visible = [1, 4, 5];
+                    let offered = [1, 2, 4].map(|bit| mask & bit != 0);
+                    let old = offered.iter().position(|v| *v).map(|row| visible[row]);
+                    assert_eq!(
+                        resolve_visible(act, list, visible.into_iter().zip(offered)),
+                        resolve(act, old, list),
+                    );
+                }
+            }
+        }
+        let rows = [(1, false), (4, true), (5, true)];
+        let tab = Act::Leave { force: false };
+        assert_eq!(resolve_visible(tab, false, rows.into_iter()), Act::Choose(4));
+        for action in [Act::Choose(1), Act::Skip, Act::BreakOff] {
+            assert_eq!(resolve_visible(action, true, rows.into_iter()), action);
+        }
+        assert_eq!(resolve_visible(tab, false, std::iter::empty()), tab);
+        assert_eq!(resolve_visible(tab, true, std::iter::empty()), Act::LeaveTopicList);
     }
 
     #[test]

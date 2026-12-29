@@ -26,10 +26,17 @@ impl OblivionGmstGameExt for OblivionGmstTable {
             }
         }
         // Apply any runtime SetGameSetting / SetNumericGameSetting mutations on top.
-        for (k, _) in CANONICAL_OBLIVION_GMSTS {
+        for k in game.world.forms.settings.keys() {
             if let Some(live) = game.world.setting_value(k) {
                 if let Some(gmst_val) = GmstValue::from_sim_setting(live) {
-                    table.set_override((*k).to_owned(), gmst_val);
+                    table.set_override(k.clone(), gmst_val);
+                }
+            }
+        }
+        for def in ENGINE_GMST_DEFAULTS {
+            if let Some(live) = game.world.setting_value(def.name) {
+                if let Some(gmst_val) = GmstValue::from_sim_setting(live) {
+                    table.set_override(def.name.to_owned(), gmst_val);
                 }
             }
         }

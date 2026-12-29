@@ -60,7 +60,7 @@ fn keep_inside(
     let now = time.elapsed_secs();
     if watch.warned.is_none_or(|t| now - t >= WARN_AGAIN) {
         watch.warned = Some(now);
-        info!("borders: the player is past the border of worldspace {:08X} ({:.0}, {:.0}), {}", loc.world, feet[0], feet[1], if message_only { "let go (tweak)" } else { "put back" });
+        crate::__nvf_fast_log_info!("borders: the player is past the border of worldspace {:08X} ({:.0}, {:.0}), {}", loc.world, feet[0], feet[1], if message_only { "let go (tweak)" } else { "put back" });
         if let Some(c) = corner.as_deref_mut() {
             c.push(rt.game.border_message().into());
         }

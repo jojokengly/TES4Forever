@@ -23,7 +23,7 @@ use nvf_play::sim::SimState;
 use nvf_play::stress::{Group, Staging};
 
 /// The staging the benchmark asks of `stage_battle`.
-const STAGING: Staging = Staging {
+pub(super) const STAGING: Staging = Staging {
     label: "benchmark battle",
     group: "side",
     strict: true,
@@ -132,7 +132,7 @@ impl Tally {
 }
 
 /// The stress aid's groups for a scene's battle.
-fn groups(scene: &Scene) -> Vec<Group> {
+pub(super) fn groups(scene: &Scene) -> Vec<Group> {
     scene
         .battle
         .iter()
@@ -191,7 +191,7 @@ pub(super) fn drive(
             let hour = run.scene().hour;
             if let Some((id, _)) = sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
                 if let Err(e) = sim.world.set_global(id, hour) {
-                    warn!("benchmark battle: game clock: {e}");
+                    crate::__nvf_fast_log_warn!("benchmark battle: game clock: {e}");
                 }
             }
         }
@@ -227,7 +227,7 @@ pub(super) fn drive(
                     // run measures from the same point of the fight; the staging stays early
                     // so the fighters' pipelines are built during warm-up.
                     rt.game.toggles.actors_ai_off = true;
-                    info!("benchmark battle: actors' AI held until measuring starts");
+                    crate::__nvf_fast_log_info!("benchmark battle: actors' AI held until measuring starts");
                     run.battle = Some(tally);
                 }
                 // A base the load order lacks, a leveled one, nobody placed: a data error.
@@ -238,7 +238,7 @@ pub(super) fn drive(
             if let Some(tally) = run.battle.as_mut().filter(|t| !t.started()) {
                 let standing = tally.standing(|r| rt.game.is_dead(r));
                 rt.game.toggles.actors_ai_off = false;
-                info!("benchmark battle: actors' AI released; measuring starts with {} standing", list(&standing, tally));
+                crate::__nvf_fast_log_info!("benchmark battle: actors' AI released; measuring starts with {} standing", list(&standing, tally));
                 tally.start = Some(standing);
             }
         }
@@ -258,7 +258,7 @@ pub(super) fn drive(
                             && g.awareness.state(a).in_combat()
                     })
                     .count() as u32;
-                info!(
+                crate::__nvf_fast_log_info!(
                     "benchmark battle: measuring ends with {} standing, {others} others in combat",
                     list(&standing, tally)
                 );
@@ -283,8 +283,8 @@ fn list(standing: &[u32], tally: &Tally) -> String {
 /// The player on the ground at the battle's spot, out of the picture.
 fn land(phys: &mut PhysState, player: &mut Player, spot: Spot) {
     match nvf_play::stress::land_player(phys, player, [spot.x, spot.y]) {
-        Some(z) => info!("benchmark battle: the player stands at ({:.0}, {:.0}, {z:.0})", spot.x, spot.y),
-        None => warn!("benchmark battle: no ground under the player's spot ({:.0}, {:.0}); the player stays where it started", spot.x, spot.y),
+        Some(z) => crate::__nvf_fast_log_info!("benchmark battle: the player stands at ({:.0}, {:.0}, {z:.0})", spot.x, spot.y),
+        None => crate::__nvf_fast_log_warn!("benchmark battle: no ground under the player's spot ({:.0}, {:.0}); the player stays where it started", spot.x, spot.y),
     }
 }
 

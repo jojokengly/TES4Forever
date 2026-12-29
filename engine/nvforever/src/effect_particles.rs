@@ -192,7 +192,7 @@ pub fn draw(
         if texture.is_none() {
             if !st.missing.contains(&a.shader.form_id) {
                 st.missing.push(a.shader.form_id);
-                warn!("effect particles: {}: particle texture {} not found", a.shader.edid, path.as_deref().unwrap_or("?"));
+                crate::__nvf_fast_log_warn!("effect particles: {}: particle texture {} not found", a.shader.edid, path.as_deref().unwrap_or("?"));
             }
             continue;
         }
@@ -209,7 +209,7 @@ pub fn draw(
         let entity = commands.spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Hidden, NotShadowCaster, NoFrustumCulling, crate::fsr::FsrReactive, ChildOf(root))).id();
         st.plays += 1;
         let who = if a.on == FormId::PLAYER_REF.0 { "the player".to_string() } else { script.as_deref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{:08X}", a.on), |rt| rt.game.data.name(FormId(a.on)).to_string()) };
-        info!(
+        crate::__nvf_fast_log_info!(
             "effect particles: {} on {who} ({}, {:.0}/s at full, {:.0}/s persistent, life {:.2} s, frames {}x{})",
             a.shader.edid,
             path.as_deref().unwrap_or("?"),
@@ -314,7 +314,7 @@ pub fn draw(
         if let Some(b) = st.bursts.remove(&k) {
             commands.entity(b.entity).try_despawn();
             models.meshes.remove(&b.mesh);
-            debug!("effect particles: {} done", b.edid);
+            crate::__nvf_fast_log_debug!("effect particles: {} done", b.edid);
         }
     }
 
@@ -414,7 +414,7 @@ fn burst_bounds(b: &Burst) -> Option<Aabb> {
 
 pub fn report(mut exit: MessageReader<AppExit>, st: Res<EffectParticles>) {
     if exit.read().last().is_some() && st.plays > 0 {
-        info!("effect particles summary: {} plays drew particles, {} born, at most {} alive at once", st.plays, st.born, st.most_alive);
+        crate::__nvf_fast_log_info!("effect particles summary: {} plays drew particles, {} born, at most {} alive at once", st.plays, st.born, st.most_alive);
     }
 }
 

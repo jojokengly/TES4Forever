@@ -12,16 +12,16 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
 use fnv_game::oblivion_living_world::{
     acrobatics_jump_fatigue_cost, apply_skill_use_event, can_mount_while_encumbered,
-    can_open_shadowmere_storage, compute_oblivion_movement_speed, compute_stealth_detection,
-    decode_leveled_list_with_plugin_index, evaluate_mastery_perks, fall_damage,
-    horse_effective_speed, pickpocket_effective_chance, record_oblivion_skill_xp_on_game,
-    resolve_leveled_list, steal_horse_bounty, stealth_alert_tier,
-    try_dismount_horse, try_mount_horse, use_varla_stone, use_welkynd_stone,
-    dispatch_chapel_altar_activation, tick_oblivion_vitals_guarded,
-    AyleidTrapState, AyleidWellOutcome, DoomstoneOutcome, FloraNode, HorseState, NirnrootTracker,
-    OblivionMovementInputs, RunestoneOutcome, SkillUseEvent, SneakAttackKind,
+    compute_oblivion_movement_speed, compute_stealth_detection,
+    decode_leveled_list_with_plugin_index, evaluate_mastery_perks,
+    pickpocket_effective_chance, record_oblivion_skill_xp_on_game,
+    resolve_leveled_list, stealth_alert_tier,
+    use_varla_stone, use_welkynd_stone,
+    tick_oblivion_vitals_guarded,
+    AyleidTrapState, FloraNode, HorseState, NirnrootTracker,
+    OblivionMovementInputs, SkillUseEvent, SneakAttackKind,
     StealthEyeInputs, StealthStatus, DEFAULT_HOURS_TO_RESPAWN_CELL,
-    FORM_HORSE_SHADOWMERE, FORM_NIRNROOT_INGREDIENT, FORM_NIRNROOT_PLANT,
+    FORM_NIRNROOT_INGREDIENT, FORM_NIRNROOT_PLANT,
     FORM_NIRNROOT_PLANT_SMALL, FORM_VARLA_STONE, FORM_WELKYND_STONE,
 };
 use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionCharacterState, OblivionSkill};
@@ -53,6 +53,8 @@ struct SavedOblivionWorldCaches {
     horse_state: Option<HorseState>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     shadowmere_storage: std::collections::BTreeMap<FormId, u32>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    reported_horse_thefts: std::collections::BTreeSet<(FormId, FormId)>,
     #[serde(default)]
     respawn_tracker: fnv_game::oblivion_living_world::CellRespawnTracker,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -99,6 +101,7 @@ impl From<OblivionWorldCacheSnapshot> for SavedOblivionWorldCaches {
             mounted_horse_ref: s.mounted_horse_ref,
             horse_state: s.horse_state,
             shadowmere_storage: s.shadowmere_storage,
+            reported_horse_thefts: s.reported_horse_thefts,
             respawn_tracker: s.respawn_tracker,
             active_cell_id: s.active_cell_id,
             flora_nodes: s.flora_nodes,
@@ -126,6 +129,7 @@ impl From<SavedOblivionWorldCaches> for OblivionWorldCacheSnapshot {
             mounted_horse_ref: s.mounted_horse_ref,
             horse_state: s.horse_state,
             shadowmere_storage: s.shadowmere_storage,
+            reported_horse_thefts: s.reported_horse_thefts,
             respawn_tracker: s.respawn_tracker,
             active_cell_id: s.active_cell_id,
             flora_nodes: s.flora_nodes,
@@ -219,6 +223,20 @@ fn remap_oblivion_world_hook(v: &mut serde_json::Value, r: &fnv_save::PluginRema
     }
     if let Some(m) = root.get_mut("shadowmere_storage").and_then(serde_json::Value::as_object_mut) {
         remap_form_map_keys(m, r);
+    }
+    if let Some(arr) = root
+        .get_mut("reported_horse_thefts")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        arr.retain_mut(|entry| {
+            let Some(pair) = entry.as_array_mut() else {
+                return false;
+            };
+            if pair.len() != 2 {
+                return false;
+            }
+            remap_form_str(&mut pair[0], r) && remap_form_str(&mut pair[1], r)
+        });
     }
     if let Some(rt) = root.get_mut("respawn_tracker").and_then(serde_json::Value::as_object_mut) {
         for key in ["last_visited_hour", "last_departed_hour"] {
@@ -315,6 +333,29 @@ fn load_oblivion_world_hook(world: &mut World, value: &serde_json::Value) {
     }
 }
 
+fn reset_oblivion_world_hook(world: &mut World) {
+    if !nvf_assets::data::oblivion_game() {
+        return;
+    }
+    let mut horse = world.get_resource::<OblivionHorseMountState>().cloned().unwrap_or_default();
+    let mut leveled = world.get_resource::<OblivionLeveledWorldState>().cloned().unwrap_or_default();
+    let mut interactables = world.get_resource::<OblivionInteractablesState>().cloned().unwrap_or_default();
+    let mut stealth = world.get_resource::<OblivionStealthState>().cloned().unwrap_or_default();
+    reset_oblivion_world_caches(&mut horse, &mut leveled, &mut interactables, &mut stealth);
+    if let Some(mut r) = world.get_resource_mut::<OblivionHorseMountState>() {
+        *r = horse;
+    }
+    if let Some(mut r) = world.get_resource_mut::<OblivionLeveledWorldState>() {
+        *r = leveled;
+    }
+    if let Some(mut r) = world.get_resource_mut::<OblivionInteractablesState>() {
+        *r = interactables;
+    }
+    if let Some(mut r) = world.get_resource_mut::<OblivionStealthState>() {
+        *r = stealth;
+    }
+}
+
 impl Plugin for OblivionWorldPlugin {
     fn finish(&self, app: &mut App) {
         // The standalone host installs the combat and magic render plugins too.
@@ -352,6 +393,7 @@ impl Plugin for OblivionWorldPlugin {
 
     fn build(&self, app: &mut App) {
         nvf_play::save::add_save_hook(app, SAVE_HOOK);
+        nvf_play::save::add_reset_hook(app, reset_oblivion_world_hook);
         app.init_resource::<OblivionTorchState>()
             .init_resource::<OblivionWaterEnvState>()
             .init_resource::<OblivionWeatherState>()
@@ -360,24 +402,46 @@ impl Plugin for OblivionWorldPlugin {
             .init_resource::<OblivionStealthState>()
             .init_resource::<OblivionProgressionRuntime>()
             .init_resource::<OblivionInteractablesState>()
+            .add_systems(Update, sync_oblivion_torch_visuals
+                .after(tick_oblivion_world)
+                .after(nvf_play::player::BodySet)
+                .run_if(nvf_assets::data::oblivion_game)
+                .run_if(resource_exists::<State<nvf_play::PlayState>>))
             .add_systems(
                 Update,
                 (
                     tick_oblivion_world,
-                    sync_oblivion_torch_visuals.run_if(crate::pilot_frame::first_substep),
                     sync_oblivion_sky_and_weather_vfx.run_if(crate::pilot_frame::first_substep),
                     sync_oblivion_cell_leveled_spawns,
                     tick_oblivion_rpg_and_stealth,
                     tick_live_contacts,
-                    consume_dlc_events,
-                    handle_oblivion_world_activations,
-                    handle_oblivion_jail_sleep_release,
-                    sync_flora_visibility.run_if(crate::pilot_frame::first_substep),
-                    consume_thieves_den_skeleton_deaths,
-                    sync_oblivion_horse_mount,
                 )
                     .chain()
                     // Standalone screenshots have no play message queues or state.
+                    .run_if(resource_exists::<State<nvf_play::PlayState>>),
+            )
+            .add_systems(
+                Update,
+                (
+                    handle_oblivion_world_activations,
+                    handle_oblivion_jail_sleep_release,
+                    sync_flora_visibility.run_if(crate::pilot_frame::first_substep),
+                )
+                    .chain()
+                    // Run strictly after `PlaySet::Activation` so `OblivionActivateEvent`
+                    // emitted on `[E]` press (horses, flora, beds, stones) is consumed on
+                    // the exact same frame instead of racing or delaying across frames.
+                    .after(nvf_play::PlaySet::Activation)
+                    .run_if(resource_exists::<State<nvf_play::PlayState>>),
+            )
+            .add_systems(
+                Update,
+                (nvf_oblivion::riding::reconcile::<ActorRig>, sync_oblivion_horse_mount, nvf_oblivion::riding::drive, pose_mounted_horse)
+                    .chain()
+                    .after(nvf_play::player::MoveStep::Costs)
+                    .run_if(|gate: OblivionPlayGate| gate.is_playing() && nvf_assets::data::oblivion_game())
+                    .after(nvf_play::PlaySet::Input)
+                    .before(nvf_play::PlaySet::Physics)
                     .run_if(resource_exists::<State<nvf_play::PlayState>>),
             );
     }
@@ -432,6 +496,8 @@ struct OblivionWorldAudioLocals {
 struct OblivionPlayGate<'w> {
     play_state: Option<Res<'w, State<nvf_play::PlayState>>>,
     paused: Option<Res<'w, nvf_play::pause::Paused>>,
+    loading: Option<Res<'w, nvf_play::loading::Loading>>,
+    external_modal: Option<Res<'w, nvf_play::ExternalModalOverlay>>,
 }
 
 impl OblivionPlayGate<'_> {
@@ -440,7 +506,17 @@ impl OblivionPlayGate<'_> {
             .as_deref()
             .is_none_or(|s| *s.get() == nvf_play::PlayState::Playing)
             && !self.paused.as_deref().is_some_and(|p| p.0)
+            && !self.loading.as_deref().is_some_and(|l| l.active())
+            && !self.external_modal.as_deref().is_some_and(|m| m.0)
     }
+}
+
+#[derive(bevy::ecs::system::SystemParam)]
+struct OblivionActivationPlayerCtx<'w> {
+    controls: Option<ResMut<'w, nvf_play::control::PlayerControl>>,
+    movement: Option<ResMut<'w, nvf_play::player::MoveIntent>>,
+    player: Option<ResMut<'w, Player>>,
+    phys: Option<ResMut<'w, PhysState>>,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -558,31 +634,19 @@ fn tick_oblivion_world(
     let (body_submerged, eye_submerged, in_lava) =
         sample_live_water_contact(player.as_deref(), &mut water_sources);
 
-    // Sync equipped portable `LIGH` (`CanCarry` torch, e.g. Torch02 `0x0002CF9F`) left-hand
-    // state from SimState (`18-torch-dusk`, P2-23, `B57`). Preserves burn time per torch
-    // instance so re-equipping an exhausted torch never refills it.
-    if let Some(s) = sim.as_deref() {
-        if let Some(p) = s.world.peek(FormId::PLAYER_REF) {
-            if let Some(inv) = p.inventory.as_ref() {
-                let equipped_torch = inv.equipped().into_iter().any(|id| {
-                    inv.count(id) > 0
-                        && (id == FormId(TORCH02_FORM_ID)
-                            || s.world
-                                .resolve_item(id)
-                                .is_some_and(|it| it.kind == fnv_sim::forms::ItemKind::Light))
-                });
-                if equipped_torch != torch.equipped_left_hand {
-                    torch.equipped_left_hand = equipped_torch;
-                    if equipped_torch {
-                        let active_inst = torch.active_instance_id;
-                        equip_torch_instance(&mut torch, active_inst, eye_submerged);
-                        play_sfx_write(&mut audio.play_sfx, TORCH02_SFX_EQUIP);
-                    }
-                    info!("oblivion world: Torch02 equipped_left_hand={equipped_torch} (inst={}, burn={:.1}s)", torch.active_instance_id, torch.remaining_burn_secs);
-                }
-            }
+    // Resolve only an equipped carryable light, using the winning record.
+    let equipped = sim.as_deref().and_then(|s| nvf_oblivion::torch::equipped(&s.world));
+    if equipped != torch.held.as_ref().map(|l| l.id) {
+        torch.held = equipped.and_then(|id| {
+            let world = water_sources.world_data.as_deref()?;
+            nvf_oblivion::torch::resolve(world.lo, world.schema, id)
+        });
+        if let Some(id) = torch.held.as_ref().map(|l| l.id) {
+            equip_torch_instance(&mut torch, id.0, eye_submerged);
+            play_sfx_write(&mut audio.play_sfx, TORCH02_SFX_EQUIP);
         }
     }
+    torch.equipped_left_hand = torch.held.is_some();
     // Sync weather kind and day index from live SkyState.
     if let Some(s) = sky.as_deref() {
         weather.kind = weather_kind_from_sky(&s.weather);
@@ -714,34 +778,13 @@ fn tick_oblivion_world(
         audio.locals.nirnroot_loop_on = want_nirnroot_loop;
     }
 
-    if horse.mounted {
-        horse.active_kf = horse_locomotion_kf(horse.speed_ratio, horse.airborne, horse.swimming);
-    } else {
+    // The mounted controller owns the exact clip and shared phase. Do
+    // not replace takeoff with a different gait between horse and rider.
+    if !horse.mounted {
         horse.active_kf = HORSE_IDLE_KF;
     }
 }
 
-/// Spawns/updates real `Torch02` (`meshes\lights\torch02.nif`), an additive flickering
-/// billboard flame quad using verified `textures\fire\fireflameparticle.dds` at the tip,
-/// and its warm flickering Bevy `PointLight` in canonical `lights.rs` display units.
-type TorchVisualQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static OblivionTorchVisual, &'static mut Transform),
-    (Without<OblivionTorchLight>, Without<OblivionTorchFlameVisual>),
->;
-type TorchFlameQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static mut Transform, &'static MeshMaterial3d<StandardMaterial>),
-    (With<OblivionTorchFlameVisual>, Without<OblivionTorchVisual>, Without<OblivionTorchLight>),
->;
-type TorchLightQuery<'w, 's> = Query<
-    'w,
-    's,
-    (Entity, &'static mut PointLight, &'static mut Transform),
-    (With<OblivionTorchLight>, Without<OblivionTorchVisual>, Without<OblivionTorchFlameVisual>),
->;
 type HorseClipCache = std::collections::HashMap<
     (u32, &'static str),
     Option<std::sync::Arc<nvf_assets::anim_play::BoundClip>>,
@@ -751,159 +794,159 @@ type HorseClipCache = std::collections::HashMap<
 fn sync_oblivion_torch_visuals(
     mut commands: Commands,
     torch: Res<OblivionTorchState>,
-    player: Option<Res<Player>>,
+    time: Res<Time>,
+    mut body: Option<ResMut<crate::player_body::PlayerBody>>,
+    mut parts: Option<ResMut<nvf_assets::actor::ActorParts>>,
+    control: Option<Res<nvf_play::control::PlayerControl>>,
+    combat: Option<Res<nvf_oblivion::oblivion_combat::OblivionCombatState>>,
     mut models: ModelCtx,
     mut std_materials: ResMut<Assets<StandardMaterial>>,
-    mut visuals: TorchVisualQuery,
-    mut flames: TorchFlameQuery,
-    mut lights: TorchLightQuery,
+    visuals: Query<(Entity, &OblivionTorchVisual)>,
+    mut transforms: Query<&mut Transform>,
+    flames: Query<&MeshMaterial3d<StandardMaterial>, With<OblivionTorchFlameVisual>>,
+    mut lights: Query<&mut PointLight, With<OblivionTorchLight>>,
 ) {
-    if !nvf_assets::data::oblivion_game() {
-        return;
-    }
-    let Some(p) = player.as_deref() else {
-        return;
-    };
-    let lit = torch.active_spec.intensity > 0.0;
-    if !torch.equipped_left_hand {
-        for (e, _, _) in visuals.iter() {
-            commands.entity(e).despawn();
-        }
-        for (e, _, _) in flames.iter() {
-            commands.entity(e).despawn();
-        }
-        for (e, _, _) in lights.iter() {
-            commands.entity(e).despawn();
-        }
-        return;
-    }
-
-    // Left-hand world position slightly forward and left of the player's eye.
-    let fwd = space::look_dir(p.heading, p.pitch);
-    let left_x = -p.heading.cos();
-    let left_y = p.heading.sin();
-    let eye = p.eye();
-    let hand_game = [
-        eye[0] + fwd[0] * 34.0 + left_x * 18.0,
-        eye[1] + fwd[1] * 34.0 + left_y * 18.0,
-        eye[2] + fwd[2] * 34.0 - 16.0,
-    ];
-    let hand_bevy = space::to_bevy(hand_game);
-    let eye_bevy = space::to_bevy(eye);
-    let hand_transform = Transform {
-        translation: hand_bevy,
-        rotation: Quat::from_rotation_y(-p.heading) * Quat::from_rotation_x(p.pitch.clamp(-0.6, 0.6) * 0.25),
-        scale: Vec3::ONE,
-    };
-
-    let mut need_spawn_mesh = true;
-    for (e, vis, mut tr) in visuals.iter_mut() {
-        if vis.lit == lit {
-            *tr = hand_transform;
-            need_spawn_mesh = false;
+    use bevy::camera::visibility::RenderLayers;
+    use nvf_assets::actor::ActorCtx;
+    use nvf_oblivion::torch::{clip_path, free_hand};
+    let drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    let active = torch
+        .held
+        .as_ref()
+        .filter(|_| torch.equipped_left_hand && free_hand(drawn, combat.as_deref()));
+    let mount = active.and_then(|light| {
+        let player = body.as_deref_mut()?;
+        let first = player.first_person_drawn();
+        let mut ctx = ActorCtx {
+            cache: parts.as_deref_mut()?,
+            models: &mut models,
+        };
+        let clip = ctx
+            .clip(clip_path(first, drawn))
+            .or_else(|| ctx.clip(clip_path(first, false)))?;
+        let socket = player.pose_torch(first, &clip, time.elapsed_secs(), &mut transforms)?;
+        let layers = if first {
+            RenderLayers::layer(crate::sky::ARMS_LAYER)
         } else {
-            commands.entity(e).despawn();
+            player.third_person_layer()
+        };
+        Some((light, socket, first, layers))
+    });
+    let lit = torch.current_intensity > 0.;
+    let mut retained = false;
+    for (entity, visual) in &visuals {
+        if mount.as_ref().is_some_and(|(l, s, _, _)| {
+            visual.socket == *s && visual.form == l.id && visual.lit == lit
+        }) {
+            retained = true;
+        } else {
+            commands.entity(entity).try_despawn();
         }
     }
-    if need_spawn_mesh {
-        if let Some(pm) = models.model(torch.active_spec.mesh_path) {
-            let root = commands
-                .spawn((
-                    Name::new("OblivionTorch02"),
-                    OblivionTorchVisual { lit },
-                    hand_transform,
-                    Visibility::Inherited,
-                ))
-                .id();
-            let _ = crate::shot_fx::spawn_model(&mut commands, root, &pm, Transform::IDENTITY);
+    let Some((light, socket, first, layers)) = mount else {
+        return;
+    };
+    let intensity = torch.current_intensity;
+    let lumens = crate::lights::lumens(intensity * 1.85, crate::sky::light_unit());
+    let glow = LinearRgba::rgb(2.2 * intensity, 1.1 * intensity, 0.35);
+    if retained {
+        for mut point in &mut lights {
+            point.intensity = lumens;
         }
-    }
-
-    // Visible additive flame emitter quad aligned with the transformed Torch02 mesh tip.
-    let tip_bevy = hand_transform.transform_point(Vec3::Y * 22.0);
-    if lit {
-        let flame_scale = (0.85 + torch.current_intensity * 0.28).clamp(0.7, 1.45);
-        let flame_tr = Transform::from_translation(tip_bevy)
-            .looking_at(eye_bevy, Vec3::Y)
-            .with_scale(Vec3::splat(flame_scale));
-        let tint = Color::srgb(1.0, (0.68 + torch.current_intensity * 0.14).clamp(0.55, 0.95), 0.34);
-        if let Some((_, mut tr, mat_handle)) = flames.iter_mut().next() {
-            *tr = flame_tr;
-            if let Some(mut mat) = std_materials.get_mut(&mat_handle.0) {
-                mat.base_color = tint;
-                mat.emissive = LinearRgba::rgb(2.2 * torch.current_intensity, 1.1 * torch.current_intensity, 0.35);
+        for handle in &flames {
+            if let Some(mut mat) = std_materials.get_mut(&handle.0) {
+                mat.emissive = glow;
             }
-        } else {
-            let flame_rel = TORCH02_FLAME_TEXTURE
-                .strip_prefix("textures\\")
-                .unwrap_or(TORCH02_FLAME_TEXTURE);
-            let tex = models.textures.get(
-                flame_rel,
-                true,
-                &models.data,
-                &mut models.images,
-                None,
-            );
-            let mesh = models.meshes.add(build_billboard_quad_mesh(20.0));
-            let mat = std_materials.add(StandardMaterial {
-                base_color: tint,
-                base_color_texture: tex,
-                emissive: LinearRgba::rgb(2.2, 1.1, 0.35),
-                alpha_mode: AlphaMode::Add,
-                unlit: true,
-                cull_mode: None,
-                ..default()
-            });
-            commands.spawn((
-                Name::new("OblivionTorch02Flame"),
-                OblivionTorchFlameVisual,
-                Mesh3d(mesh),
-                MeshMaterial3d(mat),
-                flame_tr,
-                NotShadowCaster,
-                NotShadowReceiver,
-            ));
         }
-    } else {
-        for (e, _, _) in flames.iter() {
-            commands.entity(e).despawn();
-        }
+        return;
     }
-
-    // Warm PointLight matching `lights.rs` display color and lumen scaling so masonry catches warm spill.
-    let color = crate::lights::display_color([
-        f32::from(torch.active_spec.color_rgb[0]) / 255.0,
-        f32::from(torch.active_spec.color_rgb[1]) / 255.0,
-        f32::from(torch.active_spec.color_rgb[2]) / 255.0,
-    ]);
-    let lumens = if lit {
-        crate::lights::lumens(torch.active_spec.intensity * 1.85, crate::sky::light_unit())
-    } else {
-        0.0
+    let Some(pm) = models.model(&fnv_actor::resolve::mesh_path(&light.path)) else {
+        return;
     };
-    if let Some((_, mut pl, mut tr)) = lights.iter_mut().next() {
-        pl.color = color;
-        pl.intensity = lumens;
-        pl.range = torch.active_spec.radius;
-        tr.translation = tip_bevy;
-    } else {
-        commands.spawn((
-            Name::new("OblivionTorch02Light"),
-            OblivionTorchLight,
-            PointLight {
-                color,
-                intensity: lumens,
-                range: torch.active_spec.radius,
-                shadow_maps_enabled: false,
-                ..default()
+    let root = commands
+        .spawn((
+            Name::new("Held light"),
+            OblivionTorchVisual {
+                lit,
+                form: light.id,
+                socket,
             },
-            Transform::from_translation(tip_bevy),
+            Transform::IDENTITY,
+            Visibility::Inherited,
+            ChildOf(socket),
+        ))
+        .id();
+    for shape in &pm.shapes {
+        let material = if first {
+            crate::player_body::arms_material(&mut models.materials, &shape.material)
+        } else {
+            shape.material.clone()
+        };
+        let mut part = commands.spawn((
+            Mesh3d(shape.mesh.clone()),
+            MeshMaterial3d(material),
+            Transform::from_matrix(Mat4::from(shape.transform)),
+            layers.clone(),
+            ChildOf(root),
         ));
+        if first {
+            part.insert(NotShadowCaster);
+        }
     }
+    if !lit {
+        return;
+    }
+    let tip = nvf_assets::model::attach_light(&pm.nodes).map_or_else(
+        || pm.bounds.map_or(Vec3::ZERO, |(_, high)| Vec3::Y * high.y),
+        |at| Vec3::from(at.translation),
+    );
+    let color = crate::lights::display_color(light.rgb.map(|v| f32::from(v) / 255.));
+    commands.spawn((
+        OblivionTorchLight,
+        PointLight {
+            color,
+            intensity: lumens,
+            range: light.radius,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_translation(tip),
+        ChildOf(root),
+        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER]),
+    ));
+    let tex = models.textures.get(
+        TORCH02_FLAME_TEXTURE,
+        true,
+        &models.data,
+        &mut models.images,
+        None,
+    );
+    let mesh = models.meshes.add(build_billboard_quad_mesh(20.0));
+    let mat = std_materials.add(StandardMaterial {
+        base_color: Color::srgb(1., 0.8, 0.34),
+        base_color_texture: tex,
+        emissive: glow,
+        alpha_mode: AlphaMode::Add,
+        unlit: true,
+        cull_mode: None,
+        ..default()
+    });
+    commands.spawn((
+        OblivionTorchFlameVisual,
+        Mesh3d(mesh),
+        MeshMaterial3d(mat),
+        Transform::from_translation(tip),
+        layers,
+        ChildOf(root),
+        NotShadowCaster,
+        NotShadowReceiver,
+    ));
 }
 
-/// Spawns/updates Secunda (second moon with verified `textures\sky\secunda_*.dds`) and
-/// verified BSA Rain/Snow weather VFX NIFs (`rainlight.nif`/`rainheavy.nif`/`snow.nif`).
+/// Updates verified BSA Rain/Snow weather VFX NIFs (`rainlight.nif`/`rainheavy.nif`/`snow.nif`).
+/// Lunar discs (`Masser` & `Secunda`) are owned exclusively by the canonical `sky::MoonDisc`
+/// pipeline (`sky.rs` + `nvf_oblivion::moons`); any legacy `OblivionSecundaMoonDisc` entity is
+/// despawned so climate `CLMT.TNAM` flags remain the sole source of truth.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn sync_oblivion_sky_and_weather_vfx(
     mut commands: Commands,
@@ -911,103 +954,21 @@ fn sync_oblivion_sky_and_weather_vfx(
     sky: Option<Res<SkyState>>,
     player: Option<Res<Player>>,
     mut models: ModelCtx,
-    mut std_materials: ResMut<Assets<StandardMaterial>>,
-    mut secunda_q: Query<
-        (
-            Entity,
-            &mut OblivionSecundaMoonDisc,
-            &MeshMaterial3d<StandardMaterial>,
-            &mut Transform,
-            &mut Visibility,
-        ),
-        Without<OblivionPrecipVisual>,
-    >,
+    secunda_q: Query<Entity, With<OblivionSecundaMoonDisc>>,
     mut precip_q: Query<(Entity, &OblivionPrecipVisual, &mut Transform), Without<OblivionSecundaMoonDisc>>,
 ) {
     if !nvf_assets::data::oblivion_game() {
         return;
     }
+    for e in secunda_q.iter() {
+        commands.entity(e).despawn();
+    }
     let outdoors = sky.as_deref().is_none_or(|s| s.interior.is_none());
-    let hour = sky.as_deref().map_or(22.0, |s| s.hour.rem_euclid(24.0));
-    let night_visible = outdoors && !(6.5..18.5).contains(&hour);
     let cam_bevy = player
         .as_deref()
         .map_or(Vec3::ZERO, |p| space::to_bevy(p.eye()));
 
-    // 1. Secunda moon disc (real BSA texture on explicit 4-vertex quad, zero 3D primitives).
-    let secunda_tex_rel = weather
-        .secunda_phase
-        .texture_path()
-        .strip_prefix("textures\\")
-        .unwrap_or(weather.secunda_phase.texture_path());
-    let arc_angle = ((hour - 18.0).rem_euclid(24.0) / 12.0) * std::f32::consts::PI;
-    let secunda_dir = Vec3::new(
-        -arc_angle.cos() * 0.72 + 0.22,
-        arc_angle.sin().max(0.18) * 0.65,
-        -0.55,
-    )
-    .normalize_or_zero();
-    let secunda_pos = cam_bevy + secunda_dir * 95_000.0;
-    let secunda_transform =
-        Transform::from_translation(secunda_pos).looking_at(cam_bevy, Vec3::Y);
-
-    if let Some((_, mut disc, mat_handle, mut tr, mut vis)) = secunda_q.iter_mut().next() {
-        *tr = secunda_transform;
-        *vis = if night_visible {
-            Visibility::Visible
-        } else {
-            Visibility::Hidden
-        };
-        if disc.shown_phase != Some(weather.secunda_phase) {
-            if let Some(tex) = models.textures.get(
-                secunda_tex_rel,
-                true,
-                &models.data,
-                &mut models.images,
-                None,
-            ) {
-                if let Some(mut mat) = std_materials.get_mut(&mat_handle.0) {
-                    mat.base_color_texture = Some(tex);
-                }
-                disc.shown_phase = Some(weather.secunda_phase);
-            }
-        }
-    } else if outdoors {
-        let tex = models.textures.get(
-            secunda_tex_rel,
-            true,
-            &models.data,
-            &mut models.images,
-            None,
-        );
-        let mesh = models.meshes.add(build_billboard_quad_mesh(7_500.0));
-        let mat = std_materials.add(StandardMaterial {
-            base_color: Color::WHITE,
-            base_color_texture: tex,
-            alpha_mode: AlphaMode::Add,
-            unlit: true,
-            cull_mode: None,
-            ..default()
-        });
-        commands.spawn((
-            Name::new("OblivionSecundaMoon"),
-            OblivionSecundaMoonDisc {
-                shown_phase: Some(weather.secunda_phase),
-            },
-            Mesh3d(mesh),
-            MeshMaterial3d(mat),
-            secunda_transform,
-            if night_visible {
-                Visibility::Visible
-            } else {
-                Visibility::Hidden
-            },
-            NotShadowCaster,
-            NotShadowReceiver,
-        ));
-    }
-
-    // 2. Rain / Snow precipitation NIF attached around camera when outdoors.
+    // Rain / Snow precipitation NIF attached around camera when outdoors.
     let wanted_precip = if outdoors { weather.precip_mesh } else { None };
     let mut has_wanted = false;
     for (e, vis, mut tr) in precip_q.iter_mut() {
@@ -1065,7 +1026,7 @@ fn sync_oblivion_cell_leveled_spawns(
                 }
             }
             leveled.lists_loaded = true;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "oblivion_world: decoded {} LVLC/LVLI/LVSP leveled lists",
                 leveled.lists.len()
             );
@@ -1127,7 +1088,7 @@ fn sync_oblivion_cell_leveled_spawns(
                 interactables.harvested_refs.remove(&r);
             }
         }
-        info!("oblivion_world: 73h respawn triggered for cell 0x{cell_id:08X}");
+        crate::__nvf_fast_log_info!("oblivion_world: 73h respawn triggered for cell 0x{cell_id:08X}");
     } else {
         leveled.respawn_tracker.mark_visited(cell_fid, game_hours);
     }
@@ -1180,7 +1141,7 @@ fn sync_oblivion_cell_leveled_spawns(
         }
     }
     if !resolved_spawns.is_empty() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cell_id:08X} at L{player_level}",
             resolved_spawns.len()
         );
@@ -1286,7 +1247,6 @@ fn tick_oblivion_rpg_and_stealth(
         .is_some_and(|i| i.forward.abs() > 0.05 || i.right.abs() > 0.05);
     let sneaking = intent.as_deref().is_some_and(|i| i.sneak);
     let running = moving && !intent.as_deref().is_some_and(|i| i.walk) && !sneaking;
-    let jump_pressed = intent.as_deref().is_some_and(|i| i.jump);
     let stunted_magicka = magic.as_deref().is_some_and(|m| m.state.stunted_magicka);
 
     // 1. P1-13: Single monotonic simulation clock owner for vitals regen
@@ -1304,34 +1264,14 @@ fn tick_oblivion_rpg_and_stealth(
             running && !horse.mounted,
             stunted_magicka,
         );
-
-        // Acrobatics jump XP + Expert (75+) 50% jump Fatigue reduction (15 vs 30).
-        if jump_pressed && !progression.was_jumping && !horse.mounted {
-            let cost = acrobatics_jump_fatigue_cost(obl.skill(OblivionSkill::Acrobatics));
-            progression.last_jump_fatigue_cost = cost;
-            obl.fatigue = (obl.fatigue - cost).max(0.0);
-            let _ = apply_skill_use_event(obl, SkillUseEvent::AcrobaticsJump);
-            progression.air_time_secs = 0.01;
-        } else if progression.air_time_secs > 0.0 {
-            if !jump_pressed {
-                let fall_secs = progression.air_time_secs;
-                let max_f = obl.max_fatigue().max(1.0);
-                let dmg = fall_damage(
-                    fall_secs,
-                    obl.skill(OblivionSkill::Acrobatics),
-                    (obl.fatigue / max_f).clamp(0.0, 1.0),
-                );
-                progression.last_fall_damage = dmg;
-                if dmg > 0.0 {
-                    obl.health = (obl.health - dmg).max(0.0);
-                    let _ = apply_skill_use_event(obl, SkillUseEvent::AcrobaticsFall);
-                }
-                progression.air_time_secs = 0.0;
-            } else {
-                progression.air_time_secs += dt;
-            }
-        }
-        progression.was_jumping = jump_pressed;
+        // Jump fatigue drain and Acrobatics jump XP are owned exclusively by
+        // `nvf_play::player::jump_event::dispatch` on actual physics `JumpStarted`
+        // impulses (and landing fall damage by `nvf_play::falls`), avoiding duplicate
+        // jump fatigue drain and bogus key-hold fall timers.
+        progression.last_jump_fatigue_cost =
+            acrobatics_jump_fatigue_cost(obl.skill(OblivionSkill::Acrobatics));
+        progression.air_time_secs = 0.0;
+        progression.was_jumping = false;
     }
 
     // Athletics running/swimming continuous XP (0 while sneaking or mounted).
@@ -1356,33 +1296,35 @@ fn tick_oblivion_rpg_and_stealth(
         .as_deref()
         .and_then(|s| s.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref().map(|inv| (s, inv))))
         .map(|(s, inv)| {
-            let mut total_w = 0.0_f32;
+            let total_w = s
+                .world
+                .inspect_carried_weight(FormId::PLAYER_REF)
+                .unwrap_or(0.0) as f32;
             let mut light_w = 0.0_f32;
             let mut heavy_w = 0.0_f32;
             let mut other_w = 0.0_f32;
             let mut boots_w = 0.0_f32;
             let mut has_boots = false;
-            let equipped = inv.equipped();
-            for (fid, count) in inv.iter() {
+            for (fid, extra, count) in inv.groups() {
+                if count <= 0 || !extra.equipped {
+                    continue;
+                }
                 let Some(it) = s.forms.item(fid) else { continue };
                 let w = it.weight.unwrap_or(0.0).max(0.0);
-                total_w += w * (count.max(0) as f32);
-                if equipped.contains(&fid) {
-                    if it.kind == fnv_sim::forms::ItemKind::Armor {
-                        match it.armor_class {
-                            fnv_sim::forms::ArmorClass::Heavy => heavy_w += w,
-                            fnv_sim::forms::ArmorClass::Light | fnv_sim::forms::ArmorClass::Medium => {
-                                light_w += w
-                            }
+                if it.kind == fnv_sim::forms::ItemKind::Armor {
+                    match it.armor_class {
+                        fnv_sim::forms::ArmorClass::Heavy => heavy_w += w,
+                        fnv_sim::forms::ArmorClass::Light | fnv_sim::forms::ArmorClass::Medium => {
+                            light_w += w
                         }
-                        // Foot slot bit (TES4 biped foot slot bit 5 = 0x20).
-                        if it.slots.is_some_and(|sl| (sl & 0x20) != 0) {
-                            boots_w += w;
-                            has_boots = true;
-                        }
-                    } else if it.kind != fnv_sim::forms::ItemKind::Ammo {
-                        other_w += w;
                     }
+                    // Foot slot bit (TES4 biped foot slot bit 5 = 0x20).
+                    if it.slots.is_some_and(|sl| (sl & 0x20) != 0) {
+                        boots_w += w;
+                        has_boots = true;
+                    }
+                } else if it.kind != fnv_sim::forms::ItemKind::Ammo {
+                    other_w += w;
                 }
             }
             (total_w, light_w, heavy_w, other_w, boots_w, has_boots)
@@ -1528,157 +1470,9 @@ fn resolve_flora_ingredient(world_data: Option<&WorldData>, base_fid: FormId) ->
     wd.lo.to_global(pi, raw).map(FormId)
 }
 
-/// Extracts `(EDID, MODL)` strings from the winning load-order record for typed classification.
-fn record_edid_and_model(
-    world_data: Option<&WorldData>,
-    base_fid: FormId,
-) -> (Option<String>, Option<String>) {
-    let Some(wd) = world_data else {
-        return (None, None);
-    };
-    let Some((_, rec)) = wd.lo.winner(base_fid.0) else {
-        return (None, None);
-    };
-    let mut edid = None;
-    let mut modl = None;
-    let _ = rec.visit_subrecords(|sig, data| {
-        let s = String::from_utf8_lossy(data).trim_end_matches('\0').to_string();
-        if !s.is_empty() {
-            if sig == b"EDID" {
-                edid = Some(s);
-            } else if sig == b"MODL" {
-                modl = Some(s);
-            }
-        }
-    });
-    (edid, modl)
-}
-
-/// Typed world/DLC interaction events routed without matching English display names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OblivionM2WorldEvent {
-    ChapelAltar,
-    OrreryConsole,
-    SpellTome {
-        tome_form: FormId,
-        spell_form: FormId,
-    },
-    /// Dispatched by combat death handlers when a `DLCThievesDen.esp` skeleton dies.
-    ThievesDenSkeletonDeath,
-    ThievesDenPlunderChest,
-    DaedricShrine {
-        prince: fnv_game::oblivion_quests_dlc::DaedricPrince,
-    },
-    HorseArmor {
-        slot: fnv_game::oblivion_dlc::ArmoredHorseSlot,
-        kind: fnv_game::oblivion_dlc::HorseArmorKind,
-    },
-    FrostcragAtronachAltar,
-    FrostcragAlchemyStation,
-    BattlehornDwemerForge,
-    VileLairFontOfRenewal,
-    VileLairShrineOfSithis,
-    MehrunesRazorBeatingHeart,
-    ShiveringIslesObelisk {
-        obelisk_ref: FormId,
-    },
-}
-
-fn resolve_m2_world_event(
-    game: &fnv_game::Game<'_>,
-    world_data: Option<&WorldData>,
-    base_form: FormId,
-    target_form: FormId,
-) -> Option<OblivionM2WorldEvent> {
-    use fnv_game::oblivion_dlc::{
-        dlc_mod_index, ACTI_BATTLEHORN_DWEMER_FORGE,
-        ACTI_FONT_OF_RENEWAL, ACTI_FROSTCRAG_ALCHEMY_STATION, ACTI_FROSTCRAG_ATRONACH_ALTAR,
-        ACTI_SE_OBELISK_NEW, ACTI_SHRINE_OF_SITHIS, INGR_DL9_BEATING_HEART, PLUGIN_SPELL_TOMES,
-    };
-    use fnv_game::oblivion_quests_dlc::DaedricPrince;
-
-    // 1. Verified exact FormID / DlcFormId checks across all 10 official DLCs.
-    if base_form == ACTI_SE_OBELISK_NEW {
-        return Some(OblivionM2WorldEvent::ShiveringIslesObelisk {
-            obelisk_ref: target_form,
-        });
-    }
-    if ACTI_FROSTCRAG_ATRONACH_ALTAR.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::FrostcragAtronachAltar);
-    }
-    if ACTI_FROSTCRAG_ALCHEMY_STATION.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::FrostcragAlchemyStation);
-    }
-    if ACTI_BATTLEHORN_DWEMER_FORGE.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::BattlehornDwemerForge);
-    }
-    if ACTI_FONT_OF_RENEWAL.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::VileLairFontOfRenewal);
-    }
-    if ACTI_SHRINE_OF_SITHIS.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::VileLairShrineOfSithis);
-    }
-    if INGR_DL9_BEATING_HEART.matches(game.data, base_form) {
-        return Some(OblivionM2WorldEvent::MehrunesRazorBeatingHeart);
-    }
-
-    if dlc_mod_index(game.data, PLUGIN_SPELL_TOMES) == Some((base_form.0 >> 24) as u8) {
-        if let Some(spell_form) = tome_spell(world_data?, base_form) {
-            return Some(OblivionM2WorldEvent::SpellTome { tome_form: base_form, spell_form });
-        }
-    }
-
-    // 4. Typed EditorID checks for base-game shrines, Chapel altars, Orrery console,
-    //    and Thieves Den plunder chest (zero display-name matching).
-    let (edid_opt, _) = record_edid_and_model(world_data, base_form);
-    let edid_low = edid_opt.as_deref()?.to_ascii_lowercase();
-    if edid_low.contains("altarofthenine") || edid_low.starts_with("chapelaltar") {
-        return Some(OblivionM2WorldEvent::ChapelAltar);
-    }
-    if edid_low.starts_with("dlcorreryconsole") {
-        return Some(OblivionM2WorldEvent::OrreryConsole);
-    }
-    if edid_low.starts_with("dlcthievesdenplunder") {
-        return Some(OblivionM2WorldEvent::ThievesDenPlunderChest);
-    }
-    if edid_low.starts_with("da") && edid_low.contains("shrine") {
-        let prince = match () {
-            _ if edid_low.contains("azura") => Some(DaedricPrince::Azura),
-            _ if edid_low.contains("boethia") => Some(DaedricPrince::Boethia),
-            _ if edid_low.contains("clavicus") => Some(DaedricPrince::ClavicusVile),
-            _ if edid_low.contains("hermaeus") => Some(DaedricPrince::HermaeusMora),
-            _ if edid_low.contains("hircine") => Some(DaedricPrince::Hircine),
-            _ if edid_low.contains("malacath") => Some(DaedricPrince::Malacath),
-            _ if edid_low.contains("mephala") => Some(DaedricPrince::Mephala),
-            _ if edid_low.contains("meridia") => Some(DaedricPrince::Meridia),
-            _ if edid_low.contains("molag") => Some(DaedricPrince::MolagBal),
-            _ if edid_low.contains("namira") => Some(DaedricPrince::Namira),
-            _ if edid_low.contains("nocturnal") => Some(DaedricPrince::Nocturnal),
-            _ if edid_low.contains("peryite") => Some(DaedricPrince::Peryite),
-            _ if edid_low.contains("sanguine") => Some(DaedricPrince::Sanguine),
-            _ if edid_low.contains("sheogorath") => Some(DaedricPrince::Sheogorath),
-            _ if edid_low.contains("vaermina") => Some(DaedricPrince::Vaermina),
-            _ => None,
-        }?;
-        return Some(OblivionM2WorldEvent::DaedricShrine { prince });
-    }
-    None
-}
-
 fn player_inventory_carry_weight(sim: Option<&SimState>) -> f32 {
-    let Some(s) = sim else {
-        return 0.0;
-    };
-    let Some(inv) = s.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()) else {
-        return 0.0;
-    };
-    let mut total = 0.0_f32;
-    for (item_id, count) in inv.iter() {
-        if let Some(it) = s.forms.item(item_id) {
-            total += it.weight.unwrap_or(0.0).max(0.0) * (count.max(0) as f32);
-        }
-    }
-    total
+    sim.and_then(|s| s.world.inspect_carried_weight(FormId::PLAYER_REF).ok())
+        .unwrap_or(0.0) as f32
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1696,7 +1490,7 @@ fn handle_oblivion_world_activations(
     world_data: Option<Res<WorldData>>,
     sky: Option<Res<SkyState>>,
     mut magic: Option<ResMut<OblivionMagicRuntime>>,
-    player: Option<Res<Player>>,
+    mut player_ctx: OblivionActivationPlayerCtx,
     progression: Res<OblivionProgressionRuntime>,
 ) {
     if !nvf_assets::data::oblivion_game() {
@@ -1708,13 +1502,34 @@ fn handle_oblivion_world_activations(
         .as_deref()
         .map_or(0u32, |s| s.days_passed.max(0.0).floor() as u32);
     let total_hours = f64::from(current_day) * 24.0 + f64::from(game_hour);
-    let p_pos = player.as_deref().map_or([0.0; 3], |p| p.feet);
+    let p_pos = player_ctx.player.as_deref().map_or([0.0; 3], |p| p.feet);
 
     for ev in events.read() {
         let fid = FormId(ev.reference);
         let base_fid = FormId(ev.base);
         match ev.kind {
             OblivionActivateKind::Flora => {
+                // With a VM, run OnActivate and any nested default immediately.
+                // Only mirror a committed yield here, never add it a second time.
+                let committed = if let Some(sc) = script.as_deref_mut().filter(|s| s.rt.is_some()) {
+                    let Some(sim) = sim.as_deref_mut() else { continue };
+                    if interactables.harvested_refs.contains(&ev.reference)
+                        || sc.rt.as_ref().is_some_and(|rt| rt.game.oblivion_world.flora.get(&fid).is_some_and(|node| node.harvested))
+                    {
+                        continue;
+                    }
+                    if let Err(e) = nvf_play::script::activate_by_hand(Some(sc), sim, ev.reference) {
+                        crate::__nvf_fast_log_warn!("flora activation failed: {e}");
+                        continue;
+                    }
+                    let Some((ingredient, _)) = sc.rt.as_ref()
+                        .filter(|rt| rt.game.oblivion_world.flora.get(&fid).is_some_and(|node| node.harvested))
+                        .and_then(|rt| rt.game.data.flora.get(&base_fid))
+                    else { continue };
+                    Some(*ingredient)
+                } else {
+                    None
+                };
                 let is_nirn = base_fid == FORM_NIRNROOT_PLANT || base_fid == FORM_NIRNROOT_PLANT_SMALL;
                 let ref_pos = sim
                     .as_deref()
@@ -1726,12 +1541,8 @@ fn handle_oblivion_world_activations(
                     })
                     .unwrap_or(p_pos);
                 // Require a valid TES4 `PFIG` ingredient; never fall back to inserting a `FLOR` base record.
-                let Some(resolved_ingr) = (if is_nirn {
-                    Some(FORM_NIRNROOT_INGREDIENT)
-                } else {
-                    resolve_flora_ingredient(world_data.as_deref(), base_fid)
-                }) else {
-                    debug!(
+                let Some(resolved_ingr) = committed.or_else(|| resolve_flora_ingredient(world_data.as_deref(), base_fid)) else {
+                    crate::__nvf_fast_log_debug!(
                         "oblivion flora: skipping harvest for 0x{:08X} (base 0x{:08X} has no valid PFIG ingredient)",
                         ev.reference, base_fid.0
                     );
@@ -1747,7 +1558,7 @@ fn handle_oblivion_world_activations(
                     position: ref_pos,
                 });
                 node.position = ref_pos;
-                if node.ingredient == base_fid && resolved_ingr != base_fid {
+                if node.ingredient != resolved_ingr {
                     node.ingredient = resolved_ingr;
                 }
                 let can_harvest = !node.harvested && !nirn_already_collected;
@@ -1759,11 +1570,8 @@ fn handle_oblivion_world_activations(
                         .harvest(total_hours, f64::from(DEFAULT_HOURS_TO_RESPAWN_CELL))
                         .is_some()
                     {
-                        let added = if let Some(s) = sim.as_deref_mut() {
-                            s.world.add_item(FormId::PLAYER_REF, ingr, 1).is_ok()
-                        } else {
-                            false
-                        };
+                        let added = committed.is_some() || sim.as_deref_mut()
+                            .is_some_and(|s| s.world.add_item(FormId::PLAYER_REF, ingr, 1).is_ok());
                         if added {
                             if is_nirn {
                                 interactables.nirnroot.record_collected(fid);
@@ -1817,71 +1625,98 @@ fn handle_oblivion_world_activations(
             }
             OblivionActivateKind::Horse => {
                 if horse.mounted && horse.mount_form_id == Some(ev.reference) {
-                    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                        if let Some(ref mut hs) = horse.horse_state {
-                            let _ = try_dismount_horse(&mut rt.game, hs);
+                    let safe_pos = nvf_oblivion::riding::dismount(
+                        &mut horse, script.as_deref_mut(), sim.as_deref_mut(),
+                        player_ctx.player.as_deref_mut(), player_ctx.phys.as_deref_mut(),
+                    );
+                    let Some(dismount_pos) = safe_pos else {
+                        let msg = "There is not enough room to dismount here.".to_string();
+                        crate::__nvf_fast_log_info!(
+                            "oblivion horse: dismount refused for 0x{:08X} ({}) — no clear standing spot",
+                            ev.reference, ev.name
+                        );
+                        interactables.last_activated_summary = Some(msg.clone());
+                        if let Some(h) = hud.as_deref_mut() {
+                            h.show(msg);
                         }
-                    }
-                    horse.mounted = false;
-                    horse.mounted_entity = None;
-                    horse.attach_bone_entity = None;
-                    horse.active_kf = HORSE_DISMOUNT_KF;
+                        continue;
+                    };
                     let msg = format!("Dismounted {}", ev.name);
+                    crate::__nvf_fast_log_info!(
+                        "oblivion horse: dismounted 0x{:08X} ({}) to ({:.1}, {:.1}, {:.1})",
+                        ev.reference, ev.name, dismount_pos[0], dismount_pos[1], dismount_pos[2]
+                    );
                     interactables.last_activated_summary = Some(msg.clone());
                     if let Some(h) = hud.as_deref_mut() {
                         h.show(msg);
                     }
                 } else {
-                    let is_shadowmere = base_fid == FORM_HORSE_SHADOWMERE;
-                    // P1-15: Resolve real horse ownership from `oblivion_scripts.owned_horses`
-                    // (plus Shadowmere) instead of hardcoding `owned = true`.
-                    let is_owned = is_shadowmere
-                        || script
-                            .as_deref()
-                            .and_then(|s| s.rt.as_ref())
-                            .is_some_and(|rt| rt.game.oblivion_scripts.owned_horses.contains(&fid));
-                    let unconscious = script
+                    // Revalidate live availability and ownership right before mutating mount
+                    // state or crime bounty (guards against scripts killing, disabling, or
+                    // transferring ownership between crosshair pick and mount handling).
+                    let lo_opt = world_data.as_deref().map(|wd| wd.lo);
+                    let is_horse_base = sim
                         .as_deref()
-                        .and_then(|s| s.rt.as_ref())
-                        .is_some_and(|rt| rt.game.knockout(fid).is_some());
+                        .is_some_and(|s| nvf_play::activate::is_oblivion_horse_base(s, base_fid));
+                    let (still_available, access, unconscious) = if let Some(rt) =
+                        script.as_deref().and_then(|s| s.rt.as_ref())
+                    {
+                        let world_ref = sim.as_deref().map(|s| &s.world).unwrap_or(&rt.game.world);
+                        let avail = nvf_oblivion::world::is_horse_mount_still_available(
+                            &rt.game,
+                            world_ref,
+                            lo_opt,
+                            fid,
+                            is_horse_base,
+                        );
+                        let acc = nvf_oblivion::world::resolve_horse_mount_access(
+                            &rt.game, world_ref, lo_opt, fid,
+                        );
+                        (avail, acc, rt.game.knockout(fid).is_some())
+                    } else {
+                        (
+                            false,
+                            nvf_oblivion::world::HorseMountAccess::Deleted,
+                            false,
+                        )
+                    };
+                    if !still_available || access == nvf_oblivion::world::HorseMountAccess::Deleted {
+                        let msg = "You cannot mount this horse right now.".to_string();
+                        crate::__nvf_fast_log_info!(
+                            "oblivion horse: mount refused for 0x{:08X} ({}) — unavailable or deleted",
+                            ev.reference, ev.name
+                        );
+                        interactables.last_activated_summary = Some(msg.clone());
+                        if let Some(h) = hud.as_deref_mut() {
+                            h.show(msg);
+                        }
+                        continue;
+                    }
+                    // Decode horse health, speed multiplier, and Essential flag generically from
+                    // the winning `CREA` record (zero FormID branches).
+                    let crea_stats = world_data
+                        .as_deref()
+                        .map(|wd| decode_horse_creature_stats(wd.lo, base_fid))
+                        .unwrap_or_default();
+                    let is_player_owned =
+                        access == nvf_oblivion::world::HorseMountAccess::PlayerOwned;
                     let mut hs = HorseState::from_def(
                         &HorseDef {
                             form_id: fid,
                             name: ev.name.clone(),
-                            speed_mult: if is_shadowmere { 1.8 } else { 1.5 },
+                            speed_mult: crea_stats.speed_mult,
                         },
-                        if is_shadowmere { 500.0 } else { 300.0 },
-                        is_owned,
-                        is_shadowmere,
+                        crea_stats.base_health,
+                        is_player_owned,
+                        crea_stats.is_essential,
                     );
-                    if is_owned {
-                        use fnv_game::oblivion_dlc::{ArmoredHorseSlot, HorseArmorKind};
-                        use fnv_game::oblivion_living_world::{equip_horse_armor, HorseArmorKind as Equipped};
-                        if let Some(kind) = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| {
-                            let slot = ArmoredHorseSlot::from_form_id(rt.game.data, base_fid)?;
-                            rt.game.oblivion_world.dlc.horse_armor.equipped_armor.get(&slot)
-                        }) {
-                            equip_horse_armor(&mut hs, match kind {
-                                HorseArmorKind::Steel => Equipped::Steel,
-                                HorseArmorKind::Elven => Equipped::Elven,
-                            });
-                        }
-                    }
-                    if can_open_shadowmere_storage(&hs, unconscious) {
-                        horse.shadowmere_storage_open = true;
-                        // Materialize persisted saddlebag items onto Shadowmere's container inventory
-                        // and open the real engine container menu.
-                        if let Some(s) = sim.as_deref_mut() {
-                            for (&item_id, &count) in &horse.shadowmere_storage {
-                                if count > 0
-                                    && s.world.item_count(fid, item_id).unwrap_or(0) == 0
-                                {
-                                    let _ = s.world.add_item(fid, item_id, count as i32);
-                                }
-                            }
-                        }
+                    // Horse armor is not keyed to horse identities here: an armored horse is
+                    // its own winning `CREA` record (model and stats), swapped in by scripts.
+                    if should_open_unconscious_horse_inventory(hs.is_essential, unconscious) {
+                        // Open ONLY this specific horse reference's own simulation inventory;
+                        // never copy or materialize shared storage across unrelated mounts.
                         open_container.write(OpenContainer { container: fid.0 });
-                        let msg = "Opened Shadowmere unconscious storage".to_string();
+                        let msg = format!("Opened {} inventory", ev.name);
                         interactables.last_activated_summary = Some(msg.clone());
                         if let Some(h) = hud.as_deref_mut() {
                             h.show(msg);
@@ -1896,6 +1731,10 @@ fn handle_oblivion_world_activations(
                     let carry_weight = player_inventory_carry_weight(sim.as_deref());
                     if progression.over_encumbered || !can_mount_while_encumbered(carry_weight, strength) {
                         let msg = "You are over-encumbered and cannot mount.".to_string();
+                        crate::__nvf_fast_log_info!(
+                            "oblivion horse: mount refused for 0x{:08X} ({}) — over-encumbered (carry={:.1}, str={:.1})",
+                            ev.reference, ev.name, carry_weight, strength
+                        );
                         interactables.last_activated_summary = Some(msg.clone());
                         if let Some(h) = hud.as_deref_mut() {
                             h.show(msg);
@@ -1903,13 +1742,19 @@ fn handle_oblivion_world_activations(
                         continue;
                     }
                     let mounted_ok = if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                        let ok = try_mount_horse(&mut rt.game, &mut hs);
-                        if ok && !hs.owned {
-                            rt.game.oblivion_scripts.crime_gold = rt
-                                .game
-                                .oblivion_scripts
-                                .crime_gold
-                                .saturating_add(steal_horse_bounty());
+                        let (ok, added) = nvf_oblivion::world::try_mount_horse_and_report_theft(
+                            rt,
+                            sim.as_deref_mut(),
+                            fid,
+                            access,
+                            &mut hs,
+                            &mut horse.reported_horse_thefts,
+                        );
+                        if added > 0 {
+                            crate::__nvf_fast_log_info!(
+                                "oblivion horse: witnessed theft of 0x{:08X} ({}) added {added} bounty",
+                                ev.reference, ev.name
+                            );
                         }
                         ok
                     } else {
@@ -1917,22 +1762,58 @@ fn handle_oblivion_world_activations(
                     };
                     if !mounted_ok {
                         let msg = "You cannot mount this horse right now.".to_string();
+                        crate::__nvf_fast_log_info!(
+                            "oblivion horse: mount refused for 0x{:08X} ({}) — try_mount_horse returned false",
+                            ev.reference, ev.name
+                        );
                         interactables.last_activated_summary = Some(msg.clone());
                         if let Some(h) = hud.as_deref_mut() {
                             h.show(msg);
                         }
                         continue;
                     }
-                    if is_owned {
+                    if is_player_owned {
                         if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                             rt.game.oblivion_scripts.last_ridden_horse = Some(fid);
                         }
                     }
+                    if let Some(control) = player_ctx.controls.as_deref_mut() {
+                        control.sneak = false;
+                    }
+                    if let Some(intent) = player_ctx.movement.as_deref_mut() {
+                        intent.sneak = false;
+                    }
                     horse.mounted = true;
                     horse.mount_form_id = Some(ev.reference);
                     horse.horse_state = Some(hs);
-                    horse.active_kf = HORSE_MOUNT_KF;
+                    // Seat immediately in the looping mounted idle clip so the rider sits
+                    // cleanly in the saddle on frame 1 instead of looping a mount-up clip.
+                    horse.active_kf = HORSE_IDLE_KF;
+                    if let Some(p) = player_ctx.player.as_deref_mut() {
+                        p.eye_height = nvf_oblivion::world::HORSE_RIDER_SEATED_EYE_HEIGHT;
+                        if let Some(horse_pos) = sim
+                            .as_deref()
+                            .and_then(|s| s.world.peek(fid).map(|st| st.pos).or_else(|| s.refs.get(fid).map(|r| r.pos)))
+                        {
+                            let rider_pos = nvf_oblivion::world::horse_rider_mount_position(horse_pos);
+                            p.feet = rider_pos;
+                            if let Some(ph) = player_ctx.phys.as_deref_mut() {
+                                if let Some(mut c) = ph.player.take() {
+                                    ph.world.place_character(&mut c, rider_pos);
+                                    c.grounded = true;
+                                    c.ground_gap = Some(0.0);
+                                    ph.player = Some(c);
+                                }
+                                ph.prev_feet = rider_pos;
+                                ph.player_lift.reset();
+                            }
+                        }
+                    }
                     let msg = format!("Mounted {}", ev.name);
+                    crate::__nvf_fast_log_info!(
+                        "oblivion horse: mounted 0x{:08X} ({}) access={access:?}",
+                        ev.reference, ev.name
+                    );
                     interactables.last_activated_summary = Some(msg.clone());
                     if let Some(h) = hud.as_deref_mut() {
                         h.show(msg);
@@ -1994,114 +1875,6 @@ fn handle_oblivion_world_activations(
                         h.show(msg);
                     }
                 }
-            }
-            OblivionActivateKind::AyleidWell => {
-                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let obl = rt
-                        .game
-                        .player
-                        .oblivion
-                        .get_or_insert_with(OblivionCharacterState::default);
-                    let absorb = magic
-                        .as_deref()
-                        .map_or(0.0, |m| m.state.resists.spell_absorb);
-                    interactables.well_rng_counter = interactables.well_rng_counter.wrapping_add(1);
-                    let roll = ((interactables.well_rng_counter * 37) % 100) as f32;
-                    let outcome = interactables.ayleid_wells.activate_well(
-                        fid,
-                        current_day,
-                        obl,
-                        1.0,
-                        absorb,
-                        roll,
-                    );
-                    let msg = match outcome {
-                        AyleidWellOutcome::Blessed { magicka_restored, fortify_magicka, .. } => {
-                            format!("Ayleid Well restored {magicka_restored:.0} Magicka (+{fortify_magicka:.0} Fortify)")
-                        }
-                        AyleidWellOutcome::AlreadyUsedToday => {
-                            "The Ayleid Well is depleted until midnight.".to_string()
-                        }
-                    };
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                }
-            }
-            OblivionActivateKind::Doomstone(stone) => {
-                let (fame, infamy) = script
-                    .as_deref()
-                    .and_then(|s| s.rt.as_ref())
-                    .map_or((0, 0), |rt| {
-                        (rt.game.oblivion_scripts.fame, rt.game.oblivion_scripts.infamy)
-                    });
-                let outcome = interactables.doomstones.activate(stone, game_hour, fame, infamy);
-                let msg = match outcome {
-                    DoomstoneOutcome::GrantedPower { stone, .. } => {
-                        format!("Doomstone granted: {}", stone.power_name())
-                    }
-                    DoomstoneOutcome::DaytimeRejected => {
-                        "No stars shine upon the doomstone.".to_string()
-                    }
-                    DoomstoneOutcome::InsufficientRenown { have, required } => {
-                        format!("Requires Renown {required} (current {have}).")
-                    }
-                };
-                interactables.last_activated_summary = Some(msg.clone());
-                if let Some(h) = hud.as_deref_mut() {
-                    h.show(msg);
-                }
-            }
-            OblivionActivateKind::Runestone(stone) => {
-                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let obl = rt
-                        .game
-                        .player
-                        .oblivion
-                        .get_or_insert_with(OblivionCharacterState::default);
-                    let outcome = interactables.runestones.activate(stone, current_day, obl);
-                    let msg = match outcome {
-                        RunestoneOutcome::Conjured { weapon, .. } => {
-                            format!("Runestone conjured Bound Armor & {weapon:?} (300s)")
-                        }
-                        RunestoneOutcome::AlreadyUsedToday => {
-                            "The Runestone has already been invoked today.".to_string()
-                        }
-                    };
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                }
-            }
-            OblivionActivateKind::DungeonTrap => {
-                let (edid, modl) = record_edid_and_model(world_data.as_deref(), base_fid);
-                let trap_kind = classify_ayleid_trap_kind(edid.as_deref(), modl.as_deref());
-                let trap = interactables
-                    .traps
-                    .entry(fid)
-                    .or_insert_with(|| AyleidTrapState::new(trap_kind, 35.0, 5.0));
-                if let Some(dmg) = trap.trigger() {
-                    if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                        let obl = rt
-                            .game
-                            .player
-                            .oblivion
-                            .get_or_insert_with(OblivionCharacterState::default);
-                        // Traps bypass Difficulty Slider (GAP-03) and deal direct damage.
-                        obl.health = (obl.health - dmg).max(0.0);
-                    }
-                    let msg = format!("Triggered {} ({dmg:.0} damage)", ev.name);
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                }
-            }
-            OblivionActivateKind::SigilStone => {
-                // Handled atomically by `nvf_play::activate` via the unified
-                // idempotent gate-collapse transaction (`oblivion_gates`).
             }
             OblivionActivateKind::Pickpocket => {
                 stealth.pickpocket_cooldowns.clear_expired(current_day);
@@ -2177,293 +1950,36 @@ fn handle_oblivion_world_activations(
     }
 }
 
-/// Consumes `ActorHit` deaths for `DLCThievesDen.esp` pirate skeletons and dispatches
-/// `OblivionM2WorldEvent::ThievesDenSkeletonDeath` into the unified M2 DLC hook.
-#[allow(clippy::too_many_arguments)]
-fn consume_thieves_den_skeleton_deaths(
-    mut hits: MessageReader<nvf_play::combat::ActorHit>,
-    mut counted: Local<std::collections::BTreeSet<u32>>,
-    mut script: Option<ResMut<ScriptState>>,
-    sim: Option<Res<SimState>>,
-    world_data: Option<Res<WorldData>>,
-    sky: Option<Res<SkyState>>,
-    mut hud: Option<ResMut<HudMessage>>,
-    mut interactables: ResMut<OblivionInteractablesState>,
-) {
-    if !nvf_assets::data::oblivion_game() {
-        hits.clear();
-        return;
-    }
-    let game_hour = sky.as_deref().map_or(12.0, |s| s.hour.rem_euclid(24.0));
-    let current_day = sky
-        .as_deref()
-        .map_or(0u32, |s| s.days_passed.max(0.0).floor() as u32);
-    for hit in hits.read() {
-        if !hit.died || !counted.insert(hit.form_id) {
-            continue;
-        }
-        let base_fid = sim.as_deref().and_then(|s| {
-            s.refs
-                .get(FormId(hit.form_id))
-                .map(|r| r.base)
-                .or_else(|| s.world.peek(FormId(hit.form_id)).map(|st| st.base))
-        });
-        let Some(base_fid) = base_fid else {
-            continue;
-        };
-        let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
-            continue;
-        };
-        let Some(td_idx) = fnv_game::oblivion_dlc::dlc_mod_index(
-            rt.game.data,
-            fnv_game::oblivion_dlc::PLUGIN_THIEVES_DEN,
-        ) else {
-            continue;
-        };
-        if (base_fid.0 >> 24) != u32::from(td_idx) {
-            continue;
-        }
-        let (edid_opt, _) = record_edid_and_model(world_data.as_deref(), base_fid);
-        let is_skeleton = edid_opt
-            .as_deref()
-            .is_some_and(|e| e.to_ascii_lowercase().contains("skeleton"));
-        if !is_skeleton {
-            continue;
-        }
-        if let Some(m2_msg) = dispatch_oblivion_m2_world_hook(
-            &mut rt.game,
-            OblivionM2WorldEvent::ThievesDenSkeletonDeath,
-            current_day as f32,
-            game_hour,
-        ) {
-            interactables.last_activated_summary = Some(m2_msg.clone());
-            if let Some(h) = hud.as_deref_mut() {
-                h.show(m2_msg);
-            }
-        }
-    }
-}
-
-/// Phase B (`T103` M2) single-call typed world/DLC activation router: dispatches Chapel
-/// altars, Daedric Shrines, Imperial Orrery console, Spell Tomes, Horse Armor,
-/// Thieves Den, Frostcrag, Battlehorn, Vile Lair, Mehrunes' Razor, and Shivering Isles
-/// through `fnv-game` wrappers strictly gated on `game.is_oblivion()` and typed FormIDs.
-pub fn dispatch_oblivion_m2_world_hook(
-    game: &mut fnv_game::Game<'_>,
-    event: OblivionM2WorldEvent,
-    current_day: f32,
-    game_hour: f32,
-) -> Option<String> {
-    if !game.is_oblivion() {
-        return None;
-    }
-    use fnv_game::oblivion_dlc::*;
-    match event {
-        OblivionM2WorldEvent::ChapelAltar => {
-            let out = dispatch_chapel_altar_activation(game)?;
-            Some(format!("Chapel altar activated: {out:?}"))
-        }
-        OblivionM2WorldEvent::OrreryConsole => {
-            let (_, power_name) =
-                fnv_game::oblivion_quests_dlc::dispatch_orrery_console_activate(game, current_day)?;
-            Some(format!("Orrery granted power: {power_name}"))
-        }
-        OblivionM2WorldEvent::SpellTome {
-            tome_form,
-            spell_form,
-        } => {
-            let learned = fnv_game::oblivion_quests_dlc::dispatch_spell_tome_read(
-                game, tome_form, spell_form,
-            )?;
-            Some(format!("Spell tome read (learned={learned})"))
-        }
-        OblivionM2WorldEvent::ThievesDenSkeletonDeath => {
-            let cleared = fnv_game::oblivion_quests_dlc::dispatch_thieves_den_skeleton_kill(game);
-            Some(format!("Thieves Den skeleton recorded (cleared={cleared})"))
-        }
-        OblivionM2WorldEvent::ThievesDenPlunderChest => {
-            let gold = fnv_game::oblivion_quests_dlc::dispatch_thieves_den_plunder_collect(
-                game,
-                current_day,
-            );
-            Some(format!("Collected {gold} gold from pirate plunder"))
-        }
-        OblivionM2WorldEvent::DaedricShrine { prince } => {
-            let (lvl, per) = game.player.oblivion.as_ref().map_or((1u16, 40i32), |o| {
-                (
-                    o.level.clamp(1, u32::from(u16::MAX)) as u16,
-                    i32::from(o.attribute(OblivionAttribute::Personality)),
-                )
-            });
-            let mq08 = game.quest_state(fnv_game::oblivion_gates::QUST_MQ08);
-            let mq08_started = mq08.running || mq08.stages_done.iter().any(|&s| s >= 10);
-            let check = fnv_game::oblivion_quests_dlc::dispatch_shrine_activation(
-                game,
-                prince,
-                lvl,
-                per,
-                game_hour,
-                mq08_started,
-                &std::collections::BTreeSet::new(),
-            )?;
-            Some(format!("Shrine {prince:?}: {check:?}"))
-        }
-        OblivionM2WorldEvent::HorseArmor { slot, kind } => {
-            let mounted = game.oblivion_scripts.last_ridden_horse;
-            let applied = fnv_game::oblivion_quests_dlc::dispatch_horse_armor_apply(
-                game, slot, kind, 2,
-            )?;
-            // Keep the placed horse reference as the mount identity.
-            if let Some(reference) = mounted {
-                game.oblivion_scripts.last_ridden_horse = Some(reference);
-                if let Some(mut horse) = game.oblivion_world.horses.remove(&applied.0) {
-                    horse.form_id = reference;
-                    game.oblivion_world.horses.insert(reference, horse);
-                }
-            }
-            Some(format!(
-                "Horse armor applied (crea=0x{:08X}, mult={:.2})",
-                applied.0 .0, applied.1
-            ))
-        }
-        OblivionM2WorldEvent::FrostcragAtronachAltar => {
-            let (cell,mut pos) = game.world.get(FormId::PLAYER_REF).ok().map(|p|(p.cell,p.pos))?;
-            pos[0] += 96.;
-            let mut tower = std::mem::take(&mut game.oblivion_world.dlc.frostcrag);
-            let prior = tower.active_atronach;
-            let summoned = [(AtronachKind::Flame,0x33675),(AtronachKind::Frost,0x22e5b),(AtronachKind::Storm,0x3369f)]
-                .into_iter().find(|&(kind,salt)|summon_frostcrag_atronach(game,&mut tower,kind,FormId(salt)));
-            if let Some((kind,salt)) = summoned {
-                let spawned = kind.creature_form_id().resolve_in(game.data)
-                    .and_then(|base| game.world.place(base,cell,pos,[0.;3],1).ok());
-                if spawned.is_none() {
-                    let _ = game.world.add_item(FormId::PLAYER_REF,FormId(salt),FROSTCRAG_ATRONACH_SALT_COST);
-                    tower.active_atronach = prior;
-                    game.oblivion_world.dlc.frostcrag = tower;
-                    return None;
-                }
-            }
-            game.oblivion_world.dlc.frostcrag = tower;
-            summoned.map(|(kind,_)|format!("Summoned {kind:?} atronach"))
-        }
-        OblivionM2WorldEvent::FrostcragAlchemyStation => {
-            let eff = fnv_game::oblivion_quests_dlc::brewing_alchemy_skill_on_game(
-                game,
-                game.player
-                    .oblivion
-                    .as_ref()
-                    .map_or(15, |o| o.skill(OblivionSkill::Alchemy)),
-                0,
-                game.oblivion_world.dlc.frostcrag.alchemy_buff_active,
-            )?;
-            Some(format!("Frostcrag Alchemy Station active (skill={eff})"))
-        }
-        OblivionM2WorldEvent::BattlehornDwemerForge => {
-            game.oblivion_world.dlc.battlehorn.forge_buff_active.then(||format!("Armorer +{BATTLEHORN_ARMORER_BUFF_AMOUNT}"))
-        }
-        OblivionM2WorldEvent::VileLairFontOfRenewal => {
-            let salts = INGR_PURGEBLOOD_SALTS.resolve_in(game.data)?;
-            let mut lair = std::mem::take(&mut game.oblivion_world.dlc.vile_lair);
-            let cured = use_font_of_renewal(game,&mut lair,salts);
-            game.oblivion_world.dlc.vile_lair = lair;
-            cured.then(||"Vampirism cured".into())
-        }
-        OblivionM2WorldEvent::VileLairShrineOfSithis => {
-            let ichor = MISC_ICHOR_OF_SITHIS.resolve_in(game.data)?;
-            let mut lair = std::mem::take(&mut game.oblivion_world.dlc.vile_lair);
-            let blessing = pray_shrine_of_sithis(game,&mut lair,ichor,current_day);
-            game.oblivion_world.dlc.vile_lair = lair;
-            blessing.map(|_|"Blessing of Sithis".into())
-        }
-        OblivionM2WorldEvent::MehrunesRazorBeatingHeart => {
-            let eff = fnv_game::oblivion_quests_dlc::consume_beating_heart_on_game(game)?;
-            Some(format!("Beating Heart consumed (+{} infamy)", eff.infamy_gain))
-        }
-        OblivionM2WorldEvent::ShiveringIslesObelisk { obelisk_ref } => {
-            let hearts = game
-                .oblivion_world
-                .dlc
-                .shivering_isles
-                .obelisk_hearts
-                .get(&obelisk_ref)
-                .copied()
-                .unwrap_or(0);
-            Some(format!("Obelisk of Order ({hearts} hearts inserted)"))
-        }
-    }
-}
-
 type MountedHorseRig = (
     Entity,
     &'static ActorRig,
-    &'static GlobalTransform,
-    &'static ChildOf,
-    &'static mut Transform,
-    &'static mut Locomotion,
+    Option<&'static mut Locomotion>,
     Option<&'static mut nvf_assets::anim_play::BlendPlayer>,
 );
 
-/// Binds `OblivionHorseMountState` to the live spawned horse `ActorRig` entity (`Bip02 Spine1` /
-/// `Bip02 Pelvis`), drives horse `Transform`, `Locomotion`, and `active_kf` playback from
-/// `MoveIntent`, attaches verified `DLCHorseArmor.bsa` NIFs when armored, and seats
-/// `Player::feet` on the saddle bone.
-#[allow(clippy::too_many_arguments)]
+impl nvf_oblivion::riding::MountRig for ActorRig {
+    fn mount_reference(&self) -> u32 { self.reference }
+}
+
 fn sync_oblivion_horse_mount(
     mut commands: Commands,
-    time: Res<Time>,
     mut horse: ResMut<OblivionHorseMountState>,
-    mut player: Option<ResMut<Player>>,
-    intent: Option<Res<MoveIntent>>,
-    script: Option<Res<ScriptState>>,
-    mut phys: Option<ResMut<PhysState>>,
-    mut sim: Option<ResMut<SimState>>,
-    mut parts: Option<ResMut<nvf_assets::actor::ActorParts>>,
     mut models: ModelCtx,
-    mut horses: Query<MountedHorseRig>,
-    bones_gt: Query<&GlobalTransform>,
+    horses: Query<(Entity, &ActorRig)>,
     armor_vis: Query<Entity, With<OblivionHorseArmorVisual>>,
-    mut clip_cache: Local<HorseClipCache>,
-    mut kf_phase: Local<f32>,
 ) {
-    if !nvf_assets::data::oblivion_game() {
-        return;
-    }
-    if !horse.mounted {
+    let Some(target_ref) = horse.mount_form_id else {
         for e in armor_vis.iter() {
             commands.entity(e).despawn();
         }
         horse.armor_attached_entity = None;
         return;
-    }
-    let Some(target_ref) = horse.mount_form_id else {
-        return;
     };
-    use fnv_game::oblivion_dlc::{ArmoredHorseSlot, HorseArmorKind};
-    let kind = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| {
-        let base = sim.as_deref()?.refs.get(FormId(target_ref))?.base;
-        let slot = ArmoredHorseSlot::from_form_id(rt.game.data,base)?;
-        rt.game.oblivion_world.dlc.horse_armor.equipped_armor.get(&slot)
-    });
-    horse.armor_kind = match kind {
-        Some(HorseArmorKind::Elven) => OblivionHorseArmorKind::Elven,
-        Some(HorseArmorKind::Steel) => OblivionHorseArmorKind::Steel,
-        None => OblivionHorseArmorKind::None,
-    };
-    let dt = time.delta_secs().max(0.0);
-
+    // No identity-keyed horse armor overlay: the mounted horse's winning `CREA` record
+    // already carries its own (armored or plain) model.
+    horse.armor_kind = OblivionHorseArmorKind::None;
     // Bind live ActorRig entity & real Bip02 Spine1 / Bip02 Pelvis bone entity.
-    let mut saddle_game_pos: Option<[f32; 3]> = None;
-    let player_speed = script
-        .as_deref()
-        .and_then(|s| s.rt.as_ref())
-        .and_then(|rt| rt.game.player.oblivion.as_ref())
-        .map_or(40u8, |o| o.attribute(OblivionAttribute::Speed));
-    let speed_mult = horse
-        .horse_state
-        .as_ref()
-        .map_or(1.5, |hs| horse_effective_speed(hs, player_speed));
-
-    for (entity, rig, global, parent, mut tr, mut loco, mut blend_player) in horses.iter_mut() {
+    for (entity, rig) in &horses {
         if rig.reference != target_ref {
             continue;
         }
@@ -2510,109 +2026,49 @@ fn sync_oblivion_horse_mount(
             }
         }
 
-        let Ok(cell) = bones_gt.get(parent.parent()) else { continue };
-        let mut game_pos = space::to_game(global.translation());
-        // Drive horse forward/backward/turn from player MoveIntent & heading.
-        if let Some(mi) = intent.as_deref() {
-            let heading = player.as_deref().map_or(0.0, |p| p.heading);
-            let fwd_input = mi.forward.clamp(-1.0, 1.0);
-            let run_scale = if mi.walk { 0.45 } else { 1.0 };
-            let effective_ratio = fwd_input * run_scale;
-            horse.speed_ratio = effective_ratio;
-            horse.airborne = mi.jump;
-            horse.active_kf = horse_locomotion_kf(horse.speed_ratio, horse.airborne, horse.swimming);
-
-            let horse_speed_units = 260.0 * speed_mult * effective_ratio;
-            if horse_speed_units.abs() > 0.1 && dt > 0.0 {
-                let desired = [
-                    game_pos[0] + heading.sin() * horse_speed_units * dt,
-                    game_pos[1] + heading.cos() * horse_speed_units * dt,
-                    game_pos[2],
-                ];
-                // Collision-safe swept mounted motion via `fnv_phys::Queries::sweep_capsule`.
-                let safe_pos = if let Some(ph) = phys.as_deref_mut() {
-                    let filter = fnv_phys::Filter {
-                        no_actors: true,
-                        ..Default::default()
-                    };
-                    if let Some(hit) = ph.world.queries().sweep_capsule(game_pos, desired, 28.0, 96.0, &filter) {
-                        let frac = (hit.fraction - 0.05).clamp(0.0, 1.0);
-                        [
-                            game_pos[0] + (desired[0] - game_pos[0]) * frac,
-                            game_pos[1] + (desired[1] - game_pos[1]) * frac,
-                            game_pos[2] + (desired[2] - game_pos[2]) * frac,
-                        ]
-                    } else {
-                        desired
-                    }
-                } else {
-                    desired
-                };
-                game_pos = safe_pos;
-                if let Some(s) = sim.as_deref_mut() {
-                    if let Ok(hw) = s.world.get(FormId(target_ref)) {
-                        hw.pos = game_pos;
-                        hw.rot[2] = heading;
-                    }
-                }
-            }
-            set_cell_actor_pose(&mut tr, cell, game_pos, heading);
-            loco.velocity = [0.0, horse_speed_units];
-            loco.turn = -mi.right * 1.6;
-            loco.in_air = horse.airborne;
-            let _ = loco.set_swimming(horse.swimming);
-
-            // Wire resolved `horse.active_kf` clip onto the live horse BlendPlayer.
-            if let Some(ref mut bp) = blend_player {
-                let kf_path = horse.active_kf;
-                let key = (rig.base, kf_path);
-                let bound_opt = if let Some(cached) = clip_cache.get(&key) {
-                    cached.clone()
-                } else {
-                    let loaded = parts.as_deref_mut().and_then(|cache| {
-                        let mut ctx = nvf_assets::actor::ActorCtx {
-                            cache,
-                            models: &mut models,
-                        };
-                        nvf_assets::actor::ClipSource::clip(&mut ctx, kf_path).map(|clip| {
-                            std::sync::Arc::new(nvf_assets::actor::bind_clip(&rig.skel, clip))
-                        })
-                    });
-                    clip_cache.insert(key, loaded.clone());
-                    loaded
-                };
-                if let Some(bound) = bound_opt {
-                    let len = bound.clip.length().max(0.01);
-                    *kf_phase = (*kf_phase + dt * (0.6 + effective_ratio.abs() * 0.8)) % len;
-                    let slot = bp.layers.len().saturating_sub(1);
-                    if slot >= 2 {
-                        bp.layers[slot] = Some(nvf_assets::anim_play::Layer {
-                            clip: bound,
-                            phase: *kf_phase,
-                            weight: 1.0,
-                        });
-                    }
-                }
-            }
-        }
-
-        // B58: Keep rider root origin synchronized to the horse's ground origin (`XYZ offset 0`,
-        // matching 2006 Oblivion) while dual-skeleton `horse/*.kf` clips seat `Bip01 Pelvis`
-        // onto `Bip02 Spine1` saddle height instead of standing upright on top of the saddle.
-        saddle_game_pos = Some(nvf_oblivion::world::horse_rider_mount_position(game_pos));
         break;
     }
+}
 
-    if let (Some(rider_pos), Some(p)) = (saddle_game_pos, player.as_deref_mut()) {
-        p.feet = rider_pos;
-        if let Some(ph) = phys.as_deref_mut() {
-            if let Some(c) = ph.player.as_mut() {
-                c.feet = rider_pos;
-            }
-        }
-        if let Some(s) = sim.as_deref_mut() {
-            if let Ok(pw) = s.world.get(FormId::PLAYER_REF) {
-                pw.pos = rider_pos;
+fn pose_mounted_horse(
+    time: Res<Time>,
+    mut horse: ResMut<OblivionHorseMountState>,
+    mut parts: Option<ResMut<nvf_assets::actor::ActorParts>>,
+    mut models: ModelCtx,
+    mut horses: Query<MountedHorseRig>,
+    mut clip_cache: Local<HorseClipCache>,
+    (player, intent): (Option<ResMut<Player>>, Option<Res<MoveIntent>>),
+) {
+    let Some(entity) = horse.mounted_entity else { return };
+    let Ok((_, rig, loco, blend_player)) = horses.get_mut(entity) else { return };
+    if let Some(mut loco) = loco {
+        loco.velocity = [0., horse.ride.speed];
+        loco.turn = -intent.as_deref().map_or(0., |mi| mi.right) * HORSE_TURN_RATE_RAD_PER_SEC;
+        loco.in_air = horse.airborne;
+        let _ = loco.set_swimming(horse.swimming);
+    }
+    if let Some(mut bp) = blend_player {
+        let kf_path = horse.active_kf;
+        let key = (rig.base, kf_path);
+        let bound_opt = if let Some(cached) = clip_cache.get(&key) {
+            cached.clone()
+        } else {
+            let loaded = parts.as_deref_mut().and_then(|cache| {
+                let mut ctx = nvf_assets::actor::ActorCtx {
+                    cache,
+                    models: &mut models,
+                };
+                nvf_assets::actor::ClipSource::clip(&mut ctx, kf_path).map(|clip| {
+                    std::sync::Arc::new(nvf_assets::actor::bind_clip(&rig.skel, clip))
+                })
+            });
+            clip_cache.insert(key, loaded.clone());
+            loaded
+        };
+        if let Some(bound) = bound_opt {
+            nvf_oblivion::riding::pose_mount(&mut horse, &mut bp, &rig.skel, bound, time.delta_secs());
+            if let Some(mut p) = player {
+                p.eye_height = (HORSE_RIDER_SEATED_EYE_HEIGHT + horse.ride.pad) * horse.ride.scale;
             }
         }
     }
@@ -2655,461 +2111,260 @@ fn handle_oblivion_jail_sleep_release(
     }
 }
 
-
-fn tome_spell(wd: &WorldData, book: FormId) -> Option<FormId> {
-    let mut id = book.0;
-    for (source, field, target) in [(b"BOOK", b"SCRI", b"SCPT"), (b"SCPT", b"SCRO", b"SPEL")] {
-        let (plugin, record) = wd.lo.winner(id)?;
-        if &record.header.sig != source {
-            return None;
-        }
-        let index = wd.lo.plugins.iter().position(|p| std::ptr::eq(p, plugin))?;
-        let mut found = None;
-        let _ = record.visit_subrecords(|sig, bytes| {
-            if sig == field && bytes.len() == 4 {
-                let local = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
-                found = found.or_else(|| {
-                    wd.lo.to_global(index, local).filter(|g| {
-                        wd.lo
-                            .winner(*g)
-                            .is_some_and(|(_, r)| &r.header.sig == target)
-                    })
-                });
-            }
-        });
-        id = found?;
-    }
-    Some(FormId(id))
-}
-
-#[derive(Default)]
-struct ContactCache {
-    cell: Option<u32>,
-    positions: std::collections::BTreeMap<FormId, [f32; 3]>,
-    doors: std::collections::BTreeMap<FormId, bool>,
-    fixtures: Vec<(FormId, FormId, [f32; 3], f32)>,
-}
-
-#[derive(bevy::ecs::system::SystemParam)]
-struct LiveWorld<'w, 's> {
-    player: Option<Res<'w, Player>>,
-    wd: Option<Res<'w, WorldData>>,
-    sim: Option<ResMut<'w, SimState>>,
-    script: Option<ResMut<'w, ScriptState>>,
-    actors: Query<'w, 's, (&'static ActorRig, &'static GlobalTransform)>,
-    objects: ResMut<'w, OblivionInteractablesState>,
-}
-
+/// Applies the script-driven door and object operations (`oblivion_scripts`) each frame.
+///
+/// Trap contact, trap damage, trap sounds and DLC fixture proximity are deliberately not
+/// decided here. A scripted trigger volume (`nvf_play::script_trigger`, built from the
+/// reference's model phantoms or solid bounds) delivers `OnTrigger*` to the activator's own
+/// script, and that script decides what happens (damage, sounds, linked activations). An
+/// activator that merely carries an `ACTI.SNAM` looping sound is never treated as a trap.
 fn tick_live_contacts(
     gate: OblivionPlayGate,
-    time: Res<Time>,
-    mut cache: Local<ContactCache>,
-    loc: Option<Res<Location>>,
-    live: LiveWorld,
+    mut door_cache: Local<std::collections::BTreeMap<FormId, bool>>,
+    sim: Option<ResMut<SimState>>,
+    script: Option<ResMut<ScriptState>>,
     mut doors: Option<ResMut<nvf_play::doors::Doors>>,
-    mut sound: MessageWriter<nvf_play::sfx::PlaySound>,
 ) {
-    let LiveWorld { player, wd, sim, script, actors, mut objects } = live;
-    use fnv_game::oblivion_dlc::*;
     if !nvf_assets::data::oblivion_game() || !gate.is_playing() {
         return;
     }
-    let (Some(loc), Some(player), Some(wd), Some(mut sim), Some(mut script)) =
-        (loc, player, wd, sim, script)
-    else {
+    let (Some(mut sim), Some(mut script)) = (sim, script) else {
         return;
     };
     let Some(rt) = script.rt.as_mut() else { return };
-    let ops = &rt.game.oblivion_scripts;
-    apply_script_objects(ops, &mut cache.doors, &mut sim.world, |id, open| {
+    apply_script_objects(&rt.game.oblivion_scripts, &mut door_cache, &mut sim.world, |id, open| {
         if let Some(d) = doors.as_deref_mut() {
             d.set_open(id.0, open);
         }
     });
-    let cell = loc.interior.or_else(|| {
-        wd.index
-            .worldspaces
-            .get(&loc.world)?
-            .grid
-            .get(&fnv_world::cell_of(player.feet[0], player.feet[1]))
-            .copied()
-    });
-    if cache.cell != cell {
-        cache.cell = cell;
-        cache.positions.clear();
-        cache.fixtures.clear();
-        let alchemy = ACTI_FROSTCRAG_ALCHEMY_STATION.resolve_in(rt.game.data);
-        let forge = ACTI_BATTLEHORN_DWEMER_FORGE.resolve_in(rt.game.data);
-        if let Some(c) = cell.and_then(|id| wd.index.cells.get(&id)) {
-            for &raw in &c.refs {
-                let id = FormId(raw);
-                let Some(r) = sim.refs.get(id) else { continue };
-                let is_trip_or_trap = trap_sound(r.base).is_some()
-                    || classify_oblivion_tripwire_or_trap(
-                        r.base,
-                        record_edid_and_model(Some(&wd), r.base).0.as_deref(),
-                    )
-                    .is_some();
-                if Some(r.base) == alchemy || Some(r.base) == forge || is_trip_or_trap {
-                    cache
-                        .fixtures
-                        .push((id, r.base, r.pos, r.scale.unwrap_or(1.)));
-                }
-            }
-        }
-    }
-    let mut positions = std::collections::BTreeMap::from([(FormId::PLAYER_REF, player.feet)]);
-    if cache.fixtures.is_empty() {
-        cache.positions.clear();
-        nvf_play::script::with_world(rt, &mut sim, |rt| {
-            tick_live_dlc(&mut rt.game, time.delta_secs(), f32::INFINITY, f32::INFINITY);
-        });
-        return;
-    }
-    for (rig, t) in &actors {
-        let id = FormId(rig.reference);
-        if id != FormId::PLAYER_REF
-            && sim.world.is_enabled(id).unwrap_or(false)
-            && sim
-                .world
-                .peek(id)
-                .and_then(|r| r.cell)
-                .or_else(|| sim.refs.get(id)?.cell)
-                .is_none_or(|c| Some(c.0) == cell)
-        {
-            positions.insert(id, space::to_game(t.translation()));
-        }
-    }
-    let (mut alchemy, mut forge) = (f32::INFINITY, f32::INFINITY);
-    let mut hits = Vec::new();
-    let mut anim_triggers: Vec<(FormId, &'static str)> = Vec::new();
-    let mut script_triggers: Vec<(FormId, FormId)> = Vec::new();
-    let mut activate_links: Vec<(FormId, FormId)> = Vec::new();
-    for &(id, base, pos, scale) in &cache.fixtures {
-        if !sim.world.is_enabled(id).unwrap_or(false) {
-            continue;
-        }
-        let center = sim.world.peek(id).map_or(pos, |r| r.pos);
-        let distance = Vec3::from(center).distance(player.feet.into());
-        let cave_trap = classify_oblivion_tripwire_or_trap(
-            base,
-            record_edid_and_model(Some(&wd), base).0.as_deref(),
-        );
-        let Some((name, sfx, radius)) =
-            trap_sound(base).or_else(|| cave_trap.map(|(_, n, s, r)| (n, s, r)))
-        else {
-            if ACTI_FROSTCRAG_ALCHEMY_STATION.matches(rt.game.data, base) {
-                alchemy = alchemy.min(distance);
-            } else {
-                forge = forge.min(distance);
-            }
-            continue;
-        };
-        let is_trigger = name == "PressurePlate"
-            || cave_trap.is_some_and(|(k, _, _, _)| {
-                matches!(
-                    k,
-                    OblivionCaveTrapKind::Tripwire | OblivionCaveTrapKind::PressurePlate
-                )
-            });
-        let is_tripwire = cave_trap
-            .is_some_and(|(k, _, _, _)| k == OblivionCaveTrapKind::Tripwire);
-        let trap = objects.traps.entry(id).or_insert_with(|| {
-            AyleidTrapState::new(
-                classify_ayleid_trap_kind(Some(name), None),
-                if is_trigger { 0.0 } else { 35.0 },
-                if is_tripwire { 9999.0 } else { 5.0 },
-            )
-        });
-        if !trap.armed {
-            continue;
-        }
-        let mut fired_by: Option<FormId> = None;
-        let mut damage = None;
-        for (&actor, &feet) in &positions {
-            if enters_trap(
-                cache.positions.get(&actor).copied(),
-                feet,
-                center,
-                radius * scale,
-            ) {
-                if fired_by.is_none() {
-                    fired_by = Some(actor);
-                    damage = trap.trigger();
-                }
-                if let Some(dmg) = damage.filter(|&d| d > 0.0) {
-                    hits.push((actor, dmg));
-                }
-            }
-        }
-        if let Some(actor) = fired_by {
-            sound.write(nvf_play::sfx::PlaySound {
-                sound: FormId(sfx),
-                at: Some(center),
-            });
-            if is_trigger {
-                // Dungeon tripwires & pressure plates (`CGTrigTripwire01`, `*TrigPressurePlate*`):
-                // animate the trigger (`PlayGroup Forward`), fire `OnTrigger` for its script, and
-                // daisy-chain its `XESP` linked boulder/log/mace traps (`PlayGroup Unequip` +
-                // `OnActivate`) so hanging maces, falling boulders, and rolling logs release
-                // into real Rapier physics!
-                script_triggers.push((id, actor));
-                anim_triggers.push((id, "Forward"));
-                let mut cur = id;
-                let mut visited = std::collections::BTreeSet::from([id]);
-                for _ in 0..6 {
-                    let Some(parent_ref) = sim
-                        .world
-                        .enable_parent(cur)
-                        .map(|p| p.reference)
-                        .filter(|p| p.0 != 0 && visited.insert(*p))
-                    else {
-                        break;
-                    };
-                    let linked_center = sim
-                        .world
-                        .peek(parent_ref)
-                        .map(|r| r.pos)
-                        .or_else(|| sim.refs.get(parent_ref).map(|r| r.pos))
-                        .unwrap_or(center);
-                    activate_links.push((parent_ref, id));
-                    anim_triggers.push((parent_ref, "Unequip"));
-                    sound.write(nvf_play::sfx::PlaySound {
-                        sound: FormId(0x0008_4A96),
-                        at: Some(linked_center),
-                    });
-                    cur = parent_ref;
-                }
-            } else if cave_trap.is_some() {
-                anim_triggers.push((id, "Unequip"));
-            }
-        }
-    }
-    cache.positions = positions;
-    nvf_play::script::with_world(rt, &mut sim, |rt| {
-        for (trip_ref, actor) in script_triggers {
-            rt.game.ref_event(
-                trip_ref,
-                fnv_game::game::event::ON_TRIGGER,
-                Some(fnv_script::vm::Value::Ref(actor.0)),
-                Some(actor),
-            );
-        }
-        for (trap_ref, trigger_ref) in activate_links {
-            rt.game.ref_event(
-                trap_ref,
-                fnv_game::game::event::ON_ACTIVATE,
-                Some(fnv_script::vm::Value::Ref(trigger_ref.0)),
-                Some(trigger_ref),
-            );
-        }
-        for (target_ref, group_name) in anim_triggers {
-            let group = rt
-                .game
-                .anim_group_code(group_name)
-                .unwrap_or(if group_name.eq_ignore_ascii_case("Unequip") {
-                    26
-                } else {
-                    2
-                });
-            rt.game.ask_anim(fnv_game::anims::AnimRequest {
-                on: target_ref,
-                group,
-                name: Some(group_name.to_string()),
-                start: fnv_game::anims::Start::Immediate,
-            });
-        }
-        for (actor, damage) in hits {
-            if actor == FormId::PLAYER_REF {
-                let o = rt.game.player.oblivion.get_or_insert_with(Default::default);
-                o.health = (o.health - damage).max(0.);
-            } else {
-                rt.game.hit(actor, f64::from(damage), Default::default());
-            }
-        }
-        tick_live_dlc(&mut rt.game, time.delta_secs(), alchemy, forge);
-    });
 }
 
-// Oblivion.esm ACTI and SOUN pairs. Radii are in game units.
-fn trap_sound(base: FormId) -> Option<(&'static str, u32, f32)> {
-    match base.0 {
-        0x4bc6e | 0x715f6 | 0x6b6e8 => Some(("PressurePlate", 0xf25, 48.)),
-        0x4bc6c | 0x4bc70 | 0x4cae0 | 0x4cae2 | 0x5202a | 0x67ea2 => {
-            Some(("SwingBlade", 0x84a96, 100.))
-        }
-        0x4bc6a | 0x4bc72 | 0x4cae7 => Some(("SpikePit", 0x18ae2f, 96.)),
-        0x345f1 | 0x4cadd | 0x4cadf => Some(("GasEmitter", 0x97c11, 110.)),
-        _ => None,
-    }
-}
+#[cfg(test)]
+mod horse_mount_sync_tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::time::Duration;
 
-#[derive(bevy::ecs::system::SystemParam)]
-struct DlcEvents<'w, 's> {
-    activated: MessageReader<'w, 's, nvf_play::world_sounds::Activated>,
-    special: MessageReader<'w, 's, OblivionActivateEvent>,
-    used: MessageReader<'w, 's, nvf_play::ItemUsed>,
-    hits: MessageReader<'w, 's, nvf_play::combat::ActorHit>,
-}
-
-fn consume_dlc_events(
-    mut book_serial: Local<Option<u64>>,
-    events: DlcEvents,
-    live: LiveWorld,
-    sky: Option<Res<SkyState>>,
-    mut hud: Option<ResMut<HudMessage>>,
-    keys: Option<Res<ButtonInput<KeyCode>>>,
-) {
-    let LiveWorld { player, wd, sim, script, actors, mut objects } = live;
-    let DlcEvents { mut activated, mut special, mut used, mut hits } = events;
-    use fnv_game::{oblivion_dlc::*, oblivion_quests_dlc as quests};
-    if !nvf_assets::data::oblivion_game() {
-        return;
-    }
-    let (Some(mut script), Some(mut sim), Some(wd)) = (script, sim, wd) else {
-        return;
-    };
-    let Some(rt) = script.rt.as_mut() else { return };
-    let (day, hour) = sky
-        .as_deref()
-        .map_or((0., 12.), |s| (s.days_passed, s.hour));
-    let mut refs = std::collections::BTreeMap::new();
-    for event in activated.read() {
-        let id = FormId(event.reference);
-        if let Some(base) = sim
-            .refs
-            .get(id)
-            .map(|r| r.base)
-            .or_else(|| sim.world.peek(id).map(|s| s.base))
-        {
-            refs.insert(id, base);
-        }
-    }
-    for event in special.read() {
-        refs.insert(FormId(event.reference), FormId(event.base));
-    }
-    let mut items = std::collections::BTreeSet::new();
-    let open = rt.game.open_book.as_ref();
-    if *book_serial != open.map(|b| b.serial) {
-        *book_serial = open.map(|b| b.serial);
-        if let Some(book) = open.filter(|b| b.reference.is_none()) {
-            items.insert(book.book);
-        }
-    }
-    for event in used.read() {
-        let item = FormId(event.item);
-        dispatch_isles_event(&mut rt.game, IslesEvent::Used(item));
-        items.insert(item);
-    }
-    for hit in hits.read() {
-        if hit.died {
-            if let Some(base) = sim.base_of(hit.form_id) {
-                nvf_play::script::with_world(rt, &mut sim, |rt| {
-                    dispatch_isles_event(&mut rt.game, IslesEvent::Killed(base));
-                });
-            }
-        }
-        if hit.by != Some(FormId::PLAYER_REF) || hit.weapon != Some(quests::SI_STAFF_OF_SHEOGORATH)
-        {
-            continue;
-        }
-        let Some(p) = player.as_deref() else { continue };
-        let targets: Vec<_> = actors
-            .iter()
-            .filter(|(r, _)| r.reference != FormId::PLAYER_REF.0)
-            .map(|(r, t)| {
-                let actor = FormId(r.reference);
-                quests::StaffTargetCandidate {
-                    actor,
-                    distance_ft: Vec3::from(space::to_game(t.translation())).distance(p.feet.into())
-                        / 21.33,
-                    is_actively_fighting: actor.0 == hit.form_id
-                        || rt
-                            .game
-                            .awareness
-                            .get(actor)
-                            .is_some_and(|a| a.combat_target().is_some()),
-                    is_immune_boss: matches!(r.base, 0x435a2..=0x435af),
-                }
+    fn test_horse_app(horse_ref: u32) -> (App, Entity) {
+        let tmp = std::env::temp_dir().join(format!("nvf_horse_mount_test_{horse_ref}"));
+        let _ = std::fs::create_dir_all(&tmp);
+        let vfs = Arc::new(fnv_vfs::Vfs::open(&tmp, &[]).unwrap());
+        let schema = Arc::new(fnv_nif::Schema::default());
+        let mut app = App::new();
+        app.insert_resource(State::new(nvf_play::PlayState::Playing))
+            .init_resource::<Time>()
+            .init_resource::<MoveIntent>()
+            .init_resource::<OblivionHorseMountState>()
+            .init_resource::<nvf_play::phys::PhysState>()
+            .insert_resource(nvf_play::Location { world: 0x3C, interior: None })
+            .insert_resource(Player {
+                heading: 0.0,
+                pitch: 0.0,
+                eye_height: nvf_play::player::EYE_HEIGHT,
+                feet: [0.0, 0.0, 0.0],
+                body_eye: None,
+                body_view: None,
+                placed: None,
             })
-            .collect();
-        let mut staff = std::mem::take(&mut rt.game.oblivion_world.dlc.staff);
-        quests::cast_staff_of_sheogorath_on_game(&rt.game, &mut staff, &targets);
-        rt.game.oblivion_world.dlc.staff = staff;
-    }
-    // The book UI and activation can report the same read in one frame.
-    refs.retain(|_,base| !items.contains(base));
-    if refs.is_empty() && items.is_empty() {
-        return;
-    }
-    let purchase = keys.as_deref().and_then(|k| {
-        if k.pressed(KeyCode::ShiftLeft) {
-            Some(HorseArmorKind::Steel)
-        } else if k.pressed(KeyCode::ControlLeft) {
-            Some(HorseArmorKind::Elven)
-        } else {
-            None
-        }
-    });
-    nvf_play::script::with_world(rt, &mut sim, |rt| {
-        let game = &mut rt.game;
-        for (id, base) in refs.into_iter().chain(items.into_iter().map(|i| (i, i))) {
-            let event = if base == NPC_SNAK_GRA_BURA {
-                purchase_horse_armor(game, purchase)
-            } else {
-                resolve_m2_world_event(game, Some(&wd), base, id)
-            };
-            let msg = if let Some(event) = event {
-                dispatch_oblivion_m2_world_hook(game, event, day, hour)
-            } else if base == NPC_SNAK_GRA_BURA
-                && purchase.is_none()
-                && dlc_mod_index(game.data, PLUGIN_HORSE_ARMOR).is_some()
-            {
-                Some("Horse armor costs 500 gold. Hold left Shift for steel or left Ctrl for elven when speaking.".into())
-            } else {
-                let (edid, _) = record_edid_and_model(Some(&wd), base);
-                fnv_game::oblivion_quests_dlc::dispatch_dlc_fixture(
-                    game,
-                    base,
-                    edid.as_deref().unwrap_or_default(),
-                    day,
-                )
-            };
-            if let Some(msg) = msg {
-                objects.last_activated_summary = Some(msg.clone());
-                if let Some(h) = hud.as_deref_mut() {
-                    h.show(msg);
-                }
-            }
-        }
-    });
-}
+            .insert_resource(nvf_assets::GameData::new(vfs, schema))
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<nvf_assets::NifMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>()
+            .init_resource::<nvf_assets::model::ModelCache>()
+            .init_resource::<nvf_assets::TextureCache>();
 
-fn purchase_horse_armor(
-    game: &mut fnv_game::Game<'_>,
-    kind: Option<fnv_game::oblivion_dlc::HorseArmorKind>,
-) -> Option<OblivionM2WorldEvent> {
-    use fnv_game::oblivion_dlc::*;
-    let kind = kind?;
-    dlc_mod_index(game.data, PLUGIN_HORSE_ARMOR)?;
-    let horse = game.oblivion_scripts.last_ridden_horse?;
-    if !game.oblivion_scripts.owned_horses.contains(&horse) {
-        return None;
+        let mut script = ScriptState::over_plugins(&[]);
+        {
+            let rt = script.rt.as_mut().unwrap();
+            rt.game.oblivion_scripts.riding_horse = true;
+            rt.game.other.drivables.horses.mounted = Some(FormId(horse_ref));
+        }
+        app.insert_resource(script);
+
+        let mut horse_state = app.world_mut().resource_mut::<OblivionHorseMountState>();
+        horse_state.mounted = true;
+        horse_state.mount_form_id = Some(horse_ref);
+        horse_state.mounted_cell_id = Some(0x3C);
+
+        let cell_root = app
+            .world_mut()
+            .spawn((Transform::IDENTITY, GlobalTransform::IDENTITY))
+            .id();
+        let skel = Arc::new(nvf_assets::actor::PreparedSkeleton {
+            names: vec![Some("Bip02 Spine1".to_string())],
+            ..Default::default()
+        });
+        let horse_entity = app
+            .world_mut()
+            .spawn((
+                ActorRig {
+                    reference: horse_ref,
+                    base: 0x100,
+                    body: 0,
+                    skeleton: String::new(),
+                    skel,
+                    nodes: vec![cell_root],
+                    base_scale: 1.0,
+                },
+                Transform::IDENTITY,
+                GlobalTransform::IDENTITY,
+                ChildOf(cell_root),
+            ))
+            .id();
+        app.add_systems(Update, (nvf_oblivion::riding::reconcile::<ActorRig>, sync_oblivion_horse_mount, nvf_oblivion::riding::drive, pose_mounted_horse).chain());
+        (app, horse_entity)
     }
-    let base = game.world.get(horse).map_or(horse, |s| s.base);
-    let slot = ArmoredHorseSlot::from_form_id(game.data, base)?;
-    let gold = fnv_game::oblivion_scripts::GOLD_001;
-    if game
-        .oblivion_world
-        .dlc
-        .horse_armor
-        .equipped_armor
-        .get(&slot)
-        == Some(&kind)
-        || game.world.item_count(FormId::PLAYER_REF, gold).ok()? < 500
-    {
-        return None;
+
+    #[test]
+    fn stationary_horse_not_in_phys_npcs_stays_mounted_and_moves_forward() {
+        let prev = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+        const HORSE_REF: u32 = 0x0000_7701;
+        let (mut app, _horse_e) = test_horse_app(HORSE_REF);
+        assert!(
+            !app.world().resource::<nvf_play::phys::PhysState>().npcs.contains_key(&HORSE_REF),
+            "stationary horse starts absent from phys.npcs"
+        );
+        app.world_mut().resource_mut::<MoveIntent>().forward = 1.0;
+
+        for _ in 0..12 {
+            app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            app.update();
+        }
+
+        let horse = app.world().resource::<OblivionHorseMountState>();
+        assert!(horse.mounted, "stationary horse without phys.npcs or Locomotion must stay mounted");
+        assert_eq!(horse.mount_form_id, Some(HORSE_REF));
+        let feet = app.world().resource::<Player>().feet;
+        assert!(feet[1] > 10.0, "mounted horse must advance forward along +Y, got {feet:?}");
+
+        // Negative control 1: interior cell transition cleanly dismounts.
+        app.world_mut().resource_mut::<nvf_play::Location>().interior = Some(0x9999);
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+        assert!(
+            !app.world().resource::<OblivionHorseMountState>().mounted,
+            "interior cell transition must dismount"
+        );
+        nvf_assets::data::set_oblivion_game(prev);
     }
-    game.world.remove_item(FormId::PLAYER_REF, gold, 500).ok()?;
-    Some(OblivionM2WorldEvent::HorseArmor { slot, kind })
+
+    #[test]
+    fn dead_mounted_horse_dismounts_cleanly() {
+        let prev = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+        const HORSE_REF: u32 = 0x0000_7702;
+        let (mut app, _horse_e) = test_horse_app(HORSE_REF);
+        app.world_mut()
+            .resource_mut::<ScriptState>()
+            .rt
+            .as_mut()
+            .unwrap()
+            .game
+            .extra
+            .entry(FormId(HORSE_REF))
+            .or_default()
+            .dead = true;
+        app.world_mut().resource_mut::<Time>().advance_by(Duration::from_secs_f32(1.0 / 60.0));
+        app.update();
+        assert!(
+            !app.world().resource::<OblivionHorseMountState>().mounted,
+            "dead horse must dismount cleanly"
+        );
+        nvf_assets::data::set_oblivion_game(prev);
+    }
+
+    #[test]
+    fn stationary_horse_mounted_through_activation_entry_stays_mounted_and_moves_forward() {
+        let prev = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+        const HORSE_REF: u32 = 0x0000_7703;
+        const HORSE_BASE: u32 = 0x0000_0100;
+        let (mut app, _horse_e) = test_horse_app(HORSE_REF);
+
+        // Reset all pre-seeded mount state and install a real TES4 ScriptState so mounting
+        // enters strictly via the live activation handler!
+        {
+            let mut hs = app.world_mut().resource_mut::<OblivionHorseMountState>();
+            hs.mounted = false;
+            hs.mount_form_id = None;
+            hs.mounted_cell_id = None;
+            hs.horse_state = None;
+        }
+        {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&1.0f32.to_le_bytes());
+            hedr.extend_from_slice(&0u32.to_le_bytes());
+            hedr.extend_from_slice(&0x0000_0800u32.to_le_bytes());
+            let mut body = Vec::new();
+            body.extend_from_slice(b"HEDR");
+            body.extend_from_slice(&(hedr.len() as u16).to_le_bytes());
+            body.extend_from_slice(&hedr);
+            let mut raw = Vec::new();
+            raw.extend_from_slice(b"TES4");
+            raw.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            raw.extend_from_slice(&0u32.to_le_bytes());
+            raw.extend_from_slice(&body);
+            let plugin = fnv_esm::Plugin::parse(&raw, "HorseMountTest.esm".into()).unwrap();
+            let script = ScriptState::over_plugins(&[plugin]);
+            app.insert_resource(script);
+        }
+        app.add_message::<OblivionActivateEvent>()
+            .add_message::<OpenWait>()
+            .add_message::<OpenContainer>()
+            .add_message::<RefChanged>()
+            .init_resource::<OblivionInteractablesState>()
+            .init_resource::<OblivionStealthState>()
+            .init_resource::<OblivionProgressionRuntime>()
+            .add_systems(
+                Update,
+                handle_oblivion_world_activations.before(nvf_oblivion::riding::reconcile::<ActorRig>),
+            );
+
+        app.world_mut().write_message(OblivionActivateEvent {
+            reference: HORSE_REF,
+            base: HORSE_BASE,
+            kind: OblivionActivateKind::Horse,
+            name: "Synthetic Steed".to_string(),
+        });
+        app.world_mut().resource_mut::<MoveIntent>().forward = 1.0;
+
+        for _ in 0..12 {
+            app.world_mut()
+                .resource_mut::<Time>()
+                .advance_by(Duration::from_secs_f32(1.0 / 60.0));
+            app.update();
+        }
+
+        let horse = app.world().resource::<OblivionHorseMountState>();
+        assert!(
+            horse.mounted,
+            "activation-entered mount on stationary horse without phys.npcs must remain mounted"
+        );
+        assert_eq!(horse.mount_form_id, Some(HORSE_REF));
+        let rt = app.world().resource::<ScriptState>().rt.as_ref().unwrap();
+        assert!(rt.game.oblivion_scripts.riding_horse, "activation entry must set canonical riding_horse state");
+        assert_eq!(
+            rt.game.other.drivables.horses.mounted,
+            Some(FormId(HORSE_REF)),
+            "activation entry must sync canonical other.drivables.horses.mounted"
+        );
+        assert_eq!(
+            nvf_play::activate::mounted_oblivion_horse_id(&rt.game),
+            Some(HORSE_REF)
+        );
+        let feet = app.world().resource::<Player>().feet;
+        assert!(
+            feet[1] > 10.0,
+            "activation-mounted stationary horse must advance forward along +Y, got {feet:?}"
+        );
+        assert!(
+            (app.world().resource::<Player>().eye_height - nvf_oblivion::world::HORSE_RIDER_SEATED_EYE_HEIGHT).abs() < 1e-3,
+            "mounted player must hold seated horse eye height"
+        );
+        nvf_assets::data::set_oblivion_game(prev);
+    }
 }

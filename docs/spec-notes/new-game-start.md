@@ -67,3 +67,32 @@ so the written lines match a fresh game (code: `GameStart::parse` in
 - #3229 asked the launcher to clear or flag those lines. The card flags them
   (`start::ttw_missing` in `crates/nvf-launcher/src/start.rs`), and TTW off clears them in
   one step: it writes the base game's two values above over TTW's.
+
+## TES4 interior New Game entry
+
+1. **Engine operation** [design] Resolve an interior placement before streaming and
+   dispatch the opening through the normal quest interpreter after NewGame.
+2. **Content ownership** [observed, original GOG GOTY Deluxe 1.2.0416] The shipped
+   default INI has blank starting cell, grid and world fields and no opening quest
+   key. A player INI can name a cell. The master supplies a non-start-enabled
+   quest with a result script that enters character generation and moves the
+   player to a placed marker. All subsequent effects belong to the plugin.
+3. **First divergence** [observed] The placement consumer selected a named cell
+   and marker before the runtime looked up an empty quest key. The session
+   intro handler only controls film playback.
+4. **Other plugins** [hypothesis] In the absence of an explicit quest, use a
+   unique unconditional entry with direct SetInCharGen enabled followed by
+   player MoveTo. Resolve local slots through the winning plugin. An explicit
+   interior restricts the search. A different interior can supply a center-on-cell
+   marker. An explicit quest uses normal quest startup. No implicit stage is
+   dispatched for an explicit quest.
+5. **Missing content** [design] An unresolved explicit quest starts nothing.
+   Missing or ambiguous destinations without a usable explicit cell return
+   a placement error. Never synthesize a position.
+6. **Disproof** [design] A missing quest, unrelated cell, ambiguous entry or
+   Fallout load order starting an inferred stage would violate the rule.
+   Test remapped stages and destinations as well as the installed master.
+
+[design] The engine home can contain imported Oblivion.ini and
+Oblivion_default.ini. Explicit engine settings take precedence. This path
+does not import the original profile or implement exterior grid starts.

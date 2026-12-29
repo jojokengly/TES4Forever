@@ -139,7 +139,7 @@ fn spawn_model_entity(
                     return root;
                 }
                 Err(err) => {
-                    warn!("codemod[{mod_id}]: content glTF `{model_asset}` load failed: {err}");
+                    crate::__nvf_fast_log_warn!("codemod[{mod_id}]: content glTF `{model_asset}` load failed: {err}");
                 }
             }
         }

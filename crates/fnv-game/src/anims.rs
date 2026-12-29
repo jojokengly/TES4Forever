@@ -214,14 +214,31 @@ impl Game<'_> {
         }
     }
 
-    /// The spelling of animation group `code` in shipped source.
+    // The TES4 equipment transitions occupy different slots in the shared
+    // animation enum. Resolve them at dispatch, before saving or rendering.
+    const TES4_EQUIPMENT_GROUPS: [(u16, &'static str); 2] = [(17, "Equip"), (18, "Unequip")];
+
+    /// The spelling of animation group `code` for the active record format.
     pub fn anim_group_name(&self, code: u16) -> Option<String> {
+        if self.is_oblivion() {
+            if let Some((_, name)) = Self::TES4_EQUIPMENT_GROUPS.iter().find(|(c, _)| *c == code) {
+                return Some((*name).into());
+            }
+        }
         self.data.table.enum_name("anim_group", code).map(str::to_string)
     }
 
     /// The code of the animation group spelt `name`, when the table has it.
     pub fn anim_group_code(&self, name: &str) -> Option<u16> {
-        self.data.table.enums.get("anim_group")?.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)).map(|(c, _)| *c)
+        let tes4 = self.is_oblivion();
+        if tes4 {
+            if let Some((code, _)) = Self::TES4_EQUIPMENT_GROUPS.iter().find(|(_, n)| n.eq_ignore_ascii_case(name)) {
+                return Some(*code);
+            }
+        }
+        self.data.table.enums.get("anim_group")?.iter()
+            .find(|(c, n)| n.eq_ignore_ascii_case(name) && !(tes4 && Self::TES4_EQUIPMENT_GROUPS.iter().any(|(id, _)| *c == id)))
+            .map(|(c, _)| *c)
     }
 
     /// Open (true) or close the reference `r`: its open flag (GetOpenState) and, for an

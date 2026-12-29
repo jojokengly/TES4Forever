@@ -249,7 +249,7 @@ fn recolour(
             }
         }
     }
-    info!("interface colours: HUD {:?}, Pip-Boy {:?}", now.hud, now.pipboy);
+    crate::__nvf_fast_log_info!("interface colours: HUD {:?}, Pip-Boy {:?}", now.hud, now.pipboy);
     *drawn = now;
 }
 

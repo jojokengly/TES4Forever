@@ -188,11 +188,11 @@ pub(super) fn traps(
                             if item != 0 {
                                 let extra = fnv_sim::inventory::Extra { owner: (owner != 0).then_some(FormId(owner)), ..Default::default() };
                                 if let Err(e) = rt.game.world.add_item_extra(FormId::PLAYER_REF, FormId(item), 1, extra) {
-                                    warn!("replication: cannot collect disarmed item: {e}");
+                                    crate::__nvf_fast_log_warn!("replication: cannot collect disarmed item: {e}");
                                 }
                             }
                             rt.game.credit_disarm();
-                            info!("replication: host confirmed disarm of {reference:#010X}");
+                            crate::__nvf_fast_log_info!("replication: host confirmed disarm of {reference:#010X}");
                         });
                     } else {
                         coop.repl.traps_in.push((sender, t, guest));
@@ -207,7 +207,7 @@ pub(super) fn traps(
             let pick_up = rt.game.tweaks.pick_up_disarmed;
             for mine in std::mem::take(&mut rt.game.coop_disarms) {
                 if link.send_reliable(None, repl::pack_trap(&Trap::Disarm { reference: mine.0, pick_up })) {
-                    info!("replication: asked the host to disarm {mine}");
+                    crate::__nvf_fast_log_info!("replication: asked the host to disarm {mine}");
                 }
             }
         }

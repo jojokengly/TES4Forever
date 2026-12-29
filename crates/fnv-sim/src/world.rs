@@ -50,6 +50,29 @@ pub const DEFAULT_RESPAWN_HOURS: f32 = 72.0;
 /// game answers `GetGameSetting iHoursToRespawnCell`].
 pub const RESPAWN_SETTING: &str = "iHoursToRespawnCell";
 
+/// Whether a cell detached at `since_days` has expired by `now_days` (`GameDaysPassed`,
+/// `f32`) for `respawn_hours`.
+///
+/// When `next_whole_hour` is `false` (FO3/FNV/TTW), compares raw elapsed hours with a
+/// `1e-3` hour `f32` tolerance. When `next_whole_hour` is `true` (TES4 Oblivion),
+/// anchors at the next whole hour after departure using `f64` with `1e-3` hour tolerance
+/// so `f32` fractional days (e.g. `1.0 + 1.0 / 24.0`) never mis-floor. Rejects non-finite
+/// inputs.
+pub fn cell_respawn_due(since_days: f32, now_days: f32, respawn_hours: f32, next_whole_hour: bool) -> bool {
+    if !since_days.is_finite() || !now_days.is_finite() || !respawn_hours.is_finite() {
+        return false;
+    }
+    let since_hours = f64::from(since_days) * 24.0;
+    let now_hours = f64::from(now_days) * 24.0;
+    let delay = f64::from(respawn_hours.max(0.0));
+    if next_whole_hour {
+        let next_whole = (since_hours + 1e-3).floor() + 1.0;
+        now_hours + 1e-3 >= next_whole + delay
+    } else {
+        (now_hours - since_hours) + 1e-3 >= delay
+    }
+}
+
 /// The game settings naming the two weekdays merchants restock on (GetDayOfWeek's
 /// numbering, 0 Sunday): `iMerchantRespawnDay1` and `iMerchantRespawnDay2`, by default 0
 /// and 3; "setting both of these values below 0 or above 6 will prevent merchants from
@@ -257,6 +280,15 @@ pub struct RefState {
     /// given collision as a dropped item (#2186).
     #[serde(skip_serializing_if = "std::ops::Not::not", default)]
     pub shot: bool,
+    /// Recoverable ammunition left by an impact. Unlike a temporary shot
+    /// this is a real pickup, but only the projectile geometry is visible.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lodged_projectile: bool,
+    /// Placed weapon's attached `XAMT`/`XAMC` ammunition has already been granted on an
+    /// earlier partial pickup so later pickups (including after save/reload) do not grant
+    /// the same attached rounds a second time.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub placed_ammo_taken: bool,
     /// A dropped item still at the place the drop put it: the point it was dropped from,
     /// its holder's position at the item's height. The engine checks the way from there to
     /// the item before it gives the item collision, so an item put [`DROP_AHEAD`] in front
@@ -388,6 +420,19 @@ pub struct ActivateOpts {
     /// where it is: the engine moves it itself when it crosses (seamless doors,
     /// docs/design/seamless-doors.md) [design, #5771].
     pub defer_teleport: bool,
+    /// Pass through a door's lock without permanently clearing `LockState::locked`
+    /// (used for TES4 faction-authorized unkeyed `RequiresKey` doors so non-members
+    /// and later-expelled players remain blocked) [design].
+    pub bypass_lock: bool,
+}
+
+/// Per-activation alternative for a door with no fixed teleport.
+/// Presence, lock, key and deferred movement remain owned by World.
+#[derive(Debug, Clone, Copy)]
+pub enum DoorDestination {
+    Placed,
+    Link(crate::refs::Teleport),
+    Unavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1257,6 +1302,8 @@ impl<'a> World<'a> {
             made_at: None,
             made_rot: None,
             shot: false,
+            lodged_projectile: false,
+            placed_ammo_taken: false,
             dropped_from: None,
             outfitted: false,
         })
@@ -1733,18 +1780,20 @@ impl<'a> World<'a> {
         let mut out = Vec::new();
         leveled::resolve_with(self.forms, &self.globals, &self.leveled_added, &self.leveled_edits, item, count, self.roll_level(), &mut self.rng, &mut out)?;
         let inv = self.inventory(to)?;
-        Ok(out
-            .into_iter()
-            .filter(|e| e.count > 0)
-            .map(|e| {
-                let extra = match condition {
-                    Some(c) => Extra { condition: c, ..e.extra },
-                    None => e.extra,
-                };
-                inv.add_extra(e.item, e.count, extra);
-                (e.item, e.count)
-            })
-            .collect())
+        let mut added = Vec::new();
+        for e in out.into_iter().filter(|e| e.count > 0) {
+            let extra = match condition {
+                Some(c) => Extra { condition: c, ..e.extra },
+                None => e.extra,
+            };
+            let before = inv.count(e.item);
+            let after = inv.add_extra(e.item, e.count, extra);
+            let delta = after.saturating_sub(before);
+            if delta > 0 {
+                added.push((e.item, delta));
+            }
+        }
+        Ok(added)
     }
 
     /// The dead actor `id` gets its death item `list` (a leveled item list, or an item),
@@ -1814,14 +1863,52 @@ impl<'a> World<'a> {
         if count <= 0 {
             return Err(SimError::BadCount(count));
         }
-        self.inventory(to)?;
-        let groups = unequipped(self.inventory(from)?.take_at(item, count, at));
+        let cap = if from == to {
+            self.inventory(to)?;
+            count
+        } else {
+            let headroom = i32::MAX - self.inventory(to)?.count(item);
+            count.min(headroom)
+        };
+        if cap <= 0 {
+            return Ok(0);
+        }
+        let groups = unequipped(self.inventory(from)?.take_at(item, cap, at));
         self.prune_equip_locks(from);
         let dest = self.inventory(to)?;
-        let mut n = 0;
+        let mut n = 0i32;
         for (e, c) in groups {
-            dest.add_extra(item, c, e);
-            n += c;
+            let before = dest.count(item);
+            let after = dest.add_extra(item, c, e);
+            n = n.saturating_add(after.saturating_sub(before));
+        }
+        Ok(n)
+    }
+
+    /// As [`World::transfer_at`], matching the exact stack metadata (`condition`, `mods`,
+    /// `owner`, `equipped`) so identical-condition stacks with distinct owners never collide (`B138`).
+    pub fn transfer_exact(&mut self, from: FormId, to: FormId, item: FormId, count: i32, exact: Extra) -> Result<i32, SimError> {
+        if count <= 0 {
+            return Err(SimError::BadCount(count));
+        }
+        let cap = if from == to {
+            self.inventory(to)?;
+            count
+        } else {
+            let headroom = i32::MAX - self.inventory(to)?.count(item);
+            count.min(headroom)
+        };
+        if cap <= 0 {
+            return Ok(0);
+        }
+        let groups = unequipped(self.inventory(from)?.take_exact(item, cap, exact));
+        self.prune_equip_locks(from);
+        let dest = self.inventory(to)?;
+        let mut n = 0i32;
+        for (e, c) in groups {
+            let before = dest.count(item);
+            let after = dest.add_extra(item, c, e);
+            n = n.saturating_add(after.saturating_sub(before));
         }
         Ok(n)
     }
@@ -1850,18 +1937,34 @@ impl<'a> World<'a> {
         // A live unit (a planted explosive, `Extra::live`) stays with its holder.
         let all: Vec<_> = self.inventory(from)?.free_iter().collect();
         let stacks: Vec<_> = all.into_iter().filter(|&(i, _)| !self.stays(from, i)).collect();
-        for &(item, n) in &stacks {
-            let groups = unequipped(self.inventory(from)?.take_at(item, n, Pick::ANY));
+        let mut moved = Vec::new();
+        for (item, n) in stacks {
+            let cap = if from == to {
+                n
+            } else {
+                let headroom = i32::MAX - self.inventory(to)?.count(item);
+                n.min(headroom)
+            };
+            if cap <= 0 {
+                continue;
+            }
+            let groups = unequipped(self.inventory(from)?.take_at(item, cap, Pick::ANY));
             let dest = self.inventory(to)?;
+            let mut actual = 0i32;
             for (mut e, c) in groups {
                 if !keep_owner {
                     e.owner = None;
                 }
-                dest.add_extra(item, c, e);
+                let before = dest.count(item);
+                let after = dest.add_extra(item, c, e);
+                actual = actual.saturating_add(after.saturating_sub(before));
+            }
+            if actual > 0 {
+                moved.push((item, actual));
             }
         }
         self.prune_equip_locks(from);
-        Ok(stacks)
+        Ok(moved)
     }
 
     /// Empty an inventory except for non-playable items (and the player's quest items,
@@ -2083,6 +2186,8 @@ impl<'a> World<'a> {
                     made_at: None,
                     made_rot: None,
                     shot: false,
+                    lodged_projectile: false,
+                    placed_ammo_taken: false,
                     dropped_from: Some([holder.pos[0], holder.pos[1], pos[2]]),
                 },
             );
@@ -2422,11 +2527,20 @@ impl<'a> World<'a> {
         self.inspect_inventory_totals(actor)
     }
 
+    /// Whether carried ammunition (`ItemKind::Ammo`) contributes its authored weight by
+    /// default: always `true` in TES4 Oblivion (`FormStore::is_tes4`), and governed by
+    /// Hardcore mode (`SimConfig::hardcore`) in Fallout: New Vegas / TTW unless overridden
+    /// by `WeightRules::ammo_weight`.
+    #[inline]
+    pub fn ammo_counts_weight_default(&self) -> bool {
+        self.forms.is_tes4 || self.cfg.hardcore
+    }
+
     fn inspect_inventory_totals(&self, actor: FormId) -> Result<crate::inventory::Totals, SimError> {
-        let (forms, hardcore) = (self.forms, self.cfg.hardcore);
+        let (forms, ammo_weighs) = (self.forms, self.ammo_counts_weight_default());
         let rules = self.weight_rules(actor);
         let inv = self.inspect_inventory(actor)?;
-        Ok(inv.totals_with_overrides(forms, hardcore, &rules, |id| {
+        Ok(inv.totals_with_overrides(forms, ammo_weighs, &rules, |id| {
             let it = self.resolve_item(id)?;
             Some((it, self.item_override(id).and_then(|o| o.weight), self.effective_power_armor(id)))
         }))
@@ -2814,14 +2928,17 @@ impl<'a> World<'a> {
 
     /// As [`World::attach_cell`], using an effective `never_resets` decision supplied by the
     /// caller (so `fnv-game` can include session `SetZoneFlag` and `SetCellEncounterZone`
-    /// overrides alongside saved `SetZoneRespawns`).
+    /// overrides alongside saved `SetZoneRespawns`). Uses raw elapsed hours (`next_whole_hour = false`).
     pub fn attach_cell_with_never_resets(&mut self, cell: FormId, never_resets: bool) -> Result<Vec<FormId>, SimError> {
+        self.attach_cell_with_policy(cell, never_resets, false)
+    }
+
+    /// As [`World::attach_cell_with_never_resets`], selecting between raw elapsed hours
+    /// (`false`, FO3/FNV/TTW) and TES4 next-whole-hour absence anchoring (`true`).
+    pub fn attach_cell_with_policy(&mut self, cell: FormId, never_resets: bool, next_whole_hour: bool) -> Result<Vec<FormId>, SimError> {
         let Some(since) = self.detached_cells.remove(&cell) else { return Ok(Vec::new()) };
         let now = self.calendar()?.days_passed;
-        // GameDaysPassed is an f32 global, so an exact delay can come out a hair short
-        // (72 h measured as 71.99999 h): compare with a thousandth of an hour of slack.
-        let elapsed_hours = (now as f64 - since as f64) * 24.0;
-        if elapsed_hours + 1e-3 < self.respawn_hours() as f64 {
+        if !cell_respawn_due(since, now, self.respawn_hours(), next_whole_hour) {
             return Ok(Vec::new());
         }
         // An encounter zone with "Never Resets" keeps its containers as they are
@@ -3108,38 +3225,61 @@ impl<'a> World<'a> {
         let mut inventory = self.roll_inventory(base, self.roll_level())?;
         // A created actor appears where the player is: it is outfitted at once.
         let outfitted = self.equip_default(base, &mut inventory);
+        self.insert_created(id, Self::created_state(base, cell, pos, rot, count, inventory, outfitted))
+    }
+
+    fn created_state(base: FormId, cell: Option<FormId>, pos: [f32; 3], rot: [f32; 3], count: i32, inventory: Option<Inventory>, outfitted: bool) -> RefState {
+        RefState {
+            base,
+            cell,
+            pos,
+            rot,
+            enabled: true,
+            deleted: false,
+            count: count.max(1),
+            inventory,
+            lock: None,
+            open: false,
+            extra: Extra::default(),
+            actor_values: BTreeMap::new(),
+            last_restock: None,
+            outfitted,
+            scale: None,
+            equip_locks: BTreeMap::new(),
+            dropped_by: None,
+            player_drop: false,
+            made_at: Some((cell, pos)),
+            made_rot: Some(rot),
+            shot: false,
+            lodged_projectile: false,
+            placed_ammo_taken: false,
+            dropped_from: None,
+        }
+    }
+
+    /// Allocate a distinct reference without rolling a second base inventory or
+    /// consuming the loot RNG. The caller resolves the live actor's template.
+    pub fn place_actor_copy(&mut self, source: FormId, base: FormId) -> Result<FormId, SimError> {
+        if !self.is_actor_sig(base) {
+            return Err(SimError::UnknownForm(base));
+        }
+        let src = self.get(source)?;
+        let mut state = Self::created_state(base, src.cell, src.pos, src.rot, 1, src.inventory.clone(), src.outfitted);
+        state.equip_locks.clone_from(&src.equip_locks);
+        state.actor_values.clone_from(&src.actor_values);
+        let id = FormId(self.next_dynamic);
+        self.next_dynamic += 1;
+        self.insert_created(id, state)
+    }
+
+    fn insert_created(&mut self, id: FormId, state: RefState) -> Result<FormId, SimError> {
+        let base = state.base;
         self.note_presence(Some(id));
         self.touch(id);
         self.touched_refs.insert(id);
         self.sorted_refs.insert(id);
         self.cell_index.get_mut().unwrap_or_else(|e| e.into_inner()).mark_dirty(id);
-        self.refs.insert(
-            id,
-            RefState {
-                base,
-                cell,
-                pos,
-                rot,
-                enabled: true,
-                deleted: false,
-                count: count.max(1),
-                inventory,
-                lock: None,
-                open: false,
-                extra: Extra::default(),
-                actor_values: BTreeMap::new(),
-                last_restock: None,
-                outfitted,
-                scale: None,
-                equip_locks: BTreeMap::new(),
-                dropped_by: None,
-                player_drop: false,
-                made_at: Some((cell, pos)),
-                made_rot: Some(rot),
-                shot: false,
-                dropped_from: None,
-            },
-        );
+        self.refs.insert(id, state);
         self.note_dynamic_touch(id, Some(base));
         Ok(id)
     }
@@ -3341,6 +3481,10 @@ impl<'a> World<'a> {
 
     /// [`World::activate`] or [`World::activate_scripted`], as `opts` say.
     pub fn activate_with(&mut self, actor: FormId, target: FormId, opts: ActivateOpts) -> Result<Activation, SimError> {
+        self.activate_with_destination(actor, target, opts, DoorDestination::Placed)
+    }
+
+    pub fn activate_with_destination(&mut self, actor: FormId, target: FormId, opts: ActivateOpts, destination: DoorDestination) -> Result<Activation, SimError> {
         let scripted = opts.scripted;
         self.get(actor)?;
         let t = self.get(target)?.clone();
@@ -3367,18 +3511,34 @@ impl<'a> World<'a> {
                 return Ok(done(Outcome::NoDefault { sig: base.map(|b| String::from_utf8_lossy(&b.sig).into_owned()).unwrap_or_default() }, None));
             }
             let count = if scripted { t.count.min(1) } else { t.count };
+            let headroom = i32::MAX - self.inventory(actor)?.count(t.base);
+            let take = count.min(headroom);
+            if take <= 0 {
+                return Ok(done(Outcome::PickedUp { item: t.base, count: 0, owner: t.extra.owner }, None));
+            }
             // A placed weapon's own ammo (XAMT, XAMC) comes with it the first time it is
             // taken by hand [hypothesis: the rounds in it; world-fields.md §1].
-            let ammo = (!scripted && !t.deleted()).then(|| self.placed.get(target).and_then(|p| p.ammo)).flatten();
-            self.inventory(actor)?.add_extra(t.base, count, t.extra);
+            let ammo = (!scripted && !t.deleted() && !t.placed_ammo_taken)
+                .then(|| self.placed.get(target).and_then(|p| p.ammo))
+                .flatten();
+            let before = self.inventory(actor)?.count(t.base);
+            let after = self.inventory(actor)?.add_extra(t.base, take, t.extra);
+            let added = after.saturating_sub(before);
             if let Some((a, n)) = ammo {
-                self.inventory(actor)?.add(a, n);
+                if added > 0 {
+                    self.inventory(actor)?.add(a, n);
+                    self.get(target)?.placed_ammo_taken = true;
+                }
             }
-            self.set_deleted(target, true)?;
-            if scripted {
-                self.get(target)?.count = count;
+            if added >= t.count || scripted {
+                self.set_deleted(target, true)?;
+                if scripted {
+                    self.get(target)?.count = added;
+                }
+            } else {
+                self.get(target)?.count = t.count.saturating_sub(added);
             }
-            return Ok(done(Outcome::PickedUp { item: t.base, count, owner: t.extra.owner }, None));
+            return Ok(done(Outcome::PickedUp { item: t.base, count: added, owner: t.extra.owner }, None));
         }
         // Other types: a taken or disabled reference does nothing. [observed by the
         // owner in game, 2026-10-08: disabled references cannot be interacted with; not
@@ -3395,7 +3555,7 @@ impl<'a> World<'a> {
         // 2026-10-08, for a container; doors per the GECK wiki's description of keys;
         // lockpicking is Layer 6]
         let mut unlocked_with = None;
-        if matches!(base.data, BaseData::Door(_) | BaseData::Container(_)) {
+        if !opts.bypass_lock && matches!(base.data, BaseData::Door(_) | BaseData::Container(_)) {
             if let Some(l) = self.lock_of(target).filter(|l| l.locked) {
                 let skip_key = actor == FormId::PLAYER_REF && self.player_ignores_keys;
                 match l.key.filter(|&k| !skip_key && self.inventory(actor).is_ok_and(|inv| inv.count(k) > 0)) {
@@ -3410,7 +3570,10 @@ impl<'a> World<'a> {
         let outcome = match &base.data {
             BaseData::Item(_) => unreachable!("items are handled above"),
             BaseData::Container(_) => Outcome::OpenedContainer { container: target },
-            BaseData::Door(_) => match self.placed.get(target).and_then(|p| p.teleport) {
+            BaseData::Door(_) => match self.placed.get(target).and_then(|p| p.teleport).or(match destination {
+                DoorDestination::Link(tp) => Some(tp),
+                _ => None,
+            }) {
                 Some(tp) => {
                     let door_cell = match self.placed.get(tp.door) {
                         Some(d) => d.cell,
@@ -3429,6 +3592,7 @@ impl<'a> World<'a> {
                     }
                     Outcome::Teleported { to_door: tp.door, cell, pos: tp.pos, rot: tp.rot }
                 }
+                None if matches!(destination, DoorDestination::Unavailable) => Outcome::NoDefault { sig: "DOOR".into() },
                 None => {
                     let s = self.get(target)?;
                     s.open = !s.open;
@@ -3612,3 +3776,40 @@ mod placed_hot_tests;
 #[cfg(test)]
 #[path = "activate_tests.rs"]
 mod activate_tests;
+
+#[cfg(test)]
+mod cell_respawn_139_tests {
+    use super::cell_respawn_due;
+
+    #[test]
+    fn cell_respawn_due_raw_vs_next_whole_hour_and_guards() {
+        // Exact whole-hour departure (day 1.0 = hour 24.0): raw 72.0h vs TES4 73.0h.
+        assert!(cell_respawn_due(1.0, 1.0 + 72.0 / 24.0, 72.0, false));
+        assert!(!cell_respawn_due(1.0, 1.0 + 72.0 / 24.0, 72.0, true));
+        assert!(cell_respawn_due(1.0, 1.0 + 73.0 / 24.0, 72.0, true));
+
+        // Fractional departure (hour 24.5): next whole hour is 25.0 -> due at 97.0 (72.5h elapsed).
+        let depart_half = 1.0 + 0.5 / 24.0;
+        assert!(!cell_respawn_due(depart_half, depart_half + 72.0 / 24.0, 72.0, true));
+        assert!(!cell_respawn_due(depart_half, 1.0 + 72.9 / 24.0, 72.0, true));
+        assert!(cell_respawn_due(depart_half, 1.0 + 73.0 / 24.0, 72.0, true));
+
+        // f32 rounding edge: 1.0 + 1.0/24.0 (= 25.0h) must not mis-floor to 24.0h.
+        let depart_25 = 1.0 + 1.0 / 24.0;
+        assert!(!cell_respawn_due(depart_25, depart_25 + 72.0 / 24.0, 72.0, true));
+        assert!(cell_respawn_due(depart_25, depart_25 + 73.0 / 24.0, 72.0, true));
+
+        // Non-finite, clock-reversal, and zero/negative delay guards.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!cell_respawn_due(bad, 4.0, 72.0, true));
+            assert!(!cell_respawn_due(1.0, bad, 72.0, true));
+            assert!(!cell_respawn_due(1.0, 4.0, bad, true));
+            assert!(!cell_respawn_due(bad, 4.0, 72.0, false));
+        }
+        assert!(!cell_respawn_due(5.0, 2.0, 0.0, true));
+        assert!(!cell_respawn_due(5.0, 2.0, 0.0, false));
+        assert!(!cell_respawn_due(1.0, 1.0 + 0.5 / 24.0, 0.0, true));
+        assert!(cell_respawn_due(1.0, 1.0 + 1.0 / 24.0, 0.0, true));
+        assert!(cell_respawn_due(1.0, 1.0 + 1.0 / 24.0, -5.0, true));
+    }
+}

@@ -93,6 +93,10 @@ pub struct Appearance {
     pub hat: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair_color: Option<[u8; 3]>,
+    /// TES4 `NPC_.LNAM` hair length factor (`0.0..=1.0+`) driving sibling `.tri` `HairMorph`
+    /// differential morphs on hair NIFs.
+    #[serde(skip)]
+    pub hair_length: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facegen: Option<FaceGen>,
     /// Race FaceGen data for the actor's sex.
@@ -700,6 +704,7 @@ impl<'a> Resolver<'a> {
             worn,
             hat,
             hair_color: model.hair_color,
+            hair_length: model.hair_length.map(|v| v as f32),
             facegen: model.facegen.clone(),
             race_facegen: race.facegen[sex].clone(),
             body_egt,

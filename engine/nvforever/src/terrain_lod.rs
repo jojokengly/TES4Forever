@@ -455,7 +455,7 @@ pub fn update_terrain_lod(
                     if lod.since_settled > 0 {
                         if levels_aid() {
                             let (fine, coarse) = lod.levels();
-                            info!("terrain levels: settled: {fine} quadrants drawn 4 x 4, {coarse} 2 x 2 after {} redraws (camera at {:.0}, {:.0}; revision {})", lod.since_settled, g.x, g.y, lod.revision);
+                            crate::__nvf_fast_log_info!("terrain levels: settled: {fine} quadrants drawn 4 x 4, {coarse} 2 x 2 after {} redraws (camera at {:.0}, {:.0}; revision {})", lod.since_settled, g.x, g.y, lod.revision);
                         }
                         lod.since_settled = 0;
                     }
@@ -535,7 +535,7 @@ pub fn update_terrain_lod(
                 lod.pause_len = next_pause(lod.pause_len);
                 lod.pause = lod.pause_len;
                 if lod.gave_up == 1 {
-                    warn!(
+                    crate::__nvf_fast_log_warn!(
                         "terrain levels: a redraw's meshes were not on the GPU after {WAIT_CAP_FRAMES} frames; the old meshes stay and redraws pause for {} frames (later ones are counted in the exit summary)",
                         lod.pause_len
                     );
@@ -621,11 +621,11 @@ fn log_levels(lod: &mut TerrainLod, n: u64, ms: f64) {
     let now = Instant::now();
     match lod.last_log {
         None => {
-            info!("terrain levels: first redraw: {n} quadrants rebuilt in {ms:.0} ms; {fine} quadrants drawn 4 x 4, {coarse} 2 x 2 (near {}, far {})", lod.rule.near, lod.rule.far);
+            crate::__nvf_fast_log_info!("terrain levels: first redraw: {n} quadrants rebuilt in {ms:.0} ms; {fine} quadrants drawn 4 x 4, {coarse} 2 x 2 (near {}, far {})", lod.rule.near, lod.rule.far);
         }
         Some(t) if now.duration_since(t).as_secs_f64() >= LOG_EVERY => {
             let s = lod.since_log;
-            info!(
+            crate::__nvf_fast_log_info!(
                 "terrain levels: {fine} quadrants drawn 4 x 4, {coarse} 2 x 2; {} redraws of {} quadrants in the last {:.0} s (build {:.0} ms on the read pool, longest batch {:.0} ms from start to swap)",
                 s.batches,
                 s.quadrants,

@@ -222,7 +222,7 @@ fn watch(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, lim
     why[LMB] = format!("{crippled} limbs crippled");
     for i in 0..N {
         if looks[i] != words.looks[i] {
-            info!("hud needs: {} {} ({})", WORDS[i].1, looks[i].name(), why[i]);
+            crate::__nvf_fast_log_info!("hud needs: {} {} ({})", WORDS[i].1, looks[i].name(), why[i]);
         }
     }
     // The player's Fatigue Indicator tweak [design: docs/design/tweaks.md].
@@ -236,7 +236,7 @@ fn watch(mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, lim
         Look::Hidden
     };
     if fatigue != words.fatigue {
-        info!("hud needs: {FATIGUE_WORD} {} (Fatigue Indicator)", fatigue.name());
+        crate::__nvf_fast_log_info!("hud needs: {FATIGUE_WORD} {} (Fatigue Indicator)", fatigue.name());
     }
     if crate::hud_probe::on() {
         crate::hud_probe::add(crate::hud_probe::K::NeedWhyStrings, N as u64);

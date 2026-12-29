@@ -16,8 +16,8 @@
 //!   - Wave 4 `L2` fix filtering out silent background/dialogue quests from `Current`
 
 use super::assets::{
-    format_tamrielic_date, map_marker_icon_path_for_tnam, paths, quest_fallback_icon_path,
-    OblivionBsaAssets,
+    format_tamrielic_date, map_marker_icon_path_for_tnam, normalize_quest_icon_path,
+    normalize_world_map_icon_path, paths, OblivionBsaAssets,
 };
 use super::style::{
     body_text, spawn_badge, spawn_card, spawn_rule, spawn_title, OblivionUiKit, BADGE_TEXT,
@@ -25,7 +25,7 @@ use super::style::{
     INK_MUTED, MAGICKA_BLUE, MAP_GRID, PAGE_EDGE, PAGE_FILL_INNER, PAGE_FOLD, PAGE_HIGHLIGHT,
     ROW_ALT, ROW_SELECTED,
 };
-use super::submenus::{spawn_bsa_bg_or_load, spawn_bsa_img_or_load};
+use super::submenus::{spawn_bsa_bg_or_load, spawn_bsa_bg_with_fallbacks, spawn_bsa_img_or_load};
 use super::OblivionMenuState;
 use bevy::prelude::*;
 use fnv_sim::FormId;
@@ -198,10 +198,19 @@ pub struct LocalDoorPin {
     pub outside: bool,
 }
 
+// Bounds require visiting every fixed collider. Recompute only after
+// travel or when the loaded reference set changes.
+struct InteriorBounds {
+    stamp: (u32, u64, u64),
+    corners: Option<(Vec2, Vec2)>,
+}
+
 /// Cached raycasted cell floorplan / local terrain outline for Oblivion's Local Map.
 #[derive(Resource, Default)]
 pub struct OblivionLocalMapCache {
     outline: Option<nvf_play::pipboy::data::outline::Outline>,
+    extent: Vec2,
+    bounds: Option<InteriorBounds>,
     lands: std::collections::HashMap<(i32, i32), Option<fnv_world::land_surface::Surface>>,
     pub image: Option<Handle<Image>>,
     pub origin: [f32; 2],
@@ -224,30 +233,66 @@ impl OblivionLocalMapCache {
         let (Some(loc), Some(p)) = (location, player) else {
             return false;
         };
-        let window = Vec2::new(256.0, 176.0);
+        // A player-centred sample alone clips distant rooms. Include the
+        // loaded interior collision bounds with a bounded ray budget.
+        let mut window = Vec2::new(256.0, 176.0);
+        let mut centre = Vec2::new(p.feet[0], p.feet[1]);
+        if let (Some(cell), Some(scene)) = (loc.interior, phys.as_deref()) {
+            let stamp = (cell, scene.travel_serial, scene.refs_built);
+            if self.bounds.as_ref().is_none_or(|cached| cached.stamp != stamp) {
+                self.bounds = Some(InteriorBounds {
+                    stamp,
+                    corners: scene.world.fixed_bounds().map(|(lo, hi)| {
+                        (Vec2::new(lo[0], lo[1]), Vec2::new(hi[0], hi[1]))
+                    }),
+                });
+            }
+            if let Some((lo, hi)) = self.bounds.as_ref().and_then(|cached| cached.corners) {
+                let lo = lo.min(centre);
+                let hi = hi.max(centre);
+                let area = (hi - lo) / INTERIOR_SCALE;
+                if area.is_finite() && lo.midpoint(hi).is_finite() {
+                    centre = lo.midpoint(hi);
+                    window = window.max(area);
+                }
+            }
+        }
         let scale = if loc.interior.is_some() {
             INTERIOR_SCALE
         } else {
             24.0
         };
+        // Keep the ray count bounded on large interiors. Widen the
+        // sample spacing rather than discarding rooms past the budget.
+        let stride = (window.max_element() / 1536.).max(1.);
+        let window = window / stride;
         let key = Outline::key_for(
             loc.interior,
             loc.world,
-            [p.feet[0], p.feet[1]],
+            centre.to_array(),
             p.feet[2],
             window,
             scale,
         );
-        if self.outline.as_ref().is_none_or(|o| o.key != key) {
+        if self.extent != window * stride || self.outline.as_ref().is_none_or(|o| o.key != key) {
+            self.extent = window * stride;
             self.lands.clear();
-            let o = Outline::new(
+            let mut o = Outline::new_scaled(
                 loc.interior,
                 loc.world,
-                [p.feet[0], p.feet[1]],
+                centre.to_array(),
                 p.feet[2],
                 window,
                 scale,
+                if loc.interior.is_some() && window.max_element() <= 768. { 4 } else { 2 },
             );
+            if loc.interior.is_some() {
+                o.step *= stride;
+                o.origin = [
+                    centre.x - o.size[0] as f32 * o.step * 0.5,
+                    centre.y + o.size[1] as f32 * o.step * 0.5,
+                ];
+            }
             self.origin = o.origin;
             self.span = [o.size[0] as f32 * o.step, o.size[1] as f32 * o.step];
             self.outline = Some(o);
@@ -309,10 +354,16 @@ impl OblivionLocalMapCache {
         // cast (and update on completion) so interior Local Maps render real non-empty
         // tiles (`tiles > 0`) on the very first open frame instead of staying blank.
         if o.done() || (stepped && self.image.is_none()) {
-            self.image = Some(images.add(o.picture()));
+            if let Some(handle) = self.image.as_ref().filter(|h| images.contains(h.id())) {
+                if let Some(mut image) = images.get_mut(handle) {
+                    *image = o.picture();
+                }
+            } else {
+                self.image = Some(images.add(o.picture()));
+                self.revision = self.revision.wrapping_add(1);
+            }
             self.origin = o.origin;
             self.span = [o.size[0] as f32 * o.step, o.size[1] as f32 * o.step];
-            self.revision = self.revision.wrapping_add(1);
             return true;
         }
         false
@@ -348,16 +399,32 @@ pub struct JournalMapSnapshot {
     pub in_interior: bool,
     pub date_time: String,
     pub markers: Vec<MapMarkerPin>,
-    /// True when the player is currently inside the Shivering Isles worldspace.
-    pub is_shivering_isles: bool,
+    /// Normalized worldspace map texture path from winning `WRLD.ICON` (or `WNAM` parent).
+    pub world_map_path: Option<String>,
+    /// Winning `WRLD.FULL` display name for the active worldspace (used as realm label).
+    pub world_map_name: Option<String>,
+    /// Winning `WRLD.MNAM` usable image dimensions `[width, height]`.
+    pub world_map_usable: Option<[f32; 2]>,
+    /// Winning `WRLD.MNAM` cell bounds `(nw, se)`.
+    pub world_map_bounds: Option<([i32; 2], [i32; 2])>,
+    /// Vertical fraction of the world map texture containing drawn map content (`0.1..=1.0`),
+    /// derived strictly from winning `WRLD.MNAM` usable dimensions.
+    pub world_map_content_v: f32,
+    /// Per-quest normalized icon texture paths from `QUST.ICON`, keyed by quest FormID.
+    pub quest_icons: std::collections::BTreeMap<FormId, String>,
     /// Normalized player position `(u, v)` in `[0.0, 1.0]` on the active map texture.
     pub player_u: f32,
     pub player_v: f32,
     /// Parallel `REFR` FormIDs for [`Self::markers`] to enable live map-click fast travel.
     pub marker_forms: Vec<Option<u32>>,
-    /// Evaluated active-quest target references from `DataState::marked_targets()`
-    /// (avoids matching map pins by display name).
+    /// Evaluated active-quest target references from the unified active quest
+    /// (never matched by display name or title text).
     pub quest_target_refs: std::collections::BTreeSet<u32>,
+    /// Independent evaluated quest target pins (including moving actors and first
+    /// connecting doors for interior/cross-space targets), decoupled from location markers.
+    pub quest_target_pins: Vec<QuestTargetPin>,
+    /// Per-marker fast-travel rights parallel to [`Self::markers`] (`ShowMap` / discovery).
+    pub marker_can_travel: Vec<bool>,
     /// Real teleport doors in the current cell / local area for the Local Map.
     pub local_doors: Vec<LocalDoorPin>,
     /// Real raycasted cell floorplan / terrain outline image for the Local Map.
@@ -376,11 +443,18 @@ impl Default for JournalMapSnapshot {
             in_interior: false,
             date_time: "Last Seed 27, 3E433 12:00 pm".to_string(),
             markers: Vec::new(),
-            is_shivering_isles: false,
+            world_map_path: None,
+            world_map_name: None,
+            world_map_usable: None,
+            world_map_bounds: None,
+            world_map_content_v: 1.0,
+            quest_icons: std::collections::BTreeMap::new(),
             player_u: 0.5,
             player_v: 0.5,
             marker_forms: Vec::new(),
             quest_target_refs: std::collections::BTreeSet::new(),
+            quest_target_pins: Vec::new(),
+            marker_can_travel: Vec::new(),
             local_doors: Vec::new(),
             local_outline: None,
             local_player_u: 0.5,
@@ -410,16 +484,156 @@ impl JournalMapSnapshot {
     }
 }
 
-fn is_shivering_isles_name(s: &str) -> bool {
-    let low = s.to_ascii_lowercase();
-    low.contains("shivering")
-        || low.contains("seworld")
-        || low.contains("dementia")
-        || low.contains("mania")
-        || low.contains("new sheoth")
-        || low.contains("crucible")
-        || low.contains("bliss")
-        || low.contains("passwall")
+#[cfg(test)]
+mod b136_tests {
+    use super::*;
+
+    #[test]
+    fn b136_marker_priority_is_structural_and_ignores_english_names() {
+        assert_eq!(marker_priority(true, false), 0);
+        assert_eq!(marker_priority(true, true), 0);
+        assert_eq!(marker_priority(false, true), 1);
+        assert_eq!(marker_priority(false, false), 2);
+    }
+
+    #[test]
+    fn b136_quest_target_pin_keeps_world_and_local_uvs_independent() {
+        let pin = QuestTargetPin {
+            quest: FormId(0x1001),
+            target: FormId(0x2001),
+            door: None,
+            pos: [1000.0, 2000.0, 0.0],
+            u: 0.42,
+            v: 0.63,
+            local_u: None,
+            local_v: None,
+        };
+        assert_eq!((pin.u, pin.v), (0.42, 0.63));
+        assert_eq!((pin.local_u, pin.local_v), (None, None));
+    }
+}
+
+/// Winning `WRLD` map metadata decoded strictly from the load order (`ICON`, `FULL`, `MNAM`,
+/// and `WNAM`/`PNAM` inheritance) with zero worldspace identity checks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResolvedWorldMap {
+    pub texture_path: String,
+    pub display_name: Option<String>,
+    pub usable: [f32; 2],
+    pub nw: [i32; 2],
+    pub se: [i32; 2],
+    pub content_v: f32,
+}
+
+/// Computes the vertical drawn-content fraction of a world map texture from winning
+/// `WRLD.MNAM` usable dimensions `[usable_w, usable_h]`.
+///
+/// Square textures with shorter usable height (e.g. `2048×1675`) report `usable_h / usable_w`
+/// (`~0.818`); square full-height maps (e.g. `1024×1024`) report `1.0`.
+pub fn world_map_content_v(usable: [f32; 2]) -> f32 {
+    if usable[0].is_finite()
+        && usable[1].is_finite()
+        && usable[0] > 0.0
+        && usable[1] > 0.0
+        && usable[1] < usable[0]
+    {
+        (usable[1] / usable[0]).clamp(0.1, 1.0)
+    } else {
+        1.0
+    }
+}
+
+/// Ordered world-map texture fallback chain [design: neutral blank parchment fallback
+/// when `WRLD.ICON` or its DDS is absent]. Never falls back to a content-specific world map.
+pub fn world_map_dds_candidates(world_map_path: Option<&str>) -> [&str; 3] {
+    let primary = world_map_path
+        .filter(|p| !p.trim().is_empty())
+        .unwrap_or(paths::MAP_LOCAL_PAPER);
+    [primary, paths::MAP_LOCAL_PAPER, paths::MAP_MAIN_PAGE]
+}
+
+/// Returns the first candidate path whose `load` returns `Some(T)` along with that path
+/// [design: neutral blank parchment fallback when WRLD.ICON or its DDS is absent].
+pub(crate) fn resolve_first_map_texture<'a, T>(
+    candidates: impl IntoIterator<Item = &'a str>,
+    mut load: impl FnMut(&str) -> Option<T>,
+) -> Option<(&'a str, T)> {
+    candidates.into_iter().find_map(|p| load(p).map(|v| (p, v)))
+}
+
+fn resolve_world_map_root_id(
+    lo: &fnv_esm::LoadOrder,
+    schema: &fnv_esm::Schema,
+    world_id: u32,
+) -> Option<u32> {
+    let mut root = world_id;
+    let mut visited = std::collections::HashSet::new();
+    loop {
+        if !visited.insert(root) {
+            return None;
+        }
+        let (pi, rec) = fnv_world::fields::winner(lo, root)?;
+        if &rec.header.sig != b"WRLD" {
+            return None;
+        }
+        let fields = fnv_world::fields::Fields::new(rec, pi, schema).ok()?;
+        let uses_parent_map = fields
+            .raw(b"PNAM")
+            .and_then(|s| s.data.get(..2))
+            .is_some_and(|b| u16::from_le_bytes([b[0], b[1]]) & 0x04 != 0);
+        if !uses_parent_map {
+            return Some(root);
+        }
+        let Some(parent) = fields.formid(b"WNAM", lo) else {
+            return Some(root);
+        };
+        root = parent;
+    }
+}
+
+/// Decodes winning `WRLD` map texture path, display name, usable dimensions, bounds, and
+/// content ratio strictly from `lo` and `schema` (honoring load-order overrides and `WNAM`
+/// parent inheritance).
+pub fn resolve_world_map_metadata(
+    lo: &fnv_esm::LoadOrder,
+    schema: &fnv_esm::Schema,
+    world_id: u32,
+) -> Option<ResolvedWorldMap> {
+    let display_name = fnv_world::fields::winner(lo, world_id).and_then(|(pi, rec)| {
+        let fields = fnv_world::fields::Fields::new(rec, pi, schema).ok()?;
+        let sub = fields.raw(b"FULL")?;
+        let name = fnv_util::text::decode_z(&sub.data);
+        let trimmed = name.trim();
+        (!trimmed.is_empty()).then(|| trimmed.to_string())
+    });
+    if let Some(wm) = nvf_play::pipboy::data::read::world_map(lo, schema, world_id) {
+        let texture_path = normalize_world_map_icon_path(Some(&wm.texture))?;
+        let content_v = world_map_content_v(wm.usable);
+        return Some(ResolvedWorldMap {
+            texture_path,
+            display_name,
+            usable: wm.usable,
+            nw: wm.nw,
+            se: wm.se,
+            content_v,
+        });
+    }
+    // Fallback when the effective map root (following `WNAM` while `PNAM & 0x04` is set)
+    // provides `ICON` without `MNAM`.
+    let root_id = resolve_world_map_root_id(lo, schema, world_id)?;
+    let (pi, rec) = fnv_world::fields::winner(lo, root_id)?;
+    let fields = fnv_world::fields::Fields::new(rec, pi, schema).ok()?;
+    let sub = fields.raw(b"ICON")?;
+    let txt = fnv_util::text::decode_z(&sub.data);
+    let texture_path = normalize_world_map_icon_path(Some(&txt))?;
+    Some(ResolvedWorldMap {
+        texture_path,
+        display_name,
+        usable: [0.0, 0.0],
+        nw: [0, 0],
+        se: [0, 0],
+        content_v: 1.0,
+    })
 }
 
 /// Shared aspect-preserving crop transform for the World Map canvas, player arrow,
@@ -433,31 +647,77 @@ pub struct WorldMapCrop {
 }
 
 impl WorldMapCrop {
-    pub fn for_map(player_u: f32, player_v: f32, is_cyrodiil: bool) -> Self {
-        Self::with_view(player_u, player_v, is_cyrodiil, 1.0, [0.0, 0.0])
+    pub fn for_map(player_u: f32, player_v: f32, regional_zoom: bool) -> Self {
+        Self::with_view(player_u, player_v, regional_zoom, 1.0, [0.0, 0.0])
     }
 
     pub fn with_view(
         player_u: f32,
         player_v: f32,
-        is_cyrodiil: bool,
+        regional_zoom: bool,
         zoom: f32,
         pan: [f32; 2],
     ) -> Self {
-        let base_span: f32 = if is_cyrodiil { 0.26 } else { 1.0 };
+        Self::with_content_v(
+            player_u,
+            player_v,
+            if regional_zoom { 0.26 } else { 1.0 },
+            if regional_zoom { CYRODIIL_CONTENT_V } else { 1.0 },
+            zoom,
+            pan,
+        )
+    }
+
+    /// Record-driven world map crop parameterized strictly by winning `WRLD.MNAM`
+    /// bounds and vertical content ratio (zero hardcoded worldspace switches).
+    pub fn from_map_metadata(
+        player_u: f32,
+        player_v: f32,
+        content_v: f32,
+        bounds: Option<([i32; 2], [i32; 2])>,
+        zoom: f32,
+        pan: [f32; 2],
+    ) -> Self {
+        let large_world = bounds.is_some_and(|(nw, se)| {
+            let across = (se[0] - nw[0] + 1).max(1);
+            let down = (nw[1] - se[1] + 1).max(1);
+            across >= 64 || down >= 64
+        });
+        let base_span = if large_world { 0.26 } else { 1.0 };
+        Self::with_content_v(player_u, player_v, base_span, content_v, zoom, pan)
+    }
+
+    pub fn with_content_v(
+        player_u: f32,
+        player_v: f32,
+        base_span: f32,
+        content_v: f32,
+        zoom: f32,
+        pan: [f32; 2],
+    ) -> Self {
+        let base = if base_span.is_finite() && base_span > 0.0 {
+            base_span.clamp(0.08, 1.0)
+        } else {
+            1.0
+        };
+        let cv = if content_v.is_finite() && content_v > 0.0 {
+            content_v.clamp(0.1, 1.0)
+        } else {
+            1.0
+        };
         let z = if zoom.is_finite() && zoom > 0.0 {
             zoom.clamp(0.26, 4.0)
         } else {
             1.0
         };
-        let zoom_span = (base_span / z).clamp(0.08, 1.0);
+        let zoom_span = (base / z).clamp(0.08, 1.0);
         let max_off = (1.0 - zoom_span).max(0.0);
-        let crop_u0 = if is_cyrodiil || zoom_span < 0.999 {
+        let crop_u0 = if zoom_span < 0.999 {
             (player_u + pan[0] - zoom_span * 0.5).clamp(0.0, max_off)
         } else {
             0.0
         };
-        let crop_v0 = if is_cyrodiil || zoom_span < 0.999 {
+        let crop_v0 = if zoom_span < 0.999 {
             (player_v + pan[1] - zoom_span * 0.5).clamp(0.0, max_off)
         } else {
             0.0
@@ -466,7 +726,7 @@ impl WorldMapCrop {
             zoom_span,
             crop_u0,
             crop_v0,
-            content_v: if is_cyrodiil { CYRODIIL_CONTENT_V } else { 1.0 },
+            content_v: cv,
         }
     }
 
@@ -494,17 +754,31 @@ pub struct LocalMapCrop {
     pub crop_v0: f32,
 }
 
+impl From<LocalMapCrop> for WorldMapCrop {
+    fn from(c: LocalMapCrop) -> Self {
+        Self { zoom_span:c.zoom_span, crop_u0:c.crop_u0, crop_v0:c.crop_v0, content_v:1. }
+    }
+}
+
 impl LocalMapCrop {
     pub fn with_view(player_u: f32, player_v: f32, zoom: f32, pan: [f32; 2]) -> Self {
         let z = if zoom.is_finite() && zoom > 0.0 {
-            zoom.clamp(0.6, 4.0)
+            zoom.clamp(0.35, 4.0)
         } else {
             1.0
         };
-        let zoom_span = (1.0 / z).clamp(0.25, 1.0);
-        let max_off = (1.0 - zoom_span).max(0.0);
-        let crop_u0 = (player_u + pan[0] - zoom_span * 0.5).clamp(0.0, max_off);
-        let crop_v0 = (player_v + pan[1] - zoom_span * 0.5).clamp(0.0, max_off);
+        let zoom_span = z.recip();
+        // At fit the full image is visible. Below fit center the paper
+        // rather than stretching a full crop back to the viewport.
+        let origin = |player: f32, offset: f32| {
+            if zoom_span >= 1. { (1. - zoom_span) * 0.5 }
+            else {
+                let base=(player - zoom_span * 0.5).clamp(0.,1.-zoom_span);
+                (base+offset).clamp(0.,1.-zoom_span)
+            }
+        };
+        let crop_u0 = origin(player_u,pan[0]);
+        let crop_v0 = origin(player_v,pan[1]);
         Self {
             zoom_span,
             crop_u0,
@@ -552,13 +826,13 @@ pub fn oblivion_fast_travel_hours(distance_3d: f32, time_scale: f64) -> f64 {
     raw_hours.min(MAX_OBLIVION_FAST_TRAVEL_HOURS_AT_TS30 * scale)
 }
 
-/// Apply a clamped zoom factor to either the Local Map (`0.6..=4.0`) or World Map (`0.26..=4.0`).
+/// Apply a clamped zoom factor to either the Local Map (`0.35..=4.0`) or World Map (`0.26..=4.0`).
 pub fn apply_map_zoom_step(state: &mut OblivionMenuState, is_local: bool, factor: f32) -> bool {
     if !factor.is_finite() || factor <= 0.0 {
         return false;
     }
     if is_local {
-        let next = (state.local_map_zoom * factor).clamp(0.6, 4.0);
+        let next = (state.local_map_zoom * factor).clamp(0.35, 4.0);
         if (next - state.local_map_zoom).abs() > 1e-4 {
             state.local_map_zoom = next;
             return true;
@@ -599,8 +873,8 @@ pub fn apply_map_pan_delta_in_viewport(
         480.0
     };
     let (prev, next) = if is_local {
-        let span = (1.0 / state.local_map_zoom.clamp(0.6, 4.0)).clamp(0.25, 1.0);
-        let max_pan = ((1.0 - span) * 0.5 + 0.25).clamp(0.15, 0.5);
+        let span = (1.0 / state.local_map_zoom.clamp(0.35, 4.0)).clamp(0.25, 1.0);
+        let max_pan = 1.0 - span;
         let prev = state.local_map_pan;
         let nx = (prev[0] - delta_x * (span / vw)).clamp(-max_pan, max_pan);
         let ny = (prev[1] - delta_y * (span / vh)).clamp(-max_pan, max_pan);
@@ -649,16 +923,146 @@ pub fn reset_map_view(state: &mut OblivionMenuState, is_local: bool) -> bool {
     }
 }
 
-/// Check whether a marker name matches the active quest title/log for a quest target flag.
-fn marker_matches_quest(marker_name: &str, active_quest: Option<&QuestRow>) -> bool {
-    let Some(q) = active_quest else { return false };
-    let m = marker_name.trim().to_ascii_lowercase();
-    if m.len() < 4 {
-        return false;
+/// Independent map pin for an evaluated quest target (`QSTA`), placed either at the
+/// target's live world position or at the first connecting door toward another space.
+/// Keeps world-map `(u, v)` and in-bounds local-map `(local_u, local_v)` independent so
+/// an active local map cache never hides a world-map pin (`B136`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct QuestTargetPin {
+    pub quest: FormId,
+    pub target: FormId,
+    pub door: Option<FormId>,
+    pub pos: [f32; 3],
+    pub u: f32,
+    pub v: f32,
+    pub local_u: Option<f32>,
+    pub local_v: Option<f32>,
+}
+
+/// Pure structural priority bucket for map marker display (never English name substrings):
+/// active quest target refs first, then discovered markers, then remaining undiscovered pins.
+fn marker_priority(is_quest_target: bool, discovered: bool) -> u8 {
+    if is_quest_target {
+        0
+    } else if discovered {
+        1
+    } else {
+        2
     }
-    let title = q.title.to_ascii_lowercase();
-    let log = q.log_text.to_ascii_lowercase();
-    title.contains(&m) || log.contains(&m)
+}
+
+/// Resolve independent TES4 quest target pins for `active_id` using the same door-graph
+/// and live-actor-position logic as the HUD compass (`nvf_play::compass::quest_mark_at`).
+/// Uses evaluated `TargetCheck`s when available for `active_id`; falls back to the quest's
+/// unconditional `QSTA` definitions during the initial frame before the next poll tick.
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_tes4_quest_target_pins(
+    game: &fnv_game::Game<'_>,
+    sim: &nvf_play::sim::SimState,
+    loc: &nvf_play::Location,
+    active_id: FormId,
+    data_state: Option<&nvf_play::pipboy::data::DataState>,
+    world_map: Option<&nvf_play::pipboy::data::model::WorldMap>,
+    local_cache: Option<&OblivionLocalMapCache>,
+    px: f32,
+    py: f32,
+) -> (std::collections::BTreeSet<u32>, Vec<QuestTargetPin>) {
+    let mut target_refs = std::collections::BTreeSet::new();
+    let mut pins = Vec::new();
+    let candidates: Vec<(FormId, bool)> = if let Some(ds) = data_state {
+        let marked: Vec<_> = ds
+            .marked_targets()
+            .into_iter()
+            .filter(|c| c.quest == active_id)
+            .map(|c| (c.target, c.ignores_locks))
+            .collect();
+        if !marked.is_empty() || ds.active_quest(Some(game)) == Some(active_id.0) {
+            marked
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+    let targets = if !candidates.is_empty() {
+        candidates
+    } else if game.is_oblivion() {
+        game.data
+            .quests
+            .get(&active_id)
+            .filter(|_| {
+                game.quests
+                    .get(&active_id)
+                    .is_some_and(|s| s.running && !s.completed && !s.failed)
+            })
+            .map(|def| {
+                def.targets
+                    .iter()
+                    .filter(|t| t.conditions.is_empty())
+                    .filter_map(|t| t.target.map(|id| (id, t.ignores_locks)))
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    if targets.is_empty() {
+        return (target_refs, pins);
+    }
+    let destroyed = game.destroyed_refs();
+    let graph = fnv_game::quest_targets::DoorGraph::build(sim.refs);
+    let mut routes = std::collections::HashMap::new();
+    let span = 65_536.0f32;
+    for (target, ignores_locks) in targets {
+        target_refs.insert(target.0);
+        let Some((pos, door)) = nvf_play::compass::quest_mark_at(
+            sim,
+            &destroyed,
+            loc,
+            &graph,
+            &mut routes,
+            target,
+            ignores_locks,
+        ) else {
+            continue;
+        };
+        if let Some(d) = door {
+            target_refs.insert(d.0);
+        }
+        let (u, v) = if let Some(wm) = world_map {
+            let uv = oblivion_map_uv(wm, pos[0], pos[1]);
+            if uv[0].is_finite() && uv[1].is_finite() {
+                (uv[0].clamp(0.04, 0.96), uv[1].clamp(0.05, 0.95))
+            } else {
+                (
+                    ((pos[0] - px) / span + 0.5).clamp(0.05, 0.95),
+                    (0.5 - (pos[1] - py) / span).clamp(0.05, 0.95),
+                )
+            }
+        } else {
+            (
+                ((pos[0] - px) / span + 0.5).clamp(0.05, 0.95),
+                (0.5 - (pos[1] - py) / span).clamp(0.05, 0.95),
+            )
+        };
+        let (local_u, local_v) = match local_cache.and_then(|lc| lc.project_uv(pos[0], pos[1])) {
+            Some([cx, cy]) if (0.0..=1.0).contains(&cx) && (0.0..=1.0).contains(&cy) => {
+                (Some(cx), Some(cy))
+            }
+            _ => (None, None),
+        };
+        pins.push(QuestTargetPin {
+            quest: active_id,
+            target,
+            door,
+            pos,
+            u,
+            v,
+            local_u,
+            local_v,
+        });
+    }
+    (target_refs, pins)
 }
 
 /// Measured fraction of `cyrodiil_resized.dds` occupied by the drawn province map
@@ -666,61 +1070,20 @@ fn marker_matches_quest(marker_name: &str, active_quest: Option<&QuestRow>) -> b
 pub const CYRODIIL_CONTENT_V: f32 = 0.818;
 
 /// Project a TES4 worldspace coordinate onto the cropped Oblivion map canvas `[0..1, 0..1]`
-/// without FNV's `51/64` `MAP_SPAN` shrink. For Cyrodiil (`cyrodiil_resized.dds`), rescales
-/// `v` by [`CYRODIIL_CONTENT_V`] so markers align with the cropped province artwork.
+/// strictly from the winning `WRLD.MNAM` cell bounds and usable dimensions (no hardcoded
+/// worldspace switches).
 pub(crate) fn oblivion_map_uv(
     wm: &nvf_play::pipboy::data::model::WorldMap,
     x: f32,
     y: f32,
-    is_shivering_isles: bool,
 ) -> [f32; 2] {
     let [tx, ty] = wm.transform.apply(x, y);
     let across = (wm.se[0] - wm.nw[0] + 1).max(1) as f32;
     let down = (wm.nw[1] - wm.se[1] + 1).max(1) as f32;
     let raw_u = (tx / nvf_play::pipboy::data::model::CELL - wm.nw[0] as f32) / across;
     let raw_v = ((wm.nw[1] + 1) as f32 - ty / nvf_play::pipboy::data::model::CELL) / down;
-    let v_scale = if is_shivering_isles {
-        1.0
-    } else {
-        CYRODIIL_CONTENT_V
-    };
+    let v_scale = world_map_content_v(wm.usable);
     [raw_u, raw_v / v_scale]
-}
-
-/// Priority bucket for map marker display so major cities & settlements are never
-/// crowded out by nearby caves when capping the overlay to 64 pins.
-fn marker_priority(name: &str, discovered: bool) -> u8 {
-    let low = name.to_ascii_lowercase();
-    let is_city = [
-        "imperial city",
-        "anvil",
-        "bravil",
-        "bruma",
-        "cheydinhal",
-        "chorrol",
-        "kvatch",
-        "leyawiin",
-        "skingrad",
-        "new sheoth",
-        "crucible",
-        "bliss",
-    ]
-    .iter()
-    .any(|c| low.contains(c));
-    if is_city {
-        0
-    } else if discovered {
-        1
-    } else if low.contains("priory")
-        || low.contains("chapel")
-        || low.contains("shrine")
-        || low.contains("inn")
-        || low.contains("abbey")
-    {
-        2
-    } else {
-        3
-    }
 }
 
 /// Read live quests, current cell/region name, player position, Tamrielic date,
@@ -757,7 +1120,7 @@ pub fn read_snapshot_with_local(
     location: Option<&nvf_play::Location>,
     player: Option<&nvf_play::player::Player>,
     data_state: Option<&nvf_play::pipboy::data::DataState>,
-    active_quest_override: Option<FormId>,
+    _active_quest_override: Option<FormId>,
     local_cache: Option<&OblivionLocalMapCache>,
 ) -> JournalMapSnapshot {
     let mut snap = JournalMapSnapshot::default();
@@ -765,34 +1128,71 @@ pub fn read_snapshot_with_local(
     if let Some(p) = player {
         snap.player_coords = p.feet;
     }
+    let mut world = location.map_or(0, |loc| loc.world);
+    let mut exterior = snap.player_coords;
     if let Some(loc) = location {
+        if let Some(sim) = sim {
+            if let Some(cell) = loc.interior {
+                let last = script
+                    .and_then(|s| s.rt.as_ref())
+                    .and_then(|rt| rt.game.gaps.jip3.last_exterior_door);
+                if let Some((id, pos)) = super::map_context::exit(sim.refs, FormId(cell), last) {
+                    world = id;
+                    exterior = pos;
+                } else {
+                    exterior = [f32::NAN; 3];
+                }
+            }
+            if let Some(pw) = play {
+                world = super::map_context::parent(sim.refs, world, |id| {
+                    nvf_play::pipboy::data::read::world_map(pw.0.lo, pw.0.schema, id).is_some()
+                });
+            }
+        }
         snap.in_interior = loc.interior.is_some();
         if let Some(pw) = play {
             let name = nvf_play::pipboy::data::place_name(&pw.0, *loc, snap.player_coords);
             if !name.trim().is_empty() {
                 snap.location_name = name;
             }
-            // Check worldspace EDID / FULL for Shivering Isles.
-            if let Some((pi, rec)) = fnv_world::fields::winner(pw.0.lo, loc.world) {
-                if let Ok(fields) = fnv_world::fields::Fields::new(rec, pi, pw.0.schema) {
-                    for sig in [b"EDID", b"FULL"] {
-                        if let Some(sub) = fields.raw(sig) {
-                            let txt = fnv_util::text::decode_z(&sub.data);
-                            if is_shivering_isles_name(&txt) {
-                                snap.is_shivering_isles = true;
-                                break;
-                            }
-                        }
-                    }
+            // Read winning worldspace map metadata (`WRLD.ICON`, `FULL`, `MNAM`, `WNAM` parent).
+            if let Some(meta) = resolve_world_map_metadata(pw.0.lo, pw.0.schema, world) {
+                snap.world_map_path = Some(meta.texture_path);
+                snap.world_map_name = meta.display_name;
+                if meta.usable[0] > 0.0 && meta.usable[1] > 0.0 {
+                    snap.world_map_usable = Some(meta.usable);
+                    snap.world_map_bounds = Some((meta.nw, meta.se));
                 }
+                snap.world_map_content_v = meta.content_v;
             }
-        }
-        if is_shivering_isles_name(&snap.location_name) {
-            snap.is_shivering_isles = true;
         }
     }
 
-    if let Some(ds) = data_state {
+    // Share exact `ForceActiveQuest`-first precedence with `pipboy::data::active_quest`.
+    let active_quest_id = script.and_then(|s| s.rt.as_ref()).and_then(|rt| {
+        nvf_play::pipboy::data::active_quest(data_state, &rt.game)
+    });
+    if let (Some(rt), Some(sim_state), Some(loc), Some(aq)) = (
+        script.and_then(|s| s.rt.as_ref()),
+        sim,
+        location,
+        active_quest_id,
+    ) {
+        let wm = play.and_then(|pw| nvf_play::pipboy::data::read::world_map(pw.0.lo, pw.0.schema, world));
+        let (refs, pins) = resolve_tes4_quest_target_pins(
+            &rt.game,
+            sim_state,
+            loc,
+            aq,
+            data_state,
+            wm.as_ref(),
+            local_cache,
+            snap.player_coords[0],
+            snap.player_coords[1],
+        );
+        snap.quest_target_refs = refs;
+        snap.quest_target_pins = pins;
+    } else if let Some(ds) = data_state {
         for chk in ds.marked_targets() {
             snap.quest_target_refs.insert(chk.target.0);
         }
@@ -810,13 +1210,7 @@ pub fn read_snapshot_with_local(
 
     if let Some(rt) = script.and_then(|s| s.rt.as_ref()) {
         let g = &rt.game;
-        let active_id = active_quest_override
-            .or(g.ui.active_quest)
-            .or_else(|| {
-                data_state
-                    .and_then(|ds| ds.active_quest(Some(g)))
-                    .map(FormId)
-            });
+        let active_id = active_quest_id;
 
         for (&qid, qstate) in &g.quests {
             if !qstate.running
@@ -885,6 +1279,19 @@ pub fn read_snapshot_with_local(
                 })
                 .unwrap_or_default();
 
+            if let Some(pw) = play {
+                if let Some((pi, rec)) = fnv_world::fields::winner(pw.0.lo, qid.0) {
+                    if let Ok(fields) = fnv_world::fields::Fields::new(rec, pi, pw.0.schema) {
+                        if let Some(sub) = fields.raw(b"ICON") {
+                            let txt = fnv_util::text::decode_z(&sub.data);
+                            if !txt.trim().is_empty() {
+                                snap.quest_icons
+                                    .insert(qid, normalize_quest_icon_path(Some(&txt)));
+                            }
+                        }
+                    }
+                }
+            }
             snap.quests.push(QuestRow {
                 id: qid,
                 title,
@@ -907,43 +1314,50 @@ pub fn read_snapshot_with_local(
     // Populate real discovered & undiscovered map markers around the player's worldspace.
     if let (Some(pw), Some(sim_state), Some(loc)) = (play, sim, location) {
         let discovered = data_state.map(|d| d.discovered());
-        let world_map = nvf_play::pipboy::data::read::world_map(pw.0.lo, pw.0.schema, loc.world);
-        let px = snap.player_coords[0];
-        let py = snap.player_coords[1];
+        let world_map = nvf_play::pipboy::data::read::world_map(pw.0.lo, pw.0.schema, world);
+        let [px, py, _] = exterior;
         let span = 65_536.0f32;
 
         if let Some(ref wm) = world_map {
-            let puv = oblivion_map_uv(wm, px, py, snap.is_shivering_isles);
+            let puv = oblivion_map_uv(wm, px, py);
             if puv[0].is_finite() && puv[1].is_finite() {
                 snap.player_u = puv[0].clamp(0.05, 0.95);
                 snap.player_v = puv[1].clamp(0.05, 0.95);
             }
         }
 
+        let rt_ref = script.and_then(|s| s.rt.as_ref());
         let mut world_markers: Vec<_> =
             nvf_play::pipboy::data::read::markers(pw.0.lo, pw.0.schema, sim_state.refs)
                 .into_iter()
-                .filter(|m| m.world == loc.world)
-                .map(|m| {
-                    let is_disc = discovered.is_some_and(|set| set.contains(&m.form))
-                        || (m.flags & 3 == 3);
-                    let prio = marker_priority(&m.name, is_disc);
+                .filter(|m| m.world == world)
+                .filter_map(|m| {
+                    let is_disc = discovered.is_some_and(|set| set.contains(&m.form));
+                    let present = sim_state.present(m.form);
+                    let can_travel = nvf_play::pipboy::data::eval_marker_visibility(
+                        rt_ref,
+                        present,
+                        is_disc,
+                        &m,
+                    )?;
+                    let is_qt = snap.quest_target_refs.contains(&m.form);
+                    let prio = marker_priority(is_qt, can_travel);
                     let dx = m.pos[0] - px;
                     let dy = m.pos[1] - py;
                     let dist_sq = dx * dx + dy * dy;
-                    (m, is_disc, prio, dist_sq)
+                    Some((m, can_travel, prio, dist_sq))
                 })
                 .collect();
 
-        // Keep major cities first, then discovered landmarks, then settlements/shrines, then nearest.
+        // Keep quest target pins first, then travelable/discovered markers, then nearest.
         world_markers.sort_by(|a, b| {
             a.2.cmp(&b.2)
                 .then_with(|| a.3.partial_cmp(&b.3).unwrap_or(std::cmp::Ordering::Equal))
         });
 
-        for (m, is_disc, _, _) in world_markers.into_iter().take(64) {
+        for (m, can_travel, _, _) in world_markers {
             let (u, v) = if let Some(ref wm) = world_map {
-                let uv = oblivion_map_uv(wm, m.pos[0], m.pos[1], snap.is_shivering_isles);
+                let uv = oblivion_map_uv(wm, m.pos[0], m.pos[1]);
                 if uv[0].is_finite() && uv[1].is_finite() {
                     (uv[0].clamp(0.04, 0.96), uv[1].clamp(0.05, 0.95))
                 } else {
@@ -963,11 +1377,13 @@ pub fn read_snapshot_with_local(
                 kind: m.kind,
                 u,
                 v,
-                discovered: is_disc,
+                discovered: can_travel,
             });
             snap.marker_forms.push(Some(m.form));
+            snap.marker_can_travel.push(can_travel);
         }
 
+        let [px, py, _] = snap.player_coords;
         // Populate real Local Map floorplan outline + cell teleport doors.
         if let Some(cache) = local_cache {
             snap.local_outline = cache.image.clone();
@@ -1127,14 +1543,11 @@ pub fn on_map_zoom_click(
     let Ok(btn) = btns.get(click.entity) else {
         return;
     };
-    let changed = match btn.delta.cmp(&0) {
+    match btn.delta.cmp(&0) {
         std::cmp::Ordering::Greater => apply_map_zoom_step(&mut state, btn.is_local, 1.25),
         std::cmp::Ordering::Less => apply_map_zoom_step(&mut state, btn.is_local, 0.80),
         std::cmp::Ordering::Equal => reset_map_view(&mut state, btn.is_local),
     };
-    if changed {
-        state.bump();
-    }
 }
 
 /// Applies the player's choice on an active Fast Travel popup (`Yes` / `No` / `OK`).
@@ -1226,7 +1639,7 @@ pub fn handle_fast_travel_popup_keys(
 pub fn spawn_fast_travel_popup_bsa(
     root: &mut ChildSpawnerCommands,
     popup: &nvf_play::pipboy::data::travel::Popup,
-    kit: &OblivionUiKit,
+    _kit: &OblivionUiKit,
     bsa: &OblivionBsaAssets,
 ) {
     root.spawn((
@@ -1249,6 +1662,7 @@ pub fn spawn_fast_travel_popup_bsa(
             .spawn((
                 Node {
                     width: Val::Px(460.0),
+                    max_width: Val::Percent(92.),
                     min_height: Val::Px(152.0),
                     position_type: PositionType::Relative,
                     flex_direction: FlexDirection::Column,
@@ -1264,14 +1678,21 @@ pub fn spawn_fast_travel_popup_bsa(
                 Pickable::default(),
             ))
             .with_children(|card| {
-                spawn_bsa_bg_or_load(card, bsa, paths::MSG_BG, Color::WHITE);
-                spawn_title(card, kit, &popup.text, 20.0, INK_DARK);
+                super::submenus::spawn_bsa_bg_cropped(card, Some(bsa), paths::MSG_BG, 0.694, 0.759, Color::WHITE);
+                card.spawn((
+                    Node {
+                        max_width: Val::Percent(100.),
+                        ..default()
+                    },
+                    body_text(&popup.text, 20., INK_DARK).centered(),
+                ));
                 card.spawn(Node {
                     width: Val::Percent(100.0),
                     flex_direction: FlexDirection::Row,
                     align_items: AlignItems::Center,
                     justify_content: JustifyContent::Center,
                     column_gap: Val::Px(28.0),
+                    flex_wrap: FlexWrap::Wrap,
                     ..default()
                 })
                 .with_children(|row| {
@@ -1381,7 +1802,6 @@ pub fn handle_map_pan_zoom(
         return;
     }
     let is_local = state.map_mode == MapMode::Local;
-    let mut changed = false;
     let (viewport_w, viewport_h) = canvases
         .iter()
         .next()
@@ -1401,25 +1821,25 @@ pub fn handle_map_pan_zoom(
     }
     if wheel_y.abs() > 0.01 {
         let factor = 1.15f32.powf(wheel_y.clamp(-5.0, 5.0));
-        changed |= apply_map_zoom_step(&mut state, is_local, factor);
+        apply_map_zoom_step(&mut state, is_local, factor);
     }
 
     // Keyboard zoom (`+`/`-`/`0`) and pan (`Arrow` keys).
     if keys.just_pressed(KeyCode::Equal) || keys.just_pressed(KeyCode::NumpadAdd) {
-        changed |= apply_map_zoom_step(&mut state, is_local, 1.25);
+        apply_map_zoom_step(&mut state, is_local, 1.25);
     }
     if keys.just_pressed(KeyCode::Minus) || keys.just_pressed(KeyCode::NumpadSubtract) {
-        changed |= apply_map_zoom_step(&mut state, is_local, 0.80);
+        apply_map_zoom_step(&mut state, is_local, 0.80);
     }
     if keys.just_pressed(KeyCode::Digit0) || keys.just_pressed(KeyCode::Home) {
-        changed |= reset_map_view(&mut state, is_local);
+        reset_map_view(&mut state, is_local);
     }
     let kb_x = (if keys.pressed(KeyCode::ArrowLeft) { 28.0 } else { 0.0 })
         - (if keys.pressed(KeyCode::ArrowRight) { 28.0 } else { 0.0 });
     let kb_y = (if keys.pressed(KeyCode::ArrowUp) { 28.0 } else { 0.0 })
         - (if keys.pressed(KeyCode::ArrowDown) { 28.0 } else { 0.0 });
     if kb_x != 0.0 || kb_y != 0.0 {
-        changed |= apply_map_pan_delta_in_viewport(&mut state, is_local, kb_x, kb_y, viewport_w, viewport_h);
+        apply_map_pan_delta_in_viewport(&mut state, is_local, kb_x, kb_y, viewport_w, viewport_h);
     }
 
     // Left-button drag to pan: track logical UI cursor deltas (`1:1` cursor-locked
@@ -1439,7 +1859,7 @@ pub fn handle_map_pan_zoom(
                 let total = drag_origin.map_or(delta.length(), |o| (cur - o).length());
                 if (state.map_dragging || total >= 3.0) && delta.length_squared() > 0.01 {
                     state.map_dragging = true;
-                    changed |= apply_map_pan_delta_in_viewport(
+                    apply_map_pan_delta_in_viewport(
                         &mut state,
                         is_local,
                         delta.x,
@@ -1458,9 +1878,7 @@ pub fn handle_map_pan_zoom(
         motion.clear();
     }
 
-    if changed {
-        state.bump();
-    }
+    // Both maps retain their canvas. Selection state is independent of the crop.
 }
 
 // =============================================================================
@@ -1719,6 +2137,27 @@ pub fn draw_journal_map_bsa(
     });
 }
 
+/// Filters worldspace map markers by active space/view mode so Interior Local Maps
+/// (`in_interior && is_local`) display zero exterior worldspace markers.
+pub fn map_markers_for_view(
+    in_interior: bool,
+    is_local: bool,
+    markers: &[MapMarkerPin],
+) -> &[MapMarkerPin] {
+    if in_interior && is_local {
+        &[]
+    } else {
+        markers
+    }
+}
+
+/// Whether a local-map teleport door pin should display a permanent inline text badge.
+/// Interior exit doors leading outside (`in_interior && door_outside`) keep their clickable
+/// door icon without stamping exterior world-region names over the interior floorplan.
+pub fn show_local_door_label(in_interior: bool, door_outside: bool) -> bool {
+    !(in_interior && door_outside)
+}
+
 /// Double-wide World / Local Map canvas framed by real `MAP_BORDER_*` bronze strips.
 fn draw_bsa_map_viewport(
     p: &mut ChildSpawnerCommands,
@@ -1727,11 +2166,6 @@ fn draw_bsa_map_viewport(
     bsa: &OblivionBsaAssets,
     is_local: bool,
 ) {
-    let active_quest = snap
-        .quests
-        .iter()
-        .find(|q| q.is_active || state.active_quest == Some(q.id));
-
     p.spawn(Node {
         width: Val::Percent(100.0),
         flex_grow: 1.0,
@@ -1755,30 +2189,22 @@ fn draw_bsa_map_viewport(
                 MapInteractiveCanvas,
             ))
             .with_children(|canvas| {
-                let is_cyrodiil = !is_local && !snap.is_shivering_isles;
-                let map_path = if is_local {
-                    paths::MAP_LOCAL_PAPER
-                } else if snap.is_shivering_isles {
-                    paths::MAP_SHIVERING_ISLES
+                let map_candidates = if is_local {
+                    world_map_dds_candidates(Some(paths::MAP_LOCAL_PAPER))
                 } else {
-                    paths::MAP_CYRODIIL
+                    world_map_dds_candidates(snap.world_map_path.as_deref())
                 };
                 // Regional zoomed/panned crop for World Map (`ref_18.jpg` / `T156`):
                 // single shared `WorldMapCrop` transform governs background, pins,
-                // player arrow, and click hit-testing.
+                // player arrow, and click hit-testing, driven strictly by winning `WRLD.MNAM`.
                 let crop = if is_local {
-                    WorldMapCrop::with_view(
-                        0.5,
-                        0.5,
-                        false,
-                        state.local_map_zoom,
-                        state.local_map_pan,
-                    )
+                    LocalMapCrop::with_view(0.5, 0.5, state.local_map_zoom, state.local_map_pan).into()
                 } else {
-                    WorldMapCrop::with_view(
+                    WorldMapCrop::from_map_metadata(
                         snap.player_u,
                         snap.player_v,
-                        is_cyrodiil,
+                        snap.world_map_content_v,
+                        snap.world_map_bounds,
                         state.world_map_zoom,
                         state.world_map_pan,
                     )
@@ -1786,10 +2212,11 @@ fn draw_bsa_map_viewport(
                 let remap_u = |u: f32| crop.remap(u, 0.0).0;
                 let remap_v = |v: f32| crop.remap(0.0, v).1;
 
-                if !is_local && (is_cyrodiil || crop.zoom_span < 0.999) {
+                if !is_local {
                     let (bg_left, bg_top, full_w_pct, full_h_pct) = crop.bg_rect_pct();
                     canvas
                         .spawn((
+                            super::map_context::Layer::new(snap),
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Percent(bg_left),
@@ -1801,18 +2228,20 @@ fn draw_bsa_map_viewport(
                             Pickable::IGNORE,
                         ))
                         .with_children(|crop_node| {
-                            spawn_bsa_bg_or_load(crop_node, bsa, map_path, Color::WHITE);
+                            spawn_bsa_bg_with_fallbacks(crop_node, bsa, &map_candidates, Color::WHITE);
                         });
                 } else {
-                    spawn_bsa_bg_or_load(canvas, bsa, map_path, Color::WHITE);
+                    spawn_bsa_bg_with_fallbacks(canvas, bsa, &map_candidates, Color::WHITE);
                 }
 
                 // Real Local Map rendering: raycasted cell floorplan/terrain outline tinted in
                 // warm sepia ink over `MAP_LOCAL_PAPER` + clickable teleport door markers + player arrow.
                 if is_local {
+                    let layer = super::map_context::Layer::local([0.5, 0.5]);
                     if let Some(ref outline_img) = snap.local_outline {
                         let (bg_left, bg_top, full_w_pct, full_h_pct) = crop.bg_rect_pct();
                         canvas.spawn((
+                            layer,
                             Node {
                                 position_type: PositionType::Absolute,
                                 left: Val::Percent(bg_left),
@@ -1828,13 +2257,12 @@ fn draw_bsa_map_viewport(
                             },
                             Pickable::IGNORE,
                         ));
+                    } else {
+                        canvas.spawn((layer, Node { position_type: PositionType::Absolute, ..default() }, Pickable::IGNORE));
                     }
                     for door in snap.local_doors.iter().take(24) {
                         let du = remap_u(door.u);
                         let dv = remap_v(door.v);
-                        if !(-0.02..=1.02).contains(&du) || !(-0.02..=1.02).contains(&dv) {
-                            continue;
-                        }
                         let left_pct = (du * 100.0).clamp(3.0, 95.0);
                         let top_pct = (dv * 100.0).clamp(4.0, 93.0);
                         let door_icon = if door.outside {
@@ -1859,6 +2287,7 @@ fn draw_bsa_map_viewport(
                                     column_gap: Val::Px(3.0),
                                     ..default()
                                 },
+                                super::map_context::Anchor(door.u, door.v, false),
                                 LocalDoorPinButton {
                                     name: door.name.clone(),
                                     outside: door.outside,
@@ -1874,17 +2303,19 @@ fn draw_bsa_map_viewport(
                                     Val::Px(18.0),
                                     Color::WHITE,
                                 );
-                                m.spawn((
-                                    Node {
-                                        padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
-                                        ..default()
-                                    },
-                                    BackgroundColor(PAGE_HIGHLIGHT.with_alpha(0.76)),
-                                    Pickable::IGNORE,
-                                ))
-                                .with_children(|lbl| {
-                                    lbl.spawn(body_text(&door.name, 10.5, INK_DARK));
-                                });
+                                if show_local_door_label(snap.in_interior, door.outside) {
+                                    m.spawn((
+                                        Node {
+                                            padding: UiRect::axes(Val::Px(4.0), Val::Px(1.0)),
+                                            ..default()
+                                        },
+                                        BackgroundColor(PAGE_HIGHLIGHT.with_alpha(0.76)),
+                                        Pickable::IGNORE,
+                                    ))
+                                    .with_children(|lbl| {
+                                        lbl.spawn(body_text(&door.name, 10.5, INK_DARK));
+                                    });
+                                }
                             })
                             .observe(on_local_door_pin_click);
                     }
@@ -1894,17 +2325,11 @@ fn draw_bsa_map_viewport(
                     for (idx, pin) in snap.markers.iter().enumerate() {
                         let ru = remap_u(pin.u);
                         let rv = remap_v(pin.v);
-                        if !(0.0..=1.0).contains(&ru) || !(0.0..=1.0).contains(&rv) {
-                            continue;
-                        }
+
                         let icon_path =
                             map_marker_icon_path_for_tnam(pin.kind, &pin.name, pin.discovered);
                         let form = snap.marker_forms.get(idx).copied().flatten();
-                        let is_quest_target = if !snap.quest_target_refs.is_empty() {
-                            form.is_some_and(|f| snap.quest_target_refs.contains(&f))
-                        } else {
-                            marker_matches_quest(&pin.name, active_quest)
-                        };
+                        let is_quest_target = form.is_some_and(|f| snap.quest_target_refs.contains(&f));
                         let left_pct = (ru * 100.0).clamp(2.0, 96.0);
                         let top_pct = (rv * 100.0).clamp(3.0, 94.0);
 
@@ -1927,6 +2352,7 @@ fn draw_bsa_map_viewport(
                                         justify_content: JustifyContent::Center,
                                         ..default()
                                     },
+                                    super::map_context::Anchor(pin.u, pin.v, false),
                                     FastTravelPinButton {
                                         name: pin.name.clone(),
                                         u: pin.u,
@@ -1984,6 +2410,7 @@ fn draw_bsa_map_viewport(
                                         ),
                                         ..default()
                                     },
+                                    super::map_context::Anchor(pin.u, pin.v, false),
                                     UndiscoveredPinButton {
                                         name: pin.name.clone(),
                                     },
@@ -2025,6 +2452,58 @@ fn draw_bsa_map_viewport(
                     }
                 }
 
+                // Render independent evaluated quest target pins (`QSTA`) that were not already
+                // attached to a location map marker (covers moving actors & door routes, B136).
+                // World and local projections stay independent so a local cache never hides a world pin.
+                for qpin in &snap.quest_target_pins {
+                    let (raw_u, raw_v) = if is_local {
+                        let (Some(lu), Some(lv)) = (qpin.local_u, qpin.local_v) else {
+                            continue;
+                        };
+                        (lu, lv)
+                    } else {
+                        (qpin.u, qpin.v)
+                    };
+                    let already_on_marker = !is_local
+                        && snap.marker_forms.iter().flatten().any(|&f| {
+                            f == qpin.target.0 || qpin.door.is_some_and(|d| f == d.0)
+                        });
+                    if already_on_marker {
+                        continue;
+                    }
+                    let ru = remap_u(raw_u);
+                    let rv = remap_v(raw_v);
+                    let left_pct = (ru * 100.0).clamp(2.0, 96.0);
+                    let top_pct = (rv * 100.0).clamp(3.0, 94.0);
+                    let flag_tex = if qpin.door.is_some() {
+                        paths::MAP_FLAG_GREEN
+                    } else {
+                        paths::MAP_FLAG_RED
+                    };
+                    canvas
+                        .spawn((
+                            super::map_context::Anchor(raw_u, raw_v, false),
+                            Node {
+                                position_type: PositionType::Absolute,
+                                left: Val::Percent(left_pct),
+                                top: Val::Percent(top_pct),
+                                width: Val::Px(16.0),
+                                height: Val::Px(28.0),
+                                margin: UiRect::new(
+                                    Val::Px(-8.0),
+                                    Val::Auto,
+                                    Val::Px(-28.0),
+                                    Val::Auto,
+                                ),
+                                ..default()
+                            },
+                            Pickable::IGNORE,
+                        ))
+                        .with_children(|flag| {
+                            spawn_bsa_bg_or_load(flag, bsa, flag_tex, Color::WHITE);
+                        });
+                }
+
                 // Player arrow icon (`world_map_arrow_icon.dds`), enlarged and remapped into crop.
                 let pu = if is_local {
                     (remap_u(snap.local_player_u) * 100.0).clamp(2.0, 98.0)
@@ -2038,6 +2517,11 @@ fn draw_bsa_map_viewport(
                 };
                 canvas
                     .spawn((
+                        if is_local {
+                            super::map_context::Anchor(snap.local_player_u, snap.local_player_v, true)
+                        } else {
+                            super::map_context::Anchor(snap.player_u, snap.player_v, true)
+                        },
                         Node {
                             position_type: PositionType::Absolute,
                             left: Val::Percent(pu),
@@ -2129,7 +2613,10 @@ fn draw_bsa_map_viewport(
                             })
                             .observe(on_map_zoom_click);
                         }
-                        bar.spawn(body_text(right_label, 11.0, INK_DARK));
+                        bar.spawn((
+                            super::map_context::Zoom::new(&right_label, zoom_pct),
+                            body_text(right_label, 11.0, INK_DARK),
+                        ));
                     });
             });
 
@@ -2159,7 +2646,7 @@ fn draw_bsa_map_viewport(
                 },
                 Pickable::IGNORE,
             ))
-            .with_children(|b| spawn_bsa_bg_or_load(b, bsa, paths::MAP_BORDER_BOTTOM, Color::WHITE));
+            .insert(BackgroundColor(PAGE_HIGHLIGHT));
         frame
             .spawn((
                 Node {
@@ -2354,11 +2841,17 @@ fn draw_bsa_quest_spread(
                     const VISIBLE: usize = 7;
                     let clamped = state.quest_selected.min(filtered.len() - 1);
                     let start = clamped.saturating_sub(VISIBLE - 1);
-                    for (idx, q) in filtered.iter().enumerate().skip(start).take(VISIBLE) {
+                    for (idx, q) in filtered.iter().enumerate() {
                         let is_sel = idx == clamped;
-                        let icon_path = quest_fallback_icon_path(&q.title);
+                        let icon_path = snap
+                            .quest_icons
+                            .get(&q.id)
+                            .map(String::as_str)
+                            .unwrap_or("textures\\menus\\icons\\quest\\icon_miscellaneous.dds");
                         left.spawn((
+                            super::list_window::QuestIndex(idx),
                             Node {
+                                display: if (start..start + VISIBLE).contains(&idx) { Display::Flex } else { Display::None },
                                 width: Val::Percent(100.0),
                                 min_height: Val::Px(46.0),
                                 position_type: PositionType::Relative,
@@ -2372,14 +2865,14 @@ fn draw_bsa_quest_spread(
                             Pickable::default(),
                         ))
                         .with_children(|row| {
-                            if is_sel {
-                                spawn_bsa_bg_or_load(
-                                    row,
-                                    bsa,
-                                    paths::SHARED_PAPER_SELECTOR,
-                                    Color::WHITE.with_alpha(0.9),
-                                );
-                            }
+                            row.spawn((super::list_window::Selector(idx), Node {
+                                position_type: PositionType::Absolute,
+                                width: percent(100), height: percent(100),
+                                display: if is_sel { Display::Flex } else { Display::None },
+                                ..default()
+                            }, Pickable::IGNORE)).with_children(|p| {
+                                spawn_bsa_bg_or_load(p, bsa, paths::SHARED_PAPER_SELECTOR, Color::WHITE.with_alpha(0.9));
+                            });
                             spawn_bsa_img_or_load(
                                 row,
                                 bsa,
@@ -2467,41 +2960,13 @@ fn draw_bsa_quest_spread(
 
                 // Show full quest chronicle (all completed stages) on the right page.
                 if sub_tab != JournalSubTab::ActiveQuest {
-                    if let Some(q) = filtered
-                        .get(state.quest_selected.min(filtered.len().saturating_sub(1)))
-                    {
-                        spawn_quest_title_banner(right, kit, bsa, q, &snap.date_time);
-                        if q.history.is_empty() {
-                            let body = if q.log_text.trim().is_empty() {
-                                "No additional journal notes recorded for this stage."
-                            } else {
-                                q.log_text.as_str()
-                            };
-                            right.spawn(body_text(body, 14.5, INK_BODY));
-                        } else {
-                            for (i, (st_num, text)) in q.history.iter().take(6).enumerate() {
-                                if i > 0 {
-                                    spawn_rule(right);
-                                }
-                                right.spawn(body_text(
-                                    format!("Stage {st_num}"),
-                                    11.0,
-                                    INK_MUTED,
-                                ));
-                                right.spawn(body_text(
-                                    text,
-                                    if i == 0 { 14.0 } else { 12.5 },
-                                    if i == 0 { INK_DARK } else { INK_BODY },
-                                ));
-                            }
-                        }
-                    }
+                    super::list_window::chronicle(right, &filtered, false, &snap.date_time, bsa);
                 }
             });
     });
 }
 
-/// Real quest icon + title banner (`ref_19.jpg`: `"Two Sides of the Coin"` + date).
+/// Real quest icon from `QUST.ICON` (neutral fallback when absent) + title banner.
 fn spawn_quest_title_banner(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
@@ -2509,7 +2974,7 @@ fn spawn_quest_title_banner(
     q: &QuestRow,
     date_time: &str,
 ) {
-    let icon_path = quest_fallback_icon_path(&q.title);
+    let icon_path = "textures\\menus\\icons\\quest\\icon_miscellaneous.dds";
     p.spawn((
         Node {
             min_height: Val::Px(56.0),
@@ -2865,7 +3330,7 @@ pub fn draw(
                             });
                     }
 
-                    for pin in &snap.markers {
+                    for pin in map_markers_for_view(snap.in_interior, map_mode == MapMode::Local, &snap.markers) {
                         canvas.spawn((
                             Node {
                                 position_type: PositionType::Absolute,
@@ -2918,10 +3383,10 @@ pub fn draw(
                         .with_children(|b| {
                             let scope = if snap.in_interior && map_mode == MapMode::Local {
                                 "Interior"
-                            } else if snap.is_shivering_isles {
-                                "Shivering Isles"
                             } else {
-                                "Cyrodiil"
+                                snap.world_map_name
+                                    .as_deref()
+                                    .unwrap_or(snap.location_name.as_str())
                             };
                             b.spawn(body_text(
                                 format!(
@@ -2975,5 +3440,18 @@ mod w16_desktop_tests {
         assert!((v - 0.5).abs() < 1e-4);
         let (left, top, w, h) = crop.bg_rect_pct();
         assert!(left < 0.0 && top < 0.0 && w > 100.0 && h > w);
+    }
+}
+
+#[test]
+fn t130_local_fit_and_pan_reach_both_edges() {
+    let mut state = OblivionMenuState::default();
+    apply_map_zoom_step(&mut state, true, 0.1);
+    assert!(state.local_map_zoom < 0.6);
+    state.local_map_zoom = 4.;
+    for (start, delta, expected) in [(0., -10000., 0.75), (1., 10000., 0.)] {
+        apply_map_pan_delta_in_viewport(&mut state, true, delta, delta, 800., 600.);
+        let crop = LocalMapCrop::with_view(start, start, 4., state.local_map_pan);
+        assert_eq!([crop.crop_u0, crop.crop_v0], [expected; 2]);
     }
 }

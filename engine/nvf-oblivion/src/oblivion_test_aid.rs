@@ -110,6 +110,17 @@ struct LoanedLockpick;
 #[derive(Resource)]
 struct CaptureLight(Entity);
 
+/// [design] Display-unit brightness for the opt-in capture fill light, matching
+/// `nvforever::lights::lumens(brightness, sky::light_unit())`.
+pub(crate) const CAPTURE_FILL_BRIGHTNESS: f32 = 0.45;
+
+/// Converts display-unit fill brightness into Bevy point-light lumens at the default
+/// camera exposure (`4 * PI^2 * brightness / exposure`), matching `nvforever::lights::lumens`.
+pub(crate) fn fill_light_intensity(brightness: f32) -> f32 {
+    4.0 * std::f32::consts::PI * std::f32::consts::PI * brightness
+        / bevy::camera::Exposure::default().exposure()
+}
+
 fn close_capture(world: &mut World, screen: String) {
     if let Some(mut preview) = world.get_resource_mut::<ClassPreview>() {
         preview.0 = None;
@@ -187,7 +198,7 @@ pub(crate) fn dispatch_capture(world: &mut World, step: Capture) {
                     poses.split(';').any(|pose| pose == format!("{:.0}:{:.0}:{:.0}", at[0], at[1], at[2]))
                 }) {
                     let entity = world.spawn((PointLight {
-                        intensity: 18000.0 / bevy::camera::Exposure::default().exposure(),
+                        intensity: fill_light_intensity(CAPTURE_FILL_BRIGHTNESS),
                         range: 480.0, ..default()
                     }, Transform::from_translation(nvf_play::space::to_bevy(at)))).id();
                     world.insert_resource(CaptureLight(entity));
@@ -322,7 +333,7 @@ fn setup_obl_desktop_ui_aid(app: &mut App) {
                 | "active_effects"
                 | "spell_buy"
                 | "training"
-                | "race_only" | "birthsign" | "class" | "sewer_review" | "long_toast"
+                | "race_only" | "birthsign" | "class" | "long_toast"
                 | "main_menu"
         );
         if handled || shared_selector(&key) {
@@ -457,13 +468,12 @@ fn run_obl_desktop_ui_aid(
                     });
                 }
             }
-            "race_only" | "birthsign" | "class" | "sewer_review" => {
+            "race_only" | "birthsign" | "class" => {
                 use fnv_game::oblivion_chargen::OblivionMenuKind;
                 if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
                     let kind = match screen.as_str() {
                         "birthsign" => OblivionMenuKind::BirthsignMenu,
                         "class" => OblivionMenuKind::ClassMenu,
-                        "sewer_review" => OblivionMenuKind::SewerExitReview,
                         _ => OblivionMenuKind::RaceMenu,
                     };
                     let _ = fnv_game::oblivion_chargen::enqueue_oblivion_menu(&mut rt.game, kind);
@@ -603,5 +613,23 @@ mod tests {
                 .next(),
             Some(OpenOblivionSubmenu::Alchemy { .. })
         ));
+    }
+
+    #[test]
+    fn capture_fill_light_uses_engine_lumens_scale() {
+        use super::{fill_light_intensity, CAPTURE_FILL_BRIGHTNESS};
+        let exp = bevy::camera::Exposure::default().exposure();
+        let expected = 4.0 * std::f32::consts::PI * std::f32::consts::PI * CAPTURE_FILL_BRIGHTNESS / exp;
+        let got = fill_light_intensity(CAPTURE_FILL_BRIGHTNESS);
+        assert!(
+            (got - expected).abs() < 1e-4,
+            "expected {expected}, got {got} (effective brightness = {})",
+            got * exp / (4.0 * std::f32::consts::PI * std::f32::consts::PI)
+        );
+        let eff_brightness = got * exp / (4.0 * std::f32::consts::PI * std::f32::consts::PI);
+        assert!(
+            eff_brightness > 0.1 && eff_brightness < 2.0,
+            "capture fill brightness must stay gentle, got {eff_brightness}"
+        );
     }
 }

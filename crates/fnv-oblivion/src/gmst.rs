@@ -70,7 +70,7 @@ impl GmstValue {
     }
 }
 
-/// Static representation used in [`CANONICAL_OBLIVION_GMSTS`].
+/// Static representation used in [`ENGINE_GMST_DEFAULTS`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum StaticGmstValue {
     Float(f32),
@@ -88,378 +88,235 @@ impl StaticGmstValue {
     }
 }
 
-/// Canonical 2006 *The Elder Scrolls IV: Oblivion* gameplay-critical GMST defaults.
-///
-/// Covers Combat, Fatigue, Movement/Jumping/Falling, Armor & Wear/Repair, Magic,
-/// Spellmaking, Enchanting, Alchemy, Stealth (all 17 detection GMSTs + sneak attack
-/// & pickpocket), Barter/Haggle, Persuasion/Disposition/Bribe, Crime/Bounty/Jail,
-/// Lockpicking, Training, and Leveling/Skills/Derived Stats.
-///
-/// Sources: `[documented: UESP CS Category:Settings]` and `[observed: Oblivion.esm GMST]`.
-pub const CANONICAL_OBLIVION_GMSTS: &[(&str, StaticGmstValue)] = &[
-    // ---- Combat & Weapon Damage ----
-    ("fDamageWeaponMult", StaticGmstValue::Float(0.5)),
-    ("fDamageStrengthBase", StaticGmstValue::Float(0.75)),
-    ("fDamageStrengthMult", StaticGmstValue::Float(0.5)),
-    ("fDamageSkillBase", StaticGmstValue::Float(0.2)),
-    ("fDamageSkillMult", StaticGmstValue::Float(1.5)),
-    ("fDamageWeaponConditionBase", StaticGmstValue::Float(0.5)),
-    ("fDamageWeaponConditionMult", StaticGmstValue::Float(0.5)),
-    ("fDamagePowerAttackBonus", StaticGmstValue::Float(2.5)),
-    ("fDamagePowerAttackStandBonus", StaticGmstValue::Float(3.0)),
-    ("fDamagePowerAttackSideBonus", StaticGmstValue::Float(2.5)),
-    ("fDamagePowerAttackBackBonus", StaticGmstValue::Float(2.5)),
-    ("fDamagePowerAttackForwardBonus", StaticGmstValue::Float(2.5)),
-    ("fHandHealthMin", StaticGmstValue::Float(1.0)),
-    ("fHandHealthMax", StaticGmstValue::Float(15.0)),
-    ("fHandDamageStrengthBase", StaticGmstValue::Float(0.0)),
-    ("fHandDamageStrengthMult", StaticGmstValue::Float(0.75)),
-    ("fHandDamageSkillBase", StaticGmstValue::Float(0.0)),
-    ("fHandDamageSkillMult", StaticGmstValue::Float(1.0)),
-    ("fHandFatigueDamageBase", StaticGmstValue::Float(1.0)),
-    ("fHandFatigueDamageMult", StaticGmstValue::Float(0.5)),
-    ("fHandReachMult", StaticGmstValue::Float(0.6)),
-    ("fBlockMax", StaticGmstValue::Float(0.75)),
-    ("fBlockAmountWeaponMult", StaticGmstValue::Float(0.5)),
-    ("fBlockAmountHandToHandMult", StaticGmstValue::Float(0.25)),
-    ("fBlockScoreNoShieldMult", StaticGmstValue::Float(0.5)),
-    ("fBlockSkillBase", StaticGmstValue::Float(0.0)),
-    ("fBlockSkillMult", StaticGmstValue::Float(1.0)),
-    ("iPerkBlockStaggerChance", StaticGmstValue::Int(25)),
-    ("iPerkBlockDisarmChance", StaticGmstValue::Int(5)),
-    ("iPerkHandToHandBlockRecoilChance", StaticGmstValue::Int(25)),
-    ("iPerkMarksmanKnockdownChance", StaticGmstValue::Int(5)),
-    ("fKnockdownChance", StaticGmstValue::Float(0.30)),
-    ("fKnockbackAgilBase", StaticGmstValue::Float(1.0)),
-    ("fKnockbackAgilMult", StaticGmstValue::Float(-0.008)),
-    ("fKnockbackDamageBase", StaticGmstValue::Float(50.0)),
-    ("fKnockbackDamageMult", StaticGmstValue::Float(10.0)),
-    ("fKnockbackForceMax", StaticGmstValue::Float(512.0)),
-    ("fKnockbackTime", StaticGmstValue::Float(1.0)),
-    ("fDifficultyDamageMultiplier", StaticGmstValue::Float(5.0)),
-    ("fDifficultyDefaultValue", StaticGmstValue::Float(0.0)),
-    ("fDifficultyMinValue", StaticGmstValue::Float(-1.0)),
-    ("fDifficultyMaxValue", StaticGmstValue::Float(1.0)),
-    ("fCombatHitConeAngle", StaticGmstValue::Float(35.0)),
-    ("fCreatureCalcDamage", StaticGmstValue::Float(1.0)),
-    // ---- Fatigue ----
-    ("fFatigueBase", StaticGmstValue::Float(1.0)),
-    ("fFatigueMult", StaticGmstValue::Float(0.5)),
-    ("fFatigueReturnBase", StaticGmstValue::Float(10.0)),
-    ("fFatigueReturnMult", StaticGmstValue::Float(0.0)),
-    ("fFatigueRunBase", StaticGmstValue::Float(8.0)),
-    ("fFatigueRunMult", StaticGmstValue::Float(0.0)),
-    ("fFatigueJumpBase", StaticGmstValue::Float(30.0)),
-    ("fFatigueJumpMult", StaticGmstValue::Float(0.0)),
-    ("fPerkJumpFatigueExpertMult", StaticGmstValue::Float(0.5)),
-    ("fFatigueCastBase", StaticGmstValue::Float(1.0)),
-    ("fFatigueCastMult", StaticGmstValue::Float(0.0)),
-    ("fFatigueAttackWeaponBase", StaticGmstValue::Float(7.0)),
-    ("fFatigueAttackWeaponMult", StaticGmstValue::Float(0.1)),
-    ("fPowerAttackFatiguePenalty", StaticGmstValue::Float(5.0)),
-    ("fFatigueBlockBase", StaticGmstValue::Float(0.0)),
-    ("fFatigueBlockMult", StaticGmstValue::Float(1.0)),
-    ("fFatigueBlockSkillBase", StaticGmstValue::Float(20.0)),
-    ("fFatigueBlockSkillMult", StaticGmstValue::Float(0.0)),
-    ("fMarksmanFatigueBurnPerSecond", StaticGmstValue::Float(15.0)),
-    ("fMarksmanFatigueBurnPerShot", StaticGmstValue::Float(5.0)),
-    ("iMarksmanFatigueBurnPerSecondSkill", StaticGmstValue::Int(20)),
-    ("fPerkAthleticsNoviceFatigueMult", StaticGmstValue::Float(1.0)),
-    ("fPerkAthleticsApprenticeFatigueMult", StaticGmstValue::Float(0.75)),
-    // Vanilla TES4 CS spelling omits the 'r' in Journeyman.
-    ("fPerkAthleticsJouneymanFatigueMult", StaticGmstValue::Float(0.50)),
-    ("fPerkAthleticsExpertFatigueMult", StaticGmstValue::Float(0.25)),
-    ("fPerkAthleticsMasterFatigueMult", StaticGmstValue::Float(0.0)),
-    // ---- Movement, Encumbrance, Jumping & Falling ----
-    ("fMoveCharWalkMin", StaticGmstValue::Float(90.0)),
-    ("fMoveCharWalkMax", StaticGmstValue::Float(130.0)),
-    ("fMoveCreatureWalkMin", StaticGmstValue::Float(5.0)),
-    ("fMoveCreatureWalkMax", StaticGmstValue::Float(300.0)),
-    ("fMoveEncumEffect", StaticGmstValue::Float(0.4)),
-    ("fMoveEncumEffectNoWea", StaticGmstValue::Float(0.3)),
-    ("fMoveWeightMin", StaticGmstValue::Float(0.0)),
-    ("fMoveWeightMax", StaticGmstValue::Float(150.0)),
-    ("fMoveNoWeaponMult", StaticGmstValue::Float(1.1)),
-    ("fMoveRunMult", StaticGmstValue::Float(3.0)),
-    ("fMoveRunAthleticsMult", StaticGmstValue::Float(1.0)),
-    ("fMoveSneakMult", StaticGmstValue::Float(0.6)),
-    ("fMoveSwimWalkBase", StaticGmstValue::Float(0.5)),
-    ("fMoveSwimWalkAthleticsMult", StaticGmstValue::Float(0.02)),
-    ("fMoveSwimRunBase", StaticGmstValue::Float(0.5)),
-    ("fMoveSwimRunAthleticsMult", StaticGmstValue::Float(0.1)),
-    ("fMoveMinFlySpeed", StaticGmstValue::Float(5.0)),
-    ("fMoveMaxFlySpeed", StaticGmstValue::Float(300.0)),
-    ("fPerkHeavyArmorExpertSpeedMult", StaticGmstValue::Float(0.5)),
-    ("fPerkHeavyArmorMasterSpeedMult", StaticGmstValue::Float(0.0)),
-    ("fPerkHeavyArmorSinkGravityMult", StaticGmstValue::Float(15.0)),
-    ("fPerkLightArmorExpertSpeedMult", StaticGmstValue::Float(0.0)),
-    ("fArmorWeightLightMaxMod", StaticGmstValue::Float(0.6)),
-    ("fActorStrengthEncumbranceMult", StaticGmstValue::Float(5.0)),
-    ("fJumpHeightMin", StaticGmstValue::Float(64.0)),
-    ("fJumpHeightMax", StaticGmstValue::Float(164.0)),
-    ("fJumpMoveBase", StaticGmstValue::Float(0.0)),
-    ("fJumpMoveMult", StaticGmstValue::Float(0.3)),
-    ("fJumpFallTimeMin", StaticGmstValue::Float(0.2)),
-    ("fJumpFallTimeBase", StaticGmstValue::Float(0.0)),
-    ("fJumpFallTimeMult", StaticGmstValue::Float(80.0)),
-    ("fJumpFallVelocityMin", StaticGmstValue::Float(600.0)),
-    ("fJumpFallSkillBase", StaticGmstValue::Float(1.25)),
-    ("fJumpFallSkillMult", StaticGmstValue::Float(-0.01)),
-    // ---- Armor Rating, Wear & Repair ----
-    ("fMaxArmorRating", StaticGmstValue::Float(85.0)),
-    ("fArmorRatingMax", StaticGmstValue::Float(1.0)),
-    ("fArmorRatingBase", StaticGmstValue::Float(0.35)),
-    ("fArmorRatingConditionBase", StaticGmstValue::Float(0.0)),
-    ("fArmorRatingConditionMult", StaticGmstValue::Float(1.0)),
-    ("fDamageToWeaponPercentage", StaticGmstValue::Float(0.06)),
-    ("fDamageToArmorPercentage", StaticGmstValue::Float(9.0)),
-    ("fRepairArmorerBase", StaticGmstValue::Float(1.0)),
-    ("fRepairArmorerMult", StaticGmstValue::Float(1.0)),
-    ("fRepairStrengthMult", StaticGmstValue::Float(0.1)),
-    ("fRepairSkillBreakBase", StaticGmstValue::Float(30.0)),
-    ("fRepairSkillBreakMult", StaticGmstValue::Float(-0.2)),
-    ("fPerkLightArmorMasterRatingMult", StaticGmstValue::Float(1.5)),
-    ("fPerkLightArmorNoviceDamageMult", StaticGmstValue::Float(1.5)),
-    ("fPerkLightArmorJourneymanDamageMult", StaticGmstValue::Float(0.5)),
-    ("fPerkHeavyArmorNoviceDamageMult", StaticGmstValue::Float(1.5)),
-    ("fPerkHeavyArmorJourneymanDamageMult", StaticGmstValue::Float(0.5)),
-    // ---- Magic, Spellmaking, Enchanting & Vampirism Sun Damage ----
-    ("fMagicCostScale", StaticGmstValue::Float(1.28)),
-    ("fMagicDurMagBaseCostMult", StaticGmstValue::Float(0.1)),
-    ("fMagicAreaBaseCostMult", StaticGmstValue::Float(0.15)),
-    ("fMagicRangeTargetCostMult", StaticGmstValue::Float(1.5)),
-    ("fMagicUnitsPerFoot", StaticGmstValue::Float(22.0)),
-    ("fMagicCasterSkillCostBase", StaticGmstValue::Float(0.2)),
-    ("fMagicCasterSkillCostMult", StaticGmstValue::Float(1.2)),
-    ("fMagicSpellLevelApprenticeMin", StaticGmstValue::Float(25.5)),
-    ("fMagicSpellLevelJourneymanMin", StaticGmstValue::Float(62.5)),
-    ("fMagicSpellLevelExpertMin", StaticGmstValue::Float(149.5)),
-    ("fMagicSpellLevelMasterMin", StaticGmstValue::Float(399.5)),
-    ("fMagicArmorPenaltyMin", StaticGmstValue::Float(0.05)),
-    ("fMagicArmorPenaltyMax", StaticGmstValue::Float(0.30)),
-    ("fMagicLevelMagnitudeMult", StaticGmstValue::Float(0.25)),
-    ("iMagnitudeLevelAffectsAll", StaticGmstValue::Int(25)),
-    ("fMagicDispelMagnitudeMult", StaticGmstValue::Float(5.0)),
-    ("fSpellmakingGoldMult", StaticGmstValue::Float(3.0)),
-    ("fRechargeGoldMult", StaticGmstValue::Float(1.0)),
-    ("fMagicCEEnchantMagOffset", StaticGmstValue::Float(5.0)),
-    ("fMagicDefaultCEEnchantFactor", StaticGmstValue::Float(1.0)),
-    ("fMagicDefaultCEBarterFactor", StaticGmstValue::Float(1.0)),
-    ("fEnchantmentPointsMult", StaticGmstValue::Float(0.4)),
-    ("fEnchantmentGoldMult", StaticGmstValue::Float(10.0)),
-    ("fEnchantPettyLimit", StaticGmstValue::Float(15.0)),
-    ("fEnchantLesserLimit", StaticGmstValue::Float(25.0)),
-    ("fEnchantCommonLimit", StaticGmstValue::Float(40.0)),
-    ("fEnchantGreaterLimit", StaticGmstValue::Float(60.0)),
-    ("fEnchantGrandLimit", StaticGmstValue::Float(85.0)),
-    ("iSoulLevelValuePetty", StaticGmstValue::Int(150)),
-    ("iSoulLevelValueLesser", StaticGmstValue::Int(300)),
-    ("iSoulLevelValueCommon", StaticGmstValue::Int(800)),
-    ("iSoulLevelValueGreater", StaticGmstValue::Int(1200)),
-    ("iSoulLevelValueGrand", StaticGmstValue::Int(1600)),
-    ("fMagickaReturnBase", StaticGmstValue::Float(0.75)),
-    ("fMagickaReturnMult", StaticGmstValue::Float(0.02)),
-    ("fPCBaseMagickaMult", StaticGmstValue::Float(1.0)),
-    ("fNPCBaseMagickaMult", StaticGmstValue::Float(1.5)),
-    ("fMagicSunDamageBaseDamage", StaticGmstValue::Float(1.0)),
-    ("fMagicSunDamageSunHiddenScale", StaticGmstValue::Float(0.2)),
-    ("fMagicSunDamageWaterScale", StaticGmstValue::Float(0.2)),
-    ("fMagicDiseaseTransferBase", StaticGmstValue::Float(0.0)),
-    ("fMagicDiseaseTransferMult", StaticGmstValue::Float(0.15)),
-    ("fMagicFatigueDrainBase", StaticGmstValue::Float(1.0)),
-    ("fMagicFatigueDrainMult", StaticGmstValue::Float(0.0)),
-    // ---- Alchemy ----
-    ("fPotionGoldValueMult", StaticGmstValue::Float(0.45)),
-    ("fPotionMortPestleMult", StaticGmstValue::Float(0.25)),
-    ("fPotionT1AleDurMult", StaticGmstValue::Float(-0.02)),
-    ("fPotionT1AleMagMult", StaticGmstValue::Float(-0.02)),
-    ("fPotionT1CalDurMult", StaticGmstValue::Float(0.01)),
-    ("fPotionT1RetDurMult", StaticGmstValue::Float(0.01)),
-    ("fPotionT2AleDurMult", StaticGmstValue::Float(-0.02)),
-    ("fPotionT3AleMagMult", StaticGmstValue::Float(-0.02)),
-    ("iMagicMaxPotionsNovice", StaticGmstValue::Int(4)),
-    ("iMagicMaxPotionsApprentice", StaticGmstValue::Int(4)),
-    ("iMagicMaxPotionsJourneyman", StaticGmstValue::Int(4)),
-    ("iMagicMaxPotionsExpert", StaticGmstValue::Int(4)),
-    ("iMagicMaxPotionsMaster", StaticGmstValue::Int(4)),
-    ("iAllowAlchemyDuringCombat", StaticGmstValue::Int(0)),
-    ("fWortcraftFatigueMag", StaticGmstValue::Float(5.0)),
-    ("fWortcraftChanceIntDenom", StaticGmstValue::Float(0.0)),
-    ("fWortcraftChanceLuckDenom", StaticGmstValue::Float(0.0)),
-    // ---- Stealth (All 17 Detection GMSTs + Thresholds + Sneak Attacks + Pickpocket) ----
-    ("fSneakMaxDistance", StaticGmstValue::Float(1500.0)),
-    ("fSneakExteriorDistanceMult", StaticGmstValue::Float(2.0)),
-    ("fSneakBaseValue", StaticGmstValue::Float(-25.0)),
-    ("fSneakBootWeightBase", StaticGmstValue::Float(14.0)),
-    ("fSneakBootWeightMult", StaticGmstValue::Float(1.0)),
-    ("fSneakRunningMult", StaticGmstValue::Float(1.3)),
-    ("fSneakSoundsMult", StaticGmstValue::Float(1.6)),
-    ("fSneakSoundLosMult", StaticGmstValue::Float(1.0)),
-    ("fSneakTargetInCombatBonus", StaticGmstValue::Float(25.0)),
-    ("fSneakTargetAttackBonus", StaticGmstValue::Float(100.0)),
-    ("fSneakSleepBonus", StaticGmstValue::Float(-10.0)),
-    ("fSneakLightMult", StaticGmstValue::Float(1.4)),
-    ("fSneakSwimmingLightMult", StaticGmstValue::Float(0.5)),
-    ("fSneakSkillMult", StaticGmstValue::Float(0.5)),
-    ("fDetectionSneakLightMod", StaticGmstValue::Float(-5.0)),
-    ("fDetectionNightEyeBonus", StaticGmstValue::Float(3.0)),
-    ("fSpellCastingDetectionMod", StaticGmstValue::Float(20.0)),
-    ("fSneakUnseenMin", StaticGmstValue::Float(0.0)),
-    ("fSneakSeenMin", StaticGmstValue::Float(0.0)),
-    ("fSneakNoticedMin", StaticGmstValue::Float(-20.0)),
-    ("fSneakLostMin", StaticGmstValue::Float(-20.0)),
-    ("iAICombatMinDetection", StaticGmstValue::Int(-50)),
-    ("iSneakSkillUseDistance", StaticGmstValue::Int(1000)),
-    ("fPerkSneakAttackMeleeNoviceMult", StaticGmstValue::Float(4.0)),
-    ("fPerkSneakAttackMeleeApprenticeMult", StaticGmstValue::Float(6.0)),
-    ("fPerkSneakAttackMeleeJourneymanMult", StaticGmstValue::Float(6.0)),
-    ("fPerkSneakAttackMeleeExpertMult", StaticGmstValue::Float(6.0)),
-    ("fPerkSneakAttackMeleeMasterMult", StaticGmstValue::Float(6.0)),
-    ("fPerkSneakAttackMarksmanNoviceMult", StaticGmstValue::Float(2.0)),
-    ("fPerkSneakAttackMarksmanApprenticeMult", StaticGmstValue::Float(3.0)),
-    ("fPerkSneakAttackMarksmanJourneymanMult", StaticGmstValue::Float(3.0)),
-    ("fPerkSneakAttackMarksmanExpertMult", StaticGmstValue::Float(3.0)),
-    ("fPerkSneakAttackMarksmanMasterMult", StaticGmstValue::Float(3.0)),
-    ("fPickPocketMinChance", StaticGmstValue::Float(5.0)),
-    ("fPickPocketMaxChance", StaticGmstValue::Float(85.0)),
-    ("fPickPocketActorSkillBase", StaticGmstValue::Float(40.0)),
-    ("fPickPocketActorSkillMult", StaticGmstValue::Float(0.6)),
-    ("fPickPocketTargetSkillMult", StaticGmstValue::Float(-0.6)),
-    ("fPickPocketAmountMult", StaticGmstValue::Float(-0.1)),
-    // ---- Barter, Mercantile & Haggle ----
-    ("fBarterBuyBase", StaticGmstValue::Float(300.0)),
-    ("fBarterBuyMult", StaticGmstValue::Float(9.9)),
-    ("fBarterSellBase", StaticGmstValue::Float(-20.0)),
-    ("fBarterSellMult", StaticGmstValue::Float(5.0)),
-    ("fBarterDispBase", StaticGmstValue::Float(1.5)),
-    ("fBarterHaggleBase", StaticGmstValue::Float(0.55)),
-    ("fBarterHaggleCurve", StaticGmstValue::Float(1.0)),
-    ("fBarterHaggleDispMult", StaticGmstValue::Float(0.5)),
-    ("fBarterHaggleMax", StaticGmstValue::Float(40.0)),
-    ("iPerkExtraBarterGoldMaster", StaticGmstValue::Int(500)),
-    // Vanilla TES4 CS spelling omits the second 'i' in Responsibility.
-    ("iLowResponsiblityLevel", StaticGmstValue::Int(30)),
-    ("iMerchantRespawnDay1", StaticGmstValue::Int(0)),
-    ("iMerchantRespawnDay2", StaticGmstValue::Int(3)),
-    // ---- Persuasion, Disposition & Bribe ----
-    ("fBribeBase", StaticGmstValue::Float(2.0)),
-    ("fBribeMult", StaticGmstValue::Float(0.3)),
-    ("fBribeCostCurve", StaticGmstValue::Float(1.5)),
-    ("fBribeCurve", StaticGmstValue::Float(0.75)),
-    ("fBribeNPCLevelMult", StaticGmstValue::Float(0.1)),
-    ("fBribeScale", StaticGmstValue::Float(1.0)),
-    ("fBribeSpeechcraftMult", StaticGmstValue::Float(0.03)),
-    ("fPersuasionCurve", StaticGmstValue::Float(1.3)),
-    ("fPersuasionMod", StaticGmstValue::Float(0.3)),
-    ("fPersuasionReactionLove", StaticGmstValue::Float(100.0)),
-    ("fPersuasionReactionLike", StaticGmstValue::Float(50.0)),
-    ("fPersuasionReactionDislike", StaticGmstValue::Float(-50.0)),
-    ("fPersuasionReactionHate", StaticGmstValue::Float(-150.0)),
-    ("fPersuasionMaxDisposition", StaticGmstValue::Float(100.0)),
-    ("fPersuasionMinDisposition", StaticGmstValue::Float(0.0)),
-    ("fDispActorPerMult", StaticGmstValue::Float(1.5)),
-    ("fDispTargetPerMult", StaticGmstValue::Float(0.5)),
-    ("fDispTargetWeaponBase", StaticGmstValue::Float(-10.0)),
-    ("fDispTargetFameMult", StaticGmstValue::Float(0.3)),
-    ("fDispTargetInfamyMult", StaticGmstValue::Float(-0.5)),
-    ("fDispInfamyMax", StaticGmstValue::Float(20.0)),
-    ("fDispTargetFactionRankBase", StaticGmstValue::Float(1.0)),
-    // ---- Crime, Bounty & Jail ----
-    ("iCrimeGoldAttack", StaticGmstValue::Int(40)),
-    ("iCrimeGoldAttackMin", StaticGmstValue::Int(500)),
-    ("iCrimeGoldMurder", StaticGmstValue::Int(1000)),
-    ("iCrimeGoldPickpocket", StaticGmstValue::Int(25)),
-    ("iCrimeGoldStealHorse", StaticGmstValue::Int(250)),
-    // Vanilla TES4 CS spelling uses double 's'.
-    ("iCrimeGoldTresspass", StaticGmstValue::Int(5)),
-    ("iCrimeGoldJailBreak", StaticGmstValue::Int(50)),
-    ("fCrimeGoldSteal", StaticGmstValue::Float(0.5)),
-    ("fCrimeDispAttack", StaticGmstValue::Float(-10.0)),
-    ("fCrimeDispMurder", StaticGmstValue::Float(-50.0)),
-    ("fCrimeDispPersonal", StaticGmstValue::Float(2.0)),
-    ("fCrimeDispPickpocket", StaticGmstValue::Float(-25.0)),
-    ("fCrimeDispSteal", StaticGmstValue::Float(-0.5)),
-    ("fCrimeDispTresspass", StaticGmstValue::Float(-20.0)),
-    ("iCrimeDaysInPrisonMod", StaticGmstValue::Int(100)),
-    ("iCrimeAlarmRecDistance", StaticGmstValue::Int(4000)),
-    ("iNumberGuardsCrimeResponse", StaticGmstValue::Int(4)),
-    ("fCrimeAlarmRespMult", StaticGmstValue::Float(2.0)),
-    ("fAITrespassWarningTimer", StaticGmstValue::Float(30.0)),
-    ("fAIYieldBase", StaticGmstValue::Float(-20.0)),
-    // ---- Lockpicking ----
-    ("fLockPickAutoBase", StaticGmstValue::Float(45.0)),
-    ("fLockPickAutoDifficulty", StaticGmstValue::Float(-0.5)),
-    ("fLockPickAutoOffset", StaticGmstValue::Float(0.0)),
-    ("fLockPickQualityBase", StaticGmstValue::Float(1.0)),
-    ("fLockPickQualityMult", StaticGmstValue::Float(1.0)),
-    ("fLockPickBreakBase", StaticGmstValue::Float(0.0)),
-    ("fLockPickBreakMult", StaticGmstValue::Float(1.0)),
-    ("iLockLevelMaxVeryEasy", StaticGmstValue::Int(7)),
-    ("iLockLevelMaxEasy", StaticGmstValue::Int(20)),
-    ("iLockLevelMaxAverage", StaticGmstValue::Int(40)),
-    ("iLockLevelMaxHard", StaticGmstValue::Int(80)),
-    ("iLockLevelMaxVeryHard", StaticGmstValue::Int(99)),
-    // ---- Training, Leveling, Skills & World Respawn ----
-    ("iTrainingSkills", StaticGmstValue::Int(5)),
-    ("fTrainingCostMult", StaticGmstValue::Float(10.0)),
-    ("fSkillUseExp", StaticGmstValue::Float(1.5)),
-    ("fSkillUseFactor", StaticGmstValue::Float(0.35)),
-    ("fSkillUseMajorMult", StaticGmstValue::Float(0.75)),
-    ("fSkillUseMinorMult", StaticGmstValue::Float(1.25)),
-    ("fSkillUseSpecMult", StaticGmstValue::Float(0.75)),
-    ("fActorLuckSkillMult", StaticGmstValue::Float(0.4)),
-    // LuckModifier = iActorLuckSkillBase + fActorLuckSkillMult * Luck = -20 + 0.4 * Luck = 0.4 * (Luck - 50)
-    ("iActorLuckSkillBase", StaticGmstValue::Int(-20)),
-    ("iLevelUpSkillCount", StaticGmstValue::Int(10)),
-    ("iLevelUp01Mult", StaticGmstValue::Int(2)),
-    ("iLevelUp02Mult", StaticGmstValue::Int(2)),
-    ("iLevelUp03Mult", StaticGmstValue::Int(2)),
-    ("iLevelUp04Mult", StaticGmstValue::Int(2)),
-    ("iLevelUp05Mult", StaticGmstValue::Int(3)),
-    ("iLevelUp06Mult", StaticGmstValue::Int(3)),
-    ("iLevelUp07Mult", StaticGmstValue::Int(3)),
-    ("iLevelUp08Mult", StaticGmstValue::Int(4)),
-    ("iLevelUp09Mult", StaticGmstValue::Int(4)),
-    ("iLevelUp10Mult", StaticGmstValue::Int(5)),
-    ("iSkillApprenticeMin", StaticGmstValue::Int(25)),
-    ("iSkillJourneymanMin", StaticGmstValue::Int(50)),
-    ("iSkillExpertMin", StaticGmstValue::Int(75)),
-    ("iSkillMasterMin", StaticGmstValue::Int(100)),
-    ("fStatsHealthLevelMult", StaticGmstValue::Float(0.1)),
-    ("fStatsHealthStartMult", StaticGmstValue::Float(1.0)),
-    ("fPCBaseHealthMult", StaticGmstValue::Float(2.0)),
-    ("fNPCAttributeHealthMult", StaticGmstValue::Float(0.5)),
-    ("iNPCBasePerLevelHealthMult", StaticGmstValue::Int(4)),
-    ("fLowLevelNPCBaseHealthMult", StaticGmstValue::Float(0.4)),
-    ("iLowLevelNPCMaxLevel", StaticGmstValue::Int(4)),
-    ("iHoursToRespawnCell", StaticGmstValue::Int(72)),
-    ("iLevCreaLevelDifferenceMax", StaticGmstValue::Int(8)),
-    ("iLevItemLevelDifferenceMax", StaticGmstValue::Int(8)),
-];
-
-/// Case-insensitive lookup in [`CANONICAL_OBLIVION_GMSTS`].
-pub fn canonical_oblivion_default(name: &str) -> Option<GmstValue> {
-    CANONICAL_OBLIVION_GMSTS
-        .iter()
-        .find(|(k, _)| k.eq_ignore_ascii_case(name))
-        .map(|(_, v)| v.to_owned_value())
+/// Provenance classification for an engine-level GMST default when no loaded plugin
+/// supplies an explicit `GMST` record override.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GmstDefaultOrigin {
+    /// `[documented]` Published TES4 Construction Set / UESP engine-builtin default.
+    Documented,
+    /// `[design]` Engine-side neutral fallback contract when omitted by loaded plugins.
+    Design,
 }
 
-/// Layered Oblivion GMST table: explicit ESM/ESP/runtime overrides sit strictly on top
-/// of [`CANONICAL_OBLIVION_GMSTS`], guaranteeing Oblivion never falls back to FNV defaults.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+/// Individually tagged engine-level GMST default entry.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EngineGmstDefault {
+    pub name: &'static str,
+    pub value: StaticGmstValue,
+    pub origin: GmstDefaultOrigin,
+    pub rationale: &'static str,
+}
+
+/// Small, individually justified set of TES4 engine-builtin GMST defaults used ONLY
+/// when a loaded plugin omits the corresponding `GMST` record. Every other absent GMST
+/// resolves explicitly to [`GmstLookup::Missing`].
+pub const ENGINE_GMST_DEFAULTS: &[EngineGmstDefault] = &[
+    EngineGmstDefault {
+        name: "fDamageWeaponMult",
+        value: StaticGmstValue::Float(0.5),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fDamageWeaponMult engine default = 0.5]",
+    },
+    EngineGmstDefault {
+        name: "fDifficultyDamageMultiplier",
+        value: StaticGmstValue::Float(5.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fDifficultyDamageMultiplier engine default = 5.0]",
+    },
+    EngineGmstDefault {
+        name: "fMaxArmorRating",
+        value: StaticGmstValue::Float(85.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMaxArmorRating engine default = 85.0]",
+    },
+    EngineGmstDefault {
+        name: "fMagicCostScale",
+        value: StaticGmstValue::Float(1.28),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicCostScale engine default = 1.28]",
+    },
+    EngineGmstDefault {
+        name: "fMagicArmorPenaltyMin",
+        value: StaticGmstValue::Float(0.05),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicArmorPenaltyMin engine default = 0.05]",
+    },
+    EngineGmstDefault {
+        name: "fMagicArmorPenaltyMax",
+        value: StaticGmstValue::Float(0.30),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicArmorPenaltyMax engine default = 0.30]",
+    },
+    EngineGmstDefault {
+        name: "fMagicSunDamageBaseDamage",
+        value: StaticGmstValue::Float(1.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicSunDamageBaseDamage engine default = 1.0]",
+    },
+    EngineGmstDefault {
+        name: "fMagicSunDamageSunHiddenScale",
+        value: StaticGmstValue::Float(0.2),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicSunDamageSunHiddenScale engine default = 0.2]",
+    },
+    EngineGmstDefault {
+        name: "fMagicSunDamageWaterScale",
+        value: StaticGmstValue::Float(0.2),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fMagicSunDamageWaterScale engine default = 0.2]",
+    },
+    EngineGmstDefault {
+        name: "fActorLuckSkillMult",
+        value: StaticGmstValue::Float(0.4),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fActorLuckSkillMult engine default = 0.4]",
+    },
+    EngineGmstDefault {
+        name: "iActorLuckSkillBase",
+        value: StaticGmstValue::Int(-20),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS iActorLuckSkillBase engine default = -20]",
+    },
+    EngineGmstDefault {
+        name: "iTrainingSkills",
+        value: StaticGmstValue::Int(5),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS iTrainingSkills engine default = 5]",
+    },
+    EngineGmstDefault {
+        name: "fTrainingCostMult",
+        value: StaticGmstValue::Float(10.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fTrainingCostMult engine default = 10.0]",
+    },
+    EngineGmstDefault {
+        name: "iCrimeDaysInPrisonMod",
+        value: StaticGmstValue::Int(100),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS iCrimeDaysInPrisonMod engine default = 100]",
+    },
+    EngineGmstDefault {
+        name: "iHoursToRespawnCell",
+        value: StaticGmstValue::Int(72),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS iHoursToRespawnCell engine default = 72]",
+    },
+    EngineGmstDefault {
+        name: "fPotionGoldValueMult",
+        value: StaticGmstValue::Float(0.45),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fPotionGoldValueMult engine default = 0.45]",
+    },
+    EngineGmstDefault {
+        name: "iMagicMaxPotionsNovice",
+        value: StaticGmstValue::Int(4),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS iMagicMaxPotionsNovice engine default = 4]",
+    },
+    EngineGmstDefault {
+        name: "fRechargeGoldMult",
+        value: StaticGmstValue::Float(1.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fRechargeGoldMult engine default = 1.0]",
+    },
+    EngineGmstDefault {
+        name: "fSpellmakingGoldMult",
+        value: StaticGmstValue::Float(3.0),
+        origin: GmstDefaultOrigin::Documented,
+        rationale: "[documented: UESP CS fSpellmakingGoldMult engine default = 3.0]",
+    },
+];
+
+/// Explicit resolution outcome distinguishing loaded ESM/ESP winning overrides,
+/// tagged engine defaults, and genuinely missing GMSTs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum GmstLookup {
+    /// Resolved from a loaded plugin `GMST` record or runtime `SetGameSetting` override.
+    Loaded(GmstValue),
+    /// Resolved from a tagged engine-builtin default (not overridden by any loaded plugin).
+    EngineDefault {
+        value: GmstValue,
+        origin: GmstDefaultOrigin,
+        rationale: &'static str,
+    },
+    /// Neither present in loaded plugins nor defined as a tagged engine default.
+    Missing,
+}
+
+impl GmstLookup {
+    pub fn into_value(self) -> Option<GmstValue> {
+        match self {
+            Self::Loaded(v) | Self::EngineDefault { value: v, .. } => Some(v),
+            Self::Missing => None,
+        }
+    }
+
+    pub fn is_loaded(&self) -> bool {
+        matches!(self, Self::Loaded(_))
+    }
+
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+}
+
+/// Case-insensitive lookup returning an individually justified [`EngineGmstDefault`]
+/// entry from [`ENGINE_GMST_DEFAULTS`], or `None` for any GMST not in that set.
+pub fn engine_gmst_default(name: &str) -> Option<EngineGmstDefault> {
+    ENGINE_GMST_DEFAULTS
+        .iter()
+        .copied()
+        .find(|e| e.name.eq_ignore_ascii_case(name))
+}
+
+/// Case-insensitive lookup in [`ENGINE_GMST_DEFAULTS`].
+pub fn canonical_oblivion_default(name: &str) -> Option<GmstValue> {
+    engine_gmst_default(name).map(|e| e.value.to_owned_value())
+}
+
+const fn default_use_engine_defaults() -> bool {
+    true
+}
+
+/// Layered Oblivion GMST table separating loaded winning ESM/ESP overrides from
+/// individually tagged engine defaults and missing GMSTs, guaranteeing Oblivion
+/// never falls back to FNV defaults.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OblivionGmstTable {
-    /// Overrides keyed by ASCII-lowercased GMST Editor ID.
+    /// Overrides keyed by ASCII-lowercased GMST Editor ID (loaded from plugins/runtime).
     overrides: BTreeMap<String, GmstValue>,
+    /// When `false` (`OblivionGmstTable::empty` / `load_loaded_only_from_load_order`),
+    /// [`Self::get`] resolves strictly loaded overrides and returns `None` for missing GMSTs.
+    #[serde(default = "default_use_engine_defaults")]
+    use_engine_defaults: bool,
+}
+
+impl Default for OblivionGmstTable {
+    fn default() -> Self {
+        Self::canonical_defaults()
+    }
 }
 
 impl OblivionGmstTable {
-    /// Returns a table backed purely by canonical 2006 Oblivion GMST defaults.
-    pub fn canonical_defaults() -> Self {
-        Self { overrides: BTreeMap::new() }
+    /// Returns an empty table with NO loaded overrides and engine-default fallback disabled,
+    /// so every absent GMST reports `Missing` / `None` unless explicitly loaded.
+    pub fn empty() -> Self {
+        Self {
+            overrides: BTreeMap::new(),
+            use_engine_defaults: false,
+        }
     }
 
-    /// Layers explicit ESM/ESP/runtime overrides on top of canonical Oblivion defaults.
+    /// Returns a table backed by tagged `[documented]` TES4 engine defaults for any GMST
+    /// not explicitly overridden by loaded plugins.
+    pub fn canonical_defaults() -> Self {
+        Self {
+            overrides: BTreeMap::new(),
+            use_engine_defaults: true,
+        }
+    }
+
+    /// Layers explicit ESM/ESP/runtime overrides on top of tagged engine defaults.
     pub fn from_esm_overrides<I>(overrides: I) -> Self
     where
         I: IntoIterator<Item = (String, GmstValue)>,
@@ -469,6 +326,14 @@ impl OblivionGmstTable {
             table.set_override(name, value);
         }
         table
+    }
+
+    /// Loads strictly the winning `GMST` records present in a TES4 [`LoadOrder`]
+    /// with engine-default fallback disabled so missing GMSTs remain `None`.
+    pub fn load_loaded_only_from_load_order(lo: &LoadOrder<'_>) -> Option<Self> {
+        let mut table = Self::load_from_load_order(lo)?;
+        table.use_engine_defaults = false;
+        Some(table)
     }
 
     /// Loads winning `GMST` overrides directly from a TES4 [`LoadOrder`].
@@ -485,18 +350,27 @@ impl OblivionGmstTable {
             return None;
         }
 
-        let mut table = Self::canonical_defaults();
+        // Collect winning GMST definitions ordered strictly by ascending (plugin, ordinal)
+        // so a later plugin's GMST override always wins even when FormIDs differ.
+        const RECORD_DELETED_FLAG: u32 = 0x20;
+        let mut winners: Vec<(usize, usize, String, GmstValue)> = Vec::new();
         for defs in lo.index.values() {
             let Some(last) = defs.last() else { continue };
             let pi = last.plugin as usize;
+            let ord = last.ordinal as usize;
             let Some(recs) = lo.records.get(pi) else { continue };
-            let Some(&rec) = recs.get(last.ordinal as usize) else { continue };
-            if &rec.header.sig != b"GMST" {
+            let Some(&rec) = recs.get(ord) else { continue };
+            if &rec.header.sig != b"GMST" || (rec.header.flags & RECORD_DELETED_FLAG) != 0 {
                 continue;
             }
             if let Some((edid, val)) = decode_tes4_gmst_record(rec) {
-                table.set_override(edid, val);
+                winners.push((pi, ord, edid, val));
             }
+        }
+        winners.sort_by_key(|(pi, ord, _, _)| (*pi, *ord));
+        let mut table = Self::canonical_defaults();
+        for (_, _, edid, val) in winners {
+            table.set_override(edid, val);
         }
         Some(table)
     }
@@ -507,7 +381,7 @@ impl OblivionGmstTable {
         self.overrides.insert(key, value);
     }
 
-    /// Removes an override so lookups fall back to canonical Oblivion defaults.
+    /// Removes an override so lookups fall back to tagged engine defaults (if enabled) or `Missing`.
     pub fn clear_override(&mut self, name: &str) -> Option<GmstValue> {
         self.overrides.remove(&name.to_ascii_lowercase())
     }
@@ -517,23 +391,59 @@ impl OblivionGmstTable {
         self.overrides.contains_key(&name.to_ascii_lowercase())
     }
 
-    /// Number of active ESM/runtime overrides layered over canonical defaults.
+    /// Returns strictly the loaded plugin/runtime winning value (`None` if missing from plugins).
+    pub fn get_loaded(&self, name: &str) -> Option<&GmstValue> {
+        self.overrides.get(&name.to_ascii_lowercase())
+    }
+
+    /// Returns strictly a loaded float/numeric override (`None` if missing from plugins).
+    pub fn get_loaded_float(&self, name: &str) -> Option<f32> {
+        self.get_loaded(name)?.as_f32()
+    }
+
+    /// Returns strictly a loaded integer override (`None` if missing from plugins).
+    pub fn get_loaded_int(&self, name: &str) -> Option<i32> {
+        self.get_loaded(name)?.as_i32()
+    }
+
+    /// Returns strictly a loaded string override (`None` if missing from plugins).
+    pub fn get_loaded_str(&self, name: &str) -> Option<&str> {
+        self.get_loaded(name)?.as_str()
+    }
+
+    /// Explicit provenance-preserving lookup distinguishing loaded winning overrides,
+    /// tagged engine defaults (`[documented]`/`[design]`), and missing GMSTs.
+    pub fn lookup(&self, name: &str) -> GmstLookup {
+        let key = name.to_ascii_lowercase();
+        if let Some(v) = self.overrides.get(&key) {
+            return GmstLookup::Loaded(v.clone());
+        }
+        if self.use_engine_defaults {
+            if let Some(def) = engine_gmst_default(&key) {
+                return GmstLookup::EngineDefault {
+                    value: def.value.to_owned_value(),
+                    origin: def.origin,
+                    rationale: def.rationale,
+                };
+            }
+        }
+        GmstLookup::Missing
+    }
+
+    /// Number of active ESM/runtime overrides layered over tagged engine defaults.
     pub fn override_count(&self) -> usize {
         self.overrides.len()
     }
 
-    /// Number of canonical built-in Oblivion GMST defaults in this registry.
+    /// Number of individually justified built-in TES4 engine defaults in this registry.
     pub const fn default_count() -> usize {
-        CANONICAL_OBLIVION_GMSTS.len()
+        ENGINE_GMST_DEFAULTS.len()
     }
 
-    /// Resolves `name`: override first, then [`CANONICAL_OBLIVION_GMSTS`].
+    /// Resolves `name`: loaded override first, then tagged engine default (when enabled),
+    /// else `None` for missing GMSTs.
     pub fn get(&self, name: &str) -> Option<GmstValue> {
-        let key = name.to_ascii_lowercase();
-        if let Some(v) = self.overrides.get(&key) {
-            return Some(v.clone());
-        }
-        canonical_oblivion_default(&key)
+        self.lookup(name).into_value()
     }
 
     pub fn get_float(&self, name: &str) -> Option<f32> {

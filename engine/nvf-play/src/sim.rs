@@ -20,7 +20,7 @@ impl SimState {
         let mut forms = FormStore::build(lo, schema);
         let (files, applied) = fnv_game::stewie_inis::apply_modular_game_settings_to_forms(&mut forms);
         if files > 0 {
-            info!("stewie: applied {applied} GMST override(s) from {files} modular GameSettings INI file(s)");
+            crate::__nvf_fast_log_info!("stewie: applied {applied} GMST override(s) from {files} modular GameSettings INI file(s)");
         }
         let forms: &'static FormStore = Box::leak(Box::new(forms));
         crate::pipboy::labels::set(&forms.settings);
@@ -70,30 +70,32 @@ impl SimState {
     pub fn is_actor(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
         let placed = self.refs.get(id).map(|p| p.sig);
+        let placed_base = self.refs.get(id).and_then(|p| self.forms.sig(p.base));
         let created = id.is_dynamic().then(|| self.world.peek(id).and_then(|s| self.forms.sig(s.base))).flatten();
-        actor_ref(placed, created)
+        actor_ref(placed, placed_base.or(created))
     }
 
-    /// Whether a reference is a creature: a placed ACRE, or a reference created at run time
-    /// (PlaceAtMe, PlaceLeveledActorAtMe) of a CREA or LVLC base, read as [`SimState::is_actor`]
-    /// reads it. A created creature has no placement, so its record type alone told it
-    /// from an NPC and it was offered Talk (#3124).
+    /// Whether a reference is a creature: a placed ACRE, a placed TES4 REFR of a CREA/LVLC
+    /// base, or a reference created at run time (PlaceAtMe, PlaceLeveledActorAtMe) of a CREA
+    /// or LVLC base, read as [`SimState::is_actor`] reads it. A created creature has no
+    /// placement, so its record type alone told it from an NPC and it was offered Talk (#3124).
     pub fn is_creature(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
         let placed = self.refs.get(id).map(|p| p.sig);
+        let placed_base = self.refs.get(id).and_then(|p| self.forms.sig(p.base));
         let created = id.is_dynamic().then(|| self.world.peek(id).and_then(|s| self.forms.sig(s.base))).flatten();
-        creature_ref(placed, created)
+        creature_ref(placed, placed_base.or(created))
     }
 
     /// Whether a reference could pass [`SimState::is_actor`] now or later, whatever the
-    /// simulation does: a placed ACHR or ACRE (a placed reference's record type never
-    /// changes) or any id without a placement that is dynamic (a created reference's base
+    /// simulation does: a placed ACHR or ACRE (or a placed TES4 REFR of an actor/leveled
+    /// actor base), or any id without a placement that is dynamic (a created reference's base
     /// is read from the world, and the id may be given to another base). Everything
     /// `is_actor` accepts passes this; the reverse is not so, it is no substitute for it.
     pub fn may_be_actor(&self, form_id: u32) -> bool {
         let id = FormId(form_id);
         match self.refs.get(id) {
-            Some(p) => actor_ref(Some(p.sig), None),
+            Some(p) => actor_ref(Some(p.sig), self.forms.sig(p.base)),
             None => id.is_dynamic(),
         }
     }
@@ -281,22 +283,26 @@ fn advance_clock(time: Res<Time>, mut sim: ResMut<SimState>) {
 }
 
 /// [`SimState::is_actor`]'s rule: a placed reference by its record type (ACHR, ACRE), a
-/// created one by its base's (NPC_, CREA, or a leveled list of them).
-pub fn actor_ref(placed_sig: Option<[u8; 4]>, created_base_sig: Option<[u8; 4]>) -> bool {
-    match (placed_sig, created_base_sig) {
-        (Some(s), _) => matches!(&s, b"ACHR" | b"ACRE"),
+/// placed REFR whose base is an actor or leveled-actor list (TES4 places `LVLC` spawns as
+/// `REFR`), or a created reference by its base's (NPC_, CREA, or a leveled list of them).
+pub fn actor_ref(placed_sig: Option<[u8; 4]>, base_sig: Option<[u8; 4]>) -> bool {
+    match (placed_sig, base_sig) {
+        (Some(s), _) if matches!(&s, b"ACHR" | b"ACRE") => true,
+        (Some(s), Some(b)) if &s == b"REFR" => matches!(&b, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"),
         (None, Some(b)) => matches!(&b, b"NPC_" | b"CREA" | b"LVLN" | b"LVLC"),
-        (None, None) => false,
+        _ => false,
     }
 }
 
 /// Whether a reference is a creature, as [`actor_ref`] tells an actor: by its placed record
-/// type (ACRE), else by its created base's (CREA, or the LVLC it was made from).
-pub fn creature_ref(placed_sig: Option<[u8; 4]>, created_base_sig: Option<[u8; 4]>) -> bool {
-    match (placed_sig, created_base_sig) {
-        (Some(s), _) => &s == b"ACRE",
+/// type (ACRE), a placed REFR of a CREA/LVLC base, else by its created base's (CREA, or the
+/// LVLC it was made from).
+pub fn creature_ref(placed_sig: Option<[u8; 4]>, base_sig: Option<[u8; 4]>) -> bool {
+    match (placed_sig, base_sig) {
+        (Some(s), _) if &s == b"ACRE" => true,
+        (Some(s), Some(b)) if &s == b"REFR" => matches!(&b, b"CREA" | b"LVLC"),
         (None, Some(b)) => matches!(&b, b"CREA" | b"LVLC"),
-        (None, None) => false,
+        _ => false,
     }
 }
 
@@ -354,12 +360,36 @@ mod tests {
     fn created_actors_are_actors_as_placed_ones_are() {
         assert!(actor_ref(Some(*b"ACHR"), None) && actor_ref(Some(*b"ACRE"), None));
         assert!(!actor_ref(Some(*b"REFR"), None));
+        assert!(!actor_ref(Some(*b"REFR"), Some(*b"STAT")));
+        assert!(!actor_ref(Some(*b"REFR"), Some(*b"CONT")));
+        // TES4 placed leveled creatures (`REFR` pointing to `LVLC`) are actors and creatures.
+        assert!(actor_ref(Some(*b"REFR"), Some(*b"LVLC")));
+        assert!(creature_ref(Some(*b"REFR"), Some(*b"LVLC")));
+        assert!(!creature_ref(Some(*b"REFR"), Some(*b"STAT")));
         // PlaceAtMe of an NPC, a creature or a leveled list of either.
         for base in [b"NPC_", b"CREA", b"LVLN", b"LVLC"] {
             assert!(actor_ref(None, Some(*base)), "{base:?}");
         }
         // A created item or container is not.
         assert!(!actor_ref(None, Some(*b"MISC")) && !actor_ref(None, Some(*b"CONT")) && !actor_ref(None, None));
+
+        // SimState integration: placed `REFR -> LVLC` passes `is_actor`, `may_be_actor`, and
+        // `is_creature` while `REFR -> STAT` fails all three.
+        let mut forms = FormStore::default();
+        forms.sigs.insert(FormId(0x20), *b"LVLC");
+        forms.sigs.insert(FormId(0x21), *b"STAT");
+        let mut refs = RefTable::default();
+        let mut placed_lvlc = test_world::placed(0x30, 0x20);
+        placed_lvlc.sig = *b"REFR";
+        let mut placed_stat = test_world::placed(0x31, 0x21);
+        placed_stat.sig = *b"REFR";
+        refs.refs.insert(FormId(0x30), placed_lvlc);
+        refs.refs.insert(FormId(0x31), placed_stat);
+        let forms: &'static FormStore = Box::leak(Box::new(forms));
+        let refs: &'static RefTable = Box::leak(Box::new(refs));
+        let sim = SimState { forms, refs, world: World::new(forms, refs, SimConfig::default()) };
+        assert!(sim.is_actor(0x30) && sim.may_be_actor(0x30) && sim.is_creature(0x30));
+        assert!(!sim.is_actor(0x31) && !sim.may_be_actor(0x31) && !sim.is_creature(0x31));
     }
 
     #[test]

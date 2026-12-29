@@ -1,10 +1,15 @@
-//! Exhaustive dispatch for all 145 Oblivion `MGEF` magic effect signatures,
-//! plus the 10 playable racial profiles and 13 birthsigns.
+//! Exhaustive dispatch for all 145 TES4 `MGEF` binary record format signatures,
+//! plus record-driven `RACE`/`BSGN` passive origin profile resolution.
 //!
-//! Every 4-byte signature in `ALL_OBLIVION_MGEF_SIGS` matches `Oblivion.esm`
-//! (`[observed: Oblivion.esm/BSA]`, including merged Shivering Isles effects
-//! `Z004..=Z019`, `BW01..=BW08`, and deprecated `LOCK`/`DARK`/`SEFF`).
+//! **Format Signatures vs. Authored Content:**
+//! - The 4-byte codes in `ALL_OBLIVION_MGEF_SIGS` are TES4 binary record format
+//!   opcodes (`MGEF` / `EFID` / `EFIT` signatures, e.g. `FIDG`, `RSNW`, `WABR`),
+//!   analogous to instruction opcodes in the TES4 ESM format `[observed: Oblivion.esm]`.
+//! - Authored character content (racial bonuses, birthsign bonuses, powers, and spells)
+//!   MUST come from loaded winning `RACE`/`BSGN`/`SPEL` records via
+//!   [`resolve_origin_profile_from_load_order`], never from hardcoded content tables.
 
+use fnv_esm::LoadOrder;
 use fnv_sim::FormId;
 use serde::{Deserialize, Serialize};
 
@@ -993,6 +998,10 @@ pub struct EffectExecOutcome {
     pub reanimate_level: Option<u32>,
     pub telekinesis_range: Option<f32>,
     pub script_effect_pending: bool,
+    /// Slot index within the owning `SPEL` / `ENCH` effect list for indexed `SCIT`
+    /// script-effect dispatch (`ScriptEffectStart`/`Update`/`Finish`).
+    #[serde(default)]
+    pub script_effect_index: Option<usize>,
     pub deprecated_noop: bool,
     pub poison_info_marker: bool,
     pub vfx: SpellCuePaths,
@@ -1611,7 +1620,124 @@ pub fn execute_effect(
 
 // ---- 10 Playable Races [observed: Oblivion.esm RACE/SPLO] --------------------
 
-/// The 10 playable Oblivion races with exact `Oblivion.esm` FormIDs.
+// ---- Record-Driven RACE / BSGN Origin Profile Decoder -----------------------
+
+/// Passive bonuses and spell references decoded strictly from a winning loaded
+/// `RACE` or `BSGN` record's `SPLO` -> `SPEL` Ability (`SPIT.type == 4`) `EFIT` entries.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct LoadedOriginProfile {
+    pub magicka_bonus: f32,
+    pub resist_magic: f32,
+    pub resist_fire: f32,
+    pub resist_frost: f32,
+    pub resist_shock: f32,
+    pub resist_disease: f32,
+    pub resist_poison: f32,
+    pub spell_absorb: f32,
+    pub weakness_magic: f32,
+    pub weakness_fire: f32,
+    pub weakness_frost: f32,
+    pub weakness_shock: f32,
+    pub water_breathing: bool,
+    pub stunted_magicka: bool,
+    pub attribute_bonuses: Vec<(OblivionAttribute, u8)>,
+    /// All winning `SPEL` FormIDs referenced by this `RACE`/`BSGN`'s `SPLO` list.
+    pub spell_ids: Vec<FormId>,
+}
+
+/// Resolves a winning non-deleted `RACE` or `BSGN` record's passive Ability bonuses
+/// and linked `SPLO` spells directly from `lo` (respecting load-order overrides and
+/// `to_global` plugin remapping). Never consults hardcoded race/birthsign content tables.
+pub fn resolve_origin_profile_from_load_order(
+    lo: &LoadOrder<'_>,
+    origin_id: FormId,
+) -> Option<LoadedOriginProfile> {
+    const RECORD_DELETED_FLAG: u32 = 0x20;
+    let (plugin, rec) = lo.winner(origin_id.0)?;
+    if (&rec.header.sig != b"RACE" && &rec.header.sig != b"BSGN")
+        || (rec.header.flags & RECORD_DELETED_FLAG) != 0
+    {
+        return None;
+    }
+    let pi = lo.plugins.iter().position(|p| std::ptr::eq(p, plugin))?;
+    let subs = rec.subrecords().ok()?;
+    let mut profile = LoadedOriginProfile::default();
+    for s in &subs {
+        if &s.sig != b"SPLO" || s.data.len() != 4 {
+            continue;
+        }
+        let raw = u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]);
+        if raw == 0 {
+            continue;
+        }
+        let Some(global) = lo.to_global(pi, raw) else {
+            continue;
+        };
+        let Some((_, srec)) = lo.winner(global) else {
+            continue;
+        };
+        if &srec.header.sig != b"SPEL" || (srec.header.flags & RECORD_DELETED_FLAG) != 0 {
+            continue;
+        }
+        let spell_fid = FormId(global);
+        if !profile.spell_ids.contains(&spell_fid) {
+            profile.spell_ids.push(spell_fid);
+        }
+        let Ok(ssubs) = srec.subrecords() else {
+            continue;
+        };
+        // Only passive Abilities (`SPIT.type == 4`) contribute permanent passive bonuses.
+        let is_ability = ssubs
+            .iter()
+            .find(|ss| &ss.sig == b"SPIT" && ss.data.len() >= 4)
+            .is_some_and(|ss| {
+                u32::from_le_bytes([ss.data[0], ss.data[1], ss.data[2], ss.data[3]]) == 4
+            });
+        if !is_ability {
+            continue;
+        }
+        for es in &ssubs {
+            if &es.sig != b"EFIT" || es.data.len() < 24 {
+                continue;
+            }
+            let sig = &es.data[0..4];
+            let mag = u32::from_le_bytes([es.data[4], es.data[5], es.data[6], es.data[7]]) as f32;
+            let av = i32::from_le_bytes([es.data[20], es.data[21], es.data[22], es.data[23]]);
+            match sig {
+                b"FOMM" => profile.magicka_bonus += mag,
+                b"RSMA" => profile.resist_magic += mag,
+                b"RSFI" => profile.resist_fire += mag,
+                b"RSFR" => profile.resist_frost += mag,
+                b"RSSH" => profile.resist_shock += mag,
+                b"RSDI" => profile.resist_disease += mag,
+                b"RSPO" => profile.resist_poison += mag,
+                b"ABSP" => profile.spell_absorb += mag,
+                b"WKMA" => profile.weakness_magic += mag,
+                b"WKFI" => profile.weakness_fire += mag,
+                b"WKFR" => profile.weakness_frost += mag,
+                b"WKSH" => profile.weakness_shock += mag,
+                b"WABR" => profile.water_breathing = true,
+                b"STMA" => profile.stunted_magicka = true,
+                b"FOAT" => {
+                    if let Some(attr) = OblivionAttribute::from_av(av) {
+                        let delta = (mag as u32).min(u8::MAX as u32) as u8;
+                        if delta > 0 {
+                            profile.attribute_bonuses.push((attr, delta));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Some(profile)
+}
+
+// ---- Legacy Compatibility Shims (Retained ONLY for unowned nvf-play::chargen) --
+
+/// Legacy playable-race discriminant retained solely for serde & compile compatibility
+/// with unowned `engine/nvf-play/src/chargen.rs`. Authored racial stats MUST be resolved
+/// from loaded `RACE`/`SPEL` records via [`resolve_origin_profile_from_load_order`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PlayableRace {
     Argonian,
@@ -1640,6 +1766,7 @@ impl PlayableRace {
         Self::WoodElf,
     ];
 
+    /// Legacy compatibility shim retained ONLY for unowned `engine/nvf-play/src/chargen.rs`.
     pub const fn form_id(self) -> FormId {
         match self {
             Self::Argonian => FormId(0x0002_3FE9),
@@ -1659,169 +1786,17 @@ impl PlayableRace {
         Self::ALL.into_iter().find(|r| r.form_id() == id)
     }
 
-    pub const fn edid(self) -> &'static str {
-        match self {
-            Self::Argonian => "Argonian",
-            Self::Breton => "Breton",
-            Self::DarkElf => "DarkElf",
-            Self::HighElf => "HighElf",
-            Self::Imperial => "Imperial",
-            Self::Khajiit => "Khajiit",
-            Self::Nord => "Nord",
-            Self::Orc => "Orc",
-            Self::Redguard => "Redguard",
-            Self::WoodElf => "WoodElf",
-        }
-    }
-
-    /// Returns verified passive abilities and greater/lesser powers `[observed: Oblivion.esm]`.
+    /// Retired hardcoded content profile — returns neutral [`RacialProfile::EMPTY`].
+    /// Retained solely for compile compatibility with unowned `engine/nvf-play/src/chargen.rs`.
+    /// Resolve real racial bonuses from loaded records via [`resolve_origin_profile_from_load_order`].
     pub const fn profile(self) -> RacialProfile {
-        match self {
-            Self::Argonian => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 75.0,
-                resist_poison: 100.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: true,
-                power_edids: &[],
-            },
-            Self::Breton => RacialProfile {
-                magicka_bonus: 50.0,
-                resist_magic: 50.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceBretonShield"],
-            },
-            Self::DarkElf => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 75.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceDarkElfGuardian"],
-            },
-            Self::HighElf => RacialProfile {
-                magicka_bonus: 100.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 75.0,
-                resist_poison: 0.0,
-                weakness_fire: 25.0,
-                weakness_frost: 25.0,
-                weakness_shock: 25.0,
-                water_breathing: false,
-                power_edids: &[],
-            },
-            Self::Imperial => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceImperialAbsorbFatigue", "PwRaceImperialCharm"],
-            },
-            Self::Khajiit => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["LpRaceKhajiitNightEye", "PwRaceKhajiitDemoralize"],
-            },
-            Self::Nord => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 50.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceNordFrostDamage", "PwRaceNordShield"],
-            },
-            Self::Orc => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 25.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 0.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceOrcBerserk"],
-            },
-            Self::Redguard => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 75.0,
-                resist_poison: 75.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceRedguardFortify"],
-            },
-            Self::WoodElf => RacialProfile {
-                magicka_bonus: 0.0,
-                resist_magic: 0.0,
-                resist_fire: 0.0,
-                resist_frost: 0.0,
-                resist_shock: 0.0,
-                resist_disease: 75.0,
-                resist_poison: 0.0,
-                weakness_fire: 0.0,
-                weakness_frost: 0.0,
-                weakness_shock: 0.0,
-                water_breathing: false,
-                power_edids: &["PwRaceWoodElfCommandCreature"],
-            },
-        }
+        let _ = self;
+        RacialProfile::EMPTY
     }
 }
 
-/// Passive racial bonuses and greater power EDIDs `[observed: Oblivion.esm]`.
+/// Passive racial profile struct (neutral empty default; live stats belong in
+/// [`LoadedOriginProfile`] decoded from winning `RACE`/`SPEL` records).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RacialProfile {
     pub magicka_bonus: f32,
@@ -1838,9 +1813,26 @@ pub struct RacialProfile {
     pub power_edids: &'static [&'static str],
 }
 
-// ---- 13 Birthsigns [observed: Oblivion.esm BSGN/SPLO] ------------------------
+impl RacialProfile {
+    pub const EMPTY: Self = Self {
+        magicka_bonus: 0.0,
+        resist_magic: 0.0,
+        resist_fire: 0.0,
+        resist_frost: 0.0,
+        resist_shock: 0.0,
+        resist_disease: 0.0,
+        resist_poison: 0.0,
+        weakness_fire: 0.0,
+        weakness_frost: 0.0,
+        weakness_shock: 0.0,
+        water_breathing: false,
+        power_edids: &[],
+    };
+}
 
-/// All 13 Oblivion birthsigns with exact `Oblivion.esm` FormIDs.
+/// Legacy birthsign discriminant retained solely for serde & compile compatibility
+/// with unowned `engine/nvf-play/src/chargen.rs`. Authored birthsign stats MUST be
+/// resolved from loaded `BSGN`/`SPEL` records via [`resolve_origin_profile_from_load_order`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum BirthsignKind {
     Apprentice,
@@ -1875,6 +1867,7 @@ impl BirthsignKind {
         Self::Warrior,
     ];
 
+    /// Legacy compatibility shim retained ONLY for unowned `engine/nvf-play/src/chargen.rs`.
     pub const fn form_id(self) -> FormId {
         match self {
             Self::Apprentice => FormId(0x0001_FD91),
@@ -1897,159 +1890,17 @@ impl BirthsignKind {
         Self::ALL.into_iter().find(|b| b.form_id() == id)
     }
 
-    pub const fn edid(self) -> &'static str {
-        match self {
-            Self::Apprentice => "BirthSignApprentice",
-            Self::Atronach => "BirthSignAtronach",
-            Self::Lady => "BirthSignLady",
-            Self::Lord => "BirthSignLord",
-            Self::Lover => "BirthSignLover",
-            Self::Mage => "BirthSignMage",
-            Self::Ritual => "BirthSignRitual",
-            Self::Serpent => "BirthSignSerpent",
-            Self::Shadow => "BirthSignShadow",
-            Self::Steed => "BirthSignSteed",
-            Self::Thief => "BirthSignThief",
-            Self::Tower => "BirthSignTower",
-            Self::Warrior => "BirthSignWarrior",
-        }
-    }
-
-    /// Returns verified passive stats and spell/power EDIDs `[observed: Oblivion.esm]`.
+    /// Retired hardcoded content profile — returns neutral [`BirthsignProfile::EMPTY`].
+    /// Retained solely for compile compatibility with unowned `engine/nvf-play/src/chargen.rs`.
+    /// Resolve real birthsign bonuses from loaded records via [`resolve_origin_profile_from_load_order`].
     pub const fn profile(self) -> BirthsignProfile {
-        match self {
-            Self::Apprentice => BirthsignProfile {
-                magicka_bonus: 100.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 100.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &[],
-            },
-            Self::Atronach => BirthsignProfile {
-                magicka_bonus: 150.0,
-                spell_absorb: 50.0,
-                stunted_magicka: true,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &[],
-            },
-            Self::Lady => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[
-                    (OblivionAttribute::Willpower, 10),
-                    (OblivionAttribute::Endurance, 10),
-                ],
-                power_edids: &[],
-            },
-            Self::Lord => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 25.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSLordBloodoftheNorth"],
-            },
-            Self::Lover => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSLoverKiss"],
-            },
-            Self::Mage => BirthsignProfile {
-                magicka_bonus: 50.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &[],
-            },
-            Self::Ritual => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSRitualMaraGift", "BSRitualBlessedWord"],
-            },
-            Self::Serpent => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSSerpent"],
-            },
-            Self::Shadow => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSShadowMoonshadow"],
-            },
-            Self::Steed => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[(OblivionAttribute::Speed, 20)],
-                power_edids: &[],
-            },
-            Self::Thief => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[
-                    (OblivionAttribute::Agility, 10),
-                    (OblivionAttribute::Speed, 10),
-                    (OblivionAttribute::Luck, 10),
-                ],
-                power_edids: &[],
-            },
-            Self::Tower => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[],
-                power_edids: &["BSTower", "BSTowerWarden"],
-            },
-            Self::Warrior => BirthsignProfile {
-                magicka_bonus: 0.0,
-                spell_absorb: 0.0,
-                stunted_magicka: false,
-                weakness_magic: 0.0,
-                weakness_fire: 0.0,
-                attribute_bonuses: &[
-                    (OblivionAttribute::Strength, 10),
-                    (OblivionAttribute::Endurance, 10),
-                ],
-                power_edids: &[],
-            },
-        }
+        let _ = self;
+        BirthsignProfile::EMPTY
     }
 }
 
-/// Passive birthsign bonuses and power EDIDs `[observed: Oblivion.esm]`.
+/// Passive birthsign profile struct (neutral empty default; live stats belong in
+/// [`LoadedOriginProfile`] decoded from winning `BSGN`/`SPEL` records).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BirthsignProfile {
     pub magicka_bonus: f32,
@@ -2059,4 +1910,16 @@ pub struct BirthsignProfile {
     pub weakness_fire: f32,
     pub attribute_bonuses: &'static [(OblivionAttribute, u8)],
     pub power_edids: &'static [&'static str],
+}
+
+impl BirthsignProfile {
+    pub const EMPTY: Self = Self {
+        magicka_bonus: 0.0,
+        spell_absorb: 0.0,
+        stunted_magicka: false,
+        weakness_magic: 0.0,
+        weakness_fire: 0.0,
+        attribute_bonuses: &[],
+        power_edids: &[],
+    };
 }

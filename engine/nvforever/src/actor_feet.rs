@@ -80,7 +80,7 @@ pub fn probe(
         let ground = world.as_deref().and_then(|w| land_height(w, root.x, root.y));
         let fmt = |v: Option<f32>| v.map_or("-".to_string(), |v| format!("{v:.0}"));
         let fmt1 = |v: Option<f32>| v.map_or("-".to_string(), |v| format!("{v:.1}"));
-        info!(
+        crate::__nvf_fast_log_info!(
             "actor feet: {} at ({:.0}, {:.0}, {:.1}): lowest foot bone z {}, drawn landscape z {}, root {} above it{}",
             name.as_str().trim_start_matches("Actor "),
             root.x,
@@ -101,10 +101,10 @@ pub fn probe(
             let ground = world.as_deref().and_then(|w| land_height(w, root.x, root.y));
             let above = ground.map_or("-".to_string(), |g| format!("{:.1}", root.z - g));
             let more = ground_text(phys.as_deref_mut(), root);
-            info!("actor feet: player body at ({:.0}, {:.0}, {:.1}): drawn landscape z {}, root {above} above it{more}", root.x, root.y, root.z, ground.map_or("-".to_string(), |g| format!("{g:.1}")));
+            crate::__nvf_fast_log_info!("actor feet: player body at ({:.0}, {:.0}, {:.1}): drawn landscape z {}, root {above} above it{more}", root.x, root.y, root.z, ground.map_or("-".to_string(), |g| format!("{g:.1}")));
         }
     }
-    info!("actor feet: {n} actors within {:.0} units of the camera, {lifted} with a foot bone over {LIFTED} units above the root", p.range);
+    crate::__nvf_fast_log_info!("actor feet: {n} actors within {:.0} units of the camera, {lifted} with a foot bone over {LIFTED} units above the root", p.range);
 }
 
 /// The landscape height at game (x, y) in worldspace `world` (FormID), whichever one is

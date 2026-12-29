@@ -80,7 +80,7 @@ impl Plugin for VigorPlugin {
         let aid = match std::env::var("NVF_PLAY_TEST_VIGOR").map(|v| model::parse_aid(&v)) {
             Ok(Ok(a)) => a,
             Ok(Err(e)) => {
-                warn!("NVF_PLAY_TEST_VIGOR: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_VIGOR: {e}");
                 Vec::new()
             }
             Err(_) => Vec::new(),
@@ -230,7 +230,7 @@ fn open_close(
                     p.fov = fov;
                 }
             }
-            info!("vigor tester: closed");
+            crate::__nvf_fast_log_info!("vigor tester: closed");
         }
         return;
     }
@@ -245,12 +245,12 @@ fn open_close(
     }
     let warmed = menu.ready.is_some();
     let Some(Machine { roots: [ra, rc], nodes }) = menu.ready.take().or_else(|| spawn_machine(&mut ctx)) else {
-        warn!("vigor tester: the machine could not be drawn; the S.P.E.C.I.A.L. list page takes its place (#6085)");
+        crate::__nvf_fast_log_warn!("vigor tester: the machine could not be drawn; the S.P.E.C.I.A.L. list page takes its place (#6085)");
         menu.open_failed = true;
         return;
     };
     if warmed {
-        info!("vigor tester: the machine made ready behind the loading screen is used");
+        crate::__nvf_fast_log_info!("vigor tester: the machine made ready behind the loading screen is used");
     }
     for r in [ra, rc] {
         ctx.commands.entity(cam).add_child(r);
@@ -265,11 +265,11 @@ fn open_close(
         if let Some(seq) = model::sequence(Page::Stat(6), Page::Review).filter(|s| clips.contains_key(*s)) {
             vigor.page = Page::Review;
             pose = seq;
-            info!("vigor tester: opens on the review page (tweak)");
+            crate::__nvf_fast_log_info!("vigor tester: opens on the review page (tweak)");
         }
     }
     let flip = clips.get(pose).map(|c| Playing::new(ACTIVATE, c, |n| nodes.get(n).copied()).at_phase(1.0));
-    info!(
+    crate::__nvf_fast_log_info!(
         "vigor tester: open, S.P.E.C.I.A.L. {}, {} points remaining ({} sequences, {} parts)",
         vigor.values(),
         vigor.sheet.remaining(),
@@ -295,13 +295,13 @@ fn spawn_machine(ctx: &mut SpawnCtx) -> Option<Machine> {
     let missing_act = (!ctx.data.vfs.exists(ACTIVATE)).then(|| format!("{ACTIVATE} not found"));
     let missing_cab = (!ctx.data.vfs.exists(CABINET)).then(|| format!("{CABINET} not found"));
     if missing_act.is_some() || missing_cab.is_some() {
-        warn!("vigor tester: model not drawn: {:?} {:?}", missing_act, missing_cab);
+        crate::__nvf_fast_log_warn!("vigor tester: model not drawn: {:?} {:?}", missing_act, missing_cab);
         return None;
     }
     let act = match ctx.spawn_nif(ACTIVATE, None) {
         Ok(a) => a,
         Err(e) => {
-            warn!("vigor tester: model not drawn: {:?} {:?}", Some(e), Option::<String>::None);
+            crate::__nvf_fast_log_warn!("vigor tester: model not drawn: {:?} {:?}", Some(e), Option::<String>::None);
             return None;
         }
     };
@@ -311,7 +311,7 @@ fn spawn_machine(ctx: &mut SpawnCtx) -> Option<Machine> {
             if let Some(ra) = act.root {
                 ctx.commands.entity(ra).despawn();
             }
-            warn!("vigor tester: model not drawn: {:?} {:?}", Option::<String>::None, Some(e));
+            crate::__nvf_fast_log_warn!("vigor tester: model not drawn: {:?} {:?}", Option::<String>::None, Some(e));
             return None;
         }
     };
@@ -350,7 +350,7 @@ fn warm(
             for e in m.roots {
                 ctx.commands.entity(e).despawn();
             }
-            info!("vigor tester: the machine made ready was not used here; dropped");
+            crate::__nvf_fast_log_info!("vigor tester: the machine made ready was not used here; dropped");
         }
         return;
     }
@@ -362,7 +362,7 @@ fn warm(
     // from the mounted archives/loose files (e.g., FO3/TTW start or modded asset layout):
     // avoids emitting a warning or spawning partial entities when the menu is never opened.
     if !models_present(&ctx.data) {
-        debug!("vigor tester: skipping pre-warm; model asset not present in data");
+        crate::__nvf_fast_log_debug!("vigor tester: skipping pre-warm; model asset not present in data");
         return;
     }
     let t = std::time::Instant::now();
@@ -371,7 +371,7 @@ fn warm(
     }
     menu.ready = spawn_machine(&mut ctx);
     if let Some(m) = &menu.ready {
-        info!("vigor tester: made ready behind the loading screen in {:.0} ms ({} parts)", t.elapsed().as_secs_f64() * 1000.0, m.nodes.len());
+        crate::__nvf_fast_log_info!("vigor tester: made ready behind the loading screen in {:.0} ms ({} parts)", t.elapsed().as_secs_f64() * 1000.0, m.nodes.len());
     }
 }
 
@@ -385,12 +385,12 @@ fn read_clips(data: &GameData) -> HashMap<String, Clip> {
         Ok(fnv_nif::anim::sequences(&f, &dec).iter().map(Clip::from_sequence).collect())
     });
     let clips: Vec<Clip> = read.unwrap_or_else(|e| {
-        warn!("vigor tester: {ACTIVATE} not read: {e}");
+        crate::__nvf_fast_log_warn!("vigor tester: {ACTIVATE} not read: {e}");
         Vec::new()
     });
     clips
         .into_iter()
-        .filter(|c| c.check().map_err(|e| warn!("vigor tester: clip {} not played: {e}", c.name)).is_ok())
+        .filter(|c| c.check().map_err(|e| crate::__nvf_fast_log_warn!("vigor tester: clip {} not played: {e}", c.name)).is_ok())
         .map(|c| (c.name.clone(), c))
         .collect()
 }
@@ -480,7 +480,7 @@ fn input(
     due.sort_by(|a, b| a.0.total_cmp(&b.0));
     aid.0.retain(|(t, _)| *t > since);
     for (_, step) in due {
-        info!("test aid NVF_PLAY_TEST_VIGOR: {step:?}");
+        crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_VIGOR: {step:?}");
         match step {
             AidOp::Act(a) => acts.push((a, "test aid")),
             AidOp::Page(p) => {
@@ -494,11 +494,11 @@ fn input(
                 let at = cam.and_then(|(c, ct)| o.nodes.get(&name).and_then(|&e| screen_rect(e, c, ct, &shapes))).map(|r| r.center());
                 match at.and_then(|at| pick(at, o).map(|a| (at, a))) {
                     Some((at, a)) => {
-                        info!("vigor tester: click at ({:.0}, {:.0}) on {name}", at.x, at.y);
+                        crate::__nvf_fast_log_info!("vigor tester: click at ({:.0}, {:.0}) on {name}", at.x, at.y);
                         acts.push((a, "click"));
                         stats.clicks += 1;
                     }
-                    None => info!("vigor tester: click on {name}: nothing there to press"),
+                    None => crate::__nvf_fast_log_info!("vigor tester: click on {name}: nothing there to press"),
                 }
             }
         }
@@ -511,25 +511,25 @@ fn input(
             Outcome::Changed { stat, value, remaining } => {
                 sound(UiEvent::Value { up: matches!(a, Action::Raise(_)) });
                 stats.changes += 1;
-                info!("vigor tester: {} {value}, {remaining} points remaining ({how})", STATS[stat]);
+                crate::__nvf_fast_log_info!("vigor tester: {} {value}, {remaining} points remaining ({how})", STATS[stat]);
             }
             Outcome::Turned { from, to } => {
                 sound(UiEvent::Switch);
                 stats.turns += 1;
                 let seq = model::sequence(from, to).unwrap_or("?");
-                info!("vigor tester: page {} (sequence {seq}, {how})", to.name());
+                crate::__nvf_fast_log_info!("vigor tester: page {} (sequence {seq}, {how})", to.name());
                 match clips.get(seq) {
                     Some(c) => o.flip = Some(Playing::new(ACTIVATE, c, |n| o.nodes.get(n).copied())),
-                    None => warn!("vigor tester: no sequence {seq}: the boards turn at once"),
+                    None => crate::__nvf_fast_log_warn!("vigor tester: no sequence {seq}: the boards turn at once"),
                 }
             }
             Outcome::Selected(i) => {
                 sound(UiEvent::Focus);
-                info!("vigor tester: row {} chosen ({how})", STATS[i]);
+                crate::__nvf_fast_log_info!("vigor tester: row {} chosen ({how})", STATS[i]);
             }
             Outcome::Refused(why) => {
                 sound(UiEvent::Refused);
-                info!("vigor tester: {a:?} refused: {why} ({how})");
+                crate::__nvf_fast_log_info!("vigor tester: {a:?} refused: {why} ({how})");
             }
             Outcome::Done => {
                 let sheet = o.vigor.sheet;
@@ -537,7 +537,7 @@ fn input(
                 if crate::chargen::finish(&mut script, &mut sim, menus::LOVE_TESTER, how, |g| sheet.apply(g)) {
                     sound(UiEvent::Accepted);
                     stats.done += 1;
-                    info!("vigor tester: done, S.P.E.C.I.A.L. {values} ({how})");
+                    crate::__nvf_fast_log_info!("vigor tester: done, S.P.E.C.I.A.L. {values} ({how})");
                 }
                 break;
             }
@@ -618,7 +618,7 @@ fn draw(
             }
         }
         if !o.materials.is_empty() {
-            debug!("vigor tester: {} shapes drawn", o.materials.len());
+            crate::__nvf_fast_log_debug!("vigor tester: {} shapes drawn", o.materials.len());
             for r in o.roots {
                 if let Ok(mut vis) = visibility.get_mut(r) {
                     vis.set_if_neq(Visibility::Inherited);
@@ -698,7 +698,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<VigorStats>) {
     if exit.read().next().is_none() || stats.opened == 0 {
         return;
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "vigor tester summary: opened {} times, {} changes, {} page turns, {} clicks on its buttons, done {} times",
         stats.opened, stats.changes, stats.turns, stats.clicks, stats.done
     );

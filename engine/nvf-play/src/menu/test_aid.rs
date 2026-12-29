@@ -82,7 +82,7 @@ fn setup_barter(app: &mut App) {
     let (merchant, discount) = match (merchant, discount.trim().parse::<i32>()) {
         (Ok(m), Ok(d)) => (m, d),
         _ => {
-            warn!("NVF_PLAY_TEST_BARTER: expected <merchant FormID>[:discount], got {v:?}");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_BARTER: expected <merchant FormID>[:discount], got {v:?}");
             return;
         }
     };
@@ -92,7 +92,7 @@ fn setup_barter(app: &mut App) {
     let buy = std::env::var("NVF_PLAY_TEST_BARTER_BUY").ok().and_then(|b| match b.trim().parse::<FormId>() {
         Ok(f) => Some(f),
         Err(_) => {
-            warn!("NVF_PLAY_TEST_BARTER_BUY: expected an item FormID, got {b:?}");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_BARTER_BUY: expected an item FormID, got {b:?}");
             None
         }
     });
@@ -107,7 +107,7 @@ fn shot_named(p: &std::path::Path, suffix: &str) -> PathBuf {
 fn log_trade(label: &str, m: Option<&MenuModel>) {
     log_menu(label, m);
     if let Some(t) = m.and_then(|m| m.trade.as_ref()) {
-        info!("test aid [{label}]   caps: merchant {}, player {}; balance {} (positive: the player is paid)", t.purse[0], t.purse[1], t.balance);
+        crate::__nvf_fast_log_info!("test aid [{label}]   caps: merchant {}, player {}; balance {} (positive: the player is paid)", t.purse[0], t.purse[1], t.balance);
     }
 }
 
@@ -132,11 +132,11 @@ pub(super) fn run_barter(
     match s.step {
         0 => match s.merchant {
             Some(merchant) => {
-                info!("test aid: barter with {merchant} (discount {})", s.discount);
+                crate::__nvf_fast_log_info!("test aid: barter with {merchant} (discount {})", s.discount);
                 open.write(OpenBarter { merchant: merchant.0, discount: s.discount, opened_in_game: false });
             }
             None if m.is_some_and(|m| matches!(m.mode, Mode::Barter(_))) => {
-                info!("test aid: a script opened the barter menu");
+                crate::__nvf_fast_log_info!("test aid: a script opened the barter menu");
                 s.next_at = Some(now + 0.5);
             }
             None => {
@@ -178,7 +178,7 @@ pub(super) fn run_barter(
         7 => send(Command::Close),
         8 => {
             log_menu("barter closed", m);
-            info!("test aid: barter done");
+            crate::__nvf_fast_log_info!("test aid: barter done");
         }
         _ => {
             commands.remove_resource::<BarterScript>();
@@ -197,7 +197,7 @@ pub(super) fn setup(app: &mut App) {
         v => match v.parse::<FormId>() {
             Ok(id) => Some(id),
             Err(e) => {
-                warn!("NVF_PLAY_TEST_MENU: {e}");
+                crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_MENU: {e}");
                 return;
             }
         },
@@ -256,7 +256,7 @@ fn setup_drops(app: &mut App) {
             jobs.sort_by(|a, b| b.at.total_cmp(&a.at));
             app.insert_resource(Drops { jobs, current: None, retries: 0 });
         }
-        Err(e) => warn!("NVF_PLAY_TEST_DROP: {e}"),
+        Err(e) => crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_DROP: {e}"),
     }
 }
 
@@ -291,7 +291,7 @@ pub(super) fn run_drops(
                 return;
             }
             let job = d.jobs.pop().expect("checked");
-            info!("test aid: {:?} {}: open the inventory", job.cmd, job.item);
+            crate::__nvf_fast_log_info!("test aid: {:?} {}: open the inventory", job.cmd, job.item);
             open_inventory.write(OpenInventory);
             d.current = Some((job, 1, now + 0.5));
         }
@@ -324,7 +324,7 @@ pub(super) fn run_drops(
                             d.current = Some((job, 3, now + 0.3));
                             return;
                         }
-                        None => info!("test aid: {} is not carried", job.item),
+                        None => crate::__nvf_fast_log_info!("test aid: {} is not carried", job.item),
                     }
                     d.current = Some((job, 2, now + 0.5));
                 }
@@ -347,12 +347,12 @@ pub(super) fn run_drops(
                 // times), as the container aid does.
                 (1, None) if d.retries < 5 => {
                     d.retries += 1;
-                    info!("test aid: drop {}: the inventory did not open: asking again", job.item);
+                    crate::__nvf_fast_log_info!("test aid: drop {}: the inventory did not open: asking again", job.item);
                     d.jobs.push(job);
                     d.current = None;
                 }
                 _ => {
-                    info!("test aid: drop {}: the inventory did not open", job.item);
+                    crate::__nvf_fast_log_info!("test aid: drop {}: the inventory did not open", job.item);
                     d.current = None;
                 }
             }
@@ -362,10 +362,10 @@ pub(super) fn run_drops(
 
 fn log_menu(label: &str, m: Option<&MenuModel>) {
     let Some(m) = m else {
-        info!("test aid [{label}]: no menu open");
+        crate::__nvf_fast_log_info!("test aid [{label}]: no menu open");
         return;
     };
-    info!("test aid [{label}]: {:?} \"{}\", status {:?}", m.mode, m.title, m.status);
+    crate::__nvf_fast_log_info!("test aid [{label}]: {:?} \"{}\", status {:?}", m.mode, m.title, m.status);
     let sides: &[Side] = match m.mode {
         Mode::Container(_) | Mode::Barter(_) => &[Side::Container, Side::Player],
         Mode::Inventory => &[Side::Player],
@@ -380,16 +380,16 @@ fn log_menu(label: &str, m: Option<&MenuModel>) {
                 format!("{}{}{} x{}{price}", if r.equipped { "*" } else { "" }, if r.bartered { "(up) " } else { "" }, r.name, r.count)
             })
             .collect();
-        info!("test aid [{label}]   {side:?}: {} stacks, weight {:.1}, value {}: {}", l.rows.len(), l.weight, l.value, rows.join(", "));
+        crate::__nvf_fast_log_info!("test aid [{label}]   {side:?}: {} stacks, weight {:.1}, value {}: {}", l.rows.len(), l.weight, l.value, rows.join(", "));
     }
     match &m.encumbrance {
-        Ok(e) => info!("test aid [{label}]   encumbrance {:.1} / {:.0} over {}", e.weight, e.capacity, e.over),
-        Err(e) => info!("test aid [{label}]   encumbrance unknown: {e}"),
+        Ok(e) => crate::__nvf_fast_log_info!("test aid [{label}]   encumbrance {:.1} / {:.0} over {}", e.weight, e.capacity, e.over),
+        Err(e) => crate::__nvf_fast_log_info!("test aid [{label}]   encumbrance unknown: {e}"),
     }
 }
 
 fn screenshot(commands: &mut Commands, path: PathBuf) {
-    info!("test aid: screenshot {}", path.display());
+    crate::__nvf_fast_log_info!("test aid: screenshot {}", path.display());
     commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
 }
 
@@ -430,11 +430,11 @@ pub(super) fn run(
         0 => {
             match s.container {
                 Some(c) => {
-                    info!("test aid: open container {c}");
+                    crate::__nvf_fast_log_info!("test aid: open container {c}");
                     open_container.write(OpenContainer { container: c.0 });
                 }
                 None => {
-                    info!("test aid: open the nearest container");
+                    crate::__nvf_fast_log_info!("test aid: open the nearest container");
                     open_nearest.write(OpenNearestContainer);
                 }
             }
@@ -455,7 +455,7 @@ pub(super) fn run(
             // Take All closes the menu (list 5 item 60): open the container again to
             // store one back.
             if let (None, Some(c)) = (m, s.opened) {
-                info!("test aid: Take All closed the menu; open container {c} again");
+                crate::__nvf_fast_log_info!("test aid: Take All closed the menu; open container {c} again");
                 open_container.write(OpenContainer { container: c.0 });
             }
         }
@@ -479,7 +479,7 @@ pub(super) fn run(
         // again (a few times).
         8 if m.is_none() && s.retries < 5 => {
             s.retries += 1;
-            info!("test aid: the inventory did not open: asking again");
+            crate::__nvf_fast_log_info!("test aid: the inventory did not open: asking again");
             s.step = 7;
             return;
         }
@@ -494,7 +494,7 @@ pub(super) fn run(
                     send(Command::One);
                 }
                 (Some(_), Some(_)) => send(Command::One),
-                _ => info!("test aid: no weapon or armour to equip"),
+                _ => crate::__nvf_fast_log_info!("test aid: no weapon or armour to equip"),
             }
         }
         10 => {
@@ -513,7 +513,7 @@ pub(super) fn run(
         12 => send(Command::Close),
         13 => {
             log_menu("closed", m);
-            info!("test aid: done");
+            crate::__nvf_fast_log_info!("test aid: done");
         }
         _ => {
             commands.remove_resource::<Script>();

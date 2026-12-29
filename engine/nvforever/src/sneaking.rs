@@ -63,15 +63,15 @@ fn crouch(script: Option<Res<ScriptState>>, mut actors: Query<(&ActorRig, &mut L
             } else {
                 stats.stood += 1;
             }
-            info!("sneaking: {} {id} {}", game.data.name(id), if want { "crouches and sneaks" } else { "stands up" });
+            crate::__nvf_fast_log_info!("sneaking: {} {id} {}", game.data.name(id), if want { "crouches and sneaks" } else { "stands up" });
         } else if want && stats.no_clips.insert(rig.reference) {
-            info!("sneaking: {} {id} is to sneak but has no sneaking clips: it stays upright", game.data.name(id));
+            crate::__nvf_fast_log_info!("sneaking: {} {id} is to sneak but has no sneaking clips: it stays upright", game.data.name(id));
         }
     }
 }
 
 fn report(mut exit: MessageReader<AppExit>, stats: Res<SneakStats>) {
     if exit.read().next().is_some() {
-        info!("sneaking summary: actors crouched {} times and stood up {} times; {} asked to sneak without sneaking clips", stats.crouched, stats.stood, stats.no_clips.len());
+        crate::__nvf_fast_log_info!("sneaking summary: actors crouched {} times and stood up {} times; {} asked to sneak without sneaking clips", stats.crouched, stats.stood, stats.no_clips.len());
     }
 }

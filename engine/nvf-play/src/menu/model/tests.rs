@@ -2183,3 +2183,101 @@ fn quantity_select_short_keys_setting_defaults_off_syncs_and_round_trips_ini() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+
+#[test]
+fn t137a_c5_m1_barter_accept_saturation_preflight_atomic() {
+    // 1. Full saturation (0 headroom) on merchant side: rejected atomically, no caps or items move.
+    {
+        let f = fixture();
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        w.add_item(FormId(BOX_REF), FormId(AID), i32::MAX).unwrap();
+        let mut m = barter(&mut w);
+        let p_aid_before = count(&mut w, 0x14, AID);
+        let p_caps_before = count(&mut w, 0x14, CAPS);
+        let m_caps_before = count(&mut w, BOX_REF, CAPS);
+        select(&mut m, Side::Player, "Aid");
+        m.apply(&mut w, Command::One);
+        let a = m.apply(&mut w, Command::Accept);
+        assert!(!a.changed && a.traded == 0, "saturated merchant accept must not mutate");
+        assert!(m.status.as_deref().unwrap_or("").contains("merchant inventory is full"));
+        assert_eq!(count(&mut w, 0x14, AID), p_aid_before);
+        assert_eq!(count(&mut w, BOX_REF, AID), i32::MAX);
+        assert_eq!(count(&mut w, 0x14, CAPS), p_caps_before);
+        assert_eq!(count(&mut w, BOX_REF, CAPS), m_caps_before);
+    }
+
+    // 2. Partial saturation (1 headroom on merchant, 2 offered by player): rejected atomically.
+    {
+        let f = fixture();
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        w.add_item(FormId(BOX_REF), FormId(AID), i32::MAX - 1).unwrap();
+        let mut m = barter(&mut w);
+        let p_aid_before = count(&mut w, 0x14, AID);
+        let p_caps_before = count(&mut w, 0x14, CAPS);
+        let m_caps_before = count(&mut w, BOX_REF, CAPS);
+        select(&mut m, Side::Player, "Aid");
+        m.apply(&mut w, Command::Stack); // 2 AID offered against 1 headroom
+        let a = m.apply(&mut w, Command::Accept);
+        assert!(!a.changed && a.traded == 0, "partial-headroom merchant accept must reject atomically");
+        assert_eq!(count(&mut w, 0x14, AID), p_aid_before);
+        assert_eq!(count(&mut w, BOX_REF, AID), i32::MAX - 1);
+        assert_eq!(count(&mut w, 0x14, CAPS), p_caps_before);
+        assert_eq!(count(&mut w, BOX_REF, CAPS), m_caps_before);
+    }
+
+    // 3. Full (0 headroom) and partial (1 headroom, 2 offered) saturation on player side: rejected atomically.
+    for headroom in [0i32, 1] {
+        let f = fixture();
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        w.add_item(PLAYER, FormId(CAPS), 100).unwrap();
+        w.add_item(PLAYER, FormId(CAN), i32::MAX - headroom).unwrap();
+        let mut m = barter(&mut w);
+        let p_can_before = count(&mut w, 0x14, CAN);
+        let m_can_before = count(&mut w, BOX_REF, CAN);
+        let p_caps_before = count(&mut w, 0x14, CAPS);
+        let m_caps_before = count(&mut w, BOX_REF, CAPS);
+        select(&mut m, Side::Container, "tin can");
+        m.apply(&mut w, if headroom == 0 { Command::One } else { Command::Stack });
+        let a = m.apply(&mut w, Command::Accept);
+        assert!(!a.changed && a.traded == 0, "headroom={headroom}: saturated player accept must reject");
+        assert!(m.status.as_deref().unwrap_or("").contains("player inventory is full"));
+        assert_eq!(count(&mut w, 0x14, CAN), p_can_before);
+        assert_eq!(count(&mut w, BOX_REF, CAN), m_can_before);
+        assert_eq!(count(&mut w, 0x14, CAPS), p_caps_before);
+        assert_eq!(count(&mut w, BOX_REF, CAPS), m_caps_before);
+    }
+
+    // 4. Purse saturation (player caps at i32::MAX, selling pistol for +90 caps): rejected atomically.
+    {
+        let f = fixture();
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        let cur_caps = count(&mut w, 0x14, CAPS);
+        w.add_item(PLAYER, FormId(CAPS), i32::MAX - cur_caps).unwrap();
+        let mut m = barter(&mut w);
+        let m_caps_before = count(&mut w, BOX_REF, CAPS);
+        select(&mut m, Side::Player, "Pistol");
+        m.apply(&mut w, Command::One);
+        let a = m.apply(&mut w, Command::Accept);
+        assert!(!a.changed && a.traded == 0, "saturated player purse must reject atomically");
+        assert_eq!(count(&mut w, 0x14, PISTOL), 1);
+        assert_eq!(count(&mut w, BOX_REF, PISTOL), 0);
+        assert_eq!(count(&mut w, BOX_REF, CAPS), m_caps_before);
+    }
+
+    // 5. Positive control: exact headroom suffices (merchant at i32::MAX - 2, player sells 2 AID).
+    {
+        let f = fixture();
+        let mut w = World::new(&f.forms, &f.refs, SimConfig::default());
+        w.add_item(FormId(BOX_REF), FormId(AID), i32::MAX - 2).unwrap();
+        let mut m = barter(&mut w);
+        let p_caps_before = count(&mut w, 0x14, CAPS);
+        select(&mut m, Side::Player, "Aid");
+        m.apply(&mut w, Command::Stack);
+        let a = m.apply(&mut w, Command::Accept);
+        assert!(a.changed && a.traded > 0, "exact headroom barter must succeed");
+        assert_eq!(count(&mut w, 0x14, AID), 0);
+        assert_eq!(count(&mut w, BOX_REF, AID), i32::MAX);
+        assert_eq!(count(&mut w, 0x14, CAPS), p_caps_before + a.traded as i32);
+    }
+}

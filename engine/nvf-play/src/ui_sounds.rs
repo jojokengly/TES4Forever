@@ -690,9 +690,9 @@ impl UiSounds {
 
 fn init(mut commands: Commands, d: Res<PlayWorld>) {
     let (records, consume) = consume_sounds(d.lo);
-    info!("ui sounds: {records} ALCH records, {} name a consume sound", consume.len());
+    crate::__nvf_fast_log_info!("ui sounds: {records} ALCH records, {} name a consume sound", consume.len());
     if nvf_assets::data::oblivion_game() {
-        info!(
+        crate::__nvf_fast_log_info!(
             "oblivion ui sfx: wired {} cues ({} verified BSA WAV paths)",
             fnv_voice::oblivion_sound_catalog::OblivionUiSfx::ALL.len(),
             fnv_voice::oblivion_sound_catalog::all_ui_sfx_bsa_paths().count()
@@ -840,7 +840,7 @@ fn play(
             Choice::Consume(item) => ui.consume.get(&item).copied(),
             Choice::Silent(why) => {
                 *ui.stats.silent.entry(why).or_default() += 1;
-                info!("ui sounds: {} {}: no sound ({why})", menu.name(), event.name());
+                crate::__nvf_fast_log_info!("ui sounds: {} {}: no sound ({why})", menu.name(), event.name());
                 continue;
             }
         };
@@ -849,7 +849,7 @@ fn play(
         if event == UiEvent::Focus && sound.is_some() {
             if let (Some(real), Some(gap)) = (real.as_deref(), gap.as_deref_mut()) {
                 if !gap.allow(real.elapsed()) {
-                    debug!("ui sounds: {} {}: dropped (within the hover gap)", menu.name(), event.name());
+                    crate::__nvf_fast_log_debug!("ui sounds: {} {}: dropped (within the hover gap)", menu.name(), event.name());
                     continue;
                 }
             }
@@ -857,9 +857,9 @@ fn play(
         let line = format!("ui sounds: {} {}: {}", menu.name(), event.name(), name.as_deref().unwrap_or("none found"));
         // The lists' moves are many; the main and pause menus' few (their smoke checks read them).
         if event == UiEvent::Focus && !matches!(menu, UiMenu::MainMenu | UiMenu::Pause) {
-            debug!("{line}");
+            crate::__nvf_fast_log_debug!("{line}");
         } else {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         match (sound, name) {
             (Some(sound), Some(_)) if matches!(choice, Choice::Loop(_, false)) => {
@@ -888,7 +888,7 @@ fn report(mut exit: MessageReader<AppExit>, ui: Option<Res<UiSounds>>, world: Op
     let s = &ui.stats;
     let list = |m: Vec<String>| if m.is_empty() { "none".to_string() } else { m.join(", ") };
     let played: u32 = s.played.values().sum();
-    info!(
+    crate::__nvf_fast_log_info!(
         "ui sounds summary: {played} played ({}); events by menu: {}; {} without a sound ({}); {} sounds not found; {} items' own sounds held back for Take All; {} hover sounds dropped within the gap",
         list(s.played.iter().map(|(k, n)| format!("{k} {n}")).collect()),
         list(s.by_menu.iter().map(|(k, n)| format!("{} {n}", k.name())).collect()),

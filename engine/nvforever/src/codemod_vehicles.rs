@@ -165,7 +165,7 @@ pub fn drive_vehicles(
                 ) {
                     Ok(spawned) => spawned,
                     Err(e) => {
-                        warn!(
+                        crate::__nvf_fast_log_warn!(
                             "codemod[vehicles]: failed to load glTF {} for mod {}: {e}",
                             item.asset, item.mod_id
                         );

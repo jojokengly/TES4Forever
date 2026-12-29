@@ -1443,6 +1443,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "bytes",
+ "fnv-codemod-wit",
  "fnv-esm",
  "fnv-game",
  "fnv-install",
@@ -1471,6 +1472,13 @@ dependencies = [
  "wasmtime",
  "wasmtime-wasi",
  "wat",
+]
+
+[[package]]
+name = "fnv-codemod-wit"
+version = "0.10.0"
+dependencies = [
+ "wasmtime",
 ]
 
 [[package]]
@@ -1535,11 +1543,14 @@ dependencies = [
 name = "fnv-game"
 version = "0.10.0"
 dependencies = [
+ "fnv-combat",
  "fnv-esm",
+ "fnv-game-core",
  "fnv-install",
  "fnv-nav",
  "fnv-oblivion",
  "fnv-save",
+ "fnv-save-convert",
  "fnv-script",
  "fnv-sim",
  "fnv-ui",
@@ -1557,9 +1568,27 @@ dependencies = [
  "rayon",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "thiserror 2.0.21",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "fnv-game-core"
+version = "0.10.0"
+dependencies = [
+ "fnv-script",
+ "fnv-sim",
+ "fnv-ui",
+ "jiff",
+ "png",
+ "proptest",
+ "qrcodegen",
+ "rand_chacha",
+ "rand_core 0.9.5",
+ "serde",
+ "tracing",
 ]
 
 [[package]]
@@ -1659,6 +1688,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "fnv-save-convert"
+version = "0.10.0"
+dependencies = [
+ "fnv-esm",
+ "fnv-game",
+ "fnv-oblivion",
+ "fnv-save",
+ "fnv-script",
+ "fnv-sim",
+ "fnv-util",
+ "fnv-world",
+ "nvf-test-data",
+ "png",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "fnv-script"
 version = "0.10.0"
 dependencies = [
@@ -1692,6 +1740,7 @@ dependencies = [
 name = "fnv-spt"
 version = "0.10.0"
 dependencies = [
+ "fnv-bsa",
  "thiserror 2.0.21",
 ]
 
@@ -1779,6 +1828,7 @@ dependencies = [
  "fnv-pbr",
  "fnv-phys",
  "fnv-save",
+ "fnv-save-convert",
  "fnv-script",
  "fnv-sim",
  "fnv-spt",
@@ -4463,6 +4513,17 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "serde_path_to_error"
+version = "0.1.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "10a9ff822e371bb5403e391ecd83e182e0e77ba7f6fe0160b795797109d1b457"
+dependencies = [
+ "itoa",
+ "serde",
+ "serde_core",
 ]
 
 [[package]]

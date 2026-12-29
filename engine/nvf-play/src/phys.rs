@@ -80,6 +80,8 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    /// Scoped to a player route evaluation. Never baked into actor-neutral geometry.
+    pub route_water: Option<crate::radiation::WaterPolicy>,
     /// Increments after physics applies a player travel, including within one space.
     pub travel_serial: u64,
     /// The world; its frame's last step may run on a thread of its own, and every way in
@@ -104,6 +106,8 @@ pub struct PhysState {
     pub space: Space,
     /// Loaded cells.
     pub cells: BTreeMap<PhysCell, LoadedCell>,
+    // Additional collision requested by moving actors, in streaming ticks.
+    actor_cells: BTreeMap<PhysCell, u8>,
     /// The cell of every reference of the loaded cells, in the world or not (so a
     /// reference the simulation brings back can get its collision again).
     pub ref_cell: HashMap<u32, PhysCell>,
@@ -255,9 +259,9 @@ fn play_world() -> PhysWorld {
     let mut w = PhysWorld::new(play_params());
     let attached = std::env::var(HITVOL_ATTACHED_VAR).is_ok_and(|v| !v.is_empty() && v != "0");
     if attached {
-        info!("actor hit volumes: attached to their bodies ({HITVOL_ATTACHED_VAR})");
+        crate::__nvf_fast_log_info!("actor hit volumes: attached to their bodies ({HITVOL_ATTACHED_VAR})");
     } else {
-        info!("actor hit volumes: standalone colliders ({HITVOL_ATTACHED_VAR}=1 attaches them)");
+        crate::__nvf_fast_log_info!("actor hit volumes: standalone colliders ({HITVOL_ATTACHED_VAR}=1 attaches them)");
     }
     w.set_standalone_hit_volumes(!attached);
     w
@@ -277,6 +281,7 @@ impl PhysState {
     /// A state around physics world `world`: nothing loaded, no worldspace set.
     fn with_world(world: PhysWorld) -> PhysState {
         PhysState {
+            route_water: None,
             travel_serial: 0,
             placed_at: None,
             world: world.into(),
@@ -287,6 +292,7 @@ impl PhysState {
             worldspace: 0,
             space: Space::Exterior,
             cells: BTreeMap::new(),
+            actor_cells: BTreeMap::new(),
             ref_cell: HashMap::new(),
             created: BTreeMap::new(),
             static_piles: HashSet::new(),
@@ -676,6 +682,28 @@ pub struct ObjectPoses {
 /// NIF cycle type "clamp": played once and held at its end [documented: nif.xml CycleType].
 const CYCLE_CLAMP: i64 = 2;
 
+/// [design] A TES4 non-load passage may use a reversible pair instead of
+/// Open/Close. Exact named groups always win. Share the choice with the
+/// renderer so the saved request, visual pose and moving bodies agree.
+pub fn object_group_name<'a>(
+    game: &fnv_game::Game<'_>,
+    id: FormId,
+    name: &'a str,
+    has: impl Fn(&str) -> bool,
+) -> &'a str {
+    if !game.is_oblivion() || !(name.eq_ignore_ascii_case("Open") || name.eq_ignore_ascii_case("Close")) {
+        return name;
+    }
+    let Some(r) = game.world.placed.get(id) else { return name };
+    if r.teleport.is_some()
+        || !matches!(game.world.forms.sig(r.base).as_ref(), Some(b"ACTI" | b"DOOR"))
+        || has("Open") || has("Close") || !has("Forward") || !has("Backward")
+    {
+        return name;
+    }
+    if name.eq_ignore_ascii_case("Open") { "Forward" } else { "Backward" }
+}
+
 /// Where an animated reference's bodies go: the sequence its drawn model plays
 /// ([`ObjectPoses`]); not drawn, the last group a script asked of it (saved with the
 /// game, `fnv_game::anims::ObjectAnims::asked`): a group played once at its end, a loop
@@ -704,21 +732,33 @@ fn pose_groups(poses: Option<Res<ObjectPoses>>, script: Option<Res<crate::script
     if phys.animated.is_empty() {
         return;
     }
-    let anims = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.anims);
-    phys.pose_animated(poses.as_deref(), |id| anims.and_then(|a| a.asked(FormId(id))).map(|(_, n)| n));
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    phys.pose_scripted_groups(poses.as_deref(), game);
 }
 
 impl PhysState {
     /// Pose every reference of [`PhysState::animated`] ([`group_pose`]): `asked` gives the
     /// last group a script asked of a reference.
     pub fn pose_animated<'a>(&mut self, poses: Option<&ObjectPoses>, asked: impl Fn(u32) -> Option<&'a str>) {
+        self.pose_groups_with(poses, |id, _| asked(id));
+    }
+
+    pub fn pose_scripted_groups(&mut self, poses: Option<&ObjectPoses>, game: Option<&fnv_game::Game<'_>>) {
+        self.pose_groups_with(poses, |id, anim| {
+            let g = game?;
+            let (_, name) = g.anims.asked(FormId(id))?;
+            Some(object_group_name(g, FormId(id), name, |n| anim.sequence(n).is_some()))
+        });
+    }
+
+    fn pose_groups_with<'a>(&mut self, poses: Option<&ObjectPoses>, asked: impl Fn(u32, &fnv_collide::anim::ModelAnim) -> Option<&'a str>) {
         for (&id, g) in self.animated.iter_mut() {
             let drawn = poses.and_then(|p| p.playing.get(&id));
-            let (seq, time) = group_pose(&g.bodies.anim, drawn, asked(id));
+            let (seq, time) = group_pose(&g.bodies.anim, drawn, asked(id, &g.bodies.anim));
             let first = g.shown.is_none();
             if g.pose(&mut self.world, seq, time) && first {
                 let name = seq.and_then(|i| g.bodies.anim.sequences.get(i)).map_or("-", |s| s.name.as_str());
-                info!("phys: 0x{id:08X}: {} animated collision bodies follow {name} at {time:.2} s", g.bodies.objects.len());
+                crate::__nvf_fast_log_info!("phys: 0x{id:08X}: {} animated collision bodies follow {name} at {time:.2} s", g.bodies.objects.len());
             }
         }
     }
@@ -871,6 +911,17 @@ pub struct LoadCtx<'a> {
     pub data: Option<&'a GameData>,
 }
 
+/// TES4 actors have their own controllers, hit volumes and ragdolls. A
+/// RefChanged must not also install their model as a dropped object.
+fn created_actor(sim: &SimState, base: FormId) -> bool {
+    let original = if sim.forms.is_tes4 {
+        sim.world.temporary_scene_base(base).map_or(base, |alias| alias.original)
+    } else {
+        base
+    };
+    fnv_game::ai::is_actor_base(sim.forms, original)
+}
+
 /// Whether a placed reference is in the world now: not deleted in the plugins, and
 /// present for the simulation, whether or not it holds state for the reference (under an
 /// enable parent `World::is_enabled` ignores the reference's own Initially Disabled flag;
@@ -902,6 +953,9 @@ impl PhysState {
     /// (seamless doors, #5771). What that costs in time and memory is [hypothesis: tens to
     /// hundreds of milliseconds for WastelandNV, not measured yet]; the log line below says.
     pub fn set_world(&mut self, d: &PlayData, world: u32) {
+        if self.worldspace != world {
+            self.actor_cells.clear();
+        }
         self.worldspace = world;
         let known = self.reach_by_world.lock().unwrap_or_else(|e| e.into_inner()).get(&world).cloned();
         self.reach = match known {
@@ -909,7 +963,7 @@ impl PhysState {
             None => {
                 let t = Instant::now();
                 let r = Arc::new(ReachIndex::build(d.lo, d.schema, d.index, world));
-                info!(
+                crate::__nvf_fast_log_info!(
                     "physics: worldspace {world:08X}: {} references reach beyond their own square ({} square entries), indexed in {:.0} ms",
                     r.refs,
                     r.entries(),
@@ -927,7 +981,7 @@ impl PhysState {
                 (Some(_), true) => (o, t + 1),
                 _ => (o, t),
             });
-            info!(
+            crate::__nvf_fast_log_info!(
                 "worldspace {world:08X} takes data from its parent {:08X} (PNAM 0x{:X}): land of {theirs} cell(s) from the parent, {own} of its own; default land height {:?}, water height {:?}",
                 w.parent.unwrap_or(0),
                 w.parent_flags,
@@ -1724,7 +1778,7 @@ impl PhysState {
         for cell in ready {
             self.insert(ctx, cell);
         }
-        debug!("physics: prepared and installed arrival collision in {:.1} ms", ms_since(start));
+        crate::__nvf_fast_log_debug!("physics: prepared and installed arrival collision in {:.1} ms", ms_since(start));
     }
 
     /// Put a prepared cell into the world: water, terrain, then its references in the
@@ -1772,7 +1826,7 @@ impl PhysState {
             .sim
             .world
             .created()
-            .filter(|(_, s)| dropped::present(s) && !fnv_game::ai::is_actor_base(ctx.sim.world.forms, s.base) && dropped::phys_cell(d.index, world, space, s) == Some(cell))
+            .filter(|(_, s)| dropped::present(s) && !created_actor(ctx.sim, s.base) && dropped::phys_cell(d.index, world, space, s) == Some(cell))
             .map(|(id, _)| id.0)
             .collect();
         for r in created {
@@ -1789,7 +1843,7 @@ impl PhysState {
         let prepare_ms = times.records + times.read + times.parse + times.convert + times.shapes;
         self.stats.cells_loaded += 1;
         self.stats.load_ms += prepare_ms + insert_ms;
-        debug!(
+        crate::__nvf_fast_log_debug!(
             "physics cell {cell:?} loaded: {n} references, {with_collision} with collision; prepared in {prepare_ms:.1} ms ({}), inserted in {insert_ms:.1} ms; all cells so far: {:?}",
             PrepareTimes(&times),
             self.stats.counts
@@ -1799,6 +1853,12 @@ impl PhysState {
     /// Add a reference's collision if it is in the world and has any (`shapes` builds it
     /// once it is known to be). Returns whether it now has collision.
     fn apply(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: impl FnOnce(&Placement) -> RefShapes) -> bool {
+        let mut shapes = Some(shapes);
+        self.apply_dyn(ctx, pl, &mut |pl| (shapes.take().unwrap())(pl))
+    }
+
+    #[inline(never)]
+    fn apply_dyn(&mut self, ctx: &LoadCtx, pl: Option<Placement>, shapes: &mut dyn FnMut(&Placement) -> RefShapes) -> bool {
         let counts = &mut self.stats.counts;
         let Some(pl) = pl else {
             *counts.entry("unreadable").or_default() += 1;
@@ -1825,7 +1885,7 @@ impl PhysState {
         let rep = match nvf_assets::guard::guarded(|| Ok(self.world.insert_ref(prepared))) {
             Ok(rep) => rep,
             Err(e) => {
-                warn!("phys: 0x{:08X}: collision not added ({e}); the reference has none", pl.form_id);
+                crate::__nvf_fast_log_warn!("phys: 0x{:08X}: collision not added ({e}); the reference has none", pl.form_id);
                 self.world.remove_ref(pl.form_id);
                 *self.stats.counts.entry("add_failed").or_default() += 1;
                 return false;
@@ -1908,7 +1968,7 @@ impl PhysState {
     /// Drop a cell: its terrain and its references' collision (or its request).
     pub fn unload(&mut self, cell: PhysCell) {
         if self.loader.cancel(cell) {
-            debug!("physics cell {cell:?} no longer wanted before it was ready");
+            crate::__nvf_fast_log_debug!("physics cell {cell:?} no longer wanted before it was ready");
         }
         let Some(c) = self.cells.remove(&cell) else { return };
         self.forget_standing_near(cell);
@@ -1949,7 +2009,7 @@ impl PhysState {
                 self.bump_ref_cell_or_created();
             }
         }
-        debug!("physics cell {cell:?} unloaded");
+        crate::__nvf_fast_log_debug!("physics cell {cell:?} unloaded");
     }
 
     /// Bring a reference's collision in line with the simulation: removed when it is no
@@ -1965,7 +2025,7 @@ impl PhysState {
             self.animated.remove(&form_id);
             self.drawn.remove(&form_id);
             if self.world.remove_ref(form_id) {
-                debug!("collision of {form_id:08X} removed");
+                crate::__nvf_fast_log_debug!("collision of {form_id:08X} removed");
             }
         } else if self.ref_cell.contains_key(&form_id) && ctx.sim.script_scale(form_id).is_some() {
             // A script set its scale (SetScale): built again at that scale.
@@ -1975,7 +2035,7 @@ impl PhysState {
             self.drawn.remove(&form_id);
             self.world.remove_ref(form_id);
             if self.add_ref(ctx, form_id) {
-                debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
+                crate::__nvf_fast_log_debug!("collision of {form_id:08X} built at scale {}", ctx.sim.ref_scale(form_id));
             }
         } else if self.ref_cell.contains_key(&form_id) && !self.has_collision(form_id) && self.add_ref(ctx, form_id) {
             // A cell's clutter is added asleep, staying where it was placed; a reference
@@ -1986,7 +2046,7 @@ impl PhysState {
             // their enable parent, in the frame the collision marker over the hole is
             // taken away: asleep they hung there and held up the tribal who drops in].
             let woken = self.world.wake_ref(form_id);
-            debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
+            crate::__nvf_fast_log_debug!("collision of {form_id:08X} restored{}", if woken > 0 { format!(": {woken} dynamic bodies awake") } else { String::new() });
         }
     }
 
@@ -2115,6 +2175,12 @@ impl PhysState {
     /// ragdoll.
     fn rebuild_moved(&mut self, ctx: &LoadCtx, id: u32, dist: f32) {
         self.repose_pending.remove(&id);
+        if FormId(id).is_dynamic() && ctx.sim.forms.is_tes4
+            && ctx.sim.world.peek(FormId(id)).is_some_and(|s| created_actor(ctx.sim, s.base))
+        {
+            self.sync_created(ctx, id);
+            return;
+        }
         // Turning them solid reports whether any were off; they are removed next anyway.
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
         self.world.remove_ref(id);
@@ -2137,7 +2203,7 @@ impl PhysState {
         self.reposes += 1;
         // At info: the smoke scenario `script-move-dynamic-clutter` reads this line, and
         // rebuilds are few now (a held-back move waits for the reference to rest).
-        info!("collision of 0x{id:08X} built again where a script moved it ({dist:.1} from its body){}", if built { "" } else { ": none now" });
+        crate::__nvf_fast_log_info!("collision of 0x{id:08X} built again where a script moved it ({dist:.1} from its body){}", if built { "" } else { ": none now" });
     }
 
     /// Test aid: every destruction model, by FormID (made-up cells have no index for
@@ -2179,8 +2245,8 @@ impl PhysState {
             self.world.remove_ref(r);
             let built = self.add_ref(ctx, r);
             match self.built_model(r) {
-                Some(m) => info!("phys: 0x{r:08X} collides as its destruction model {m}{}", if built { "" } else { ": none now" }),
-                None => info!("phys: 0x{r:08X} collides as its base model again{}", if built { "" } else { ": none now" }),
+                Some(m) => crate::__nvf_fast_log_info!("phys: 0x{r:08X} collides as its destruction model {m}{}", if built { "" } else { ": none now" }),
+                None => crate::__nvf_fast_log_info!("phys: 0x{r:08X} collides as its base model again{}", if built { "" } else { ": none now" }),
             }
         }
     }
@@ -2189,12 +2255,27 @@ impl PhysState {
     /// cell containing it is loaded, none otherwise; tracked in that cell so it unloads
     /// with it.
     fn sync_created(&mut self, ctx: &LoadCtx, id: u32) {
-        let s = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s));
+        let s = ctx.sim.world.peek(FormId(id));
+        let actor = ctx.sim.forms.is_tes4 && s.is_some_and(|s| created_actor(ctx.sim, s.base));
+        // A deleted TES4 actor is terminal. Its controller or corpse can still
+        // exist when RefChanged arrives before the resident reconciliation.
+        if actor && s.is_some_and(|s| s.deleted()) {
+            self.remove_npc(id);
+            self.left.remove(&id);
+            self.world.remove_actor_volume(id);
+            self.world.remove_ragdoll(id);
+        }
+        // Ordinary resyncs only retire bodies installed by add_created.
+        if actor && !self.created.contains_key(&id) {
+            self.move_created(id, None);
+            return;
+        }
+        let s = s.filter(|s| !actor && dropped::present(s));
         let cell = s.and_then(|s| dropped::phys_cell(ctx.d.index, self.worldspace, self.space, s)).filter(|c| self.cells.contains_key(c));
         match cell {
             None => {
                 if self.world.remove_ref(id) {
-                    debug!("collision of {id:08X} removed");
+                    crate::__nvf_fast_log_debug!("collision of {id:08X} removed");
                 }
                 if self.created.remove(&id).is_some() {
                     self.bump_ref_cell_or_created();
@@ -2213,6 +2294,21 @@ impl PhysState {
     /// Monotonic revision bumped whenever `ref_cell` or `created` changes membership [design].
     pub fn ref_cell_or_created_rev(&self) -> u64 {
         self.ref_cell_or_created_rev
+    }
+
+    /// Authoritative monotonic revision `(bodies_marks, transform_marks)` of static and
+    /// keyframed collision geometry in `self.world`, bumped automatically on every collider
+    /// addition, removal (`sync_ref`, `unload_cell`, `remove_ref`), replacement
+    /// (`sync_destruction_models`, `SetScale`), solid-flag toggle (`set_ref_solid`), or pose
+    /// toggle, or pose mutation (`repose_ref`, `pose_ref_object`, `shift_ref`,
+    /// `place_ref_body`), while remaining stable across steady-state frames and
+    /// hit-volume-only updates [design].
+    pub fn collision_rev(&self) -> (u64, u64) {
+        let m = self.world.refresh_stats().marks;
+        (
+            m[fnv_phys::DirtyBy::Bodies as usize],
+            m[fnv_phys::DirtyBy::Transform as usize],
+        )
     }
 
     #[inline]
@@ -2251,6 +2347,9 @@ impl PhysState {
     /// several dynamic bodies falls as one ([`one_dynamic_body`]).
     pub fn add_created(&mut self, ctx: &LoadCtx, id: u32) -> bool {
         let Some(s) = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s)) else { return false };
+        if ctx.sim.forms.is_tes4 && created_actor(ctx.sim, s.base) {
+            return false;
+        }
         let counts = &mut self.stats.counts;
         // An ash or goo pile stays where it is made: no body, no collision (#5909).
         if dropped::is_static_pile(ctx.sim.forms.get(s.base).as_deref().and_then(|b| b.edid.as_deref())) {
@@ -2258,7 +2357,7 @@ impl PhysState {
             *n += 1;
             if !self.static_piles.contains(&id) {
                 self.static_piles.insert(id);
-                info!("collision of dropped 0x{id:08X} not added: an ash or goo pile stays where it is made, at ({:.1}, {:.1}, {:.1})", s.pos[0], s.pos[1], s.pos[2]);
+                crate::__nvf_fast_log_info!("collision of dropped 0x{id:08X} not added: an ash or goo pile stays where it is made, at ({:.1}, {:.1}, {:.1})", s.pos[0], s.pos[1], s.pos[2]);
                 if let Some((pos, rot)) = self.pile_on_ground(id, s.pos, s.rot) {
                     self.pile_grounds.push((id, pos, rot));
                 }
@@ -2288,7 +2387,11 @@ impl PhysState {
         };
         // The drinking contest's bill and bottle (`fnv_game::drink_table`) stay where they were
         // made: a prop, not loose items a falling body knocks over.
-        let objects = if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
+        let objects = if s.lodged_projectile {
+            // The AMMO collision belongs to the loose bundle. Only the embedded
+            // shaft is visible and pickable. Never settle it as dropped clutter.
+            Arc::new(vec![lodged_shaft(&objects[0])])
+        } else if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
             *self.stats.counts.entry("created_fixed_prop").or_default() += 1;
             Arc::new(
                 objects
@@ -2321,7 +2424,7 @@ impl PhysState {
         let rep = match nvf_assets::guard::guarded(|| Ok(self.world.add_ref(&pose, &objects))) {
             Ok(rep) => rep,
             Err(e) => {
-                warn!("collision of dropped 0x{id:08X} not added ({e}): {path}");
+                crate::__nvf_fast_log_warn!("collision of dropped 0x{id:08X} not added ({e}): {path}");
                 self.world.remove_ref(id);
                 *self.stats.counts.entry("created_without_collision").or_default() += 1;
                 return false;
@@ -2334,7 +2437,7 @@ impl PhysState {
         *self.stats.counts.entry("created_with_collision").or_default() += 1;
         let local = (objects.len() == 1 && rep.bodies == 1).then(|| objects[0].node_transform.compose(&objects[0].body_transform));
         let dynamic = objects.iter().any(|o| o.motion == Motion::Dynamic);
-        info!(
+        crate::__nvf_fast_log_info!(
             "collision of dropped 0x{id:08X} added: {path}, {} bodies ({}), at ({:.1}, {:.1}, {:.1}){}",
             rep.bodies,
             if dynamic { "dynamic" } else { "not dynamic" },
@@ -2386,7 +2489,7 @@ impl PhysState {
             return false;
         }
         self.world.shift_ref(id, [-dir[0] * back, -dir[1] * back, 0.0]);
-        info!(
+        crate::__nvf_fast_log_info!(
             "collision of dropped 0x{id:08X} pulled back {back:.1} units towards where it was dropped from ({:.1}, {:.1}): {} stands {:.1} units along the way, at ({:.1}, {:.1}, {:.1})",
             from[0],
             from[1],
@@ -2415,7 +2518,7 @@ impl PhysState {
         let reach = rest - low;
         if reach > 0.01 && reach <= LIFT_ONTO_SUPPORT_MOST {
             self.world.lift_ref(id, reach);
-            info!("collision of dropped 0x{id:08X} lifted {reach:.1} units onto the contact shell of what it rests on (made reaching into it)");
+            crate::__nvf_fast_log_info!("collision of dropped 0x{id:08X} lifted {reach:.1} units onto the contact shell of what it rests on (made reaching into it)");
         }
     }
 
@@ -2438,7 +2541,7 @@ impl PhysState {
         }
         let at = [pos[0], pos[1], hit.point[2]];
         let angles = pile_tilt(rot, hit.normal);
-        info!(
+        crate::__nvf_fast_log_info!(
             "ash pile 0x{id:08X} put on the ground under it: {:.1} units {}, tilted {:.1} degrees, on {} at ({:.1}, {:.1}, {:.1})",
             (pos[2] - at[2]).abs(),
             if at[2] <= pos[2] { "down" } else { "up" },
@@ -2490,7 +2593,7 @@ impl PhysState {
             let t = elapsed(cb.added_at);
             if CREATED_MARKS.get(cb.marks).is_some_and(|&m| t >= m) {
                 cb.marks += 1;
-                info!(
+                crate::__nvf_fast_log_info!(
                     "dropped 0x{id:08X} {t:.1} s after its collision was added: at ({:.1}, {:.1}, {:.1}), {:.1} below the start, speed {:.0} units/s{}",
                     pos[0],
                     pos[1],
@@ -2522,7 +2625,7 @@ impl PhysState {
             if b.sleeping && !cb.settled {
                 cb.settled = true;
                 cb.rested_at = Some(now);
-                info!(
+                crate::__nvf_fast_log_info!(
                     "dropped 0x{id:08X} came to rest at ({:.1}, {:.1}, {:.2}), {:.1} below where its collision was added, {:.2} s after",
                     pos[0],
                     pos[1],
@@ -2547,7 +2650,7 @@ impl PhysState {
             if let (Ok(s), Some(start)) = (sim.get(FormId(id)), start) {
                 s.pos = start;
             }
-            warn!("dropped 0x{id:08X} fell through the world: collision removed, put back where it was dropped");
+            crate::__nvf_fast_log_warn!("dropped 0x{id:08X} fell through the world: collision removed, put back where it was dropped");
         }
         // Outdoors a reference that rolled into another grid square moves to that
         // square's physics cell (when it is loaded), so it unloads with it.
@@ -2582,13 +2685,13 @@ impl PhysState {
                     continue;
                 }
                 p.moved = true;
-                debug!("placed {id:08X} moved by physics: at ({:.1}, {:.1}, {:.1}), {dist:.1} from where it was added", pos[0], pos[1], pos[2]);
+                crate::__nvf_fast_log_debug!("placed {id:08X} moved by physics: at ({:.1}, {:.1}, {:.1}), {dist:.1} from where it was added", pos[0], pos[1], pos[2]);
             }
             if b.sleeping != p.rested {
                 p.rested = b.sleeping;
                 if b.sleeping {
                     let from = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
-                    debug!("placed {id:08X} came to rest at ({:.1}, {:.1}, {:.1}), {from:.1} from where it was added", pos[0], pos[1], pos[2]);
+                    crate::__nvf_fast_log_debug!("placed {id:08X} came to rest at ({:.1}, {:.1}, {:.1}), {from:.1} from where it was added", pos[0], pos[1], pos[2]);
                 }
             }
             let Ok(s) = sim.get(FormId(id)) else { continue };
@@ -2617,7 +2720,7 @@ impl PhysState {
         }
         let Some(hit) = self.ground_below(feet, 48.0, 400.0) else { return false };
         if npc_snap_refused(feet[2], hit.point[2]) {
-            debug!("actor {id:08X}: no character at ({:.0}, {:.0}, {:.0}): the ground under it is {:.0} units down, what it stands on is not in the world", feet[0], feet[1], feet[2], feet[2] - hit.point[2]);
+            crate::__nvf_fast_log_debug!("actor {id:08X}: no character at ({:.0}, {:.0}, {:.0}): the ground under it is {:.0} units down, what it stands on is not in the world", feet[0], feet[1], feet[2], feet[2] - hit.point[2]);
             return false;
         }
         let params = npc_params(self.actor_heights.get(&id).copied());
@@ -2829,7 +2932,60 @@ impl PhysState {
         for c in all {
             self.unload(c);
         }
+        self.actor_cells.clear();
         self.space = space;
+    }
+
+    /// A large placed support may extend into a neighboring LAND cell.
+    /// Reserve one player-sized footprint atomically. Partial requests
+    /// competing for the same bounded pool must not keep each other alive.
+    pub fn request_actor_neighborhood(&mut self, world: u32, at: [f32; 3]) -> bool {
+        if self.space != Space::Exterior || self.worldspace != world
+            || !at.iter().all(|v| v.is_finite() && v.abs() < 1.0e8)
+        {
+            return false;
+        }
+        let ring = cells::wanted(cell_of(at[0], at[1]));
+        let pending: Vec<_> = ring.iter().map(|&(x, y)| PhysCell::Exterior(x, y))
+            .filter(|cell| !self.cells.contains_key(cell)).collect();
+        let new = pending.iter().filter(|cell| !self.actor_cells.contains_key(cell)).count();
+        if !pending.is_empty() && self.actor_cells.len() + new <= ring.len() {
+            for (x, y) in ring {
+                let cell = PhysCell::Exterior(x, y);
+                if !self.cells.contains_key(&cell) || self.actor_cells.contains_key(&cell) {
+                    self.actor_cells.insert(cell, 120);
+                }
+            }
+        }
+        pending.is_empty()
+    }
+
+    /// Request a bounded exterior collision footprint without moving the
+    /// player stream. Pending cells share its loader and insertion budget.
+    pub fn request_actor_collision(&mut self, world: u32, at: [f32; 3], radius: f32) -> bool {
+        if self.space != Space::Exterior || self.worldspace != world || !radius.is_finite()
+            || !(0.0..=fnv_world::CELL_SIZE * 0.5).contains(&radius) || !at.iter().all(|x| x.is_finite())
+        {
+            return false;
+        }
+        let (x0, y0) = cell_of(at[0] - radius, at[1] - radius);
+        let (x1, y1) = cell_of(at[0] + radius, at[1] + radius);
+        let mut ready = true;
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                let cell = PhysCell::Exterior(x, y);
+                let missing = !self.cells.contains_key(&cell);
+                ready &= !missing;
+                // Renew only previously requested or missing cells. A large
+                // crowd cannot pin an unbounded trail behind the player.
+                if let Some(ttl) = self.actor_cells.get_mut(&cell) {
+                    *ttl = 120;
+                } else if missing && self.actor_cells.len() < 8 {
+                    self.actor_cells.insert(cell, 120);
+                }
+            }
+        }
+        ready
     }
 
     /// Unload what is out of range, request the missing cells around `feet` from the
@@ -2853,7 +3009,19 @@ impl PhysState {
     fn stream_cells(&mut self, ctx: &LoadCtx, feet: [f32; 3], budget: usize, underfoot_now: bool) {
         let mut known: Vec<PhysCell> = self.cells.keys().copied().collect();
         known.extend(self.loader.pending());
-        let plan = cells::plan(self.space, &known, feet);
+        let mut plan = cells::plan(self.space, &known, feet);
+        if !self.actor_cells.is_empty() {
+            plan.unload.retain(|c| !self.actor_cells.contains_key(c));
+            for &cell in self.actor_cells.keys() {
+                if !known.contains(&cell) && !plan.load.contains(&cell) {
+                    plan.load.push(cell);
+                }
+            }
+            self.actor_cells.retain(|_, ttl| {
+                *ttl -= 1;
+                *ttl > 0
+            });
+        }
         crate::perf_probe::add(crate::perf_probe::K::PhysPlans, 1);
         crate::perf_probe::add(crate::perf_probe::K::PhysNonEmpty, (!plan.load.is_empty() || !plan.unload.is_empty()) as u64);
         for c in plan.unload {
@@ -2873,7 +3041,7 @@ impl PhysState {
             // where there is no collision yet.
             if self.player.is_some() {
                 self.stats.loaded_inline += 1;
-                info!("physics cell {own:?} under the player was not ready: loading it now");
+                crate::__nvf_fast_log_info!("physics cell {own:?} under the player was not ready: loading it now");
             }
             self.load(ctx, own);
         }
@@ -3116,7 +3284,7 @@ impl PhysState {
         staged.world.release_grip(None);
         (self.staged_at, staged.staged_at) = (None, None);
         let feet = self.player.as_ref().map_or(a.feet, |c| c.feet);
-        info!(
+        crate::__nvf_fast_log_info!(
             "physics: places swapped: the player {how} at ({:.0}, {:.0}, {:.2}), heading {:.0}, in {}; {} left with {} cells loaded",
             feet[0],
             feet[1],
@@ -3269,7 +3437,7 @@ fn travel(
     let Some(t) = msgs.read().last().copied() else { return };
     // Furniture holding the player lets go: the body is not on it any more (#5325).
     if seat.hold.is_some() || seat.on.is_some() {
-        info!("travel: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
+        crate::__nvf_fast_log_info!("travel: the player was held by furniture ({:08X}); it lets go", seat.on.unwrap_or(0));
         seat.travelled();
     }
     let to = t.destination(*location);
@@ -3279,7 +3447,7 @@ fn travel(
     };
     phys.reset(space);
     if to.world != phys.worldspace {
-        info!("physics: worldspace {:08X} -> {:08X} ({})", phys.worldspace, to.world, world_name(&d, to.world));
+        crate::__nvf_fast_log_info!("physics: worldspace {:08X} -> {:08X} ({})", phys.worldspace, to.world, world_name(&d, to.world));
         phys.set_world(&d, to.world);
     }
     *location = to;
@@ -3291,7 +3459,7 @@ fn travel(
     // (`ready_around`, #1103).
     // The memory before the cells come in (#5687: a game ran out of memory a second after a
     // travel; `crate::mem_status`).
-    info!("travel: memory before it: {}", crate::mem_status::MemNow::read());
+    crate::__nvf_fast_log_info!("travel: memory before it: {}", crate::mem_status::MemNow::read());
     phys.load_arrival(&ctx, t.feet);
     let mut installed_shell_trimesh = false;
     let mut shell_default_spawn: Option<[f32; 3]> = None;
@@ -3315,7 +3483,7 @@ fn travel(
                         }
                         Ok(None) => {}
                         Err(err) => {
-                            warn!("world-builder: shell collision prep failed on travel to {int_id:08X} ({shell}): {err}");
+                            crate::__nvf_fast_log_warn!("world-builder: shell collision prep failed on travel to {int_id:08X} ({shell}): {err}");
                             bridge3b.fail_travel_for_cell(
                                 int_id,
                                 crate::codemod_p3b::FailureReason::InvalidAsset,
@@ -3364,7 +3532,7 @@ fn travel(
     if let Some(p) = t.pitch_deg {
         player.pitch = p.to_radians().clamp(-crate::player::MAX_PITCH, crate::player::MAX_PITCH);
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "travel to {}: feet ({:.0}, {:.0}, {:.2}), floor {}, terrain {}",
         to.interior.map_or_else(|| format!("worldspace {:08X} ({})", to.world, world_name(&d, to.world)), |c| format!("interior {c:08X}")),
         feet[0],
@@ -3507,7 +3675,7 @@ pub(crate) fn piles_pass_their_corpses(mut phys: ResMut<PhysState>, script: Opti
         }
         if let Some(source) = rt.game.ash_pile_source(FormId(id)) {
             phys.world.set_ref_passes_ragdoll(id, source.0);
-            info!("ash pile 0x{id:08X} passes through the body of {source}");
+            crate::__nvf_fast_log_info!("ash pile 0x{id:08X} passes through the body of {source}");
         }
     }
 }
@@ -3565,7 +3733,7 @@ fn stream(
     let ms = ms_since(t0);
     if playing && ms > phys.stats.worst_frame_ms {
         phys.stats.worst_frame_ms = ms;
-        debug!("physics streaming took {ms:.1} ms this frame on the main thread (the longest so far)");
+        crate::__nvf_fast_log_debug!("physics streaming took {ms:.1} ms this frame on the main thread (the longest so far)");
     }
 }
 
@@ -3591,11 +3759,11 @@ fn stage_events(
                 }
                 release_staged(&mut staged);
                 if same_place(link.dest, *location) {
-                    info!("physics: nothing staged for door 0x{:08X}: it leads into {}, where the player is", link.door, place_name(link.dest));
+                    crate::__nvf_fast_log_info!("physics: nothing staged for door 0x{:08X}: it leads into {}, where the player is", link.door, place_name(link.dest));
                     continue;
                 }
                 staged.0 = Some(Box::new(phys.staged_like(&d, link.dest)));
-                debug!("physics: staging {} for door 0x{:08X}", place_name(link.dest), link.door);
+                crate::__nvf_fast_log_debug!("physics: staging {} for door 0x{:08X}", place_name(link.dest), link.door);
             }
             StageEvent::Restaged(_) => {}
             StageEvent::Release { .. } => release_staged(&mut staged),
@@ -3612,7 +3780,7 @@ fn stage_events(
 fn release_staged(staged: &mut StagedPhys) {
     let Some(mut p) = staged.0.take() else { return };
     p.loader.clear();
-    debug!("physics: staged {} released with {} cells loaded", place_name(p.location()), p.cells.len());
+    crate::__nvf_fast_log_debug!("physics: staged {} released with {} cells loaded", place_name(p.location()), p.cells.len());
     let _ = std::thread::Builder::new().name("nvf-phys-release".into()).spawn(move || drop(p));
 }
 
@@ -3632,7 +3800,7 @@ fn stream_staged(d: Res<PlayWorld>, sim: Res<SimState>, data: Option<Res<GameDat
     s.world.update_queries();
     let ms = t0.elapsed().as_secs_f64() * 1e3;
     if ms > SLOW_STAGED_MS {
-        info!("physics: the staged {} took {ms:.1} ms of this frame ({} cell(s) more, {} in all)", place_name(s.location()), s.cells.len().saturating_sub(had), s.cells.len());
+        crate::__nvf_fast_log_info!("physics: the staged {} took {ms:.1} ms of this frame ({} cell(s) more, {} in all)", place_name(s.location()), s.cells.len().saturating_sub(had), s.cells.len());
     }
 }
 
@@ -3733,44 +3901,44 @@ fn report(mut exit: MessageReader<AppExit>, phys: Res<PhysState>, f: Res<FrameTi
         return;
     }
     let s = &phys.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "physics streaming: {} cells loaded in {:.0} ms ({}), {} on the main thread for the player; longest streaming frame while playing {:.1} ms on the main thread; frames while playing {} (longest {:.1} ms, {} over 33 ms)",
         s.cells_loaded, s.load_ms, s.times, s.loaded_inline, s.worst_frame_ms, f.frames, f.worst_ms, f.over_33
     );
     if let Some(c) = phys.player.as_ref() {
         // Ledges climbed by the controller's own step-up (`fnv_phys` `step_up_move`).
-        info!("physics: the player stepped up {} times, feet at ({:.0}, {:.0}, {:.0})", c.stepped, c.feet[0], c.feet[1], c.feet[2]);
+        crate::__nvf_fast_log_info!("physics: the player stepped up {} times, feet at ({:.0}, {:.0}, {:.0})", c.stepped, c.feet[0], c.feet[1], c.feet[2]);
         // Steps and bumps the drawn body and view climbed smoothly (`step_lift`).
         let l = &phys.player_lift;
-        info!("physics: the player's drawn height took up {} steps and bumps, lifted {:.1} units at most", l.taken_up, l.most);
+        crate::__nvf_fast_log_info!("physics: the player's drawn height took up {} steps and bumps, lifted {:.1} units at most", l.taken_up, l.most);
         let (feet, drawn) = l.rough.rms();
-        info!("physics: walking on the ground for {} steps, vertical acceleration {feet:.0} units/s2 of the feet and {drawn:.0} of the drawn height (rms), drawn/feet {:.2}", l.rough.steps, drawn / feet.max(1.0));
+        crate::__nvf_fast_log_info!("physics: walking on the ground for {} steps, vertical acceleration {feet:.0} units/s2 of the feet and {drawn:.0} of the drawn height (rms), drawn/feet {:.2}", l.rough.steps, drawn / feet.max(1.0));
         // The view counts from the feet: the lift without the drawn ground's share.
-        info!("physics: the view's vertical acceleration while walking {:.0} units/s2 (rms)", l.rough.view_rms());
+        crate::__nvf_fast_log_info!("physics: the view's vertical acceleration while walking {:.0} units/s2 (rms)", l.rough.view_rms());
     }
     // Loose items in water (`fnv_phys::buoyancy`): floating at the surface or sunk.
     let wet = phys.world.loose_in_water();
     if !wet.is_empty() {
         let list: Vec<String> = wet.iter().map(|(id, floats, top)| format!("{id:08X} ({}, its top {top:.0} units from the surface)", if *floats { "floats" } else { "sinks" })).collect();
-        info!("physics: {} loose item bodies in water at exit: {}", wet.len(), list.join(", "));
+        crate::__nvf_fast_log_info!("physics: {} loose item bodies in water at exit: {}", wet.len(), list.join(", "));
     }
     // Drawing between steps (`fnv_phys::drawn`) and bodies taken out for NaN state
     // (`fnv_phys::quarantine`), over the run.
     let (_, kept) = phys.world.drawn_counts();
     let st = phys.world.stats();
-    info!(
+    crate::__nvf_fast_log_info!(
         "physics: drawn between steps: {} references at most in a frame, over {} frames; {kept} bodies at most kept before a step; quarantined {} bodies and {} colliders",
         phys.between.most, phys.between.frames, st.quarantined_bodies, st.quarantined_colliders
     );
     // Bodies a query's refresh had to put back into rapier's islands (`fnv_phys::islands`):
     // without it they froze, and could crash rapier later.
-    info!("physics: island repairs after query refreshes: {} bodies", phys.world.refresh_stats().repair_islands);
+    crate::__nvf_fast_log_info!("physics: island repairs after query refreshes: {} bodies", phys.world.refresh_stats().repair_islands);
     // Placed bodies physics has moved (pushed, shot, knocked over), as they are now.
     for (&id, p) in phys.placed_dynamic.iter().filter(|(_, p)| p.moved) {
         if let Some(b) = phys.world.ref_bodies(id).first() {
             let (pos, _) = dropped::ref_pose_from_body(b, &p.local, p.scale);
             let d = (0..3).map(|i| (pos[i] - p.added.0[i]).powi(2)).sum::<f32>().sqrt();
-            info!("physics: placed {id:08X} moved by physics: {d:.1} units from where it was added, at exit");
+            crate::__nvf_fast_log_info!("physics: placed {id:08X} moved by physics: {d:.1} units from where it was added, at exit");
         }
     }
 }
@@ -3829,6 +3997,20 @@ pub fn one_dynamic_body(objects: &[fnv_collide::CollisionObject]) -> Option<fnv_
         ..first.clone()
     })
 }
+
+/// [design] Narrow activation proxy behind the tip along the flight mesh's
+/// local +Y axis. Retain the source collision layer and material.
+fn lodged_shaft(source: &fnv_collide::CollisionObject) -> fnv_collide::CollisionObject {
+    use fnv_collide::Shape;
+    let mut shaft = source.clone();
+    shaft.motion = Motion::Static;
+    shaft.node_transform = Iso::IDENTITY;
+    shaft.body_transform = Iso { translation: [0., -22., 0.], ..Iso::IDENTITY };
+    shaft.shape = Shape::Box { half_extents: [1., 22., 1.] }.into();
+    shaft.shell = 0.;
+    shaft
+}
+
 
 /// #7900: a trigger's model is read through the cell loader's cache at once when the
 /// loader has not read it, so its volumes never depend on how fast the loader is.

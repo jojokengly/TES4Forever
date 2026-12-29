@@ -308,7 +308,7 @@ fn open(
         return;
     }
     if !in_game(paused.as_deref(), script.as_deref()) {
-        info!("report form: only from the pause menu in a game");
+        crate::__nvf_fast_log_info!("report form: only from the pause menu in a game");
         return;
     }
     SNAPSHOT_NOW.store(true, Ordering::Relaxed);
@@ -367,10 +367,10 @@ fn shoot(
                     Some(images.add(i))
                 });
             }
-            None => warn!("report form: the screenshot could not be read; the report goes without it"),
+            None => crate::__nvf_fast_log_warn!("report form: the screenshot could not be read; the report goes without it"),
         }
     } else {
-        warn!("report form: no screenshot within {SHOT_WAIT_FRAMES} frames; the report goes without it");
+        crate::__nvf_fast_log_warn!("report form: no screenshot within {SHOT_WAIT_FRAMES} frames; the report goes without it");
     }
     if let Some(mut c) = collector {
         super::bring_up_to_date(&mut c, script.as_deref(), false);
@@ -396,7 +396,7 @@ fn shoot(
     form.dirty = true;
     let f = &*form;
     let have: Vec<String> = TICKS.iter().filter(|t| f.available(**t) && !matches!(t, Tick::Save | Tick::Contact)).map(|t| format!("{t:?} {}", size_text(f.size(*t)))).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "report form: open ({}; {})",
         if have.is_empty() { "nothing to attach".to_string() } else { have.join(", ") },
         match &f.endpoint.0 {
@@ -447,7 +447,7 @@ fn picture_of(
     let rgb = match nvf_play::window_shot::rgb8(px, w, h, format, hdr) {
         Ok(rgb) => rgb,
         Err(e) => {
-            warn!("report form: screenshot {w}x{h} {format:?}: {e}");
+            crate::__nvf_fast_log_warn!("report form: screenshot {w}x{h} {format:?}: {e}");
             return None;
         }
     };
@@ -614,12 +614,12 @@ fn test_aid(mut form: ResMut<Form>, real: Res<Time<Real>>, mut saves: MessageWri
                     form.category = n;
                 }
             }
-            other => warn!("test aid NVF_PLAY_TEST_REPORT_FORM: {other:?} is not save, contact=<name> or category=<id>"),
+            other => crate::__nvf_fast_log_warn!("test aid NVF_PLAY_TEST_REPORT_FORM: {other:?} is not save, contact=<name> or category=<id>"),
         }
     }
     form.description_caret = form.description.len();
     form.contact_caret = form.contact.len();
-    info!("test aid NVF_PLAY_TEST_REPORT_FORM: the form filled and sent");
+    crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_REPORT_FORM: the form filled and sent");
     send(&mut form, &mut saves, real.elapsed_secs_f64());
 }
 
@@ -627,7 +627,7 @@ fn close(form: &mut Form, commands: &mut Commands) {
     if !matches!(form.phase, Phase::Open | Phase::Sent) {
         return;
     }
-    info!("report form: closed");
+    crate::__nvf_fast_log_info!("report form: closed");
     form.phase = Phase::Closed;
     form.closing = true;
     form.dirty = true;
@@ -723,7 +723,7 @@ fn start_sending(form: &mut Form) {
         files.push(("save", "report.nvfsave", "application/octet-stream", b));
     }
     let names: Vec<String> = files.iter().map(|(n, _, _, b)| format!("{n} {}", size_text(b.len()))).collect();
-    info!(
+    crate::__nvf_fast_log_info!(
         "report form: sending to {url} ({}, description {} characters{}{})",
         CATEGORIES[form.category].0,
         form.description.chars().count(),
@@ -781,20 +781,20 @@ fn progress(mut form: ResMut<Form>, mut done: MessageReader<nvf_play::save::Save
             match finished {
                 Some(Ok(())) => match std::fs::read(&path) {
                     Ok(b) if b.len() <= MAX_SAVE => {
-                        info!("report form: save written for the report ({})", size_text(b.len()));
+                        crate::__nvf_fast_log_info!("report form: save written for the report ({})", size_text(b.len()));
                         form.save = Some(b);
                     }
                     Ok(b) => {
-                        warn!("report form: the save is {} (over {}); sent without it", size_text(b.len()), size_text(MAX_SAVE));
+                        crate::__nvf_fast_log_warn!("report form: the save is {} (over {}); sent without it", size_text(b.len()), size_text(MAX_SAVE));
                         form.status = "The save is too large to send; sending without it.".into();
                     }
-                    Err(e) => warn!("report form: the save could not be read: {e}"),
+                    Err(e) => crate::__nvf_fast_log_warn!("report form: the save could not be read: {e}"),
                 },
                 Some(Err(e)) => {
-                    warn!("report form: no save for the report: {e}");
+                    crate::__nvf_fast_log_warn!("report form: no save for the report: {e}");
                     form.status = format!("No save ({e}); sending without it.");
                 }
-                None => warn!("report form: the save did not come within {SAVE_WAIT_SECS} s; sent without it"),
+                None => crate::__nvf_fast_log_warn!("report form: the save did not come within {SAVE_WAIT_SECS} s; sent without it"),
             }
             let _ = std::fs::remove_file(&path);
             start_sending(&mut form);
@@ -804,12 +804,12 @@ fn progress(mut form: ResMut<Form>, mut done: MessageReader<nvf_play::save::Save
             let Some(r) = form.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
             match r {
                 Ok(reference) => {
-                    info!("report form: sent, reference {reference}");
+                    crate::__nvf_fast_log_info!("report form: sent, reference {reference}");
                     form.status = format!("Sent. Thank you! Your reference is {reference}; quote it if you open an issue.");
                     form.phase = Phase::Sent;
                 }
                 Err(why) => {
-                    warn!("report form: could not send: {why}");
+                    crate::__nvf_fast_log_warn!("report form: could not send: {why}");
                     form.status = why;
                     form.phase = Phase::Open;
                 }

@@ -306,14 +306,14 @@ fn report_reference(mut state: ResMut<SolidCores>, whose: Query<Whose>, cores: Q
     let in_view = drawn.iter().filter(|&&(_, c)| cores.get(c).is_ok_and(|(seen, unculled)| seen.get() && !unculled)).count();
     if !state.said_reference && say_reference(state.log.rest, !state.asked.is_empty(), in_view) {
         state.said_reference = true;
-        info!("solid cores: reference {id:08X}: {} cores ({in_view} of them in view)", drawn.len());
+        crate::__nvf_fast_log_info!("solid cores: reference {id:08X}: {} cores ({in_view} of them in view)", drawn.len());
     }
     // Apart, for the conversion may come later: of the shapes the mesh terrain blend draws.
     let shown = |&&(e, c): &&(Entity, Entity)| clones.contains(e) && cores.get(c).is_ok_and(|(seen, unculled)| seen.get() && !unculled);
     let terrain = drawn.iter().filter(shown).count();
     if terrain > 0 && !state.said_terrain {
         state.said_terrain = true;
-        info!("solid cores: reference {id:08X}: {terrain} cores in view under a terrain blend clone");
+        crate::__nvf_fast_log_info!("solid cores: reference {id:08X}: {terrain} cores in view under a terrain blend clone");
     }
 }
 
@@ -466,7 +466,7 @@ fn follow(
     if crate::dev_aids::ON && st.aid == Aid::Off {
         if want && !st.said_off {
             st.said_off = true;
-            info!("solid cores: off (debug aid {AID})");
+            crate::__nvf_fast_log_info!("solid cores: off (debug aid {AID})");
         }
         st.forget_removed(events.read());
         if st.on {
@@ -475,7 +475,7 @@ fn follow(
                 commands.entity(e).try_despawn();
             }
             if st.log.said.is_some() || n > 0 {
-                info!("solid cores: removed ({n} draws; debug aid {AID})");
+                crate::__nvf_fast_log_info!("solid cores: removed ({n} draws; debug aid {AID})");
             }
             // Known as such when the light comes back: no edit, so no event of one.
             for &id in &st.animated {
@@ -627,7 +627,7 @@ fn follow(
         source.core = match (made, source.core.take()) {
             (Some(core), Some(handle)) => {
                 if let Err(e) = materials.insert(handle.id(), core) {
-                    debug!("solid cores: {e}");
+                    crate::__nvf_fast_log_debug!("solid cores: {e}");
                 }
                 Some(handle)
             }
@@ -725,9 +725,9 @@ fn follow(
     if st.log.say(count, time.elapsed_secs(), busy) {
         let made = st.sources.values().filter(|s| s.core.is_some()).count();
         if want {
-            info!("solid cores: {count} (draws of {made} materials, for the light in the air)");
+            crate::__nvf_fast_log_info!("solid cores: {count} (draws of {made} materials, for the light in the air)");
         } else {
-            info!("solid shapes: {count} (draws of {made} materials whose texture is nearly all solid)");
+            crate::__nvf_fast_log_info!("solid shapes: {count} (draws of {made} materials whose texture is nearly all solid)");
         }
     }
 }

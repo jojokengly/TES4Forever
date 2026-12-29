@@ -127,10 +127,10 @@ pub fn use_poison(rt: &mut Runtime, item: FormId) {
     };
     if !matches!(used, PoisonUse::Applied { .. }) {
         if let Err(e) = rt.game.world.add_item(P, item, 1) {
-            warn!("aid: could not give {} back: {e}", name(rt, item));
+            crate::__nvf_fast_log_warn!("aid: could not give {} back: {e}", name(rt, item));
         }
     }
-    info!("aid: poison {}: {text}", name(rt, item));
+    crate::__nvf_fast_log_info!("aid: poison {}: {text}", name(rt, item));
     rt.game.emit(fnv_game::trace::EventKind::NoteShown { text, icon: None, seconds: 2.0 });
 }
 
@@ -192,7 +192,7 @@ pub fn use_item(rt: &mut Runtime, item: FormId, limb: Option<u16>) -> Ingested {
     if let (true, Some(a), Some(b)) = (codes.contains(&CARRY_WEIGHT), capacity_before, capacity(rt)) {
         extra.push_str(&format!("; carry capacity {} → {}", whole(a), whole(b)));
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "aid: the player used {name}{on} (potency {:.2}): {}{extra}; {}",
         r.potency,
         if changes.is_empty() { "no value changes".to_string() } else { changes.join(", ") },
@@ -217,7 +217,11 @@ pub fn use_item(rt: &mut Runtime, item: FormId, limb: Option<u16>) -> Ingested {
 /// item. Logs `book: the player read <book>: <Skill> a → b (+p[, worth w]); perks: …;
 /// Books Read n`.
 pub fn read_book(rt: &mut Runtime, item: FormId) -> bool {
-    let Some(r) = rt.game.read_book(P, item) else { return false };
+    let spells_before = rt.game.player_spell_set();
+    let Some(r) = rt.game.read_book(P, item) else {
+        // Real non-skill book scripts (e.g. spell tomes) may have taught a spell directly.
+        return rt.game.note_spell_tome_delta(item, &spells_before);
+    };
     let data = rt.game.data;
     let mut extra = String::new();
     if r.worth != r.points {
@@ -229,8 +233,9 @@ pub fn read_book(rt: &mut Runtime, item: FormId) -> bool {
     }
     let skill = fnv_game::chargen::skill_name(&rt.game, r.skill);
     let read = rt.game.misc_stat(fnv_game::misc_stats::BOOKS_READ);
-    info!("book: the player read {}: {skill} {} → {} (+{}){extra}; Books Read {}", data.name(item), whole(r.before), whole(r.after), whole(r.points), whole(read));
+    crate::__nvf_fast_log_info!("book: the player read {}: {skill} {} → {} (+{}){extra}; Books Read {}", data.name(item), whole(r.before), whole(r.after), whole(r.points), whole(read));
     *rt.aid.used.entry(data.name(item)).or_default() += 1;
+    rt.game.note_spell_tome_delta(item, &spells_before);
     true
 }
 
@@ -282,7 +287,7 @@ pub fn after_tick(rt: &mut Runtime, from: usize) {
         }
     }
     for l in lines {
-        info!("{l}");
+        crate::__nvf_fast_log_info!("{l}");
     }
     for item in ended {
         // Only once no effect of the item is left on the player.
@@ -291,7 +296,7 @@ pub fn after_tick(rt: &mut Runtime, from: usize) {
         }
         let Some(codes) = rt.aid.lasting.remove(&item) else { continue };
         let values: Vec<String> = codes.iter().map(|&c| format!("{} {}", av_name(c), whole(value(rt, c)))).collect();
-        info!("aid: {}'s effects on the player ended: {}", data.name(item), values.join(", "));
+        crate::__nvf_fast_log_info!("aid: {}'s effects on the player ended: {}", data.name(item), values.join(", "));
     }
 }
 
@@ -304,19 +309,19 @@ pub fn hour_passed(rt: &mut Runtime, sleeping: bool, hour: u32) {
     let min = rt.game.tweaks.sleep_heal_min_hours;
     let heal = min == 0 || hour >= min;
     if sleeping && !heal {
-        info!("sleep: hour {hour} of {min} before healing (tweak)");
+        crate::__nvf_fast_log_info!("sleep: hour {hour} of {min} before healing (tweak)");
     }
     let p = rt.game.pass_hours_healing(1.0, sleeping, heal);
     rt.aid.hours += 1;
     let needs: Vec<String> = p.needs.iter().map(|&(c, a, b)| format!("{} {} → {}", av_name(c), whole(a), whole(b))).collect();
     if !p.limbs_healed.is_empty() {
         let names: Vec<&str> = p.limbs_healed.iter().map(|&c| av_name(c)).collect();
-        info!("sleep: crippled limbs healed: {}", names.join(", "));
+        crate::__nvf_fast_log_info!("sleep: crippled limbs healed: {}", names.join(", "));
     }
     if p.health_restored > 0.0 {
-        info!("sleep: Health restored by {}", whole(p.health_restored));
+        crate::__nvf_fast_log_info!("sleep: Health restored by {}", whole(p.health_restored));
     }
-    info!(
+    crate::__nvf_fast_log_info!(
         "wait: hour {hour} passed for the player ({:.0} s of effects): {} effect(s) ended{}",
         p.seconds,
         p.effects_ended,
@@ -351,7 +356,7 @@ pub fn report(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>,
     let values = with_world(rt, &mut sim, |rt| codes.iter().map(|&c| format!("{} {}", av_name(c), whole(value(rt, c)))).collect::<Vec<_>>());
     let addictions: Vec<String> = rt.game.addictions(P).iter().map(|s| rt.game.data.name(*s)).collect();
     let s = &rt.aid;
-    info!(
+    crate::__nvf_fast_log_info!(
         "aid summary: {total} items used ({}), {} effects started, {} ended; addictions: {}; {} cured; {} stage changes; {} hours waited for effects{}; the player at exit: {}",
         used.join(", "),
         s.effects_started,
