@@ -563,7 +563,7 @@ pub(super) fn draw_oblivion_chargen(
                 .unwrap_or_else(|| "Default".into());
             let mut face_sliders_pct = [0i16; 6];
             for (dst, &src) in face_sliders_pct.iter_mut().zip(m.face_sliders.iter()) {
-                *dst = ((src as f32) * 100.0).round().clamp(-100.0, 100.0) as i16;
+                *dst = (src * 100.0).round().clamp(-100.0, 100.0) as i16;
             }
             let specialization_icons = crate::oblivion_menu::submenus::resolve_specialization_icons(&m.classes);
             let view = ChargenCardView {
