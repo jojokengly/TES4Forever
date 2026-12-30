@@ -375,6 +375,9 @@ pub fn hurt(
                     info!("falls: {} hard landing, sound {edid}", f.actor);
                     sounds.write(PlaySound { sound, at });
                 }
+                // A game that carries neither landing sound (another title's data) has none to
+                // play: nothing to report on every fall. One missing of two is a gap worth a line.
+                None if found.iter().all(Option::is_none) => debug!("falls: no hard-landing sounds in the plugins"),
                 None => warn!("falls: no sound {edid} in the plugins"),
             }
         }

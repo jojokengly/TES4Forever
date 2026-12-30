@@ -226,6 +226,11 @@ pub fn active_save_game_kind() -> fnv_save::SaveGameKind {
     }
 }
 
+/// A save body stamped with the title the header names.
+pub fn new_save_body(game: fnv_game::game::GameSnapshot, engine: EngineSnapshot, kind: fnv_save::SaveGameKind) -> SaveBody {
+    SaveBody::new(game, engine).with_game_kind(kind)
+}
+
 /// Rejects saves whose header or body belongs to a different title than `active`.
 pub fn check_save_game_kind(
     path: &std::path::Path,
@@ -1053,7 +1058,8 @@ fn save_as(world: &mut World, r: &SaveRequest, ends: bool) -> Result<(), String>
     game.mark_extender_saved();
     let refs = game.sim.refs.len();
     header.codemods = codemods.iter().map(|(id, state)| (id.clone(), state.version.clone())).collect();
-    let mut body = SaveBody::new(game, engine);
+    // The body names the same title as the header, or a reload rejects every non-FNV save.
+    let mut body = new_save_body(game, engine, header.game_kind);
     body.codemods = codemods;
     body.runtime_forms_v1 = world
         .get_resource::<crate::codemod_p2c::Phase2cBridge>()
@@ -2915,6 +2921,24 @@ mod tests {
         assert!(order.is_some());
         assert_eq!(loaded.engine.chosen_ammo, BTreeMap::from([(0x0000_1001, 0x0100_2002)]));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_body_and_header_agree_on_game_kind() {
+        use fnv_save::SaveGameKind as K;
+        let st = ScriptState::over_no_plugins();
+        let engine = EngineSnapshot { format: ENGINE_FORMAT.into(), ..default() };
+        let path = std::path::Path::new("x.nvfsave");
+        for (kind, other) in [(K::Oblivion, K::Fnv), (K::Fnv, K::Oblivion)] {
+            let header = SaveHeader::new(SaveKind::Manual).with_game_kind(kind);
+            let body = new_save_body(st.rt.as_ref().unwrap().game.snapshot(), engine.clone(), header.game_kind);
+            assert_eq!(body.game_kind, kind);
+            assert!(check_save_game_kind(path, &header, body.game_kind, kind).is_ok());
+            assert!(check_save_game_kind(path, &header, body.game_kind, other).is_err());
+        }
+        // The old default body (FNV) under an Oblivion header is still refused.
+        let header = SaveHeader::new(SaveKind::Manual).with_game_kind(K::Oblivion);
+        assert!(check_save_game_kind(path, &header, K::Fnv, K::Oblivion).is_err());
     }
 
     #[test]

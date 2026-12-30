@@ -7708,6 +7708,10 @@ fn check_page_text(world: &mut World, f: &Faces) {
     let settings = world.resource::<Settings>();
     let mut cut = 0;
     for (i, s) in list.iter().enumerate() {
+        // A row the active title never shows (Fallout-only rows in Oblivion) is not laid out.
+        if crate::oblivion_options_filter::hide_shared_setting(s.key) {
+            continue;
+        }
         let label = tr(s.label);
         let mut what = Vec::new();
         for (kind, value) in row_values(world, settings, i, width) {

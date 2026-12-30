@@ -482,6 +482,18 @@ pub enum FeedAction {
     Quit,
 }
 
+impl FeedAction {
+    /// Whether this action is keyboard input.
+    fn is_keyboard(&self) -> bool {
+        matches!(self, FeedAction::KeyDown(_) | FeedAction::KeyUp(_) | FeedAction::KeyTap(..) | FeedAction::TypeText(_))
+    }
+
+    /// Whether the keyboard's input of this frame is complete after this action.
+    fn ends_keyboard_frame(&self) -> bool {
+        matches!(self, FeedAction::KeyUp(_) | FeedAction::KeyTap(..) | FeedAction::TypeText(_))
+    }
+}
+
 fn parse_mouse_button(s: &str) -> Result<MouseButton, String> {
     match s.trim().to_ascii_lowercase().as_str() {
         "left" | "mouse-left" => Ok(MouseButton::Left),
@@ -692,6 +704,13 @@ pub(crate) struct RealInputFeed {
     pending_key_releases: Vec<(f32, bevy::input::keyboard::KeyboardInput)>,
     pending_mouse_releases: Vec<(f32, MouseButton)>,
     last_cursor: Option<Vec2>,
+    /// Actions held back to a later frame so keyboard input arrives as a keyboard's does:
+    /// a key let go or a typed run ends the frame it is in, and the next key action waits
+    /// for the next one. Consumers read the events of one frame together (the console reads
+    /// the keys it typed only once it is open), so a whole feed file read in one frame
+    /// (open console, type, Enter, close) would have its text read before the console
+    /// opened and dropped.
+    deferred: std::collections::VecDeque<FeedAction>,
 }
 
 impl RealInputFeed {
@@ -784,12 +803,21 @@ pub(crate) fn feed_real_input(
         false
     });
 
-    let mut actions = feed.poll_file_actions();
+    let mut actions: Vec<FeedAction> = feed.deferred.drain(..).collect();
+    actions.extend(feed.poll_file_actions());
     if let Some(world_now) = time.world_secs() {
         actions.extend(take_due(&mut feed.timed_due, world_now));
     }
 
-    for action in actions {
+    let mut keyboard_frame_done = false;
+    let mut actions = actions.into_iter();
+    while let Some(action) = actions.next() {
+        if keyboard_frame_done && action.is_keyboard() {
+            feed.deferred.push_back(action);
+            feed.deferred.extend(actions.by_ref());
+            break;
+        }
+        keyboard_frame_done |= action.ends_keyboard_frame();
         match action {
             FeedAction::KeyDown(k) => {
                 kb_out.write(keyboard_msg(k, ButtonState::Pressed, win_entity));
@@ -2237,6 +2265,51 @@ mod tests {
         app.update();
         assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyE));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// A feed file read in one go still arrives a keyboard frame at a time: the console
+    /// reads the keys typed while it is open, so the text must not share a frame with the
+    /// key that opens it (`key-down:tilde`, `key-up:tilde`, `type:`, `key-down:enter`).
+    #[test]
+    fn feed_keyboard_actions_arrive_a_frame_at_a_time_in_order() {
+        use bevy::input::keyboard::KeyboardInput;
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_frames_{}.txt", std::process::id()));
+        std::fs::write(&tmp, "key-down:tilde\nkey-up:tilde\ntype:cow\nkey-down:enter\nkey-up:enter\nkey-down:tilde\nkey-up:tilde\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        // Per frame: (key code, key pressed?, text).
+        let mut frames: Vec<Vec<(KeyCode, bool, String)>> = Vec::new();
+        for _ in 0..8 {
+            app.update();
+            frames.push(
+                app.world()
+                    .resource::<Messages<KeyboardInput>>()
+                    .iter_current_update_messages()
+                    .map(|e| (e.key_code, e.state.is_pressed(), e.text.as_ref().map(|t| t.to_string()).unwrap_or_default()))
+                    .collect(),
+            );
+        }
+        let _ = std::fs::remove_file(&tmp);
+        // The console's key opens it on frame 0, the text is typed on a later frame than
+        // the key's release, Enter comes after the text, and the closing key last.
+        assert_eq!(frames[0], vec![(KeyCode::Backquote, true, "`".to_string()), (KeyCode::Backquote, false, String::new())]);
+        let typed_at = frames.iter().position(|f| f.iter().any(|k| k.2 == "c")).expect("text typed");
+        assert!(typed_at >= 1, "{frames:?}");
+        let typed: String = frames[typed_at].iter().filter(|k| k.1).map(|k| k.2.as_str()).collect();
+        assert_eq!(typed, "cow", "one typed run shares a frame: {frames:?}");
+        let enter_at = frames.iter().position(|f| f.contains(&(KeyCode::Enter, true, "\r".to_string())));
+        assert!(enter_at.is_some_and(|e| e > typed_at), "Enter follows the text: {frames:?}");
+        let closing = frames.iter().rposition(|f| f.iter().any(|k| k.0 == KeyCode::Backquote && k.1)).unwrap();
+        assert!(closing > enter_at.unwrap(), "the closing key follows Enter: {frames:?}");
     }
 
     /// An unattended run leaves out the desktop's input: a key held down and a mouse button
