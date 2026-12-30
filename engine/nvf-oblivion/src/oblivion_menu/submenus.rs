@@ -3823,12 +3823,12 @@ fn spawn_alchemy_inner(
             height: Val::Px(74.0),
             justify_content: JustifyContent::Center,
             align_items: AlignItems::Center,
-            column_gap: Val::Px(16.0),
+            column_gap: Val::Px(10.0),
             ..default()
         }).with_children(|sockets| {
             for (i, label) in ["Mortar", "Alembic", "Calcinator", "Retort"].iter().enumerate() {
                 sockets.spawn(Node {
-                    width: Val::Px(60.0),
+                    width: Val::Px(68.0),
                     height: Val::Px(62.0),
                     flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center,
@@ -3839,7 +3839,7 @@ fn spawn_alchemy_inner(
                     if let Some(icon) = view.apparatus_icons[i].as_deref() {
                         img(sock, &normalize_icon_path(icon), 33.0, 33.0, Color::WHITE);
                     }
-                    sock.spawn(body_text(*label, 11.0, INK_MUTED));
+                    sock.spawn(body_text(*label, 9.0, INK_MUTED));
                 });
             }
         });
@@ -5245,10 +5245,15 @@ fn spawn_level_up_inner(
     p.spawn(Node {
         width: Val::Px(540.0),
         height: Val::Px(590.0),
+        min_width: Val::Px(540.0),
+        min_height: Val::Px(590.0),
+        // A flex child of a shorter parent must never shrink: the parchment and trim
+        // layers are sized as 100% of this box, so shrinking leaves attributes on black.
+        flex_shrink: 0.0,
         position_type: PositionType::Relative,
         flex_direction: FlexDirection::Column,
         justify_content: JustifyContent::SpaceBetween,
-        padding: UiRect::all(Val::Px(42.0)),
+        padding: UiRect::axes(Val::Px(48.0), Val::Px(44.0)),
         row_gap: Val::Px(6.0),
         overflow: Overflow::clip(),
         ..default()
@@ -5280,15 +5285,21 @@ fn spawn_level_up_inner(
             for attr in OblivionAttribute::ALL {
                 let bonus = view.bonus_for(attr);
                 let picked = view.chosen.contains(&attr);
-                list.spawn(Node {
-                    width: Val::Percent(100.0),
-                    position_type: PositionType::Relative,
-                    flex_direction: FlexDirection::Row,
-                    justify_content: JustifyContent::SpaceBetween,
-                    align_items: AlignItems::Center,
-                    padding: UiRect::axes(Val::Px(10.0), Val::Px(4.0)),
-                    ..default()
-                })
+                // The attribute rows are the real click targets (no separate pill row).
+                list.spawn((
+                    Node {
+                        width: Val::Percent(100.0),
+                        flex_shrink: 0.0,
+                        position_type: PositionType::Relative,
+                        flex_direction: FlexDirection::Row,
+                        justify_content: JustifyContent::SpaceBetween,
+                        align_items: AlignItems::Center,
+                        padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
+                        ..default()
+                    },
+                    nvf_play::levelup::OblivionLevelUpBtn::Toggle(attr),
+                    Pickable::default(),
+                ))
                 .with_children(|r| {
                     if picked {
                         bg(r, paths::SHARED_PAPER_SELECTOR);
@@ -5316,7 +5327,22 @@ fn spawn_level_up_inner(
             ..default()
         })
         .with_children(|btn| {
-            spawn_real_button(btn, bsa, paths::BUTTON_SHORT_OFF, "Ok", 108.0, 32.0, INK_DARK);
+            btn.spawn((
+                Node::default(),
+                nvf_play::levelup::OblivionLevelUpBtn::Confirm,
+                Pickable::default(),
+            ))
+            .with_children(|ok| {
+                spawn_real_button(ok, bsa, paths::BUTTON_SHORT_OFF, "Ok", 108.0, 32.0, INK_DARK);
+            });
+            btn.spawn((
+                Node { margin: UiRect::left(Val::Px(12.0)), ..default() },
+                nvf_play::levelup::OblivionLevelUpBtn::Cancel,
+                Pickable::default(),
+            ))
+            .with_children(|c| {
+                spawn_real_button(c, bsa, paths::BUTTON_SHORT_OFF, "Cancel", 108.0, 32.0, INK_DARK);
+            });
         });
     });
 }
@@ -6020,8 +6046,12 @@ fn spawn_race_only_chargen_panel(
 }
 
 /// Derives specialization illustration paths generically from winning playable `CLAS`
-/// records matching each `OblivionSpecialization` (`[Combat, Magic, Stealth]`) without
-/// referencing class names, FormIDs, or EditorIDs.
+/// records, never from class names, FormIDs or EditorIDs. For each
+/// `OblivionSpecialization` (`[Combat, Magic, Stealth]`) the most representative class is the
+/// one whose seven loaded major skills belong to that specialization most often (a pure
+/// specialization class beats a hybrid such as a ranged class with a foreign-school skill);
+/// ties fall back to the lowest loaded record id, then input order, so the pick is stable and
+/// independent of display names or alphabetical luck.
 pub fn resolve_specialization_icons(
     classes: &[nvf_play::chargen::OblivionClassEntry],
 ) -> [Option<String>; 3] {
@@ -6030,8 +6060,15 @@ pub fn resolve_specialization_icons(
         let spec = OblivionSpecialization::ALL[idx];
         classes
             .iter()
-            .find(|c| c.specialization == spec && c.icon.as_deref().is_some_and(|p| !p.trim().is_empty()))
-            .and_then(|c| c.icon.clone())
+            .enumerate()
+            .filter(|(_, c)| {
+                c.specialization == spec && c.icon.as_deref().is_some_and(|p| !p.trim().is_empty())
+            })
+            .min_by_key(|(order, c)| {
+                let aligned = c.major_skills.iter().filter(|s| s.specialization() == spec).count();
+                (std::cmp::Reverse(aligned), c.form_id.map_or(u32::MAX, |f| f.0), *order)
+            })
+            .and_then(|(_, c)| c.icon.clone())
     })
 }
 
@@ -6102,7 +6139,7 @@ fn spawn_class_page_description(
         kit.body_face.as_ref().or(kit.subhead_face.as_ref()),
         &text,
         18.0,
-        Some(430.0),
+        Some(330.0),
         INK_BODY,
     );
 }
@@ -6264,16 +6301,17 @@ fn spawn_chargen_inner(
                     });
                 } else {
                     row.spawn(Node {
-                        width: Val::Percent(52.0), flex_direction: FlexDirection::Row, column_gap: Val::Px(12.0), ..default()
+                        width: Val::Percent(58.0), min_width: Val::Px(0.0), flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Row, column_gap: Val::Px(8.0), ..default()
                     }).with_children(|cols| {
                         for (spec, skills) in super::stats::grouped_skills() {
-                            cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), ..default() })
+                            cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), flex_shrink: 0.0, ..default() })
                                 .with_children(|col| {
-                                    spawn_title(col, kit, spec.name(), 20.0, blue);
+                                    spawn_title(col, kit, spec.name(), 18.0, blue);
                                     for skill in skills {
-                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(6.0), ..default() }).with_children(|entry| {
-                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(18.0), Val::Px(18.0));
-                                            spawn_title(entry, kit, skill.name(), 17.0, INK_DARK);
+                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(5.0), ..default() }).with_children(|entry| {
+                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(16.0), Val::Px(16.0));
+                                            spawn_title(entry, kit, skill.name(), 15.0, INK_DARK);
                                         });
                                     }
                                 });
@@ -6282,7 +6320,7 @@ fn spawn_chargen_inner(
                 }
                 img(row, r"textures\menus\shared\shared_border_vertical_1.dds", Val::Px(12.0), Val::Percent(92.0));
                 row.spawn(Node {
-                    flex_grow: 1.0, flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center, justify_content: JustifyContent::Center,
                     row_gap: Val::Px(10.0), ..default()
                 }).with_children(|detail| {
@@ -6292,7 +6330,7 @@ fn spawn_chargen_inner(
                         });
                     }
                     if let Some(&label) = preview_draft.options().get(preview_draft.cursor) {
-                        if page != "class_custom" && page != "class_attributes" {
+                        if page != "class_custom" {
                             spawn_title(detail, kit, label, 21.0, INK_DARK);
                             spawn_class_page_description(detail, kit, preview_draft.page, preview_draft.cursor);
                         }

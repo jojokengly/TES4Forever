@@ -477,6 +477,17 @@ fn run_obl_desktop_ui_aid(
                     warn!("test aid NVF_PLAY_TEST_OBL_UI: no enabled spell-selling NPC in the loaded plugins");
                     continue;
                 };
+                // A TES4 spell service is only offered inside a conversation with the seller
+                // (`purchase::offers` requires `dialogue_actor() == seller`). Real play reaches
+                // the card via the dialogue service button, so the harness must open the same
+                // conversation first or the standalone card lists nothing for a valid vendor.
+                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    if rt.game.dialogue_actor() != Some(actor) {
+                        if let Err(e) = rt.game.start_dialogue(actor, None) {
+                            warn!("test aid NVF_PLAY_TEST_OBL_UI: could not open spell-vendor conversation: {e}");
+                        }
+                    }
+                }
                 open_sub.write(
                     crate::oblivion_menu::live_submenus::OpenOblivionSubmenu::SpellPurchase {
                         actor,

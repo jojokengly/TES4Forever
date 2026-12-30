@@ -8,7 +8,7 @@
 //!
 //! Strictly gated on `nvf_assets::data::oblivion_game()` so FNV/TTW are 100% untouched.
 
-use super::assets::{paths, skill_icon_path, OblivionBsaAssets};
+use super::assets::{paths, OblivionBsaAssets};
 use super::barter_model::{
     live_rows, resolve_selected_barter_row, BarterPricingContext, BarterRowKey,
 };
@@ -4060,7 +4060,8 @@ fn draw_submenu_overlay(
             ActiveOblivionSubmenu::SpellPurchase(sp) => {
                 let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
                 let spells = actor_spell_list_for_sale(g, sim.as_deref(), sp.actor, &cache.magic);
-                spawn_spell_purchase_card(
+                let magicka = spell_magicka_costs(&spells, &cache.magic);
+                spawn_spell_purchase_card_with_costs(
                     root,
                     kit_ref,
                     bsa_ref,
@@ -4069,6 +4070,7 @@ fn draw_submenu_overlay(
                     &sp.merchant_name,
                     player_gold,
                     &spells,
+                    &magicka,
                     sp.scroll_offset,
                     sp.status.as_ref(),
                 );
@@ -4087,8 +4089,11 @@ fn draw_submenu_overlay(
                         (sk, rt.game.oblivion_scripts.training_sessions_this_level)
                     });
                 let cost = uesp_training_cost(cur_skill);
-                let icon_path = skill_icon_path(tr.skill.name());
-                spawn_simple_parchment_card(
+                let icon_path = super::assets::skill_large_art_path(tr.skill);
+                // Loaded `SKIL.DESC` for the trained skill; empty (and omitted) when the
+                // winning records carry no description.
+                let skill_desc = super::record_text::skill_description(tr.skill);
+                spawn_portrait_parchment_card(
                     root,
                     kit_ref,
                     bsa_ref,
@@ -4097,9 +4102,9 @@ fn draw_submenu_overlay(
                     |body| {
                         body.spawn(Node {
                             width: Val::Percent(100.0),
-                            flex_direction: FlexDirection::Row,
+                            flex_direction: FlexDirection::Column,
                             align_items: AlignItems::Center,
-                            column_gap: Val::Px(14.0),
+                            row_gap: Val::Px(8.0),
                             padding: UiRect::vertical(Val::Px(4.0)),
                             flex_shrink: 0.0,
                             ..default()
@@ -4109,14 +4114,25 @@ fn draw_submenu_overlay(
                                 hero,
                                 bsa_ref,
                                 icon_path,
-                                Val::Px(48.0),
-                                Val::Px(48.0),
+                                Val::Px(96.0),
+                                Val::Px(96.0),
                                 Color::WHITE,
                             );
+                            hero.spawn(body_text(tr.skill.name(), 20.0, MAGICKA_BLUE));
+                            if !skill_desc.trim().is_empty() {
+                                hero.spawn(Node {
+                                    width: Val::Percent(100.0),
+                                    padding: UiRect::horizontal(Val::Px(10.0)),
+                                    ..default()
+                                })
+                                .with_children(|d| {
+                                    d.spawn(body_text(skill_desc.trim().to_string(), 14.0, INK_DARK));
+                                });
+                            }
                             hero.spawn(Node {
                                 flex_direction: FlexDirection::Column,
+                                align_items: AlignItems::Center,
                                 row_gap: Val::Px(4.0),
-                                flex_grow: 1.0,
                                 ..default()
                             })
                             .with_children(|meta| {
@@ -4671,6 +4687,7 @@ fn spawn_action_bar(
 /// Spawns the paginated/scrollable Spell Purchase service card so long merchant spell
 /// lists (`20+` spells, including long translated names) stay reachable at `720p` and above.
 #[allow(clippy::too_many_arguments)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spawn_spell_purchase_card(
     root: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
@@ -4680,6 +4697,51 @@ pub(crate) fn spawn_spell_purchase_card(
     merchant_name: &str,
     player_gold: u32,
     spells: &[(FormId, String, i32)],
+    scroll_offset: usize,
+    status: Option<&ServiceStatus>,
+) {
+    spawn_spell_purchase_card_with_costs(
+        root,
+        kit,
+        bsa,
+        seller,
+        serial,
+        merchant_name,
+        player_gold,
+        spells,
+        &std::collections::BTreeMap::new(),
+        scroll_offset,
+        status,
+    );
+}
+
+/// Magicka cost per spell, read from the loaded winning `SPEL` records (`SPIT` cost), used to
+/// show the spell's own cost beside the merchant's gold price.
+pub(crate) fn spell_magicka_costs(
+    spells: &[(FormId, String, i32)],
+    magic: &OblivionMagicData,
+) -> std::collections::BTreeMap<FormId, u32> {
+    spells
+        .iter()
+        .filter_map(|(id, _, _)| {
+            let sp = magic.spells.get(id)?;
+            Some((*id, sp.cost))
+        })
+        .collect()
+}
+
+/// Portrait spell-purchase layout: spell name, Magicka cost, gold price, player gold, Exit.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_spell_purchase_card_with_costs(
+    root: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    seller: FormId,
+    serial: u32,
+    merchant_name: &str,
+    player_gold: u32,
+    spells: &[(FormId, String, i32)],
+    magicka: &std::collections::BTreeMap<FormId, u32>,
     scroll_offset: usize,
     status: Option<&ServiceStatus>,
 ) {
@@ -4707,7 +4769,7 @@ pub(crate) fn spawn_spell_purchase_card(
         vec![("Exit", SubmenuAction::Close)]
     };
 
-    spawn_simple_parchment_card(
+    spawn_portrait_parchment_card(
         root,
         kit,
         bsa,
@@ -4813,6 +4875,9 @@ pub(crate) fn spawn_spell_purchase_card(
                         ..default()
                     })
                     .with_children(|price| {
+                        if let Some(mp) = magicka.get(id) {
+                            price.spawn(body_text(format!("{mp} mp"), 13.0, INK_MUTED));
+                        }
                         spawn_bsa_img_or_load(
                             price,
                             bsa,
@@ -4855,6 +4920,7 @@ pub(crate) fn spawn_spell_purchase_card(
 /// (Skill Training, Spell Purchase).
 pub const SERVICE_CARD_OUTER_BORDER_PX: f32 = 8.0;
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn spawn_simple_parchment_card<F>(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
@@ -4866,6 +4932,53 @@ pub(crate) fn spawn_simple_parchment_card<F>(
 ) where
     F: FnOnce(&mut ChildSpawnerCommands),
 {
+    spawn_service_parchment_card(p, kit, bsa, title, status, body, buttons, 620.0, 340.0);
+}
+
+/// Portrait variant of [`spawn_simple_parchment_card`] used by the service menus whose 2006
+/// layout is a tall single-column parchment (Skill Training, Spell Purchase).
+pub(crate) const PORTRAIT_SERVICE_CARD_WIDTH_PX: f32 = 460.0;
+pub(crate) const PORTRAIT_SERVICE_CARD_MIN_HEIGHT_PX: f32 = 540.0;
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawn_portrait_parchment_card<F>(
+    p: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    title: &str,
+    status: Option<&ServiceStatus>,
+    body: F,
+    buttons: &[(&str, SubmenuAction)],
+) where
+    F: FnOnce(&mut ChildSpawnerCommands),
+{
+    spawn_service_parchment_card(
+        p,
+        kit,
+        bsa,
+        title,
+        status,
+        body,
+        buttons,
+        PORTRAIT_SERVICE_CARD_WIDTH_PX,
+        PORTRAIT_SERVICE_CARD_MIN_HEIGHT_PX,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_service_parchment_card<F>(
+    p: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    bsa: &OblivionBsaAssets,
+    title: &str,
+    status: Option<&ServiceStatus>,
+    body: F,
+    buttons: &[(&str, SubmenuAction)],
+    width_px: f32,
+    min_height_px: f32,
+) where
+    F: FnOnce(&mut ChildSpawnerCommands),
+{
     let has_bsa_bg = bsa.peek(paths::SHARED_PAPER_NO_TABS).is_some()
         || bsa.peek(paths::GEN_CENTER).is_some();
 
@@ -4874,8 +4987,8 @@ pub(crate) fn spawn_simple_parchment_card<F>(
     // like bare unframed parchment.
     p.spawn((
         Node {
-            width: Val::Px(620.0),
-            min_height: Val::Px(340.0),
+            width: Val::Px(width_px),
+            min_height: Val::Px(min_height_px),
             max_height: Val::Vh(82.0),
             position_type: PositionType::Relative,
             padding: UiRect::all(Val::Px(SERVICE_CARD_OUTER_BORDER_PX)),
@@ -4896,7 +5009,7 @@ pub(crate) fn spawn_simple_parchment_card<F>(
             .spawn((
                 Node {
                     width: Val::Percent(100.0),
-                    min_height: Val::Px(324.0),
+                    min_height: Val::Px(min_height_px - 16.0),
                     position_type: PositionType::Relative,
                     flex_direction: FlexDirection::Column,
                     justify_content: JustifyContent::SpaceBetween,

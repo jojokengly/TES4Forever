@@ -11,7 +11,8 @@
 //! player's load order.
 
 use fnv_esm::{LoadOrder, Schema};
-use fnv_game::oblivion_rpg::{OblivionRpgData, OblivionSkill, OblivionSpecialization};
+use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionRpgData, OblivionSkill, OblivionSpecialization};
+use fnv_oblivion::gmst::OblivionGmstTable;
 use fnv_world::loadscreen::LoadScreen;
 use std::sync::{Arc, RwLock};
 
@@ -139,17 +140,76 @@ pub fn skill_text_for(skills: &[SkillText], skill: OblivionSkill) -> String {
         .unwrap_or_default()
 }
 
+/// Loaded `SKIL.DESC` for `skill` from the published winning records (empty when no `SKIL`
+/// record carries a description, so callers can omit the paragraph cleanly).
+pub fn skill_description(skill: OblivionSkill) -> String {
+    published().map(|skills| skill_text_for(&skills, skill)).unwrap_or_default()
+}
+
+// ---------------------------------------------------------------------------
+// Attribute descriptions (winning GMST strings)
+// ---------------------------------------------------------------------------
+
+/// Candidate GMST editor ids for an attribute's description paragraph, in lookup order.
+/// The attribute is identified by enum variant, never by its display label.
+fn attribute_description_keys(attr: OblivionAttribute) -> [&'static str; 2] {
+    match attr {
+        OblivionAttribute::Strength => ["sStrengthDescription", "sStrengthDesc"],
+        OblivionAttribute::Intelligence => ["sIntelligenceDescription", "sIntelligenceDesc"],
+        OblivionAttribute::Willpower => ["sWillpowerDescription", "sWillpowerDesc"],
+        OblivionAttribute::Agility => ["sAgilityDescription", "sAgilityDesc"],
+        OblivionAttribute::Speed => ["sSpeedDescription", "sSpeedDesc"],
+        OblivionAttribute::Endurance => ["sEnduranceDescription", "sEnduranceDesc"],
+        OblivionAttribute::Personality => ["sPersonalityDescription", "sPersonalityDesc"],
+        OblivionAttribute::Luck => ["sLuckDescription", "sLuckDesc"],
+    }
+}
+
+/// Attribute description read strictly from the loaded (winning) `GMST` strings; empty when
+/// the load order defines none. No prose is embedded here.
+pub fn attribute_description_from(table: Option<&OblivionGmstTable>, attr: OblivionAttribute) -> String {
+    let Some(table) = table else { return String::new() };
+    attribute_description_keys(attr)
+        .iter()
+        .find_map(|k| table.get_loaded_str(k).map(str::trim).filter(|s| !s.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_default()
+}
+
+static ATTRIBUTE_TEXT: RwLock<Option<Arc<Vec<String>>>> = RwLock::new(None);
+
+/// Publish the winning attribute description strings (indexed like [`OblivionAttribute::ALL`]).
+pub fn publish_attribute_text(table: Option<&OblivionGmstTable>) {
+    let list: Vec<String> =
+        OblivionAttribute::ALL.iter().map(|&a| attribute_description_from(table, a)).collect();
+    if let Ok(mut slot) = ATTRIBUTE_TEXT.write() {
+        *slot = Some(Arc::new(list));
+    }
+}
+
+fn published_attribute_text(cursor: usize) -> String {
+    ATTRIBUTE_TEXT
+        .read()
+        .ok()
+        .and_then(|s| s.clone())
+        .and_then(|l| l.get(cursor).cloned())
+        .unwrap_or_default()
+}
+
 /// Description for the highlighted row of a custom-class page (`0` Specialization,
-/// `2` Major Skills; Favored Attributes carry no loaded description record), resolved
-/// directly from `cursor` into [`OblivionSpecialization::ALL`] / [`OblivionSkill::ALL`].
+/// `1` Favored Attributes via loaded GMST strings, `2` Major Skills), resolved
+/// directly from `cursor` into [`OblivionSpecialization::ALL`] / [`OblivionAttribute::ALL`] /
+/// [`OblivionSkill::ALL`].
 pub fn class_page_description(page: usize, cursor: usize) -> String {
+    if page == 1 {
+        return published_attribute_text(cursor);
+    }
     let Some(skills) = published() else { return String::new() };
     match page {
         0 => OblivionSpecialization::ALL
             .get(cursor)
             .map(|&spec| specialization_text_for(&skills, spec))
             .unwrap_or_default(),
-        1 => String::new(),
         _ => OblivionSkill::ALL
             .get(cursor)
             .map(|&skill| skill_text_for(&skills, skill))
@@ -305,5 +365,39 @@ mod tests {
         }];
         assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Stealth), "Blade");
         assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Combat), "");
+    }
+
+    #[test]
+    fn attribute_description_reads_loaded_gmst_and_winning_override() {
+        use fnv_oblivion::gmst::GmstValue;
+        let mut table = OblivionGmstTable::empty();
+        table.set_override("sStrengthDescription", GmstValue::Str("synthetic base text".into()));
+        assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Strength), "synthetic base text");
+        // A later plugin's winning override replaces the text without any code change.
+        table.set_override("sStrengthDescription", GmstValue::Str("  patched text ".into()));
+        assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Strength), "patched text");
+        // Other attributes without a loaded string stay empty (no invented prose).
+        assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Luck), "");
+    }
+
+    #[test]
+    fn attribute_description_is_empty_when_gmsts_are_absent_or_blank() {
+        use fnv_oblivion::gmst::GmstValue;
+        assert_eq!(attribute_description_from(None, OblivionAttribute::Speed), "");
+        let mut table = OblivionGmstTable::empty();
+        table.set_override("sSpeedDescription", GmstValue::Str("   ".into()));
+        assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Speed), "");
+    }
+
+    #[test]
+    fn skill_description_is_empty_without_a_loaded_skil_description() {
+        let skills = vec![SkillText {
+            skill: OblivionSkill::Sneak,
+            specialization: OblivionSpecialization::Stealth,
+            display_name: "Sneak".into(),
+            description: String::new(),
+        }];
+        assert_eq!(skill_text_for(&skills, OblivionSkill::Sneak), "");
+        assert_eq!(skill_text_for(&skills, OblivionSkill::Blade), "");
     }
 }

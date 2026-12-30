@@ -593,3 +593,90 @@ fn chargen_race_menu_exposes_tabs_all_ten_races_and_appearance_controls() {
         }
     }
 }
+
+#[cfg(test)]
+mod lane_b2_ui_menu_tests {
+    use super::super::stats::StatsSubTab;
+    use super::super::submenus::resolve_specialization_icons;
+    use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill, OblivionSpecialization};
+    use fnv_sim::FormId;
+    use nvf_play::chargen::OblivionClassEntry;
+
+    fn class(
+        id: Option<u32>,
+        icon: Option<&str>,
+        spec: OblivionSpecialization,
+        skills: [OblivionSkill; 7],
+    ) -> OblivionClassEntry {
+        OblivionClassEntry {
+            form_id: id.map(FormId),
+            name: "synthetic".into(),
+            icon: icon.map(str::to_string),
+            specialization: spec,
+            favored_attributes: [OblivionAttribute::Strength, OblivionAttribute::Speed],
+            major_skills: skills,
+        }
+    }
+
+    fn skills_of(spec: OblivionSpecialization, foreign: usize) -> [OblivionSkill; 7] {
+        let own: Vec<OblivionSkill> =
+            OblivionSkill::ALL.iter().copied().filter(|s| s.specialization() == spec).collect();
+        let other: Vec<OblivionSkill> =
+            OblivionSkill::ALL.iter().copied().filter(|s| s.specialization() != spec).collect();
+        let mut out = [own[0]; 7];
+        for (i, slot) in out.iter_mut().enumerate() {
+            *slot = if i < foreign { other[i] } else { own[i % own.len()] };
+        }
+        out
+    }
+
+    #[test]
+    fn specialization_icon_prefers_the_most_aligned_class_not_alphabetical_order() {
+        let combat = OblivionSpecialization::Combat;
+        let classes = vec![
+            // Listed first (alphabetical luck) but a hybrid with foreign-school major skills.
+            class(Some(0x10), Some("hybrid.dds"), combat, skills_of(combat, 2)),
+            class(Some(0x30), Some("pure_late.dds"), combat, skills_of(combat, 0)),
+            class(Some(0x20), Some("pure_early.dds"), combat, skills_of(combat, 0)),
+            class(Some(0x05), None, combat, skills_of(combat, 0)),
+        ];
+        let icons = resolve_specialization_icons(&classes);
+        let ci = OblivionSpecialization::ALL.iter().position(|s| *s == combat).unwrap();
+        // Pure classes beat the hybrid; the lowest record id breaks the tie; icon-less skipped.
+        assert_eq!(icons[ci].as_deref(), Some("pure_early.dds"));
+        // Specializations without any loaded class stay empty (no invented art).
+        let mi = OblivionSpecialization::ALL
+            .iter()
+            .position(|s| *s == OblivionSpecialization::Magic)
+            .unwrap();
+        assert_eq!(icons[mi], None);
+    }
+
+    #[test]
+    fn specialization_icon_is_stable_for_records_without_form_ids() {
+        let combat = OblivionSpecialization::Combat;
+        let classes = vec![
+            class(None, Some("first.dds"), combat, skills_of(combat, 0)),
+            class(None, Some("second.dds"), combat, skills_of(combat, 0)),
+        ];
+        let ci = OblivionSpecialization::ALL.iter().position(|s| *s == combat).unwrap();
+        assert_eq!(resolve_specialization_icons(&classes)[ci].as_deref(), Some("first.dds"));
+    }
+
+    #[test]
+    fn stats_first_two_subtab_icons_are_unswapped() {
+        use super::super::assets::paths;
+        assert_eq!(StatsSubTab::Character.icon_path(), paths::STAT_TAB_ATTR);
+        assert_eq!(StatsSubTab::Attributes.icon_path(), paths::STAT_TAB_CHAR);
+        assert_ne!(StatsSubTab::Character.icon_path(), StatsSubTab::Attributes.icon_path());
+    }
+
+    #[test]
+    fn spell_magicka_costs_follow_loaded_spel_records_and_skip_unknown_spells() {
+        use super::super::live_submenus::spell_magicka_costs;
+        use fnv_game::oblivion_magic::OblivionMagicData;
+        let magic = OblivionMagicData::default();
+        let rows = vec![(FormId(0x1234), "unloaded".to_string(), 30)];
+        assert!(spell_magicka_costs(&rows, &magic).is_empty());
+    }
+}

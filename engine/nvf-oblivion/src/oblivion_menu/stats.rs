@@ -59,8 +59,10 @@ impl StatsSubTab {
 
     pub const fn icon_path(self) -> &'static str {
         match self {
-            Self::Character => paths::STAT_TAB_CHAR,
-            Self::Attributes => paths::STAT_TAB_ATTR,
+            // 2006 parity (`ref_07`/`ref_08`): the first tab shows the crest art and the second
+            // the figure art, i.e. the opposite of the `_char` / `_attr` texture-name guess.
+            Self::Character => paths::STAT_TAB_ATTR,
+            Self::Attributes => paths::STAT_TAB_CHAR,
             Self::Skills => paths::STAT_TAB_SKILL,
             Self::Factions => paths::STAT_TAB_FACT,
             Self::Misc => paths::STAT_TAB_MISC,
