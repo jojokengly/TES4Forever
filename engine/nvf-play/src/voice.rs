@@ -111,8 +111,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-/// Optional read-only PCM tap callback invoked after Oblivion voice decode/resample.
-pub type VoicePcmTap = fn(&str, u32, u16, &[f32]);
+/// Optional read-only PCM tap callback invoked after Oblivion voice decode/resample,
+/// carrying `(speaker, info, clip_path, sample_rate, channels, samples)`.
+pub type VoicePcmTap = fn(FormId, FormId, &str, u32, u16, &[f32]);
 
 static VOICE_PCM_TAP: std::sync::RwLock<Option<VoicePcmTap>> = std::sync::RwLock::new(None);
 
@@ -1072,7 +1073,7 @@ fn play(
                                     seconds = pcm.seconds().max(0.1);
                                     if let Ok(tap) = VOICE_PCM_TAP.read() {
                                         if let Some(f) = *tap {
-                                            f(path, pcm.rate(), pcm.channels(), pcm.samples());
+                                            f(s.speaker, s.info, path, pcm.rate(), pcm.channels(), pcm.samples());
                                         }
                                     }
                                     let handle = cut_sounds.add(Panned {

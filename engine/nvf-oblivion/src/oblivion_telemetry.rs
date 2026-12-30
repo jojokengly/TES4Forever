@@ -12,6 +12,7 @@
 //! When unconfigured, [`is_enabled`] is a single relaxed atomic load (`false`)
 //! with zero allocations and zero gameplay behavior changes.
 
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
@@ -28,6 +29,38 @@ static START_TIME: OnceLock<Instant> = OnceLock::new();
 static WRITER: OnceLock<Mutex<Option<BufWriter<File>>>> = OnceLock::new();
 static PCM_TAP_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static PCM_TAP_SEQ: AtomicU64 = AtomicU64::new(0);
+static LAST_PCM_BY_LINE: OnceLock<Mutex<HashMap<(u32, u32, String), PcmStats>>> = OnceLock::new();
+
+fn last_pcm_cell() -> &'static Mutex<HashMap<(u32, u32, String), PcmStats>> {
+    LAST_PCM_BY_LINE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Convert linear RMS (`0.0..=1.0`) to dBFS (`-120.0` floor for silence/non-finite).
+pub fn rms_to_dbfs(rms: f32) -> f32 {
+    if rms.is_finite() && rms > 0.0 {
+        (20.0 * rms.log10()).max(-120.0)
+    } else {
+        -120.0
+    }
+}
+
+fn record_pcm_for_line(speaker: fnv_sim::FormId, info: fnv_sim::FormId, path: &str, stats: PcmStats) {
+    if let Ok(mut map) = last_pcm_cell().lock() {
+        if map.len() >= 64 {
+            map.clear();
+        }
+        map.insert((speaker.0, info.0, path.to_ascii_lowercase()), stats);
+    }
+}
+
+fn lookup_pcm_for_line(speaker: fnv_sim::FormId, info: fnv_sim::FormId, path: Option<&str>) -> Option<PcmStats> {
+    let path = path?;
+    last_pcm_cell()
+        .lock()
+        .ok()?
+        .get(&(speaker.0, info.0, path.to_ascii_lowercase()))
+        .copied()
+}
 
 fn writer_cell() -> &'static Mutex<Option<BufWriter<File>>> {
     WRITER.get_or_init(|| Mutex::new(None))
@@ -256,14 +289,25 @@ pub fn write_pcm_wav_file(
 }
 
 /// Hook #3 callback wired into `nvf_play::voice::set_voice_pcm_tap`:
-/// writes optional WAV tap to `NVF_OBL_PCM_TAP_DIR` and emits `voice_pcm_tap` telemetry.
-pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples: &[f32]) {
+/// attributes decoded PCM strictly to `(speaker, info, path)`, caches stats for
+/// atomic speaker+lip attribution, writes optional WAV tap, and emits `voice_pcm_tap`.
+pub fn on_voice_pcm_decoded_for_speaker(
+    speaker: fnv_sim::FormId,
+    info: fnv_sim::FormId,
+    path: &str,
+    sample_rate: u32,
+    channels: u16,
+    samples: &[f32],
+) {
     let tap_dir = pcm_tap_cell().lock().ok().and_then(|g| g.clone());
     let enabled = is_enabled();
     if !enabled && tap_dir.is_none() {
         return;
     }
     let stats = compute_pcm_stats(samples, sample_rate, channels);
+    if speaker.0 != 0 {
+        record_pcm_for_line(speaker, info, path, stats);
+    }
     let wav_name = tap_dir.and_then(|dir| {
         let seq = PCM_TAP_SEQ.fetch_add(1, Ordering::Relaxed);
         let stem = Path::new(path)
@@ -284,10 +328,13 @@ pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples
         emit(
             "voice_pcm_tap",
             serde_json::json!({
+                "speaker_form_id": format!("{:08X}", speaker.0),
+                "info_form_id": format!("{:08X}", info.0),
                 "path": path,
                 "sample_rate": stats.sample_rate,
                 "channels": stats.channels,
                 "rms": stats.rms,
+                "pcm_rms_dbfs": rms_to_dbfs(stats.rms),
                 "peak": stats.peak,
                 "clip_count": stats.clip_count,
                 "clip_duration_secs": stats.duration_secs,
@@ -295,6 +342,11 @@ pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples
             }),
         );
     }
+}
+
+/// Legacy unattributed entry point kept for existing PCM-tap unit tests.
+pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples: &[f32]) {
+    on_voice_pcm_decoded_for_speaker(fnv_sim::FormId(0), fnv_sim::FormId(0), path, sample_rate, channels, samples);
 }
 
 /// Emit Hook #1 (`screen_state`) from title/pause/menu observers.
@@ -509,6 +561,35 @@ pub(crate) fn dialogue_speaker_fields(
     (ref_hex, edid)
 }
 
+/// Pure builder for an atomic, speaker-attributed `dialogue_voice_sample` payload binding
+/// the speaker's canonical FormID/EDID, INFO line, clip path, speaker-filtered lip pose,
+/// and exact `(speaker, info, path)` PCM statistics.
+pub(crate) fn build_dialogue_voice_sample(
+    lo: &fnv_esm::LoadOrder<'_>,
+    speaker: fnv_sim::FormId,
+    speaker_base: Option<fnv_sim::FormId>,
+    info: fnv_sim::FormId,
+    clip_path: Option<&str>,
+    lip_active_for_speaker: bool,
+    pcm: Option<PcmStats>,
+) -> serde_json::Value {
+    let (ref_hex, edid) = dialogue_speaker_fields(lo, Some(speaker), speaker_base);
+    let mut payload = serde_json::json!({
+        "dialogue_actor_form_id": ref_hex,
+        "dialogue_speaker_edid": edid,
+        "info_form_id": format!("{:08X}", info.0),
+        "clip_path": clip_path.unwrap_or(""),
+        "lip_sync_active": lip_active_for_speaker,
+        "lip_sync_active_fraction": if lip_active_for_speaker { 1.0 } else { 0.0 },
+    });
+    if let Some(stats) = pcm {
+        payload["rms"] = serde_json::json!(stats.rms);
+        payload["pcm_rms_dbfs"] = serde_json::json!(rms_to_dbfs(stats.rms));
+        payload["clip_duration_secs"] = serde_json::json!(stats.duration_secs);
+    }
+    payload
+}
+
 /// Emit Hook #6 (`block_event`) for shield/weapon block & attacker recoil verification.
 pub fn emit_block_event(
     blocked: bool,
@@ -534,7 +615,7 @@ pub fn emit_block_event(
 /// Register the zero-overhead read-only Oblivion telemetry observer systems and voice PCM tap.
 pub fn install(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
-    nvf_play::voice::set_voice_pcm_tap(Some(on_voice_pcm_decoded));
+    nvf_play::voice::set_voice_pcm_tap(Some(on_voice_pcm_decoded_for_speaker));
     app.add_systems(
         Update,
         (
@@ -623,6 +704,7 @@ fn observe_racemenu_and_audio(
     lip: Option<bevy::prelude::Res<crate::oblivion_lip_sync::OblivionLipSyncState>>,
     mut last_race_key: bevy::prelude::Local<Option<(u32, bool)>>,
     mut last_speaker: bevy::prelude::Local<Option<(u32, String)>>,
+    mut last_voice_samples: bevy::prelude::Local<HashMap<u32, (u32, bool, bool)>>,
     mut audio_accum: bevy::prelude::Local<f32>,
 ) {
     // Hook #2: RaceMenu race/gender transitions.
@@ -658,7 +740,7 @@ fn observe_racemenu_and_audio(
             }
         }
     }
-    // Track active dialogue speaker identity from winning records (canonical FormID + EDID).
+    // Track active dialogue speaker identity from winning records; clear cleanly on dialogue end.
     let active_speaker = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
@@ -676,38 +758,81 @@ fn observe_racemenu_and_audio(
                 .unwrap_or_else(|| (format!("{:08X}", actor_ref.0), String::new()));
             (actor_ref.0, ref_hex, edid)
         });
-    if let Some((ref_id, ref ref_hex, ref edid)) = active_speaker {
-        let key = (ref_id, edid.clone());
-        if *last_speaker != Some(key.clone()) {
-            *last_speaker = Some(key);
-            emit(
-                "dialogue_speaker",
-                serde_json::json!({
-                    "dialogue_actor_form_id": ref_hex,
-                    "dialogue_speaker_edid": edid,
-                }),
-            );
+    match active_speaker {
+        Some((ref_id, ref ref_hex, ref edid)) => {
+            let key = (ref_id, edid.clone());
+            if *last_speaker != Some(key.clone()) {
+                *last_speaker = Some(key);
+                emit(
+                    "dialogue_speaker",
+                    serde_json::json!({
+                        "dialogue_actor_form_id": ref_hex,
+                        "dialogue_speaker_edid": edid,
+                    }),
+                );
+            }
+        }
+        None => {
+            if last_speaker.take().is_some() {
+                emit(
+                    "dialogue_speaker",
+                    serde_json::json!({
+                        "dialogue_actor_form_id": "",
+                        "dialogue_speaker_edid": "",
+                    }),
+                );
+            }
         }
     }
 
-    // Hook #3: periodic audio_idle_summary (every 2s).
+    // Emit atomic, speaker-bound `dialogue_voice_sample` events linking each active `Spoken`
+    // line strictly to its own speaker EDID, speaker-filtered lip pose, and `(speaker, info, path)` PCM.
+    if let (Some(voice_ref), Some(pw)) = (voice.as_deref(), play_world.as_deref()) {
+        let mut active_ids = Vec::new();
+        for sp in voice_ref.spoken() {
+            active_ids.push(sp.speaker.0);
+            let lip_active = lip
+                .as_deref()
+                .is_some_and(|l| l.active_poses().any(|(id, _)| id == sp.speaker));
+            let pcm = lookup_pcm_for_line(sp.speaker, sp.info, sp.path);
+            let sig = (sp.info.0, lip_active, pcm.is_some());
+            if last_voice_samples.get(&sp.speaker.0).copied() != Some(sig) {
+                last_voice_samples.insert(sp.speaker.0, sig);
+                let base = sim.as_deref().and_then(|s| {
+                    s.world
+                        .peek(sp.speaker)
+                        .map(|r| r.base)
+                        .or_else(|| s.refs.get(sp.speaker).map(|r| r.base))
+                });
+                let payload = build_dialogue_voice_sample(
+                    pw.0.lo,
+                    sp.speaker,
+                    base,
+                    sp.info,
+                    sp.path,
+                    lip_active,
+                    pcm,
+                );
+                emit("dialogue_voice_sample", payload);
+            }
+        }
+        last_voice_samples.retain(|id, _| active_ids.contains(id));
+    }
+
+    // Hook #3: periodic audio_idle_summary (every 2s) — strictly non-speaker spell-loop & count metrics
+    // so unrelated speakers' lip poses cannot cross-contaminate speaker-bound dialogue metrics.
     *audio_accum += time.delta_secs();
     if *audio_accum >= 2.0 {
         *audio_accum = 0.0;
         let spoken_n = voice.as_deref().map_or(0, |v| v.spoken().count());
-        let lip_n = lip.as_deref().map_or(0, |l| l.active_poses().count());
-        let frac = if spoken_n > 0 { (lip_n as f32 / spoken_n as f32).clamp(0.0, 1.0) } else { 0.0 };
-        let mut payload = serde_json::json!({
-            "spell_cast_sfx_triggers_per_sec": 0.0,
-            "looping_spell_voices_active": 0,
-            "spoken_lines_active": spoken_n,
-            "lip_sync_active_fraction": frac,
-        });
-        if let Some((_, ref ref_hex, ref edid)) = active_speaker {
-            payload["dialogue_actor_form_id"] = serde_json::json!(ref_hex);
-            payload["dialogue_speaker_edid"] = serde_json::json!(edid);
-        }
-        emit("audio_idle_summary", payload);
+        emit(
+            "audio_idle_summary",
+            serde_json::json!({
+                "spell_cast_sfx_triggers_per_sec": 0.0,
+                "looping_spell_voices_active": 0,
+                "spoken_lines_active": spoken_n,
+            }),
+        );
     }
 }
 
@@ -1046,5 +1171,32 @@ mod tests {
             "deleted winning NPC_ must not report a speaker EDID"
         );
         assert_eq!(dialogue_speaker_fields(&lo, None, None), (String::new(), String::new()));
+
+        // Verify rms_to_dbfs and atomic speaker+line PCM attribution without cross-speaker leakage.
+        assert!((rms_to_dbfs(0.125) - (-18.0618)).abs() < 0.01);
+        assert_eq!(rms_to_dbfs(0.0), -120.0);
+        let sp_a = fnv_sim::FormId(0x0000_5500);
+        let sp_b = fnv_sim::FormId(0x0000_5502);
+        let info_a = fnv_sim::FormId(0x0000_7700);
+        let stats_b = compute_pcm_stats(&[0.25, -0.25, 0.25, -0.25], 48_000, 1);
+        record_pcm_for_line(sp_b, info_a, "voice/other.mp3", stats_b);
+        assert!(
+            lookup_pcm_for_line(sp_a, info_a, Some("voice/other.mp3")).is_none(),
+            "another speaker's PCM must never attach to speaker A"
+        );
+        let stats_a = compute_pcm_stats(&[0.125, -0.125, 0.125, -0.125], 48_000, 1);
+        record_pcm_for_line(sp_a, info_a, "voice/line_a.mp3", stats_a);
+        let payload_a = build_dialogue_voice_sample(
+            &lo,
+            sp_a,
+            Some(fnv_sim::FormId(0x0000_2200)),
+            info_a,
+            Some("voice/line_a.mp3"),
+            true,
+            lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3")),
+        );
+        assert_eq!(payload_a["dialogue_speaker_edid"], "SynthSpeaker");
+        assert_eq!(payload_a["lip_sync_active_fraction"], 1.0);
+        assert!((payload_a["pcm_rms_dbfs"].as_f64().unwrap() - (-18.0618)).abs() < 0.02);
     }
 }
