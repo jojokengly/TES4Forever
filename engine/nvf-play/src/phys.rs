@@ -2583,7 +2583,11 @@ impl PhysState {
         };
         // The drinking contest's bill and bottle (`fnv_game::drink_table`) stay where they were
         // made: a prop, not loose items a falling body knocks over.
-        let objects = if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
+        let objects = if s.lodged_projectile {
+            // The AMMO collision belongs to the loose bundle. Only the embedded
+            // shaft is visible and pickable. Never settle it as dropped clutter.
+            Arc::new(vec![lodged_shaft(&objects[0])])
+        } else if fnv_game::drink_table::fixed_in_place(FormId(id)) && objects.iter().any(|o| o.motion == Motion::Dynamic) {
             *self.stats.counts.entry("created_fixed_prop").or_default() += 1;
             Arc::new(
                 objects
@@ -4500,6 +4504,19 @@ pub fn one_dynamic_body(objects: &[fnv_collide::CollisionObject]) -> Option<fnv_
         shape: Arc::new(fnv_collide::Shape::Compound { children }),
         ..first.clone()
     })
+}
+
+/// [design] Narrow activation proxy behind the tip along the flight mesh's
+/// local +Y axis. Retain the source collision layer and material.
+fn lodged_shaft(source: &fnv_collide::CollisionObject) -> fnv_collide::CollisionObject {
+    use fnv_collide::Shape;
+    let mut shaft = source.clone();
+    shaft.motion = Motion::Static;
+    shaft.node_transform = Iso::IDENTITY;
+    shaft.body_transform = Iso { translation: [0., -22., 0.], ..Iso::IDENTITY };
+    shaft.shape = Shape::Box { half_extents: [1., 22., 1.] }.into();
+    shaft.shell = 0.;
+    shaft
 }
 
 /// #7900: a trigger's model is read through the cell loader's cache at once when the

@@ -461,7 +461,7 @@ fn sync_drawn(
     for id in spawn {
         let w = wanted[&id];
         let (cell_e, origin) = loaded[&w.cell];
-        let Some((base, mods)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods)) else { continue };
+        let Some((base, mods, lodged)) = sim.world.peek(FormId(id)).map(|s| (s.base, s.extra.mods, s.lodged_projectile)) else { continue };
         let original = sim.world.temporary_scene_base(base).map_or(base, |descriptor| descriptor.original);
         let shown_mods = drawn_mods(&d, original, mods, |p| models.data.vfs.exists(p));
         if shown_mods != mods {
@@ -521,7 +521,9 @@ fn sync_drawn(
         // (nvforever world.rs), nor for a rig that only plays the model as an effect
         // (`Rig::effect`, a mine's light controller): the flat shapes keep a mine's light
         // parts (`crate::mines::MineLight`).
-        let shapes = match &model.rig {
+        // Use the same flat projectile geometry as the flight renderer.
+        // Spawning the full animated hierarchy would restore the quiver.
+        let shapes = match model.rig.as_ref().filter(|_| !lodged) {
             Some(rig) if rig.door.is_some() || rig.idle.as_ref().map_or(!rig.groups.is_empty(), |c| !c.only_free_motion()) => {
                 let (r, drawn_shapes, by_name) = rig.spawn_nodes(&mut commands, root, Transform::IDENTITY, &path, 0.0);
                 commands.entity(r).insert(RefVisual(id));
@@ -550,6 +552,9 @@ fn sync_drawn(
             _ => {
                 let mut shapes = 0;
                 for (_, s) in model.shapes_at_rest() {
+                    if !visible_ammo_shape(lodged, s.name.as_deref(), &s.ancestors) {
+                        continue;
+                    }
                     shapes += 1;
                     let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), Transform::from_matrix(Mat4::from(s.transform)), RefVisual(id), ChildOf(root))).id();
                     if let Some(l) = crate::mines::MineLight::of(s.name.as_deref(), &s.ancestors) {
@@ -557,7 +562,7 @@ fn sync_drawn(
                     }
                 }
                 // Its add-on nodes: an entity at each, where the model places it.
-                for n in &model.nodes {
+                for n in model.nodes.iter().filter(|_| !lodged) {
                     let Some(index) = n.addon else { continue };
                     let mut at = n.local;
                     let mut up = n.parent;

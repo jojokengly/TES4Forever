@@ -244,7 +244,7 @@ pub(super) fn draw_serif_labels(
             let Some(face) = kit.header_face.as_ref() else {
                 parent.spawn((
                     fallback_text(&label.text, label.size / 1.18, label.color),
-                    Node { min_width: px(0), max_width: percent(100), ..default() },
+                    Node { max_width: percent(100), ..default() },
                     TextLayout::new(if label.centered { Justify::Center } else { Justify::Left }, if label.single_line { bevy::text::LineBreak::NoWrap } else { bevy::text::LineBreak::WordOrCharacter }),
                     SerifInk(true),
                     Pickable::IGNORE,

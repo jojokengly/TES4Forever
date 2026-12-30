@@ -87,6 +87,21 @@ fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Optio
     let dir = dir?;
     let active_game = super::active_save_game_kind();
     for (path, header) in fnv_save::list_for_game(dir, active_game) {
+        if fnv_save::is_ess_path(&path) {
+            match super::preflight_ess_for_load_snapshot(&path, plugins, active_game) {
+                Ok((_, _, ess)) if ess.player.health.is_some_and(|hp| hp.is_finite() && hp > 0.0) => {
+                    return Some(path);
+                }
+                Ok((_, _, ess)) if ess.player.health.is_some() => {
+                    info!("death recovery: skipping {}: classic .ess player is dead", path.display());
+                }
+                Ok(_) => {
+                    info!("death recovery: skipping {}: classic .ess lacks confirmed living player health", path.display());
+                }
+                Err(why) => warn!("death recovery: skipping {}: {why}", path.display()),
+            }
+            continue;
+        }
         match super::read_for_load(&path, plugins) {
             Ok((_, body, _)) if super::check_save_game_kind(&path, &header, body.game_kind, active_game).is_err() => {
                 warn!("death recovery: skipping {}: mismatched game kind", path.display());
@@ -102,6 +117,9 @@ fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Optio
 /// Runs after the script frame's effects reach the world and before save requests are
 /// flushed. It neither writes a save nor changes the existing dead-save refusal.
 pub(super) fn update(world: &mut World) {
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     if world.get_resource::<RecoveryPolicy>().is_some_and(|policy| !policy.enabled) {
         return;
     }

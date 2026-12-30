@@ -446,3 +446,28 @@ fn fnt_with_two_textures_and_a_missing_page_returns_stand_in() {
     assert!(loaded.image.is_none());
     assert_eq!(loaded.font, stand_in);
 }
+
+#[test]
+fn oblivion_root_fonts_dir_tex_loads_without_textures_prefix() {
+    let dir = tempfile::tempdir().unwrap();
+    let fonts_dir = dir.path().join("fonts");
+    std::fs::create_dir_all(&fonts_dir).unwrap();
+    let fnt_bytes = synthetic_fnt("Custom_Serif_0");
+    let tex_bytes = synthetic_tex(4, 4, [240, 220, 180, 255]);
+    std::fs::write(fonts_dir.join("custom_serif.fnt"), &fnt_bytes).unwrap();
+    std::fs::write(fonts_dir.join("custom_serif_0.tex"), &tex_bytes).unwrap();
+    let vfs = std::sync::Arc::new(fnv_vfs::Vfs::open(dir.path(), &[]).unwrap());
+    let data = GameData::new(vfs, std::sync::Arc::new(fnv_nif::Schema::default()));
+
+    let font = Font::parse(&fnt_bytes).unwrap();
+    let parsed = font_tex(&font, &data).expect("fonts\\<name>.tex without textures\\ prefix must load");
+    assert_eq!((parsed.width, parsed.height), (4, 4));
+    assert!(font_page("Custom_Serif_0", &data).is_some());
+
+    let mut images = Assets::<Image>::default();
+    let stand_in = plain_font(20.0, 10.0);
+    let loaded = face("fonts\\custom_serif.fnt", stand_in.clone(), Some(&data), &mut images, true);
+    let (_, size) = loaded.image.expect("Oblivion-layout fonts\\*.tex must load a face image");
+    assert_eq!(size, Vec2::new(4.0, 4.0));
+    assert_ne!(loaded.font, stand_in);
+}

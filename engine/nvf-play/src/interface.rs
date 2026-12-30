@@ -976,7 +976,10 @@ pub(crate) fn own_texture_size(path: &str, data: &GameData, bc: bool) -> Option<
 /// same picture; modded bitmap fonts often ship `.fnt` + `.tex`/`.Tex` without a sibling
 /// `.dds` [design]. None, with a warning for a broken file, when there is none.
 pub fn font_tex(font: &Font, data: &GameData) -> Option<fnv_font::Tex> {
-    page_tex(&font.tex_path(), &font.texture_path(), data)
+    let dds = font.texture_path();
+    font.tex_path_candidates()
+        .iter()
+        .find_map(|path| page_tex(path, &dds, data))
 }
 
 /// [`font_tex`] for a page's `.tex` at `path`, its `.dds` at `dds`.
@@ -998,8 +1001,11 @@ fn page_tex(path: &str, dds: &str, data: &GameData) -> Option<fnv_font::Tex> {
 /// `.tex`, else its `.dds`'s largest level decoded (docs/spec-notes/fonts.md §2.2, §2.4).
 pub fn font_page(name: &str, data: &GameData) -> Option<fnv_font::Tex> {
     let dds = fnv_font::page_dds_path(name);
-    if let Some(t) = page_tex(&fnv_font::page_tex_path(name), &dds, data) {
-        return Some(t);
+    let oblivion_tex = format!("fonts\\{}.tex", name.to_ascii_lowercase());
+    for tex_path in [fnv_font::page_tex_path(name), oblivion_tex] {
+        if let Some(t) = page_tex(&tex_path, &dds, data) {
+            return Some(t);
+        }
     }
     let rgba = dds_rgba(&data.read(&dds)?);
     if rgba.is_none() {

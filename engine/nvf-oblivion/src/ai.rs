@@ -991,6 +991,8 @@ pub struct OblivionAiSystemState {
     pub player_bounty: i32,
     /// Guards still in real combat after the player chose to resist.
     pub resisting_guards: BTreeSet<FormId>,
+    /// Global cooldown (seconds) before any guard may open another arrest prompt `[design]`.
+    pub guard_arrest_global_cooldown: f32,
     pub last_synced_bounty: i32,
     pub player_cell_id: u32,
     /// True when the player currently occupies a loaded exterior worldspace.
@@ -1358,6 +1360,66 @@ pub const fn package_has_done_state(pkg: OblivionPackageType) -> bool {
 pub const GUARD_ARREST_PURSUIT_DISTANCE: f32 = 2048.0;
 /// Cooldown (seconds) between guard arrest prompts from the same guard `[design]`.
 pub const GUARD_ARREST_COOLDOWN_SECS: f32 = 15.0;
+/// Global cooldown (seconds) suppressing new guard arrest prompts after the player chooses Resist Arrest `[design]`.
+pub const GUARD_ARREST_RESIST_COOLDOWN_SECS: f32 = 45.0;
+
+/// Returns all loaded living guards in the same navigation space/cell as the player
+/// within [`GUARD_ARREST_PURSUIT_DISTANCE`], so resisting arrest alerts nearby guards
+/// instead of letting each guard open a separate arrest dialog.
+pub fn nearby_guards_for_arrest(state: &OblivionAiSystemState, primary_guard: FormId) -> Vec<FormId> {
+    let max_d2 = GUARD_ARREST_PURSUIT_DISTANCE * GUARD_ARREST_PURSUIT_DISTANCE;
+    let mut guards: Vec<FormId> = state
+        .npcs
+        .iter()
+        .filter_map(|(&id, npc)| {
+            if !npc.is_guard || npc.is_dead || npc.unconscious_timer > 0.0 {
+                return None;
+            }
+            let same_space = if state.player_in_exterior {
+                state.loaded_exterior_cells.contains(&npc.cell_id) || npc.cell_id == state.player_cell_id
+            } else {
+                npc.cell_id == state.player_cell_id
+            };
+            if !same_space {
+                return None;
+            }
+            let dx = npc.pos[0] - state.player_pos[0];
+            let dy = npc.pos[1] - state.player_pos[1];
+            let dz = npc.pos[2] - state.player_pos[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            (id == primary_guard || (d2.is_finite() && d2 <= max_d2)).then_some(id)
+        })
+        .collect();
+    if !guards.contains(&primary_guard) {
+        guards.push(primary_guard);
+    }
+    guards.sort_unstable();
+    guards
+}
+
+/// Records that the player resisted arrest: marks all alerted guards resisting/hostile
+/// immediately, clears queued arrest prompts, and starts the global arrest cooldown timer.
+pub fn record_guard_arrest_resisted(state: &mut OblivionAiSystemState, hostile_guards: &[FormId]) {
+    state.guard_arrest_global_cooldown = state
+        .guard_arrest_global_cooldown
+        .max(GUARD_ARREST_RESIST_COOLDOWN_SECS);
+    state.pending_guard_arrests.clear();
+    for &g in hostile_guards {
+        state.resisting_guards.insert(g);
+        if let Some(npc) = state.npcs.get_mut(&g) {
+            npc.guard_arrest_cooldown = npc
+                .guard_arrest_cooldown
+                .max(GUARD_ARREST_RESIST_COOLDOWN_SECS);
+        }
+    }
+}
+
+/// Clears active guard arrest suppression after the player pays a fine or goes to jail.
+pub fn clear_guard_arrest_on_resolution(state: &mut OblivionAiSystemState) {
+    state.pending_guard_arrests.clear();
+    state.resisting_guards.clear();
+    state.guard_arrest_global_cooldown = 0.0;
+}
 
 fn clear_melee_windup(npc: &mut OblivionNpcAiState) {
     npc.attack_windup_active = false;
@@ -8749,7 +8811,16 @@ fn step_scripted_ai_with_planner(
     if let Some(day) = state.current_calendar_day {
         state.sync_calendar_day(day);
     }
+    if dt.is_finite() && dt > 0.0 && state.guard_arrest_global_cooldown > 0.0 {
+        state.guard_arrest_global_cooldown = (state.guard_arrest_global_cooldown - dt).max(0.0);
+    }
     state.wander_tick_counter = state.wander_tick_counter.wrapping_add(1);
+    let any_guard_fighting_player = !state.resisting_guards.is_empty()
+        || state
+            .npcs
+            .values()
+            .any(|n| n.is_guard && !n.is_dead && n.combat_target_player);
+    let mut closest_arrest_guard: Option<(FormId, f32)> = None;
 
     let mut actor_lookup: BTreeMap<FormId, (Option<fnv_nav::Space>, u32, [f32; 3])> = state
         .npcs
@@ -9200,16 +9271,24 @@ fn step_scripted_ai_with_planner(
 
         // P1-A1: Only classified guards (`is_guard == true`) pursue and initiate bounty arrest
         // when the player carries an active bounty in the same cell; civilians never arrest.
+        // Only one guard may initiate arrest at a time, suppressed while resisting/fighting
+        // or while the global arrest cooldown timer is active.
         if npc.is_guard
             && !resisting
+            && !any_guard_fighting_player
+            && state.guard_arrest_global_cooldown <= 0.0
             && state.player_bounty > 0
             && same_cell_as_player
             && npc.unconscious_timer <= 0.0
             && npc.guard_arrest_cooldown <= 0.0
         {
             if p_dist_sq.is_finite() && p_dist_sq <= GUARD_ARREST_TRIGGER_DISTANCE * GUARD_ARREST_TRIGGER_DISTANCE {
-                state.pending_guard_arrests.push(id);
-                npc.guard_arrest_cooldown = GUARD_ARREST_COOLDOWN_SECS;
+                let better = closest_arrest_guard.is_none_or(|(best_id, best_d2)| {
+                    p_dist_sq < best_d2 || ((p_dist_sq - best_d2).abs() <= f32::EPSILON && id < best_id)
+                });
+                if better {
+                    closest_arrest_guard = Some((id, p_dist_sq));
+                }
             } else if p_dist_sq.is_finite()
                 && p_dist_sq <= GUARD_ARREST_PURSUIT_DISTANCE * GUARD_ARREST_PURSUIT_DISTANCE
                 && (npc.path_waypoints.is_empty() || npc.combat_repath_cooldown <= 0.0)
@@ -9758,6 +9837,14 @@ fn step_scripted_ai_with_planner(
                 }
             }
         }
+    }
+
+    if let Some((arrest_id, _)) = closest_arrest_guard {
+        state.pending_guard_arrests.push(arrest_id);
+        if let Some(npc) = state.npcs.get_mut(&arrest_id) {
+            npc.guard_arrest_cooldown = GUARD_ARREST_COOLDOWN_SECS;
+        }
+        state.guard_arrest_global_cooldown = GUARD_ARREST_COOLDOWN_SECS;
     }
 
     state.pending_chatter = select_enabled_chatter(&mut state.npcs, dt, |id| {
@@ -10587,6 +10674,65 @@ fn guard_vs_civilian_arrest_and_authored_profile_sync() {
         vec![guard_id],
         "only classified guards initiate arrest for witnessed bounty"
     );
+}
+
+#[cfg(test)]
+#[test]
+fn single_guard_arrest_and_resist_cooldown_prevents_spam() {
+    let mut state = OblivionAiSystemState {
+        player_cell_id: 0x3001,
+        player_pos: [0.0, 0.0, 0.0],
+        player_bounty: 100,
+        ..Default::default()
+    };
+    let g_far = FormId(0x0001_2001);
+    let g_close = FormId(0x0001_2002);
+    let g_mid = FormId(0x0001_2003);
+    for (id, x) in [(g_far, 140.0), (g_close, 50.0), (g_mid, 95.0)] {
+        let mut npc = OblivionNpcAiState {
+            form_id: id,
+            cell_id: 0x3001,
+            pos: [x, 0.0, 0.0],
+            is_guard: true,
+            ..Default::default()
+        };
+        sync_actor_authored_ai_profile(&mut npc, true, &[], None, (Some(5), Some(100), Some(60), Some(100)), false);
+        state.npcs.insert(id, npc);
+    }
+
+    // 1. Only the single closest guard opens an arrest prompt; nearby guards never pile on.
+    step_oblivion_ai_state(&mut state, 0.25);
+    let out1 = consume_pending_ai_outputs(&mut state);
+    assert_eq!(out1.guard_arrests, vec![g_close]);
+    assert!(state.guard_arrest_global_cooldown > 0.0);
+
+    // 2. Immediate next frame produces zero additional prompts from the other two guards.
+    step_oblivion_ai_state(&mut state, 0.25);
+    assert!(consume_pending_ai_outputs(&mut state).guard_arrests.is_empty());
+
+    // 3. Resisting arrest alerts all nearby guards and suppresses new arrest prompts for the resist cooldown.
+    let nearby = nearby_guards_for_arrest(&state, g_close);
+    assert_eq!(nearby, vec![g_far, g_close, g_mid]);
+    record_guard_arrest_resisted(&mut state, &nearby);
+    assert!(state.guard_arrest_global_cooldown >= GUARD_ARREST_RESIST_COOLDOWN_SECS);
+    for g in &nearby {
+        assert!(state.resisting_guards.contains(g));
+    }
+    for _ in 0..20 {
+        step_oblivion_ai_state(&mut state, 1.0);
+        assert!(consume_pending_ai_outputs(&mut state).guard_arrests.is_empty());
+    }
+
+    // 4. Clearing resistance/resolution resets global cooldown so a later bounty can trigger arrest again.
+    clear_guard_arrest_on_resolution(&mut state);
+    for npc in state.npcs.values_mut() {
+        npc.guard_arrest_cooldown = 0.0;
+        npc.combat_target_player = false;
+    }
+    step_oblivion_ai_state(&mut state, 0.25);
+    let out4 = consume_pending_ai_outputs(&mut state);
+    assert_eq!(out4.guard_arrests.len(), 1);
+    assert!(nearby.contains(&out4.guard_arrests[0]));
 }
 
 #[cfg(test)]

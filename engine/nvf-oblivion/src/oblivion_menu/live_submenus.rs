@@ -1718,11 +1718,12 @@ pub(crate) fn open_submenus(
     let Some(req) = requests.read().last().cloned() else {
         return;
     };
-    // B44: Never open duplicate GuardArrest overlay while native ESM Dialogue owns the arrest.
+    // B44: Never open duplicate GuardArrest overlay while native ESM Dialogue or another GuardArrest owns the arrest.
     if matches!(req, OpenOblivionSubmenu::GuardArrest { .. })
-        && (play_state
-            .as_deref()
-            .is_some_and(|s| *s.get() == nvf_play::PlayState::Dialogue)
+        && (matches!(overlay.active, Some(ActiveOblivionSubmenu::GuardArrest(_)))
+            || play_state
+                .as_deref()
+                .is_some_and(|s| *s.get() == nvf_play::PlayState::Dialogue)
             || dialogue.as_deref().is_some_and(|d| d.view.is_some()))
     {
         return;
@@ -2062,6 +2063,7 @@ fn tick_submenus(
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut player: Option<ResMut<nvf_play::player::Player>>,
+    mut ai_state: Option<ResMut<crate::ai::OblivionAiSystemState>>,
     magic_rt: Option<Res<crate::oblivion_magic::OblivionMagicRuntime>>,
     cache: Res<OblivionMenuCache>,
     play_world: Option<Res<nvf_play::PlayWorld>>,
@@ -2294,13 +2296,20 @@ fn tick_submenus(
                 ) {
                     let disp = live_oblivion_disposition(&rt.game, ga.guard);
                     let guard = ga.guard;
+                    let guards_nearby = ai_state
+                        .as_deref()
+                        .map(|ai| crate::ai::nearby_guards_for_arrest(ai, guard))
+                        .unwrap_or_default();
                     let outcome = nvf_play::script::with_world(rt, s, |rt| {
-                        resolve_arrest(&mut rt.game, guard, choice, disp, &[], 0xA1E5_7001)
+                        resolve_arrest(&mut rt.game, guard, choice, disp, &guards_nearby, 0xA1E5_7001)
                     });
                     match outcome {
                         ArrestOutcome::PaidFine { .. } => {
                             ga.bounty = 0;
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::clear_guard_arrest_on_resolution(ai);
+                            }
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::GoldCoinDown));
                             overlay.close();
                             return;
@@ -2308,12 +2317,18 @@ fn tick_submenus(
                         ArrestOutcome::WentToJail { .. } => {
                             ga.bounty = 0;
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::clear_guard_arrest_on_resolution(ai);
+                            }
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
                             overlay.close();
                             return;
                         }
-                        ArrestOutcome::ResistedArrest { .. } => {
+                        ArrestOutcome::ResistedArrest { hostile_guards } => {
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::record_guard_arrest_resisted(ai, &hostile_guards);
+                            }
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             overlay.close();
                             return;
@@ -2367,6 +2382,7 @@ fn on_submenu_action_click(
     mut overlay: ResMut<OblivionSubmenuOverlay>,
     mut sim: Option<ResMut<nvf_play::sim::SimState>>,
     mut script: Option<ResMut<nvf_play::script::ScriptState>>,
+    mut ai_state: Option<ResMut<crate::ai::OblivionAiSystemState>>,
     mut magic_rt: Option<ResMut<crate::oblivion_magic::OblivionMagicRuntime>>,
     mut cache: ResMut<OblivionMenuCache>,
     gmsts: Option<Res<OblivionGmsts>>,
@@ -2771,13 +2787,20 @@ fn on_submenu_action_click(
                 ) {
                     let disp = live_oblivion_disposition(&rt.game, ga.guard);
                     let guard = ga.guard;
+                    let guards_nearby = ai_state
+                        .as_deref()
+                        .map(|ai| crate::ai::nearby_guards_for_arrest(ai, guard))
+                        .unwrap_or_default();
                     let outcome = nvf_play::script::with_world(rt, s, |rt| {
-                        resolve_arrest(&mut rt.game, guard, choice, disp, &[], 0xA1E5_7001)
+                        resolve_arrest(&mut rt.game, guard, choice, disp, &guards_nearby, 0xA1E5_7001)
                     });
                     match outcome {
                         ArrestOutcome::PaidFine { gold_paid, stolen_confiscated, .. } => {
                             ga.bounty = 0;
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::clear_guard_arrest_on_resolution(ai);
+                            }
                             ga.status = Some(format!(
                                 "Paid {gold_paid}g fine ({stolen_confiscated} stolen item(s) confiscated)."
                             ));
@@ -2788,6 +2811,9 @@ fn on_submenu_action_click(
                         ArrestOutcome::WentToJail { days_served, bounty_cleared, .. } => {
                             ga.bounty = 0;
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::clear_guard_arrest_on_resolution(ai);
+                            }
                             ga.status = Some(format!(
                                 "Served {days_served} day(s) in jail (bounty {bounty_cleared}g cleared)."
                             ));
@@ -2795,8 +2821,11 @@ fn on_submenu_action_click(
                             overlay.close();
                             return;
                         }
-                        ArrestOutcome::ResistedArrest { .. } => {
+                        ArrestOutcome::ResistedArrest { hostile_guards } => {
                             ga.resolved = true;
+                            if let Some(ai) = ai_state.as_deref_mut() {
+                                crate::ai::record_guard_arrest_resisted(ai, &hostile_guards);
+                            }
                             ga.status = Some("Resisted arrest! Guards are hostile.".to_string());
                             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
                             overlay.close();
