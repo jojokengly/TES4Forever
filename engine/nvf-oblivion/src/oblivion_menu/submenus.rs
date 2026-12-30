@@ -2388,8 +2388,8 @@ fn spawn_persuasion_wheel_inner(
                         super::live_submenus::SubmenuAction::PersuadeWedge(action),
                         Pickable::default(),
                     ));
-                // The action names are already printed on the `PERS_FRAME` rim; a second
-                // label here would draw every name twice (`ref_20.jpg`).
+                // The `PERS_FRAME` rim texture already prints the four persuasion sector labels,
+                // so no duplicate text node is spawned inside the clickable wedge hitbox.
                 let _ = is_used;
             }
 
@@ -6091,9 +6091,9 @@ fn spawn_class_page_description(
     detail: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
     page: usize,
-    row_label: &str,
+    cursor: usize,
 ) {
-    let text = super::record_text::class_page_description(page, row_label);
+    let text = super::record_text::class_page_description(page, cursor);
     if text.trim().is_empty() {
         return;
     }
@@ -6186,7 +6186,7 @@ fn spawn_chargen_inner(
                         });
                     }
                     spawn_title(detail, kit, current, 21.0, INK_DARK);
-                    spawn_class_page_description(detail, kit, draft.page, current);
+                    spawn_class_page_description(detail, kit, draft.page, draft.cursor);
                     if draft.page != 0 {
                         detail.spawn(body_text(format!("Space to select or remove ({})", selected.len()), 16.0, INK_BODY));
                     }
@@ -6294,7 +6294,7 @@ fn spawn_chargen_inner(
                     if let Some(&label) = preview_draft.options().get(preview_draft.cursor) {
                         if page != "class_custom" && page != "class_attributes" {
                             spawn_title(detail, kit, label, 21.0, INK_DARK);
-                            spawn_class_page_description(detail, kit, preview_draft.page, label);
+                            spawn_class_page_description(detail, kit, preview_draft.page, preview_draft.cursor);
                         }
                     }
                 });

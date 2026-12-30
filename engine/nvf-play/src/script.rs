@@ -654,23 +654,41 @@ pub struct TickStats {
     pub events: u64,
 }
 
+/// Default unattended script-menu auto-close delay. Returns `None` when
+/// `NVF_PLAY_TEST_SCRIPT_MENUS=off|false`, OR when the run is driven solely by a pure
+/// live `NVF_PLAY_TEST_KEYS=@<path>` / `file:<path>` input feed so zero-bypass E2E
+/// scenarios never auto-answer scripted choices behind the harness's back.
+pub(crate) fn default_script_menu_auto_close(
+    env_override: Option<&str>,
+    unattended: bool,
+    live_keys_feed_only: bool,
+    auto_walk: f32,
+) -> Option<f32> {
+    match env_override {
+        Some("off") | Some("false") => None,
+        Some(v) => match v.trim().parse::<f32>() {
+            Ok(s) if s >= 0.0 => Some(s),
+            _ => {
+                warn!("NVF_PLAY_TEST_SCRIPT_MENUS={v}: expected seconds or off");
+                None
+            }
+        },
+        None => ((unattended && !live_keys_feed_only) || auto_walk > 0.0).then_some(UNATTENDED_MENU_SECONDS),
+    }
+}
+
 impl ScriptState {
     fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool, aids: Vec<TimedAid>) -> ScriptState {
         let off = match std::env::var("NVF_PLAY_SCRIPTS").as_deref() {
             Ok("0") | Ok("off") | Ok("false") => Some("NVF_PLAY_SCRIPTS=0".to_string()),
             _ => None,
         };
-        let auto_close = match std::env::var("NVF_PLAY_TEST_SCRIPT_MENUS").as_deref() {
-            Ok("off") | Ok("false") => None,
-            Ok(v) => match v.trim().parse::<f32>() {
-                Ok(s) if s >= 0.0 => Some(s),
-                _ => {
-                    warn!("NVF_PLAY_TEST_SCRIPT_MENUS={v}: expected seconds or off");
-                    None
-                }
-            },
-            Err(_) => (unattended || d.auto_walk > 0.0).then_some(UNATTENDED_MENU_SECONDS),
-        };
+        let auto_close = default_script_menu_auto_close(
+            std::env::var("NVF_PLAY_TEST_SCRIPT_MENUS").ok().as_deref(),
+            unattended,
+            crate::test_aid::live_keys_feed_only(),
+            d.auto_walk,
+        );
         if let Some(s) = auto_close {
             info!("test aid: menus and message boxes that scripts open close themselves after {s} s");
         }
@@ -6238,5 +6256,16 @@ mod timing_tests {
         report.unfinished = vec!["quest LateMcmQuest (12 of 60 frames)".into()];
         let lines = start_menu_lines(&report);
         assert!(lines[1].contains("LateMcmQuest"), "{lines:?}");
+    }
+
+    #[test]
+    fn live_keys_feed_leaves_unanswered_script_menus_open() {
+        // Legacy unattended smoke runs still default to UNATTENDED_MENU_SECONDS.
+        assert_eq!(default_script_menu_auto_close(None, true, false, 0.0), Some(UNATTENDED_MENU_SECONDS));
+        // Pure live NVF_PLAY_TEST_KEYS=@<feed> disables automatic menu answering so E2E must drive real input.
+        assert_eq!(default_script_menu_auto_close(None, true, true, 0.0), None);
+        // Explicit NVF_PLAY_TEST_SCRIPT_MENUS=off disables it in all modes; explicit seconds still override.
+        assert_eq!(default_script_menu_auto_close(Some("off"), true, false, 0.0), None);
+        assert_eq!(default_script_menu_auto_close(Some("0.5"), true, true, 0.0), Some(0.5));
     }
 }

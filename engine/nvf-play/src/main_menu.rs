@@ -208,6 +208,9 @@ pub struct MainMenu {
     pub open: bool,
     pub selected: usize,
     pub saves: usize,
+    /// True when `Entry::Settings` was most recently opened by an explicit pointer click
+    /// (`PointerState::Pressed`) rather than keyboard/gamepad/test-aid activation.
+    pub settings_opened_by_click: bool,
     /// The Co-op switch as of this frame (`crate::lobby::CoopSwitch`).
     pub coop: bool,
     /// The Co-op switch the entries were last drawn with (none before they are drawn): they
@@ -792,12 +795,12 @@ fn choose(
     if cover.as_ref().is_some_and(|c| c.requested && !c.ready) { return; }
     let (saves, coop) = (menu.saves, menu.coop);
     let before = menu.selected;
-    let mut take = None;
+    let mut take: Option<(Entry, bool)> = None;
     for (i, e) in &entries {
         let ok = Entry::ALL[e.0].enabled(saves, coop);
         match i {
             PointerState::Hovered if ok => menu.selected = e.0,
-            PointerState::Pressed if ok => take = Some(Entry::ALL[e.0]),
+            PointerState::Pressed if ok => take = Some((Entry::ALL[e.0], true)),
             _ => {}
         }
     }
@@ -805,13 +808,13 @@ fn choose(
         match a.as_str() {
             "up" => menu.selected = step(menu.selected, -1, saves, coop),
             "down" => menu.selected = step(menu.selected, 1, saves, coop),
-            "pick" => take = Some(Entry::ALL[menu.selected]),
+            "pick" => take = Some((Entry::ALL[menu.selected], false)),
             "shot" => {
                 info!("main menu: screenshot main_menu.png");
                 commands.spawn(bevy::render::view::screenshot::Screenshot::primary_window()).observe(bevy::render::view::screenshot::save_to_disk("main_menu.png"));
             }
             other => match Entry::ALL.iter().find(|e| e.aid_name() == other) {
-                Some(e) if e.enabled(saves, coop) => take = Some(*e),
+                Some(e) if e.enabled(saves, coop) => take = Some((*e, false)),
                 Some(e) => info!("main menu: {} is greyed out", e.label()),
                 None => warn!("NVF_PLAY_TEST_MAIN_MENU: no action {other:?}"),
             },
@@ -824,7 +827,7 @@ fn choose(
         menu.selected = step(menu.selected, 1, saves, coop);
     }
     if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]) && Entry::ALL[menu.selected].enabled(saves, coop) {
-        take = Some(Entry::ALL[menu.selected]);
+        take = Some((Entry::ALL[menu.selected], false));
     }
     if menu.selected != before {
         sounds.write(UiSound { menu: UiMenu::MainMenu, event: UiEvent::Focus });
@@ -836,11 +839,11 @@ fn choose(
         *auto_done = true;
         if Entry::Continue.enabled(saves, coop) {
             info!("main menu: continuing the newest save (tweak)");
-            take = Some(Entry::Continue);
+            take = Some((Entry::Continue, false));
         }
     }
-    if cover_ready { take = Some(Entry::New); }
-    let Some(e) = take else { return };
+    if cover_ready { take = Some((Entry::New, false)); }
+    let Some((e, by_click)) = take else { return };
     if e == Entry::New {
         if let Some(cover) = cover.as_deref_mut() {
             if !cover.ready { cover.request(); return; }
@@ -880,7 +883,10 @@ fn choose(
             (Some(_), None) => warn!("main menu: split screen: no save to load"),
             (None, _) => warn!("main menu: split screen is not in this build"),
         },
-        Entry::Settings => request.0 = Some(Page::Settings { selected: None }),
+        Entry::Settings => {
+            menu.settings_opened_by_click = by_click;
+            request.0 = Some(Page::Settings { selected: None });
+        }
         Entry::Quit => {
             exit.write(AppExit::Success);
         }
@@ -1370,6 +1376,48 @@ mod tests {
             Some(Page::Load { selected: 0 }),
             "MainMenu Load Game must work cleanly once all startup MessageBoxEx popups are dismissed",
         );
+    }
+
+    #[test]
+    fn settings_activation_records_pointer_click_vs_keyboard_provenance() {
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        use bevy::input::ButtonState;
+        let settings_idx = Entry::ALL.iter().position(|e| *e == Entry::Settings).unwrap();
+        let make_app = || {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+                .insert_resource(MainMenu { open: true, selected: settings_idx, ..default() })
+                .init_resource::<MenuAid>()
+                .init_resource::<crate::pause::PlayClock>()
+                .init_resource::<Page>()
+                .init_resource::<PageRequest>()
+                .init_resource::<crate::bindings::Bindings>()
+                .add_message::<crate::save::LoadRequest>()
+                .add_message::<crate::intro::PlayIntro>()
+                .add_message::<AppExit>()
+                .add_message::<crate::ui_sounds::UiSound>()
+                .add_systems(Update, choose);
+            app
+        };
+
+        // 1. Keyboard Enter activates Settings with settings_opened_by_click == false.
+        let mut kbd_app = make_app();
+        kbd_app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::Enter, logical_key: Key::Enter,
+            state: ButtonState::Pressed, repeat: false, text: None, window: Entity::PLACEHOLDER,
+        });
+        kbd_app.update();
+        assert_eq!(kbd_app.world().resource::<PageRequest>().0, Some(Page::Settings { selected: None }));
+        assert!(!kbd_app.world().resource::<MainMenu>().settings_opened_by_click);
+
+        // 2. PointerState::Pressed activates Settings with settings_opened_by_click == true.
+        let mut click_app = make_app();
+        let btn = click_app.world_mut().spawn((EntryNode(settings_idx), PointerState::None)).id();
+        click_app.update();
+        click_app.world_mut().entity_mut(btn).insert(PointerState::Pressed);
+        click_app.update();
+        assert_eq!(click_app.world().resource::<PageRequest>().0, Some(Page::Settings { selected: None }));
+        assert!(click_app.world().resource::<MainMenu>().settings_opened_by_click);
     }
 
 }

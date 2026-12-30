@@ -10810,10 +10810,20 @@ fn single_guard_arrest_and_resist_cooldown_prevents_spam() {
         assert!(consume_pending_ai_outputs(&mut state).guard_arrests.is_empty());
     }
 
-    // 4. Clearing resistance/resolution resets global cooldown so a later bounty can trigger arrest again.
+    // 4. Advance real simulation time past the resist cooldown without manually zeroing timers.
+    // While resisting guards are still actively hostile, arrest remains suppressed even after
+    // the timer expires; once combat ends via clear_guard_arrest_on_resolution, arrest resumes.
+    for _ in 0..30 {
+        step_oblivion_ai_state(&mut state, 1.0);
+        assert!(consume_pending_ai_outputs(&mut state).guard_arrests.is_empty());
+    }
+    assert_eq!(state.guard_arrest_global_cooldown, 0.0, "resist cooldown must expire through real dt stepping");
+    for npc in state.npcs.values() {
+        assert_eq!(npc.guard_arrest_cooldown, 0.0, "per-guard cooldown must also expire through real dt stepping");
+    }
+    // End active resistance combat (e.g. player yielded / combat disengaged); no manual cooldown reset!
     clear_guard_arrest_on_resolution(&mut state);
     for npc in state.npcs.values_mut() {
-        npc.guard_arrest_cooldown = 0.0;
         npc.combat_target_player = false;
     }
     step_oblivion_ai_state(&mut state, 0.25);

@@ -318,12 +318,29 @@ pub(crate) fn screen_auto_started(screen: &str, has_title: bool, title_seen: boo
     screen == "gameplay" && has_title && !title_seen
 }
 
-/// The telemetry event for Options opening or closing over an open title (the title stays the
-/// screen; its Settings page is what changes), with where it came from.
-pub(crate) fn options_transition(was_open: bool, is_open: bool) -> Option<(&'static str, &'static str)> {
+/// The telemetry event and structured Boolean metrics payload for Options opening or closing
+/// over an open title (`options_opened_by_click` reflects real pointer-click provenance from
+/// `MainMenu::settings_opened_by_click`, never assumed from observing `Page::Settings`).
+pub(crate) fn options_transition(
+    was_open: bool,
+    is_open: bool,
+    opened_by_click: bool,
+) -> Option<(&'static str, serde_json::Value)> {
     match (was_open, is_open) {
-        (false, true) => Some(("options_opened_by_click", "title_menu")),
-        (true, false) => Some(("returned_to_title", "options")),
+        (false, true) => Some((
+            "options_opened",
+            serde_json::json!({
+                "from": "title_menu",
+                "options_opened_by_click": opened_by_click,
+            }),
+        )),
+        (true, false) => Some((
+            "returned_to_title",
+            serde_json::json!({
+                "from": "options",
+                "returned_to_title": true,
+            }),
+        )),
         _ => None,
     }
 }
@@ -533,8 +550,9 @@ fn observe_screen_and_options(
     }
     let options_now = menu.as_deref().is_some_and(|m| m.open)
         && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
-    if let Some((event, from)) = options_transition(*options_from_title, options_now) {
-        emit(event, serde_json::json!({ "from": from }));
+    let opened_by_click = menu.as_deref().is_some_and(|m| m.settings_opened_by_click);
+    if let Some((event, payload)) = options_transition(*options_from_title, options_now, opened_by_click) {
+        emit(event, payload);
     }
     *options_from_title = options_now;
     // Hook #7: console_travel / cell transition telemetry.
@@ -865,9 +883,21 @@ mod tests {
 
     #[test]
     fn options_over_the_title_emit_open_and_return_events() {
-        assert_eq!(options_transition(false, true), Some(("options_opened_by_click", "title_menu")));
-        assert_eq!(options_transition(true, false), Some(("returned_to_title", "options")));
-        assert_eq!(options_transition(false, false), None);
-        assert_eq!(options_transition(true, true), None);
+        let (ev_click, m_click) = options_transition(false, true, true).unwrap();
+        assert_eq!(ev_click, "options_opened");
+        assert_eq!(m_click["from"], "title_menu");
+        assert_eq!(m_click["options_opened_by_click"], true);
+
+        let (ev_kbd, m_kbd) = options_transition(false, true, false).unwrap();
+        assert_eq!(ev_kbd, "options_opened");
+        assert_eq!(m_kbd["options_opened_by_click"], false);
+
+        let (ev_ret, m_ret) = options_transition(true, false, true).unwrap();
+        assert_eq!(ev_ret, "returned_to_title");
+        assert_eq!(m_ret["from"], "options");
+        assert_eq!(m_ret["returned_to_title"], true);
+
+        assert_eq!(options_transition(false, false, false), None);
+        assert_eq!(options_transition(true, true, true), None);
     }
 }

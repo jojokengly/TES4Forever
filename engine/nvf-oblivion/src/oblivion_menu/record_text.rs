@@ -1,88 +1,60 @@
 //! Generic, record-driven text for Oblivion menus.
 //!
-//! * Loading-screen tips: the winning `LSCR` records' `DESC` (tip text) and `ICON`
-//!   (illustration) subrecords, resolved from the loaded plugins.
+//! * Loading-screen tips: delegated directly to [`fnv_world::loadscreen::load_screens`]
+//!   (winning, non-deleted `LSCR` records decoded through `fnv_esm`'s configured text
+//!   encoding, sharing the exact same reader as `nvf-play::loading`).
 //! * Chargen descriptions: the winning `SKIL` records' `DESC` and `DATA` specialization,
-//!   published for the custom-class Specialization and Major Skills pages.
+//!   indexed directly by `OblivionSpecialization` / `OblivionSkill` enum variants (never
+//!   reverse-mapped through English display labels).
 //!
 //! No FormID, EditorID, name or prose is embedded here; every string comes from the
 //! player's load order.
 
-use fnv_esm::{LoadOrder, Subrecord};
+use fnv_esm::{LoadOrder, Schema};
 use fnv_game::oblivion_rpg::{OblivionRpgData, OblivionSkill, OblivionSpecialization};
+use fnv_world::loadscreen::LoadScreen;
 use std::sync::{Arc, RwLock};
-
-/// `LSCR` record flag: deleted (`0x20`) [documented: UESP TES4 record header flags].
-const RECORD_DELETED_FLAG: u32 = 0x20;
 
 /// One winning loading-screen record's player-facing content.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoadingTip {
     pub form_id: u32,
     pub tip: String,
-    /// Raw `LSCR.ICON` path as authored (backslashes, no `textures\` prefix guaranteed).
+    /// Raw `LSCR.ICON` path as authored.
     pub icon: Option<String>,
 }
 
-/// Decode a TES4 z-string (NUL-terminated, Windows-1252 text).
-fn zstring(data: &[u8]) -> String {
-    let end = data.iter().position(|&b| b == 0).unwrap_or(data.len());
-    let bytes = &data[..end];
-    match std::str::from_utf8(bytes) {
-        Ok(s) => s.to_string(),
-        Err(_) => bytes.iter().map(|&b| b as char).collect(),
-    }
-}
-
-/// Pure decoder: `DESC` tip + optional `ICON` from an `LSCR`'s subrecords. `None` when the
-/// record carries no non-blank tip.
-pub fn tip_from_subrecords(form_id: u32, subs: &[Subrecord]) -> Option<LoadingTip> {
-    let mut tip = None;
-    let mut icon = None;
-    for s in subs {
-        match &s.sig {
-            b"DESC" => {
-                let t = zstring(&s.data);
-                let t = t.trim();
-                if !t.is_empty() {
-                    tip = Some(t.to_string());
-                }
+/// Convert winning [`LoadScreen`] records (from [`fnv_world::loadscreen::load_screens`])
+/// into loading tips, skipping any record with a blank `DESC`.
+pub fn tips_from_load_screens(screens: &[LoadScreen]) -> Vec<LoadingTip> {
+    screens
+        .iter()
+        .filter_map(|s| {
+            let tip = s.text.trim();
+            if tip.is_empty() {
+                return None;
             }
-            b"ICON" => {
-                let i = zstring(&s.data);
-                let i = i.trim();
-                if !i.is_empty() {
-                    icon = Some(i.to_string());
-                }
-            }
-            _ => {}
-        }
-    }
-    Some(LoadingTip { form_id, tip: tip?, icon })
+            Some(LoadingTip {
+                form_id: s.form_id,
+                tip: tip.to_string(),
+                icon: s.texture.as_deref().map(str::trim).filter(|i| !i.is_empty()).map(str::to_string),
+            })
+        })
+        .collect()
 }
 
-/// Every winning (last-loaded, not deleted) `LSCR` with a tip, in ascending FormID order.
-pub fn read_loading_tips(lo: &LoadOrder) -> Vec<LoadingTip> {
-    let mut ids: Vec<u32> = lo.index.keys().copied().collect();
-    ids.sort_unstable();
-    let mut out = Vec::new();
-    for gid in ids {
-        let Some((_, rec)) = lo.winner(gid) else { continue };
-        if &rec.header.sig != b"LSCR" || rec.header.flags & RECORD_DELETED_FLAG != 0 {
-            continue;
-        }
-        let Ok(subs) = rec.subrecords() else { continue };
-        if let Some(tip) = tip_from_subrecords(gid, &subs) {
-            out.push(tip);
-        }
-    }
-    out
+/// Read every winning, non-deleted `LSCR` tip via the shared [`fnv_world::loadscreen`]
+/// reader (using configured plugin text decoding rather than raw byte casts).
+pub fn read_loading_tips(lo: &LoadOrder, schema: &Schema) -> Vec<LoadingTip> {
+    let screens = fnv_world::loadscreen::load_screens(lo, schema);
+    tips_from_load_screens(&screens)
 }
 
-/// File stem of an asset path in either slash style, lower-cased, without `.dds`.
+/// File stem of an asset path in either slash style, lower-cased first so any mixed-case
+/// `.dds` extension (`.DdS`, `.DDS`, etc.) normalizes identically.
 pub fn asset_stem(path: &str) -> String {
-    let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
-    file.trim_end_matches(".dds").trim_end_matches(".DDS").to_ascii_lowercase()
+    let lower = path.rsplit(['/', '\\']).next().unwrap_or(path).to_ascii_lowercase();
+    lower.strip_suffix(".dds").unwrap_or(&lower).to_string()
 }
 
 /// Choose the tip for a loading illustration: the `LSCR` whose `ICON` is that art when one
@@ -109,11 +81,13 @@ pub fn loading_tip_text(tips: &[LoadingTip], art_path: Option<&str>, seed: u32) 
 // Chargen (custom class) descriptions
 // ---------------------------------------------------------------------------
 
-/// One loaded `SKIL` as the class pages need it.
+/// One loaded `SKIL` as the class pages need it, keyed by canonical [`OblivionSkill`] enum
+/// rather than presentation strings.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SkillText {
     pub skill: OblivionSkill,
     pub specialization: OblivionSpecialization,
+    pub display_name: String,
     pub description: String,
 }
 
@@ -128,6 +102,7 @@ pub fn publish_skill_text(rpg: &OblivionRpgData) {
         .map(|d| SkillText {
             skill: d.skill,
             specialization: d.specialization,
+            display_name: d.skill.name().to_string(),
             description: d.description.trim().to_string(),
         })
         .collect();
@@ -140,74 +115,149 @@ fn published() -> Option<Arc<Vec<SkillText>>> {
     CHARGEN_TEXT.read().ok().and_then(|s| s.clone())
 }
 
-/// Description lines for a Specialization row: the skills the loaded `SKIL` records file
-/// under it, joined in skill order.
-pub fn specialization_text(skills: &[SkillText], spec_label: &str) -> String {
-    let Some(spec) = OblivionSpecialization::ALL.into_iter().find(|s| s.name().eq_ignore_ascii_case(spec_label))
-    else {
-        return String::new();
-    };
-    let mut names: Vec<(OblivionSkill, &'static str)> = skills
+/// Description lines for a [`OblivionSpecialization`]: the skills the loaded `SKIL` records
+/// file under `spec`, joined in skill order using each entry's presentation name.
+pub fn specialization_text_for(skills: &[SkillText], spec: OblivionSpecialization) -> String {
+    let mut names: Vec<(OblivionSkill, &str)> = skills
         .iter()
         .filter(|s| s.specialization == spec)
-        .map(|s| (s.skill, s.skill.name()))
+        .map(|s| {
+            let label = if s.display_name.trim().is_empty() { s.skill.name() } else { s.display_name.as_str() };
+            (s.skill, label)
+        })
         .collect();
     names.sort_by_key(|(skill, _)| *skill);
     names.into_iter().map(|(_, n)| n).collect::<Vec<_>>().join(", ")
 }
 
-/// The loaded `SKIL.DESC` of the skill named `skill_label`.
-pub fn skill_text(skills: &[SkillText], skill_label: &str) -> String {
+/// The loaded `SKIL.DESC` for canonical [`OblivionSkill`] `skill`.
+pub fn skill_text_for(skills: &[SkillText], skill: OblivionSkill) -> String {
     skills
         .iter()
-        .find(|s| s.skill.name().eq_ignore_ascii_case(skill_label))
+        .find(|s| s.skill == skill)
         .map(|s| s.description.clone())
         .unwrap_or_default()
 }
 
 /// Description for the highlighted row of a custom-class page (`0` Specialization,
-/// `2` Major Skills; Favored Attributes carry no loaded description record).
-pub fn class_page_description(page: usize, row_label: &str) -> String {
+/// `2` Major Skills; Favored Attributes carry no loaded description record), resolved
+/// directly from `cursor` into [`OblivionSpecialization::ALL`] / [`OblivionSkill::ALL`].
+pub fn class_page_description(page: usize, cursor: usize) -> String {
     let Some(skills) = published() else { return String::new() };
     match page {
-        0 => specialization_text(&skills, row_label),
+        0 => OblivionSpecialization::ALL
+            .get(cursor)
+            .map(|&spec| specialization_text_for(&skills, spec))
+            .unwrap_or_default(),
         1 => String::new(),
-        _ => skill_text(&skills, row_label),
+        _ => OblivionSkill::ALL
+            .get(cursor)
+            .map(|&skill| skill_text_for(&skills, skill))
+            .unwrap_or_default(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fnv_esm::{Plugin, Subrecord};
 
-    fn sub(sig: &[u8; 4], text: &str) -> Subrecord {
-        let mut data = text.as_bytes().to_vec();
-        data.push(0);
-        Subrecord { sig: *sig, data, extended: false }
+    fn tes4_lscr_plugin(name: &str, masters: &[&str], records: &[(u32, u32, &[u8], Option<&[u8]>)]) -> Plugin {
+        let mut hdr_subs = vec![Subrecord {
+            sig: *b"HEDR",
+            data: {
+                let mut d = Vec::new();
+                d.extend_from_slice(&1.0f32.to_le_bytes());
+                d.extend_from_slice(&(records.len() as u32).to_le_bytes());
+                d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                d
+            },
+            extended: false,
+        }];
+        for m in masters {
+            let mut nm = m.as_bytes().to_vec();
+            nm.push(0);
+            hdr_subs.push(Subrecord { sig: *b"MAST", data: nm, extended: false });
+            hdr_subs.push(Subrecord { sig: *b"DATA", data: 0u64.to_le_bytes().to_vec(), extended: false });
+        }
+        let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hdr_payload);
+
+        let mut recs = Vec::new();
+        for &(form_id, flags, desc, icon) in records {
+            let mut subs = Vec::new();
+            let mut d = desc.to_vec();
+            d.push(0);
+            subs.push(Subrecord { sig: *b"DESC", data: d, extended: false });
+            if let Some(ic) = icon {
+                let mut i = ic.to_vec();
+                i.push(0);
+                subs.push(Subrecord { sig: *b"ICON", data: i, extended: false });
+            }
+            let payload = fnv_esm::raw::write_subrecords(&subs);
+            recs.extend_from_slice(b"LSCR");
+            recs.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            recs.extend_from_slice(&flags.to_le_bytes());
+            recs.extend_from_slice(&form_id.to_le_bytes());
+            recs.extend_from_slice(&0u32.to_le_bytes());
+            recs.extend_from_slice(&payload);
+        }
+        let grup_size = (20 + recs.len()) as u32;
+        bytes.extend_from_slice(b"GRUP");
+        bytes.extend_from_slice(&grup_size.to_le_bytes());
+        bytes.extend_from_slice(b"LSCR");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&recs);
+        Plugin::parse(&bytes, name.to_string()).expect("synthetic LSCR plugin parses")
     }
 
     #[test]
-    fn lscr_tip_and_icon_come_from_record_subrecords() {
-        let subs = [sub(b"EDID", "Anything"), sub(b"ICON", "Loading\\load_a.dds"), sub(b"DESC", "  Tip one.  ")];
-        let t = tip_from_subrecords(7, &subs).unwrap();
-        assert_eq!((t.form_id, t.tip.as_str(), t.icon.as_deref()), (7, "Tip one.", Some("Loading\\load_a.dds")));
-    }
-
-    #[test]
-    fn lscr_without_tip_is_skipped() {
-        assert!(tip_from_subrecords(1, &[sub(b"DESC", "   ")]).is_none());
-        assert!(tip_from_subrecords(1, &[sub(b"ICON", "x.dds")]).is_none());
+    fn shared_lscr_reader_decodes_cp1252_overrides_and_respects_deleted_winners() {
+        // Windows-1252 0x92 is typographic apostrophe U+2019 (NOT U+0092 control char).
+        let base = tes4_lscr_plugin(
+            "SynthBase.esm",
+            &[],
+            &[
+                (0x0000_0901, 0, b"Base tip A", Some(b"Loading\\Load_One.DdS")),
+                (0x0000_0902, 0, b"To be deleted", Some(b"Loading\\Load_Two.dds")),
+            ],
+        );
+        let ovr = tes4_lscr_plugin(
+            "SynthOvr.esp",
+            &["SynthBase.esm"],
+            &[
+                (0x0000_0901, 0, b"Traveler\x92s guild tip", Some(b"Loading\\Load_One.DdS")),
+                (0x0000_0902, 0x20, b"Deleted winner", Some(b"Loading\\Load_Two.dds")),
+            ],
+        );
+        let plugins = [base, ovr];
+        let lo = LoadOrder::new(&plugins).expect("load order");
+        let schema = Schema::empty();
+        let tips = read_loading_tips(&lo, &schema);
+        assert_eq!(tips.len(), 1, "deleted LSCR winner must be excluded");
+        assert_eq!(tips[0].tip, "Traveler\u{2019}s guild tip", "Windows-1252 0x92 must decode to U+2019");
+        assert_eq!(
+            loading_tip_text(&tips, Some(r"textures\menus\loading\load_one.dDs"), 0),
+            "Traveler\u{2019}s guild tip",
+            "mixed-case .DdS / .dDs extensions must match"
+        );
     }
 
     #[test]
     fn tip_choice_prefers_matching_icon_stem_and_is_independent_of_names() {
         let tips = vec![
-            LoadingTip { form_id: 1, tip: "alpha".into(), icon: Some("Loading\\Load_One.dds".into()) },
+            LoadingTip { form_id: 1, tip: "alpha".into(), icon: Some("Loading\\Load_One.DdS".into()) },
             LoadingTip { form_id: 2, tip: "beta".into(), icon: Some("loading\\load_two.dds".into()) },
         ];
-        assert_eq!(loading_tip_text(&tips, Some(r"textures\menus\loading\load_two.dds"), 0), "beta");
+        assert_eq!(loading_tip_text(&tips, Some(r"textures\menus\loading\load_two.DDS"), 0), "beta");
         assert_eq!(loading_tip_text(&tips, Some("textures/menus/loading/LOAD_ONE.dds"), 1), "alpha");
-        // Unknown art: stable seed pick, never empty while tips exist.
         assert_eq!(loading_tip_text(&tips, Some("textures/other.dds"), 3), "beta");
         assert_eq!(loading_tip_text(&tips, None, 2), "alpha");
     }
@@ -218,16 +268,26 @@ mod tests {
     }
 
     #[test]
-    fn specialization_lists_loaded_skills_and_skill_uses_its_description() {
+    fn enum_based_class_lookup_works_regardless_of_translated_display_names() {
         let skills = vec![
-            SkillText { skill: OblivionSkill::Blade, specialization: OblivionSpecialization::Combat, description: "d-blade".into() },
-            SkillText { skill: OblivionSkill::Alchemy, specialization: OblivionSpecialization::Magic, description: "d-alch".into() },
+            SkillText {
+                skill: OblivionSkill::Blade,
+                specialization: OblivionSpecialization::Combat,
+                display_name: "Lame".into(),
+                description: "desc-lame".into(),
+            },
+            SkillText {
+                skill: OblivionSkill::Alchemy,
+                specialization: OblivionSpecialization::Magic,
+                display_name: "Alchimie".into(),
+                description: "desc-alchimie".into(),
+            },
         ];
-        assert_eq!(specialization_text(&skills, "Combat"), "Blade");
-        assert_eq!(specialization_text(&skills, "magic"), "Alchemy");
-        assert_eq!(specialization_text(&skills, "Stealth"), "");
-        assert_eq!(skill_text(&skills, "Alchemy"), "d-alch");
-        assert_eq!(skill_text(&skills, "Unknown"), "");
+        assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Combat), "Lame");
+        assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Magic), "Alchimie");
+        assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Stealth), "");
+        assert_eq!(skill_text_for(&skills, OblivionSkill::Alchemy), "desc-alchimie");
+        assert_eq!(skill_text_for(&skills, OblivionSkill::Sneak), "");
     }
 
     #[test]
@@ -235,9 +295,10 @@ mod tests {
         let skills = vec![SkillText {
             skill: OblivionSkill::Blade,
             specialization: OblivionSpecialization::Stealth,
+            display_name: "Blade".into(),
             description: String::new(),
         }];
-        assert_eq!(specialization_text(&skills, "Stealth"), "Blade");
-        assert_eq!(specialization_text(&skills, "Combat"), "");
+        assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Stealth), "Blade");
+        assert_eq!(specialization_text_for(&skills, OblivionSpecialization::Combat), "");
     }
 }

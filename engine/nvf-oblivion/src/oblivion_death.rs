@@ -134,6 +134,7 @@ fn tick_death_trigger(
     mut next_state: ResMut<NextState<PlayState>>,
     script: Option<Res<ScriptState>>,
     save_cfg: Option<Res<SaveConfig>>,
+    play: Option<Res<nvf_play::PlayWorld>>,
     mut death: ResMut<OblivionDeathMenuState>,
     mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
     mut cursors: Query<&mut bevy::window::CursorOptions, With<bevy::window::PrimaryWindow>>,
@@ -159,12 +160,14 @@ fn tick_death_trigger(
         .map(|v| f64::from(v.min(3.0)))
         .unwrap_or(OBLIVION_DEATH_DELAY_SECS);
     if death.step_timer(is_dead, running, real.delta_secs_f64(), delay) {
-        let saves = save_cfg
-            .as_deref()
-            .and_then(|c| c.dir.as_deref())
-            .map(|d| fnv_save::list_for_game(d, fnv_save::SaveGameKind::Oblivion))
-            .unwrap_or_default();
-        death.latest_save = saves.into_iter().next().map(|(p, _)| p);
+        let dir = save_cfg.as_deref().and_then(|c| c.dir.as_deref());
+        death.latest_save = play.as_deref().and_then(|pw| {
+            nvf_play::save::death_recovery::latest_living_for_play(
+                dir,
+                pw,
+                fnv_save::SaveGameKind::Oblivion,
+            )
+        });
         paused.0 = true;
         next_state.set(PlayState::Menu);
         if let Ok(mut cursor) = cursors.single_mut() {
@@ -199,7 +202,7 @@ fn execute_death_choice(
                 death.reset();
             } else {
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuCancel));
-                death.status = Some("No Oblivion save file found.".to_string());
+                death.status = Some("No living Oblivion save file found.".to_string());
                 death.bump();
             }
         }

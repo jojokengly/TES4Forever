@@ -1033,6 +1033,34 @@ pub fn drives_run(key: &str) -> bool {
     key.starts_with("NVF_PLAY_TEST_") && !MEASURING_AIDS.contains(&key)
 }
 
+/// True when the ONLY driving `NVF_PLAY_TEST_*` variable is a live pure-input
+/// `NVF_PLAY_TEST_KEYS=@<path>` / `file:<path>` feed (no scripted state-bypass aids).
+/// In that mode, `script::ScriptState` must NOT auto-answer script menus after 0.25s
+/// so zero-bypass E2E tests exercise genuine input on every scripted menu.
+pub fn live_keys_feed_only_in<'a>(vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+    let mut saw_live_feed = false;
+    for (k, v) in vars {
+        if !drives_run(k) {
+            continue;
+        }
+        if k == "NVF_PLAY_TEST_KEYS" {
+            let trimmed = v.trim();
+            if trimmed.starts_with('@') || trimmed.starts_with("file:") {
+                saw_live_feed = true;
+                continue;
+            }
+        }
+        return false;
+    }
+    saw_live_feed
+}
+
+/// Process-environment wrapper around [`live_keys_feed_only_in`].
+pub fn live_keys_feed_only() -> bool {
+    let pairs: Vec<(String, String)> = std::env::vars().collect();
+    live_keys_feed_only_in(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+}
+
 /// Whether a test aid drives this run (some `NVF_PLAY_TEST_*` variable is set, not only
 /// the [`MEASURING_AIDS`]).
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2370,6 +2398,24 @@ mod tests {
         assert!(drives_run("NVF_PLAY_TEST_GOD"));
         assert!(drives_run("NVF_PLAY_TEST_SAMPLE_X"), "only the exact names measure");
         assert!(!drives_run("NVF_PLAY_DEBUG_GIVE"));
+    }
+
+    #[test]
+    fn live_keys_feed_only_disables_auto_script_menu_answering_only_for_pure_feed() {
+        assert!(live_keys_feed_only_in([
+            ("NVF_PLAY_TEST_KEYS", "@C:/tmp/keys.feed"),
+            ("NVF_PLAY_TEST_MUTE", "1"),
+            ("NVF_OBL_TELEMETRY_LOG", "C:/tmp/tel.jsonl"),
+        ]));
+        assert!(live_keys_feed_only_in([("NVF_PLAY_TEST_KEYS", "file:C:/tmp/keys.feed")]));
+        // Inline timed NVF_PLAY_TEST_KEYS (legacy smoke scripts) keeps legacy unattended behavior.
+        assert!(!live_keys_feed_only_in([("NVF_PLAY_TEST_KEYS", "1:e")]));
+        // Combining live feed with any other driving aid keeps unattended behavior.
+        assert!(!live_keys_feed_only_in([
+            ("NVF_PLAY_TEST_KEYS", "@C:/tmp/keys.feed"),
+            ("NVF_PLAY_TEST_SCRIPT", "1:tcl"),
+        ]));
+        assert!(!live_keys_feed_only_in([("NVF_PLAY_TEST_MUTE", "1")]));
     }
 
     #[test]

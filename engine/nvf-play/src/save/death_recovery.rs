@@ -80,12 +80,16 @@ pub(super) struct DeathRecovery {
     handled: bool,
 }
 
-/// `fnv_save::list` already orders manual, quick, auto and system saves by saved time.
-/// Use the same complete format/plugin/body preflight as an ordinary load. A header
-/// alone cannot establish that a file is loadable, or that its player is alive.
-fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Option<PathBuf> {
+/// `fnv_save::list_for_game` already orders manual, quick, auto and system saves by saved
+/// time (newest first). Use the same complete format/plugin/body preflight as an ordinary
+/// load: a header alone cannot establish that a file is loadable, or that its player is
+/// alive. Shared by both FNV auto-recovery and Oblivion's explicit death menu.
+pub fn latest_living_for_game(
+    dir: Option<&Path>,
+    plugins: &[fnv_save::PluginEntry],
+    active_game: fnv_save::SaveGameKind,
+) -> Option<PathBuf> {
     let dir = dir?;
-    let active_game = super::active_save_game_kind();
     for (path, header) in fnv_save::list_for_game(dir, active_game) {
         if fnv_save::is_ess_path(&path) {
             match super::preflight_ess_for_load_snapshot(&path, plugins, active_game) {
@@ -112,6 +116,20 @@ fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Optio
         }
     }
     None
+}
+
+/// Convenience wrapper for callers holding [`crate::PlayWorld`].
+pub fn latest_living_for_play(
+    dir: Option<&Path>,
+    play: &crate::PlayWorld,
+    active_game: fnv_save::SaveGameKind,
+) -> Option<PathBuf> {
+    let plugins = super::plugin_list(&play.0);
+    latest_living_for_game(dir, &plugins, active_game)
+}
+
+fn latest_living(dir: Option<&Path>, plugins: &[fnv_save::PluginEntry]) -> Option<PathBuf> {
+    latest_living_for_game(dir, plugins, super::active_save_game_kind())
 }
 
 /// Runs after the script frame's effects reach the world and before save requests are
@@ -463,5 +481,43 @@ mod tests {
         assert_eq!(requests(&app).as_slice(), std::slice::from_ref(&path));
         assert_eq!(std::fs::read(path).unwrap(), original);
     }
+
+    #[test]
+    fn oblivion_living_save_selector_skips_dead_corrupt_and_unknown_health_descending() {
+        use fnv_save::SaveGameKind;
+        let dir = Scratch::new();
+        let app = app(Some(dir.0.clone()), Some(1.0));
+        let plugins = crate::save::plugin_list(&app.world().resource::<PlayWorld>().0);
+        let mut living_body = body(&app);
+        living_body.game_kind = Some(SaveGameKind::Oblivion);
+
+        let write_obl = |name: &str, saved_unix: u64, b: &SaveBody| -> PathBuf {
+            let path = dir.0.join(format!("{name}.nvfsave"));
+            let mut header = SaveHeader::new(SaveKind::Manual);
+            header.saved_unix = saved_unix;
+            header.game_kind = Some(SaveGameKind::Oblivion);
+            header.plugins = plugins.clone();
+            fnv_save::write(&path, &header, &[], &fnv_game::snapshot_serde::save_body_to_vec(b).unwrap(), false).unwrap();
+            path
+        };
+
+        // Oldest: valid living Oblivion save (t=10)
+        let living = write_obl("slot_living", 10, &living_body);
+        // Newer: dead Oblivion save (t=20)
+        let mut dead_body = living_body.clone();
+        dead_body.game.extra.entry(FormId::PLAYER_REF).or_default().dead = true;
+        write_obl("slot_dead", 20, &dead_body);
+        // Newer: corrupt Oblivion .nvfsave (t=30)
+        let mut corrupt_hdr = SaveHeader::new(SaveKind::Quick);
+        corrupt_hdr.saved_unix = 30;
+        corrupt_hdr.game_kind = Some(SaveGameKind::Oblivion);
+        fnv_save::write(&dir.0.join("slot_corrupt.nvfsave"), &corrupt_hdr, &[], b"corrupt", false).unwrap();
+        // Newest: classic .ess lacking confirmed living health / corrupt body (t=40)
+        std::fs::write(dir.0.join("slot_bad_ess.ess"), b"TES4SAVEGAME\x00\x00").unwrap();
+
+        let chosen = latest_living_for_game(Some(&dir.0), &plugins, SaveGameKind::Oblivion);
+        assert_eq!(chosen, Some(living), "Oblivion selector must skip corrupt, unknown-health .ess, and dead saves in descending order");
+    }
+
     include!("death_recovery_assisted_tests.rs");
 }

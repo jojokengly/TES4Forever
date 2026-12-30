@@ -245,7 +245,7 @@ impl OblivionMenuCache {
             self.rpg = rpg;
         }
         record_text::publish_skill_text(&self.rpg);
-        self.loading_tips = record_text::read_loading_tips(pw.0.lo);
+        self.loading_tips = record_text::read_loading_tips(pw.0.lo, pw.0.schema);
         if let Ok(magic) = OblivionMagicData::load_from_load_order(pw.0.lo) {
             self.magic = magic;
         }

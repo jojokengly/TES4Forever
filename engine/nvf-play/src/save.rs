@@ -93,7 +93,7 @@ use std::sync::{
     mpsc, Arc, Mutex,
 };
 
-mod death_recovery;
+pub mod death_recovery;
 mod null_floats;
 #[cfg(test)]
 mod codemod_tests;
