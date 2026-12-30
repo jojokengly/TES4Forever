@@ -239,7 +239,12 @@ mod tests {
         );
         let plugins = [base, ovr];
         let lo = LoadOrder::new(&plugins).expect("load order");
-        let schema = Schema::empty();
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("schemas")
+            .join("oblivion");
+        let schema = Schema::load_dir(&schema_dir).expect("oblivion schema loads");
         let tips = read_loading_tips(&lo, &schema);
         assert_eq!(tips.len(), 1, "deleted LSCR winner must be excluded");
         assert_eq!(tips[0].tip, "Traveler\u{2019}s guild tip", "Windows-1252 0x92 must decode to U+2019");
