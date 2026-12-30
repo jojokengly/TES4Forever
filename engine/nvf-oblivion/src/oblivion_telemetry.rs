@@ -561,16 +561,66 @@ pub(crate) fn dialogue_speaker_fields(
     (ref_hex, edid)
 }
 
+/// Deduplication signature for `dialogue_voice_sample` telemetry so consecutive responses
+/// sharing an `INFO` record (different `response`, `clip_path`, or `started_at`) are never
+/// suppressed even without an intervening idle frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VoiceSampleSig {
+    pub(crate) info: u32,
+    pub(crate) response: usize,
+    pub(crate) clip_path: String,
+    pub(crate) started_at_bits: u64,
+    pub(crate) lip_active: bool,
+    pub(crate) has_pcm: bool,
+}
+
+impl VoiceSampleSig {
+    pub(crate) fn new(
+        info: fnv_sim::FormId,
+        response: usize,
+        clip_path: Option<&str>,
+        started_at: f64,
+        lip_active: bool,
+        has_pcm: bool,
+    ) -> Self {
+        Self {
+            info: info.0,
+            response,
+            clip_path: clip_path.unwrap_or("").to_ascii_lowercase(),
+            started_at_bits: started_at.to_bits(),
+            lip_active,
+            has_pcm,
+        }
+    }
+}
+
+/// True ONLY when `entry` is actively sampling the exact `(clip_path, started_at)` playback
+/// of this `Spoken` line (matching `oblivion_lip_sync.rs:292-294`), never a prior line from
+/// the same speaker.
+pub(crate) fn lip_entry_matches_spoken(
+    entry: Option<&crate::oblivion_lip_sync::ActiveOblivionLip>,
+    clip_path: Option<&str>,
+    started_at: f64,
+) -> bool {
+    let (Some(a), Some(path)) = (entry, clip_path) else {
+        return false;
+    };
+    a.sound_path == path && (a.started_at - started_at).abs() < 1e-6
+}
+
 /// Pure builder for an atomic, speaker-attributed `dialogue_voice_sample` payload binding
-/// the speaker's canonical FormID/EDID, INFO line, clip path, speaker-filtered lip pose,
-/// and exact `(speaker, info, path)` PCM statistics.
+/// the speaker's canonical FormID/EDID, INFO line, response index, clip path, playback start,
+/// exact-playback lip state, and exact `(speaker, info, path)` PCM statistics.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_dialogue_voice_sample(
     lo: &fnv_esm::LoadOrder<'_>,
     speaker: fnv_sim::FormId,
     speaker_base: Option<fnv_sim::FormId>,
     info: fnv_sim::FormId,
+    response: usize,
     clip_path: Option<&str>,
-    lip_active_for_speaker: bool,
+    started_at: f64,
+    lip_active_for_spoken: bool,
     pcm: Option<PcmStats>,
 ) -> serde_json::Value {
     let (ref_hex, edid) = dialogue_speaker_fields(lo, Some(speaker), speaker_base);
@@ -578,9 +628,11 @@ pub(crate) fn build_dialogue_voice_sample(
         "dialogue_actor_form_id": ref_hex,
         "dialogue_speaker_edid": edid,
         "info_form_id": format!("{:08X}", info.0),
+        "response_index": response,
         "clip_path": clip_path.unwrap_or(""),
-        "lip_sync_active": lip_active_for_speaker,
-        "lip_sync_active_fraction": if lip_active_for_speaker { 1.0 } else { 0.0 },
+        "started_at": started_at,
+        "lip_sync_active": lip_active_for_spoken,
+        "lip_sync_active_fraction": if lip_active_for_spoken { 1.0 } else { 0.0 },
     });
     if let Some(stats) = pcm {
         payload["rms"] = serde_json::json!(stats.rms);
@@ -704,7 +756,7 @@ fn observe_racemenu_and_audio(
     lip: Option<bevy::prelude::Res<crate::oblivion_lip_sync::OblivionLipSyncState>>,
     mut last_race_key: bevy::prelude::Local<Option<(u32, bool)>>,
     mut last_speaker: bevy::prelude::Local<Option<(u32, String)>>,
-    mut last_voice_samples: bevy::prelude::Local<HashMap<u32, (u32, bool, bool)>>,
+    mut last_voice_samples: bevy::prelude::Local<HashMap<u32, VoiceSampleSig>>,
     mut audio_accum: bevy::prelude::Local<f32>,
 ) {
     // Hook #2: RaceMenu race/gender transitions.
@@ -786,17 +838,20 @@ fn observe_racemenu_and_audio(
     }
 
     // Emit atomic, speaker-bound `dialogue_voice_sample` events linking each active `Spoken`
-    // line strictly to its own speaker EDID, speaker-filtered lip pose, and `(speaker, info, path)` PCM.
+    // response strictly to its own speaker EDID, exact-playback lip entry (`sound_path` +
+    // `started_at`), and `(speaker, info, path)` PCM.
     if let (Some(voice_ref), Some(pw)) = (voice.as_deref(), play_world.as_deref()) {
         let mut active_ids = Vec::new();
         for sp in voice_ref.spoken() {
             active_ids.push(sp.speaker.0);
-            let lip_active = lip
-                .as_deref()
-                .is_some_and(|l| l.active_poses().any(|(id, _)| id == sp.speaker));
+            let lip_active = lip_entry_matches_spoken(
+                lip.as_deref().and_then(|l| l.active_entry(sp.speaker)),
+                sp.path,
+                sp.started_at,
+            );
             let pcm = lookup_pcm_for_line(sp.speaker, sp.info, sp.path);
-            let sig = (sp.info.0, lip_active, pcm.is_some());
-            if last_voice_samples.get(&sp.speaker.0).copied() != Some(sig) {
+            let sig = VoiceSampleSig::new(sp.info, sp.response, sp.path, sp.started_at, lip_active, pcm.is_some());
+            if last_voice_samples.get(&sp.speaker.0) != Some(&sig) {
                 last_voice_samples.insert(sp.speaker.0, sig);
                 let base = sim.as_deref().and_then(|s| {
                     s.world
@@ -809,7 +864,9 @@ fn observe_racemenu_and_audio(
                     sp.speaker,
                     base,
                     sp.info,
+                    sp.response,
                     sp.path,
+                    sp.started_at,
                     lip_active,
                     pcm,
                 );
@@ -1191,12 +1248,52 @@ mod tests {
             sp_a,
             Some(fnv_sim::FormId(0x0000_2200)),
             info_a,
+            0,
             Some("voice/line_a.mp3"),
+            10.0,
             true,
             lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3")),
         );
         assert_eq!(payload_a["dialogue_speaker_edid"], "SynthSpeaker");
+        assert_eq!(payload_a["response_index"], 0);
         assert_eq!(payload_a["lip_sync_active_fraction"], 1.0);
         assert!((payload_a["pcm_rms_dbfs"].as_f64().unwrap() - (-18.0618)).abs() < 0.02);
+
+        // Consecutive responses sharing the SAME INFO without an intervening idle frame
+        // must produce distinct deduplication signatures, and an active lip entry from
+        // response 0 must not falsely match response 1 (different path or start time).
+        let sig_r0 = VoiceSampleSig::new(info_a, 0, Some("voice/line_a.mp3"), 10.0, true, true);
+        let sig_r1 = VoiceSampleSig::new(info_a, 1, Some("voice/line_b.mp3"), 12.5, true, true);
+        let sig_r0_restart = VoiceSampleSig::new(info_a, 0, Some("voice/line_a.mp3"), 15.0, true, true);
+        assert_ne!(sig_r0, sig_r1, "consecutive responses sharing an INFO must not be suppressed");
+        assert_ne!(sig_r0, sig_r0_restart, "restarted playback at a new start time must emit cleanly");
+
+        let mut lip_state = crate::oblivion_lip_sync::OblivionLipSyncState::default();
+        let lip_bytes = fnv_voice::lip::Lip {
+            version: 1,
+            flag: 1,
+            start_frame: 0,
+            frames: vec![[0.5; fnv_voice::lip::CHANNELS]; 60],
+        }
+        .to_bytes();
+        let lip_clip = std::sync::Arc::new(fnv_voice::OblivionLip::parse(&lip_bytes).expect("synthetic lip parses"));
+        lip_state.update_active_pose_at(
+            sp_a,
+            "voice/line_a.mp3".to_string(),
+            10.0,
+            "voice/line_a.lip".to_string(),
+            false,
+            lip_clip,
+            0.5,
+        );
+        assert!(lip_entry_matches_spoken(lip_state.active_entry(sp_a), Some("voice/line_a.mp3"), 10.0));
+        assert!(
+            !lip_entry_matches_spoken(lip_state.active_entry(sp_a), Some("voice/line_b.mp3"), 12.5),
+            "prior response's lip entry must not match a consecutive response's clip"
+        );
+        assert!(
+            !lip_entry_matches_spoken(lip_state.active_entry(sp_a), Some("voice/line_a.mp3"), 15.0),
+            "prior playback's lip entry must not match a restarted playback at a different start time"
+        );
     }
 }
