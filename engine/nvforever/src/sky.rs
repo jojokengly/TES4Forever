@@ -1472,32 +1472,15 @@ fn inherited_world_climate(world: &WorldData, mut id: u32) -> Option<u32> {
     None
 }
 
-/// Generic TES4 default climate when a worldspace omits `CNAM`: filters out deleted
-/// winners (`record_flags::DELETED`) and unreadable or weatherless `CLMT` records, then
-/// selects the lowest-FormID usable `CLMT` in the load order (resolving the base master's
-/// default climate in `Oblivion.esm` and any independently authored plugin's own valid
-/// `CLMT` records identically).
+/// Generic TES4 default climate when a worldspace omits `CNAM`: delegates to
+/// `fnv_world::sky::default_loaded_climate`, which rejects deleted `CLMT` winners and
+/// climates whose selected default `WTHR` is missing, deleted, wrong-signature, or
+/// unreadable, returning the lowest-FormID fully usable `CLMT` in the load order.
 fn default_loaded_climate(world: &WorldData) -> Option<u32> {
     if !nvf_assets::data::oblivion_game() {
         return None;
     }
-    let mut candidates: Vec<u32> = world
-        .lo
-        .index
-        .iter()
-        .filter_map(|(&fid, defs)| {
-            let d = defs.last()?;
-            let rec = world.lo.records[d.plugin as usize][d.ordinal as usize];
-            let live = rec.header.flags & fnv_esm::raw::record_flags::DELETED == 0;
-            (live && &rec.header.sig == b"CLMT").then_some(fid)
-        })
-        .collect();
-    candidates.sort_unstable();
-    candidates.into_iter().find(|&fid| {
-        climate(world.lo, world.schema, fid).is_some_and(|c| {
-            default_weather(&c, |g| global_value(world.lo, world.schema, g)).is_some()
-        })
-    })
+    fnv_world::sky::default_loaded_climate(world.lo, world.schema)
 }
 
 impl SkyState {

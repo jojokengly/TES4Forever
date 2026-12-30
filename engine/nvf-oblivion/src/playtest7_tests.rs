@@ -659,6 +659,130 @@ fn t232_b26_coc_cow_resolution_and_tm_hud_visibility() {
     );
 }
 
+#[test]
+fn generic_flora_xesp_ambient_sound_lifecycle() {
+    let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..\\..\\schemas\\oblivion");
+    let esm_schema = EsmSchema::load_dir(&schema_dir).expect("load oblivion schema");
+
+    // 1. Live Oblivion.esm trace: placed SOUN REFR 0x0006D953 (AMBNirnRootLP 0x00064207)
+    //    is enable-parented (XESP) to placed FLOR REFR 0x0006D952 (NirnrootPlant), whose
+    //    MS39NirnrootPlantScript disables the plant on activation.
+    if let Some(data_dir) = oblivion_data_dir() {
+        let esm_bytes = std::fs::read(data_dir.join("Oblivion.esm")).expect("read Oblivion.esm");
+        let plugin = Plugin::parse(&esm_bytes, "Oblivion.esm".into()).expect("parse Oblivion.esm");
+        let lo = LoadOrder::new(std::slice::from_ref(&plugin)).expect("load order");
+        let index = fnv_world::index::WorldIndex::build(&lo, &esm_schema);
+        let forms = FormStore::build(&lo, &esm_schema);
+        let refs = RefTable::build(&lo, &esm_schema);
+
+        let sound_ref = FormId(0x0006_D953);
+        let plant_ref = FormId(0x0006_D952);
+        let cell_id = refs.get(sound_ref).and_then(|r| r.cell).expect("sound_ref cell").0;
+        let (_, sound_markers) = fnv_world::audio::markers(&lo, &esm_schema, &index, [cell_id]);
+        let marker = sound_markers
+            .iter()
+            .find(|m| m.ref_id == sound_ref.0)
+            .expect("generic audio::markers must extract placed TES4 SOUN REFR");
+        assert_eq!(marker.sound, 0x0006_4207);
+        assert_eq!(marker.enable_parent, Some((plant_ref.0, false)));
+
+        let mut world = SimWorld::new(&forms, &refs, SimConfig::default());
+        assert_eq!(world.is_enabled(sound_ref), Ok(true));
+        world.set_enabled(plant_ref, false).expect("disable harvested plant");
+        assert_eq!(world.is_enabled(sound_ref), Ok(false));
+
+        let snap = world.snapshot();
+        let reloaded = SimWorld::restore(&forms, &refs, &snap).expect("restore world snapshot");
+        assert_eq!(reloaded.is_enabled(sound_ref), Ok(false));
+    }
+
+    // 2. Independently authored synthetic TES4 plugin (unrelated IDs, zero vanilla identities):
+    //    custom FLOR + custom SOUN + XESP-parented SOUN REFR.
+    fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(data);
+        out
+    }
+    fn rec(sig: &[u8; 4], fid: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(sig);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&fid.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+    fn grup(label: [u8; 4], gtype: u32, inner: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + inner.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + inner.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&label);
+        out.extend_from_slice(&gtype.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(inner);
+        out
+    }
+    let mut bytes = Vec::new();
+    bytes.extend(rec(
+        b"TES4",
+        0,
+        &sub(b"HEDR", &[0x00, 0x00, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ));
+    let mut flor_body = sub(b"EDID", b"ModGlowFern\0");
+    flor_body.extend(sub(b"FULL", b"Glow Fern\0"));
+    bytes.extend(grup(*b"FLOR", 0, &rec(b"FLOR", 0x0000_1001, &flor_body)));
+
+    let mut soun_body = sub(b"EDID", b"ModGlowHumLP\0");
+    soun_body.extend(sub(b"FNAM", b"fx\\mod\\glow_hum_lp.wav\0"));
+    soun_body.extend(sub(b"SNDX", &[10, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    bytes.extend(grup(*b"SOUN", 0, &rec(b"SOUN", 0x0000_1002, &soun_body)));
+
+    let mut cell_block = Vec::new();
+    let mut cell_body = sub(b"EDID", b"ModGreenhouse\0");
+    cell_body.extend(sub(b"DATA", &[1]));
+    cell_block.extend(rec(b"CELL", 0x0000_1003, &cell_body));
+
+    let mut plant_body = sub(b"NAME", &0x0000_1001u32.to_le_bytes());
+    let mut pos = [0u8; 24];
+    pos[0..4].copy_from_slice(&100.0f32.to_le_bytes());
+    plant_body.extend(sub(b"DATA", &pos));
+
+    let mut sound_body = sub(b"NAME", &0x0000_1002u32.to_le_bytes());
+    let mut xesp = [0u8; 8];
+    xesp[0..4].copy_from_slice(&0x0000_1010u32.to_le_bytes());
+    sound_body.extend(sub(b"XESP", &xesp));
+    sound_body.extend(sub(b"DATA", &pos));
+
+    let mut temp_children = rec(b"REFR", 0x0000_1010, &plant_body);
+    temp_children.extend(rec(b"REFR", 0x0000_1011, &sound_body));
+    let mut cell_children = grup(0x0000_1003u32.to_le_bytes(), 9, &temp_children);
+    cell_children = grup(0x0000_1003u32.to_le_bytes(), 6, &cell_children);
+    cell_block.extend(cell_children);
+    bytes.extend(grup(*b"CELL", 0, &grup(0u32.to_le_bytes(), 2, &grup(0u32.to_le_bytes(), 3, &cell_block))));
+
+    let plugin = Plugin::parse(&bytes, "ModGlow.esp".into()).expect("parse synthetic plugin");
+    let lo = LoadOrder::new(std::slice::from_ref(&plugin)).expect("synthetic load order");
+    let index = fnv_world::index::WorldIndex::build(&lo, &esm_schema);
+    let forms = FormStore::build(&lo, &esm_schema);
+    let refs = RefTable::build(&lo, &esm_schema);
+    let (_, markers) = fnv_world::audio::markers(&lo, &esm_schema, &index, [0x0000_1003]);
+    assert_eq!(markers.len(), 1);
+    assert_eq!(markers[0].ref_id, 0x0000_1011);
+    assert_eq!(markers[0].sound, 0x0000_1002);
+    assert_eq!(markers[0].enable_parent, Some((0x0000_1010, false)));
+
+    let mut world = SimWorld::new(&forms, &refs, SimConfig::default());
+    assert_eq!(world.is_enabled(FormId(0x0000_1011)), Ok(true));
+    world.set_enabled(FormId(0x0000_1010), false).expect("disable synthetic plant");
+    assert_eq!(world.is_enabled(FormId(0x0000_1011)), Ok(false));
+    let snap = world.snapshot();
+    let reloaded = SimWorld::restore(&forms, &refs, &snap).expect("restore synthetic snapshot");
+    assert_eq!(reloaded.is_enabled(FormId(0x0000_1011)), Ok(false));
+}
+
 // ---------------------------------------------------------------------------
 // 7. B27: Steep-Slope Terrain UV Anti-Tiling
 // ---------------------------------------------------------------------------

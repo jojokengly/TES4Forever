@@ -346,6 +346,38 @@ pub fn weather(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Weather> {
 
 /// The climate's most likely weather: the highest chance among the [`eligible`] entries
 /// (first on ties).
+/// Select the lowest-FormID usable `CLMT` in `lo` for a worldspace that omits `CNAM`:
+/// rejects deleted `CLMT` winners (`record_flags::DELETED`), unreadable climates, climates
+/// with no eligible default weather, and climates whose selected default weather is missing,
+/// deleted, non-`WTHR`, or fails `weather(...)` decoding.
+pub fn default_loaded_climate(lo: &LoadOrder, schema: &Schema) -> Option<u32> {
+    let mut candidates: Vec<u32> = lo
+        .index
+        .iter()
+        .filter_map(|(&fid, defs)| {
+            let d = defs.last()?;
+            let rec = lo.records[d.plugin as usize][d.ordinal as usize];
+            let live = rec.header.flags & fnv_esm::raw::record_flags::DELETED == 0;
+            (live && &rec.header.sig == b"CLMT").then_some(fid)
+        })
+        .collect();
+    candidates.sort_unstable();
+    candidates.into_iter().find(|&fid| {
+        let Some(c) = climate(lo, schema, fid) else {
+            return false;
+        };
+        let Some(wid) = default_weather(&c, |g| global_value(lo, schema, g)) else {
+            return false;
+        };
+        let Some((_, wrec)) = lo.winner(wid) else {
+            return false;
+        };
+        (wrec.header.flags & fnv_esm::raw::record_flags::DELETED == 0)
+            && &wrec.header.sig == b"WTHR"
+            && weather(lo, schema, wid).is_some()
+    })
+}
+
 pub fn default_weather(c: &Climate, global_value: impl Fn(u32) -> Option<f32>) -> Option<u32> {
     eligible(&c.weathers, global_value).into_iter().reduce(|a, b| if b.chance > a.chance { b } else { a }).map(|w| w.weather)
 }
@@ -1574,5 +1606,88 @@ mod tests {
         // Inverted/degenerate far ranges expand safely above near.
         assert_eq!(tes4_above_fog(10.0, 0.0), (10.0, 522.0));
         assert_eq!(tes4_above_fog(-500.0, -400.0), (-32.0, 480.0));
+    }
+
+    #[test]
+    fn default_loaded_climate_rejects_deleted_and_unresolved_weather_climates() {
+        use fnv_esm::raw::record_flags;
+        fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        }
+        fn rec(sig: &[u8; 4], fid: u32, flags: u32, body: &[u8]) -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&fid.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        }
+        fn tes4_hdr(masters: &[&str]) -> Vec<u8> {
+            let mut body = sub(b"HEDR", &[0x00, 0x00, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0]);
+            for m in masters {
+                let mut z = m.as_bytes().to_vec();
+                z.push(0);
+                body.extend(sub(b"MAST", &z));
+                body.extend(sub(b"DATA", &[0; 8]));
+            }
+            rec(b"TES4", 0, 0, &body)
+        }
+        fn clmt_rec(fid: u32, flags: u32, edid: &str, wthr: u32) -> Vec<u8> {
+            let mut body = Vec::new();
+            let mut e = edid.as_bytes().to_vec();
+            e.push(0);
+            body.extend(sub(b"EDID", &e));
+            let mut wlst = Vec::new();
+            wlst.extend_from_slice(&wthr.to_le_bytes());
+            wlst.extend_from_slice(&100u32.to_le_bytes());
+            body.extend(sub(b"WLST", &wlst));
+            body.extend(sub(b"TNAM", &[36, 60, 96, 120, 0, 0]));
+            rec(b"CLMT", fid, flags, &body)
+        }
+        fn wthr_rec(fid: u32, flags: u32, edid: &str) -> Vec<u8> {
+            let mut e = edid.as_bytes().to_vec();
+            e.push(0);
+            let mut body = sub(b"EDID", &e);
+            body.extend(sub(b"DATA", &[0u8; 15]));
+            rec(b"WTHR", fid, flags, &body)
+        }
+
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..\\..\\schemas\\oblivion");
+        let schema = Schema::load_dir(&schema_dir).expect("load oblivion schema");
+
+        // Master defines:
+        // - 0x100: deleted CLMT -> must be skipped
+        // - 0x101: CLMT -> missing WTHR 0x999 -> must be skipped
+        // - 0x102: CLMT -> deleted WTHR 0x200 -> must be skipped
+        // - 0x103: CLMT -> wrong-sig GLOB 0x201 -> must be skipped
+        // - 0x104: valid CLMT -> valid WTHR 0x202 -> MUST BE SELECTED
+        let mut master = tes4_hdr(&[]);
+        master.extend(wthr_rec(0x200, record_flags::DELETED, "DeletedWeather"));
+        master.extend(rec(b"GLOB", 0x201, 0, &sub(b"FLTV", &1.0f32.to_le_bytes())));
+        master.extend(wthr_rec(0x202, 0, "ValidSyntheticWeather"));
+        master.extend(clmt_rec(0x100, record_flags::DELETED, "DeletedClimate", 0x202));
+        master.extend(clmt_rec(0x101, 0, "MissingWeatherClimate", 0x999));
+        master.extend(clmt_rec(0x102, 0, "DeletedWeatherClimate", 0x200));
+        master.extend(clmt_rec(0x103, 0, "WrongSigWeatherClimate", 0x201));
+        master.extend(clmt_rec(0x104, 0, "ValidSyntheticClimate", 0x202));
+
+        let p0 = fnv_esm::Plugin::parse(&master, "SynthBase.esm".into()).unwrap();
+        let lo = LoadOrder::new(std::slice::from_ref(&p0)).unwrap();
+        assert_eq!(default_loaded_climate(&lo, &schema), Some(0x104));
+
+        // An overriding plugin deleting the linked WTHR 0x202 invalidates 0x104 -> returns None.
+        let mut patch = tes4_hdr(&["SynthBase.esm"]);
+        patch.extend(wthr_rec(0x202, record_flags::DELETED, "ValidSyntheticWeather"));
+        let p1 = fnv_esm::Plugin::parse(&patch, "SynthPatch.esp".into()).unwrap();
+        let plugins = [p0, p1];
+        let lo2 = LoadOrder::new(&plugins).unwrap();
+        assert_eq!(default_loaded_climate(&lo2, &schema), None);
     }
 }

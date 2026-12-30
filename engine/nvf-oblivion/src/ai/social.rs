@@ -518,5 +518,3 @@ pub fn tick_oblivion_social(
     }
     events
 }
-
-
