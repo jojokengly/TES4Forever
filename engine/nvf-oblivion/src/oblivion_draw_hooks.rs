@@ -928,12 +928,8 @@ pub(super) fn draw_oblivion(
     mut last_key: Local<Option<(bool, u64)>>,
 ) {
     use crate::oblivion_menu::assets::paths;
-    use crate::oblivion_menu::style::{
-        body_text, BACKDROP_SCRIM, CRIMSON, INK_DARK, INK_MUTED,
-    };
-    use crate::oblivion_menu::submenus::{
-        spawn_bsa_bg_or_load, spawn_level_up_panel_bsa, LevelUpView,
-    };
+    use crate::oblivion_menu::style::BACKDROP_SCRIM;
+    use crate::oblivion_menu::submenus::{spawn_level_up_panel_bsa, LevelUpView};
 
     let open = st.open.is_some() && !st.answered;
     let key = open.then_some((open, obl_lu.revision));
@@ -1000,108 +996,6 @@ pub(super) fn draw_oblivion(
         ))
         .with_children(|root| {
             spawn_level_up_panel_bsa(root, kit_ref, bsa_ref, &view);
-            root.spawn(Node {
-                flex_direction: FlexDirection::Row,
-                flex_wrap: FlexWrap::Wrap,
-                justify_content: JustifyContent::Center,
-                column_gap: Val::Px(6.0),
-                row_gap: Val::Px(4.0),
-                max_width: Val::Px(620.0),
-                ..default()
-            })
-            .with_children(|bar| {
-                for attr in fnv_game::oblivion_rpg::OblivionAttribute::ALL {
-                    let picked = obl_lu.chosen.contains(&attr);
-                    let bonus = view.bonus_for(attr);
-                    bar.spawn((
-                        Node {
-                            height: Val::Px(30.0),
-                            padding: UiRect::axes(Val::Px(10.0), Val::Px(3.0)),
-                            position_type: PositionType::Relative,
-                            align_items: AlignItems::Center,
-                            justify_content: JustifyContent::Center,
-                            ..default()
-                        },
-                        OblivionLevelUpBtn::Toggle(attr),
-                        Pickable::default(),
-                    ))
-                    .with_children(|b| {
-                        spawn_bsa_bg_or_load(
-                            b,
-                            bsa_ref,
-                            if picked {
-                                paths::BUTTON_SHORT_ON
-                            } else {
-                                paths::BUTTON_SHORT_OFF
-                            },
-                            Color::WHITE,
-                        );
-                        b.spawn(body_text(
-                            format!("{} +{bonus}", attr.name()),
-                            12.0,
-                            if picked { CRIMSON } else { INK_DARK },
-                        ));
-                    });
-                }
-                let exit_ready = obl_lu.chosen.len() == 3;
-                bar.spawn((
-                    Node {
-                        height: Val::Px(30.0),
-                        padding: UiRect::axes(Val::Px(14.0), Val::Px(3.0)),
-                        position_type: PositionType::Relative,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    OblivionLevelUpBtn::Confirm,
-                    if exit_ready {
-                        Pickable::default()
-                    } else {
-                        Pickable::IGNORE
-                    },
-                ))
-                .with_children(|b| {
-                    spawn_bsa_bg_or_load(
-                        b,
-                        bsa_ref,
-                        if exit_ready {
-                            paths::BUTTON_SHORT_ON
-                        } else {
-                            paths::BUTTON_SHORT_OFF
-                        },
-                        if exit_ready {
-                            Color::WHITE
-                        } else {
-                            Color::srgba(0.65, 0.62, 0.56, 0.72)
-                        },
-                    );
-                    b.spawn(body_text(
-                        if exit_ready {
-                            "Exit".to_string()
-                        } else {
-                            format!("Exit ({}/3)", obl_lu.chosen.len())
-                        },
-                        12.5,
-                        if exit_ready { INK_DARK } else { INK_MUTED },
-                    ));
-                });
-                bar.spawn((
-                    Node {
-                        height: Val::Px(30.0),
-                        padding: UiRect::axes(Val::Px(14.0), Val::Px(3.0)),
-                        position_type: PositionType::Relative,
-                        align_items: AlignItems::Center,
-                        justify_content: JustifyContent::Center,
-                        ..default()
-                    },
-                    OblivionLevelUpBtn::Cancel,
-                    Pickable::default(),
-                ))
-                .with_children(|b| {
-                    spawn_bsa_bg_or_load(b, bsa_ref, paths::BUTTON_SHORT_OFF, Color::WHITE);
-                    b.spawn(body_text("Cancel (Esc)", 12.5, INK_DARK));
-                });
-            });
         });
 }
 }
