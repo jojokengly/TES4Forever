@@ -320,10 +320,14 @@ pub(crate) fn screen_auto_started(screen: &str, has_title: bool, title_seen: boo
 
 /// The telemetry event and structured Boolean metrics payload for Options opening or closing
 /// over an open title (`options_opened_by_click` reflects real pointer-click provenance from
-/// `MainMenu::settings_opened_by_click`, never assumed from observing `Page::Settings`).
+/// `MainMenu::settings_opened_by_click`, never assumed from observing `Page::Settings`;
+/// `returned_to_title` is emitted ONLY when leaving Settings while the title menu remains open
+/// on `Page::Main`, never when closing the title or switching to another page).
 pub(crate) fn options_transition(
     was_open: bool,
     is_open: bool,
+    menu_open: bool,
+    on_main_page: bool,
     opened_by_click: bool,
 ) -> Option<(&'static str, serde_json::Value)> {
     match (was_open, is_open) {
@@ -334,7 +338,7 @@ pub(crate) fn options_transition(
                 "options_opened_by_click": opened_by_click,
             }),
         )),
-        (true, false) => Some((
+        (true, false) if menu_open && on_main_page => Some((
             "returned_to_title",
             serde_json::json!({
                 "from": "options",
@@ -548,10 +552,14 @@ fn observe_screen_and_options(
         // title ever having been shown (not after the player chose New Game from it).
         emit_screen_state(screen, screen_auto_started(screen, menu.is_some(), *title_seen), 0.0);
     }
-    let options_now = menu.as_deref().is_some_and(|m| m.open)
+    let menu_open = menu.as_deref().is_some_and(|m| m.open);
+    let options_now = menu_open
         && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
+    let on_main_page = page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Main));
     let opened_by_click = menu.as_deref().is_some_and(|m| m.settings_opened_by_click);
-    if let Some((event, payload)) = options_transition(*options_from_title, options_now, opened_by_click) {
+    if let Some((event, payload)) =
+        options_transition(*options_from_title, options_now, menu_open, on_main_page, opened_by_click)
+    {
         emit(event, payload);
     }
     *options_from_title = options_now;
@@ -883,21 +891,24 @@ mod tests {
 
     #[test]
     fn options_over_the_title_emit_open_and_return_events() {
-        let (ev_click, m_click) = options_transition(false, true, true).unwrap();
+        let (ev_click, m_click) = options_transition(false, true, true, false, true).unwrap();
         assert_eq!(ev_click, "options_opened");
         assert_eq!(m_click["from"], "title_menu");
         assert_eq!(m_click["options_opened_by_click"], true);
 
-        let (ev_kbd, m_kbd) = options_transition(false, true, false).unwrap();
+        let (ev_kbd, m_kbd) = options_transition(false, true, true, false, false).unwrap();
         assert_eq!(ev_kbd, "options_opened");
         assert_eq!(m_kbd["options_opened_by_click"], false);
 
-        let (ev_ret, m_ret) = options_transition(true, false, true).unwrap();
+        let (ev_ret, m_ret) = options_transition(true, false, true, true, true).unwrap();
         assert_eq!(ev_ret, "returned_to_title");
         assert_eq!(m_ret["from"], "options");
         assert_eq!(m_ret["returned_to_title"], true);
 
-        assert_eq!(options_transition(false, false, false), None);
-        assert_eq!(options_transition(true, true, true), None);
+        // Negative controls: closing the title or switching to another non-Main page must NOT emit returned_to_title.
+        assert_eq!(options_transition(true, false, false, true, true), None, "closed title is not a return to title");
+        assert_eq!(options_transition(true, false, true, false, true), None, "switching to another page is not a return to title");
+        assert_eq!(options_transition(false, false, true, true, false), None);
+        assert_eq!(options_transition(true, true, true, false, true), None);
     }
 }

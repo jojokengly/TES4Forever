@@ -1037,17 +1037,29 @@ pub fn drives_run(key: &str) -> bool {
 /// `NVF_PLAY_TEST_KEYS=@<path>` / `file:<path>` feed (no scripted state-bypass aids).
 /// In that mode, `script::ScriptState` must NOT auto-answer script menus after 0.25s
 /// so zero-bypass E2E tests exercise genuine input on every scripted menu.
-pub fn live_keys_feed_only_in<'a>(vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+///
+/// Inspects raw `OsStr` pairs without panicking on unrelated non-Unicode environment
+/// variables; an undecodable driving-aid value is treated conservatively as `false`.
+pub fn live_keys_feed_only_os<K, V>(vars: impl IntoIterator<Item = (K, V)>) -> bool
+where
+    K: AsRef<std::ffi::OsStr>,
+    V: AsRef<std::ffi::OsStr>,
+{
     let mut saw_live_feed = false;
     for (k, v) in vars {
-        if !drives_run(k) {
+        let Some(key) = k.as_ref().to_str() else {
+            continue;
+        };
+        if !drives_run(key) {
             continue;
         }
-        if k == "NVF_PLAY_TEST_KEYS" {
-            let trimmed = v.trim();
-            if trimmed.starts_with('@') || trimmed.starts_with("file:") {
-                saw_live_feed = true;
-                continue;
+        if key == "NVF_PLAY_TEST_KEYS" {
+            if let Some(val) = v.as_ref().to_str() {
+                let trimmed = val.trim();
+                if trimmed.starts_with('@') || trimmed.starts_with("file:") {
+                    saw_live_feed = true;
+                    continue;
+                }
             }
         }
         return false;
@@ -1055,10 +1067,15 @@ pub fn live_keys_feed_only_in<'a>(vars: impl IntoIterator<Item = (&'a str, &'a s
     saw_live_feed
 }
 
-/// Process-environment wrapper around [`live_keys_feed_only_in`].
+/// String-slice convenience wrapper around [`live_keys_feed_only_os`].
+pub fn live_keys_feed_only_in<'a>(vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
+    live_keys_feed_only_os(vars)
+}
+
+/// Process-environment wrapper around [`live_keys_feed_only_os`] using `vars_os()`
+/// so unrelated non-Unicode process environment variables never panic.
 pub fn live_keys_feed_only() -> bool {
-    let pairs: Vec<(String, String)> = std::env::vars().collect();
-    live_keys_feed_only_in(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str())))
+    live_keys_feed_only_os(std::env::vars_os())
 }
 
 /// Whether a test aid drives this run (some `NVF_PLAY_TEST_*` variable is set, not only
@@ -2402,6 +2419,7 @@ mod tests {
 
     #[test]
     fn live_keys_feed_only_disables_auto_script_menu_answering_only_for_pure_feed() {
+        use std::ffi::OsString;
         assert!(live_keys_feed_only_in([
             ("NVF_PLAY_TEST_KEYS", "@C:/tmp/keys.feed"),
             ("NVF_PLAY_TEST_MUTE", "1"),
@@ -2416,6 +2434,27 @@ mod tests {
             ("NVF_PLAY_TEST_SCRIPT", "1:tcl"),
         ]));
         assert!(!live_keys_feed_only_in([("NVF_PLAY_TEST_MUTE", "1")]));
+
+        // Non-Unicode unrelated environment entries must never panic or disrupt live-feed detection,
+        // while an undecodable NVF_PLAY_TEST_KEYS value is treated conservatively as false.
+        #[cfg(windows)]
+        let bad_os = {
+            use std::os::windows::ffi::OsStringExt;
+            OsString::from_wide(&[0xD800])
+        };
+        #[cfg(unix)]
+        let bad_os = {
+            use std::os::unix::ffi::OsStringExt;
+            OsString::from_vec(vec![0xFF])
+        };
+        assert!(live_keys_feed_only_os([
+            (bad_os.clone(), OsString::from("unrelated")),
+            (OsString::from("UNRELATED_BIN"), bad_os.clone()),
+            (OsString::from("NVF_PLAY_TEST_KEYS"), OsString::from("@C:/tmp/keys.feed")),
+        ]));
+        assert!(!live_keys_feed_only_os([
+            (OsString::from("NVF_PLAY_TEST_KEYS"), bad_os),
+        ]));
     }
 
     #[test]

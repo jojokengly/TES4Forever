@@ -92,16 +92,15 @@ pub fn latest_living_for_game(
     let dir = dir?;
     for (path, header) in fnv_save::list_for_game(dir, active_game) {
         if fnv_save::is_ess_path(&path) {
+            // Classic `.ess` decoding (`fnv_save::ess`) currently exposes only
+            // `CHANGE_ACTOR_BASE_HEALTH`, not current HP or death state. Until current
+            // living-state evidence is independently decoded, exclude `.ess` files from
+            // automatic latest-living recommendation while keeping explicit manual load intact.
             match super::preflight_ess_for_load_snapshot(&path, plugins, active_game) {
-                Ok((_, _, ess)) if ess.player.health.is_some_and(|hp| hp.is_finite() && hp > 0.0) => {
-                    return Some(path);
-                }
-                Ok((_, _, ess)) if ess.player.health.is_some() => {
-                    info!("death recovery: skipping {}: classic .ess player is dead", path.display());
-                }
-                Ok(_) => {
-                    info!("death recovery: skipping {}: classic .ess lacks confirmed living player health", path.display());
-                }
+                Ok(_) => info!(
+                    "death recovery: skipping {}: classic .ess lacks current living-state evidence (manual load remains available)",
+                    path.display()
+                ),
                 Err(why) => warn!("death recovery: skipping {}: {why}", path.display()),
             }
             continue;
@@ -482,12 +481,96 @@ mod tests {
         assert_eq!(std::fs::read(path).unwrap(), original);
     }
 
+    fn build_valid_synthetic_ess_with_base_health(base_health: u32) -> Vec<u8> {
+        use fnv_save::ess::{
+            CHANGE_ACTOR_BASE_HEALTH, ESS_MAGIC, EssFormType, EssSystemTime, PLAYER_BASE_FORM_ID,
+        };
+        let mut b = Vec::new();
+        b.extend_from_slice(ESS_MAGIC);
+        b.push(0);
+        b.push(125);
+        b.extend_from_slice(&EssSystemTime::default().to_le_bytes());
+
+        let mut sh = Vec::new();
+        sh.extend_from_slice(&1u32.to_le_bytes());
+        let name = b"SynthHero\0";
+        sh.push(name.len() as u8);
+        sh.extend_from_slice(name);
+        sh.extend_from_slice(&1u16.to_le_bytes());
+        let loc = b"SynthCell\0";
+        sh.push(loc.len() as u8);
+        sh.extend_from_slice(loc);
+        sh.extend_from_slice(&1.0f32.to_le_bytes());
+        sh.extend_from_slice(&1000u32.to_le_bytes());
+        sh.extend_from_slice(&EssSystemTime::default().to_le_bytes());
+        sh.extend_from_slice(&8u32.to_le_bytes()); // 0x0 screenshot
+        sh.extend_from_slice(&0u32.to_le_bytes());
+        sh.extend_from_slice(&0u32.to_le_bytes());
+
+        b.extend_from_slice(&125u32.to_le_bytes());
+        b.extend_from_slice(&(sh.len() as u32).to_le_bytes());
+        b.extend_from_slice(&sh);
+
+        b.push(1);
+        let plug = b"Oblivion.esm";
+        b.push(plug.len() as u8);
+        b.extend_from_slice(plug);
+
+        let off_pos = b.len();
+        b.extend_from_slice(&0u32.to_le_bytes()); // form_ids_offset patched below
+        b.extend_from_slice(&1u32.to_le_bytes()); // 1 change record
+        b.extend_from_slice(&0xFF00_0001u32.to_le_bytes());
+        b.extend_from_slice(&0x0000_003Cu32.to_le_bytes());
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(&0i32.to_le_bytes());
+        b.extend_from_slice(&0x0000_1000u32.to_le_bytes());
+        for v in [0.0f32; 3] {
+            b.extend_from_slice(&v.to_le_bytes());
+        }
+        b.extend_from_slice(&0u16.to_le_bytes()); // globals_num
+
+        // Minimal valid TES4 post-global sections
+        b.extend_from_slice(&8u16.to_le_bytes()); // tesClassSize: count(4) + gameModeSeconds(4)
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&0.0f32.to_le_bytes());
+        b.extend_from_slice(&0u16.to_le_bytes()); // processes
+        b.extend_from_slice(&0u16.to_le_bytes()); // specEvent
+        b.extend_from_slice(&0u16.to_le_bytes()); // weather
+        b.extend_from_slice(&0u32.to_le_bytes()); // playerCombatCount
+        b.extend_from_slice(&0u32.to_le_bytes()); // createdNum
+        b.extend_from_slice(&0u16.to_le_bytes()); // quickKeys
+        b.extend_from_slice(&0u16.to_le_bytes()); // reticule
+        b.extend_from_slice(&0u16.to_le_bytes()); // interface
+        b.extend_from_slice(&2u16.to_le_bytes()); // regionsSize
+        b.extend_from_slice(&0u16.to_le_bytes()); // regionsNum
+
+        // 1 NPC_ change record for PLAYER_BASE_FORM_ID with CHANGE_ACTOR_BASE_HEALTH = base_health
+        b.extend_from_slice(&PLAYER_BASE_FORM_ID.to_le_bytes());
+        b.push(EssFormType::Npc.raw());
+        b.extend_from_slice(&CHANGE_ACTOR_BASE_HEALTH.to_le_bytes());
+        b.push(0u8); // version
+        b.extend_from_slice(&4u16.to_le_bytes()); // data_size
+        b.extend_from_slice(&base_health.to_le_bytes());
+
+        // tempEffectsSize = 0
+        b.extend_from_slice(&0u32.to_le_bytes());
+
+        let fi_off = b.len() as u32;
+        b[off_pos..off_pos + 4].copy_from_slice(&fi_off.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes()); // form_ids_num
+        b.extend_from_slice(&0u32.to_le_bytes()); // world_spaces_num
+        b
+    }
+
     #[test]
-    fn oblivion_living_save_selector_skips_dead_corrupt_and_unknown_health_descending() {
+    fn oblivion_living_save_selector_skips_dead_corrupt_and_ambiguous_ess_descending() {
         use fnv_save::SaveGameKind;
         let dir = Scratch::new();
         let app = app(Some(dir.0.clone()), Some(1.0));
-        let plugins = crate::save::plugin_list(&app.world().resource::<PlayWorld>().0);
+        let mut plugins = crate::save::plugin_list(&app.world().resource::<PlayWorld>().0);
+        if !plugins.iter().any(|p| p.name.eq_ignore_ascii_case("Oblivion.esm")) {
+            plugins.insert(0, fnv_save::PluginEntry { name: "Oblivion.esm".into(), size: 0 });
+        }
         let mut living_body = body(&app);
         living_body.game_kind = SaveGameKind::Oblivion;
 
@@ -512,11 +595,26 @@ mod tests {
         corrupt_hdr.saved_unix = 30;
         corrupt_hdr.game_kind = SaveGameKind::Oblivion;
         fnv_save::write(&dir.0.join("slot_corrupt.nvfsave"), &corrupt_hdr, &[], b"corrupt", false).unwrap();
-        // Newest: classic .ess lacking confirmed living health / corrupt body (t=40)
-        std::fs::write(dir.0.join("slot_bad_ess.ess"), b"TES4SAVEGAME\x00\x00").unwrap();
+        // Newest (current filesystem mtime >> t=30): structurally valid classic .ess whose
+        // CHANGE_ACTOR_BASE_HEALTH is positive (100), yet current living/death state is unknown.
+        let ess_path = dir.0.join("slot_valid_ess.ess");
+        std::fs::write(&ess_path, build_valid_synthetic_ess_with_base_health(100)).unwrap();
+
+        // Prove the synthetic .ess is actually listed first by list_for_game AND passes preflight
+        // with positive base health, so the selector genuinely evaluates and excludes it.
+        let listed = fnv_save::list_for_game(&dir.0, SaveGameKind::Oblivion);
+        assert_eq!(listed.first().map(|(p, _)| p.as_path()), Some(ess_path.as_path()));
+        let (_, _, parsed_ess) =
+            crate::save::preflight_ess_for_load_snapshot(&ess_path, &plugins, SaveGameKind::Oblivion)
+                .expect("synthetic classic .ess must pass full preflight");
+        assert_eq!(parsed_ess.player.health, Some(100.0));
 
         let chosen = latest_living_for_game(Some(&dir.0), &plugins, SaveGameKind::Oblivion);
-        assert_eq!(chosen, Some(living), "Oblivion selector must skip corrupt, unknown-health .ess, and dead saves in descending order");
+        assert_eq!(
+            chosen,
+            Some(living),
+            "Oblivion selector must exclude structurally valid classic .ess (base health only), corrupt, and dead saves in descending order"
+        );
     }
 
     include!("death_recovery_assisted_tests.rs");
