@@ -1659,7 +1659,7 @@ mod tests {
         }
 
         let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..\\..\\schemas\\oblivion");
+            .join("../../schemas/oblivion");
         let schema = Schema::load_dir(&schema_dir).expect("load oblivion schema");
 
         // Master defines:

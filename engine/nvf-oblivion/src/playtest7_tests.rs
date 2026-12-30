@@ -661,8 +661,29 @@ fn t232_b26_coc_cow_resolution_and_tm_hud_visibility() {
 
 #[test]
 fn generic_flora_xesp_ambient_sound_lifecycle() {
-    let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("..\\..\\schemas\\oblivion");
-    let esm_schema = EsmSchema::load_dir(&schema_dir).expect("load oblivion schema");
+    let esm_schema =
+        EsmSchema::load_dir(&repo_root().join("schemas/oblivion")).expect("load oblivion schema");
+    let fn_table = fnv_script::FunctionTable::load(&repo_root().join("schemas/script/functions.json"))
+        .expect("load script functions.json");
+
+    let ambient_loop_eligible =
+        |world: &SimWorld, fx: &fnv_combat::fx::FxForms, m: &fnv_world::audio::SoundMarker, eye: [f32; 3]| -> bool {
+            let enabled = world.is_enabled(FormId(m.ref_id)).unwrap_or(!m.initially_disabled);
+            if !enabled {
+                return false;
+            }
+            let Some(s) = fx.sounds.get(&FormId(m.sound)) else {
+                return false;
+            };
+            if !s.has("Loop") || s.max_distance <= 0.0 {
+                return false;
+            }
+            let dx = m.position[0] - eye[0];
+            let dy = m.position[1] - eye[1];
+            let dz = m.position[2] - eye[2];
+            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+            dist < s.max_distance
+        };
 
     // 1. Live Oblivion.esm trace: placed SOUN REFR 0x0006D953 (AMBNirnRootLP 0x00064207)
     //    is enable-parented (XESP) to placed FLOR REFR 0x0006D952 (NirnrootPlant), whose
@@ -674,6 +695,7 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
         let index = fnv_world::index::WorldIndex::build(&lo, &esm_schema);
         let forms = FormStore::build(&lo, &esm_schema);
         let refs = RefTable::build(&lo, &esm_schema);
+        let fx = fnv_combat::fx::FxForms::build(&lo, &esm_schema);
 
         let sound_ref = FormId(0x0006_D953);
         let plant_ref = FormId(0x0006_D952);
@@ -685,19 +707,44 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
             .expect("generic audio::markers must extract placed TES4 SOUN REFR");
         assert_eq!(marker.sound, 0x0006_4207);
         assert_eq!(marker.enable_parent, Some((plant_ref.0, false)));
+        let snd = fx.sounds.get(&FormId(marker.sound)).expect("SOUN 0x00064207 decoded");
+        assert!(snd.has("Loop"), "AMBNirnRootLP must carry Loop flag");
+        assert!(snd.max_distance > 0.0);
 
         let mut world = SimWorld::new(&forms, &refs, SimConfig::default());
-        assert_eq!(world.is_enabled(sound_ref), Ok(true));
+        assert!(ambient_loop_eligible(&world, &fx, marker, marker.position));
+        let far = [marker.position[0] + snd.max_distance + 500.0, marker.position[1], marker.position[2]];
+        assert!(!ambient_loop_eligible(&world, &fx, marker, far));
+
         world.set_enabled(plant_ref, false).expect("disable harvested plant");
-        assert_eq!(world.is_enabled(sound_ref), Ok(false));
+        assert!(!ambient_loop_eligible(&world, &fx, marker, marker.position));
 
         let snap = world.snapshot();
         let reloaded = SimWorld::restore(&forms, &refs, &snap).expect("restore world snapshot");
-        assert_eq!(reloaded.is_enabled(sound_ref), Ok(false));
+        assert!(!ambient_loop_eligible(&reloaded, &fx, marker, marker.position));
     }
 
     // 2. Independently authored synthetic TES4 plugin (unrelated IDs, zero vanilla identities):
-    //    custom FLOR + custom SOUN + XESP-parented SOUN REFR.
+    //    custom FLOR with OnActivate->Disable SCPT + custom Loop-flagged SOUN + XESP-parented
+    //    SOUN REFR exercised through real fnv_game::Game activation and reload.
+    struct EmptyEnv;
+    impl fnv_script::compile::Env for EmptyEnv {
+        fn form(&self, _name: &str) -> Option<fnv_script::compile::FormInfo> {
+            None
+        }
+        fn info(&self, _id: u32) -> Option<fnv_script::compile::FormInfo> {
+            None
+        }
+        fn editor_id(&self, _id: u32) -> Option<String> {
+            None
+        }
+        fn local_form(&self, _id: u32) -> Option<u32> {
+            None
+        }
+        fn script_vars(&self, _id: u32) -> Option<Vec<fnv_script::VarDecl>> {
+            None
+        }
+    }
     fn sub(sig: &[u8; 4], data: &[u8]) -> Vec<u8> {
         let mut out = Vec::with_capacity(6 + data.len());
         out.extend_from_slice(sig);
@@ -725,19 +772,39 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
         out.extend_from_slice(inner);
         out
     }
+    let src = "scn ModGlowFernScript\nBegin OnActivate\nActivate\nDisable\nEnd\n";
+    let compiled = fnv_script::compile::compile(src, &fn_table, &EmptyEnv, None);
+    assert!(
+        compiled.errors().next().is_none(),
+        "synthetic script compile errors: {:?}",
+        compiled.diags
+    );
+    let mut schr = [0u8; 20];
+    schr[4..8].copy_from_slice(&(compiled.refs.len() as u32).to_le_bytes());
+    schr[8..12].copy_from_slice(&(compiled.bytes.len() as u32).to_le_bytes());
+    schr[12..16].copy_from_slice(&(compiled.variables.len() as u32).to_le_bytes());
+    let mut scpt_body = sub(b"EDID", b"ModGlowFernScript\0");
+    scpt_body.extend(sub(b"SCHR", &schr));
+    scpt_body.extend(sub(b"SCDA", &compiled.bytes));
+    scpt_body.extend(sub(b"SCTX", src.as_bytes()));
+
     let mut bytes = Vec::new();
     bytes.extend(rec(
         b"TES4",
         0,
         &sub(b"HEDR", &[0x00, 0x00, 0x80, 0x3F, 0, 0, 0, 0, 0, 0, 0, 0]),
     ));
+    bytes.extend(grup(*b"SCPT", 0, &rec(b"SCPT", 0x0000_1004, &scpt_body)));
+
     let mut flor_body = sub(b"EDID", b"ModGlowFern\0");
     flor_body.extend(sub(b"FULL", b"Glow Fern\0"));
+    flor_body.extend(sub(b"SCRI", &0x0000_1004u32.to_le_bytes()));
     bytes.extend(grup(*b"FLOR", 0, &rec(b"FLOR", 0x0000_1001, &flor_body)));
 
+    // Verified TES4 SNDX (12 bytes): min=10, max=80, flags bit 4 (0x10) = Loop.
     let mut soun_body = sub(b"EDID", b"ModGlowHumLP\0");
     soun_body.extend(sub(b"FNAM", b"fx\\mod\\glow_hum_lp.wav\0"));
-    soun_body.extend(sub(b"SNDX", &[10, 80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+    soun_body.extend(sub(b"SNDX", &[10, 80, 0, 0, 0x10, 0, 0, 0, 0, 0, 0, 0]));
     bytes.extend(grup(*b"SOUN", 0, &rec(b"SOUN", 0x0000_1002, &soun_body)));
 
     let mut cell_block = Vec::new();
@@ -766,21 +833,48 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
     let plugin = Plugin::parse(&bytes, "ModGlow.esp".into()).expect("parse synthetic plugin");
     let lo = LoadOrder::new(std::slice::from_ref(&plugin)).expect("synthetic load order");
     let index = fnv_world::index::WorldIndex::build(&lo, &esm_schema);
-    let forms = FormStore::build(&lo, &esm_schema);
-    let refs = RefTable::build(&lo, &esm_schema);
+    let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(&lo, &esm_schema)));
+    let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(&lo, &esm_schema)));
+    let fx = fnv_combat::fx::FxForms::build(&lo, &esm_schema);
+
     let (_, markers) = fnv_world::audio::markers(&lo, &esm_schema, &index, [0x0000_1003]);
     assert_eq!(markers.len(), 1);
-    assert_eq!(markers[0].ref_id, 0x0000_1011);
-    assert_eq!(markers[0].sound, 0x0000_1002);
-    assert_eq!(markers[0].enable_parent, Some((0x0000_1010, false)));
+    let marker = &markers[0];
+    assert_eq!(marker.ref_id, 0x0000_1011);
+    assert_eq!(marker.sound, 0x0000_1002);
+    assert_eq!(marker.enable_parent, Some((0x0000_1010, false)));
 
-    let mut world = SimWorld::new(&forms, &refs, SimConfig::default());
-    assert_eq!(world.is_enabled(FormId(0x0000_1011)), Ok(true));
-    world.set_enabled(FormId(0x0000_1010), false).expect("disable synthetic plant");
-    assert_eq!(world.is_enabled(FormId(0x0000_1011)), Ok(false));
-    let snap = world.snapshot();
-    let reloaded = SimWorld::restore(&forms, &refs, &snap).expect("restore synthetic snapshot");
-    assert_eq!(reloaded.is_enabled(FormId(0x0000_1011)), Ok(false));
+    let snd = fx.sounds.get(&FormId(0x0000_1002)).expect("synthetic SOUN decoded");
+    assert!(snd.has("Loop"), "synthetic SNDX Loop bit 4 must decode");
+    assert!(snd.max_distance > 0.0);
+
+    let mut script_state = nvf_play::script::ScriptState::over_plugins(std::slice::from_ref(&plugin));
+    let mut sim = nvf_play::sim::SimState {
+        world: SimWorld::new(forms, refs, SimConfig::default()),
+        forms,
+        refs,
+    };
+    // Approach (within max_distance): looping ambient sound is eligible.
+    assert!(ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0]));
+    // Departure (beyond max_distance): looping ambient sound is excluded.
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [100.0 + snd.max_distance + 200.0, 0.0, 0.0]));
+
+    // Real activation through ScriptState + with_world runs the plugin's OnActivate -> Disable
+    // script on the FLOR ref, silencing the XESP-parented SOUN marker with zero hardcoded plant IDs.
+    let rt = script_state.rt.as_mut().expect("synthetic script runtime");
+    nvf_play::script::with_world(rt, &mut sim, |rt| {
+        rt.game
+            .activate(FormId::PLAYER_REF, FormId(0x0000_1010), fnv_game::game::ActMode::Hand)
+            .expect("activate synthetic flora");
+    });
+    assert_eq!(sim.world.is_enabled(FormId(0x0000_1010)), Ok(false));
+    assert_eq!(sim.world.is_enabled(FormId(0x0000_1011)), Ok(false));
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0]));
+
+    // Cold save/reload preserves the disabled state and keeps the marker silenced.
+    let snap = sim.world.snapshot();
+    let reloaded = SimWorld::restore(forms, refs, &snap).expect("restore synthetic snapshot");
+    assert!(!ambient_loop_eligible(&reloaded, &fx, marker, [120.0, 0.0, 0.0]));
 }
 
 // ---------------------------------------------------------------------------
