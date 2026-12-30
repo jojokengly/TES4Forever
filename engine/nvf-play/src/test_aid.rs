@@ -733,6 +733,9 @@ impl RealInputFeed {
     }
 }
 
+/// Longest a live feed waits for a pending `--menu` title to open (real seconds) [design].
+const FEED_TITLE_HOLD_SECS: f32 = 120.0;
+
 /// Inject pure Bevy input messages from [`RealInputFeed`] before `bevy::input::InputSystems`
 /// and `bevy::picking::PickingSystems::Input` (zero focus stealing).
 #[allow(clippy::too_many_arguments)]
@@ -749,10 +752,17 @@ pub(crate) fn feed_real_input(
     mut wheel_out: MessageWriter<bevy::input::mouse::MouseWheel>,
     mut exit_out: MessageWriter<bevy::app::AppExit>,
     mut commands: Commands,
+    title_pending: Option<Res<crate::main_menu::MainMenuStart>>,
 ) {
     use bevy::input::ButtonState;
     scripted_motion.0 = false;
     let now_real = real_time.elapsed_secs();
+    // A `--menu` start has not opened its title yet (the window is a black boot frame): a
+    // click or screenshot fed now lands on nothing, so the feed's file is left unread until
+    // the title is up. The hold is bounded so a start that never opens one cannot hang a run.
+    if title_pending.is_some() && now_real < FEED_TITLE_HOLD_SECS {
+        return;
+    }
 
     // Release any taps/typed keys whose hold time elapsed.
     feed.pending_key_releases.retain(|(until, msg)| {
@@ -2085,6 +2095,33 @@ mod tests {
         assert_eq!(parse_feed_action("wheel:-2"), Ok(FeedAction::Wheel(-2.0)));
         assert_eq!(parse_feed_action("screenshot:C:/tmp/shot.png"), Ok(FeedAction::Screenshot(PathBuf::from("C:/tmp/shot.png"))));
         assert_eq!(parse_feed_action("quit"), Ok(FeedAction::Quit));
+    }
+
+    #[test]
+    fn live_feed_waits_for_a_pending_title_then_applies_every_line() {
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_title_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, "mouse-pos:321:123\nmouse-down:left\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(crate::main_menu::MainMenuStart)
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        let win = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+        app.update();
+        assert!(!app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "no click before the title is up");
+        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), None);
+        app.world_mut().remove_resource::<crate::main_menu::MainMenuStart>();
+        app.update();
+        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "the held lines run once the title is open");
+        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(321.0, 123.0)));
+        let _ = std::fs::remove_file(&tmp);
     }
 
     #[test]

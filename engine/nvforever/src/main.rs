@@ -776,7 +776,11 @@ fn should_open_main_menu(menu: bool, direct: bool) -> bool {
     if std::env::var("NVF_PLAY_TEST_MAIN_MENU").is_ok_and(|v| !v.trim().is_empty()) {
         return true;
     }
-    !(direct || automated_play_env_active())
+    // An explicit `--menu` is the player's (or a suite's) request for the title screen even
+    // under a test aid: `with_default_mode` already leaves the *implied* `--menu` off for
+    // automated runs. Gating this on the aid's environment too kept the functional suite's
+    // `--menu` story on a new game with RaceMenu, so every title proof saw no title.
+    !direct
 }
 
 /// The command line (program name first) with `--play --menu` added when none of its
@@ -4120,6 +4124,15 @@ mod tests {
         assert!(!super::door_prewarm_enabled(false, Some("0")));
         assert!(super::door_prewarm_enabled(false, None));
         assert!(super::door_prewarm_enabled(false, Some("1")));
+    }
+
+    #[test]
+    fn an_explicit_menu_line_opens_the_title_whatever_aids_are_set() {
+        let a = parse(&["--play", "--menu"]);
+        assert!(a.menu && super::should_open_main_menu(a.menu, super::direct_or_pilot(&a)));
+        assert!(!super::should_open_main_menu(false, false));
+        let placed = parse(&["--play", "--menu", "--cell", "GSDocMitchellHouse"]);
+        assert!(!super::should_open_main_menu(placed.menu, super::direct_or_pilot(&placed)));
     }
 
     fn parse(a: &[&str]) -> Args {

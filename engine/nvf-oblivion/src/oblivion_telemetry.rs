@@ -312,6 +312,22 @@ pub fn emit_screen_state(screen: &str, new_game_auto_started: bool, map_delta_px
     );
 }
 
+/// True when gameplay is reached on a build with a main menu without that menu ever having
+/// been shown this session (an automatic new game).
+pub(crate) fn screen_auto_started(screen: &str, has_title: bool, title_seen: bool) -> bool {
+    screen == "gameplay" && has_title && !title_seen
+}
+
+/// The telemetry event for Options opening or closing over an open title (the title stays the
+/// screen; its Settings page is what changes), with where it came from.
+pub(crate) fn options_transition(was_open: bool, is_open: bool) -> Option<(&'static str, &'static str)> {
+    match (was_open, is_open) {
+        (false, true) => Some(("options_opened_by_click", "title_menu")),
+        (true, false) => Some(("returned_to_title", "options")),
+        _ => None,
+    }
+}
+
 /// Emit Hook #1 (`options_state`) with persisted INI tweak flags (`B16`).
 pub fn emit_options_state(
     ini_show_first_person_body: bool,
@@ -485,7 +501,16 @@ fn observe_screen_and_options(
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     mut last_screen: bevy::prelude::Local<Option<&'static str>>,
     mut last_cell: bevy::prelude::Local<Option<u32>>,
+    title_pending: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenuStart>>,
+    mut title_seen: bevy::prelude::Local<bool>,
+    page: Option<bevy::prelude::Res<nvf_play::pause::Page>>,
+    mut options_from_title: bevy::prelude::Local<bool>,
 ) {
+    // A `--menu` boot has not opened its title yet: the held new game under it is not a
+    // screen the player is on, so nothing is reported until the title is up.
+    if title_pending.is_some() {
+        return;
+    }
     let screen = if menu.as_deref().is_some_and(|m| m.open) {
         "title_menu"
     } else if chargen.as_deref().and_then(|c| c.open.as_ref()).is_some() {
@@ -497,10 +522,21 @@ fn observe_screen_and_options(
     } else {
         "gameplay"
     };
+    if screen == "title_menu" {
+        *title_seen = true;
+    }
     if *last_screen != Some(screen) {
         *last_screen = Some(screen);
-        emit_screen_state(screen, screen == "gameplay" && menu.as_deref().is_some_and(|m| !m.open), 0.0);
+        // Auto-started only when a title was configured yet gameplay is reached without the
+        // title ever having been shown (not after the player chose New Game from it).
+        emit_screen_state(screen, screen_auto_started(screen, menu.is_some(), *title_seen), 0.0);
     }
+    let options_now = menu.as_deref().is_some_and(|m| m.open)
+        && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
+    if let Some((event, from)) = options_transition(*options_from_title, options_now) {
+        emit(event, serde_json::json!({ "from": from }));
+    }
+    *options_from_title = options_now;
     // Hook #7: console_travel / cell transition telemetry.
     let cur_cell = location.as_deref().map(|l| l.interior.unwrap_or(l.world));
     if cur_cell.is_some() && cur_cell != *last_cell {
@@ -817,5 +853,21 @@ mod tests {
         );
         assert_eq!(payload["race_edid"], "SynthOriginKin");
         assert_eq!(payload["race_display_name"], "Peuple Origine");
+    }
+
+    #[test]
+    fn boot_gameplay_before_the_title_is_not_an_auto_start() {
+        assert!(screen_auto_started("gameplay", true, false));
+        assert!(!screen_auto_started("gameplay", true, true), "after the title was shown, New Game is the player's choice");
+        assert!(!screen_auto_started("gameplay", false, false));
+        assert!(!screen_auto_started("title_menu", true, false));
+    }
+
+    #[test]
+    fn options_over_the_title_emit_open_and_return_events() {
+        assert_eq!(options_transition(false, true), Some(("options_opened_by_click", "title_menu")));
+        assert_eq!(options_transition(true, false), Some(("returned_to_title", "options")));
+        assert_eq!(options_transition(false, false), None);
+        assert_eq!(options_transition(true, true), None);
     }
 }

@@ -343,7 +343,12 @@ fn open_at_start(
         return;
     }
     commands.remove_resource::<MainMenuStart>();
-    let list = cfg.dir.as_deref().map(fnv_save::list).unwrap_or_default();
+    // Only this game's saves: an Oblivion title must not offer (or Continue) a New Vegas save.
+    let list = cfg
+        .dir
+        .as_deref()
+        .map(|d| fnv_save::list_for_game(d, crate::save::active_save_game_kind()))
+        .unwrap_or_default();
     menu.update_saves(&list);
     // Player 2's game in split screen: a black screen, under the Load Game page.
     if bare.is_some() {

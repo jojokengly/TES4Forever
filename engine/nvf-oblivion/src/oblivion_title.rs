@@ -75,7 +75,9 @@ pub(crate) struct CreditsFocus(bool);
 /// Interior leather slice of `main_background.dds` (`1024x1024`), excluding corner stamps.
 const LEATHER_STRIP_RECT: Rect = Rect {
     min: Vec2::new(140.0, 140.0),
-    max: Vec2::new(884.0, 320.0),
+    // Stops short of the texture's own darker right-hand panel edge (column ~728 of 1024, seen as
+    // a vertical seam at ~79 % of a 16:9 band once stretched across the window).
+    max: Vec2::new(720.0, 320.0),
 };
 
 #[derive(Component)]
@@ -1017,6 +1019,12 @@ fn update_loading_bar(loading: Option<Res<nvf_play::loading::Loading>>, mut fill
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn leather_strip_stays_left_of_the_texture_seam() {
+        assert!(LEATHER_STRIP_RECT.min.x < LEATHER_STRIP_RECT.max.x);
+        assert!(LEATHER_STRIP_RECT.max.x < 728.0, "the strip must not include the darker panel edge that shows as a 16:9 seam");
+    }
 
     #[test]
     fn parchment_hint_inside_lower_frame() {

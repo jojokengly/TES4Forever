@@ -253,6 +253,12 @@ pub struct OblivionNpcAiState {
     /// Transient cooldown (seconds) after crossing a same-cell `XTEL` load door (prevents ping-pong).
     pub same_cell_door_cooldown: f32,
     pub portal_history: Option<PortalHistory>,
+    /// Seconds left in which the load door a crossing just arrived by must not be taken back
+    /// whatever the package or goal now say (arrival hysteresis for any paired door).
+    pub reverse_door_dwell: f32,
+    /// Consecutive crossings that went straight back through the door just used; each one
+    /// doubles the next dwell so an unstable route cannot ping-pong between two cells.
+    pub reversal_streak: u8,
     /// A swept drop or revalidated portal pose must not be floor-snapped again.
     pub verified_vertical_pose: bool,
     /// True while an unplanned airborne recovery descent (`> 48u` entry threshold)
@@ -400,6 +406,8 @@ impl Default for OblivionNpcAiState {
             planned_drops: Vec::new(),
             same_cell_door_cooldown: 0.0,
             portal_history: None,
+            reverse_door_dwell: 0.0,
+            reversal_streak: 0,
             verified_vertical_pose: false,
             airborne_recovery_active: false,
             same_cell_door: None,
@@ -3460,7 +3468,29 @@ pub struct PortalHistory {
     package: Option<FormId>,
     goal: Option<[f32; 3]>,
 }
+/// Shortest hold (seconds) on the door an actor arrived by after a crossing [design].
+pub const PORTAL_REVERSE_DWELL_SECS: f32 = 6.0;
+/// Longest hold, reached after repeated immediate reversals [design].
+pub const PORTAL_REVERSE_DWELL_MAX_SECS: f32 = 96.0;
+
+/// Remember the crossing about to be committed through the door whose far side is `reverse`:
+/// a crossing that goes straight back through the door the last one arrived by doubles the
+/// hold on that door, anything else restarts it. Call before `portal_history` is replaced.
+pub fn note_portal_crossing(npc: &mut OblivionNpcAiState, door: FormId, reverse: FormId) {
+    let reversal = npc.portal_history.is_some_and(|last| last.reverse == door);
+    npc.reversal_streak = if reversal { npc.reversal_streak.saturating_add(1).min(8) } else { 0 };
+    let dwell = PORTAL_REVERSE_DWELL_SECS * f32::from(1u16 << npc.reversal_streak);
+    npc.reverse_door_dwell = dwell.min(PORTAL_REVERSE_DWELL_MAX_SECS);
+    let _ = reverse;
+}
+
 fn reverse_for_same_goal(npc: &OblivionNpcAiState, door: FormId) -> bool {
+    // The door just arrived by is not taken back inside the dwell, even when the package
+    // or its goal read differently on this side (a goal re-resolved to the next door, a
+    // package choice that differs between the two cells): that was a ping-pong every 1-2 s.
+    if npc.reverse_door_dwell > 0.0 && npc.portal_history.is_some_and(|last| last.reverse == door) {
+        return true;
+    }
     npc.portal_history.is_some_and(|last| {
         last.reverse == door
             && last.package == npc.authoritative_package_id
@@ -3802,6 +3832,7 @@ pub fn advance_unspawned_escort_through_exit(
     sim.pos = dest_pos;
     game.moved.insert(actor);
     game.teleported.insert(actor);
+    note_portal_crossing(npc, door, reverse);
     npc.portal_history = Some(PortalHistory {
         reverse,
         package: npc.authoritative_package_id,
@@ -3933,6 +3964,7 @@ fn commit_crossing(
     let Ok(sim) = game.world.get(actor) else { return false };
     sim.cell = Some(FormId(cell));
     sim.pos = portal.to_pos;
+    note_portal_crossing(npc, door, reverse);
     npc.portal_history = Some(PortalHistory {
         reverse,
         package: npc.authoritative_package_id,
@@ -8876,6 +8908,9 @@ fn step_scripted_ai_with_planner(
             if npc.same_cell_door_cooldown > 0.0 {
                 npc.same_cell_door_cooldown = (npc.same_cell_door_cooldown - dt).max(0.0);
             }
+            if npc.reverse_door_dwell > 0.0 {
+                npc.reverse_door_dwell = (npc.reverse_door_dwell - dt).max(0.0);
+            }
             npc.blocked_edges.retain_mut(|e| {
                 e.2 -= dt;
                 e.2 > 0.0
@@ -10204,6 +10239,58 @@ pub fn default_radiant_schedule(seed_id: u32) -> Vec<RadiantPackageEntry> {
     ]
 }
 
+
+#[cfg(test)]
+mod portal_dwell_tests {
+    use super::*;
+
+    fn crossed(npc: &mut OblivionNpcAiState, door: u32, reverse: u32) {
+        note_portal_crossing(npc, FormId(door), FormId(reverse));
+        npc.portal_history = Some(PortalHistory {
+            reverse: FormId(reverse),
+            package: npc.authoritative_package_id,
+            goal: npc.package_target_pos,
+        });
+    }
+
+    #[test]
+    fn arrival_door_is_held_even_when_package_and_goal_change() {
+        let mut npc = OblivionNpcAiState::default();
+        npc.authoritative_package_id = Some(FormId(0x10));
+        npc.package_target_pos = Some([0.0, 0.0, 0.0]);
+        crossed(&mut npc, 0xA, 0xB);
+        // Same package and a far-moved goal: the old test alone let the actor go back.
+        npc.package_target_pos = Some([9000.0, 0.0, 0.0]);
+        assert!(reverse_for_same_goal(&npc, FormId(0xB)));
+        // A different package on this side: still held for the dwell.
+        npc.authoritative_package_id = Some(FormId(0x11));
+        assert!(reverse_for_same_goal(&npc, FormId(0xB)));
+        // An unrelated door is never held.
+        assert!(!reverse_for_same_goal(&npc, FormId(0xC)));
+        // Once the dwell has run out a changed package may go back.
+        npc.reverse_door_dwell = 0.0;
+        assert!(!reverse_for_same_goal(&npc, FormId(0xB)));
+    }
+
+    #[test]
+    fn repeated_reversals_back_off_and_a_fresh_door_resets() {
+        let mut npc = OblivionNpcAiState::default();
+        crossed(&mut npc, 0xA, 0xB);
+        assert_eq!(npc.reverse_door_dwell, PORTAL_REVERSE_DWELL_SECS);
+        crossed(&mut npc, 0xB, 0xA);
+        assert_eq!(npc.reverse_door_dwell, PORTAL_REVERSE_DWELL_SECS * 2.0);
+        crossed(&mut npc, 0xA, 0xB);
+        assert_eq!(npc.reverse_door_dwell, PORTAL_REVERSE_DWELL_SECS * 4.0);
+        for _ in 0..12 {
+            let (d, r) = if npc.portal_history.unwrap().reverse == FormId(0xA) { (0xA, 0xB) } else { (0xB, 0xA) };
+            crossed(&mut npc, d, r);
+        }
+        assert_eq!(npc.reverse_door_dwell, PORTAL_REVERSE_DWELL_MAX_SECS);
+        crossed(&mut npc, 0xD, 0xE);
+        assert_eq!(npc.reversal_streak, 0);
+        assert_eq!(npc.reverse_door_dwell, PORTAL_REVERSE_DWELL_SECS);
+    }
+}
 
 #[cfg(test)]
 mod tests {
