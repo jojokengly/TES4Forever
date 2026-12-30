@@ -29,9 +29,12 @@ static START_TIME: OnceLock<Instant> = OnceLock::new();
 static WRITER: OnceLock<Mutex<Option<BufWriter<File>>>> = OnceLock::new();
 static PCM_TAP_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static PCM_TAP_SEQ: AtomicU64 = AtomicU64::new(0);
-static LAST_PCM_BY_LINE: OnceLock<Mutex<HashMap<(u32, u32, String), PcmStats>>> = OnceLock::new();
+type PcmLineKey = (u32, u32, String);
+type PcmByLineMap = HashMap<PcmLineKey, PcmStats>;
 
-fn last_pcm_cell() -> &'static Mutex<HashMap<(u32, u32, String), PcmStats>> {
+static LAST_PCM_BY_LINE: OnceLock<Mutex<PcmByLineMap>> = OnceLock::new();
+
+fn last_pcm_cell() -> &'static Mutex<PcmByLineMap> {
     LAST_PCM_BY_LINE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
