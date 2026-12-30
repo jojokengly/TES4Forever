@@ -1409,7 +1409,7 @@ pub fn update_lod(
         if lod.terrain.get(&chunk).is_some_and(|t| t.key == key) {
             continue;
         }
-        let tile_full = obl_lod.then(|| oblivion_lod::tile_cut(chunk, &full, &lod.terrain)).flatten();
+        let tile_full = obl_lod.then(|| oblivion_lod::tile_cut(chunk, full, &lod.terrain)).flatten();
         let active_full = tile_full.as_ref().unwrap_or(full);
         // The game's chunk model is prepared on a worker thread, as object blocks' are
         // (below), and its diffuse textures must be in the image store (#3096); the old
