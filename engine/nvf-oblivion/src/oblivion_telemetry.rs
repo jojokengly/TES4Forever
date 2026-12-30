@@ -1276,7 +1276,7 @@ mod tests {
             frames: vec![[0.5; fnv_voice::lip::CHANNELS]; 60],
         }
         .to_bytes();
-        let lip_clip = std::sync::Arc::new(fnv_voice::OblivionLip::parse(&lip_bytes).expect("synthetic lip parses"));
+        let lip_clip = std::sync::Arc::new(fnv_voice::oblivion_lip::OblivionLip::parse(&lip_bytes).expect("synthetic lip parses"));
         lip_state.update_active_pose_at(
             sp_a,
             "voice/line_a.mp3".to_string(),
