@@ -5089,7 +5089,8 @@ impl ScriptState {
     pub fn over_plugins_with(plugins: &[fnv_esm::Plugin], tweak: impl FnOnce(&mut GameData)) -> ScriptState {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
         let lo = fnv_esm::LoadOrder::new(plugins).unwrap();
-        let schema = fnv_esm::Schema::load_dir(root.join("fnv")).unwrap();
+        let format = plugins.first().map_or(fnv_esm::HeaderFormat::Fallout, |p| p.format);
+        let schema = fnv_esm::Schema::load_dir(fnv_esm::schema::schema_dir_for(&root, format)).unwrap();
         let functions = root.join("script/functions.json");
         let json: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&functions).unwrap()).unwrap();
         let forms: &'static fnv_sim::FormStore = Box::leak(Box::new(fnv_sim::FormStore::build(&lo, &schema)));

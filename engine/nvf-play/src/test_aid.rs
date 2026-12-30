@@ -2286,14 +2286,15 @@ mod tests {
             .insert_resource(RealInputFeed::from_file(tmp.clone()))
             .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
-        // Per frame: (key code, key pressed?, text).
+        // Per frame: (key code, key pressed?, text) using a MessageCursor so each entry
+        // reflects ONLY the messages newly written during that frame.
+        let mut cursor = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
         let mut frames: Vec<Vec<(KeyCode, bool, String)>> = Vec::new();
         for _ in 0..8 {
             app.update();
             frames.push(
-                app.world()
-                    .resource::<Messages<KeyboardInput>>()
-                    .iter_current_update_messages()
+                cursor
+                    .read(app.world().resource::<Messages<KeyboardInput>>())
                     .map(|e| (e.key_code, e.state.is_pressed(), e.text.as_ref().map(|t| t.to_string()).unwrap_or_default()))
                     .collect(),
             );
