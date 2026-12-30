@@ -176,7 +176,7 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
 /// Whether a placed sound whose sound's maximum distance is `max_distance` is out of
 /// earshot `dist` away: never heard with no distance, and a loop already `playing` keeps
 /// going a little farther ([`LEAVE`]).
-fn beyond(max_distance: f32, dist: f32, playing: bool) -> bool {
+pub fn beyond(max_distance: f32, dist: f32, playing: bool) -> bool {
     max_distance <= 0.0 || dist >= max_distance * if playing { LEAVE } else { 1.0 }
 }
 

@@ -666,24 +666,28 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
     let fn_table = fnv_script::FunctionTable::load(&repo_root().join("schemas/script/functions.json"))
         .expect("load script functions.json");
 
-    let ambient_loop_eligible =
-        |world: &SimWorld, fx: &fnv_combat::fx::FxForms, m: &fnv_world::audio::SoundMarker, eye: [f32; 3]| -> bool {
-            let enabled = world.is_enabled(FormId(m.ref_id)).unwrap_or(!m.initially_disabled);
-            if !enabled {
-                return false;
-            }
-            let Some(s) = fx.sounds.get(&FormId(m.sound)) else {
-                return false;
-            };
-            if !s.has("Loop") || s.max_distance <= 0.0 {
-                return false;
-            }
-            let dx = m.position[0] - eye[0];
-            let dy = m.position[1] - eye[1];
-            let dz = m.position[2] - eye[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            dist < s.max_distance
+    let ambient_loop_eligible = |world: &SimWorld,
+                                 fx: &fnv_combat::fx::FxForms,
+                                 m: &fnv_world::audio::SoundMarker,
+                                 eye: [f32; 3],
+                                 playing: bool|
+     -> bool {
+        let enabled = world.is_enabled(FormId(m.ref_id)).unwrap_or(!m.initially_disabled);
+        if !enabled {
+            return false;
+        }
+        let Some(s) = fx.sounds.get(&FormId(m.sound)) else {
+            return false;
         };
+        if !s.has("Loop") {
+            return false;
+        }
+        let dx = m.position[0] - eye[0];
+        let dy = m.position[1] - eye[1];
+        let dz = m.position[2] - eye[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        !nvf_play::ambient::beyond(s.max_distance, dist, playing)
+    };
 
     // 1. Live Oblivion.esm trace: placed SOUN REFR 0x0006D953 (AMBNirnRootLP 0x00064207)
     //    is enable-parented (XESP) to placed FLOR REFR 0x0006D952 (NirnrootPlant), whose
@@ -712,16 +716,21 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
         assert!(snd.max_distance > 0.0);
 
         let mut world = SimWorld::new(&forms, &refs, SimConfig::default());
-        assert!(ambient_loop_eligible(&world, &fx, marker, marker.position));
-        let far = [marker.position[0] + snd.max_distance + 500.0, marker.position[1], marker.position[2]];
-        assert!(!ambient_loop_eligible(&world, &fx, marker, far));
+        assert!(ambient_loop_eligible(&world, &fx, marker, marker.position, false));
+        let band = [marker.position[0] + snd.max_distance * 1.025, marker.position[1], marker.position[2]];
+        assert!(!ambient_loop_eligible(&world, &fx, marker, band, false));
+        assert!(ambient_loop_eligible(&world, &fx, marker, band, true));
+        let far = [marker.position[0] + snd.max_distance * 1.05 + 1.0, marker.position[1], marker.position[2]];
+        assert!(!ambient_loop_eligible(&world, &fx, marker, far, true));
 
         world.set_enabled(plant_ref, false).expect("disable harvested plant");
-        assert!(!ambient_loop_eligible(&world, &fx, marker, marker.position));
+        assert!(!ambient_loop_eligible(&world, &fx, marker, marker.position, false));
+        assert!(!ambient_loop_eligible(&world, &fx, marker, marker.position, true));
 
         let snap = world.snapshot();
         let reloaded = SimWorld::restore(&forms, &refs, &snap).expect("restore world snapshot");
-        assert!(!ambient_loop_eligible(&reloaded, &fx, marker, marker.position));
+        assert!(!ambient_loop_eligible(&reloaded, &fx, marker, marker.position, false));
+        assert!(!ambient_loop_eligible(&reloaded, &fx, marker, marker.position, true));
     }
 
     // 2. Independently authored synthetic TES4 plugin (unrelated IDs, zero vanilla identities):
@@ -846,7 +855,7 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
 
     let snd = fx.sounds.get(&FormId(0x0000_1002)).expect("synthetic SOUN decoded");
     assert!(snd.has("Loop"), "synthetic SNDX Loop bit 4 must decode");
-    assert!(snd.max_distance > 0.0);
+    assert!((snd.max_distance - 8000.0).abs() < 1e-3, "expected 8000u max_distance, got {}", snd.max_distance);
 
     let mut script_state = nvf_play::script::ScriptState::over_plugins(std::slice::from_ref(&plugin));
     let mut sim = nvf_play::sim::SimState {
@@ -854,10 +863,14 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
         forms,
         refs,
     };
-    // Approach (within max_distance): looping ambient sound is eligible.
-    assert!(ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0]));
-    // Departure (beyond max_distance): looping ambient sound is excluded.
-    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [100.0 + snd.max_distance + 200.0, 0.0, 0.0]));
+    // Approach (within max_distance = 8000u): looping ambient sound starts.
+    assert!(ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0], false));
+    // Hysteresis band (8200u, between 8000u and LEAVE * 8000u = 8400u):
+    // does not start fresh, but an already-playing loop is retained.
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [100.0 + 8200.0, 0.0, 0.0], false));
+    assert!(ambient_loop_eligible(&sim.world, &fx, marker, [100.0 + 8200.0, 0.0, 0.0], true));
+    // Departure beyond LEAVE * max_distance (8401u > 8400u): active loop leaves retained set.
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [100.0 + 8401.0, 0.0, 0.0], true));
 
     // Real activation through ScriptState + with_world runs the plugin's OnActivate -> Disable
     // script on the FLOR ref, silencing the XESP-parented SOUN marker with zero hardcoded plant IDs.
@@ -869,12 +882,14 @@ fn generic_flora_xesp_ambient_sound_lifecycle() {
     });
     assert_eq!(sim.world.is_enabled(FormId(0x0000_1010)), Ok(false));
     assert_eq!(sim.world.is_enabled(FormId(0x0000_1011)), Ok(false));
-    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0]));
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0], false));
+    assert!(!ambient_loop_eligible(&sim.world, &fx, marker, [120.0, 0.0, 0.0], true));
 
     // Cold save/reload preserves the disabled state and keeps the marker silenced.
     let snap = sim.world.snapshot();
     let reloaded = SimWorld::restore(forms, refs, &snap).expect("restore synthetic snapshot");
-    assert!(!ambient_loop_eligible(&reloaded, &fx, marker, [120.0, 0.0, 0.0]));
+    assert!(!ambient_loop_eligible(&reloaded, &fx, marker, [120.0, 0.0, 0.0], false));
+    assert!(!ambient_loop_eligible(&reloaded, &fx, marker, [120.0, 0.0, 0.0], true));
 }
 
 // ---------------------------------------------------------------------------
