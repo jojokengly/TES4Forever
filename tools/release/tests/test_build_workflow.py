@@ -122,7 +122,7 @@ class SharedBuild(unittest.TestCase):
             for var, inp in (("NVF_CHANNEL", "channel"), ("NVF_BUILD_ID", "build_id"), ("NVF_GIT_COMMIT", "git_commit")):
                 self.assertIn(f"{var}: ${{{{ inputs.{inp} }}}}", job, name)
         engine = jobs(self.BUILD)["engine"]
-        self.assertIn('NVF_OFFICIAL_BUILD: "1"', engine)
+        self.assertNotIn("NVF_OFFICIAL_BUILD", engine)
 
     def test_every_job_checks_out_the_asked_commit(self):
         for name, job in jobs(self.BUILD).items():

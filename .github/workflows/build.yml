@@ -128,10 +128,9 @@ jobs:
       - name: Build nvforever and nvf-viewer
         run: cargo build --release --locked -p nvforever -p nvf-viewer
         working-directory: engine
-        # Only builds made here may send player reports to the project's server
-        # (engine/nvforever/src/reports/mod.rs); local builds never do.
+        # Unofficial fork build: official-build flag is intentionally omitted so engine
+        # player reports and telemetry are disabled (engine/nvforever/src/reports/mod.rs).
         env:
-          NVF_OFFICIAL_BUILD: "1"
           # What the build tells the co-op service it came from (#4939): this repository,
           # or a fork's own name when a fork runs this workflow. Self-reported, a label only.
           NVF_BUILD_ORIGIN: ${{ github.repository }}

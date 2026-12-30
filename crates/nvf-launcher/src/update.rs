@@ -79,8 +79,8 @@ pub fn choose_asset<'a>(assets: &'a [Asset], tag: &str, target: &str) -> Option<
     assets.iter().find(|a| a.name == name).map(|a| (a, kind))
 }
 
-/// Where this repository's releases keep their files on GitHub.
-pub const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/TES4Forever/releases/download/";
+/// Where this fork repository's releases keep their files on GitHub ([FORK-ONLY]).
+pub const REPO_DOWNLOADS: &str = "https://github.com/jojokengly/TES4Forever/releases/download/";
 
 /// Whether the launcher's test aids work: in tests and debug builds only, never in a release's
 /// launcher (a local release list, a version taken for an older one, plain `http` to this

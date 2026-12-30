@@ -31,7 +31,7 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("TES4Forever Launcher")
+        .with_title("TES4Forever Unofficial Build")
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([900.0, 560.0]);
 
@@ -39,5 +39,5 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("TES4Forever Launcher", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
+    eframe::run_native("TES4Forever Unofficial Build", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }

@@ -9,10 +9,9 @@
 use fnv_install::reports::Reports;
 use fnv_install::EngineHome;
 use std::path::Path;
-use std::time::Duration;
 
-/// The project's server, as the game's `upload::PROJECT_SERVER` (TES4Forever #3).
-pub const PROJECT_SERVER: Option<&str> = Some("https://reports-api.tes4-forever.com");
+/// Disabled in this unofficial fork build ([FORK-ONLY]): never contacts any report server.
+pub const PROJECT_SERVER: Option<&str> = None;
 
 /// Where deletions go: `NVF_REPORTS_ENDPOINT`, `[Reports] Endpoint`, else the project's;
 /// `None` only in a build with no project server, where nothing was sent anywhere.
@@ -42,16 +41,9 @@ fn done(status: Option<u16>) -> bool {
     matches!(status, Some(200..=299 | 404 | 410))
 }
 
-fn delete_request(url: &str, token: &str) -> Option<u16> {
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
-    let agent: ureq::Agent = ureq::Agent::config_builder()
-        .tls_config(tls)
-        .timeout_global(Some(Duration::from_secs(20)))
-        .http_status_as_error(false)
-        .user_agent(concat!("TES4Forever-Launcher/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into();
-    agent.delete(url).header("X-NVF-Build", env!("CARGO_PKG_VERSION")).header("X-NVF-Delete-Token", token).call().ok().map(|r| r.status().as_u16())
+fn delete_request(_url: &str, _token: &str) -> Option<u16> {
+    // [FORK-ONLY]: outgoing report requests are completely disabled in this unofficial build.
+    None
 }
 
 /// What "Delete them" did: how many install IDs the server was asked about, and how many of
@@ -141,15 +133,12 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     #[test]
-    fn the_same_requests_as_the_game() {
+    fn fork_disables_report_server_and_matches_game_protocol() {
         let src = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/reports/delete.rs")).unwrap();
         assert!(src.contains("format!(\"{url}/v1/install/{id}\")"), "the game's delete path changed");
         assert!(src.contains("Some(200..=299 | 404 | 410)"), "the game's done statuses changed");
-        let up = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/reports/upload.rs")).unwrap();
-        assert!(up.contains(&format!("pub const PROJECT_SERVER: Option<&str> = {PROJECT_SERVER:?};")), "the game's server changed");
-        assert!(up.contains(".header(\"X-NVF-Delete-Token\", delete_token)"), "the game's token header changed");
-        let m = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../engine/nvforever/src/reports/mod.rs")).unwrap();
-        assert!(m.contains("format!(\"{}{}\", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple())"), "the game's token form changed");
+        assert_eq!(PROJECT_SERVER, None, "unofficial fork build must have no report server");
+        assert_eq!(delete_request("https://reports-api.tes4-forever.com/v1/install/x", "t"), None);
     }
 
     /// The (path, token) of each request a test server took.

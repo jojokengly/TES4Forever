@@ -270,7 +270,7 @@ fn handle(home: &EngineHome, req: Request, get: &mut impl FnMut(&str) -> Result<
     }
 }
 
-const REPO_DOWNLOADS: &str = "https://github.com/LootJunkieAzza/TES4Forever/releases/download/";
+const REPO_DOWNLOADS: &str = "https://github.com/jojokengly/TES4Forever/releases/download/";
 const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 
 fn safe_component(s: &str) -> bool {

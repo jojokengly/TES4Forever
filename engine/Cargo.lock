@@ -3614,7 +3614,7 @@ checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
 name = "fnv-actor"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-nif",
@@ -3629,7 +3629,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-ai"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-game",
  "fnv-nav",
@@ -3641,7 +3641,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-bsa"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-inflate",
  "fnv-util",
@@ -3653,7 +3653,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-codemod"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3685,14 +3685,14 @@ dependencies = [
 
 [[package]]
 name = "fnv-codemod-wit"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "wasmtime",
 ]
 
 [[package]]
 name = "fnv-collide"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-nif",
  "serde",
@@ -3703,7 +3703,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-combat"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-sim",
@@ -3715,7 +3715,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-dds"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "png",
  "thiserror 2.0.21",
@@ -3723,7 +3723,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-esm"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bytes",
  "fnv-inflate",
@@ -3739,7 +3739,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-font"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-util",
  "thiserror 2.0.21",
@@ -3747,8 +3747,9 @@ dependencies = [
 
 [[package]]
 name = "fnv-game"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
+ "fnv-combat",
  "fnv-esm",
  "fnv-game-core",
  "fnv-install",
@@ -3777,7 +3778,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-game-core"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-script",
  "fnv-sim",
@@ -3793,7 +3794,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-inflate"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "adler2",
  "flate2",
@@ -3802,7 +3803,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-install"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "directories",
  "nvf-build",
@@ -3813,7 +3814,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-nav"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-util",
@@ -3826,7 +3827,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-nif"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-util",
  "serde_json",
@@ -3836,7 +3837,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-oblivion"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-sim",
@@ -3847,7 +3848,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-pbr"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-dds",
  "fnv-vfs",
@@ -3856,7 +3857,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-phys"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-collide",
  "fnv-esm",
@@ -3871,7 +3872,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-save"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-install",
  "fnv-util",
@@ -3883,7 +3884,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-save-convert"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-game",
@@ -3901,7 +3902,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-script"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fancy-regex",
  "fnv-esm",
@@ -3914,7 +3915,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-sim"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-util",
@@ -3930,21 +3931,21 @@ dependencies = [
 
 [[package]]
 name = "fnv-spt"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "fnv-ui"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-util",
 ]
 
 [[package]]
 name = "fnv-util"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "encoding_rs",
  "hex",
@@ -3956,7 +3957,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-vfs"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -3970,7 +3971,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-voice"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "fnv-game",
@@ -3984,7 +3985,7 @@ dependencies = [
 
 [[package]]
 name = "fnv-world"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "fnv-esm",
  "serde_json",
@@ -5852,7 +5853,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-android"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "jni 0.21.1",
@@ -5862,7 +5863,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-assets"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "fnv-dds",
@@ -5879,11 +5880,11 @@ dependencies = [
 
 [[package]]
 name = "nvf-build"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 
 [[package]]
 name = "nvf-cli"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "clap",
@@ -5896,7 +5897,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-coop"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "getrandom 0.3.4",
  "igd-next",
@@ -5918,7 +5919,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-coop-voice"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "fnv-util",
@@ -5930,7 +5931,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-dlss-files"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "flate2",
  "fnv-install",
@@ -5942,7 +5943,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-launcher"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "flate2",
  "fnv-install",
@@ -5958,14 +5959,14 @@ dependencies = [
 
 [[package]]
 name = "nvf-nat"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "nvf-oblivion"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "bevy_winit",
@@ -5998,7 +5999,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-play"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "bevy_winit",
@@ -6051,7 +6052,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-play-core"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "arboard",
  "bevy",
@@ -6072,7 +6073,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-render-core"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "fnv-actor",
@@ -6091,14 +6092,14 @@ dependencies = [
 
 [[package]]
 name = "nvf-rtgi"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "workspace-hack",
 ]
 
 [[package]]
 name = "nvf-rtgi-live"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bytemuck",
  "log",
@@ -6114,7 +6115,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-settings-layout"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "serde",
  "serde_json",
@@ -6122,7 +6123,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-shader-tests"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy_asset",
  "bevy_shader",
@@ -6133,7 +6134,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-shader-types"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "workspace-hack",
@@ -6141,7 +6142,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-signal"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "nvf-nat",
  "serde",
@@ -6151,7 +6152,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-signal-server"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "getrandom 0.3.4",
  "nvf-signal",
@@ -6160,7 +6161,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-tool-kit"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "bevy_egui",
@@ -6171,7 +6172,7 @@ dependencies = [
 
 [[package]]
 name = "nvf-viewer"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "bevy",
  "clap",
@@ -6192,7 +6193,7 @@ dependencies = [
 
 [[package]]
 name = "nvforever"
-version = "0.10.0"
+version = "0.1.0-unofficial"
 dependencies = [
  "ash",
  "bevy",

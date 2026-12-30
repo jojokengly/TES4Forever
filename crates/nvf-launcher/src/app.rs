@@ -77,7 +77,7 @@ impl IniForm {
         IniForm {
             start: crate::start::Fields::read(text),
             exe: ini_get(text, LAUNCHER, "Exe").unwrap_or_default(),
-            news: flag("News", true),
+            news: flag("News", false),
             close: flag("CloseOnPlay", false),
         }
     }
@@ -1236,15 +1236,9 @@ impl App {
         if asked || (page_aid.is_none() && app.shot.is_none() && intro::show_at_start(&app.ini_text)) {
             app.open_intro();
         }
-        if let Some(h) = &app.home {
-            app.news = news::load_cache(&h.cache()).into_iter().map(|p| (p, None)).collect();
-            if !app.news.is_empty() {
-                app.news_state = NewsState::Shown(Source::Cache);
-            }
-        }
-        if app.default_network && app.launcher_flag("News", true) {
-            app.fetch_news(&cc.egui_ctx);
-        }
+        // [FORK-ONLY]: news and update polling are disabled in this unofficial build.
+        app.news.clear();
+        app.news_state = NewsState::Off;
         // Every write of the launcher's (the INI, the updater's swap) is refused inside the game
         // folder the INI names (fnv_install::guard_write), even where no GameInstall is passed.
         if let Some(g) = app.game() {
@@ -1423,34 +1417,12 @@ impl App {
         self.newest = keep.and_then(|p| self.saves.iter().find(|s| s.path == p).cloned()).or_else(|| self.saves.first().cloned());
     }
 
-    fn fetch_news(&mut self, ctx: &egui::Context) {
-        let (tx, rx) = channel();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(news::fetch());
-            c.request_repaint();
-        });
-        self.news_rx = Some(rx);
-        let (tx, rx) = channel();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(news::fetch_next_release());
-            c.request_repaint();
-        });
-        self.next_rx = Some(rx);
-        let (tx, rx) = channel();
-        let c = ctx.clone();
-        std::thread::spawn(move || {
-            // A nightly is offered the newest nightly; a stable launcher the newest release.
-            let latest = match Channel::this() {
-                Channel::Nightly => news::fetch_nightly_latest(),
-                Channel::Stable => news::fetch_latest(),
-            };
-            let _ = tx.send(latest);
-            c.request_repaint();
-        });
-        self.latest_rx = Some(rx);
-        self.news_state = NewsState::Loading;
+    fn fetch_news(&mut self, _ctx: &egui::Context) {
+        // [FORK-ONLY]: never makes HTTP requests to tes4-forever.com or GitHub for news/updates.
+        self.news_rx = None;
+        self.next_rx = None;
+        self.latest_rx = None;
+        self.news_state = NewsState::Off;
     }
 
     fn poll_news(&mut self) {
@@ -1726,9 +1698,9 @@ impl App {
         // The INI as it is now: the Settings page's edits were saved just before.
         let ini = std::fs::read_to_string(home.config_file()).unwrap_or_else(|_| self.ini_text.clone());
         let window = if look == crate::bench::Look::Mine { crate::bench::window_args(&ini) } else { Vec::new() };
-        // Only when ticked, and the box is shown only with reports on: the INI as it is now
-        // still has them on. The engine decides the rest and says so.
-        let upload = self.bench_upload && reports_on(&ini);
+        // [FORK-ONLY]: benchmark uploads are completely disabled in this unofficial build.
+        let _ = &ini;
+        let upload = false;
         let listed_message = self.list_new_folders();
         let setup = BenchSetup {
             exe,
@@ -1960,10 +1932,9 @@ fn push_bench_line(lines: &mut Vec<String>, line: String) {
     lines.push(line);
 }
 
-/// Whether the INI `text` has reports on (`[Reports] Send=1`), as far as the launcher knows:
-/// the engine also checks the consent version, the install ID and its server.
-fn reports_on(text: &str) -> bool {
-    fnv_install::reports::Reports::from_ini(text).send == Some(true)
+/// [FORK-ONLY]: analytics, telemetry, and report uploads are disabled in this unofficial build.
+fn reports_on(_text: &str) -> bool {
+    false
 }
 
 /// The Benchmark page's line on what Run measures: the New Vegas scenes, then the TTW scenes
@@ -1988,8 +1959,8 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let title = match &self.profile_pick {
-            Some(name) if self.page == Page::Mods => format!("TES4Forever Launcher — {name}"),
-            _ => "TES4Forever Launcher".into(),
+            Some(name) if self.page == Page::Mods => format!("TES4Forever Unofficial Build — {name}"),
+            _ => "TES4Forever Unofficial Build".into(),
         };
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(title));
         let ctx = &ui.ctx().clone();
@@ -2191,9 +2162,9 @@ impl App {
                 ui.add(egui::Image::from_bytes("bytes://nvf-logo.png", LOGO).fit_to_exact_size(Vec2::splat(44.0)));
                 ui.vertical(|ui| {
                     ui.add_space(2.0);
-                    ui.label(RichText::new("TES4Forever").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
+                    ui.label(RichText::new("TES4Forever Unofficial Build").font(crate::fonts::title(22.0)).color(theme::p().accent_text));
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new("Launcher").small().color(theme::p().weak));
+                        ui.label(RichText::new(shown_version(version())).small().color(theme::p().weak));
                         self.theme_picker(ui);
                     });
                 });
@@ -2477,7 +2448,7 @@ impl App {
     }
 }
 
-const REPO: &str = "https://github.com/LootJunkieAzza/TES4Forever";
+const REPO: &str = "https://github.com/jojokengly/TES4Forever";
 
 /// A drop that did not come with a real path (the name only). The bytes are written
 /// aside and installed from there, so a name alone never becomes an empty mod folder.
@@ -2519,7 +2490,7 @@ const BENCH_STARTED: &str = "The benchmark is starting…";
 /// Bug Reports rows under Gameplay; nvf-settings-layout).
 const BENCH_UPLOAD: &str = "Send the result to TES4Forever's results";
 const BENCH_UPLOAD_NOTE: &str = "For each run of the press, sent with your reports' install ID. A result from a build that is not an official release is stored as a modified build and kept out of the shared figures. The game decides at the end whether it can send, and what it says is shown with the result.";
-const BENCH_UPLOAD_OFF: &str = "Sending a result needs reports turned on (Settings › Gameplay › Bug Reports).";
+const BENCH_UPLOAD_OFF: &str = "Analytics and benchmark uploads are disabled in this unofficial fork build.";
 const BENCH_NO_CLOSE: &str = "A benchmark is running: close its window to stop it, then close the launcher.";
 
 /// A page button of the left bar; the open page's has a gold edge and mark.
@@ -3226,44 +3197,20 @@ fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 impl App {
     fn home_page(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
-            ui.heading(theme::heading_text("News"));
+            ui.heading(theme::heading_text("Home"));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                let on = self.launcher_flag("News", true);
-                if on && !matches!(self.news_state, NewsState::Loading) && ui.small_button("Refresh").clicked() {
-                    self.fetch_news(ui.ctx());
-                }
-                let mut fetch = on;
-                if ui.checkbox(&mut fetch, RichText::new("Fetch news").small()).on_hover_text("Ask GitHub for TES4Forever's release notes when the launcher opens").changed() {
-                    self.set_launcher_key("News", if fetch { "1" } else { "0" });
-                    if fetch {
-                        self.fetch_news(ui.ctx());
-                    } else {
-                        self.news_state = NewsState::Off;
-                    }
-                }
-                let note = match &self.news_state {
-                    NewsState::Off => "news fetching is off".to_string(),
-                    NewsState::Loading => "fetching…".to_string(),
-                    NewsState::Shown(Source::Site) => format!("{} posts from {}", self.news.len(), news::SITE_HOST),
-                    NewsState::Shown(Source::Releases) => format!("{} releases from GitHub", self.news.len()),
-                    NewsState::Shown(Source::Cache) => "saved posts".to_string(),
-                    NewsState::Failed(_) => "offline: showing saved posts".to_string(),
-                };
-                let l = ui.label(RichText::new(note).small().color(theme::p().weak));
-                if let NewsState::Failed(e) = &self.news_state {
-                    l.on_hover_text(e);
-                }
+                ui.label(RichText::new("offline unofficial build").small().color(theme::p().weak));
             });
         });
         ui.add_space(4.0);
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            if self.news.is_empty() {
-                card(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.label(RichText::new("No news yet").size(20.0).color(theme::p().accent_text));
-                    ui.label("TES4Forever's release notes show here once the launcher has fetched them.");
-                });
-            }
+            card(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("TES4Forever Unofficial Build").size(20.0).color(theme::p().accent_text));
+                ui.label("TES4Forever Unofficial Build — news and analytics are disabled in this fork build.");
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("Version {} · {}", shown_version(version()), REPO)).small().color(theme::p().weak));
+            });
             for i in 0..self.news.len() {
                 let (post, img) = &self.news[i];
                 let (post, img) = (post.clone(), img.clone());
@@ -3448,7 +3395,7 @@ impl App {
         card(ui, |ui| {
             ui.set_width(ui.available_width());
             self.start_row(ui, ttw);
-            ui.checkbox(&mut self.ini.news, "Fetch news").on_hover_text("[Launcher] News. Ask GitHub for TES4Forever's release notes when the launcher opens.");
+            ui.label(RichText::new("News and analytics are disabled in this unofficial fork build.").small().color(theme::p().weak));
             ui.checkbox(&mut self.ini.close, "Close the launcher when the game starts").on_hover_text("[Launcher] CloseOnPlay.");
             self.exe_row(ui);
             let device = ini_get(&self.ini_text, "Controls", "Input Device").filter(|s| !s.is_empty()).unwrap_or_else(|| "not set".into());
@@ -9489,7 +9436,7 @@ impl App {
                             let pick = many.iter().find(|p| {
                                 p.0.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
                                     let n = n.to_ascii_lowercase();
-                                    n.contains("vegas") || n.contains("fallout")
+                                    n.contains("oblivion")
                                 })
                             }).unwrap_or(&many[0]);
                             self.game_edit = pick.0.display().to_string();
@@ -10639,7 +10586,7 @@ mod tests {
     fn the_ini_card_writes_only_what_changed() {
         let text = "; mine\n[Game]\nPath=F:\\FNV\n\n[Launcher]\nExe=D:\\gone\\tes4forever.exe\n\n[Settings]\nhud-colour=Amber\n";
         let was = IniForm::read(text);
-        assert_eq!(was, IniForm { start: crate::start::Fields::original(), exe: "D:\\gone\\tes4forever.exe".into(), news: true, close: false });
+        assert_eq!(was, IniForm { start: crate::start::Fields::original(), exe: "D:\\gone\\tes4forever.exe".into(), news: false, close: false });
         let no = |_: &str| false;
         let yes = |_: &str| true;
         // Nothing changed: nothing checked, the text as it was.
@@ -10663,7 +10610,7 @@ mod tests {
         // A file without a [Launcher] section gets one at the end.
         let bare = "[Game]\nPath=F:\\FNV\n";
         let was = IniForm::read(bare);
-        assert_eq!(IniForm { news: false, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=0\n");
+        assert_eq!(IniForm { news: true, ..was.clone() }.apply(&was, bare), "[Game]\nPath=F:\\FNV\n\n[Launcher]\nNews=1\n");
     }
 
     /// A size reads in bytes below 1 KB, then KB, MB and GB with one decimal.

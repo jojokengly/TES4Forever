@@ -17,14 +17,13 @@ use std::path::{Path, PathBuf};
 #[cfg(feature = "desktop")]
 use std::time::Duration;
 
-/// Whether this project has a news site ([`SITE`]): tes4-forever.com (TES4Forever #6). While
-/// it serves no `news.json`, the news are the release notes ([`select_posts`]).
-pub const HAS_SITE: bool = true;
+/// Unofficial fork build ([FORK-ONLY]): news site, upstream releases, and nightlies are disabled.
+pub const HAS_SITE: bool = false;
 /// The site's host name, as the launcher names it to the player.
 pub const SITE_HOST: &str = "tes4-forever.com";
 pub const SITE_NEWS: &str = "https://tes4-forever.com/news.json";
-/// This repository's releases: the news when there is no site, and the update check.
-pub const RELEASES: &str = "https://api.github.com/repos/LootJunkieAzza/TES4Forever/releases?per_page=10";
+/// This fork repository's releases URL (news fetching is disabled at runtime in this build).
+pub const RELEASES: &str = "https://api.github.com/repos/jojokengly/TES4Forever/releases?per_page=10";
 pub const SITE: &str = "https://tes4-forever.com";
 /// The news site's posts, or why there are none ([`HAS_SITE`]); `get` fetches a URL.
 pub fn site_news(get: impl FnOnce(&str) -> Result<String, String>) -> Result<String, String> {
@@ -201,20 +200,10 @@ pub enum Source {
     Cache,
 }
 
-/// The site's posts, else the releases, each with its image when it has one.
+/// Disabled in this unofficial fork build ([FORK-ONLY]): never contacts upstream or GitHub for news.
 #[cfg(feature = "desktop")]
 pub fn fetch() -> Result<(Vec<Post>, Source), String> {
-    let agent = agent();
-    let (mut posts, source) = select_posts(site_news(|u| get_text(&agent, u)), || release_list(&agent))?;
-    std::thread::scope(|s| {
-        for p in &mut posts {
-            if let Some(url) = p.image.clone().filter(|u| u.starts_with("https://")) {
-                let agent = &agent;
-                s.spawn(move || p.image_bytes = get_bytes(agent, &url));
-            }
-        }
-    });
-    Ok((posts, source))
+    Err("news fetching is disabled in this unofficial fork build".into())
 }
 
 /// Choose the news feed independently of the platform's HTTPS client.
@@ -436,13 +425,10 @@ pub fn is_newer(a: &str, b: &str) -> bool {
     cmp_versions(a, b) == std::cmp::Ordering::Greater
 }
 
-/// The newest release, when GitHub answers.
-/// From the release list, not `releases/latest`: that one leaves pre-releases out, and every
-/// NVForever release so far is one (it answers 404).
+/// Unofficial fork build ([FORK-ONLY]): news and upstream update polling are disabled.
 #[cfg(feature = "desktop")]
 pub fn fetch_latest() -> Result<Option<Latest>, String> {
-    let text = release_list(&agent())?;
-    Ok(newest(parse_release_list(&text)?))
+    Ok(None)
 }
 
 /// The nightly channel's newest build (docs/design/nightly-channel.md §7): the code-free
@@ -450,7 +436,8 @@ pub fn fetch_latest() -> Result<Option<Latest>, String> {
 /// pre-release there). One request, next to the news fetch.
 /// TES4Forever's nightlies are published to LootJunkieAzza/TES4Forever-Nightly by
 /// .github/workflows/nightly.yml; until the first one is there GitHub answers 404 (no nightly).
-pub const HAS_NIGHTLY: bool = true;
+/// Unofficial fork build ([FORK-ONLY]): never fetches upstream nightly releases.
+pub const HAS_NIGHTLY: bool = false;
 pub const NIGHTLY_LATEST: &str = "https://api.github.com/repos/LootJunkieAzza/TES4Forever-Nightly/releases/latest";
 /// What a nightly's tag starts with (`nightly-20261212.1`, .github/workflows/nightly.yml).
 pub const NIGHTLY_TAG: &str = "nightly-";

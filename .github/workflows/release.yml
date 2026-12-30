@@ -71,7 +71,7 @@ jobs:
         with:
           tag_name: ${{ env.TAG }}
           target_commitish: ${{ github.sha }}
-          name: TES4Forever ${{ env.TAG }}
+          name: TES4Forever Unofficial Build ${{ env.TAG }}
           body_path: ${{ runner.temp }}/notes.md
           prerelease: true
           files: dist/*
