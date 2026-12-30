@@ -1508,7 +1508,14 @@ pub(crate) fn mouse_look(
     kill_cam: Option<Res<crate::camera_hooks::KillCamState>>,
     assist: Option<Res<crate::aim_assist::AimAssistState>>,
     (talk, switches, mut mouse_guard, gyro, platform, touch_switch, controller_aim, ads): LookContext<'_, '_>,
-    (tweaks, mut smooth, without_focus, vanity, mut turned): (Option<Res<crate::tweaks::TweakSettings>>, Local<Vec2>, Option<Res<crate::split_screen::PlayerTwo>>, Option<Res<crate::vanity::Vanity>>, Option<ResMut<LookTurn>>),
+    (tweaks, mut smooth, without_focus, vanity, mut turned, scripted_motion): (
+        Option<Res<crate::tweaks::TweakSettings>>,
+        Local<Vec2>,
+        Option<Res<crate::split_screen::PlayerTwo>>,
+        Option<Res<crate::vanity::Vanity>>,
+        Option<ResMut<LookTurn>>,
+        Option<Res<crate::test_aid::ScriptedMouseMotion>>,
+    ),
 ) {
     // Nothing turned the view until the look below does (every early return included).
     if let Some(t) = turned.as_deref_mut() {
@@ -1516,12 +1523,13 @@ pub(crate) fn mouse_look(
     }
     if platform.as_deref().is_some_and(|gate| !gate.allows_actions()) { *smooth = Vec2::ZERO; return; }
     let dialogue = *state.get() == PlayState::Dialogue;
+    let allow_unfocused_look = without_focus.is_some() || scripted_motion.is_some_and(|m| m.0);
     // Android touch-look is available without an unsupported OS cursor lock.
     #[cfg(not(target_os = "ios"))]
-    let grabbed = cfg!(target_os = "android") || look_input_on(&cursor, without_focus.is_some());
+    let grabbed = cfg!(target_os = "android") || look_input_on(&cursor, allow_unfocused_look);
     // iPad: UIKit's pointer lock stands in for the cursor grab (IosMouseCapture).
     #[cfg(target_os = "ios")]
-    let grabbed = ios_capture.0 || without_focus.is_some();
+    let grabbed = ios_capture.0 || allow_unfocused_look;
     let playing = *state.get() == PlayState::Playing || look.is_some_and(|l| l.0);
     let mouse_delta = mouse_guard.filter(motion.delta, grabbed && playing, dialogue);
     // Discard the Smooth Camera remainder when a script locks looking: nothing should

@@ -412,13 +412,15 @@ pub fn real_input(rest: &str) -> Result<(RealInput, f32), String> {
         KeyCode::F1, KeyCode::F2, KeyCode::F3, KeyCode::F4, KeyCode::F5, KeyCode::F6, KeyCode::F7, KeyCode::F8, KeyCode::F9, KeyCode::F10, KeyCode::F11, KeyCode::F12,
     ];
     let input = match lower.as_str() {
-        "ctrl" => RealInput::Key(KeyCode::ControlLeft),
+        "ctrl" | "control" => RealInput::Key(KeyCode::ControlLeft),
         "shift" => RealInput::Key(KeyCode::ShiftLeft),
         "alt" => RealInput::Key(KeyCode::AltLeft),
         "space" => RealInput::Key(KeyCode::Space),
         "tab" => RealInput::Key(KeyCode::Tab),
-        "esc" => RealInput::Key(KeyCode::Escape),
+        "esc" | "escape" => RealInput::Key(KeyCode::Escape),
         "enter" => RealInput::Key(KeyCode::Enter),
+        "backspace" => RealInput::Key(KeyCode::Backspace),
+        "tilde" | "backquote" | "`" => RealInput::Key(KeyCode::Backquote),
         "up" => RealInput::Key(KeyCode::ArrowUp),
         "down" => RealInput::Key(KeyCode::ArrowDown),
         "left" => RealInput::Key(KeyCode::ArrowLeft),
@@ -426,8 +428,16 @@ pub fn real_input(rest: &str) -> Result<(RealInput, f32), String> {
         // [design] Names for the item-menu smoke scenarios' existing keyboard controls.
         "pageup" => RealInput::Key(KeyCode::PageUp),
         "pagedown" => RealInput::Key(KeyCode::PageDown),
-        "bracketleft" => RealInput::Key(KeyCode::BracketLeft),
-        "bracketright" => RealInput::Key(KeyCode::BracketRight),
+        "bracketleft" | "[" => RealInput::Key(KeyCode::BracketLeft),
+        "bracketright" | "]" => RealInput::Key(KeyCode::BracketRight),
+        "minus" | "-" => RealInput::Key(KeyCode::Minus),
+        "equal" | "=" => RealInput::Key(KeyCode::Equal),
+        "period" | "." => RealInput::Key(KeyCode::Period),
+        "comma" | "," => RealInput::Key(KeyCode::Comma),
+        "slash" | "/" => RealInput::Key(KeyCode::Slash),
+        "semicolon" | ";" => RealInput::Key(KeyCode::Semicolon),
+        "quote" | "'" => RealInput::Key(KeyCode::Quote),
+        "backslash" | "\\" => RealInput::Key(KeyCode::Backslash),
         "wheel-up" => RealInput::Wheel(1.0),
         "wheel-down" => RealInput::Wheel(-1.0),
         "mouse-left" => RealInput::Mouse(MouseButton::Left),
@@ -446,6 +456,404 @@ pub fn real_input(rest: &str) -> Result<(RealInput, f32), String> {
         },
     };
     Ok((input, hold))
+}
+
+/// True on frames where `NVF_PLAY_TEST_KEYS` injected a relative `mouse-move:<dx>:<dy>`
+/// delta so [`crate::player::mouse_look`] turns the view without grabbing the OS cursor.
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ScriptedMouseMotion(pub bool);
+
+/// Extended pure-input actions supported by `NVF_PLAY_TEST_KEYS` (both inline timed
+/// schedules and live appendable `@<path>` / `file:<path>` feeds, zero focus required).
+#[derive(Debug, Clone, PartialEq)]
+pub enum FeedAction {
+    KeyDown(KeyCode),
+    KeyUp(KeyCode),
+    KeyTap(KeyCode, f32),
+    TypeText(String),
+    MousePos(Vec2),
+    MouseNorm(Vec2),
+    MouseMove(Vec2),
+    MouseDown(MouseButton),
+    MouseUp(MouseButton),
+    MouseClick(MouseButton, f32),
+    Wheel(f32),
+    Screenshot(PathBuf),
+    Quit,
+}
+
+fn parse_mouse_button(s: &str) -> Result<MouseButton, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "left" | "mouse-left" => Ok(MouseButton::Left),
+        "right" | "mouse-right" => Ok(MouseButton::Right),
+        "middle" | "mouse-middle" => Ok(MouseButton::Middle),
+        other => Err(format!("unknown mouse button {other:?}")),
+    }
+}
+
+fn parse_vec2_pair(rest: &str) -> Result<Vec2, String> {
+    let (a, b) = rest.split_once(':').ok_or_else(|| format!("{rest:?}: expected <x>:<y>"))?;
+    let x: f32 = a.trim().parse().map_err(|_| format!("{rest:?}: bad x {a:?}"))?;
+    let y: f32 = b.trim().parse().map_err(|_| format!("{rest:?}: bad y {b:?}"))?;
+    Ok(Vec2::new(x, y))
+}
+
+/// Parse one pure-input command line or inline `NVF_PLAY_TEST_KEYS` action.
+pub fn parse_feed_action(raw: &str) -> Result<FeedAction, String> {
+    let s = raw.trim();
+    if s.eq_ignore_ascii_case("quit") {
+        return Ok(FeedAction::Quit);
+    }
+    if let Some(rest) = s.strip_prefix("type:") {
+        return Ok(FeedAction::TypeText(rest.to_string()));
+    }
+    if let Some(rest) = s.strip_prefix("screenshot:") {
+        let p = rest.trim();
+        if p.is_empty() {
+            return Err("screenshot: missing path".to_string());
+        }
+        return Ok(FeedAction::Screenshot(PathBuf::from(p)));
+    }
+    if let Some(rest) = s.strip_prefix("key-down:") {
+        return match real_input(rest)? {
+            (RealInput::Key(k), _) => Ok(FeedAction::KeyDown(k)),
+            _ => Err(format!("{s:?}: expected keyboard key")),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("key-up:") {
+        return match real_input(rest)? {
+            (RealInput::Key(k), _) => Ok(FeedAction::KeyUp(k)),
+            _ => Err(format!("{s:?}: expected keyboard key")),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("key:") {
+        return match real_input(rest)? {
+            (RealInput::Key(k), hold) => Ok(FeedAction::KeyTap(k, hold)),
+            _ => Err(format!("{s:?}: expected keyboard key")),
+        };
+    }
+    if let Some(rest) = s.strip_prefix("mouse-pos:") {
+        return Ok(FeedAction::MousePos(parse_vec2_pair(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("mouse-norm:") {
+        return Ok(FeedAction::MouseNorm(parse_vec2_pair(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("mouse-move:") {
+        return Ok(FeedAction::MouseMove(parse_vec2_pair(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("mouse-down:") {
+        return Ok(FeedAction::MouseDown(parse_mouse_button(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("mouse-up:") {
+        return Ok(FeedAction::MouseUp(parse_mouse_button(rest)?));
+    }
+    if let Some(rest) = s.strip_prefix("mouse-click:") {
+        let (btn, hold) = match rest.split_once(':') {
+            Some((b, h)) => (parse_mouse_button(b)?, h.trim().parse::<f32>().map_err(|_| format!("{s:?}: bad hold {h:?}"))?),
+            None => (parse_mouse_button(rest)?, 0.0),
+        };
+        return Ok(FeedAction::MouseClick(btn, hold));
+    }
+    if let Some(rest) = s.strip_prefix("wheel:") {
+        let dy: f32 = rest.trim().parse().map_err(|_| format!("{s:?}: bad wheel delta {rest:?}"))?;
+        return Ok(FeedAction::Wheel(dy));
+    }
+    match real_input(s)? {
+        (RealInput::Key(k), hold) => Ok(FeedAction::KeyTap(k, hold)),
+        (RealInput::Mouse(b), hold) => Ok(FeedAction::MouseClick(b, hold)),
+        (RealInput::Wheel(y), _) => Ok(FeedAction::Wheel(y)),
+        (RealInput::Pad(_), _) | (RealInput::Stick(_), _) => Err(format!("{s:?}: gamepad input is handled by RealPresses")),
+    }
+}
+
+fn key_logical_and_text(code: KeyCode) -> (bevy::input::keyboard::Key, Option<&'static str>) {
+    use bevy::input::keyboard::Key;
+    match code {
+        KeyCode::ControlLeft | KeyCode::ControlRight => (Key::Control, None),
+        KeyCode::ShiftLeft | KeyCode::ShiftRight => (Key::Shift, None),
+        KeyCode::AltLeft | KeyCode::AltRight => (Key::Alt, None),
+        KeyCode::Space => (Key::Space, Some(" ")),
+        KeyCode::Tab => (Key::Tab, Some("\t")),
+        KeyCode::Escape => (Key::Escape, Some("\u{1b}")),
+        KeyCode::Enter => (Key::Enter, Some("\r")),
+        KeyCode::Backspace => (Key::Backspace, Some("\u{8}")),
+        KeyCode::Backquote => (Key::Character("`".into()), Some("`")),
+        KeyCode::ArrowUp => (Key::ArrowUp, None),
+        KeyCode::ArrowDown => (Key::ArrowDown, None),
+        KeyCode::ArrowLeft => (Key::ArrowLeft, None),
+        KeyCode::ArrowRight => (Key::ArrowRight, None),
+        KeyCode::PageUp => (Key::PageUp, None),
+        KeyCode::PageDown => (Key::PageDown, None),
+        KeyCode::BracketLeft => (Key::Character("[".into()), Some("[")),
+        KeyCode::BracketRight => (Key::Character("]".into()), Some("]")),
+        KeyCode::Minus => (Key::Character("-".into()), Some("-")),
+        KeyCode::Equal => (Key::Character("=".into()), Some("=")),
+        KeyCode::Period => (Key::Character(".".into()), Some(".")),
+        KeyCode::Comma => (Key::Character(",".into()), Some(",")),
+        KeyCode::Slash => (Key::Character("/".into()), Some("/")),
+        KeyCode::Semicolon => (Key::Character(";".into()), Some(";")),
+        KeyCode::Quote => (Key::Character("'".into()), Some("'")),
+        KeyCode::Backslash => (Key::Character("\\".into()), Some("\\")),
+        KeyCode::F1 => (Key::F1, None),
+        KeyCode::F2 => (Key::F2, None),
+        KeyCode::F3 => (Key::F3, None),
+        KeyCode::F4 => (Key::F4, None),
+        KeyCode::F5 => (Key::F5, None),
+        KeyCode::F6 => (Key::F6, None),
+        KeyCode::F7 => (Key::F7, None),
+        KeyCode::F8 => (Key::F8, None),
+        KeyCode::F9 => (Key::F9, None),
+        KeyCode::F10 => (Key::F10, None),
+        KeyCode::F11 => (Key::F11, None),
+        KeyCode::F12 => (Key::F12, None),
+        KeyCode::KeyA => (Key::Character("a".into()), Some("a")),
+        KeyCode::KeyB => (Key::Character("b".into()), Some("b")),
+        KeyCode::KeyC => (Key::Character("c".into()), Some("c")),
+        KeyCode::KeyD => (Key::Character("d".into()), Some("d")),
+        KeyCode::KeyE => (Key::Character("e".into()), Some("e")),
+        KeyCode::KeyF => (Key::Character("f".into()), Some("f")),
+        KeyCode::KeyG => (Key::Character("g".into()), Some("g")),
+        KeyCode::KeyH => (Key::Character("h".into()), Some("h")),
+        KeyCode::KeyI => (Key::Character("i".into()), Some("i")),
+        KeyCode::KeyJ => (Key::Character("j".into()), Some("j")),
+        KeyCode::KeyK => (Key::Character("k".into()), Some("k")),
+        KeyCode::KeyL => (Key::Character("l".into()), Some("l")),
+        KeyCode::KeyM => (Key::Character("m".into()), Some("m")),
+        KeyCode::KeyN => (Key::Character("n".into()), Some("n")),
+        KeyCode::KeyO => (Key::Character("o".into()), Some("o")),
+        KeyCode::KeyP => (Key::Character("p".into()), Some("p")),
+        KeyCode::KeyQ => (Key::Character("q".into()), Some("q")),
+        KeyCode::KeyR => (Key::Character("r".into()), Some("r")),
+        KeyCode::KeyS => (Key::Character("s".into()), Some("s")),
+        KeyCode::KeyT => (Key::Character("t".into()), Some("t")),
+        KeyCode::KeyU => (Key::Character("u".into()), Some("u")),
+        KeyCode::KeyV => (Key::Character("v".into()), Some("v")),
+        KeyCode::KeyW => (Key::Character("w".into()), Some("w")),
+        KeyCode::KeyX => (Key::Character("x".into()), Some("x")),
+        KeyCode::KeyY => (Key::Character("y".into()), Some("y")),
+        KeyCode::KeyZ => (Key::Character("z".into()), Some("z")),
+        KeyCode::Digit0 => (Key::Character("0".into()), Some("0")),
+        KeyCode::Digit1 => (Key::Character("1".into()), Some("1")),
+        KeyCode::Digit2 => (Key::Character("2".into()), Some("2")),
+        KeyCode::Digit3 => (Key::Character("3".into()), Some("3")),
+        KeyCode::Digit4 => (Key::Character("4".into()), Some("4")),
+        KeyCode::Digit5 => (Key::Character("5".into()), Some("5")),
+        KeyCode::Digit6 => (Key::Character("6".into()), Some("6")),
+        KeyCode::Digit7 => (Key::Character("7".into()), Some("7")),
+        KeyCode::Digit8 => (Key::Character("8".into()), Some("8")),
+        KeyCode::Digit9 => (Key::Character("9".into()), Some("9")),
+        _ => (Key::Unidentified(bevy::input::keyboard::NativeKey::Unidentified), None),
+    }
+}
+
+fn keyboard_msg(code: KeyCode, state: bevy::input::ButtonState, window: Entity) -> bevy::input::keyboard::KeyboardInput {
+    let (logical_key, text) = key_logical_and_text(code);
+    bevy::input::keyboard::KeyboardInput {
+        key_code: code,
+        logical_key,
+        state,
+        text: (state == bevy::input::ButtonState::Pressed).then_some(text).flatten().map(Into::into),
+        repeat: false,
+        window,
+    }
+}
+
+fn typed_char_msg(ch: char, window: Entity) -> bevy::input::keyboard::KeyboardInput {
+    use bevy::input::keyboard::{Key, KeyboardInput, NativeKeyCode};
+    let t = ch.to_string();
+    match ch {
+        ' ' => KeyboardInput { key_code: KeyCode::Space, logical_key: Key::Space, state: bevy::input::ButtonState::Pressed, text: Some(" ".into()), repeat: false, window },
+        '\n' | '\r' => KeyboardInput { key_code: KeyCode::Enter, logical_key: Key::Enter, state: bevy::input::ButtonState::Pressed, text: Some("\r".into()), repeat: false, window },
+        _ => {
+            let code = match real_input(&t) {
+                Ok((RealInput::Key(k), _)) => k,
+                _ => KeyCode::Unidentified(NativeKeyCode::Unidentified),
+            };
+            KeyboardInput {
+                key_code: code,
+                logical_key: Key::Character(t.as_str().into()),
+                state: bevy::input::ButtonState::Pressed,
+                text: Some(t.as_str().into()),
+                repeat: false,
+                window,
+            }
+        }
+    }
+}
+
+/// Live appendable file and/or timed pure-input feed driven by `NVF_PLAY_TEST_KEYS`,
+/// injecting real Bevy window input messages before `bevy::input::InputSystems` so every
+/// keyboard, console, mouse-look, and UI-picking consumer works with zero OS focus.
+#[derive(Resource, Default)]
+pub(crate) struct RealInputFeed {
+    file: Option<PathBuf>,
+    byte_offset: u64,
+    timed_due: Vec<(f32, FeedAction)>,
+    pending_key_releases: Vec<(f32, bevy::input::keyboard::KeyboardInput)>,
+    pending_mouse_releases: Vec<(f32, MouseButton)>,
+    last_cursor: Option<Vec2>,
+}
+
+impl RealInputFeed {
+    pub(crate) fn from_file(path: PathBuf) -> Self {
+        Self { file: Some(path), ..Default::default() }
+    }
+
+    pub(crate) fn from_timed(timed_due: Vec<(f32, FeedAction)>) -> Self {
+        Self { timed_due, ..Default::default() }
+    }
+
+    /// Read any complete new lines appended to `self.file` since `self.byte_offset`.
+    fn poll_file_actions(&mut self) -> Vec<FeedAction> {
+        let Some(path) = self.file.as_ref() else { return Vec::new() };
+        let Ok(bytes) = std::fs::read(path) else { return Vec::new() };
+        let start = self.byte_offset as usize;
+        if bytes.len() <= start {
+            return Vec::new();
+        }
+        let slice = &bytes[start..];
+        let Some(last_nl) = slice.iter().rposition(|&b| b == b'\n') else {
+            return Vec::new();
+        };
+        let chunk = &slice[..=last_nl];
+        self.byte_offset += chunk.len() as u64;
+        let text = String::from_utf8_lossy(chunk);
+        let mut out = Vec::new();
+        for raw_line in text.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            match parse_feed_action(line) {
+                Ok(act) => out.push(act),
+                Err(e) => warn!("NVF_PLAY_TEST_KEYS feed line {line:?}: {e}"),
+            }
+        }
+        out
+    }
+}
+
+/// Inject pure Bevy input messages from [`RealInputFeed`] before `bevy::input::InputSystems`
+/// and `bevy::picking::PickingSystems::Input` (zero focus stealing).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn feed_real_input(
+    time: crate::pause::AidTime,
+    real_time: Res<Time>,
+    mut feed: ResMut<RealInputFeed>,
+    mut scripted_motion: ResMut<ScriptedMouseMotion>,
+    mut windows: Query<(Entity, &mut bevy::window::Window), With<bevy::window::PrimaryWindow>>,
+    mut kb_out: MessageWriter<bevy::input::keyboard::KeyboardInput>,
+    mut mb_out: MessageWriter<bevy::input::mouse::MouseButtonInput>,
+    mut cursor_out: MessageWriter<bevy::window::CursorMoved>,
+    mut motion_out: MessageWriter<bevy::input::mouse::MouseMotion>,
+    mut wheel_out: MessageWriter<bevy::input::mouse::MouseWheel>,
+    mut exit_out: MessageWriter<bevy::app::AppExit>,
+    mut commands: Commands,
+) {
+    use bevy::input::ButtonState;
+    scripted_motion.0 = false;
+    let now_real = real_time.elapsed_secs();
+
+    // Release any taps/typed keys whose hold time elapsed.
+    feed.pending_key_releases.retain(|(until, msg)| {
+        if now_real < *until {
+            return true;
+        }
+        kb_out.write(msg.clone());
+        false
+    });
+    let (win_entity, win_size) = windows
+        .single()
+        .map(|(e, w)| (e, Vec2::new(w.width(), w.height())))
+        .unwrap_or((Entity::PLACEHOLDER, Vec2::new(1280.0, 720.0)));
+    feed.pending_mouse_releases.retain(|&(until, button)| {
+        if now_real < until {
+            return true;
+        }
+        mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
+        false
+    });
+
+    let mut actions = feed.poll_file_actions();
+    if let Some(world_now) = time.world_secs() {
+        actions.extend(take_due(&mut feed.timed_due, world_now));
+    }
+
+    for action in actions {
+        match action {
+            FeedAction::KeyDown(k) => {
+                kb_out.write(keyboard_msg(k, ButtonState::Pressed, win_entity));
+            }
+            FeedAction::KeyUp(k) => {
+                kb_out.write(keyboard_msg(k, ButtonState::Released, win_entity));
+            }
+            FeedAction::KeyTap(k, hold) => {
+                let down = keyboard_msg(k, ButtonState::Pressed, win_entity);
+                let up = bevy::input::keyboard::KeyboardInput { state: ButtonState::Released, text: None, ..down.clone() };
+                kb_out.write(down);
+                feed.pending_key_releases.push((now_real + hold.max(1e-4), up));
+            }
+            FeedAction::TypeText(text) => {
+                for ch in text.chars() {
+                    let down = typed_char_msg(ch, win_entity);
+                    let up = bevy::input::keyboard::KeyboardInput { state: ButtonState::Released, text: None, ..down.clone() };
+                    kb_out.write(down);
+                    feed.pending_key_releases.push((now_real + 1e-4, up));
+                }
+            }
+            FeedAction::MousePos(pos) => {
+                let delta = feed.last_cursor.map(|p| pos - p);
+                feed.last_cursor = Some(pos);
+                if let Ok((_, mut w)) = windows.single_mut() {
+                    w.set_cursor_position(Some(pos));
+                }
+                cursor_out.write(bevy::window::CursorMoved { window: win_entity, position: pos, delta });
+            }
+            FeedAction::MouseNorm(norm) => {
+                let pos = Vec2::new(norm.x.clamp(0.0, 1.0) * win_size.x, norm.y.clamp(0.0, 1.0) * win_size.y);
+                let delta = feed.last_cursor.map(|p| pos - p);
+                feed.last_cursor = Some(pos);
+                if let Ok((_, mut w)) = windows.single_mut() {
+                    w.set_cursor_position(Some(pos));
+                }
+                cursor_out.write(bevy::window::CursorMoved { window: win_entity, position: pos, delta });
+            }
+            FeedAction::MouseMove(delta) => {
+                scripted_motion.0 = true;
+                motion_out.write(bevy::input::mouse::MouseMotion { delta });
+            }
+            FeedAction::MouseDown(button) => {
+                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
+            }
+            FeedAction::MouseUp(button) => {
+                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
+            }
+            FeedAction::MouseClick(button, hold) => {
+                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
+                feed.pending_mouse_releases.push((now_real + hold.max(1e-4), button));
+            }
+            FeedAction::Wheel(y) => {
+                wheel_out.write(bevy::input::mouse::MouseWheel {
+                    unit: bevy::input::mouse::MouseScrollUnit::Line,
+                    x: 0.0,
+                    y,
+                    window: win_entity,
+                    phase: bevy::input::touch::TouchPhase::Moved,
+                });
+            }
+            FeedAction::Screenshot(path) => {
+                if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                info!("test aid: feed screenshot {}", path.display());
+                commands.spawn(Screenshot::primary_window()).observe(save_to_disk(path));
+            }
+            FeedAction::Quit => {
+                info!("test aid: feed quit");
+                exit_out.write(bevy::app::AppExit::Success);
+            }
+        }
+    }
 }
 
 /// `NVF_PLAY_TEST_KEYS`: what is still to press, and what is down until when.
@@ -1027,13 +1435,62 @@ pub(crate) fn setup(app: &mut App) {
     }
     let var = |name: &str| std::env::var(name).ok();
     if let Some(v) = var("NVF_PLAY_TEST_KEYS") {
-        match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| real_input(r).map(|k| (s, k))).collect::<Result<Vec<_>, _>>()) {
-            Ok(due) => {
-                let pad = due.iter().any(|(_, (i, _))| matches!(i, RealInput::Pad(_) | RealInput::Stick(_))).then(|| app.world_mut().spawn((Gamepad::default(), Name::new("Scripted controller"))).id());
-                app.insert_resource(RealPresses { due, down: Vec::new(), pad })
-                    .add_systems(PreUpdate, real_presses.after(bevy::input::InputSystems).before(crate::pad::device::automatic).before(crate::pad::menu_keys).before(crate::pad::update_stick_buttons).before(bevy::ui::UiSystems::Focus));
+        let trimmed = v.trim();
+        let file_path = trimmed.strip_prefix('@').or_else(|| trimmed.strip_prefix("file:"));
+        if let Some(path) = file_path {
+            let p = PathBuf::from(path.trim());
+            info!("test aid: NVF_PLAY_TEST_KEYS reading live input feed from {}", p.display());
+            app.init_resource::<ScriptedMouseMotion>()
+                .insert_resource(RealInputFeed::from_file(p))
+                .add_systems(
+                    PreUpdate,
+                    feed_real_input
+                        .before(bevy::input::InputSystems)
+                        .before(bevy::picking::PickingSystems::Input),
+                );
+        } else {
+            match timed(trimmed) {
+                Ok(items) => {
+                    let mut due_presses = Vec::new();
+                    let mut due_feed = Vec::new();
+                    for (s, r) in items {
+                        if let Ok(k) = real_input(r) {
+                            due_presses.push((s, k));
+                        } else if let Ok(act) = parse_feed_action(r) {
+                            due_feed.push((s, act));
+                        } else {
+                            warn!("NVF_PLAY_TEST_KEYS: bad item {r:?}");
+                        }
+                    }
+                    if !due_presses.is_empty() {
+                        let pad = due_presses
+                            .iter()
+                            .any(|(_, (i, _))| matches!(i, RealInput::Pad(_) | RealInput::Stick(_)))
+                            .then(|| app.world_mut().spawn((Gamepad::default(), Name::new("Scripted controller"))).id());
+                        app.insert_resource(RealPresses { due: due_presses, down: Vec::new(), pad })
+                            .add_systems(
+                                PreUpdate,
+                                real_presses
+                                    .after(bevy::input::InputSystems)
+                                    .before(crate::pad::device::automatic)
+                                    .before(crate::pad::menu_keys)
+                                    .before(crate::pad::update_stick_buttons)
+                                    .before(bevy::ui::UiSystems::Focus),
+                            );
+                    }
+                    if !due_feed.is_empty() {
+                        app.init_resource::<ScriptedMouseMotion>()
+                            .insert_resource(RealInputFeed::from_timed(due_feed))
+                            .add_systems(
+                                PreUpdate,
+                                feed_real_input
+                                    .before(bevy::input::InputSystems)
+                                    .before(bevy::picking::PickingSystems::Input),
+                            );
+                    }
+                }
+                Err(e) => warn!("NVF_PLAY_TEST_KEYS: {e}"),
             }
-            Err(e) => warn!("NVF_PLAY_TEST_KEYS: {e}"),
         }
     }
     let mut aids = Aids::default();
@@ -1608,7 +2065,95 @@ mod tests {
         assert_eq!(real_input("e"), Ok((RealInput::Key(KeyCode::KeyE), 0.0)));
         assert_eq!(real_input("pad-X:0.2"), Ok((RealInput::Pad(GamepadButton::West), 0.2)));
         assert_eq!(real_input("pad-A"), Ok((RealInput::Pad(GamepadButton::South), 0.0)));
+        assert_eq!(real_input("tilde"), Ok((RealInput::Key(KeyCode::Backquote), 0.0)));
+        assert_eq!(real_input("backspace"), Ok((RealInput::Key(KeyCode::Backspace), 0.0)));
         assert!(real_input("pad-unknown").is_err());
+    }
+
+    #[test]
+    fn feed_action_parses_keys_text_pointer_motion_and_screenshot() {
+        assert_eq!(parse_feed_action("key-down:tilde"), Ok(FeedAction::KeyDown(KeyCode::Backquote)));
+        assert_eq!(parse_feed_action("key-up:Escape"), Ok(FeedAction::KeyUp(KeyCode::Escape)));
+        assert_eq!(parse_feed_action("key:w:0.25"), Ok(FeedAction::KeyTap(KeyCode::KeyW, 0.25)));
+        assert_eq!(parse_feed_action("type:coc ICMarketDistrict01"), Ok(FeedAction::TypeText("coc ICMarketDistrict01".to_string())));
+        assert_eq!(parse_feed_action("mouse-pos:640:360"), Ok(FeedAction::MousePos(Vec2::new(640.0, 360.0))));
+        assert_eq!(parse_feed_action("mouse-norm:0.5:0.25"), Ok(FeedAction::MouseNorm(Vec2::new(0.5, 0.25))));
+        assert_eq!(parse_feed_action("mouse-move:0:480"), Ok(FeedAction::MouseMove(Vec2::new(0.0, 480.0))));
+        assert_eq!(parse_feed_action("mouse-down:left"), Ok(FeedAction::MouseDown(MouseButton::Left)));
+        assert_eq!(parse_feed_action("mouse-up:right"), Ok(FeedAction::MouseUp(MouseButton::Right)));
+        assert_eq!(parse_feed_action("mouse-click:left:0.1"), Ok(FeedAction::MouseClick(MouseButton::Left, 0.1)));
+        assert_eq!(parse_feed_action("wheel:-2"), Ok(FeedAction::Wheel(-2.0)));
+        assert_eq!(parse_feed_action("screenshot:C:/tmp/shot.png"), Ok(FeedAction::Screenshot(PathBuf::from("C:/tmp/shot.png"))));
+        assert_eq!(parse_feed_action("quit"), Ok(FeedAction::Quit));
+    }
+
+    #[test]
+    fn live_feed_file_drives_bevy_input_cursor_motion_and_typing_without_focus() {
+        use bevy::input::keyboard::KeyboardInput;
+        use bevy::input::mouse::AccumulatedMouseMotion;
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_test_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, "# comment\nkey-down:w\nmouse-pos:320:180\nmouse-down:left\nmouse-move:12:-34\ntype:Hi\n").unwrap();
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        let win = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+
+        app.update();
+
+        let keys = app.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys.pressed(KeyCode::KeyW), "key-down:w updates ButtonInput<KeyCode>");
+        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down:left updates ButtonInput<MouseButton>");
+        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(320.0, 180.0)), "mouse-pos updates Window cursor_position");
+        assert_eq!(app.world().resource::<AccumulatedMouseMotion>().delta, Vec2::new(12.0, -34.0), "mouse-move updates AccumulatedMouseMotion");
+        assert!(app.world().resource::<ScriptedMouseMotion>().0, "ScriptedMouseMotion is true on mouse-move frame");
+
+        let kb_texts: Vec<String> = app
+            .world()
+            .resource::<Messages<KeyboardInput>>()
+            .iter_current_update_messages()
+            .filter_map(|e| e.text.as_ref().map(|t| t.to_string()))
+            .collect();
+        assert!(kb_texts.contains(&"H".to_string()) && kb_texts.contains(&"i".to_string()), "type:Hi emits exact-case KeyboardInput text: {kb_texts:?}");
+
+        let moved: Vec<Vec2> = app
+            .world()
+            .resource::<Messages<CursorMoved>>()
+            .iter_current_update_messages()
+            .map(|e| e.position)
+            .collect();
+        assert_eq!(moved, vec![Vec2::new(320.0, 180.0)]);
+
+        // Partial line without newline is ignored until completed; release commands take effect next frame.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&tmp).unwrap();
+            write!(f, "key-up:w\nmouse-up:left\nkey-down:e").unwrap();
+        }
+        app.world_mut().resource_mut::<Time>().advance_by(std::time::Duration::from_millis(20));
+        app.update();
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW));
+        assert!(!app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left));
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyE), "partial line without trailing newline must wait");
+        assert!(!app.world().resource::<ScriptedMouseMotion>().0, "ScriptedMouseMotion resets to false on non-motion frames");
+
+        // Completing the newline delivers key-down:e on the next frame.
+        {
+            use std::io::Write;
+            let mut f = std::fs::OpenOptions::new().append(true).open(&tmp).unwrap();
+            writeln!(f).unwrap();
+        }
+        app.update();
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyE));
+        let _ = std::fs::remove_file(&tmp);
     }
 
     /// An unattended run leaves out the desktop's input: a key held down and a mouse button
