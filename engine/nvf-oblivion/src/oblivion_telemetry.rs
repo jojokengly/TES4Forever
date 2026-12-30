@@ -29,7 +29,7 @@ static START_TIME: OnceLock<Instant> = OnceLock::new();
 static WRITER: OnceLock<Mutex<Option<BufWriter<File>>>> = OnceLock::new();
 static PCM_TAP_DIR: OnceLock<Mutex<Option<PathBuf>>> = OnceLock::new();
 static PCM_TAP_SEQ: AtomicU64 = AtomicU64::new(0);
-type PcmLineKey = (u32, u32, String);
+type PcmLineKey = (u32, u32, String, u64);
 type PcmByLineMap = HashMap<PcmLineKey, PcmStats>;
 
 static LAST_PCM_BY_LINE: OnceLock<Mutex<PcmByLineMap>> = OnceLock::new();
@@ -47,21 +47,32 @@ pub fn rms_to_dbfs(rms: f32) -> f32 {
     }
 }
 
-fn record_pcm_for_line(speaker: fnv_sim::FormId, info: fnv_sim::FormId, path: &str, stats: PcmStats) {
+fn record_pcm_for_line(
+    speaker: fnv_sim::FormId,
+    info: fnv_sim::FormId,
+    path: &str,
+    started_at: f64,
+    stats: PcmStats,
+) {
     if let Ok(mut map) = last_pcm_cell().lock() {
         if map.len() >= 64 {
             map.clear();
         }
-        map.insert((speaker.0, info.0, path.to_ascii_lowercase()), stats);
+        map.insert((speaker.0, info.0, path.to_ascii_lowercase(), started_at.to_bits()), stats);
     }
 }
 
-fn lookup_pcm_for_line(speaker: fnv_sim::FormId, info: fnv_sim::FormId, path: Option<&str>) -> Option<PcmStats> {
+fn lookup_pcm_for_line(
+    speaker: fnv_sim::FormId,
+    info: fnv_sim::FormId,
+    path: Option<&str>,
+    started_at: f64,
+) -> Option<PcmStats> {
     let path = path?;
     last_pcm_cell()
         .lock()
         .ok()?
-        .get(&(speaker.0, info.0, path.to_ascii_lowercase()))
+        .get(&(speaker.0, info.0, path.to_ascii_lowercase(), started_at.to_bits()))
         .copied()
 }
 
@@ -292,12 +303,13 @@ pub fn write_pcm_wav_file(
 }
 
 /// Hook #3 callback wired into `nvf_play::voice::set_voice_pcm_tap`:
-/// attributes decoded PCM strictly to `(speaker, info, path)`, caches stats for
-/// atomic speaker+lip attribution, writes optional WAV tap, and emits `voice_pcm_tap`.
+/// attributes decoded PCM strictly to `(speaker, info, path, started_at)`, caches stats for
+/// exact-instance speaker+lip attribution, writes optional WAV tap, and emits `voice_pcm_tap`.
 pub fn on_voice_pcm_decoded_for_speaker(
     speaker: fnv_sim::FormId,
     info: fnv_sim::FormId,
     path: &str,
+    started_at: f64,
     sample_rate: u32,
     channels: u16,
     samples: &[f32],
@@ -309,7 +321,7 @@ pub fn on_voice_pcm_decoded_for_speaker(
     }
     let stats = compute_pcm_stats(samples, sample_rate, channels);
     if speaker.0 != 0 {
-        record_pcm_for_line(speaker, info, path, stats);
+        record_pcm_for_line(speaker, info, path, started_at, stats);
     }
     let wav_name = tap_dir.and_then(|dir| {
         let seq = PCM_TAP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -349,7 +361,7 @@ pub fn on_voice_pcm_decoded_for_speaker(
 
 /// Legacy unattributed entry point kept for existing PCM-tap unit tests.
 pub fn on_voice_pcm_decoded(path: &str, sample_rate: u32, channels: u16, samples: &[f32]) {
-    on_voice_pcm_decoded_for_speaker(fnv_sim::FormId(0), fnv_sim::FormId(0), path, sample_rate, channels, samples);
+    on_voice_pcm_decoded_for_speaker(fnv_sim::FormId(0), fnv_sim::FormId(0), path, 0.0, sample_rate, channels, samples);
 }
 
 /// Emit Hook #1 (`screen_state`) from title/pause/menu observers.
@@ -842,7 +854,7 @@ fn observe_racemenu_and_audio(
 
     // Emit atomic, speaker-bound `dialogue_voice_sample` events linking each active `Spoken`
     // response strictly to its own speaker EDID, exact-playback lip entry (`sound_path` +
-    // `started_at`), and `(speaker, info, path)` PCM.
+    // `started_at`), and exact-playback `(speaker, info, path, started_at)` PCM.
     if let (Some(voice_ref), Some(pw)) = (voice.as_deref(), play_world.as_deref()) {
         let mut active_ids = Vec::new();
         for sp in voice_ref.spoken() {
@@ -852,7 +864,7 @@ fn observe_racemenu_and_audio(
                 sp.path,
                 sp.started_at,
             );
-            let pcm = lookup_pcm_for_line(sp.speaker, sp.info, sp.path);
+            let pcm = lookup_pcm_for_line(sp.speaker, sp.info, sp.path, sp.started_at);
             let sig = VoiceSampleSig::new(sp.info, sp.response, sp.path, sp.started_at, lip_active, pcm.is_some());
             if last_voice_samples.get(&sp.speaker.0) != Some(&sig) {
                 last_voice_samples.insert(sp.speaker.0, sig);
@@ -1232,20 +1244,21 @@ mod tests {
         );
         assert_eq!(dialogue_speaker_fields(&lo, None, None), (String::new(), String::new()));
 
-        // Verify rms_to_dbfs and atomic speaker+line PCM attribution without cross-speaker leakage.
+        // Verify rms_to_dbfs and exact-playback speaker+line PCM attribution without
+        // cross-speaker leakage or stale PCM surviving a silent/failed restart.
         assert!((rms_to_dbfs(0.125) - (-18.0618)).abs() < 0.01);
         assert_eq!(rms_to_dbfs(0.0), -120.0);
         let sp_a = fnv_sim::FormId(0x0000_5500);
         let sp_b = fnv_sim::FormId(0x0000_5502);
         let info_a = fnv_sim::FormId(0x0000_7700);
         let stats_b = compute_pcm_stats(&[0.25, -0.25, 0.25, -0.25], 48_000, 1);
-        record_pcm_for_line(sp_b, info_a, "voice/other.mp3", stats_b);
+        record_pcm_for_line(sp_b, info_a, "voice/other.mp3", 10.0, stats_b);
         assert!(
-            lookup_pcm_for_line(sp_a, info_a, Some("voice/other.mp3")).is_none(),
+            lookup_pcm_for_line(sp_a, info_a, Some("voice/other.mp3"), 10.0).is_none(),
             "another speaker's PCM must never attach to speaker A"
         );
         let stats_a = compute_pcm_stats(&[0.125, -0.125, 0.125, -0.125], 48_000, 1);
-        record_pcm_for_line(sp_a, info_a, "voice/line_a.mp3", stats_a);
+        record_pcm_for_line(sp_a, info_a, "voice/line_a.mp3", 10.0, stats_a);
         let payload_a = build_dialogue_voice_sample(
             &lo,
             sp_a,
@@ -1255,12 +1268,34 @@ mod tests {
             Some("voice/line_a.mp3"),
             10.0,
             true,
-            lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3")),
+            lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3"), 10.0),
         );
         assert_eq!(payload_a["dialogue_speaker_edid"], "SynthSpeaker");
         assert_eq!(payload_a["response_index"], 0);
         assert_eq!(payload_a["lip_sync_active_fraction"], 1.0);
         assert!((payload_a["pcm_rms_dbfs"].as_f64().unwrap() - (-18.0618)).abs() < 0.02);
+
+        // Same-speaker, same-INFO, same-path restart at a new `started_at` without a new
+        // decode must NOT inherit cached PCM from the earlier successful decode.
+        let silent_restart_pcm = lookup_pcm_for_line(sp_a, info_a, Some("voice/line_a.mp3"), 15.0);
+        assert!(
+            silent_restart_pcm.is_none(),
+            "silent/failed restart must not inherit cached PCM from an earlier playback instance"
+        );
+        let payload_silent_restart = build_dialogue_voice_sample(
+            &lo,
+            sp_a,
+            Some(fnv_sim::FormId(0x0000_2200)),
+            info_a,
+            0,
+            Some("voice/line_a.mp3"),
+            15.0,
+            false,
+            silent_restart_pcm,
+        );
+        assert!(payload_silent_restart.get("pcm_rms_dbfs").is_none());
+        assert!(payload_silent_restart.get("rms").is_none());
+        assert!(payload_silent_restart.get("clip_duration_secs").is_none());
 
         // Consecutive responses sharing the SAME INFO without an intervening idle frame
         // must produce distinct deduplication signatures, and an active lip entry from
