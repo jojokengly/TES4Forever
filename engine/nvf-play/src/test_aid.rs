@@ -1068,6 +1068,7 @@ where
 }
 
 /// String-slice convenience wrapper around [`live_keys_feed_only_os`].
+#[cfg(test)]
 pub fn live_keys_feed_only_in<'a>(vars: impl IntoIterator<Item = (&'a str, &'a str)>) -> bool {
     live_keys_feed_only_os(vars)
 }
