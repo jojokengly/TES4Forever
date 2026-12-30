@@ -150,18 +150,18 @@ pub fn skill_description(skill: OblivionSkill) -> String {
 // Attribute descriptions (winning GMST strings)
 // ---------------------------------------------------------------------------
 
-/// Candidate GMST editor ids for an attribute's description paragraph, in lookup order.
+/// Candidate GMST editor ids for an attribute's description paragraph, in lookup order\n/// (both families exist in the TES4 GMST master table).
 /// The attribute is identified by enum variant, never by its display label.
 fn attribute_description_keys(attr: OblivionAttribute) -> [&'static str; 2] {
     match attr {
-        OblivionAttribute::Strength => ["sStrengthDescription", "sStrengthDesc"],
-        OblivionAttribute::Intelligence => ["sIntelligenceDescription", "sIntelligenceDesc"],
-        OblivionAttribute::Willpower => ["sWillpowerDescription", "sWillpowerDesc"],
-        OblivionAttribute::Agility => ["sAgilityDescription", "sAgilityDesc"],
-        OblivionAttribute::Speed => ["sSpeedDescription", "sSpeedDesc"],
-        OblivionAttribute::Endurance => ["sEnduranceDescription", "sEnduranceDesc"],
-        OblivionAttribute::Personality => ["sPersonalityDescription", "sPersonalityDesc"],
-        OblivionAttribute::Luck => ["sLuckDescription", "sLuckDesc"],
+        OblivionAttribute::Strength => ["sStrengthDescription", "sAttributeDescStrength"],
+        OblivionAttribute::Intelligence => ["sIntelligenceDescription", "sAttributeDescIntelligence"],
+        OblivionAttribute::Willpower => ["sWillpowerDescription", "sAttributeDescWillpower"],
+        OblivionAttribute::Agility => ["sAgilityDescription", "sAttributeDescAgility"],
+        OblivionAttribute::Speed => ["sSpeedDescription", "sAttributeDescSpeed"],
+        OblivionAttribute::Endurance => ["sEnduranceDescription", "sAttributeDescEndurance"],
+        OblivionAttribute::Personality => ["sPersonalityDescription", "sAttributeDescPersonality"],
+        OblivionAttribute::Luck => ["sLuckDescription", "sAttributeDescLuck"],
     }
 }
 
