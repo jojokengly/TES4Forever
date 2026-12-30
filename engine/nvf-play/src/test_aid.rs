@@ -2237,14 +2237,6 @@ mod tests {
         assert_eq!(app.world().resource::<AccumulatedMouseMotion>().delta, Vec2::new(12.0, -34.0), "mouse-move updates AccumulatedMouseMotion");
         assert!(app.world().resource::<ScriptedMouseMotion>().0, "ScriptedMouseMotion is true on mouse-move frame");
 
-        let kb_texts: Vec<String> = app
-            .world()
-            .resource::<Messages<KeyboardInput>>()
-            .iter_current_update_messages()
-            .filter_map(|e| e.text.as_ref().map(|t| t.to_string()))
-            .collect();
-        assert!(kb_texts.contains(&"H".to_string()) && kb_texts.contains(&"i".to_string()), "type:Hi emits exact-case KeyboardInput text: {kb_texts:?}");
-
         let moved: Vec<Vec2> = app
             .world()
             .resource::<Messages<CursorMoved>>()
@@ -2252,6 +2244,18 @@ mod tests {
             .map(|e| e.position)
             .collect();
         assert_eq!(moved, vec![Vec2::new(320.0, 180.0)]);
+
+        // type:Hi follows an unpaired key-down:w, so keyboard pacing delivers it on the next frame
+        // while keeping key-down:w held.
+        app.update();
+        let kb_texts: Vec<String> = app
+            .world()
+            .resource::<Messages<KeyboardInput>>()
+            .iter_current_update_messages()
+            .filter_map(|e| e.text.as_ref().map(|t| t.to_string()))
+            .collect();
+        assert!(kb_texts.contains(&"H".to_string()) && kb_texts.contains(&"i".to_string()), "type:Hi emits exact-case KeyboardInput text: {kb_texts:?}");
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyW), "key-down:w remains pressed while type:Hi arrives");
 
         // Partial line without newline is ignored until completed; release commands take effect next frame.
         {
