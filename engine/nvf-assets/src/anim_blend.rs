@@ -571,10 +571,14 @@ impl Animator {
             let bound = self.bind(&self.layers[i].clip);
             self.layers[i].bound = bound;
         }
+        self.rest.clear();
         for (name, &i) in &self.skel.by_name {
-            if let (Some(&j), Some(l)) = (old.skel.by_name.get(name), self.locals.get_mut(i)) {
-                if let Some(&t) = old.locals.get(j) {
+            if let Some(&j) = old.skel.by_name.get(name) {
+                if let (Some(l), Some(&t)) = (self.locals.get_mut(i), old.locals.get(j)) {
                     *l = t;
+                }
+                if let Some(old_r) = old.rest_pose(j) {
+                    self.rest.push((i, old_r));
                 }
             }
         }
@@ -727,6 +731,16 @@ impl Animator {
     /// Drop every layer of role `tag` at once (no fade).
     pub fn cut(&mut self, tag: u32) {
         self.layers.retain(|l| l.tag != tag);
+    }
+
+    /// Mark every active layer of role `tag` as wanted for this frame so [`Self::end`]
+    /// keeps it alive without fading it out.
+    pub fn keep_tag(&mut self, tag: u32) {
+        for l in &mut self.layers {
+            if l.tag == tag {
+                l.seen = true;
+            }
+        }
     }
 
     fn find(&self, clip: &Arc<Clip>, tag: u32) -> Option<usize> {
@@ -1272,6 +1286,25 @@ mod tests {
     fn animator() -> Animator {
         let nodes = (1..=4).map(|i| Entity::from_raw_u32(i).unwrap()).collect();
         Animator::new(skeleton(), nodes, Some("Bip01"))
+    }
+
+    #[test]
+    fn t141p2_rebinding_root_invalidates_only_shifted_history() {
+        let mut a = animator();
+        let both = clip(&[("Bip01", [0.; 3], 10), ("A", [0.; 3], 10)], 1.);
+        let unchanged = turning("B", 0.4, 10);
+        a.want(&both, 1, 1., Mode::Loop, 0.);
+        a.want(&unchanged, 2, 1., Mode::Loop, 0.);
+        a.pose();
+        assert_eq!(a.layers[0].aligned.len(), 1);
+        let stable = a.layers[1].aligned.clone();
+        a.set_accum_root_held(None);
+        assert!(a.layers[0].aligned.is_empty());
+        assert_eq!(a.layers[1].aligned, stable);
+        a.pose();
+        assert_eq!(a.layers[0].aligned.len(), 2);
+        a.set_accum_root_held(Some("Bip01"));
+        assert!(a.layers[0].aligned.is_empty());
     }
 
     #[test]

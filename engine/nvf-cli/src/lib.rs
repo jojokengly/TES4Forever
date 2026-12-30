@@ -619,6 +619,14 @@ pub struct Args {
     /// The game's state goes through a save and a load before each milestone is read.
     #[arg(long, requires = "pilot_mode")]
     pub pilot_save_load: bool,
+    /// Fail the step when crosshair targeting misses (`could_not_target`) instead of
+    /// dispatching the interaction anyway.
+    #[arg(long, requires = "pilot_mode")]
+    pub pilot_strict_target: bool,
+    /// Stop one non-campaign TES4 chain on its first failed step.
+    /// Exit normally and keep the error in the pilot report.
+    #[arg(long, requires = "pilot", conflicts_with_all = ["pilot_batch", "pilot_follow"])]
+    pub pilot_fail_fast: bool,
     /// End the run and write the report after this many minutes on the pilot clock.
     /// This is real time by default and fixed-step time with `--pilot-speed`.
     #[arg(long)]
@@ -636,13 +644,16 @@ pub struct Args {
     /// Draw at most 15 frames per second between loading covers. Simulation stays active.
     #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
     pub pilot_low_render: bool,
+    /// Draw once a second outside loading and suppress cosmetic work.
+    #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
+    pub pilot_turbo: bool,
     /// Use discovered Tamriel settlements on long pilot walks.
     #[arg(long, requires = "pilot_mode")]
     pub pilot_fast_travel: bool,
     /// Oblivion navigation backend override (`classic`, `hybrid`, or `navmesh`; Oblivion only).
     #[arg(long, value_name = "MODE", value_parser = nvf_oblivion::nav::parse_cli_nav_mode)]
     pub oblivion_nav_mode: Option<nvf_oblivion::nav::OblivionNavMode>,
-    /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 12).
+    /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 24).
     #[arg(long, requires = "pilot_mode", value_parser = parse_speed)]
     pub pilot_speed: Option<f64>,
     /// With --play and --join: the quest pilot follows the co-op host's player instead of
@@ -1167,7 +1178,7 @@ fn parse_rate(t: &str) -> Result<RateChoice, String> {
         .ok_or_else(|| format!("{t:?}: a whole number of steps a second from 60 to 160, or fps"))
 }
 
-pub const MAX_SPEED: u32 = 12;
+pub const MAX_SPEED: u32 = 24;
 
 fn parse_speed(text: &str) -> Result<f64, String> {
     text.parse::<f64>()
@@ -1230,10 +1241,10 @@ mod tests {
 
     #[test]
     fn speed_accepts_only_the_bounded_finite_range() {
-        for value in ["1", "2.5", "4.0", "6", "8", "12"] {
+        for value in ["1", "2.5", "4.0", "6", "8", "12", "16", "24"] {
             assert!(parse_speed(value).is_ok());
         }
-        for value in ["0", "12.01", "NaN", "inf", "garbage"] {
+        for value in ["0", "24.01", "NaN", "inf", "garbage"] {
             assert!(parse_speed(value).is_err());
         }
     }

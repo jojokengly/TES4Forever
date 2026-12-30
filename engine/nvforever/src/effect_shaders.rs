@@ -451,7 +451,11 @@ fn play(
     // What should play: (source, reference, shader, duration, persist).
     let mut want: Vec<(Source, u32, u32, Option<f64>, bool)> =
         game.script_looks.shaders.iter().map(|p| (Source::Script(p.serial), p.on.0, p.shader.0, p.duration, true)).collect();
+    let is_oblivion = nvf_assets::data::oblivion_game();
     for e in &game.effects {
+        if is_oblivion && nvf_oblivion::magic_render::skip_passive_effect_shader(e.permanent, e.inactive) {
+            continue;
+        }
         let Some(m) = game.data.magic_effects.get(&e.effect) else { continue };
         if let Some(sh) = m.shader {
             want.push((Source::Effect(e.id), e.target.0, sh.0, None, m.has(MagicEffectDef::FX_PERSIST)));

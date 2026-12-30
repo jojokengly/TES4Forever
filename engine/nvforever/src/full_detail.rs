@@ -615,7 +615,7 @@ pub fn stream(
     if choice.radius() != ring.radius {
         ring.radius = choice.radius();
         if ring.radius > 0 {
-            info!("full detail: {0} x {0} ring (radius {1})", choice.side(), ring.radius);
+            crate::__nvf_fast_log_info!("full detail: {0} x {0} ring (radius {1})", choice.side(), ring.radius);
             ring.used = Some(choice);
         } else {
             ring.ahead = ReadAhead::default();
@@ -961,6 +961,7 @@ pub fn drawn_for_enable_state(enabled: bool, deleted: bool, simulated: bool) -> 
 /// built here, [`TREE_BUILDS_PER_FRAME`] at most.
 #[allow(clippy::too_many_arguments)]
 fn spawn_ring_tree(commands: &mut Commands, ctx: &RefCtx, sp: Target, r: u32, p: &Placement, base: &BaseObject, rt: Affine3A, models: &mut ModelCtx, trees: &mut crate::tree::TreeCtx, ring: &mut FullDetailRing) -> Option<bool> {
+    if trees.turbo.is_some() { return Some(false); }
     if !trees.built(base.form_id) {
         let first = *ring.tree_waits.entry(base.form_id).or_insert(ctx.now);
         if ctx.now - first < TREE_WAIT_SECS || ctx.tree_builds.get() >= TREE_BUILDS_PER_FRAME {
@@ -1115,7 +1116,7 @@ pub struct DrawnCells<'w> {
 }
 
 impl DrawnCells<'_> {
-    fn ring(&self) -> Option<&HashMap<Grid, RingCellState>> {
+    pub(crate) fn ring(&self) -> Option<&HashMap<Grid, RingCellState>> {
         self.ring.as_deref().map(|r| &r.cells)
     }
 
@@ -1127,8 +1128,21 @@ impl DrawnCells<'_> {
     }
 
     /// The cells fully drawn: the LOD terrain is cut out there.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn full(&self) -> HashSet<Grid> {
         self.cells(false).into_iter().filter(|(_, full)| *full).map(|(c, _)| c).collect()
+    }
+
+    /// Only a complete, visible LAND surface can replace distant terrain. A cell
+    /// may be resident for references alone (especially in a child worldspace).
+    pub(crate) fn full_land(&self, complete: impl Fn(Entity) -> bool) -> HashSet<Grid> {
+        self.streamer.loaded.iter()
+            .filter(|(g, e)| !self.streamer.fades.contains_key(*g) && complete(**e))
+            .map(|(&g, _)| g)
+            .chain(self.ring().into_iter().flatten()
+                .filter(|(_, s)| s.full() && complete(s.entity))
+                .map(|(&g, _)| g))
+            .collect()
     }
 
     /// How much of cell `c` is drawn for its LOD segment's crossfade: the loaded cell's
@@ -1170,7 +1184,7 @@ pub fn report(mut exit: MessageReader<AppExit>, ring: Res<FullDetailRing>) {
     }
     let Some(used) = ring.used else { return };
     let s = &ring.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "full detail summary: {0}x{0}, {1} cells, {2} references drawn, {3} skipped by type, {4:.0} ms in its systems on the main thread, {5} too small for their distance",
         used.side(),
         s.cells,

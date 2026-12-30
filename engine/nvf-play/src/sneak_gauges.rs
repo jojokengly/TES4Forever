@@ -198,7 +198,7 @@ fn draw(
     mut segments: Query<(&Segment, &mut BackgroundColor, &mut Outline)>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
 ) {
-    let show = gauges.on && view.shown && view.sneak.is_some();
+    let show = !nvf_assets::data::oblivion_game() && gauges.on && view.shown && view.sneak.is_some();
     let Ok(mut vis) = root.single_mut() else { return };
     let want = if show { Visibility::Inherited } else { Visibility::Hidden };
     if *vis != want {

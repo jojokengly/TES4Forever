@@ -807,6 +807,7 @@ fn follow(mut room: ResMut<RoomReverb>, d: Res<PlayWorld>, loc: Res<Location>, p
     let aspc = space.and_then(|s| places.forms.spaces.get(&s));
     let named = aspc.and_then(|a| preset(a.environment.as_deref()));
     let outside = loc.interior.is_none();
+    let named = if !outside && space.is_none() && nvf_assets::data::oblivion_game() { preset(Some("Small Room")) } else { named };
     let preset = named.filter(|p| !outside || p.outdoor());
     room.space = space;
     room.outside = outside;

@@ -95,6 +95,56 @@ pub enum Capture {
 /// Stashed Oblivion capture steps consumed by `nvf_oblivion::oblivion_test_aid`.
 #[derive(Resource, Default)]
 pub struct OblivionCaptureSteps(pub Vec<(f32, Capture)>);
+
+pub fn parse_capture(item: &str) -> Option<(f32, Capture)> {
+    let (time, command) = item.trim().split_once(':')?;
+    let time = time.trim().parse::<f32>().ok().filter(|t| t.is_finite() && *t >= 0.0)?;
+    let command = command.trim();
+    let (op, arg) = command.split_once([' ', ':', '\t']).unwrap_or((command, ""));
+    let arg = arg.trim();
+    let op = op.to_ascii_lowercase();
+    let step = match op.as_str() {
+        "obl_ui" if !arg.is_empty() => Capture::Ui(arg.to_ascii_lowercase()),
+        "tcl" | "tfc" | "tgm" if arg.is_empty() => Capture::Console(op),
+        "coc" if !arg.is_empty() => Capture::Console(format!("coc {arg}")),
+        "shot" if !arg.is_empty() => Capture::Shot(arg.into()),
+        "proof" if !arg.is_empty() => Capture::Proof(arg.into()),
+        "goto" => {
+            let nums = arg
+                .split([' ', ':', '\t'])
+                .filter(|v| !v.is_empty())
+                .map(|v| v.parse::<f32>().ok().filter(|n| n.is_finite()))
+                .collect::<Option<Vec<_>>>()?;
+            match *nums.as_slice() {
+                [x, y, z] => Capture::Goto([x, y, z], None),
+                [x, y, z, h, p] => Capture::Goto([x, y, z], Some((h.to_radians(), p.to_radians()))),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    Some((time, step))
+}
+
+fn capture_script(app: &mut App, raw: &str) -> String {
+    if !nvf_assets::data::oblivion_game() {
+        return raw.into();
+    }
+    let mut steps = Vec::new();
+    let mut normal = Vec::new();
+    for item in raw.split(',') {
+        if let Some(step) = parse_capture(item) {
+            steps.push(step);
+        } else {
+            normal.push(item);
+        }
+    }
+    if !steps.is_empty() {
+        steps.sort_by(|a, b| a.0.total_cmp(&b.0));
+        app.insert_resource(OblivionCaptureSteps(steps));
+    }
+    normal.join(",")
+}
 use crate::activate::outcome::{self, Destination, Effect};
 use crate::control::ControlLocks;
 use crate::menu::model::Mode;
@@ -266,9 +316,13 @@ pub struct NewGameStart {
     pub heading_deg: f32,
 }
 
-/// The new game's start: the marker the opening moves the player to
+/// Resolve the TES4 plugin entry or the Fallout opening marker
 /// (`fnv_game::runner::NEW_GAME_START`) in [`NEW_GAME_CELL`].
 pub fn new_game_start(lo: &fnv_esm::LoadOrder, schema: &fnv_esm::Schema, index: &WorldIndex) -> Result<NewGameStart, String> {
+    let is_oblivion = lo.plugins.first().is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4);
+    if is_oblivion {
+        return GameStart::for_run(crate::test_aid::Unattended::from_env().0).tes4_location(lo, schema, index);
+    }
     let cell = index.cell_by_name(NEW_GAME_CELL).filter(|c| c.world.is_none()).ok_or_else(|| format!("no interior cell {NEW_GAME_CELL}"))?;
     for &r in &cell.refs {
         let Some((pi, rec)) = fnv_world::fields::winner(lo, r) else { continue };
@@ -327,6 +381,7 @@ pub struct ScriptState {
     /// Why scripts are not running (switched off, data failed), for the log.
     pub off: Option<String>,
     trace: Option<TraceLog>,
+    pending_idle_log: Option<Box<IdleLog>>,
     aids: Vec<TimedAid>,
     /// The timed aids were looked at in a frame the scripts ran
     /// ([`script_events::delay_late_aids`] then).
@@ -392,6 +447,10 @@ impl ScriptState {
         let data = self.rt.as_ref().ok_or("the script runtime is unavailable")?.game.data;
         let (tx, rx) = mpsc::channel();
         tx.send(Ok((data, 0.0))).map_err(|e| e.to_string())?;
+        if let Some(rt) = self.rt.as_mut() {
+            rt.end_idle_session();
+            self.pending_idle_log = rt.idle_log.take();
+        }
         self.rt = None;
         self.loader = Some(Mutex::new(rx));
         self.pending_game = Some(pending);
@@ -456,7 +515,7 @@ impl ScriptState {
     /// with opt-in Native MCM disabled (default) [design].
     #[cfg(test)]
     pub(crate) fn init_runtime(
-        &self,
+        &mut self,
         data: &'static GameData,
         sim: &mut SimState,
         packages: bool,
@@ -469,7 +528,7 @@ impl ScriptState {
     /// Construct a fresh [`Runtime`] propagating the single authoritative opt-in
     /// `native_mcm` gate into [`GameConfig::native_mcm`] before `Game::new` [design].
     pub(crate) fn init_runtime_with_native_mcm(
-        &self,
+        &mut self,
         data: &'static GameData,
         sim: &mut SimState,
         packages: bool,
@@ -478,6 +537,7 @@ impl ScriptState {
         native_mcm: bool,
     ) -> Runtime {
         let mut rt = Runtime::new_with_native_mcm(data, sim, self.new_game, packages, tweaks, native_mcm);
+        rt.idle_log = self.pending_idle_log.take();
         if self.separate_player_models {
             rt.game.scene.use_separate_player_models();
         }
@@ -501,6 +561,7 @@ fn next_runtime_id() -> u64 {
 /// The running game and what the engine side remembers between frames.
 pub struct Runtime {
     pub game: Game<'static>,
+    idle_log: Option<Box<IdleLog>>,
     /// Monotonic identifier unique to this `Runtime` instance [design].
     pub(crate) runtime_id: u64,
     pub(crate) codemods: Option<Box<crate::codemods::Session>>,
@@ -524,6 +585,9 @@ pub struct Runtime {
     /// residents leave it alone, `Core::prepare` in `nvforever::residents`). A restore that
     /// fails installs no runtime ([`run_scripts`]), so `false` is always a new game.
     pub restored_from_save: bool,
+    /// Saved player chair use cleared on restore, held once so Oblivion chair exit can
+    /// step the player beside the chair through its entry marker.
+    pub restored_seat: Option<(fnv_game::game::FurnitureUse, [f32; 3])>,
     /// Monotonic counter incremented only after a save restore commits (failed loads leave
     /// this unchanged), so engine UI services can separate committed session epochs from
     /// transient loading gates [design: docs/spec-notes/local-map-ui-service.md].
@@ -545,7 +609,7 @@ pub struct Runtime {
     /// The request and the conversation it actually opened, for the original caller.
     wake_talk_opened: Option<(WakeTalkId, u32)>,
     /// The quest the opening starts (`crate::game_start`).
-    start: GameStart,
+    pub(crate) start: GameStart,
     /// The corner message of a New Game whose `sCharGenQuest` named no quest of the load
     /// order (#3229), taken by `crate::game_start::notice`.
     pub opening_notice: Option<String>,
@@ -591,20 +655,10 @@ pub struct TickStats {
 }
 
 impl ScriptState {
-    fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool) -> ScriptState {
+    fn new(d: PlayData, refs: &'static RefTable, new_game: bool, unattended: bool, no_messages: bool, aids: Vec<TimedAid>) -> ScriptState {
         let off = match std::env::var("NVF_PLAY_SCRIPTS").as_deref() {
             Ok("0") | Ok("off") | Ok("false") => Some("NVF_PLAY_SCRIPTS=0".to_string()),
             _ => None,
-        };
-        let aids = match std::env::var("NVF_PLAY_TEST_SCRIPT") {
-            Ok(v) => match script_events::parse_aids(&v) {
-                Ok(a) => a,
-                Err(e) => {
-                    warn!("NVF_PLAY_TEST_SCRIPT: {e}");
-                    Vec::new()
-                }
-            },
-            Err(_) => Vec::new(),
         };
         let auto_close = match std::env::var("NVF_PLAY_TEST_SCRIPT_MENUS").as_deref() {
             Ok("off") | Ok("false") => None,
@@ -644,8 +698,18 @@ impl ScriptState {
         let own_home = std::env::var_os(fnv_install::HOME_ENV).is_some_and(|h| !h.is_empty());
         let write = (!crate::benchmark_run() && (!unattended || own_home)).then(|| fnv_install::EngineHome::default_root().map(|r| fnv_install::EngineHome::new(r).mods())).flatten();
         fnv_game::mod_files::update_roots(|r| r.write = write);
-        let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs)));
-        ScriptState { loader, rt: None, off, trace, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
+        let tes4 = d.lo.plugins.first().is_some_and(|plugin| plugin.format == fnv_esm::HeaderFormat::Tes4);
+        let pending_idle_log = if tes4 && off.is_none() && trace.is_some() {
+            IdleLog::open(tes4, trace.as_ref(), std::env::var_os("NVF_PLAY_IDLE_TRACE").map(PathBuf::from))
+                .unwrap_or_else(|e| {
+                    warn!("NVF_PLAY_IDLE_TRACE unavailable: {e}");
+                    None
+                })
+        } else {
+            None
+        };
+        let loader = off.is_none().then(|| Mutex::new(start_loading(d, refs, pending_idle_log.is_some())));
+        ScriptState { loader, rt: None, off, trace, pending_idle_log, aids, aids_started: false, gates: HashMap::new(), auto_close, no_messages, on_screen: None, walks: Vec::new(), new_game, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: crate::query_job::QueryJob::from_env(), observe_job: crate::observe_job::ObserveJob::from_env(), pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
     }
 
     /// The player answers the script's open menu: `Some(b)` picks button b (0 = first) of
@@ -866,7 +930,7 @@ fn land_friction_reads_defaults_profile_and_native_writes() {
 
 /// Build the script data on its own thread (decoding every unit takes about a second;
 /// render streaming and physics start meanwhile).
-fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
+fn start_loading(d: PlayData, refs: &'static RefTable, trace_idles: bool) -> Receiver<Loaded> {
     let (tx, rx) = mpsc::channel();
     let spawned = std::thread::Builder::new().name("nvf-scripts".into()).spawn(move || {
         let t = Instant::now();
@@ -874,7 +938,8 @@ fn start_loading(d: PlayData, refs: &'static RefTable) -> Receiver<Loaded> {
             let (json, table) = function_catalogue()?;
             info!("script build: function catalogue and table: {:.0} ms", t.elapsed().as_secs_f64() * 1e3);
             let data: &'static GameData = Box::leak(Box::new({
-                let mut data = GameData::build(d.lo, d.schema, table, &json, refs);
+                let build = if trace_idles { GameData::build_tracing_idles } else { GameData::build };
+                let mut data = build(d.lo, d.schema, table, &json, refs);
                 if d.index.merge_region_lists {
                     data.enable_hnvse_region_merge(d.lo, d.schema);
                 }
@@ -1172,11 +1237,31 @@ fn with_script_world_dyn(rt: &mut Runtime, sim: &mut SimState, reach: Option<Wor
 /// "Inventory", or a leveled pick), each pick made as the game makes it: at the level the
 /// reference reads leveled lists at in `sim`'s world, with its pick seed (a saved
 /// ResurrectActor roll included; `SimState::pick`, docs/spec-notes/actors.md §1.3).
-fn inventory_sources(_data: &GameData, sim: &SimState, game: &Game<'_>) -> std::collections::BTreeMap<FormId, FormId> {
-    sim.refs.refs.iter().filter(|(_, p)| matches!(&p.sig, b"ACHR" | b"ACRE")).filter_map(|(&r, p)| {
+fn bind_inventory_sources(data: &GameData, sim: &mut SimState, game: &Game<'_>) {
+    let mut missing = Vec::new();
+    let sources = sim.refs.refs.iter().filter(|(_, p)| data.inventory_actor(p)).filter_map(|(&r, p)| {
         let (seed, at) = sim.pick(game, r);
-        game.runtime_template_source(p.base, seed, at, |d| d.template_inventory).map(|(source, _)| source).filter(|&source| source != p.base).map(|source| (r, source))
-    }).collect()
+        let (source, _) = game.runtime_template_source(p.base, seed, at, |d| d.template_inventory)?;
+        if source == p.base {
+            return None;
+        }
+        // [design] A reference read before script startup or saved by an
+        // older build may already exist without an inventory. Some(empty)
+        // is an actual inventory, including a corpse already looted.
+        if data.is_oblivion()
+            && data.leveled_actors.contains_key(&p.base)
+            && sim.world.peek(r).is_some_and(|s| !s.deleted() && s.inventory.is_none())
+        {
+            missing.push(r);
+        }
+        Some((r, source))
+    }).collect();
+    sim.world.set_inventory_sources(sources);
+    for r in missing {
+        if let Err(e) = sim.world.reset_inventory(r) {
+            warn!("inventory: could not initialize {r}: {e}");
+        }
+    }
 }
 
 impl Runtime {
@@ -1211,10 +1296,11 @@ impl Runtime {
         // The simulation's world is the one played (`with_world`): its placed actors carry
         // their template's items too (template flag "Inventory"), each picked at the
         // level it reads leveled lists at, as `Game::new` picks them (not level 1).
-        sim.world.set_inventory_sources(inventory_sources(data, sim, &game));
+        bind_inventory_sources(data, sim, &game);
         let children = enable_children_index(sim.refs);
         let mut rt = Runtime {
             game,
+            idle_log: None,
             runtime_id: next_runtime_id(),
             codemods: None,
             player_cell: None,
@@ -1225,6 +1311,7 @@ impl Runtime {
             closing: None,
             pause_message_input: false,
             restored_from_save: false,
+            restored_seat: None,
             session_epoch: 0,
             opening_pending: new_game,
             new_game_files: false,
@@ -1369,6 +1456,8 @@ impl Runtime {
         // window bounds immediately before the next frame's refresh [design].
         restored.other.jip9.window = self.game.other.jip9.window;
         restored.set_plugin_version_overrides(self.game.plugin_version_overrides.clone());
+        // Only a successful replacement ends the current trace session.
+        self.end_idle_session();
         self.game = restored;
         self.pause_message_input = false;
         // Saves an earlier build left where the game's scripts would hold the player for
@@ -1385,11 +1474,14 @@ impl Runtime {
         // The leveled pins are in place: the save's (`Game::restore`), and those of the
         // loaded actors it had none for, pinned by `put_session` above on this same world
         // with both sessions back (#8384).
-        sim.world.set_inventory_sources(inventory_sources(data, sim, &self.game));
+        bind_inventory_sources(data, sim, &self.game);
         self.opening_pending = false;
         self.new_game_files = false;
         self.load_files = false;
         self.player_cell = None;
+        self.restored_seat = s.extra.get(&FormId::PLAYER_REF).and_then(|e| e.furniture)
+            .filter(|u| self.game.is_oblivion() && crate::furniture::ordinary_seat(*u))
+            .zip(s.sim.refs.get(&FormId::PLAYER_REF).map(|r| r.pos));
         self.restored_from_save = true;
         self.session_epoch = self.session_epoch.saturating_add(1);
         with_world(self, sim, |rt| {
@@ -1410,6 +1502,20 @@ impl Runtime {
     /// on to stage 90 and its 3 s countdown [observed in the masters].
     pub fn start_opening(&mut self) {
         let g = &mut self.game;
+        if g.is_oblivion() && self.start.chargen_quest.is_empty() {
+            if let Some((quest, stage)) = self.start.inferred_stage(g) {
+                g.set_stage(quest, stage);
+                // [observed: 2006 Oblivion.exe] When the opening stage sets SetInCharGen 1
+                // without queuing its own chargen or modal menu, open RaceMenu once.
+                if g.player.in_chargen
+                    && g.oblivion_scripts.menu_requests.is_empty()
+                    && !g.in_menu()
+                {
+                    fnv_game::oblivion_chargen::open_race_creator(g);
+                }
+            }
+            return;
+        }
         match self.start.quest(g) {
             Ok(q) => {
                 g.start_chargen_quest(q);
@@ -1420,6 +1526,9 @@ impl Runtime {
             }
             Err(e) => {
                 warn!("new game: {}={}: {e}", crate::game_start::CHARGEN_KEY, self.start.chargen_quest);
+                if g.is_oblivion() {
+                    return;
+                }
                 // #3229: never a silent empty start; the New Vegas opening instead, with a
                 // notice naming the setting.
                 let fallback = GameStart { chargen_quest: crate::game_start::DEFAULT_CHARGEN_QUEST.into(), ..self.start.clone() };
@@ -1457,8 +1566,10 @@ impl Runtime {
                 .or_else(|| self.game.front_box_state().map(|m| m.buttons))
                 .or_else(|| self.game.data.messages.get(&message).map(|m| m.buttons.len()));
             // A box without buttons shows OK alone: button 0 (#2925).
+            let dismiss = self.game.is_oblivion() && button.is_none() && count.is_some_and(|n| n > 1)
+                && self.game.front_box().is_some_and(|q| q.formless.is_some());
             if b < 0 || count.is_some_and(|n| b as usize >= n.max(1))
-                || self.game.set_front_box_button(b).is_err()
+                || (!dismiss && self.game.set_front_box_button(b).is_err())
             {
                 return false;
             }
@@ -1504,11 +1615,14 @@ impl Runtime {
             return;
         }
         let seen = self.created_seen;
-        let dropped: BTreeSet<FormId> = g.world.created().filter(|(id, _)| seen.is_none_or(|s| *id > s)).map(|(_, s)| s.base).collect();
+        let mut dropped_by_base: std::collections::BTreeMap<FormId, Vec<FormId>> = std::collections::BTreeMap::new();
+        for (id, s) in g.world.created().filter(|(id, _)| seen.is_none_or(|s| *id > s)) {
+            dropped_by_base.entry(s.base).or_default().push(id);
+        }
         let player = Some(Value::Ref(FormId::PLAYER_REF.0));
         for (item, n) in &changes.added {
             debug!("script: {n} x {item} reached the player's inventory outside scripts");
-            g.item_event(FormId::PLAYER_REF, *item, event::ON_ADD, player);
+            g.added_item_events(FormId::PLAYER_REF, *item, *n);
         }
         // What was taken off before what was put on, as the other equip paths do
         // (docs/spec-notes/ext-events.md; #1616): on a swap the old item's OnUnequip
@@ -1517,10 +1631,18 @@ impl Runtime {
             g.item_event(FormId::PLAYER_REF, *item, event::ON_UNEQUIP, player);
         }
         for item in &changes.equipped {
+            if g.is_oblivion() {
+                g.emit(EventKind::ItemEquipped { actor: FormId::PLAYER_REF, item: *item });
+            }
             g.equip_events(FormId::PLAYER_REF, *item, false);
         }
-        for (item, _) in changes.removed.iter().filter(|(i, _)| dropped.contains(i)) {
-            g.item_event(FormId::PLAYER_REF, *item, event::ON_DROP, player);
+        for (item, n) in &changes.removed {
+            if let Some(made) = dropped_by_base.get(item) {
+                g.dropped_item_events(FormId::PLAYER_REF, *item, made, *n);
+            } else if g.is_oblivion() {
+                let rem = g.world.item_count(FormId::PLAYER_REF, *item).unwrap_or(0);
+                g.pop_item_locals(FormId::PLAYER_REF, *item, *n, rem);
+            }
         }
         self.snapshot_inventory();
     }
@@ -1620,6 +1742,28 @@ impl Runtime {
     /// emitted by the block's own plain `Activate` is skipped so it neither opens a
     /// conversation nor posts a "has nothing to say" message. Returns `None` when
     /// `target`'s script has no OnActivate block.
+    /// Consume a successful TES4 menu transfer before the next inventory poll.
+    /// Count only moved rows and keep equip changes visible to the observer.
+    pub fn container_transferred(&mut self, container: FormId, applied: &crate::menu::model::Applied) {
+        if !self.game.is_oblivion() || (applied.taken.is_empty() && applied.given.is_empty()) { return; }
+        let player = FormId::PLAYER_REF;
+        for &(item, _) in applied.taken.iter().chain(&applied.given) {
+            let count = self.game.world.item_count(player, item).unwrap_or(0);
+            self.inventory.counts.insert(item, count);
+        }
+        self.player_action(|game| {
+            for (from, to, rows) in [(container, player, &applied.taken), (player, container, &applied.given)] {
+                let mut moved = std::collections::BTreeMap::new();
+                for &(item, n) in rows {
+                    *moved.entry(item).or_insert(0) += n;
+                }
+                for (item, count) in moved {
+                    game.transferred_item_events(from, to, item, count);
+                }
+            }
+        });
+    }
+
     fn script_only(&mut self, target: FormId) -> Option<Result<ByHand, String>> {
         let has_block = self.game.ref_script(target).and_then(|s| self.game.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
         if !has_block {
@@ -1639,9 +1783,6 @@ impl Runtime {
         let r = self.game.activate(player, target, ActMode::Hand).map(|done| {
             if matches!(done["result"].as_str(), Some("prevented" | "destroyed")) { ByHand::Refused } else { ByHand::Script }
         });
-        // A name-only creature has no Talk default action (#3669): suppress any
-        // Outcome::Talk on `target` emitted by the block's own `Activate` (e.g.
-        // CRBrahminScript calling plain `Activate` when standing or weapon-out).
         let self_talks: Vec<usize> = self
             .game
             .events
@@ -1661,6 +1802,45 @@ impl Runtime {
             Ok(done) => Ok(self.talk_after_except(from, Some(target)).unwrap_or(done)),
             r => r,
         };
+        self.snapshot_inventory();
+        Some(r)
+    }
+
+    fn script_only_delegation(&mut self, target: FormId) -> Option<Result<bool, String>> {
+        let has_block = self.game.ref_script(target).and_then(|s| self.game.data.script(s)).is_some_and(|u| u.has_block(event::ON_ACTIVATE));
+        if !has_block {
+            return None;
+        }
+        if self.game.activation_refused(target) {
+            return Some(Ok(false));
+        }
+        if self.game.parent_activate_only(target) {
+            info!("activate: {} is set off by its activate parents only", self.game.data.name(target));
+            return Some(Ok(false));
+        }
+        self.observe_inventory();
+        let player = FormId::PLAYER_REF;
+        let from = self.game.events.len();
+        info!("script: activating {target} runs its OnActivate block instead of the default action");
+        let r = self.game.activate(player, target, ActMode::Hand).map(|done| {
+            done["activated"].as_bool().unwrap_or(false)
+                || done["result"].as_str().is_some_and(|s| s == "delegated")
+        });
+        let self_talks: Vec<usize> = self
+            .game
+            .events
+            .iter()
+            .enumerate()
+            .skip(from)
+            .filter_map(|(i, e)| match &e.kind {
+                EventKind::Activated { by, outcome: Some(o), .. } if *by == player => match script_events::activation_from_json(o)?.outcome {
+                    Outcome::Talk { actor } if actor == target => Some(i),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .collect();
+        self.skip.extend(self_talks);
         self.snapshot_inventory();
         Some(r)
     }
@@ -2016,7 +2196,17 @@ impl Runtime {
     /// a script's.
     pub fn activate_as_player(&mut self, r: FormId) -> Result<ByHand, String> {
         let from = self.game.events.len();
+        let before = self.game.is_oblivion().then(|| fnv_game::oblivion_gates::departure(&self.game)).flatten();
         let done = self.by_hand(r)?;
+        // The pilot consumes the default action through DoorTravel. A
+        // delegated script already committed its own crossing in Game.
+        if let (Some(anchor), ByHand::Default(a)) = (before, &done) {
+            if let Outcome::Teleported { cell: Some(cell), to_door, .. } = a.outcome {
+                if let Some(dest) = self.game.world.placed.world_of(cell) {
+                    fnv_game::oblivion_gates::commit_crossing(&mut self.game, r, to_door, dest, anchor);
+                }
+            }
+        }
         if !matches!(done, ByHand::Talk(_) | ByHand::Greeted | ByHand::Wheel) {
             self.skip.retain(|&i| i < from);
         }
@@ -2327,6 +2517,11 @@ pub fn script_activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimSt
     script.and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, sim, |rt| rt.script_only(FormId(target))))
 }
 
+/// Runs a horse's winning `OnActivate` script with first refusal before default Ride.
+pub fn script_activate_horse(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Option<Result<bool, String>> {
+    script.and_then(|s| s.rt.as_mut()).and_then(|rt| with_world(rt, sim, |rt| rt.script_only_delegation(FormId(target))))
+}
+
 /// The player activates `target` by hand (E): through the scripts when they run.
 pub fn activate_by_hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32) -> Result<ByHand, String> {
     hand(script, sim, target, false)
@@ -2556,6 +2751,84 @@ impl Drop for TraceFile {
 impl TraceFile {
     fn try_clone(&self) -> std::io::Result<std::fs::File> {
         self.0.try_clone()
+    }
+}
+
+/// [design] A separate, opt-in sink. The writer belongs to the pending
+/// loader or the live runtime, never both. It is not part of the save.
+struct IdleLog {
+    out: Option<std::io::BufWriter<TraceFile>>,
+    session: u64,
+    rows: u64,
+}
+
+impl IdleLog {
+    fn open(tes4: bool, script: Option<&TraceLog>, path: Option<PathBuf>) -> std::io::Result<Option<Box<Self>>> {
+        let (true, Some(script), Some(path)) = (tes4, script, path.filter(|p| !p.as_os_str().is_empty())) else {
+            return Ok(None);
+        };
+        if path == script.path {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "same path as script trace"));
+        }
+        fnv_install::guard_write(&path, None).map_err(std::io::Error::other)?;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        // Exclusive creation also rejects aliases, links, and a destination
+        // that another process created between validation and opening.
+        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        file.try_lock().map_err(std::io::Error::other)?;
+        let mut out = std::io::BufWriter::new(TraceFile(file));
+        writeln!(out, "{}", serde_json::json!({"format":"nvf.idle_trace/1","processId":std::process::id()}))?;
+        out.flush()?;
+        Ok(Some(Box::new(Self { out: Some(out), session: 0, rows: 0 })))
+    }
+
+    fn drain(&mut self, game: &mut Game<'_>) {
+        // Always consume the buffer after an I/O failure. An incomplete
+        // sink gets no footer, and never grows an unbounded in-memory log.
+        let rows = game.take_idle_trace();
+        if rows.is_empty() {
+            return;
+        }
+        let Some(out) = self.out.as_mut() else { return };
+        let result = (|| -> std::io::Result<()> {
+            for mut row in rows {
+                row["session"] = self.session.into();
+                writeln!(out, "{row}")?;
+                self.rows += 1;
+            }
+            out.flush()
+        })();
+        if let Err(e) = result {
+            self.out = None;
+            warn!("idle trace write failed: {e}");
+        }
+    }
+
+    fn finish(mut self, game: &mut Game<'_>) {
+        self.drain(game);
+        if let Some(mut out) = self.out.take() {
+            let footer = serde_json::json!({"kind":"final","rows":self.rows});
+            if let Err(e) = writeln!(out, "{footer}").and_then(|_| out.flush()) {
+                warn!("idle trace final write failed: {e}");
+            }
+        }
+    }
+}
+
+impl Runtime {
+    fn drain_idle_trace(&mut self) {
+        if let Some(log) = self.idle_log.as_mut() {
+            log.drain(&mut self.game);
+        }
+    }
+
+    fn end_idle_session(&mut self) {
+        if let Some(log) = self.idle_log.as_mut() {
+            log.drain(&mut self.game);
+            log.session += 1;
+        }
     }
 }
 
@@ -2796,7 +3069,24 @@ impl Plugin for ScriptPlugin {
         let new_game = app.world().contains_resource::<NewGame>();
         let unattended = crate::test_aid::Unattended::from_env().0;
         let no_messages = app.world().contains_resource::<NoMessages>();
-        let mut st = ScriptState::new(d, refs, new_game, unattended, no_messages);
+        let aids = match std::env::var("NVF_PLAY_TEST_SCRIPT") {
+            Ok(v) => {
+                let v = capture_script(app, &v);
+                if v.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    match script_events::parse_aids(&v) {
+                        Ok(a) => a,
+                        Err(e) => {
+                            warn!("NVF_PLAY_TEST_SCRIPT: {e}");
+                            Vec::new()
+                        }
+                    }
+                }
+            }
+            Err(_) => Vec::new(),
+        };
+        let mut st = ScriptState::new(d, refs, new_game, unattended, no_messages, aids);
         st.start = GameStart::of_app(app);
         crate::codemods::schedule_frame_begin(app);
         app.insert_resource(st)
@@ -3866,6 +4156,12 @@ pub(crate) fn run_scripts(
     // Activation, menu keys or a new runtime may have opened a menu since tiles' first
     // write. Build it before this tick's MenuMode blocks [design: ui-tile-tree.md §4.1].
     if let Some(rt) = st.rt.as_mut() {
+        // The console synchronizes in Ui, after scripts. Cover the first live tick too.
+        if rt.game.is_oblivion() && !rt.game.toggles.asked.iter().any(|t|
+            matches!(t, fnv_game::functions::toggles::Toggle::GodMode))
+        {
+            rt.game.toggles.god_mode = crate::combat::god_mode();
+        }
         tiles.write(&mut rt.game);
     }
     // Scripts wait until the player stands in the world (its cell is known), and do not
@@ -4181,6 +4477,8 @@ pub(crate) fn run_scripts(
     }
     // Effects of everything since the last frame (this frame's tick and any activation
     // by hand earlier in the frame).
+    // IDLE selection can be entirely event-free.
+    rt.drain_idle_trace();
     let events = std::mem::take(&mut rt.game.events);
     if let Some(active) = active.as_mut() {
         sync_closed_pipboy(&rt.game, &events, active);
@@ -4527,6 +4825,7 @@ type EngineMenus<'w> = (
     Res<'w, crate::console::Console>,
     Option<Res<'w, crate::crafting::RecipeMenu>>,
     Option<Res<'w, crate::repair::RepairServices>>,
+    Option<Res<'w, crate::ExternalModalOverlay>>,
 );
 
 /// An explicit script close also lowers the rendered Pip-Boy. The script's
@@ -4551,7 +4850,7 @@ fn hold_player(
     script: Res<ScriptState>,
     active: Res<ActiveMenu>,
     (paused, wait): (Res<crate::pause::Paused>, Res<crate::wait::WaitMenu>),
-    (terminal, lockpick, console, recipe, repair): EngineMenus,
+    (terminal, lockpick, console, recipe, repair, external_modal): EngineMenus,
     (minigames, wheel): (Option<Res<crate::minigame_hooks::MinigameState>>, Option<Res<crate::companion_wheel::WheelScreen>>),
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
@@ -4562,7 +4861,7 @@ fn hold_player(
     // menu (`crate::crafting`), the repair services (`crate::repair`), the minigame tables
     // (`crate::minigame_hooks::MinigameState`) and the companion wheel (`crate::companion_wheel`).
     let table = minigames.is_some_and(|m| m.table_open) || wheel.is_some_and(|w| w.0.is_some());
-    if active.0.is_some() || paused.0 || wait.is_open() || terminal.0.is_some() || lockpick.0.is_some() || console.open || recipe.is_some_and(|r| r.is_open()) || repair.is_some_and(|r| r.is_open()) || table {
+    if active.0.is_some() || paused.0 || wait.is_open() || terminal.0.is_some() || lockpick.0.is_some() || console.open || recipe.is_some_and(|r| r.is_open()) || repair.is_some_and(|r| r.is_open()) || external_modal.is_some_and(|m| m.0) || table {
         return;
     }
     let held = script.rt.as_ref().and_then(|rt| rt.game.menu).is_some_and(is_script_menu);
@@ -4673,6 +4972,11 @@ fn write_final(mut exit: MessageReader<AppExit>, mut script: ResMut<ScriptState>
     if let (Some(log), Some(rt)) = (st.mod_log.as_mut(), st.rt.as_mut()) {
         crate::mod_log::finish(log, &mut rt.game);
     }
+    if let Some(rt) = st.rt.as_mut() {
+        if let Some(log) = rt.idle_log.take() {
+            log.finish(&mut rt.game);
+        }
+    }
     let Some(rt) = st.rt.as_ref() else {
         info!("scripts: never ran ({})", st.off.as_deref().unwrap_or("not ready before exit"));
         return;
@@ -4743,6 +5047,19 @@ impl ScriptState {
         Self::over_plugins(&[])
     }
 
+    /// Resolve the same default TES4 location and opening settings without
+    /// importing a developer's local INI overrides into installed-data tests.
+    pub fn default_tes4_start(
+        &mut self,
+        lo: &fnv_esm::LoadOrder,
+        schema: &fnv_esm::Schema,
+        index: &WorldIndex,
+    ) -> Result<NewGameStart, String> {
+        let rt = self.rt.as_mut().expect("loaded test runtime");
+        rt.start = GameStart::parse_for("", true);
+        rt.start.tes4_location(lo, schema, index)
+    }
+
     /// [design, #2652] A runtime over authored plugins, without loading assets or
     /// running scripts; available to downstream engine tests through `test-support`.
     pub fn over_plugins(plugins: &[fnv_esm::Plugin]) -> ScriptState {
@@ -4765,6 +5082,7 @@ impl ScriptState {
         let game = fnv_extender::new_game(data, World::new(forms, refs, fnv_sim::SimConfig::default()), GameConfig::default());
         let rt = Runtime {
             game,
+            idle_log: None,
             runtime_id: next_runtime_id(),
             codemods: None,
             player_cell: None,
@@ -4775,6 +5093,7 @@ impl ScriptState {
             closing: None,
             pause_message_input: false,
             restored_from_save: false,
+            restored_seat: None,
             session_epoch: 0,
             opening_pending: false,
             new_game_files: false,
@@ -4799,7 +5118,7 @@ impl ScriptState {
             choices_passed: None,
             activate_pick: None,
         };
-        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
+        ScriptState { loader: None, rt: Some(rt), off: None, trace: None, pending_idle_log: None, aids: Vec::new(), aids_started: false, gates: HashMap::new(), auto_close: None, no_messages: false, on_screen: None, walks: Vec::new(), new_game: false, start: GameStart::default(), used: Vec::new(), console: Vec::new(), console_out: Vec::new(), query_job: None, observe_job: None, pending_game: None, held: false, mod_log: None, separate_player_models: false, error_log: Default::default() }
     }
 
     /// The player answered the open menu: it closes after this frame's scripts.

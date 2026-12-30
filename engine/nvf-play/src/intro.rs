@@ -621,6 +621,9 @@ impl Plugin for IntroPlugin {
         let aid = |name: &str| std::env::var(name).ok().and_then(|v| v.trim().parse().ok());
         let script_films = !crate::test_aid::Unattended::from_env().0 || std::env::var("NVF_PLAY_TEST_FILMS").is_ok_and(|v| v.trim() == "1");
         let film = crate::game_start::GameStart::of_app(app).intro;
+        if nvf_assets::data::oblivion_game() && script_films {
+            app.add_systems(Startup, crate::oblivion_session::direct_intro);
+        }
         app.insert_resource(Intro { skip_after: aid("NVF_PLAY_TEST_INTRO_SKIP"), shot_at: aid("NVF_PLAY_TEST_INTRO_SHOT"), script_films, film, ..default() })
             .init_resource::<CoverWanted>()
             .add_message::<PlayIntro>()

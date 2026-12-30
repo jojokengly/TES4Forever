@@ -1099,6 +1099,23 @@ fn bool_keys(dec: &Decoded, interp: i32) -> Vec<(f32, bool)> {
     }
 }
 
+/// Text of a `ControlledBlock` string: the inline string (NIF 20.1.0.1+) or a
+/// `NiStringPalette` byte offset (NIF 10.1.0.110..=20.1.0.0, e.g. Oblivion 20.0.0.4).
+fn cb_text(dec: &Decoded, cb: &Struct, name: &str) -> Option<String> {
+    if let Some(t) = cb.text(name) {
+        return Some(t.to_string());
+    }
+    let off = cb.int(&format!("{name}_offset"))?;
+    if off < 0 || off == 0xFFFF_FFFF {
+        return None;
+    }
+    let palette = dec.get(cb.block_ref("string_palette")?)?;
+    let raw = palette.text("palette")?.as_bytes();
+    let tail = raw.get(off as usize..)?;
+    let end = tail.iter().position(|&b| b == 0).unwrap_or(tail.len());
+    Some(String::from_utf8_lossy(&tail[..end]).into_owned())
+}
+
 /// Every `NiControllerSequence` of the file with its index among them.
 fn sequences<'a>(file: &'a NifFile, dec: &'a Decoded) -> impl Iterator<Item = (usize, &'a Struct)> + 'a {
     file.blocks
@@ -1113,7 +1130,6 @@ fn sequences<'a>(file: &'a NifFile, dec: &'a Decoded) -> impl Iterator<Item = (u
 /// `system`, whose emitter modifier is named `emitter` (its float controllers' controller
 /// ID) (particles.md §6.7).
 fn sequence_emissions(file: &NifFile, dec: &Decoded, system: &str, emitter: &str) -> Vec<SequenceEmission> {
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     let mut out = Vec::new();
     for (index, seq) in sequences(file, dec) {
         let cycle = sequence_cycle(seq);
@@ -1130,14 +1146,14 @@ fn sequence_emissions(file: &NifFile, dec: &Decoded, system: &str, emitter: &str
         let mut drives = false;
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() != Some(system) {
+            if cb_text(dec, cb, "node_name").as_deref() != Some(system) {
                 continue;
             }
             let interp = cb.block_ref("interpolator").unwrap_or(-1);
-            let ty = text(cb, "controller_type").unwrap_or_default();
+            let ty = cb_text(dec, cb, "controller_type").unwrap_or_default();
             if ty == "NiPSysEmitterCtlr" {
                 drives = true;
-                match text(cb, "interpolator_id").as_deref() {
+                match cb_text(dec, cb, "interpolator_id").as_deref() {
                     Some("BirthRate") => match float_keys(file, dec, interp, cycle) {
                         Some(k) if matches!(k.channel, Channel::Keys(_)) => {
                             found.rate = 0.0;
@@ -1153,7 +1169,7 @@ fn sequence_emissions(file: &NifFile, dec: &Decoded, system: &str, emitter: &str
                     Some("EmitterActive") => found.active = bool_keys(dec, interp),
                     _ => {}
                 }
-            } else if let Some(param) = EmitterParam::of_controller(&ty).filter(|_| text(cb, "controller_id").as_deref() == Some(emitter)) {
+            } else if let Some(param) = EmitterParam::of_controller(&ty).filter(|_| cb_text(dec, cb, "controller_id").as_deref() == Some(emitter)) {
                 if let Some(k) = float_keys(file, dec, interp, cycle) {
                     drives = true;
                     found.keyed.push((param, k));
@@ -1170,14 +1186,13 @@ fn sequence_emissions(file: &NifFile, dec: &Decoded, system: &str, emitter: &str
 /// The on/off keys each sequence of the file gives the `NiPSysModifierActiveCtlr` of the
 /// modifier named `modifier` of system `system`, by sequence index (particles.md §6.7).
 fn sequence_modifier_actives(file: &NifFile, dec: &Decoded, system: &str, modifier: &str) -> Vec<(usize, Vec<(f32, bool)>)> {
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     let mut out = Vec::new();
     for (index, seq) in sequences(file, dec) {
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() == Some(system)
-                && text(cb, "controller_type").as_deref() == Some("NiPSysModifierActiveCtlr")
-                && text(cb, "controller_id").as_deref() == Some(modifier)
+            if cb_text(dec, cb, "node_name").as_deref() == Some(system)
+                && cb_text(dec, cb, "controller_type").as_deref() == Some("NiPSysModifierActiveCtlr")
+                && cb_text(dec, cb, "controller_id").as_deref() == Some(modifier)
             {
                 out.push((index, bool_keys(dec, cb.block_ref("interpolator").unwrap_or(-1))));
                 break;
@@ -1190,6 +1205,7 @@ fn sequence_modifier_actives(file: &NifFile, dec: &Decoded, system: &str, modifi
 /// The particle systems of one file.
 #[derive(Debug, Clone, Default)]
 pub struct PreparedParticles {
+    pub templates: std::collections::HashMap<usize, Arc<fnv_nif::scene::MeshData>>,
     pub systems: Vec<ParticleSystemDef>,
     /// Block types met among modifiers and controllers that are not read.
     pub unread: Vec<String>,
@@ -1211,17 +1227,16 @@ struct SequenceEmitter {
 /// carry blend interpolators]; the sequence's stop time is the period, and it repeats
 /// when its cycle type is 0 [documented: nif.xml NiControllerSequence, CycleType].
 fn sequence_emitter(file: &NifFile, dec: &Decoded, system: &str) -> Option<SequenceEmitter> {
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     for i in sequence_order(file, dec) {
         let Ok(seq) = &dec.blocks[i] else { continue };
         let mut found = SequenceEmitter { rate: -1.0, rate_keys: None, active: Vec::new(), period: seq.float("stop_time").unwrap_or(0.0) - seq.float("start_time").unwrap_or(0.0), loops: seq.int("cycle_type").unwrap_or(0) == 0 };
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() != Some(system) || text(cb, "controller_type").as_deref() != Some("NiPSysEmitterCtlr") {
+            if cb_text(dec, cb, "node_name").as_deref() != Some(system) || cb_text(dec, cb, "controller_type").as_deref() != Some("NiPSysEmitterCtlr") {
                 continue;
             }
             let interp = cb.block_ref("interpolator").unwrap_or(-1);
-            match text(cb, "interpolator_id").as_deref() {
+            match cb_text(dec, cb, "interpolator_id").as_deref() {
                 Some("BirthRate") => {
                     // Keys over the sequence's time, or the interpolator's lone value.
                     match float_keys(file, dec, interp, sequence_cycle(seq)) {
@@ -1273,12 +1288,16 @@ fn sequence_order(file: &NifFile, dec: &Decoded) -> Vec<usize> {
     seqs.into_iter().map(|(i, _)| i).collect()
 }
 
-/// 0 for `Idle`, 1 for `SpecialIdle`, 2 for any other sequence name (lower case).
+/// 0 for `Idle`, 1 for `SpecialIdle`, 2 for projectile/bolt sequences, 3 for
+/// area-effect/hit sequences, 4 for cast sequences, 5 for any other name (lower case).
 fn sequence_rank(name: &str) -> u8 {
     match name {
         "idle" => 0,
         "specialidle" => 1,
-        _ => 2,
+        "specialidle_projectile" | "projectile" | "bolt" => 2,
+        "specialidle_areaeffect" | "specialidle_hiteffect" | "areaeffect" | "hit" => 3,
+        "specialidle_cast" | "cast" => 4,
+        _ => 5,
     }
 }
 
@@ -1313,12 +1332,11 @@ fn material_alpha_keys(file: &NifFile, dec: &Decoded, material: Option<i32>, sys
             break;
         }
     }
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     for i in sequence_order(file, dec) {
         let Ok(seq) = &dec.blocks[i] else { continue };
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() == Some(system) && text(cb, "controller_type").as_deref() == Some("NiAlphaController") {
+            if cb_text(dec, cb, "node_name").as_deref() == Some(system) && cb_text(dec, cb, "controller_type").as_deref() == Some("NiAlphaController") {
                 if let Some(k) = float_keys(file, dec, cb.block_ref("interpolator").unwrap_or(-1), sequence_cycle(seq)).filter(|k| matches!(k.channel, Channel::Keys(_))) {
                     return Some(k);
                 }
@@ -1359,12 +1377,11 @@ fn float_keys(file: &NifFile, dec: &Decoded, interp: i32, cycle: OwnCycle) -> Op
 /// blocks whose controller ID is the modifier's name [observed: `explosiongenericl01.nif`'s
 /// gravity strength]).
 fn sequence_float(file: &NifFile, dec: &Decoded, system: &str, controller: &str, modifier: &str) -> Option<FloatKeys> {
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     for i in sequence_order(file, dec) {
         let Ok(seq) = &dec.blocks[i] else { continue };
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() == Some(system) && text(cb, "controller_type").as_deref() == Some(controller) && text(cb, "controller_id").as_deref() == Some(modifier) {
+            if cb_text(dec, cb, "node_name").as_deref() == Some(system) && cb_text(dec, cb, "controller_type").as_deref() == Some(controller) && cb_text(dec, cb, "controller_id").as_deref() == Some(modifier) {
                 if let Some(k) = float_keys(file, dec, cb.block_ref("interpolator").unwrap_or(-1), sequence_cycle(seq)) {
                     return Some(k);
                 }
@@ -1378,14 +1395,13 @@ fn sequence_float(file: &NifFile, dec: &Decoded, system: &str, controller: &str,
 /// modifier named `modifier` of the particle system named `system` (controlled blocks
 /// whose controller ID is the modifier's name [observed: `explosiongrenadefrag.nif`]).
 fn sequence_modifier_active(file: &NifFile, dec: &Decoded, system: &str, modifier: &str) -> Option<Vec<(f32, bool)>> {
-    let text = |s: &Struct, k: &str| s.text(k).map(str::to_string);
     for i in sequence_order(file, dec) {
         let Ok(seq) = &dec.blocks[i] else { continue };
         for cb in seq.list("controlled_blocks").unwrap_or_default() {
             let fnv_nif::value::Value::Struct(cb) = cb else { continue };
-            if text(cb, "node_name").as_deref() == Some(system)
-                && text(cb, "controller_type").as_deref() == Some("NiPSysModifierActiveCtlr")
-                && text(cb, "controller_id").as_deref() == Some(modifier)
+            if cb_text(dec, cb, "node_name").as_deref() == Some(system)
+                && cb_text(dec, cb, "controller_type").as_deref() == Some("NiPSysModifierActiveCtlr")
+                && cb_text(dec, cb, "controller_id").as_deref() == Some(modifier)
             {
                 let keys = bool_keys(dec, cb.block_ref("interpolator").unwrap_or(-1));
                 return Some(keys);
@@ -1674,6 +1690,12 @@ impl ParticleSystemDef {
     }
 }
 
+
+pub(crate) fn particle_system_type(name: &str) -> bool {
+    matches!(name, "NiParticleSystem" | "BSStripParticleSystem")
+        || (name == "NiMeshParticleSystem" && crate::data::oblivion_game())
+}
+
 impl ModelCtx<'_> {
     /// The particle systems of the file at `path` (read on first use; a failure is
     /// remembered).
@@ -1725,7 +1747,7 @@ impl ModelCtx<'_> {
         for (i, b) in file.blocks.iter().enumerate() {
             // A strip system is a particle system by its fields (particles.md §6.2).
             let strips = b.type_name == "BSStripParticleSystem";
-            if b.type_name != "NiParticleSystem" && !strips {
+            if !particle_system_type(&b.type_name) {
                 continue;
             }
             let Ok(ps) = &dec.blocks[i] else { continue };
@@ -1752,7 +1774,17 @@ impl ModelCtx<'_> {
             let mut def = ParticleSystemDef {
                 name: ps.text("name").unwrap_or_default().to_string(),
                 alpha_twice,
-                max: (data.and_then(|d| d.int("bs_max_vertices")).unwrap_or(0).max(0) as usize).min(MAX_PARTICLES),
+                // FNV (20.2.0.7, bs_version >= 34) stores `bs_max_vertices`; Oblivion
+                // (20.0.0.4, bs_version < 34) stores `num_vertices` on `NiPSysData`.
+                max: (data
+                    .and_then(|d| {
+                        d.int("bs_max_vertices")
+                            .filter(|&n| n > 0)
+                            .or_else(|| d.int("num_vertices"))
+                    })
+                    .unwrap_or(0)
+                    .max(0) as usize)
+                    .min(MAX_PARTICLES),
                 material: Handle::default(),
                 look: {
                     let (emissive, mult) = props.emissive_parts();
@@ -1849,20 +1881,25 @@ impl ModelCtx<'_> {
                 // their stored off value is retained by modifier_active above.
                 if m.get("active").is_some_and(|v| matches!(v, fnv_nif::value::Value::Bool(false)))
                     && !matches!(ty, "NiPSysGravityModifier" | "NiPSysDragModifier" | "NiPSysBombModifier"
-                        | "NiPSysBoxEmitter" | "NiPSysSphereEmitter" | "NiPSysCylinderEmitter" | "NiPSysMeshEmitter") {
+                        | "NiPSysBoxEmitter" | "NiPSysSphereEmitter" | "NiPSysCylinderEmitter" | "NiPSysMeshEmitter" | "BSPSysArrayEmitter") {
                     continue;
                 }
                 match ty {
-                    "NiPSysBoxEmitter" | "NiPSysSphereEmitter" | "NiPSysCylinderEmitter" => {
+                    "NiPSysBoxEmitter" | "NiPSysSphereEmitter" | "NiPSysCylinderEmitter" | "BSPSysArrayEmitter" => {
                         has_emitter = true;
                         emitter_stored_active = !matches!(m.get("active"), Some(fnv_nif::value::Value::Bool(false)));
                         emitter_name = m.text("name").unwrap_or_default().to_string();
-                        let round = ty != "NiPSysBoxEmitter";
-                        anchor = m.block_ref("emitter_object").unwrap_or(-1);
+                        let round = matches!(ty, "NiPSysSphereEmitter" | "NiPSysCylinderEmitter");
+                        let em_obj = m.block_ref("emitter_object").unwrap_or(-1);
+                        anchor = if em_obj >= 0 { em_obj } else { parent.map_or(-1, |p| p as i32) };
                         def.emitter = Emitter {
-                            frame: place(m.block_ref("emitter_object").unwrap_or(-1)),
-                            object: dec.get(m.block_ref("emitter_object").unwrap_or(-1)).and_then(|o| o.text("name")).map(str::to_string),
-                            size: if round { Vec3::new(f("radius"), f("radius"), f("height")) } else { Vec3::new(f("width"), f("height"), f("depth")) },
+                            frame: place(anchor),
+                            object: dec.get(anchor).and_then(|o| o.text("name")).map(str::to_string),
+                            size: match ty {
+                                "NiPSysSphereEmitter" | "NiPSysCylinderEmitter" => Vec3::new(f("radius"), f("radius"), f("height")),
+                                "NiPSysBoxEmitter" => Vec3::new(f("width"), f("height"), f("depth")),
+                                _ => Vec3::ZERO,
+                            },
                             round,
                             speed: f("speed"),
                             speed_variation: f("speed_variation"),
@@ -2149,6 +2186,11 @@ impl ModelCtx<'_> {
             }
             def.material = self.materials.add(material);
             if has_emitter && def.max > 0 {
+                if b.type_name == "NiMeshParticleSystem" {
+                    if let Some(mesh) = data.and_then(|d| d.block_ref("particle_meshes")).and_then(|r| crate::oblivion_particles::template(&dec, r)) {
+                        out.templates.insert(out.systems.len(), Arc::new(mesh));
+                    }
+                }
                 out.systems.push(def);
             }
         }

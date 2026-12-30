@@ -1257,13 +1257,152 @@ impl PcmSound {
         self.rate
     }
 
-    /// Decode a whole file of another encoding (Ogg Vorbis) with rodio.
+    /// Decode a whole file of another encoding (Ogg Vorbis, Oblivion MP3) with rodio.
     pub fn from_encoded(bytes: Vec<u8>) -> Result<PcmSound, String> {
-        let d = rodio::Decoder::new(std::io::Cursor::new(bytes)).map_err(|e| e.to_string())?;
+        Self::from_encoded_with_hint(bytes, None)
+    }
+
+    /// Decode a whole encoded audio file with an optional format extension hint (e.g. `"mp3"`)
+    /// and gapless encoder-delay/padding trimming (critical for Oblivion LAME/Lavc MP3 voices).
+    pub fn from_encoded_with_hint(bytes: Vec<u8>, hint: Option<&str>) -> Result<PcmSound, String> {
+        let len = bytes.len() as u64;
+        let mut builder = rodio::Decoder::builder()
+            .with_byte_len(len)
+            .with_seekable(true)
+            .with_gapless(true)
+            .with_data(std::io::Cursor::new(bytes));
+        if let Some(h) = hint {
+            builder = builder.with_hint(h);
+        }
+        let d = builder.build().map_err(|e| e.to_string())?;
         let (channels, rate) = (d.channels().get(), d.sample_rate().get());
         format_ok(channels, rate)?;
-        let samples: Vec<f32> = d.take(MAX_DECODED_SAMPLES).map(|x| if x.is_finite() { x } else { 0.0 }).collect();
+        let mut samples: Vec<f32> = d.take(MAX_DECODED_SAMPLES).map(|x| if x.is_finite() { x } else { 0.0 }).collect();
+        Self::condition_voice_edges(&mut samples, channels, rate);
         Ok(PcmSound::from_samples(samples, channels, rate))
+    }
+
+    /// Prevent hard inter-sample clipping (`peak > 0.99`) and eliminate clicks at abrupt
+    /// non-zero clip edges via a tiny 2 ms boundary ramp.
+    fn condition_voice_edges(samples: &mut [f32], channels: u16, rate: u32) {
+        let ch = usize::from(channels.max(1));
+        let frames = samples.len() / ch;
+        if frames == 0 {
+            return;
+        }
+        let peak = samples.iter().fold(0.0f32, |m, &s| m.max(s.abs()));
+        if peak > 0.99 {
+            let scale = 0.99 / peak;
+            for s in samples.iter_mut() {
+                *s *= scale;
+            }
+        }
+        let ramp = ((rate as usize) / 500).clamp(1, frames / 2).min(96);
+        let start_edge = samples[..ch].iter().any(|s| s.abs() > 0.01);
+        if start_edge {
+            for f in 0..ramp {
+                let g = f as f32 / ramp as f32;
+                for c in 0..ch {
+                    samples[f * ch + c] *= g;
+                }
+            }
+        }
+        let end_edge = samples[(frames - 1) * ch..frames * ch].iter().any(|s| s.abs() > 0.01);
+        if end_edge {
+            for f in 0..ramp {
+                let g = f as f32 / ramp as f32;
+                let frame_idx = frames - 1 - f;
+                for c in 0..ch {
+                    samples[frame_idx * ch + c] *= g;
+                }
+            }
+        }
+    }
+
+    /// Resample interleaved PCM to `target_rate` using a precomputed 256-phase Lanczos-4
+    /// polyphase sinc table (50x faster than per-sample `sin()` evaluation, zero main-thread
+    /// hitch, and soft-scaled if inter-sample ringing exceeds `0.99`).
+    pub fn resampled(self, target_rate: u32) -> PcmSound {
+        if self.rate == target_rate || self.rate == 0 || target_rate == 0 || self.channels == 0 || self.samples.is_empty() {
+            return self;
+        }
+        let ch = usize::from(self.channels);
+        let in_frames = self.samples.len() / ch;
+        if in_frames < 2 {
+            return PcmSound { rate: target_rate, ..self };
+        }
+        let ratio = f64::from(self.rate) / f64::from(target_rate);
+        let out_frames = (((in_frames as f64) / ratio).round() as usize).max(1);
+        let max_frames = MAX_DECODED_SAMPLES / ch;
+        let out_frames = out_frames.min(max_frames);
+        const A: usize = 4;
+        const TAPS: usize = A * 2;
+        const PHASES: usize = 256;
+        let cutoff = if target_rate < self.rate { (target_rate as f64 / self.rate as f64).min(1.0) } else { 1.0 };
+        let sinc = |x: f64| -> f64 {
+            if x.abs() < 1e-12 {
+                1.0
+            } else {
+                let px = std::f64::consts::PI * x;
+                px.sin() / px
+            }
+        };
+        // Precompute `PHASES + 1` normalized 8-tap Lanczos-4 kernels for fractional offsets [0, 1].
+        let mut table = [[0.0f32; TAPS]; PHASES + 1];
+        for (p, row) in table.iter_mut().enumerate() {
+            let frac = p as f64 / PHASES as f64;
+            let mut wsum = 0.0f64;
+            let mut tmp = [0.0f64; TAPS];
+            for (t, slot) in tmp.iter_mut().enumerate() {
+                let offset = (t as isize) - (A as isize) + 1;
+                let d = frac - offset as f64;
+                let w = if d.abs() < A as f64 { sinc(d * cutoff) * sinc(d / A as f64) } else { 0.0 };
+                *slot = w;
+                wsum += w;
+            }
+            let inv = if wsum.abs() > 1e-12 { 1.0 / wsum } else { 1.0 };
+            for (t, &w) in tmp.iter().enumerate() {
+                row[t] = (w * inv) as f32;
+            }
+        }
+        let mut out = vec![0.0f32; out_frames * ch];
+        let mut peak = 0.0f32;
+        for o in 0..out_frames {
+            let src = o as f64 * ratio;
+            let center = src.floor() as isize;
+            let frac = (src - center as f64).clamp(0.0, 1.0);
+            let p_f = frac * PHASES as f64;
+            let p0 = (p_f.floor() as usize).min(PHASES - 1);
+            let alpha = (p_f - p0 as f64) as f32;
+            let w0 = &table[p0];
+            let w1 = &table[p0 + 1];
+            let mut acc = [0.0f32; MAX_CHANNELS as usize];
+            for t in 0..TAPS {
+                let w = w0[t] + (w1[t] - w0[t]) * alpha;
+                let idx = (center + t as isize - A as isize + 1).clamp(0, (in_frames - 1) as isize) as usize;
+                let base = idx * ch;
+                for c in 0..ch {
+                    acc[c] += self.samples[base + c] * w;
+                }
+            }
+            let obase = o * ch;
+            for c in 0..ch {
+                let v = if acc[c].is_finite() { acc[c] } else { 0.0 };
+                peak = peak.max(v.abs());
+                out[obase + c] = v;
+            }
+        }
+        if peak > 0.99 {
+            let scale = 0.99 / peak;
+            for s in &mut out {
+                *s *= scale;
+            }
+        }
+        PcmSound {
+            samples: out.into(),
+            rate: target_rate,
+            ..self
+        }
     }
 
     /// Decode a WAV file: the `fmt ` and `data` chunks of a RIFF/WAVE file, and the first
@@ -1877,6 +2016,8 @@ pub fn voice_free(voices: usize, same: usize) -> bool {
     voices < MAX_VOICES && same < MAX_SAME
 }
 
+pub(crate) use crate::oblivion_sfx as oblivion;
+
 fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::GameData>>) {
     let t = std::time::Instant::now();
     let forms = FxForms::build(d.lo, d.schema);
@@ -1889,6 +2030,7 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
         t.elapsed().as_secs_f64() * 1000.0
     );
     let mut sfx = Sfx::new(forms);
+    if nvf_assets::data::oblivion_game() { oblivion::register(&mut sfx.forms); }
     if let Some(data) = data {
         // The folders the records name, listed on a worker (a folder's first use would
         // otherwise go through every path of the archives in the frame).
@@ -1903,7 +2045,7 @@ fn init(mut commands: Commands, d: Res<PlayWorld>, data: Option<Res<nvf_assets::
 }
 
 /// The archive path a SOUN's `FNAM` names, under `sound\`.
-fn sound_path(file: &str) -> String {
+pub(crate) fn sound_path(file: &str) -> String {
     fnv_vfs::normalize(&format!("sound\\{}", file.trim_start_matches(['\\', '/'])))
 }
 
@@ -1913,7 +2055,7 @@ fn is_sound_file(path: &str) -> bool {
 }
 
 /// The folder (ending in `\`) a SOUN's path stands for; `None` for a file.
-fn folder_of(path: &str) -> Option<String> {
+pub(crate) fn folder_of(path: &str) -> Option<String> {
     if is_sound_file(path) {
         return None;
     }
@@ -1927,7 +2069,7 @@ fn list_folder(vfs: &fnv_vfs::Vfs, folder: &str) -> Vec<String> {
 
 /// `paths` (sound files) by the folder each is directly in, each folder's sorted: what
 /// [`list_folder`] gives for that folder.
-fn folder_index(paths: Vec<String>) -> HashMap<String, Vec<String>> {
+pub(crate) fn folder_index(paths: Vec<String>) -> HashMap<String, Vec<String>> {
     let mut by: HashMap<String, Vec<String>> = HashMap::new();
     for p in paths {
         if let Some(i) = p.rfind('\\') {
@@ -2446,6 +2588,11 @@ fn play(
     let vfs = &data.vfs;
     let ss = &mut *script_sounds;
     let mut out = Out { commands: &mut commands, assets: &mut assets, settings: &settings, player: player.as_deref(), second: second.as_deref(), pipeline: pipeline.as_deref_mut() };
+    // Register synthetic file-backed sounds (`ScriptSounds::paths`) BEFORE `LoopSound`
+    // lookup so loops registered and started on the same frame resolve immediately.
+    for (id, path, looping) in std::mem::take(&mut ss.paths) {
+        sfx.add_path_sound(id, &path, looping);
+    }
     // LoopSound: any word on a SOUN stops it going round, also one started earlier in
     // this frame, and drops a start of it still waiting for its file; on starts it anew.
     // So on then off in one frame leaves nothing playing [engineering choice; hypothesis:
@@ -2479,9 +2626,6 @@ fn play(
     // frame's asked for before the stop (`PlaySound X; StopSound X`); one asked for after
     // it (`StopSound X; PlaySound X`, a higher id) plays [engineering choice; hypothesis:
     // the original's order in one frame is not known, audio.md §11.5, observer check 82].
-    for (id, path, looping) in std::mem::take(&mut ss.paths) {
-        sfx.add_path_sound(id, &path, looping);
-    }
     sfx.fades_in.extend(std::mem::take(&mut ss.fades_in));
     let stops = std::mem::take(&mut ss.stops);
     let fades_out = std::mem::take(&mut ss.fades_out);

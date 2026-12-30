@@ -692,6 +692,7 @@ mod tests {
             leaving: None,
             moved: 0.0,
             aid_torque_until: None,
+            oblivion: None,
         }
     }
     #[derive(Resource, Default)]

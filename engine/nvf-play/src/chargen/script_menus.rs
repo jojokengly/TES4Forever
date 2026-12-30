@@ -77,7 +77,7 @@ fn script_requests_reach_loaded_menus_and_release_game_mode() {
     ] {
         let mut state = ScriptState::over_plugins(&plugins);
         let rt = state.rt.as_mut().unwrap();
-        rt.start = GameStart::parse_for(&format!("[General]\nsCharGenQuest={name}"), true);
+        rt.start = crate::game_start::GameStart::parse_for(&format!("[General]\nsCharGenQuest={name}"), true);
         rt.start_opening();
         assert_eq!(
             rt.game

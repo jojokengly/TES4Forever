@@ -42,7 +42,9 @@ pub const MAX_DUMP_BYTES: usize = 4 * 1024 * 1024;
 #[cfg_attr(target_os = "android", allow(dead_code))]
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// The project's server, used when `[Reports] Endpoint` is empty.
-pub const DEFAULT_ENDPOINT: &str = "https://reports-api.nv-forever.com";
+/// The project's server, used when `[Reports] Endpoint` is empty: TES4Forever's own, never
+/// NVForever's (TES4Forever #3).
+pub const DEFAULT_ENDPOINT: &str = "https://reports-api.tes4-forever.com";
 
 /// What to do with a pending file after one attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,7 +311,11 @@ pub fn still_running(_pid: u32) -> bool {
 /// binary `nvforever-<hash>`).
 #[cfg(any(windows, target_os = "linux", test))]
 fn is_our_image(image: &Path) -> bool {
-    image.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.to_ascii_lowercase().starts_with("nvforever"))
+    image.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        let n = n.to_ascii_lowercase();
+        let test_hash = n.strip_prefix("nvforever-").map(|h| h.trim_end_matches(".exe"));
+        n.starts_with("tes4forever") || test_hash.is_some_and(|h| !h.is_empty() && h.chars().all(|c| c.is_ascii_hexdigit()))
+    })
 }
 
 fn names_in(dir: &Path) -> Vec<String> {

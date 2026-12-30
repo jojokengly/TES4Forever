@@ -13,13 +13,15 @@ pub fn cancel(mut keys: ResMut<ButtonInput<KeyCode>>, mut session: ResMut<Sessio
 
 pub const CATALOG: &str = include_str!("oblivion.json");
 
-const ROUTES: [(&str, &str); 7] = [
+const ROUTES: [(&str, &str); 9] = [
     ("oblivion", "Full suite"),
     ("oblivion-waterfront", "Lake Rumare and Waterfront"),
     ("oblivion-jerall", "Jerall Mountains"),
     ("oblivion-market", "Market District at noon"),
     ("oblivion-hall", "Cloud Ruler Temple lights"),
-    ("oblivion-skirmish", "Forest skirmish"),
+    ("oblivion-skirmish", "Imperial meadow skirmish"),
+    ("oblivion-magic", "Arcane spell duel"),
+    ("oblivion-physics", "Clutter physics cascade"),
     ("oblivion-stress", "Storm and crowd stress"),
 ];
 const LOOKS: [(&str, Look); 4] = [

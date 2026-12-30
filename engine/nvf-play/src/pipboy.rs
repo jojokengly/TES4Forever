@@ -254,7 +254,13 @@ impl Page {
     /// "S.P.E.C.I.A.L." as the data's own text spells it, #1740], in the language chosen for
     /// NVForever's own words (#6511).
     pub fn tabs(self) -> [&'static str; 5] {
-        self.tab_words().map(|(setting, ours)| labels::word(setting, ours))
+        self.tab_words().map(|(setting, ours)| {
+            if nvf_assets::data::oblivion_game() && setting == "sInventoryAmmo" {
+                "Arrows"
+            } else {
+                labels::word(setting, ours)
+            }
+        })
     }
 
     /// The page and its tab `tab` for the log ("ITEMS Weapons"): in English whatever the
@@ -858,33 +864,33 @@ impl Plugin for PipBoyPlugin {
                 (
                     (apply_use, follow_menu.after(crate::menu::MenuSystems), gesture::drive, follow_frame).chain(),
                     reset_manager,
-                    close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(takes_keys),
-                    (keys, apply_input).chain().run_if(pipboy_open).run_if(takes_keys),
-                    repair::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
-                    item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()),
-                    hotkey_panel::track,
-                    items::keys.run_if(takes_keys),
+                    close_keys.run_if(|pip: Res<PipBoy>| pip.opening()).run_if(takes_keys).run_if(not_oblivion),
+                    (keys, apply_input).chain().run_if(pipboy_open).run_if(takes_keys).run_if(not_oblivion),
+                    repair::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()).run_if(not_oblivion),
+                    item_mod::keys.run_if(takes_keys).run_if(|hold: Res<hotkey_panel::HotkeyHold>| hold.controller.is_none()).run_if(not_oblivion),
+                    hotkey_panel::track.run_if(not_oblivion),
+                    items::keys.run_if(takes_keys).run_if(not_oblivion),
                     (report_menu, advance, sync_pipboy_mode).chain(),
-                    script_toggle::drop_unshown,
-                    camera_on,
-                    (image_scale, flat_screen).chain(),
+                    script_toggle::drop_unshown.run_if(not_oblivion),
+                    camera_on.run_if(not_oblivion),
+                    (image_scale, flat_screen).chain().run_if(not_oblivion),
                     // With `MapMenu` on, the DATA page's preparation too, before the tile pages'
                     // decisions and the frame (`data::prepare`); off, it does nothing.
-                    (stats::prepare, data::prepare).chain(),
-                    frame::draw,
-                    (device_screen::draw, device_screen::sweep, transition::run).chain(),
-                    (stats::draw, items::draw, data::draw),
-                    (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain(),
-                    stats::use_hints,
+                    (stats::prepare, data::prepare).chain().run_if(not_oblivion),
+                    frame::draw.run_if(not_oblivion),
+                    (device_screen::draw, device_screen::sweep, transition::run).chain().run_if(not_oblivion),
+                    (stats::draw, items::draw, data::draw).run_if(not_oblivion),
+                    (hotkey_panel::draw_over_tiles, data::trace_over_tiles, data::popup_over_tiles, data::wave_moves).chain().run_if(not_oblivion),
+                    stats::use_hints.run_if(not_oblivion),
                     data::travel::systems(),
-                    (frame::hover_boxes, sounds::play),
+                    (frame::hover_boxes, sounds::play).run_if(not_oblivion),
                 )
                     .chain()
                     .in_set(PlaySet::Ui),
             )
             .configure_sets(Update, WarmSet.after(follow_frame).before(reset_manager))
             .configure_sets(Update, PointerSet.after(crate::player::BodySet).before(PlaySet::Activation))
-            .add_systems(Update, flat_pointer.in_set(PointerSet))
+            .add_systems(Update, flat_pointer.in_set(PointerSet).run_if(not_oblivion))
             // The glance (`glance`): it gives way before the full Pip-Boy follows the
             // menus; what it holds back is known before the frame's input is read.
             .add_systems(Update, glance::hold_controls.before(PlaySet::Input))
@@ -908,6 +914,12 @@ impl Plugin for PipBoyPlugin {
             },
         );
     }
+}
+
+/// True when running Fallout: New Vegas / TTW (suppresses FNV Pip-Boy drawing in Oblivion mode).
+#[inline]
+fn not_oblivion() -> bool {
+    !nvf_assets::data::oblivion_game()
 }
 
 /// Whether the Pip-Boy's menus take input.

@@ -719,7 +719,7 @@ pub struct DialogueMenuPlugin;
 impl Plugin for DialogueMenuPlugin {
     fn build(&self, app: &mut App) {
         crate::dialogue_touch::install(app);
-        app.init_resource::<DialogueMenu>().init_resource::<GoodbyeHint>().add_systems(Update, draw.in_set(crate::PlaySet::Ui).in_set(DrawMenu));
+        app.init_resource::<DialogueMenu>().init_resource::<GoodbyeHint>().add_systems(Update, draw.run_if(|| !nvf_assets::data::oblivion_game()).in_set(crate::PlaySet::Ui).in_set(DrawMenu));
         crate::settings::add_setting(
             app,
             crate::settings::Setting {

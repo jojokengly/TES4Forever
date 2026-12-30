@@ -10,7 +10,7 @@ use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use fnv_dds::{to_rgba8, Dds, Format};
 use fnv_esm::{LoadOrder, Schema};
-use fnv_world::land::{land_texture, load_land, LandParts, DEFAULT_DIFFUSE, QUAD_SIDE, SIDE, SPACING};
+use fnv_world::land::{land_texture, load_land, LandParts, QUAD_SIDE, SIDE, SPACING};
 use fnv_world::{WorldIndex, CELL_SIZE};
 use nvf_assets::GameData;
 use std::collections::{HashMap, HashSet};
@@ -19,11 +19,16 @@ use std::sync::{Arc, Mutex};
 
 /// Bumped whenever the generated output changes for the same inputs (part of the cache key).
 pub const GENERATOR_VERSION: u32 = 3;
+/// Oblivion cache format revision: bumped after TES4 `LTEX.ICON` diffuse resolution,
+/// top-down remaining-alpha layer partition (eliminating brown contour rings), and
+/// anti-tiling L4 diffuse bake fixes.
+pub const OBLIVION_GENERATOR_VERSION: u32 = 5;
 /// Cells per chunk side (the game's level-4 grid, world.md §7).
 pub const CHUNK_CELLS: i32 = 4;
 const CHUNK_SIZE: f32 = CHUNK_CELLS as f32 * CELL_SIZE;
-/// Depth of the skirts hung from open mesh edges (game units).
-const SKIRT: f32 = 256.0;
+/// Depth of the skirts hung from open mesh edges (game units). Deep enough to seal
+/// steep mountain height deltas where generated L4 LAND chunks adjoin coarse L32 NIFs.
+const SKIRT: f32 = 2048.0;
 /// Colour where a base texture cannot be loaded (as terrain.rs draws it, sRGB).
 pub(crate) const NO_BASE_SRGB: [f32; 3] = [0.45, 0.42, 0.38];
 
@@ -133,6 +138,7 @@ fn cell_at(x: f32, y: f32) -> (usize, f32, f32) {
 pub fn bake_diffuse(cells: &ChunkCells, res: usize, tile: f32, origin: Vec2) -> Vec<[f32; 3]> {
     let no_base = NO_BASE_SRGB.map(srgb_to_linear);
     let half = CELL_SIZE / 2.0;
+    let oblivion = nvf_assets::data::oblivion_game();
     let mut out = vec![no_base; res * res];
     for j in 0..res {
         for i in 0..res {
@@ -143,15 +149,54 @@ pub fn bake_diffuse(cells: &ChunkCells, res: usize, tile: f32, origin: Vec2) -> 
             let quad = &cell.quads[q];
             // Same repeat as the loaded terrain: uv = (wx, wy) / tile.
             let (u, v) = ((origin.x + x) / tile, (origin.y + y) / tile);
-            let mut col = quad.base.as_ref().map_or(no_base, |m| m.sample(u, v));
-            let (qx, qy) = ((lx - if q % 2 == 1 { half } else { 0.0 }) / SPACING, (ly - if q >= 2 { half } else { 0.0 }) / SPACING);
-            for (tex, alpha) in &quad.layers {
-                let [a] = grid_bilinear(QUAD_SIDE, qx, qy, |k| [alpha[k]]);
-                if a > 0.0 {
-                    let t = tex.sample(u, v);
-                    col = std::array::from_fn(|k| col[k] + (t[k] - col[k]) * a);
+            let sample_tex = |m: &Mip| -> [f32; 3] {
+                if oblivion {
+                    let ([u1, v1], [u2, v2], w2) = nvf_oblivion::landscape::lod_anti_tile_taps(u, v);
+                    let a = m.sample(u1, v1);
+                    if w2 > 0.001 {
+                        let b = m.sample(u2, v2);
+                        std::array::from_fn(|k| a[k] + (b[k] - a[k]) * w2)
+                    } else {
+                        a
+                    }
+                } else {
+                    m.sample(u, v)
                 }
-            }
+            };
+            let (qx, qy) = ((lx - if q % 2 == 1 { half } else { 0.0 }) / SPACING, (ly - if q >= 2 { half } else { 0.0 }) / SPACING);
+            let mut col = if oblivion && !quad.layers.is_empty() {
+                let alphas: Vec<f32> = quad
+                    .layers
+                    .iter()
+                    .map(|(_, alpha)| grid_bilinear(QUAD_SIDE, qx, qy, |k| [alpha[k]])[0])
+                    .collect();
+                let (base_w, weights) = nvf_oblivion::landscape::oblivion_land_weights(&alphas);
+                let mut acc = if base_w > 0.0 {
+                    let b = quad.base.as_ref().map_or(no_base, |m| sample_tex(m));
+                    [b[0] * base_w, b[1] * base_w, b[2] * base_w]
+                } else {
+                    [0.0; 3]
+                };
+                for ((tex, _), w) in quad.layers.iter().zip(weights) {
+                    if w > 0.0 {
+                        let t = sample_tex(tex);
+                        for k in 0..3 {
+                            acc[k] += t[k] * w;
+                        }
+                    }
+                }
+                acc
+            } else {
+                let mut col = quad.base.as_ref().map_or(no_base, |m| sample_tex(m));
+                for (tex, alpha) in &quad.layers {
+                    let [a] = grid_bilinear(QUAD_SIDE, qx, qy, |k| [alpha[k]]);
+                    if a > 0.0 {
+                        let t = sample_tex(tex);
+                        col = std::array::from_fn(|k| col[k] + (t[k] - col[k]) * a);
+                    }
+                }
+                col
+            };
             if let Some(vc) = &cell.colors {
                 let tint = grid_bilinear(SIDE, lx / SPACING, ly / SPACING, |k| vc[k].map(|b| srgb_to_linear(b as f32 / 255.0)));
                 col = std::array::from_fn(|k| col[k] * tint[k]);
@@ -339,12 +384,21 @@ pub fn fnv1a(bytes: &[u8], mut h: u64) -> u64 {
 }
 pub const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
+fn active_generator_version(oblivion: bool) -> u32 {
+    if oblivion { OBLIVION_GENERATOR_VERSION } else { GENERATOR_VERSION }
+}
+
 /// Cache key over the generator version, parameters, worldspace and load order (file
 /// name, size and modification time of each plugin), plus a human-readable manifest.
 pub fn cache_key(params: &GenParams, world: &str, data_dir: &Path, plugins: &[String]) -> (String, String) {
+    cache_key_for(params, world, data_dir, plugins, nvf_assets::data::oblivion_game())
+}
+
+fn cache_key_for(params: &GenParams, world: &str, data_dir: &Path, plugins: &[String], oblivion: bool) -> (String, String) {
+    let version = active_generator_version(oblivion);
     let mut manifest = format!(
         "NVForever generated LOD (docs/design/generated-lod.md). Game-derived: do not share.\n\
-         generator {GENERATOR_VERSION}\nres {}\ntile {}\nworld {world}\n",
+         generator {version}\nres {}\ntile {}\nworld {world}\n",
         params.res, params.tile
     );
     for p in plugins {
@@ -417,7 +471,7 @@ pub struct MipStore {
 impl MipStore {
     /// The smallest level of a texture at least `target` texels wide, in linear RGB.
     fn get(&self, data: &GameData, raw: &str, target: usize) -> Option<Arc<Mip>> {
-        let key = (fnv_vfs::texture_path(raw), target);
+        let key = (nvf_assets::texture::resolved_path(raw, |p| data.vfs.exists(p)), target);
         if let Some(m) = self.map.lock().unwrap().get(&key) {
             return m.clone();
         }
@@ -557,7 +611,7 @@ impl GenJob {
                 let mut tex = |id: Option<u32>| -> Option<Arc<Mip>> {
                     // No LTEX (no BTXT, or a null layer texture): the default, as terrain.rs.
                     let path = match id {
-                        None => DEFAULT_DIFFUSE.to_string(),
+                        None => fnv_world::land::default_diffuse(self.lo).to_string(),
                         Some(id) => ltex
                             .entry(id)
                             .or_insert_with(|| land_texture(self.lo, self.schema, id).and_then(|t| t.diffuse))
@@ -571,7 +625,11 @@ impl GenJob {
                     let mut layers: Vec<_> = land.layers.iter().filter(|l| !l.base && l.quadrant == q).collect();
                     layers.sort_by_key(|l| l.layer);
                     Quad {
-                        base: base.and_then(|b| tex(b.texture)),
+                        base: if nvf_assets::data::oblivion_game() {
+                            tex(base.and_then(|b| b.texture))
+                        } else {
+                            base.and_then(|b| tex(b.texture))
+                        },
                         layers: layers
                             .into_iter()
                             .filter_map(|l| {
@@ -632,7 +690,7 @@ impl Baker {
                 }
             });
             if let Err(e) = spawned {
-                warn!("generated LOD: cannot start a bake thread: {e}");
+                crate::__nvf_fast_log_warn!("generated LOD: cannot start a bake thread: {e}");
             }
         }
         Baker { shared }
@@ -691,7 +749,7 @@ pub(crate) fn lowest_thread_priority() {
         // SAFETY: GetCurrentThread returns a pseudo-handle for this thread; no memory is shared.
         if unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_LOWEST) } == 0 {
             let name = std::thread::current().name().unwrap_or("unnamed").to_string();
-            warn!("background thread {name}: cannot lower its priority");
+            crate::__nvf_fast_log_warn!("background thread {name}: cannot lower its priority");
         }
     }
 }
@@ -844,6 +902,23 @@ mod tests {
         assert!(mods_own_ground(&vfs, "wastelandnv", (-8, 0)));
         assert!(!mods_own_ground(&vfs, "wastelandnv", (-4, 0)), "no file: generated");
         assert!(!mods_own_ground(&vfs, "freesideworld", (-8, 0)), "another world: generated");
+    }
+
+    #[test]
+    fn oblivion_generator_version_invalidates_only_oblivion_cache() {
+        let p = GenParams { res: 1024, step: 2, tile: 256.0 };
+        let dir = Path::new("does-not-exist");
+        let plugins = ["Oblivion.esm".to_string()];
+        let (fnv_key, fnv_manifest) = cache_key_for(&p, "Tamriel", dir, &plugins, false);
+        let (obl_key, obl_manifest) = cache_key_for(&p, "Tamriel", dir, &plugins, true);
+        assert_eq!(active_generator_version(false), GENERATOR_VERSION);
+        assert_eq!(active_generator_version(true), OBLIVION_GENERATOR_VERSION);
+        assert_ne!(GENERATOR_VERSION, OBLIVION_GENERATOR_VERSION);
+        assert_ne!(fnv_key, obl_key);
+        assert!(fnv_manifest.contains(&format!("generator {GENERATOR_VERSION}\n")));
+        assert!(obl_manifest.contains(&format!("generator {OBLIVION_GENERATOR_VERSION}\n")));
+        // FNV default `cache_key` matches `cache_key_for(..., false)` when oblivion_game() is off.
+        assert_eq!(cache_key(&p, "Tamriel", dir, &plugins).0, fnv_key);
     }
 
     #[test]

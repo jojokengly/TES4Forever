@@ -258,7 +258,7 @@ impl Plugin for WaitPlugin {
                     run_aid,
                     script_requests,
                     open,
-                    (keys, mouse, apply, draw, set_glyphs).chain().run_if(in_state(PlayState::Menu)),
+                    (keys, mouse, apply, (draw, set_glyphs).chain().run_if(|| !nvf_assets::data::oblivion_game())).chain().run_if(in_state(PlayState::Menu)),
                 )
                     .chain()
                     .after(crate::menu::open_menus)
@@ -312,7 +312,7 @@ fn rest_opens(input: ControlInput, mut out: MessageWriter<OpenWait>, time: Res<T
 const REST_HOLD: f32 = 0.5;
 
 /// What scripts asked of the menu since the last frame (`fnv_game::rest`).
-fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<WaitMenu>, mut open: MessageWriter<OpenWait>, mut input: MessageWriter<WaitInput>) {
+pub fn script_requests(mut script: Option<ResMut<ScriptState>>, mut menu: ResMut<WaitMenu>, mut open: MessageWriter<OpenWait>, mut input: MessageWriter<WaitInput>) {
     let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) else { return };
     for r in rt.game.rest.take_requests() {
         info!("wait menu: a script asks: {r:?}");
@@ -667,7 +667,7 @@ fn keys(
     }
 }
 
-fn mouse(
+pub fn mouse(
     menu: Res<WaitMenu>,
     track: Query<(&PointerState, &RelativeCursorPosition), With<SliderTrack>>,
     buttons: Query<(&PointerState, &WaitButton), Changed<PointerState>>,
@@ -704,7 +704,7 @@ fn mouse(
     }
 }
 
-fn apply(mut input: MessageReader<WaitInput>, mut menu: ResMut<WaitMenu>, mut next: ResMut<NextState<PlayState>>, mut script: Option<ResMut<ScriptState>>) {
+pub fn apply(mut input: MessageReader<WaitInput>, mut menu: ResMut<WaitMenu>, mut next: ResMut<NextState<PlayState>>, mut script: Option<ResMut<ScriptState>>) {
     for &WaitInput(cmd) in input.read() {
         let Some(m) = menu.0.as_mut() else { return };
         let before = m.clone();
@@ -853,7 +853,7 @@ fn fade(time: AidTime, menu: Res<WaitMenu>, mut fade: ResMut<SleepFade>) {
 /// The menu state is left. When it is left for a trip's loading screen (the state is
 /// already the new one here) the menu stays for [`pass_behind_screen`], which passes its
 /// hours first.
-fn close(
+pub fn close(
     mut commands: Commands,
     state: Res<State<PlayState>>,
     mut menu: ResMut<WaitMenu>,

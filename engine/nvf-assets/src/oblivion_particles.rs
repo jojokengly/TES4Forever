@@ -2,7 +2,7 @@ use fnv_nif::scene::{mesh_data, Decoded, MeshData};
 
 // The pool holds repeated instances. Decode one valid prototype, bounding
 // traversal even if a mod introduces a cycle.
-pub(super) fn template(dec: &Decoded, root: i32) -> Option<MeshData> {
+pub(crate) fn template(dec: &Decoded, root: i32) -> Option<MeshData> {
     let mut pending = vec![root];
     let mut seen = std::collections::HashSet::new();
     while let Some(i) = pending.pop() {

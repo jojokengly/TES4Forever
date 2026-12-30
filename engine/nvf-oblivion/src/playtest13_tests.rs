@@ -120,6 +120,7 @@ pub(super) fn make_test_clip(tracks: &[(&str, [f32; 3], i32)], len: f32) -> Arc<
         free: Vec::new(),
         free_visibility: Vec::new(),
         lights: Vec::new(),
+        head_track: None,
     })
 }
 

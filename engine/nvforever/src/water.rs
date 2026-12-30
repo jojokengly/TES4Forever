@@ -62,13 +62,14 @@ use crate::river_flow::{surface_flow, FlowDirection};
 use crate::ripples::Ripples;
 use crate::sky::SkyState;
 use crate::world::{Streamer, WorldData, WorldRoot};
-use bevy::asset::{embedded_asset, load_internal_asset, uuid_handle};
+use bevy::asset::{embedded_asset, load_internal_asset, uuid_handle, RenderAssetUsages};
 use bevy::camera::visibility::RenderLayers;
 use bevy::ecs::system::SystemParam;
+use bevy::image::{ImageAddressMode, ImageFilterMode, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::MeshVertexBufferLayoutRef;
 use bevy::pbr::{MaterialPipeline, MaterialPipelineKey};
 use bevy::prelude::*;
-use bevy::render::render_resource::{AsBindGroup, BufferUsages, RenderPipelineDescriptor, SpecializedMeshPipelineError};
+use bevy::render::render_resource::{AsBindGroup, BufferUsages, Extent3d, RenderPipelineDescriptor, SpecializedMeshPipelineError, TextureDimension, TextureFormat};
 use bevy::render::storage::ShaderBuffer;
 use bevy::shader::{Shader, ShaderRef};
 use bevy::tasks::{futures::check_ready, AsyncComputeTaskPool, Task};
@@ -107,9 +108,9 @@ pub(crate) fn add_update_systems(app: &mut App) {
             sync_remaps.before(crate::world::stream),
             // After streaming and distant water so newly created materials get the
             // current sky, sun, and water-effects params on their first frame.
-            update_water_sky.after(crate::sky::update_sky).after(crate::world::stream).after(distant_water),
+            update_water_sky.after(crate::sky::update_sky).run_if(nvf_oblivion::exterior_visuals).after(crate::world::stream).after(distant_water),
             // After the LOD chose its chunks this frame (the water covers them).
-            distant_water.after(crate::world::stream).after(crate::lod::update_lod),
+            distant_water.after(crate::world::stream).run_if(nvf_oblivion::exterior_visuals).after(crate::lod::update_lod),
         ),
     );
 }
@@ -299,6 +300,82 @@ pub struct WaterCache {
     plane: Option<Handle<Mesh>>,
     /// The water-pixel counter ([`WaterMaterial::seen`]), made with the first material.
     seen: Option<Handle<ShaderBuffer>>,
+    /// Synthesized tileable periodic noise for reflective TES4 water with empty `TNAM`.
+    default_noise: Option<Handle<Image>>,
+}
+
+/// Deterministic integer hash mapped to `[0.0, 1.0)` for periodic value noise.
+fn periodic_hash(x: u32, y: u32, period: u32, seed: u32) -> f32 {
+    let mut h = (x % period).wrapping_mul(0x9E37_79B1)
+        ^ (y % period).wrapping_mul(0x85EB_CA77)
+        ^ seed.wrapping_mul(0xC2B2_AE3D)
+        ^ period.wrapping_mul(0x27D4_EB2F);
+    h ^= h >> 16;
+    h = h.wrapping_mul(0x7FEB_352D);
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x846C_A68B);
+    h ^= h >> 16;
+    (h & 0x00FF_FFFF) as f32 / 16_777_216.0
+}
+
+/// Smoothly interpolated periodic value noise on `[0, size)`.
+fn periodic_value_noise(x: u32, y: u32, size: u32, period: u32, seed: u32) -> f32 {
+    let fx = x as f32 * period as f32 / size as f32;
+    let fy = y as f32 * period as f32 / size as f32;
+    let x0 = fx.floor() as u32 % period;
+    let y0 = fy.floor() as u32 % period;
+    let x1 = (x0 + 1) % period;
+    let y1 = (y0 + 1) % period;
+    let tx = fx - fx.floor();
+    let ty = fy - fy.floor();
+    let sx = tx * tx * (3.0 - 2.0 * tx);
+    let sy = ty * ty * (3.0 - 2.0 * ty);
+    let n00 = periodic_hash(x0, y0, period, seed);
+    let n10 = periodic_hash(x1, y0, period, seed);
+    let n01 = periodic_hash(x0, y1, period, seed);
+    let n11 = periodic_hash(x1, y1, period, seed);
+    let nx0 = n00 + (n10 - n00) * sx;
+    let nx1 = n01 + (n11 - n01) * sx;
+    nx0 + (nx1 - nx0) * sy
+}
+
+/// Synthesize a tileable linear RGBA8 height texture with three uncorrelated
+/// multi-octave periodic value-noise layers (R/G/B) for reflective Oblivion
+/// water types whose `TNAM` subrecord is empty.
+fn synthesize_water_noise(size: u32) -> Image {
+    const OCTAVES: [(u32, f32); 4] = [(8, 0.45), (16, 0.28), (32, 0.17), (64, 0.10)];
+    const SEEDS: [u32; 3] = [0x11A3_5D9B, 0x4E7C_2B19, 0x9F0D_6C43];
+    let mut data = Vec::with_capacity((size * size * 4) as usize);
+    for y in 0..size {
+        for x in 0..size {
+            for (ch, &base_seed) in SEEDS.iter().enumerate() {
+                let mut acc = 0.0f32;
+                for (oct, &(period, weight)) in OCTAVES.iter().enumerate() {
+                    let seed = base_seed.wrapping_add((oct as u32 + 1).wrapping_mul(0x6C8E_9CF5) ^ ch as u32);
+                    acc += periodic_value_noise(x, y, size, period, seed) * weight;
+                }
+                data.push((acc.clamp(0.0, 1.0) * 255.0).round() as u8);
+            }
+            data.push(255);
+        }
+    }
+    let mut image = Image::new(
+        Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        TextureDimension::D2,
+        data,
+        TextureFormat::Rgba8Unorm,
+        RenderAssetUsages::RENDER_WORLD,
+    );
+    image.sampler = ImageSampler::Descriptor(ImageSamplerDescriptor {
+        address_mode_u: ImageAddressMode::Repeat,
+        address_mode_v: ImageAddressMode::Repeat,
+        address_mode_w: ImageAddressMode::Repeat,
+        mag_filter: ImageFilterMode::Linear,
+        min_filter: ImageFilterMode::Linear,
+        mipmap_filter: ImageFilterMode::Linear,
+        ..default()
+    });
+    image
 }
 
 // Keep the newest crossings under automatic fire. The shader stops at the first empty slot.
@@ -395,7 +472,7 @@ fn update_shot_rings(
                     nvf_play::combat::WaterImpact::HeavyEntry => "heavy entry ring",
                     nvf_play::combat::WaterImpact::Blast(_) => "blast wave",
                 };
-                debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
+                crate::__nvf_fast_log_debug!("water: {name} at ({:.0}, {:.0}, {:.0})", point[0], point[1], point[2]);
             }
         }
     }
@@ -495,7 +572,7 @@ fn sync_remaps(script: Option<Res<nvf_play::script::ScriptState>>, mut remaps: R
     let Some(g) = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game) else { return };
     let now = WaterRemaps(g.forms.water_remaps.iter().map(|(a, b)| (a.0, b.0)).collect());
     if *remaps != now {
-        info!("water: {} water type(s) remapped (RemapWaterType)", now.0.len());
+        crate::__nvf_fast_log_info!("water: {} water type(s) remapped (RemapWaterType)", now.0.len());
         *remaps = now;
     }
 }
@@ -529,25 +606,6 @@ impl WaterCtx<'_> {
 /// amount (`above_fog.w` = 1); cell and distant water stay opaque beyond the far plane,
 /// as the cap left the lake bed showing far out in Lake Mead [design, until a far-out
 /// Lake Mead comparison is made, world.md §6].
-pub fn is_oblivion_lava(w: &Water) -> bool {
-    if !nvf_assets::data::oblivion_game() {
-        return false;
-    }
-    if w.edid
-        .as_deref()
-        .is_some_and(|e| e.to_ascii_lowercase().contains("lava"))
-    {
-        return true;
-    }
-    if w.noise_texture
-        .as_deref()
-        .is_some_and(|t| t.to_ascii_lowercase().contains("lava"))
-    {
-        return true;
-    }
-    w.shallow[0] >= 120 && w.shallow[0] > w.shallow[2].saturating_mul(2) && w.shallow[2] < 45
-}
-
 pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
     let wid = water.remaps.as_ref().map_or(wid, |r| r.resolve(wid));
     // A worldspace missing from the index (not expected) flows as one without a name.
@@ -559,11 +617,25 @@ pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool,
         return Some(m.clone());
     }
     let w = fnv_world::sky::water(world.lo, world.schema, wid)?;
-    // Linear: the channels are heights, not colours.
-    let noise = w.noise_texture.as_deref().and_then(|t| {
-        let a = &mut *models;
-        a.textures.get(t, false, &a.data, &mut a.images, a.formats.as_deref())
-    });
+    // Linear: the channels are heights, sourced directly from the winning WATR record's
+    // `noise_texture` (separating material rendering from `causes_damage` gameplay semantics).
+    let noise = w
+        .noise_texture
+        .as_deref()
+        .and_then(|t| {
+            let a = &mut *models;
+            a.textures.get(t, false, &a.data, &mut a.images, a.formats.as_deref())
+        })
+        .or_else(|| {
+            (w.reflective && nvf_assets::data::oblivion_game()).then(|| {
+                let images = &mut models.images;
+                water
+                    .cache
+                    .default_noise
+                    .get_or_insert_with(|| images.add(synthesize_water_noise(128)))
+                    .clone()
+            })
+        });
     let reflection = water.reflection.as_ref().map(|r| r.image.clone());
     let ripples = water.ripples.as_ref().map(|r| r.image.clone());
     let buffers = &mut water.buffers;
@@ -1791,6 +1863,55 @@ mod distant_tests {
         let bare = fnv_world::Worldspace { default_water_height: None, water: None, ..ws };
         assert_eq!(near_water_surface(&cell(6, (0, 0), 2, None, Some(0x20)), &bare), None);
         assert_eq!(near_water_surface(&cell(7, (0, 0), 2, Some(100.0), None), &bare), None);
+    }
+
+    #[test]
+    fn synthesized_oblivion_water_noise_is_tileable_linear_and_uncorrelated() {
+        let img = synthesize_water_noise(128);
+        assert_eq!(img.width(), 128);
+        assert_eq!(img.height(), 128);
+        assert_eq!(img.texture_descriptor.format, TextureFormat::Rgba8Unorm);
+        match &img.sampler {
+            ImageSampler::Descriptor(desc) => {
+                assert_eq!(desc.address_mode_u, ImageAddressMode::Repeat);
+                assert_eq!(desc.address_mode_v, ImageAddressMode::Repeat);
+                assert_eq!(desc.mag_filter, ImageFilterMode::Linear);
+                assert_eq!(desc.min_filter, ImageFilterMode::Linear);
+            }
+            other => panic!("expected explicit repeat/linear sampler, got {other:?}"),
+        }
+        let data = img.data.as_deref().unwrap_or(&[]);
+        assert_eq!(data.len(), 128 * 128 * 4);
+        let (mut min_c, mut max_c) = ([255u8; 3], [0u8; 3]);
+        let mut diff_rg = 0u64;
+        let mut diff_gb = 0u64;
+        for px in data.as_chunks::<4>().0 {
+            for ch in 0..3 {
+                min_c[ch] = min_c[ch].min(px[ch]);
+                max_c[ch] = max_c[ch].max(px[ch]);
+            }
+            diff_rg += px[0].abs_diff(px[1]) as u64;
+            diff_gb += px[1].abs_diff(px[2]) as u64;
+            assert_eq!(px[3], 255);
+        }
+        for ch in 0..3 {
+            assert!(max_c[ch] - min_c[ch] > 80, "channel {ch} range too narrow: {}..{}", min_c[ch], max_c[ch]);
+        }
+        let n = (128 * 128) as u64;
+        assert!(diff_rg / n > 10 && diff_gb / n > 10, "channels should be uncorrelated");
+        // Edge-to-edge wrap differences should be small (smooth periodic tiling).
+        let mut max_wrap_step = 0u8;
+        for i in 0..128 {
+            for ch in 0..3 {
+                let a = data[(i * 128 + 127) * 4 + ch];
+                let b = data[(i * 128) * 4 + ch];
+                max_wrap_step = max_wrap_step.max(a.abs_diff(b));
+                let c = data[(127 * 128 + i) * 4 + ch];
+                let d = data[i * 4 + ch];
+                max_wrap_step = max_wrap_step.max(c.abs_diff(d));
+            }
+        }
+        assert!(max_wrap_step < 90, "unexpected seam jump at wrap edge: {max_wrap_step}");
     }
 }
 

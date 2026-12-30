@@ -275,6 +275,15 @@ enum Read {
     Missing,
 }
 
+fn load_model(data: &GameData, oblivion: bool) -> Option<Result<MeterModel, String>> {
+    if oblivion {
+        return None;
+    }
+    Some(data.read(MODEL).ok_or_else(|| "not found".to_string()).and_then(|bytes| {
+        nvf_assets::guard::guarded(|| MeterModel::read(&bytes, &data.schema))
+    }))
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn draw(
     mut commands: Commands,
@@ -309,9 +318,7 @@ fn draw(
             return;
         }
         let Some(data) = data.as_deref() else { return };
-        let model = data.read(MODEL).ok_or_else(|| "not found".to_string()).and_then(|bytes| {
-            nvf_assets::guard::guarded(|| MeterModel::read(&bytes, &data.schema))
-        });
+        let Some(model) = load_model(data, nvf_assets::data::oblivion_game()) else { return };
         let model = match model {
             Ok(m) => m,
             Err(e) => {

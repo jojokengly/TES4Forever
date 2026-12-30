@@ -196,6 +196,7 @@ fn t50_installed_opening() {
                 height: pc.params.height,
             }),
             false,
+            &[],
         );
         contact.observe(&rt.triggers.inside);
         let g = &mut rt.game;

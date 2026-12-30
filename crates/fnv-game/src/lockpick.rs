@@ -550,10 +550,17 @@ pub fn opening(g: &mut Game, reference: FormId, skill: f32) -> Opening {
     attempt_opening(g, reference, skill, true)
 }
 
-/// TES4 engine tool identity shared with the live tumbler session.
-pub(crate) fn skeleton_key(g: &mut Game) -> bool {
+/// TES4 engine-reserved unbreakable lockpick identity (`0x0000_000B`, verified in
+/// `Oblivion.esm` `MISC 0x0000000B` inside the TES4 reserved `0x00000001..0x0000003F`
+/// FormID table alongside `0x0000000A` Lockpick and `0x0000000F` Gold001; UESP
+/// `Tes4Mod:FormID`), shared with the live tumbler session.
+pub fn has_skeleton_key(world: &mut fnv_sim::World) -> bool {
     use crate::oblivion_chargen::MISC_SKELETON_KEY;
-    g.is_oblivion() && g.world.item_count(FormId::PLAYER_REF, MISC_SKELETON_KEY).unwrap_or(0) > 0
+    world.item_count(FormId::PLAYER_REF, MISC_SKELETON_KEY).unwrap_or(0) > 0
+}
+
+pub(crate) fn skeleton_key(g: &mut Game) -> bool {
+    g.is_oblivion() && has_skeleton_key(&mut g.world)
 }
 
 /// Explicit auto-attempt input never uses the live easy-lock shortcut.

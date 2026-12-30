@@ -284,6 +284,7 @@ pub struct XpMeterPlugin;
 
 impl Plugin for XpMeterPlugin {
     fn build(&self, app: &mut App) {
+        if nvf_assets::data::oblivion_game() { return; }
         // The standing is read before the compass's finds of the frame: on the first frame
         // the scripts run, the start's place found would otherwise be taken as where the
         // meter began, and its +10 XP never shown.

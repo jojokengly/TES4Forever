@@ -505,7 +505,8 @@ fn mark_dim(rows: &mut [Row], firable: Option<&[FormId]>) {
     }
 }
 
-/// Display groups in a TES4 exchange.
+/// Display groups in a TES4 exchange. Sort the model itself before restoring
+/// stack focus so keyboard, pointer and transfer all address the same rows.
 pub fn tes4_section(kind: Option<ItemKind>) -> usize {
     match kind {
         Some(ItemKind::Weapon | ItemKind::Ammo) => 0,
@@ -1966,6 +1967,11 @@ impl MenuModel {
         }
         let columns = self.columns();
         self.search.filter(&mut self.lists, columns);
+        if self.mode != Mode::Inventory && nvf_assets::data::oblivion_game() {
+            for &side in columns {
+                self.lists[side as usize].rows.sort_by_key(|row| tes4_section(row.kind));
+            }
+        }
         for &side in columns {
             let i = side as usize;
             let rows = &self.lists[i].rows;

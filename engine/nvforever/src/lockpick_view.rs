@@ -280,6 +280,16 @@ fn show(
     mut visibility: Query<&mut Visibility>,
     mut drawn: Local<Drawn>,
 ) {
+    if nvf_assets::data::oblivion_game() {
+        if !drawn.entities.is_empty() || view.is_some() {
+            for e in drawn.entities.drain(..) {
+                commands.entity(e).despawn();
+            }
+            drawn.parts = None;
+            commands.remove_resource::<LockView>();
+        }
+        return;
+    }
     let Some(s) = screen.0.as_ref() else {
         if !drawn.entities.is_empty() || view.is_some() {
             for e in drawn.entities.drain(..) {

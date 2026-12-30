@@ -102,7 +102,7 @@ pub fn build(app: &mut App) {
     if app.world().contains_resource::<bevy::asset::io::embedded::EmbeddedAssetRegistry>() {
         bevy::asset::embedded_asset!(app, "slice.wesl");
         app.add_plugins(bevy::ui_render::UiMaterialPlugin::<SliceMaterial>::default());
-        app.init_resource::<WheelView>().add_systems(Update, draw.in_set(PlaySet::Ui).after(crate::menu::MenuCommands));
+        app.init_resource::<WheelView>().add_systems(Update, draw.run_if(|| crate::oblivion_session::fallout_wheel(nvf_assets::data::oblivion_game())).in_set(PlaySet::Ui).after(crate::menu::MenuCommands));
     }
 }
 

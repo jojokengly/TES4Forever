@@ -487,6 +487,122 @@ fn parse_vec<const N: usize>(s: &str) -> Option<[f32; N]> {
     v.try_into().ok()
 }
 
+/// Resolves an exterior `--cell` argument to a grid coordinate, switching `world` to a
+/// matching cell's worldspace or Oblivion child worldspace when needed (`T115 P0 R49/R51/R55/R60`).
+/// Keeps exact FNV/TTW lookup behavior first.
+fn resolve_exterior_cell_or_world(world: &mut WorldData, name: &str) -> Option<(i32, i32)> {
+    let trimmed = name.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let compact: String = lower.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let is_oblivion = world
+        .lo
+        .plugins
+        .first()
+        .is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4);
+
+    // 1. Exact EDID match in the current worldspace.
+    if let Some(c) = world.index.cells.values().find(|c| {
+        c.world == Some(world.world)
+            && c.grid.is_some()
+            && c.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(trimmed))
+    }) {
+        return c.grid;
+    }
+
+    // 2. Exact EDID / FormID match across all exterior cells (switching worldspace if needed).
+    if let Some((cid, cw, g)) = world
+        .index
+        .cell_by_name(trimmed)
+        .and_then(|c| c.grid.map(|g| (c.form_id, c.world, g)))
+    {
+        if let Some(w) = cw.filter(|&w| w != world.world) {
+            eprintln!(
+                "setup: switched worldspace 0x{:08X} -> 0x{w:08X} for exterior cell '{trimmed}' (0x{cid:08X}) at grid ({}, {})",
+                world.world, g.0, g.1
+            );
+            world.set_world(w);
+        }
+        return Some(g);
+    }
+
+    if !is_oblivion {
+        return None;
+    }
+
+    // 3. Oblivion child worldspace lookup (e.g. `ICMarketDistrict`).
+    if let Some(ws) = world.index.world_by_name(trimmed).filter(|w| !w.grid.is_empty()) {
+        let best = ws
+            .grid
+            .iter()
+            .filter_map(|(&g, &cid)| {
+                let c = world.index.cells.get(&cid)?;
+                let dist = g.0.abs() + g.1.abs();
+                Some((g, cid, c.refs.len(), c.land.is_some(), dist))
+            })
+            .max_by(|a, b| a.2.cmp(&b.2).then_with(|| a.3.cmp(&b.3)).then_with(|| b.4.cmp(&a.4)));
+        if let Some((g, cid, n_refs, has_land, _)) = best {
+            let wid = ws.form_id;
+            eprintln!(
+                "setup: resolved exterior target '{trimmed}' as worldspace 0x{wid:08X}, cell 0x{cid:08X} at grid ({}, {}) ({n_refs} refs, land={has_land})",
+                g.0, g.1
+            );
+            world.set_world(wid);
+            return Some(g);
+        }
+    }
+
+    // 4. Oblivion exterior cell prefix or display-name fallback (e.g. `PrioryoftheNine`, `WeynonPriory`, `Kvatch`).
+    let best = world
+        .index
+        .cells
+        .values()
+        .filter(|c| {
+            if c.grid.is_none() {
+                return false;
+            }
+            let edid_match = c.edid.as_deref().is_some_and(|e| {
+                let el = e.to_ascii_lowercase();
+                el == lower || el.starts_with(&lower) || el.starts_with(&compact)
+            });
+            let name_match = c.name.as_deref().is_some_and(|n| {
+                let nl: String = n.to_ascii_lowercase().chars().filter(|ch| !ch.is_ascii_whitespace()).collect();
+                nl == compact || nl.starts_with(&compact)
+            });
+            edid_match || name_match
+        })
+        .max_by(|a, b| {
+            let a_cur = a.world == Some(world.world);
+            let b_cur = b.world == Some(world.world);
+            a_cur
+                .cmp(&b_cur)
+                .then_with(|| a.land.is_some().cmp(&b.land.is_some()))
+                .then_with(|| a.refs.len().cmp(&b.refs.len()))
+        })
+        .map(|c| {
+            (
+                c.form_id,
+                c.world,
+                c.grid,
+                c.edid.clone().unwrap_or_default(),
+                c.refs.len(),
+                c.land.is_some(),
+            )
+        });
+
+    if let Some((cid, cw, Some(g), edid, n_refs, has_land)) = best {
+        if let Some(w) = cw.filter(|&w| w != world.world) {
+            world.set_world(w);
+        }
+        eprintln!(
+            "setup: resolved exterior cell '{trimmed}' -> '{edid}' (0x{cid:08X}) in world 0x{:08X} at grid ({}, {}) ({n_refs} refs, land={has_land})",
+            world.world, g.0, g.1
+        );
+        return Some(g);
+    }
+
+    None
+}
+
 /// The distant LOD distances from the command line (lod.rs).
 fn lod_settings(args: &Args) -> lod::LodSettings {
     lod::LodSettings {
@@ -623,19 +739,55 @@ fn report_archives(data: Res<GameData>, world: Res<WorldData>) {
 
 /// Arguments that choose a world or a mode. A command line with none of them is the game
 /// on its main menu (`with_default_mode`); with any of them it means what it did before.
-const MODE_ARGS: [&str; 26] = [
+const MODE_ARGS: [&str; 29] = [
     "--play", "--explore", "--menu", "--new-game", "--load", "--handoff", "--cell", "--pos", "--world", "--screenshot", "--frame-json",
     "--timelapse", "--time-scale", "--auto-fly", "--npc-travel", "--npc-sit", "--npc-packages", "--follow-npc", "--head-track-camera",
     "--actor-walk-test", "--actor-turn-test", "--actor-weapon-test", "--show-navmesh", "--benchmark", "--benchmark-compare",
-    "--benchmark-sweep",
+    "--benchmark-sweep", "--pilot", "--pilot-batch", "--pilot-follow",
 ];
+
+fn automated_play_env_active() -> bool {
+    let menu_test = std::env::var("NVF_PLAY_TEST_MAIN_MENU").is_ok_and(|v| !v.trim().is_empty());
+    if menu_test {
+        return false;
+    }
+    ["NVF_PLAY_TEST_SCRIPT", "NVF_PLAY_TEST_FUNCTIONS"]
+        .iter()
+        .any(|k| std::env::var(k).is_ok_and(|v| !v.trim().is_empty()))
+}
+
+/// Whether the command line, as given, starts in a chosen place or under the pilot. Read
+/// before the new-game, save and Oblivion starts rewrite `cell`, `world` and `pos`: after
+/// those, every `--menu` run would look like a direct start (TES4Forever #14).
+fn direct_or_pilot(args: &Args) -> bool {
+    args.cell != "Goodsprings"
+        || args.world != "WastelandNV"
+        || args.pos.is_some()
+        || !args.pilot.is_empty()
+        || args.pilot_batch.is_some()
+        || args.pilot_follow
+}
+
+/// `direct`: [`direct_or_pilot`] of the arguments as parsed.
+fn should_open_main_menu(menu: bool, direct: bool) -> bool {
+    if !menu {
+        return false;
+    }
+    if std::env::var("NVF_PLAY_TEST_MAIN_MENU").is_ok_and(|v| !v.trim().is_empty()) {
+        return true;
+    }
+    !(direct || automated_play_env_active())
+}
 
 /// The command line (program name first) with `--play --menu` added when none of its
 /// arguments chooses a world or a mode (`MODE_ARGS`, as `--flag value` or `--flag=value`).
 fn with_default_mode(mut args: Vec<String>) -> Vec<String> {
     let chosen = args.iter().skip(1).any(|a| MODE_ARGS.contains(&a.split('=').next().unwrap_or(a)));
     if !chosen {
-        args.extend(["--play".to_string(), "--menu".to_string()]);
+        args.push("--play".to_string());
+        if !automated_play_env_active() {
+            args.push("--menu".to_string());
+        }
     }
     args
 }
@@ -834,21 +986,24 @@ fn resolve_oblivion_esm_schema(current: &std::path::Path, explicit_esm_schema: b
 
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
-    let mut line = with_default_mode(line);
+    let line = with_default_mode(line);
     let explicit_esm_schema = line.iter().any(|a| a == "--esm-schema" || a.starts_with("--esm-schema="));
     let explicit_world = line.iter().any(|a| a == "--world" || a.starts_with("--world="));
     let explicit_cell = line.iter().any(|a| a == "--cell" || a.starts_with("--cell="));
-    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
-        // The function catalogue is built into the program (fnv_script::table::FUNCTIONS_JSON):
-        // a `schemas/script/functions.json` beside it is not taken, as it may be another
-        // build's (#7897); NVF_PLAY_SCRIPT_FUNCTIONS still names one explicitly.
-        line = with_schemas_beside(line, &dir);
-    }
+    // Keep auto-discovered `--esm-schema` / `--nif-schema` out of `COMMAND_LINE` so a
+    // save-load restart re-runs schema discovery and Oblivion (`schemas/oblivion`)
+    // selection cleanly instead of treating `schemas/fnv` as a user-explicit override.
+    let restart_line = line.clone();
+    let line = match std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
+        Some(dir) => with_schemas_beside(line, &dir),
+        None => line,
+    };
     let parsed = Args::try_parse_from(&line);
     // Even help, version and parse errors need their standard streams before printing.
     #[cfg(windows)]
     launch_console::init(parsed.as_ref().is_ok_and(|args| args.console));
     let mut args = parsed.unwrap_or_else(|error| error.exit());
+    let direct_start = direct_or_pilot(&args);
     // The first line of the log (help, version and parse errors have exited above).
     eprintln!("{}", built_from_line(BUILT_FROM.get().copied()));
     let pilot_batch = match args.pilot_batch.as_deref().map(|path| pilot::batch::Manifest::read(path, args.pilot_known.as_deref())).transpose() {
@@ -890,7 +1045,8 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         _ => None,
     };
     let benchmarking = benchmark.is_some();
-    let stock_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::builtin);
+    let tes4_benchmark = benchmarking && args.benchmark.as_deref().is_some_and(benchmark::is_tes4);
+    let stock_benchmark = tes4_benchmark || benchmark.as_ref().is_some_and(benchmark::Job::builtin);
     let ttw_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::ttw);
     let synthetic_benchmark = benchmark.as_ref().is_some_and(benchmark::Job::synthetic);
     // `--benchmark-settings stored`: the renderer's settings rows and their stored values, as in
@@ -902,7 +1058,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     // Whether those rows take the INI's values: not for a settings sweep from a fresh
     // install's (`--benchmark-sweep-baseline defaults`), which registers them only.
     let benchmark_reads_ini = benchmark.as_ref().is_some_and(benchmark::Job::reads_ini);
-    let _ = COMMAND_LINE.set(line);
+    let _ = COMMAND_LINE.set(restart_line);
     // Taking over a load: tell the old run at once that this run takes part (#1903).
     let handoff_marked = args.handoff.as_deref().map(handoff::mark_started);
     // On a processor with L3 domains of different sizes, the game's threads on the largest
@@ -1053,11 +1209,17 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             args.plugins = install.official_plugins_present();
             eprintln!("setup: Oblivion vanilla plugins: {}", args.plugins.join(", "));
         } else {
-            // Without --plugins: the DLC masters that are there (all of them are optional).
-            let addons = install.addon_masters();
-            args.plugins.retain(|p| p == MASTERS[0] || addons.contains(&p.as_str()));
-            if addons.len() < MASTERS.len() - 1 {
-                eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
+            if is_oblivion {
+                // Vanilla Oblivion only: Oblivion.esm + official DLCs present in Data (never Altar* or user .esp mods).
+                args.plugins = install.official_plugins_present();
+                eprintln!("setup: Oblivion vanilla plugins: {}", args.plugins.join(", "));
+            } else {
+                // Without --plugins: the DLC masters that are there (all of them are optional).
+                let addons = install.addon_masters();
+                args.plugins.retain(|p| p == MASTERS[0] || addons.contains(&p.as_str()));
+                if addons.len() < MASTERS.len() - 1 {
+                    eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
+                }
             }
         }
     }
@@ -1177,13 +1339,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(why) = &load_failed {
         eprintln!("load: {why}; opening the main menu");
     }
-    let pending = match args.load.clone() {
+    let (pending, pending_ess) = match args.load.clone() {
         Some(name) => {
             let t0 = std::time::Instant::now();
             let res = start_from_save(&name, &opened, &mut args, saves_dir.as_deref());
             pre_window.save = Some(t0.elapsed().as_secs_f64());
             match res {
-                Ok(p) => Some(p),
+                Ok(pair) => pair,
                 Err(why) => {
                     if reuse_pilot {
                         eprintln!("pilot batch: {why}");
@@ -1193,11 +1355,11 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                     load_failed = Some(why);
                     args.load = None;
                     args.menu = true;
-                    None
+                    (None, None)
                 }
             }
         }
-        None => None,
+        None => (None, None),
     };
     // Without `--mo2` or `stock_benchmark`, honor a launcher profile's `archives.txt` when
     // `--profile <name>` is given (maintainer decision on #7235, 2026-12-29), before falling
@@ -1427,8 +1589,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             Err(e) => return fail(format!("--new-game: {e}")),
         }
     }
-    // Interior mode when --cell names an interior cell.
-    let interior = world.index.cell_by_name(&args.cell).filter(|c| c.world.is_none()).map(|c| c.form_id);
+    // Interior mode when --cell names a populated interior cell (empty 0-ref interior
+    // stubs fall through to generic exterior cell/worldspace resolution unless addressed
+    // by explicit numeric FormID).
+    let explicit_form_id = args.cell.trim().starts_with("0x") || args.cell.trim().starts_with("0X");
+    let interior = world
+        .index
+        .cell_by_name(&args.cell)
+        .filter(|c| c.world.is_none() && (explicit_form_id || !is_oblivion || !c.refs.is_empty()))
+        .map(|c| c.form_id);
     if let Some(job) = &benchmark {
         if let Err(e) = job.validate_world(&mut world) {
             // A scene-folder scene the load order cannot run: skipped (#5088).
@@ -1458,7 +1627,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         None => {
             let grid = match parse_vec::<2>(&args.cell) {
                 Some([x, y]) => (x as i32, y as i32),
-                None => match world.index.cell_by_name(&args.cell).and_then(|c| c.grid) {
+                None => match resolve_exterior_cell_or_world(&mut world, &args.cell) {
                     Some(g) => g,
                     None => return fail(format!("no exterior cell {}", args.cell)),
                 },
@@ -1466,9 +1635,14 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // A provisional camera seed 400 units over the stored centre vertex: the
             // player is grounded later on the run's surface (`nvf_play::smooth_terrain`,
             // fixed after the settings are read), at most its bound from this [design, #2149].
-            let ground = world
-                .grid_cell(grid)
-                .and_then(|c| c.land)
+            let land_opt = world.grid_cell(grid).and_then(|c| c.land);
+            if land_opt.is_none() {
+                eprintln!(
+                    "warning: exterior cell {} at grid ({}, {}) in world 0x{:08X} has no LAND record",
+                    args.cell, grid.0, grid.1, world.world
+                );
+            }
+            let ground = land_opt
                 .and_then(|l| load_land(world.lo, world.schema, l, LandParts::HEIGHTS))
                 .and_then(|l| l.heights)
                 .map_or(0.0, |h| h[(SIDE / 2) * SIDE + SIDE / 2]);
@@ -1737,7 +1911,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         handoff::before_gpu(file, args.handoff_window);
     }
     let pilot_speed = args.pilot_speed.filter(|speed| *speed > 1.0);
-    let pace_pilot = pilot_speed.is_some() || args.pilot_low_render;
+    let pace_pilot = pilot_speed.is_some() || args.pilot_low_render || args.pilot_turbo;
     let frame_pace = frame_pace::FramePace {
         sync: if args.log_frame_times.is_none() && !benchmarking && !pace_pilot {
             frame_pace::DisplaySync::Vsync
@@ -2021,7 +2195,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 },
                 position: args.window_at.map_or(WindowPosition::Automatic, WindowPosition::At),
                 // Player 2's window in split screen never takes the focus (split.rs) ...
-                focused: args.split_p2.is_none(),
+                focused: args.split_p2.is_none() && !nvf_play::oblivion_session::capture(),
                 // ... and is borderless from the start: a frame taken off later shows the
                 // window again, which on Windows activates it [documented: winit 0.30
                 // `WindowFlags::apply_diff`, `SW_SHOW` after the first `SW_SHOWNOACTIVATE`].
@@ -2126,7 +2300,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         info!("lights: clustered on the CPU (GPU clustering made new buffers every frame)");
     })
     .add_plugins(grass::GrassPlugin(grass::GrassConfig {
-        enabled: !args.no_grass,
+        enabled: !args.no_grass && !args.pilot_turbo,
         fade_start: args.grass_distance.max(0.0),
         fade_range: args.grass_fade_range.max(0.0),
         light: (grass_light[0].max(0.0), grass_light[1].max(0.0)),
@@ -2235,7 +2409,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .run_if(nvf_play::codemods::host_active),
     )
     .add_systems(Update, sky::tell_grade_sources.after(sky::update_sky))
-    .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds, sky::update_night_sky, world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update, fade::fade_cells, world::face_billboards, lod::update_lod, treelod::update_distant_trees, overlay, keys.run_if(move || !benchmarking)).chain())
+    .add_systems(Update, (fly::fly.run_if(move || play.is_none() && !benchmarking), sky::sky_keys.run_if(move || play.is_none() && !benchmarking), sky::weather_region.after(nvf_play::PlaySet::Physics), sky::update_sky, sky::interior_clip, sky::update_clouds.run_if(pilot_frame::cosmetic_frame), sky::update_night_sky.run_if(pilot_frame::cosmetic_frame), world::stream.run_if(world::world_not_held).run_if(move || !synthetic_benchmark), imposters::update.run_if(pilot_frame::cosmetic_frame), fade::fade_cells, world::face_billboards.run_if(pilot_frame::cosmetic_frame), lod::update_lod.run_if(pilot_frame::cosmetic_frame).run_if(nvf_oblivion::exterior_visuals), treelod::update_distant_trees.run_if(pilot_frame::cosmetic_frame).run_if(nvf_oblivion::exterior_visuals), overlay, keys.run_if(move || !benchmarking)).chain())
     .add_systems(Update, world::note_other_cameras.after(world::stream))
     // 4 x 4 near's redraws by distance (#2676): after streaming spawned this frame's cells.
     .add_plugins(terrain_lod::TerrainLodPlugin)
@@ -2385,10 +2559,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     if let Some(p) = pending {
         app.insert_resource(p);
     }
+    if let Some(pe) = pending_ess {
+        app.insert_resource(pe);
+    }
     if let Some(notice) = left_out_notice {
         app.insert_resource(notice);
     }
-    if args.menu {
+    if should_open_main_menu(args.menu, direct_start) {
         app.insert_resource(nvf_play::main_menu::MainMenuStart);
     } else if args.play {
         // A run that starts in the world: held behind a loading screen until its cells,
@@ -2526,7 +2703,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             app.add_plugins(creator_view::CreatorViewPlugin { light_scale: args.light_scale });
             // The Vigor Tester's machine: its camera and lights, the room behind it.
             app.add_plugins(vigor_view::VigorViewPlugin);
-            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
+            app.add_plugins((player_body::PlayerBodyPlugin { first_person_body: args.first_person_body, weapon_sway: !args.no_weapon_sway, head_bob: args.head_bob, weapon_lower: !args.no_weapon_lower, true_iron_sights: !args.no_true_iron_sights, third_motion: args.third_person_motion, suppress_gaze: args.no_third_person_motion || args.no_head_tracking }, stealth_field::StealthFieldPlugin, pipboy_arm::PipBoyArmPlugin, deaths::DeathsPlugin, limbs::LimbsPlugin, ragdoll::RagdollPlugin, swing_traps::SwingTrapsPlugin, wrecks::WrecksPlugin, shot_fx::ShotFxPlugin, particles::ParticlesPlugin, dismember::DismemberPlugin, grass_fire_fx::GrassFireFxPlugin, pipboy_check::PipBoyCheckPlugin));
             app.insert_resource(nvf_play::aim_zoom::Scope3d { on: args.scope_3d, lens: false });
             // Advanced Movement's parts are off unless switched on, Advanced Recoil on
             // [design: the owner, 2026-11-16, "make sure all advanced
@@ -2722,15 +2899,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Last, furniture::report);
     }
     if !args.pilot.is_empty() || args.pilot_follow {
-        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
+        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, strict_target: args.pilot_strict_target, fail_fast: args.pilot_fail_fast, minutes: args.pilot_minutes, from: args.pilot_from });
     }
     if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
         if args.pilot_fast_travel && is_oblivion {
             app.init_resource::<nvf_oblivion::pilot::FastTravel>()
                 .init_resource::<nvf_play::pipboy::data::DataState>();
         }
-        if args.pilot_low_render {
-            pilot_frame::install_low_render(&mut app);
+        if args.pilot_low_render || args.pilot_turbo {
+            pilot_frame::install_low_render(&mut app, args.pilot_turbo);
         }
         if let Some(speed) = pilot_speed {
             pilot_frame::install_speed(&mut app, speed);
@@ -2782,7 +2959,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         if let Some(r) = residents {
             app.insert_resource(r)
                 .add_systems(Startup, residents::log_startup)
-                .add_systems(Update, residents::drive.after(cell_buffer::remember).after(readahead::read_ahead).after(nvf_play::PlaySet::Scripts).before(nav::drive))
+                .add_systems(Update, residents::drive.run_if(nvf_oblivion::world_unheld).after(cell_buffer::remember).after(readahead::read_ahead).after(nvf_play::PlaySet::Scripts).before(nav::drive))
                 .add_systems(Update, residents::melee_knockback::arrange.after(residents::drive).run_if(resource_exists::<nvf_play::MeleeKnockbackAid>))
                 .add_systems(Last, residents::report.after(bevy::window::ExitSystems));
             // Patrols and sandboxes go on after a load where the save had them.
@@ -3152,7 +3329,7 @@ impl Plugin for SingleThreadedSchedulesPlugin {
 /// `--load <name>`: read the save in full for the plugins opened and start at its place
 /// (the world, cell, position, view, hour and weather of `args`); why not, when it cannot
 /// be loaded.
-fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, saves: Option<&std::path::Path>) -> Result<nvf_play::save::PendingLoad, String> {
+fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, saves: Option<&std::path::Path>) -> Result<(Option<nvf_play::save::PendingLoad>, Option<nvf_play::save::PendingEssLoad>), String> {
     // `--mo2` with the profile's own saves: a bare name is looked up in the profile's
     // folder for reading only (main, `saves_dir`); a path is used as given. Writes always
     // use NVForever's own folder: this config is never put in the app (maintainer decision
@@ -3163,7 +3340,38 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     };
     let path = cfg.path_of(name)?;
     let plugins: Vec<fnv_save::PluginEntry> = opened.plugins.iter().map(|p| fnv_save::PluginEntry { name: p.name.clone(), size: p.file_size }).collect();
+    let active_game = nvf_play::save::active_save_game_kind();
+    if fnv_save::is_ess_path(&path) {
+        let (header, order, snapshot) = nvf_play::save::preflight_ess_for_load_snapshot(&path, &plugins, active_game)
+            .map_err(|e| format!("--load {name}: {e}"))?;
+        let pl = &header.place;
+        if let Some(w) = pl.world {
+            args.world = format!("0x{w:08X}");
+        }
+        args.cell = match pl.interior {
+            Some(c) => format!("0x{c:08X}"),
+            None => format!("{},{}", (pl.feet[0] / fnv_world::CELL_SIZE).floor(), (pl.feet[1] / fnv_world::CELL_SIZE).floor()),
+        };
+        args.pos = Some(format!("{},{},{}", pl.feet[0], pl.feet[1], pl.feet[2] + nvf_play::player::EYE_HEIGHT));
+        args.eye_height = 0.0;
+        args.heading = pl.heading_deg;
+        args.pitch = pl.pitch_deg;
+        args.hour = Some(header.game_hour);
+        args.sky_day = header.game_days_passed;
+        eprintln!("load: classic .ess {} ({}, level {}, {}): starting at {:?}", path.display(), header.player_name, header.level, header.location, pl);
+        return Ok((
+            None,
+            Some(nvf_play::save::PendingEssLoad {
+                path,
+                plugins,
+                order,
+                snapshot: Some(snapshot),
+            }),
+        ));
+    }
     let (mut header, body, order) = nvf_play::save::read_for_load(&path, &plugins).map_err(|e| format!("--load {name}: {e}"))?;
+    nvf_play::save::check_save_game_kind(&path, &header, body.game_kind, active_game)
+        .map_err(|e| format!("--load {name}: {e}"))?;
     // A save made with another load order: the place's FormIDs move to the current one; a
     // place in a plugin no longer loaded cannot be started in.
     if let Some(o) = &order {
@@ -3194,7 +3402,7 @@ fn start_from_save(name: &str, opened: &world::OpenedPlugins, args: &mut Args, s
     }
     // Before the log is set up: straight to the output.
     eprintln!("load: {} ({}, level {}, {}): starting at {:?}", path.display(), header.player_name, header.level, header.location, pl);
-    Ok(nvf_play::save::PendingLoad { path, body, order, code_mod_versions: header.codemods })
+    Ok((Some(nvf_play::save::PendingLoad { path, body, order, code_mod_versions: header.codemods }), None))
 }
 
 fn install_code_mods(
@@ -3859,8 +4067,12 @@ fn screenshot_and_exit(
     *elapsed += time.delta_secs();
     let side = (2 * streamer.radius + 1) as usize;
     let want = if streamer.interior.is_some() { 1 } else { side * side };
-    if ready_at.is_none() && streamer.loaded.len() >= want && lod.gen_pending() == 0 {
+    let lod_ready = lod.gen_pending() == 0 || (nvf_assets::data::oblivion_game() && *elapsed >= 5.0);
+    if ready_at.is_none() && streamer.loaded.len() >= want && lod_ready {
         *ready_at = Some(*elapsed);
+        if lod.gen_pending() > 0 {
+            info!("lod: proceeding with {} chunk(s) still baking in background", lod.gen_pending());
+        }
         let s = &streamer.stats;
         info!(
             "cells loaded in {:.2}s ({:.0} ms loading): refs drawn {} (animated {}, doors {}, with named sequences {}, posed {}), disabled {}, not drawn {} {:?}, no model {} (error markers {}), shapes {}",

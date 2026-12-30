@@ -177,6 +177,18 @@ impl TileMenus {
         (menus, other)
     }
 
+    /// Oblivion-safe default tile menus (omits FNV-only `StartMenu` and `ItemModMenu`).
+    pub fn oblivion_default() -> TileMenus {
+        TileMenus {
+            stats: true,
+            inventory: true,
+            repair_menu: true,
+            map: true,
+            quantity: true,
+            ..TileMenus::default()
+        }
+    }
+
     /// The list for this run and where it was read: the test aid, else the INI's
     /// `[UI] TileMenus=`; `None` when neither gives one.
     pub fn list_for_run(aid: Option<String>, ini: &SettingsFile) -> Option<(String, String)> {
@@ -230,7 +242,7 @@ impl TileMenus {
     /// [`Self::detect_mod_xml_overrides`] over any `source_of` (a path's source: `"loose"`,
     /// an archive's name, or `None` when no source has it).
     pub fn detect_mod_xml_overrides_by<'a>(source_of: impl Fn(&str) -> Option<&'a str>) -> ModXmlOverrides {
-        let is_loose = |path: &str| source_of(path).is_some_and(|s| s == "loose" || !fnv_vfs::is_game_archive(s));
+        let is_loose = |path: &str| source_of(path).is_some_and(|s| s == "loose" || !fnv_vfs::is_game_archive_for(s, nvf_assets::data::oblivion_game()));
         ModXmlOverrides {
             hud: is_loose("menus/main/hud_main_menu.xml") || is_loose("menus/prefabs/includes_HUDMainMenu.xml"),
             dialog: is_loose("menus/dialog/dialog_menu.xml") || is_loose("menus/prefabs/includes_DialogMenu.xml"),
@@ -270,6 +282,9 @@ pub(crate) fn setup(app: &mut App) {
     let (menus, other) = TileMenus::for_run(list.as_ref().map(|(l, _)| l.as_str()));
     app.insert_resource(menus);
     app.add_systems(Startup, move |mut menus: ResMut<TileMenus>, data: Option<Res<nvf_assets::GameData>>| {
+        if list.is_none() && nvf_assets::data::oblivion_game() {
+            *menus = TileMenus::oblivion_default();
+        }
         if detect {
             if let Some(data) = data.as_deref() {
                 let overrides = TileMenus::detect_mod_xml_overrides(&data.vfs);

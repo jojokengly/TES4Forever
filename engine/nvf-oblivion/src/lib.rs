@@ -101,6 +101,8 @@ pub struct OblivionPlayPlugin;
 
 impl Plugin for OblivionPlayPlugin {
     fn build(&self, app: &mut App) {
+        app.add_message::<nvf_play::activate::OblivionActivateEvent>()
+            .add_message::<nvf_play::ui_sounds::PlayOblivionUiSfx>();
         app.add_plugins((
             nav::OblivionNavPlugin,
             oblivion_gmsts::OblivionGmstsPlugin,

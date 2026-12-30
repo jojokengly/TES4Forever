@@ -716,12 +716,12 @@ fn height_blend_params() -> &'static HeightBlendParams {
     static PARAMS: OnceLock<HeightBlendParams> = OnceLock::new();
     PARAMS.get_or_init(|| match std::env::var("NVF_PLAY_TEST_HEIGHT_BLEND") {
         Ok(value) => parse_height_blend(&value).unwrap_or_else(|why| {
-            warn!("terrain: invalid NVF_PLAY_TEST_HEIGHT_BLEND ({why}); using 0.10:8:global");
+            crate::__nvf_fast_log_warn!("terrain: invalid NVF_PLAY_TEST_HEIGHT_BLEND ({why}); using 0.10:8:global");
             HeightBlendParams::default()
         }),
         Err(std::env::VarError::NotPresent) => HeightBlendParams::default(),
         Err(std::env::VarError::NotUnicode(_)) => {
-            warn!("terrain: non-Unicode NVF_PLAY_TEST_HEIGHT_BLEND; using 0.10:8:global");
+            crate::__nvf_fast_log_warn!("terrain: non-Unicode NVF_PLAY_TEST_HEIGHT_BLEND; using 0.10:8:global");
             HeightBlendParams::default()
         }
     })
@@ -729,7 +729,7 @@ fn height_blend_params() -> &'static HeightBlendParams {
 
 fn log_height_blend_params() {
     let p = height_blend_params();
-    info!("terrain: height blend parameters algorithm=depth depth={} gain={} source={} height_limit=0.25 (start-up configuration; graphics switch enables)", p.depth, p.gain, if p.local { "local" } else { "global" });
+    crate::__nvf_fast_log_info!("terrain: height blend parameters algorithm=depth depth={} gain={} source={} height_limit=0.25 (start-up configuration; graphics switch enables)", p.depth, p.gain, if p.local { "local" } else { "global" });
 }
 
 /// Bit of `counts.w` set while the material blends by height (the pipeline's
@@ -835,6 +835,7 @@ impl MaterialExtension for TerrainLayers {
         // Land fades in and out with its cell (fade.rs), and is opaque.
         nvf_assets::fade_prepass(descriptor, key.mesh_key);
         nvf_assets::depth_equal(descriptor, key.mesh_key);
+        nvf_assets::terrain_sampling::land_projection_def(descriptor, nvf_assets::data::oblivion_game());
         height_blend_def(descriptor, key.bind_group_data);
         parallax_def(descriptor, key.bind_group_data);
         if key.bind_group_data.anti_tiling {
@@ -957,7 +958,7 @@ fn rebind_terrain_normals(
     }
     // Let Bevy release the old GPU assets after all of their readers drop their handles.
     textures.retire_terrain_normals(&ready);
-    debug!("terrain BC1 prototype: retired {} variants from the cache, rebound {changed} materials", ready.len());
+    crate::__nvf_fast_log_debug!("terrain BC1 prototype: retired {} variants from the cache, rebound {changed} materials", ready.len());
 }
 
 /// The terrain switches' systems: each flips the folded materials in place, all before the
@@ -1010,7 +1011,7 @@ pub fn sync_height_blend(graphics: Option<Res<crate::graphics::Graphics>>, mut m
         }
     }
     if last.is_some() || want {
-        info!(
+        crate::__nvf_fast_log_info!(
             "terrain: height blending {} ({} folded quadrant materials, {} changed; layers drawn separately keep the ordered blend)",
             if want { "on" } else { "off" },
             materials.len(),
@@ -1048,7 +1049,7 @@ pub fn sync_parallax(graphics: Option<Res<crate::graphics::Graphics>>, mut mater
     }
     if last.is_some() || want {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!(
+        crate::__nvf_fast_log_info!(
             "terrain: parallax {} ({} folded quadrant materials, {heights} with height maps, {} changed; separately drawn layers stay unshifted)",
             if want { "on" } else { "off" },
             materials.len(),
@@ -1084,7 +1085,7 @@ pub fn sync_parallax_depth(depth: Option<Res<TerrainParallaxDepth>>, mut materia
     }
     if last.is_some() || want != TerrainParallaxDepth::default() {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!("terrain: parallax depth {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.factor() * 100.0, stale.len());
+        crate::__nvf_fast_log_info!("terrain: parallax depth {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.factor() * 100.0, stale.len());
     }
     *last = Some(want);
 }
@@ -1115,7 +1116,7 @@ pub fn sync_parallax_contrast(contrast: Option<Res<TerrainParallaxContrast>>, mu
     }
     if last.is_some() || want != TerrainParallaxContrast::default() {
         let heights = materials.iter().filter(|(_, m)| m.extension.holds_heights()).count();
-        info!("terrain: parallax contrast {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.strength() * 100.0, stale.len());
+        crate::__nvf_fast_log_info!("terrain: parallax contrast {:.0}% ({heights} folded quadrant materials with height maps, {} changed)", want.strength() * 100.0, stale.len());
     }
     *last = Some(want);
 }
@@ -1226,7 +1227,7 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
         }
     }
     if sync.pending.is_empty() && sync.changed > 0 {
-        info!("terrain: heights from diffuse alphas {}: {} folded quadrant materials changed, {} textures", if want { "on" } else { "off" }, sync.changed, sync.textures.len());
+        crate::__nvf_fast_log_info!("terrain: heights from diffuse alphas {}: {} folded quadrant materials changed, {} textures", if want { "on" } else { "off" }, sync.changed, sync.textures.len());
     }
 }
 
@@ -1240,13 +1241,31 @@ pub fn sync_alpha_heights(mut sync: ResMut<AlphaHeightSync>, mut tm: TerrainMate
 pub fn ground_pack_diffuses(plugins: &[fnv_esm::Plugin], schema_dir: &std::path::Path) -> Result<Vec<String>, String> {
     let schema = EsmSchema::load_dir(schema_dir).map_err(|e| format!("{}: {e}", schema_dir.display()))?;
     let lo = LoadOrder::new(plugins).map_err(|e| e.to_string())?;
-    Ok(ground_pack_list(fnv_world::land::ltex_diffuses(&lo, &schema).into_iter()))
+    Ok(ground_pack_list(fnv_world::land::ltex_diffuses(&lo, &schema).into_iter(), default_ground_diffuse()))
 }
 
 /// [`ground_pack_diffuses`]' list from the LTEX records' diffuses (`None`: no texture set or
 /// no TX00): the default ground texture added, sorted, without repeats.
-fn ground_pack_list(diffuses: impl Iterator<Item = Option<String>>) -> Vec<String> {
-    let mut list: Vec<String> = diffuses.flatten().chain([DEFAULT_DIFFUSE.to_string()]).collect();
+/// Default landscape diffuse texture for the active game.
+fn default_ground_diffuse() -> &'static str {
+    if nvf_assets::data::oblivion_game() {
+        fnv_world::land::OBLIVION_DEFAULT_DIFFUSE
+    } else {
+        DEFAULT_DIFFUSE
+    }
+}
+
+/// Default landscape normal texture for the active game.
+fn default_ground_normal() -> &'static str {
+    if nvf_assets::data::oblivion_game() {
+        fnv_world::land::OBLIVION_DEFAULT_NORMAL
+    } else {
+        DEFAULT_NORMAL
+    }
+}
+
+fn ground_pack_list(diffuses: impl Iterator<Item = Option<String>>, default: &str) -> Vec<String> {
+    let mut list: Vec<String> = diffuses.flatten().chain([default.to_string()]).collect();
     list.sort();
     list.dedup();
     list
@@ -1346,7 +1365,7 @@ impl CellCover {
         // resolved, or an LTEX without a diffuse, which keeps a quadrant from folding).
         let name = |ltex: Option<u32>| -> Option<String> {
             match ltex {
-                None => Some(DEFAULT_DIFFUSE.to_string()),
+                None => Some(default_ground_diffuse().to_string()),
                 Some(id) => cache.textures.get(&id).cloned().flatten(),
             }
         };
@@ -1481,11 +1500,11 @@ pub fn sync_anti_tiling(
     if want {
         let repeat = settings.as_deref().map_or(0.0, |s| s.tile);
         if !nvf_assets::terrain_sampling::repeat_valid(repeat) {
-            warn!("terrain: anti-tiling needs a texture repeat above 0 (it is {repeat}); the textures keep their ordinary reads");
+            crate::__nvf_fast_log_warn!("terrain: anti-tiling needs a texture repeat above 0 (it is {repeat}); the textures keep their ordinary reads");
         }
     }
     if last.is_some() || want {
-        info!("terrain: anti-tiling {} ({} folded quadrant materials, {} changed) and {landscape} separate landscape materials ({stale_separate} changed)", if want { "on" } else { "off" }, folded.len(), stale.len());
+        crate::__nvf_fast_log_info!("terrain: anti-tiling {} ({} folded quadrant materials, {} changed) and {landscape} separate landscape materials ({stale_separate} changed)", if want { "on" } else { "off" }, folded.len(), stale.len());
     }
     *last = Some(want);
 }
@@ -1514,9 +1533,34 @@ impl TerrainMaterials<'_> {
         }
         static ONCE: std::sync::Once = std::sync::Once::new();
         let folds = self.device.as_ref().is_some_and(|d| bevy::render::material_bind_groups::material_uses_bindless_resources::<TerrainMaterial>(d));
-        ONCE.call_once(|| info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
+        ONCE.call_once(|| crate::__nvf_fast_log_info!("terrain: the first {} texture layers of a quadrant are {} (render device {})", folded_layers(self.settings.tile), if folds { "folded into its base's draw" } else { "blended over it, as every layer" }, if self.device.is_some() { "known" } else { "not known" }));
         folds
     }
+}
+
+/// Map Oblivion's missing `*_dark_n.dds` normal path to its sibling `*_n.dds` when present.
+fn oblivion_dark_normal_candidate(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if exists(path) {
+        return None;
+    }
+    let suffix = "_dark_n.dds";
+    if path.len() < suffix.len() || !path[path.len() - suffix.len()..].eq_ignore_ascii_case(suffix) {
+        return None;
+    }
+    let stem = &path[..path.len() - suffix.len()];
+    let base = format!("{stem}_n.dds");
+    exists(&base).then_some(base)
+}
+
+/// Oblivion's `terrainwetsand02_dark.dds` and numbered variants like `terrainanvilstreet02.dds`
+/// lack exact `_n.dds` twins; fall back to their canonical `_n.dds` when `oblivion_game()` is active.
+fn oblivion_terrain_normal_fallback(path: &str, vfs: &fnv_vfs::Vfs) -> Option<String> {
+    if !nvf_assets::data::oblivion_game() {
+        return None;
+    }
+    let norm = fnv_vfs::texture_path(path);
+    oblivion_dark_normal_candidate(&norm, |p| vfs.exists(p))
+        .or_else(|| nvf_oblivion::landscape::terrain_normal_fallback(&norm, |p| vfs.exists(p)))
 }
 
 /// Terrain state plus the shared asset context, for one spawn.
@@ -1530,8 +1574,10 @@ impl TerrainCtx<'_, '_, '_> {
     fn texture_of(&mut self, world: &WorldData, ltex: Option<u32>) -> Option<String> {
         let cache = &mut *self.tm.cache;
         let Some(id) = ltex else {
-            cache.normals.entry(DEFAULT_DIFFUSE.to_string()).or_insert_with(|| DEFAULT_NORMAL.to_string());
-            return Some(DEFAULT_DIFFUSE.to_string());
+            let def_d = default_ground_diffuse();
+            let def_n = default_ground_normal();
+            cache.normals.entry(def_d.to_string()).or_insert_with(|| def_n.to_string());
+            return Some(def_d.to_string());
         };
         if let Some(diffuse) = cache.textures.get(&id) {
             return diffuse.clone();
@@ -1539,6 +1585,7 @@ impl TerrainCtx<'_, '_, '_> {
         let tex = land_texture(world.lo, world.schema, id);
         let diffuse = tex.as_ref().and_then(|t| t.diffuse.clone());
         if let (Some(d), Some(n)) = (&diffuse, tex.and_then(|t| t.normal)) {
+            let n = oblivion_terrain_normal_fallback(&n, &self.assets.data.vfs).unwrap_or(n);
             cache.normals.entry(d.clone()).or_insert(n);
         }
         cache.textures.insert(id, diffuse.clone());
@@ -1707,15 +1754,15 @@ impl TerrainCtx<'_, '_, '_> {
             cache.alpha_height_textures.extend(layers.iter().enumerate().take(FOLDED_LAYERS).chain(tex.iter().map(|t| (BASE_HEIGHT, t))).filter(|(k, _)| alpha_heights & 1 << k != 0).map(|(_, l)| l.clone()));
             let n = cache.alpha_height_materials;
             if n == 1 {
-                info!("terrain: first folded material with heights from diffuse alphas: {} of {} layers{} (depth {})", (alpha_heights & LAYER_BITS).count_ones(), layers.len(), if alpha_heights >> BASE_HEIGHT != 0 { " and the base" } else { "" }, nvf_assets::ALPHA_HEIGHT_DEPTH);
+                crate::__nvf_fast_log_info!("terrain: first folded material with heights from diffuse alphas: {} of {} layers{} (depth {})", (alpha_heights & LAYER_BITS).count_ones(), layers.len(), if alpha_heights >> BASE_HEIGHT != 0 { " and the base" } else { "" }, nvf_assets::ALPHA_HEIGHT_DEPTH);
             } else if n.is_power_of_two() {
-                info!("terrain: {n} folded materials made with heights from {} textures' diffuse alphas", cache.alpha_height_textures.len());
+                crate::__nvf_fast_log_info!("terrain: {n} folded materials made with heights from {} textures' diffuse alphas", cache.alpha_height_textures.len());
             }
         }
         if extension.height_bits() & !extension.alpha_heights & LAYER_BITS != 0 {
             self.tm.cache.parallax_materials += 1;
             if self.tm.cache.parallax_materials == 1 {
-                info!("terrain: first folded material with authored height maps: {} of {} layers (depths {:?}, marched on scale {PARALLAX_SCALE})", (extension.height_bits() & !extension.alpha_heights & LAYER_BITS).count_ones(), layers.len(), extension.layer_depths());
+                crate::__nvf_fast_log_info!("terrain: first folded material with authored height maps: {} of {} layers (depths {:?}, marched on scale {PARALLAX_SCALE})", (extension.height_bits() & !extension.alpha_heights & LAYER_BITS).count_ones(), layers.len(), extension.layer_depths());
             }
         }
         let base = self.surface(tex.as_deref());
@@ -2110,7 +2157,10 @@ pub fn build_quadrant(land: &Land, surface: &Surface, layers: &[Layer], q: u8, d
     let mut out = QuadMeshes { base: quadrant_mesh_drawn(land, surface, q, draw, None, origin, tile), ..default() };
     let quad = quadrant_layers(layers, q);
     let sub = drawn_sub(surface, draw);
-    let alphas: Vec<Vec<f32>> = quad.iter().map(|(_, l)| refine_quad(&alpha_grid(l), sub)).collect();
+    let mut alphas: Vec<Vec<f32>> = quad.iter().map(|(_, l)| refine_quad(&alpha_grid(l), sub)).collect();
+    if nvf_assets::data::oblivion_game() {
+        nvf_oblivion::landscape::normalize_oblivion_layer_alphas(&mut alphas);
+    }
     for ((i, _), alpha) in quad.iter().zip(&alphas) {
         if let Some(mesh) = quadrant_mesh_drawn(land, surface, q, draw, Some(alpha), origin, tile) {
             out.layers.insert(*i, mesh);
@@ -2195,7 +2245,7 @@ impl TerrainPrep {
         drawn_texture_ids(&self.layers)
             .into_iter()
             .filter_map(|id| match id {
-                None => Some((DEFAULT_DIFFUSE.to_string(), Some(DEFAULT_NORMAL.to_string()))),
+                None => Some((default_ground_diffuse().to_string(), Some(default_ground_normal().to_string()))),
                 Some(id) => {
                     let t = land_texture(lo, schema, id)?;
                     Some((t.diffuse?, t.normal))
@@ -2348,7 +2398,7 @@ impl TerrainSpawn {
             let first = tm.tm.cache.overflow_layers == 0;
             tm.tm.cache.overflow_layers += overflow;
             if first {
-                info!("terrain: {overflow} layers drawn blended over folded quadrants (past the first {most} of a quadrant), in the first cell that has them");
+                crate::__nvf_fast_log_info!("terrain: {overflow} layers drawn blended over folded quadrants (past the first {most} of a quadrant), in the first cell that has them");
             }
         }
         if let Some(captured) = captured {
@@ -2622,7 +2672,7 @@ fn quadrant_draws(mut near: Option<NearDraw>, world: &WorldData, drawn: &[Layer]
         if count && n == 0 {
             tm.tm.cache.marched_bases += 1;
             if tm.tm.cache.marched_bases == 1 {
-                info!("terrain: first quadrant without painted layers drawn by the folded material (its base has or may have a height)");
+                crate::__nvf_fast_log_info!("terrain: first quadrant without painted layers drawn by the folded material (its base has or may have a height)");
             }
         }
         blended_from = n;
@@ -3881,11 +3931,19 @@ mod tests {
 
     #[test]
     fn the_ground_pack_covers_every_named_texture_and_the_default_once() {
-        let list = ground_pack_list([Some(r"Landscape\Dirt02.dds".to_string()), None, Some(r"Landscape\Dirt02.dds".to_string()), Some(r"landscape\rocks01.dds".to_string())].into_iter());
+        let list = ground_pack_list(
+            [Some(r"Landscape\Dirt02.dds".to_string()), None, Some(r"Landscape\Dirt02.dds".to_string()), Some(r"landscape\rocks01.dds".to_string())].into_iter(),
+            DEFAULT_DIFFUSE,
+        );
         let mut want = vec![DEFAULT_DIFFUSE.to_string(), r"Landscape\Dirt02.dds".to_string(), r"landscape\rocks01.dds".to_string()];
         want.sort();
         assert_eq!(list, want, "each named texture once, a record without one left out, the default added");
-        assert_eq!(ground_pack_list(std::iter::empty()), [DEFAULT_DIFFUSE.to_string()], "a load order without LTEX still covers the default ground");
+        assert_eq!(ground_pack_list(std::iter::empty(), DEFAULT_DIFFUSE), [DEFAULT_DIFFUSE.to_string()], "a load order without LTEX still covers the default ground");
+        assert_eq!(
+            ground_pack_list(std::iter::empty(), fnv_world::land::OBLIVION_DEFAULT_DIFFUSE),
+            [fnv_world::land::OBLIVION_DEFAULT_DIFFUSE.to_string()],
+            "Oblivion load order uses Oblivion's default ground texture"
+        );
     }
 
     #[test]
@@ -5828,5 +5886,15 @@ mod tests {
         // quadrant 2's base names none and quadrant 3 has none: the default ground, once.
         assert_eq!(drawn_texture_ids(&layers), vec![Some(0x11), Some(0x21), Some(0x20), None, Some(0x30)]);
         assert_eq!(drawn_texture_ids(&[]), vec![None], "no layers: every quadrant draws the default ground");
+    }
+
+    #[test]
+    fn oblivion_dark_normal_falls_back_to_base_normal_when_missing() {
+        let base = "landscape\\terrainwetsand02_n.dds";
+        let dark = "landscape\\terrainwetsand02_dark_n.dds";
+        assert_eq!(oblivion_dark_normal_candidate(dark, |p| p == base).as_deref(), Some(base));
+        assert_eq!(oblivion_dark_normal_candidate(dark, |p| p == dark || p == base), None);
+        assert_eq!(oblivion_dark_normal_candidate(dark, |_| false), None);
+        assert_eq!(oblivion_dark_normal_candidate("landscape\\other_n.dds", |_| true), None);
     }
 }

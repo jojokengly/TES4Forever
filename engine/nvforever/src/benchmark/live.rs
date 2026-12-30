@@ -49,6 +49,7 @@ struct Run {
     entering: bool,
     view: Waypoint,
     time: Timing,
+    released: bool,
     last: Instant,
     gate: u32,
     results: Vec<Sample>,
@@ -178,6 +179,7 @@ impl Context<'_, '_> {
             entering: true,
             view,
             time: Timing::default(),
+            released: false,
             last: Instant::now(),
             gate: 0,
             results: Vec::new(),
@@ -246,7 +248,7 @@ impl Context<'_, '_> {
             },
             self.args.npc_speed,
         )?;
-        if let Some(spot) = scene.player_spot() {
+        if let Some(spot) = scene.battle.as_ref().and_then(|_| scene.player_spot()) {
             let location = nvf_play::Location {
                 world: to,
                 interior,
@@ -358,6 +360,7 @@ fn drive(
             run.gate = ctx.gate.frames();
             run.view = scene.waypoints[0];
             run.time = Timing::default();
+            run.released = false;
             run.last = Instant::now();
             return Ok(None);
         }
@@ -370,7 +373,8 @@ fn drive(
         let finished = run
             .time
             .step(delta, ready, scene.warmup_secs, scene.duration())?;
-        if run.time.frames.len() == 1 {
+        if !run.released && !run.time.frames.is_empty() {
+            run.released = true;
             if let Some(game) = residents.as_deref_mut().and_then(Residents::own_game) {
                 game.toggles.actors_ai_off = false;
             }

@@ -613,15 +613,29 @@ fn t232_b26_coc_cow_resolution_and_tm_hud_visibility() {
     assert!(!oblivion_hud_visible(true, true, false, false), "PhotoMode must hide Oblivion HUD");
 
     let Some(data) = oblivion_data_dir() else { return };
-    let plugins = [Plugin::open(&data.join("Oblivion.esm")).expect("open Oblivion.esm")];
-    let lo = LoadOrder::new(&plugins).expect("build load order");
-    let esm_schema = EsmSchema::load_dir(&repo_root().join("schemas/oblivion")).expect("oblivion schema");
-    let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(&lo, &esm_schema)));
-    let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(&lo, &esm_schema)));
+    let plugins: &'static [Plugin] = Box::leak(Box::new([Plugin::open(&data.join("Oblivion.esm")).expect("open Oblivion.esm")]));
+    let lo: &'static LoadOrder<'static> = Box::leak(Box::new(LoadOrder::new(plugins).expect("build load order")));
+    let esm_schema: &'static EsmSchema = Box::leak(Box::new(EsmSchema::load_dir(&repo_root().join("schemas/oblivion")).expect("oblivion schema")));
+    let index: &'static fnv_world::WorldIndex = Box::leak(Box::new(fnv_world::WorldIndex::build(lo, esm_schema)));
+    let forms: &'static FormStore = Box::leak(Box::new(FormStore::build(lo, esm_schema)));
+    let refs: &'static RefTable = Box::leak(Box::new(RefTable::build(lo, esm_schema)));
     let sim = nvf_play::sim::SimState {
         world: SimWorld::new(forms, refs, SimConfig::default()),
         forms,
         refs,
+    };
+    let play = nvf_play::PlayData {
+        lo,
+        schema: esm_schema,
+        index,
+        world: 0,
+        interior: None,
+        eye: [0.0; 3],
+        heading_deg: 0.0,
+        pitch_deg: 0.0,
+        auto_walk: 0.0,
+        start_at_cell_spot: false,
+        packages: false,
     };
 
     for cell_name in [
@@ -631,7 +645,7 @@ fn t232_b26_coc_cow_resolution_and_tm_hud_visibility() {
         "Chorrol",
         "WeynonPrioryExterior",
     ] {
-        let (travel, _) = nvf_play::console::coc(&sim, cell_name)
+        let (travel, _) = nvf_play::console::coc(&sim, &play, cell_name)
             .unwrap_or_else(|e| panic!("B26: coc {cell_name} failed: {e}"));
         assert!(
             travel.feet.iter().all(|v| v.is_finite()) && travel.feet[2] > -1.0e5,
@@ -639,6 +653,10 @@ fn t232_b26_coc_cow_resolution_and_tm_hud_visibility() {
             travel.feet
         );
     }
+    assert!(
+        nvf_play::console::coc(&sim, &play, "NonExistentOblivionCellXYZ").is_err(),
+        "B26: missing cell name must fail cleanly"
+    );
 }
 
 // ---------------------------------------------------------------------------

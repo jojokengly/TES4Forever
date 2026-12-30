@@ -713,6 +713,10 @@ pub fn register_raster_target(app: &mut App) {
 }
 
 fn read_words(data: Option<Res<GameData>>, mut words: ResMut<Words>) {
+    if nvf_assets::data::oblivion_game() {
+        // Oblivion has no hackable terminals or falloutdict.txt.
+        return;
+    }
     let text = data.as_deref().and_then(|d| d.read(DICTIONARY));
     match text {
         Some(bytes) => {

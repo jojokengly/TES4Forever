@@ -20,6 +20,11 @@ use bevy::window::{CursorIcon, CustomCursor, CustomCursorImage, PrimaryWindow};
 use nvf_assets::GameData;
 
 const POINTER: &str = "textures\\interface\\icons\\misc\\cursor.dds";
+const OBLIVION_POINTER: &str = "textures\\menus\\misc\\cursor.dds";
+
+fn pointer_path(oblivion: bool) -> &'static str {
+    if oblivion { OBLIVION_POINTER } else { POINTER }
+}
 /// Texels fainter than this are cut away round the arrow.
 const CUT_ALPHA: u8 = 8;
 /// The tip is the first texel at least this solid.
@@ -114,7 +119,8 @@ fn set_pointer(mut commands: Commands, data: Option<Res<GameData>>, window: Quer
     let matching = fnv_game::yui_ini::YuiConfig::load_with(|p| data.read(p)).is_some_and(|c| c.matching_cursor);
     let hud_rgb = crate::interface::hud_rgb();
     let tint = pointer_tint_for(matching, hud_rgb);
-    let decoded = data.read(POINTER).ok_or_else(|| "not in the game's files".to_string()).and_then(|bytes| {
+    let pointer = pointer_path(nvf_assets::data::oblivion_game());
+    let decoded = data.read(pointer).ok_or_else(|| "not in the game's files".to_string()).and_then(|bytes| {
         let bytes = fnv_dds::normalize_dds(&bytes).map_err(|e| e.to_string())?;
         let dds = fnv_dds::Dds::parse(&bytes).map_err(|e| e.to_string())?;
         let (w, h) = (dds.header.width as usize, dds.header.height as usize);

@@ -2035,6 +2035,7 @@ fn read_base(host_saves: &Path, plugins: &[fnv_save::PluginEntry]) -> Result<Bas
     let path = newest_save(host_saves).ok_or("no save for player 2's characters yet: save once first")?;
     let shot = fnv_save::read(&path).map(|f| f.shot).unwrap_or_default();
     let (header, body, _) = nvf_play::save::read_for_load(&path, plugins)?;
+    nvf_play::save::check_save_game_kind(&path, &header, body.game_kind, nvf_play::save::active_save_game_kind())?;
     Ok(Base { header, shot, body })
 }
 
@@ -2066,11 +2067,17 @@ fn loaded_stem() -> Option<String> {
 }
 
 fn newest_save(dir: &Path) -> Option<PathBuf> {
+    let active = nvf_play::save::active_save_game_kind();
     std::fs::read_dir(dir)
         .ok()?
         .flatten()
         .filter(|e| e.path().extension().is_some_and(|x| x == "nvfsave"))
-        .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+        .filter_map(|e| {
+            let p = e.path();
+            let h = fnv_save::read_header(&p).ok()?.header;
+            (h.game_kind == active).then_some(())?;
+            Some((e.metadata().ok()?.modified().ok()?, p))
+        })
         .max_by_key(|(t, _)| *t)
         .map(|(_, p)| p)
 }
@@ -3335,9 +3342,9 @@ mod tests {
 
     #[test]
     fn player_2s_console_end_is_read_without_its_colours() {
-        let text = "\u{1b}[2m2026\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m one\n\nerror: the following required arguments were not provided:\n  --play\n\nUsage: nvforever.exe --play --menu\n";
-        assert_eq!(console_tail(text, 3), "error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
-        assert_eq!(console_tail(text, 9), "2026  INFO one | error: the following required arguments were not provided: |   --play | Usage: nvforever.exe --play --menu");
+        let text = "\u{1b}[2m2026\u{1b}[0m \u{1b}[32m INFO\u{1b}[0m one\n\nerror: the following required arguments were not provided:\n  --play\n\nUsage: tes4forever.exe --play --menu\n";
+        assert_eq!(console_tail(text, 3), "error: the following required arguments were not provided: |   --play | Usage: tes4forever.exe --play --menu");
+        assert_eq!(console_tail(text, 9), "2026  INFO one | error: the following required arguments were not provided: |   --play | Usage: tes4forever.exe --play --menu");
         assert_eq!(console_tail("", 3), "(nothing)");
     }
 

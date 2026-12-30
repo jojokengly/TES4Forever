@@ -584,6 +584,8 @@ pub struct DataState {
     target_checks: Vec<fnv_game::quest_targets::TargetCheck>,
     /// Seconds until the targets' conditions are evaluated again.
     target_poll: f32,
+    // Journal and compass can be open independently of the quest list.
+    target_forced_seen: u64,
     /// The quest whose targets were last evaluated.
     target_quest: Option<FormId>,
     poll: f32,
@@ -1533,6 +1535,9 @@ impl DataState {
     /// not taken yet wins, as it would on the Pip-Boy's next refresh, and the game's copy
     /// stands in while the Pip-Boy has none (it fills only when its lists are made; #1610).
     pub fn active_quest(&self, game: Option<&fnv_game::Game<'_>>) -> Option<u32> {
+        if let Some(g) = game.filter(|g| g.is_oblivion()) {
+            return active_quest(Some(self), g).map(|id| id.0);
+        }
         let ui = game.map(|g| &g.ui);
         match ui {
             Some(u) if u.active_quest_count != self.forced_seen && u.active_quest.is_some() => u.active_quest.map(|q| q.0),
@@ -1957,9 +1962,23 @@ fn host_quest_log(story: &fnv_game::coop::HostStory, host: Option<&fnv_game::coo
 }
 
 /// Whether a quest is in the player's list: it has a name and an objective shown or done
-/// (docs/spec-notes/quest-messages.md §5).
+/// (docs/spec-notes/quest-messages.md §5). TES4 Oblivion quests lack FNV `QOBJ` wrappers,
+/// so progressed TES4 quests with stages or running active quests with `QSTA` targets qualify.
 fn listed(g: &fnv_game::game::Game, q: FormId, s: &fnv_game::quest::QuestState) -> bool {
-    g.data.quests.get(&q).and_then(|d| d.name.as_deref()).is_some_and(|n| !n.trim().is_empty()) && s.objectives.values().any(|o| o.displayed || o.completed)
+    let has_name = g.data.quests.get(&q).and_then(|d| d.name.as_deref()).is_some_and(|n| !n.trim().is_empty());
+    if !has_name {
+        return false;
+    }
+    if s.objectives.values().any(|o| o.displayed || o.completed) {
+        return true;
+    }
+    g.is_oblivion()
+        && (!s.stages_done.is_empty()
+            || s.stage() > 0
+            || (s.running
+                && !s.completed
+                && !s.failed
+                && g.data.quests.get(&q).is_some_and(|d| !d.targets.is_empty())))
 }
 
 /// The Pip-Boy came up on this page: the maps centre on the player, the quest list on
@@ -4468,12 +4487,22 @@ pub(crate) fn refresh_quest_targets(time: Res<Time<Real>>, state: Option<ResMut<
     let (Some(mut st), Some(mut sim)) = (state, sim) else { return };
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
     st.target_poll -= time.delta_secs();
-    if st.target_poll > 0.0 {
+    let forced = rt.game.is_oblivion() && st.target_forced_seen != rt.game.ui.active_quest_count;
+    if st.target_poll > 0.0 && !forced {
         return;
     }
+    st.target_forced_seen = rt.game.ui.active_quest_count;
     st.target_poll = TARGET_POLL;
     // A co-op guest marks the host's quest (`Game::coop_host_quest`).
-    let quest = if rt.game.coop_guest { rt.game.coop_host_quest.as_ref().map(|h| h.quest) } else { st.active_quest.map(FormId).or(rt.game.ui.active_quest) };
+    // TES4 Oblivion shares `active_quest()` precedence (`ForceActiveQuest`-first) and
+    // auto-selects the first listed quest when none is picked; Fallout keeps unselected `None`.
+    let quest = if rt.game.coop_guest {
+        rt.game.coop_host_quest.as_ref().map(|h| h.quest)
+    } else if rt.game.is_oblivion() {
+        active_quest(Some(&st), &rt.game)
+    } else {
+        st.active_quest.map(FormId).or(rt.game.ui.active_quest)
+    };
     // The conditions read the world played (`crate::script::with_world`).
     let mut checks = quest.map(|q| crate::script::with_world(rt, &mut sim, |rt| rt.game.check_quest_markers(q))).unwrap_or_default();
     // Show Location's quest when it is another one (#9044): the World Map draws its targets too.

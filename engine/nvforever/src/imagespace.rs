@@ -882,7 +882,7 @@ pub(crate) fn update_grade(
     if forms != mods.shown {
         if let Some(w) = &world {
             let names: Vec<String> = forms.iter().map(|&f| mods.record(w, f).map_or_else(|| format!("{f:#010x}"), |m| m.edid.clone())).collect();
-            info!("image space modifiers on the screen: {}", if names.is_empty() { "none".to_string() } else { names.join(", ") });
+            crate::__nvf_fast_log_info!("image space modifiers on the screen: {}", if names.is_empty() { "none".to_string() } else { names.join(", ") });
         }
         mods.shown = forms.clone();
     }
@@ -919,12 +919,12 @@ pub(crate) fn update_grade(
         None => dof_text(&dof, focus, &source),
     };
     if text != mods.dof_shown {
-        info!("depth of field: {text}");
+        crate::__nvf_fast_log_info!("depth of field: {text}");
         mods.dof_shown = text;
     }
     let (motion, text) = motion_blur(mods.dof_settings.as_ref(), effect.motion_blur, &motion_source, aim_blend);
     if text != mods.motion_shown {
-        info!("motion blur: {text}");
+        crate::__nvf_fast_log_info!("motion blur: {text}");
         mods.motion_shown = text;
     }
     // The live Pip-Boy (the glance) keeps the world sharp [design, #5023].
@@ -1026,8 +1026,8 @@ pub(crate) fn update_grade(
     }, sleep_black, death_black);
     if held != mods.black_shown {
         match &held {
-            Some(t) => info!("screen black: {t}"),
-            None => info!("screen black: no longer"),
+            Some(t) => crate::__nvf_fast_log_info!("screen black: {t}"),
+            None => crate::__nvf_fast_log_info!("screen black: no longer"),
         }
         mods.black_shown = held.clone();
     }
@@ -1090,6 +1090,7 @@ fn tile_menu_blur_text(now: TileMenuBlur) -> String {
 /// grade, which holds only the lens's modifiers, and `sharp`, what the Pip-Boy keeps sharp, is
 /// left alone. With nothing drawn from tiles no grade is touched.
 fn tile_menu_blur(
+    benchmark: Option<Res<nvf_oblivion::oblivion_options::benchmark::Session>>,
     drawing: Option<Res<TileMenuBlur>>,
     mut last: Local<TileMenuBlur>,
     mut grades: Query<&mut ImageSpaceGrade, Without<LensGrade>>,
@@ -1097,9 +1098,11 @@ fn tile_menu_blur(
 ) {
     // The pause menu over a game blurs the world behind it as a tile menu does, so its text
     // reads over a busy picture [design: owner 2026-11-15, the menu overhaul].
-    let pause = paused.is_some_and(|p| p.0) && !main_menu.is_some_and(|m| m.open);
+    let pause = nvf_oblivion::oblivion_options::benchmark::pause_blur(
+        paused.is_some_and(|p| p.0), main_menu.is_some_and(|m| m.open), benchmark.as_deref(),
+    );
     if pause != *was_paused {
-        info!("pause menu blur: {}", if pause { format!("radius {PAUSE_MENU_BLUR}") } else { "off".to_string() });
+        crate::__nvf_fast_log_info!("pause menu blur: {}", if pause { format!("radius {PAUSE_MENU_BLUR}") } else { "off".to_string() });
         *was_paused = pause;
     }
     if pause {
@@ -1109,11 +1112,11 @@ fn tile_menu_blur(
     }
     let now = drawing.as_deref().copied().unwrap_or_default();
     if now != *last {
-        info!("tile menu blur: {}", tile_menu_blur_text(now));
+        crate::__nvf_fast_log_info!("tile menu blur: {}", tile_menu_blur_text(now));
         // What the menu had covered: the grades hold this frame's blur without the menu's.
         let own = grades.iter().map(|g| g.blur).fold(0.0, f32::max);
         if !now.any() && own > 0.0 {
-            info!("tile menu blur: the screen's own blur {own:.1} stays");
+            crate::__nvf_fast_log_info!("tile menu blur: the screen's own blur {own:.1} stays");
         }
         *last = now;
     }
@@ -1312,7 +1315,7 @@ pub(crate) fn blur_pass(
         .filter(|d| reads_main_depth(d.texture().usage(), d.texture().sample_count(), ids.1))
         .and_then(|d| d.attachment.depth_stencil_views().depth_only_view());
     if *depth_shown != Some(main_depth.is_some()) {
-        info!("image space blur depth: {}", if main_depth.is_some() { "the main passes' (blended shapes that write depth included)" } else { "the depth prepass's" });
+        crate::__nvf_fast_log_info!("image space blur depth: {}", if main_depth.is_some() { "the main passes' (blended shapes that write depth included)" } else { "the depth prepass's" });
         *depth_shown = Some(main_depth.is_some());
     }
     // Under an upscaler the main passes drew at the render size, into the top left of the
@@ -1330,7 +1333,7 @@ pub(crate) fn blur_pass(
         _ => None,
     };
     if expanded.is_some() && !*expansion_shown {
-        info!("image space blur depth: the main passes', expanded to the display size");
+        crate::__nvf_fast_log_info!("image space blur depth: the main passes', expanded to the display size");
         *expansion_shown = true;
     }
     let main_depth = match (&expanded, upscaled) {

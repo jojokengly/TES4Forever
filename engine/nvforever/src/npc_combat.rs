@@ -2026,6 +2026,9 @@ impl GunReach {
 /// A gun's [`GunReach`] from its data: the projectile its default ammo fires (as
 /// [`is_gun`] reads it) and that projectile's explosion.
 pub(crate) fn gun_reach_of(c: &Combat, id: FormId, ws: &WeaponStats, range_mult: f32) -> GunReach {
+    if nvf_assets::data::oblivion_game() && nvf_oblivion::oblivion_actor_fire::is_tes4_ranged_weapon(ws) {
+        return gun_reach(ws.max_range.max(nvf_oblivion::oblivion_actor_fire::TES4_BOW_RANGE), range_mult, nvf_oblivion::oblivion_actor_fire::TES4_BOW_RANGE, 0.0);
+    }
     let chain = c.forms.chain(id, None);
     let projectile = chain.as_ref().and_then(|ch| ch.projectile).and_then(|p| c.forms.projectiles.get(&p));
     let blast = chain.as_ref().and_then(|ch| ch.explosion).and_then(|e| c.forms.explosions.get(&e)).map_or(0.0, |e| e.radius);
@@ -2142,6 +2145,9 @@ fn reach_of(c: &Combat, arm: &Arm, scale: f32) -> f32 {
 }
 
 pub(crate) fn is_gun(c: &Combat, w: &WeaponStats, id: FormId) -> bool {
+    if nvf_assets::data::oblivion_game() {
+        return nvf_oblivion::oblivion_actor_fire::is_tes4_ranged_weapon(w);
+    }
     AttackKind::of(w) == AttackKind::Gun && c.forms.chain(id, None).is_some_and(|ch| ch.projectile.is_some())
 }
 
@@ -2356,7 +2362,7 @@ fn settle_for_use(ranged: Option<&mut RangedAttack>) {
 }
 
 /// One frame of every fight (module notes).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn fight(
     time: Res<Time>,
     mut fighters: ResMut<Fighters>,
@@ -2372,14 +2378,24 @@ pub(crate) fn fight(
     (muzzles, nodes, staged): (Query<(&Muzzle, &GlobalTransform)>, Query<&GlobalTransform>, crate::world::StagedHold),
     (mut fire, mut strike, mut anims): (MessageWriter<ActorFire>, MessageWriter<ActorStrike>, MessageWriter<PlayAttack>),
     (mut times, shooters, door): (ResMut<AttackTimes>, Option<Res<crate::use_weapon::Shooters>>, Option<Res<nvf_play::seamless::Staged>>),
-    (cstats, control, mut grenade_probe): (Option<Res<CombatStats>>, Option<Res<PlayerControl>>, ResMut<nvf_play::combat::held_grenade_probe::Probe>),
+    (cstats, control, mut grenade_probe, external_modal): (
+        Option<Res<CombatStats>>,
+        Option<Res<PlayerControl>>,
+        ResMut<nvf_play::combat::held_grenade_probe::Probe>,
+        Option<Res<nvf_play::ExternalModalOverlay>>,
+    ),
 ) {
     let dt = time.delta_secs();
     let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else { return };
-    // A menu or a conversation holds the game; so does a loading screen (`Game::loading`) or
-    // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire through
-    // it (#5771).
-    if rt.game.time_held() || rt.game.loading || door.is_some_and(|d| d.holds_world()) {
+    // A menu, conversation, or Oblivion modal overlay (e.g. Guard Arrest / Enchanting /
+    // Spellmaking, `B44`) holds the game; so does a loading screen (`Game::loading`) or
+    // a seamless door's black from E on (`Staged::holds_world`): nobody opens fire or
+    // swings behind it (#5771).
+    if rt.game.time_held()
+        || rt.game.loading
+        || door.is_some_and(|d| d.holds_world())
+        || external_modal.is_some_and(|m| m.0)
+    {
         return;
     }
     // Blows blocked since last frame (docs/design/combat-ai.md §14.3).
@@ -4110,7 +4126,11 @@ pub(crate) fn fight(
                                 // A round gravity bends (a Securitron's grenade launcher) goes
                                 // up on the low arc that lands it on the aim point; any other
                                 // along the line ([`gun_shot`]).
-                                let ballistics = c.projectile_ballistics(&g.world, Some(g), me, *w, gravity);
+                                let ballistics = if nvf_assets::data::oblivion_game() {
+                                    nvf_oblivion::oblivion_actor_fire::tes4_bow_ballistics(ws)
+                                } else {
+                                    c.projectile_ballistics(&g.world, Some(g), me, *w, gravity)
+                                };
                                 let (origin, aim) = gun_shot(eyes, aim_at, ballistics);
                                 if !fighter.opened_fire {
                                     fighter.opened_fire = true;
@@ -4262,14 +4282,15 @@ pub(crate) fn fight(
                     }
                     // Blows whose clip has reached its `Hit` key land, if the target is
                     // still within reach.
-                    for b in &mut fighter.blows {
-                        b.0 -= blow_dt;
-                    }
-                    let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut fighter.blows).into_iter().partition(|b| b.0 <= 0.0);
-                    fighter.blows = wait;
+                    let due = ActorStrike::take_due(&mut fighter.blows, blow_dt);
                     for (_, b) in due {
                         if near {
-                            strike.write(ActorStrike { point: tchest, ..b });
+                            // In TES4 Oblivion, `oblivion_ai` is the single authoritative melee
+                            // strike producer targeting the player (avoiding duplicate ActorStrike
+                            // damage events per swing, B140). NPC-vs-NPC strikes stay here.
+                            if !(nvf_assets::data::oblivion_game() && b.target == FormId::PLAYER_REF) {
+                                strike.write(ActorStrike { point: tchest, ..b });
+                            }
                         } else {
                             f.stats.missed += 1;
                         }
@@ -4379,7 +4400,7 @@ pub(crate) fn fight(
                             }
                         }
                     }
-                    let decide = ready && (near || early.is_some()) && (feet[2] - tfeet[2]).abs() < 128.0 && fighter.strike_in <= 0.0;
+                    let decide = ActorStrike::decision_due(ready, near, early.is_some(), feet[2] - tfeet[2], fighter.strike_in);
                     // Near its target and nothing decided for a while: what keeps it (#9837).
                     // Not one that flees, hides or waits for its next blow.
                     let (stall_before, strike_at) = (fighter.no_blow_for, f.own_strike.get(&id).copied().unwrap_or(want.1));

@@ -118,11 +118,13 @@ fn t78_installed() {
         let mark = |interior| {
             nvf_play::compass::quest_mark_at(
                 &sim,
+                None,
                 &Default::default(),
                 &nvf_play::Location { world, interior },
                 &graph,
                 &mut Default::default(),
                 actor,
+                None,
                 false,
             )
         };

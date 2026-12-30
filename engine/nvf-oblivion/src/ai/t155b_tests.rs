@@ -270,6 +270,7 @@ fn t155b_installed() {
                         height: body.height,
                     }),
                     false,
+                    &[],
                 );
                 if rt.game.extra[&actor].current_package == Some(pkg) {
                     break 'walk;
@@ -441,7 +442,7 @@ fn fixture(
     if !omit {
         assert_eq!(g.world.placed.get(marker).unwrap().pos, goal);
     }
-    let mut state = walking(actor, cell, pos, pkg, marker, goal);
+    let state = walking(actor, cell, pos, pkg, marker, goal);
     let mut phys = scene(cell.0);
     phys.cells.insert(PhysCell::Interior(cell.0), default());
     assert!(phys

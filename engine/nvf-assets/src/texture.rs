@@ -556,12 +556,37 @@ impl WorkerTextures {
 }
 
 /// The archive path a NIF texture path loads from: normalised, the PC's own form of it if
-/// any ([`pc_texture`]), and the `1stperson` twin when the named file is in no archive or
-/// loose folder and the twin is ([`missing_texture_twin`]).
+/// any ([`pc_texture`]), the `1stperson` twin when the named file is in no archive or
+/// loose folder and the twin is ([`missing_texture_twin`]), or a known Oblivion
+/// stale-path alias when `oblivion_game()` is set.
 pub fn resolved_path(raw_path: &str, exists: impl Fn(&str) -> bool) -> String {
     let path = fnv_vfs::texture_path(raw_path);
-    let path = pc_texture(&path, &exists).unwrap_or(path);
+    if let Some(pc) = pc_texture(&path, &exists) {
+        return pc;
+    }
+    if crate::data::oblivion_game() && !exists(&path) {
+        if let Some(alias) = oblivion_texture_alias(&path, &exists) {
+            return alias;
+        }
+    }
     missing_texture_twin(&path, &exists).unwrap_or(path)
+}
+
+/// Resolve missing-file normal-map suffix aliases for TES4 (`_dark_n.dds` -> `_n.dds`)
+/// when the requested file does not exist in the load order's archives/data.
+fn oblivion_texture_alias(path: &str, exists: impl Fn(&str) -> bool) -> Option<String> {
+    if exists(path) {
+        return None;
+    }
+    let suffix = "_dark_n.dds";
+    let split = path.len().checked_sub(suffix.len())?;
+    if path.is_char_boundary(split) && path[split..].eq_ignore_ascii_case(suffix) {
+        let base = format!("{}_n.dds", &path[..split]);
+        if exists(&base) {
+            return Some(base);
+        }
+    }
+    None
 }
 
 /// The `1stperson` twin ([`first_person_texture`]) of a texture a model names, when the named
@@ -680,7 +705,10 @@ pub fn streams_by_path(path: &str) -> bool {
         return false;
     }
     let lower = format!("\\{}", path.to_ascii_lowercase());
-    !["\\pipboy3000\\", "\\landscape\\", "\\interface\\"].iter().any(|folder| lower.contains(folder))
+    // Oblivion's distant land and menu pictures too (TES4Forever #14).
+    let oblivion: &[&str] =
+        if crate::data::oblivion_game() { &["\\landscapelod\\", "\\menus\\", "\\menus50\\", "\\menus75\\", "\\menus80\\"] } else { &[] };
+    !["\\pipboy3000\\", "\\landscape\\", "\\interface\\"].iter().chain(oblivion).any(|folder| lower.contains(folder))
 }
 
 thread_local! {
@@ -1352,7 +1380,16 @@ fn read_levels(data: &GameData, file: &str, usage: TextureUsage, bc_supported: b
 /// game's loading-screen pictures lie in such folders, docs/spec-notes/loading-screens.md;
 /// a mod's loading screen named elsewhere is cut like a world texture]
 fn keeps_full_size(path: &str) -> bool {
-    path.contains("\\interface\\")
+    // Oblivion's menu folders, in any case (TES4Forever #14); New Vegas as before.
+    if !crate::data::oblivion_game() {
+        return path.contains("\\interface\\");
+    }
+    let lower = path.to_ascii_lowercase();
+    lower.contains("\\interface\\")
+        || lower.contains("\\menus\\")
+        || lower.contains("\\menus50\\")
+        || lower.contains("\\menus75\\")
+        || lower.contains("\\menus80\\")
 }
 
 /// Build a cube-map GPU image from DDS bytes: the six faces in the file's order (+X, -X,
@@ -4765,5 +4802,30 @@ mod kept_level_tests {
         assert!(done[0].result.is_err(), "{:?}", done[0].result);
         same(&cache, &images, "failed");
         assert_eq!(cache.view_swaps.take_asks(), vec![view_swap::Ask::Watch(wall.id()), view_swap::Ask::Unwatch(wall.id())]);
+    }
+
+    #[test]
+    fn oblivion_texture_aliases_resolve_only_when_missing() {
+        let real = [r"textures\landscape\sample_n.dds", r"textures\landscape\café_n.dds"];
+        assert_eq!(
+            oblivion_texture_alias(r"textures\landscape\sample_dark_n.dds", |p| real.contains(&p)).as_deref(),
+            Some(r"textures\landscape\sample_n.dds")
+        );
+        assert_eq!(
+            oblivion_texture_alias(r"textures\landscape\café_dark_n.dds", |p| real.contains(&p)).as_deref(),
+            Some(r"textures\landscape\café_n.dds")
+        );
+        // Non-ASCII path whose `len - suffix.len()` byte offset falls inside a multibyte UTF-8
+        // character must return None cleanly without panicking.
+        assert_eq!(
+            oblivion_texture_alias(r"textures\éabcdef.dds", |p| real.contains(&p)),
+            None
+        );
+        assert_eq!(
+            oblivion_texture_alias(r"textures\landscape\sample_dark_n.dds", |_| true),
+            None
+        );
+        assert_eq!(oblivion_texture_alias(r"textures\landscape\sample_dark_n.dds", |_| false), None);
+        assert_eq!(oblivion_texture_alias(r"textures\other\missing.dds", |p| real.contains(&p)), None);
     }
 }

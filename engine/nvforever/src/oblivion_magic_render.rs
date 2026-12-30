@@ -21,11 +21,11 @@ use nvf_play::hitvol::HitVolumes;
 use nvf_play::activate::HudMessage;
 use nvf_oblivion::oblivion_combat::{OblivionAnimRequest, OblivionCombatState};
 use nvf_oblivion::oblivion_magic::{
-    cast_with_owner, SpellCaster, school_fail_sfx, MagicSfxKind, OblivionBoundEquipRequest,
-    OblivionBoundExpireRequest, OblivionEfshVisualRequest, OblivionMagicActorEffects,
-    OblivionMagicImpactEvent, OblivionMagicProjectileSpawn, OblivionMagicRuntime,
-    OblivionMagicSfxRequest, OblivionSpellCastRequest, OblivionSummonDespawnRequest,
-    OblivionSummonSpawnRequest, RuntimeCastError,
+    cast_with_owner, launch_actor_spell_projectile, SpellCaster, school_fail_sfx, MagicSfxKind,
+    OblivionBoundEquipRequest, OblivionBoundExpireRequest, OblivionEfshVisualRequest,
+    OblivionMagicActorEffects, OblivionMagicImpactEvent, OblivionMagicProjectileSpawn,
+    OblivionMagicRuntime, OblivionMagicSfxRequest, OblivionSpellCastRequest,
+    OblivionSummonDespawnRequest, OblivionSummonSpawnRequest, RuntimeCastError,
 };
 use nvf_play::phys::PhysState;
 use nvf_oblivion::oblivion_menu::OblivionMenuState;
@@ -112,6 +112,15 @@ impl Plugin for OblivionMagicRenderPlugin {
                 Update,
                 live_cast_and_summon_hotkeys.run_if(nvf_oblivion::world_unheld)
                     .in_set(PlaySet::Input)
+                    .run_if(in_state(PlayState::Playing))
+                    .run_if(nvf_assets::data::oblivion_game),
+            )
+            .add_systems(
+                Update,
+                drive_npc_combat_spells
+                    .run_if(nvf_oblivion::world_unheld)
+                    .after(PlaySet::Scripts)
+                    .before(consume_cast_requests)
                     .run_if(in_state(PlayState::Playing))
                     .run_if(nvf_assets::data::oblivion_game),
             )
@@ -666,34 +675,240 @@ fn consume_cast_requests(
     for msg in casts.read() {
         stats.casts = stats.casts.saturating_add(1);
         crate::__nvf_fast_log_info!(
-            "oblivion magic render: cast spell 0x{:08X} ({:?}, {:?}, clip={}, cost={:.1})",
-            msg.spell_id.0, msg.school, msg.delivery, msg.clip_path, msg.magicka_cost
+            "oblivion magic render: cast spell 0x{:08X} ({:?}, {:?}, caster=0x{:08X}, clip={}, cost={:.1})",
+            msg.spell_id.0, msg.school, msg.delivery, msg.caster.0, msg.clip_path, msg.magicka_cost
         );
-        if let Some(queue) = pending_anims.as_deref_mut() {
-            queue.push(OblivionAnimRequest {
-                weapon_kind: None,
-                perspective: msg.perspective,
-                clip_path: msg.clip_path,
-                looping: false,
-            });
+        if msg.caster == FormId::PLAYER_REF {
+            if let Some(queue) = pending_anims.as_deref_mut() {
+                queue.push(OblivionAnimRequest {
+                    weapon_kind: None,
+                    perspective: msg.perspective,
+                    clip_path: msg.clip_path,
+                    looping: false,
+                });
+            }
         }
-        if let Some(p) = player.as_deref() {
-            let eye = p.eye();
-            let fwd = p.look_dir();
-            let flash_pos = [
-                eye[0] + fwd[0] * 32.0,
-                eye[1] + fwd[1] * 32.0,
-                eye[2] + fwd[2] * 32.0 - 6.0,
-            ];
+        let flash_pos = msg.origin.or_else(|| {
+            player.as_deref().map(|p| {
+                let eye = p.eye();
+                let fwd = p.look_dir();
+                [
+                    eye[0] + fwd[0] * 32.0,
+                    eye[1] + fwd[1] * 32.0,
+                    eye[2] + fwd[2] * 32.0 - 6.0,
+                ]
+            })
+        });
+        if let Some(pos) = flash_pos {
             spawn_light_pulse(
                 &mut commands,
                 root,
-                flash_pos,
+                pos,
                 school_light_color(msg.school, None),
                 school_brightness(msg.school),
                 260.0,
                 CAST_FLASH_DURATION_SECS,
             );
+        }
+    }
+}
+
+const NPC_SPELL_MIN_RANGE: f32 = 120.0;
+const NPC_SPELL_MAX_RANGE: f32 = 2800.0;
+const NPC_SPELL_COOLDOWN_SECS: f32 = 2.1;
+const NPC_SPELL_START_OFFSET: f32 = 52.0;
+
+/// Returns `true` when `spell` is a castable `OnTarget` hostile spell (driven purely by
+/// loaded `SPEL`/`MGEF` records and flags — zero hardcoded spell IDs or names).
+pub(crate) fn is_npc_offensive_target_spell(
+    spell: &fnv_game::oblivion_magic::SpellDef,
+    data: &fnv_game::oblivion_magic::OblivionMagicData,
+) -> bool {
+    if spell.spell_type != fnv_game::oblivion_magic::SpellType::Spell {
+        return false;
+    }
+    spell.effects.iter().any(|eff| {
+        eff.delivery == CastDelivery::OnTarget
+            && data.effect_by_sig(eff.effect_sig).is_some_and(|mgef| {
+                (mgef.flags & fnv_game::oblivion_magic::MGEF_FLAG_HOSTILE != 0)
+                    || (mgef.flags & fnv_game::oblivion_magic::MGEF_FLAG_DETRIMENTAL != 0)
+            })
+    })
+}
+
+/// Drives generic combat spellcasting for any drawn, living Oblivion NPC in `State::Combat`
+/// carrying offensive `OnTarget` `SPEL` records in its effective spell list (template +
+/// authored `SPLO` + base additions + `extra.spells`, minus `extra.removed_spells`).
+#[allow(clippy::too_many_arguments)]
+fn drive_npc_combat_spells(
+    time: Res<Time>,
+    runtime: Option<ResMut<OblivionMagicRuntime>>,
+    script: Option<Res<ScriptState>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    player: Option<Res<nvf_play::player::Player>>,
+    mut phys: Option<ResMut<PhysState>>,
+    actors: Query<(
+        &ActorRig,
+        &GlobalTransform,
+        Has<crate::locomotion::Dying>,
+        Has<crate::ragdoll::Corpse>,
+    )>,
+    mut cast_reqs: MessageWriter<OblivionSpellCastRequest>,
+    mut proj_spawns: MessageWriter<OblivionMagicProjectileSpawn>,
+    mut sfx_out: MessageWriter<OblivionMagicSfxRequest>,
+    mut state: Local<std::collections::BTreeMap<u32, (f32, usize)>>,
+) {
+    let dt = time.delta_secs();
+    if dt <= 0.0 || !dt.is_finite() {
+        return;
+    }
+    let (Some(mut runtime), Some(rt), Some(sim)) = (
+        runtime,
+        script.as_deref().and_then(|s| s.rt.as_ref()),
+        sim.as_deref(),
+    ) else {
+        return;
+    };
+    let Some(data) = runtime.data.clone() else {
+        return;
+    };
+    let g = &rt.game;
+    if g.time_held() || g.loading || g.toggles.actors_ai_off {
+        return;
+    }
+    let mut positions = std::collections::BTreeMap::<u32, [f32; 3]>::new();
+    let mut alive_ids = Vec::new();
+    for (rig, gt, dying, corpse) in &actors {
+        let id = rig.reference;
+        if dying || corpse || g.is_dead(FormId(id)) {
+            continue;
+        }
+        let pos = space::to_game(gt.translation());
+        positions.insert(id, pos);
+        alive_ids.push(id);
+    }
+    state.retain(|id, _| positions.contains_key(id));
+    let los_filter = fnv_phys::Filter {
+        no_actors: true,
+        no_dynamic: true,
+        exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
+        ..Default::default()
+    };
+    for id in alive_ids {
+        let me = FormId(id);
+        if g.ai_off(me) || g.is_out_cold(me) {
+            continue;
+        }
+        let Some(aw) = g
+            .awareness
+            .get(me)
+            .filter(|a| a.state == fnv_game::awareness::State::Combat)
+        else {
+            continue;
+        };
+        let Some((target, _)) = aw.combat_target() else {
+            continue;
+        };
+        if target == FormId::PLAYER_REF && (g.toggles.detection_off || g.is_dead(FormId::PLAYER_REF)) {
+            continue;
+        }
+        let Some(&my_pos) = positions.get(&id) else {
+            continue;
+        };
+        let Some(target_pos) = (if target == FormId::PLAYER_REF {
+            player.as_deref().map(|p| p.feet)
+        } else {
+            positions.get(&target.0).copied()
+        }) else {
+            continue;
+        };
+        let entry = state.entry(id).or_insert_with(|| {
+            // Deterministic stagger so a group of mages casts organically across frames.
+            let frac = ((id.wrapping_mul(0x9E37_79B9) >> 24) as f32) / 255.0;
+            (frac * NPC_SPELL_COOLDOWN_SECS, (id as usize) % 7)
+        });
+        entry.0 -= dt;
+        if entry.0 > 0.0 {
+            continue;
+        }
+        let Some(raw_base) = sim
+            .world
+            .peek(me)
+            .map(|s| s.base)
+            .or_else(|| sim.refs.get(me).map(|r| r.base))
+        else {
+            continue;
+        };
+        let (seed, at) = sim.pick(g, me);
+        let effective_base = g
+            .runtime_template_source(raw_base, seed, at, |d| d.template_spells)
+            .map_or(raw_base, |(src, _)| src);
+        let base_spells = g.base_spell_list(effective_base);
+        let extra = g.extra.get(&me);
+        let extra_spells = extra.map_or(&[][..], |e| e.spells.as_slice());
+        let removed_spells = extra.map_or(&[][..], |e| e.removed_spells.as_slice());
+        let mut offensive = Vec::new();
+        for &sid in base_spells.iter().chain(extra_spells) {
+            if removed_spells.contains(&sid) {
+                continue;
+            }
+            if let Some(sp) = data.spells.get(&sid) {
+                if is_npc_offensive_target_spell(sp, &data)
+                    && !offensive.iter().any(|s: &&fnv_game::oblivion_magic::SpellDef| s.form_id == sp.form_id)
+                {
+                    offensive.push(sp);
+                }
+            }
+        }
+        if offensive.is_empty() {
+            entry.0 = NPC_SPELL_COOLDOWN_SECS;
+            continue;
+        }
+        let chest = [my_pos[0], my_pos[1], my_pos[2] + 92.0];
+        let aim = [target_pos[0], target_pos[1], target_pos[2] + 82.0];
+        let diff = [aim[0] - chest[0], aim[1] - chest[1], aim[2] - chest[2]];
+        let dist = (diff[0] * diff[0] + diff[1] * diff[1] + diff[2] * diff[2]).sqrt();
+        if !(NPC_SPELL_MIN_RANGE..=NPC_SPELL_MAX_RANGE).contains(&dist) {
+            entry.0 = 0.5;
+            continue;
+        }
+        let dir = [diff[0] / dist, diff[1] / dist, diff[2] / dist];
+        let start = [
+            chest[0] + dir[0] * NPC_SPELL_START_OFFSET,
+            chest[1] + dir[1] * NPC_SPELL_START_OFFSET,
+            chest[2] + dir[2] * NPC_SPELL_START_OFFSET,
+        ];
+        if let Some(p) = phys.as_deref_mut() {
+            if p.ray(start, dir, (dist - NPC_SPELL_START_OFFSET - 32.0).max(1.0), los_filter.clone())
+                .is_some()
+            {
+                entry.0 = 0.6;
+                continue;
+            }
+        }
+        let spell = offensive[entry.1 % offensive.len()];
+        entry.1 = entry.1.wrapping_add(1);
+        let jitter = ((id.wrapping_add(entry.1 as u32).wrapping_mul(0x045D_9F3B)) & 0xFF) as f32 / 255.0;
+        entry.0 = NPC_SPELL_COOLDOWN_SECS + jitter * 1.1;
+        let (launched, events) = launch_actor_spell_projectile(
+            &mut runtime,
+            me,
+            spell,
+            start,
+            dir,
+            1.0,
+            spell.cost as f32,
+        );
+        if launched > 0 {
+            for req in events.cast_requests {
+                cast_reqs.write(req);
+            }
+            for sp in events.projectile_spawns {
+                proj_spawns.write(sp);
+            }
+            for sfx in events.sfx_requests {
+                sfx_out.write(sfx);
+            }
         }
     }
 }

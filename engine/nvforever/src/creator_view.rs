@@ -204,7 +204,12 @@ fn lights(
     let places = [eye + toward * 55.0 - right * 45.0 + Vec3::Y * 40.0, eye + toward * 60.0 + right * 55.0 - Vec3::Y * 10.0];
     if rig.is_empty() {
         let unit = crate::sky::light_unit();
-        for (i, (f, c)) in [(KEY, crate::lights::display_color([1.0, 0.94, 0.85])), (FILL, crate::lights::display_color([0.82, 0.88, 1.0]))].into_iter().enumerate() {
+        let (key, fill, range) = if nvf_assets::data::oblivion_game() {
+            (0.85, 0.35, 220.0)
+        } else {
+            (KEY, FILL, RANGE)
+        };
+        for (i, (f, c)) in [(key, crate::lights::display_color([1.0, 0.94, 0.85])), (fill, crate::lights::display_color([0.82, 0.88, 1.0]))].into_iter().enumerate() {
             let intensity = crate::lights::lumens(f * scale.0, unit);
             // On the world's layer and the body's: a light lights only the views whose layers
             // meet its own, and the studio's camera sees the body's and the studio's only
@@ -212,12 +217,12 @@ fn lights(
             commands.spawn((
                 Name::new("Creator light"),
                 CreatorLight,
-                PointLight { color: c, intensity, range: RANGE, shadow_maps_enabled: false, ..default() },
+                PointLight { color: c, intensity, range, shadow_maps_enabled: false, ..default() },
                 Transform::from_translation(places[i]),
                 RenderLayers::from_layers(&[0, crate::sky::BODY_LAYER]),
             ));
         }
-        info!("creator view: lights on (key {KEY}, fill {FILL}, reach {RANGE})");
+        info!("creator view: lights on (key {key}, fill {fill}, reach {range})");
         return;
     }
     for (i, (_, mut t)) in rig.iter_mut().enumerate() {

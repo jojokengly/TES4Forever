@@ -26,6 +26,60 @@ pub struct Scene {
     /// Absent in every scene written before the field, which load and save as they were.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub battle: Option<Battle>,
+    /// Data-driven dynamic clutter physics showcase staged in the scene (runs in a
+    /// play-mode process of its own with real Havok rigid-body physics).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<PhysicsShowcase>,
+}
+
+/// Dynamic clutter stacks and scheduled radial shockwave impulses for physics showcase
+/// benchmarks. All bases are resolved from the active load order (zero hardcoded content).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PhysicsShowcase {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<Spot>,
+    pub stacks: Vec<ClutterStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impulses: Vec<ImpulseBlast>,
+}
+
+/// A 3D grid/stack of dynamic clutter references of `base` (EditorID or `0x...` FormID).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClutterStack {
+    pub base: String,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f32>,
+    #[serde(default)]
+    pub z_offset: f32,
+    pub cols: u32,
+    pub rows: u32,
+    pub layers: u32,
+    pub spacing_xy: f32,
+    pub spacing_z: f32,
+    #[serde(default)]
+    pub rot_z_step: f32,
+}
+
+/// A scheduled radial impulse blast applied to dynamic rigid bodies during measuring.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImpulseBlast {
+    pub at_secs: f32,
+    pub x: f32,
+    pub y: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub z: Option<f32>,
+    #[serde(default)]
+    pub z_offset: f32,
+    pub radius: f32,
+    pub force: f32,
+    pub upward_lift: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repeat_secs: Option<f32>,
 }
 
 /// Sides of fighters put down during warm-up, each set on the nearest fighter of another
@@ -57,6 +111,10 @@ pub struct Side {
     pub count: u32,
     pub x: f32,
     pub y: f32,
+    /// Optional team ID: sides sharing the same `Some(team)` act as allies instead of
+    /// fighting each other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<u32>,
 }
 
 /// Sides a battle has, fighters a side has, and fighters in all [our choice: the profile
@@ -222,6 +280,16 @@ impl Suite {
                 let suite = Self::read_file(file)?;
                 return Ok(Some((suite.scenes, false)));
             }
+            _ if super::is_tes4(selection) => {
+                builtin = false;
+                let mut suite: Suite =
+                    serde_json::from_str(nvf_oblivion::oblivion_options::benchmark::CATALOG)
+                        .map_err(|e| e.to_string())?;
+                if selection != "oblivion" {
+                    suite.scenes.retain(|scene| scene.id == selection);
+                }
+                suite
+            }
             _ if super::is_ttw(selection) => {
                 builtin = false;
                 let mut suite: Suite =
@@ -262,6 +330,7 @@ impl Suite {
     /// never taken from the scene folder, so a built-in id always means the built-in.
     pub fn reserved(id: &str) -> bool {
         matches!(id, "default" | "all" | "torture" | "ttw" | CUSTOM)
+            || super::is_tes4(id)
             || super::is_ttw(id)
             || super::torture::selection(id)
             || Self::vanilla().is_ok_and(|v| v.scenes.iter().any(|s| s.id == id))
@@ -315,14 +384,28 @@ impl Scene {
                 .validate()
                 .map_err(|e| format!("{}: battle {e}", self.id))?;
         }
+        if let Some(physics) = &self.physics {
+            physics
+                .validate()
+                .map_err(|e| format!("{}: physics {e}", self.id))?;
+        }
         Ok(())
     }
 
-    /// Where the player stands in a battle scene: the battle's spot, else [`PLAYER_BEHIND`]
-    /// units behind the first key (its heading: 0 north, clockwise).
+    /// Whether this scene runs in a dedicated play-mode process (battle or physics showcase).
+    pub fn uses_play_mode(&self) -> bool {
+        self.battle.is_some() || self.physics.is_some()
+    }
+
+    /// Where the player stands in a battle or physics scene: the explicit spot, else
+    /// [`PLAYER_BEHIND`] units behind the first key (its heading: 0 north, clockwise).
     pub fn player_spot(&self) -> Option<Spot> {
-        let battle = self.battle.as_ref()?;
-        Some(battle.player.unwrap_or_else(|| {
+        let spot = self
+            .battle
+            .as_ref()
+            .map(|b| b.player)
+            .or_else(|| self.physics.as_ref().map(|p| p.player))?;
+        Some(spot.unwrap_or_else(|| {
             let key = self.waypoints[0];
             let (sin, cos) = key.yaw.to_radians().sin_cos();
             Spot {
@@ -387,6 +470,57 @@ impl Battle {
 
     pub fn fighters(&self) -> u32 {
         self.sides.iter().map(|s| s.count).sum()
+    }
+}
+
+impl PhysicsShowcase {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.stacks.is_empty() || self.stacks.len() > 16 {
+            return Err(format!("needs 1–16 clutter stacks, has {}", self.stacks.len()));
+        }
+        let near = |v: f32| v.is_finite() && v.abs() <= FAR;
+        let mut total = 0u32;
+        for (i, st) in self.stacks.iter().enumerate() {
+            let n = i + 1;
+            if st.base.trim().is_empty() || st.base.len() > 128 {
+                return Err(format!("stack {n}: base must name an object (1–128 characters)"));
+            }
+            if !near(st.x) || !near(st.y) || st.z.is_some_and(|z| !near(z)) || !near(st.z_offset) {
+                return Err(format!("stack {n}: coordinates must be finite within ±10,000,000"));
+            }
+            if st.cols == 0 || st.rows == 0 || st.layers == 0 {
+                return Err(format!("stack {n}: cols, rows, and layers must be >= 1"));
+            }
+            let count = st.cols.saturating_mul(st.rows).saturating_mul(st.layers);
+            total = total.saturating_add(count);
+            if total > 256 {
+                return Err(format!("total physics objects {total} exceeds 256"));
+            }
+            if !st.spacing_xy.is_finite() || st.spacing_xy < 0.0 || !st.spacing_z.is_finite() || st.spacing_z < 0.0 {
+                return Err(format!("stack {n}: spacing must be finite and >= 0"));
+            }
+        }
+        for (i, imp) in self.impulses.iter().enumerate() {
+            let n = i + 1;
+            if !near(imp.x) || !near(imp.y) || imp.z.is_some_and(|z| !near(z)) || !near(imp.z_offset) {
+                return Err(format!("impulse {n}: coordinates must be finite within ±10,000,000"));
+            }
+            if !imp.at_secs.is_finite() || imp.at_secs < 0.0 || !imp.radius.is_finite() || imp.radius <= 0.0 {
+                return Err(format!("impulse {n}: at_secs must be >= 0 and radius > 0"));
+            }
+            if !imp.force.is_finite() || !imp.upward_lift.is_finite() {
+                return Err(format!("impulse {n}: force and upward_lift must be finite"));
+            }
+            if imp.repeat_secs.is_some_and(|r| !r.is_finite() || r <= 0.1) {
+                return Err(format!("impulse {n}: repeat_secs must be > 0.1"));
+            }
+        }
+        if let Some(p) = self.player {
+            if !near(p.x) || !near(p.y) {
+                return Err("player: x and y must be finite game units within ±10,000,000".into());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -579,5 +713,39 @@ sides = [
         assert!(json.contains("\"battle\":{\"sides\":[{\"base\":\"SideOneBase\",\"count\":25,"), "{json}");
         assert!(!json.contains("player"), "no spot given, none written");
         assert_eq!(serde_json::from_str::<Scene>(&json).unwrap(), battle);
+    }
+
+    #[test]
+    fn physics_showcase_validates_and_round_trips() {
+        let raw = r#"{
+            "id": "physics-fixture",
+            "world": "Tamriel",
+            "cell": "-2,15",
+            "hour": 13.0,
+            "weather": "Clear",
+            "day": 1.0,
+            "warmup_secs": 5.0,
+            "waypoints": [
+                { "x": -6140, "y": 62900, "z": 1560, "yaw": 0, "pitch": -24, "duration_secs": 0 },
+                { "x": -5650, "y": 63480, "z": 1620, "yaw": 270, "pitch": -26, "duration_secs": 6 }
+            ],
+            "physics": {
+                "player": { "x": -6140, "y": 62450 },
+                "stacks": [
+                    { "base": "SyntheticPot", "x": -6140, "y": 63480, "z_offset": 30, "cols": 2, "rows": 2, "layers": 3, "spacing_xy": 32, "spacing_z": 36 }
+                ],
+                "impulses": [
+                    { "at_secs": 1.0, "x": -6140, "y": 63480, "radius": 400, "force": 1000, "upward_lift": 400, "repeat_secs": 5.0 }
+                ]
+            }
+        }"#;
+        let scene: Scene = serde_json::from_str(raw).unwrap();
+        scene.validate().unwrap();
+        assert!(scene.uses_play_mode());
+        let back: Scene = serde_json::from_str(&serde_json::to_string(&scene).unwrap()).unwrap();
+        assert_eq!(back, scene);
+        let mut too_many = scene.clone();
+        too_many.physics.as_mut().unwrap().stacks[0].layers = 100;
+        assert!(too_many.validate().unwrap_err().contains("256"));
     }
 }

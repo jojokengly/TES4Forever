@@ -829,6 +829,12 @@ impl Model {
                 if let Some(p) = self.data.catalogue.presets(self.look.race, self.look.female).first() {
                     self.look.facegen = p.facegen.clone();
                     self.preset = 1;
+                } else if nvf_assets::data::oblivion_game() {
+                    self.look.facegen = fnv_actor::oblivion_facegen::default_oblivion_face_delta(
+                        &self.data.catalogue,
+                        self.look.race,
+                        self.look.female,
+                    );
                 }
             }
             Row::Race => {
@@ -838,6 +844,15 @@ impl Model {
                     self.look.race = r.id;
                 }
                 self.fit_to_race();
+                if nvf_assets::data::oblivion_game()
+                    && self.data.catalogue.presets(self.look.race, self.look.female).is_empty()
+                {
+                    self.look.facegen = fnv_actor::oblivion_facegen::default_oblivion_face_delta(
+                        &self.data.catalogue,
+                        self.look.race,
+                        self.look.female,
+                    );
+                }
             }
             Row::Preset => {
                 let presets = self.data.catalogue.presets(self.look.race, self.look.female);

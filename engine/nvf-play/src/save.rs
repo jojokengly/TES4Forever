@@ -155,7 +155,20 @@ impl SaveConfig {
     /// extension).
     pub fn path_of(&self, name: &str) -> Result<PathBuf, String> {
         let p = PathBuf::from(name);
-        if p.components().count() > 1 || name.ends_with(&format!(".{}", fnv_save::EXTENSION)) {
+        if p.components().count() > 1
+            || p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case(fnv_save::EXTENSION))
+        {
+            return Ok(p);
+        }
+        if fnv_save::is_ess_path(&p) {
+            if p.exists() {
+                return Ok(p);
+            }
+            if let Some(dir) = self.dir.as_ref() {
+                return Ok(dir.join(&p));
+            }
             return Ok(p);
         }
         let dir = self.dir.as_ref().ok_or("no NVForever home folder (set NVFOREVER_HOME)")?;
@@ -203,6 +216,50 @@ pub struct CoopEngineState(pub Vec<CoopEngine>);
 
 /// The core save body with the engine's game snapshot.
 pub type SaveBody = fnv_save::SaveBody<fnv_game::game::GameSnapshot>;
+
+/// The active game title expressed as [`fnv_save::SaveGameKind`].
+pub fn active_save_game_kind() -> fnv_save::SaveGameKind {
+    if nvf_assets::data::oblivion_game() {
+        fnv_save::SaveGameKind::Oblivion
+    } else {
+        fnv_save::SaveGameKind::Fnv
+    }
+}
+
+/// Rejects saves whose header or body belongs to a different title than `active`.
+pub fn check_save_game_kind(
+    path: &std::path::Path,
+    header: &SaveHeader,
+    body_kind: fnv_save::SaveGameKind,
+    active: fnv_save::SaveGameKind,
+) -> Result<(), String> {
+    if header.game_kind != body_kind {
+        return Err(format!(
+            "{}: mismatched save game kind (header={:?}, body={:?})",
+            path.display(),
+            header.game_kind,
+            body_kind
+        ));
+    }
+    if header.game_kind != active {
+        return Err(format!(
+            "{}: save is for {:?}, cannot load in {:?}",
+            path.display(),
+            header.game_kind,
+            active
+        ));
+    }
+    Ok(())
+}
+
+/// Staged classic TES4 Oblivion `.ess` load validated before teardown.
+#[derive(Resource, Clone)]
+pub struct PendingEssLoad {
+    pub path: PathBuf,
+    pub plugins: Vec<PluginEntry>,
+    pub order: OrderChange,
+    pub snapshot: Option<std::sync::Arc<fnv_save::ess::EssLoadedSave>>,
+}
 
 /// Check every format the runtime needs before handing the save to the game.
 fn check_body(body: &SaveBody) -> Result<(), String> {
@@ -523,8 +580,9 @@ impl Plugin for SavePlugin {
             .add_message::<LoadRequest>()
             .add_message::<LoadRefused>()
             .insert_resource(story_back::Carried::from_env())
-            .add_systems(Update, (requests, autosaves, story_back::tell_carried).in_set(PlaySet::Ui))
-            .add_systems(Update, (death_recovery::update, write_saves.in_set(SaveSnapshotSystems), take_shot, finish_writes, apply_engine, keep_solo).chain().after(PlaySet::Sync))
+            .add_systems(Update, (requests, autosaves).run_if(crate::live_benchmark::gameplay).in_set(PlaySet::Ui))
+            .add_systems(Update, story_back::tell_carried.in_set(PlaySet::Ui))
+            .add_systems(Update, (convert_pending_ess, death_recovery::update, write_saves.in_set(SaveSnapshotSystems), take_shot, finish_writes, apply_engine, keep_solo).chain().after(PlaySet::Sync))
             .add_systems(Last, flush_on_exit);
         if let Some(render_app) = app.get_sub_app_mut(RenderApp) {
             render_app
@@ -582,7 +640,13 @@ fn requests(input: crate::bindings::ControlInput, state: Res<State<PlayState>>, 
         match cfg.path_of(fnv_save::QUICK_NAME) {
             Ok(p) if p.exists() => {
                 info!("load: QuickLoad key: {}", p.display());
-                load.write(LoadRequest { path: p });
+                let active = active_save_game_kind();
+                match fnv_save::check_destination_game(&p, active) {
+                    Ok(()) => {
+                        load.write(LoadRequest { path: p });
+                    }
+                    Err(e) => log.0.push(format!("{e}")),
+                }
             }
             Ok(_) => log.0.push(tr("No quicksave yet").into()),
             Err(e) => log.0.push(e),
@@ -786,6 +850,9 @@ pub(crate) fn leave_out_menu_under_pause(game: &mut fnv_game::game::GameSnapshot
 }
 
 fn write_saves(world: &mut World) {
+    if world.get_resource::<crate::live_benchmark::Session>().is_some_and(|s| s.active) {
+        return;
+    }
     if world.resource::<SaveQueue>().0.is_empty() || world.contains_resource::<PendingEngine>() {
         return;
     }
@@ -905,6 +972,9 @@ fn save_now(world: &mut World, r: &SaveRequest) -> Result<(), String> {
 /// [`save_now`]; `ends`: this run ends after the save, so what the player is told of it
 /// waits for the next run (`story_back`).
 fn save_as(world: &mut World, r: &SaveRequest, ends: bool) -> Result<(), String> {
+    if world.get_resource::<crate::live_benchmark::Session>().is_some_and(|s| s.active) {
+        return Err("Save unavailable during benchmark".into());
+    }
     let t0 = std::time::Instant::now();
     let cfg = world.resource::<SaveConfig>().clone();
     let name = match r.kind {
@@ -1653,8 +1723,13 @@ fn carry_found_markers(solo: &mut EngineSnapshot, found: std::collections::BTree
 }
 
 fn header(world: &World, kind: SaveKind, game: &fnv_game::game::GameSnapshot, engine: &EngineSnapshot) -> SaveHeader {
-    let mut h = SaveHeader::new(kind);
     let d = &world.resource::<PlayWorld>().0;
+    let is_oblivion = d.lo.plugins.first().is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4);
+    let mut h = SaveHeader::new(kind).with_game_kind(if is_oblivion {
+        fnv_save::SaveGameKind::Oblivion
+    } else {
+        fnv_save::SaveGameKind::Fnv
+    });
     let sim = world.resource::<SimState>();
     h.plugins = plugin_list(d);
     h.play_seconds = game.time;
@@ -1662,7 +1737,7 @@ fn header(world: &World, kind: SaveKind, game: &fnv_game::game::GameSnapshot, en
         (h.game_year, h.game_month, h.game_day, h.game_hour) = (c.year as u32, c.month as u32, c.day as u32, c.hour);
         h.game_days_passed = Some(c.days_passed);
     }
-    h.player_name = game.player.name.clone().unwrap_or_else(|| "Courier".into());
+    h.player_name = game.player.name.clone().unwrap_or_else(|| if is_oblivion { "Prisoner".into() } else { "Courier".into() });
     if let Some(rt) = world.resource::<ScriptState>().rt.as_ref() {
         h.level = rt.game.player_level().max(1.0) as u32;
     }
@@ -1846,6 +1921,192 @@ struct RemappableGame {
     fields: serde_json::Map<String, serde_json::Value>,
 }
 
+/// Preflights a classic TES4 Oblivion `.ess` save before leaving the running game or
+/// starting world construction. Validates active game title, required masters, and
+/// load-order placement remapping without mutating source bytes.
+pub fn preflight_ess_for_load(
+    path: &std::path::Path,
+    current: &[PluginEntry],
+    active_game: fnv_save::SaveGameKind,
+) -> Result<(SaveHeader, OrderChange), String> {
+    let (header, order, _) = preflight_ess_for_load_snapshot(path, current, active_game)?;
+    Ok((header, order))
+}
+
+/// Same as [`preflight_ess_for_load`], also returning the exact parsed
+/// [`fnv_save::ess::EssLoadedSave`] snapshot so downstream conversion and death recovery
+/// reuse the validated bytes without rereading disk.
+pub fn preflight_ess_for_load_snapshot(
+    path: &std::path::Path,
+    current: &[PluginEntry],
+    active_game: fnv_save::SaveGameKind,
+) -> Result<(SaveHeader, OrderChange, std::sync::Arc<fnv_save::ess::EssLoadedSave>), String> {
+    if !active_game.is_oblivion() {
+        return Err(format!(
+            "{}: classic TES4 .ess saves can only be loaded in Oblivion",
+            path.display()
+        ));
+    }
+    let installed: Vec<&str> = current.iter().map(|p| p.name.as_str()).collect();
+    let ess = fnv_save::ess::load_ess(path, &installed)
+        .map_err(|e| format!("{}: invalid classic .ess save: {e}", path.display()))?;
+    fnv_save::ess::check_required_masters(&ess.header.plugins, &installed)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut header = ess.to_save_header();
+    let (mapped_place, _shifted) =
+        fnv_save::ess::remap_place_for_load_order(&header.place, &ess.header.plugins, &installed)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+    header.place = mapped_place;
+    let saved_entries: Vec<PluginEntry> = ess
+        .header
+        .plugins
+        .iter()
+        .map(|name| PluginEntry { name: name.clone(), size: 0 })
+        .collect();
+    let order = OrderChange {
+        remap: fnv_save::PluginRemap::new(&saved_entries, current),
+        missing: ess.missing_plugins.clone(),
+    };
+    Ok((header, order, std::sync::Arc::new(ess)))
+}
+
+/// Converts a staged [`PendingEssLoad`] once `GameData` and `SimState` are ready, then
+/// queues it through the standard script/engine restore path.
+fn convert_pending_ess(world: &mut World) {
+    let Some(pending) = world.get_resource::<PendingEssLoad>().cloned() else {
+        return;
+    };
+    if let Some(why) = world
+        .get_resource::<ScriptState>()
+        .and_then(|st| st.off.clone())
+    {
+        world.remove_resource::<PendingEssLoad>();
+        let msg = format!("{}: scripts failed to initialize before .ess conversion: {why}", pending.path.display());
+        warn!("load: {msg}");
+        world.write_message(LoadRefused(msg));
+        return;
+    }
+    let ready = world
+        .get_resource::<ScriptState>()
+        .is_some_and(|st| !st.held && st.rt.is_some())
+        && world.contains_resource::<SimState>();
+    if !ready {
+        return;
+    }
+    world.remove_resource::<PendingEssLoad>();
+    let Some(data) = world
+        .get_resource::<ScriptState>()
+        .and_then(|st| st.rt.as_ref().map(|rt| rt.game.data))
+    else {
+        return;
+    };
+    let (forms, refs) = {
+        let sim = world.resource::<SimState>();
+        (sim.forms, sim.refs)
+    };
+    let fresh = fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default());
+    let res = match pending.snapshot.as_deref() {
+        Some(ess) => convert_loaded_ess(&pending.path, ess, data, fresh, &pending.plugins),
+        None => read_ess_for_load(&pending.path, data, fresh, &pending.plugins),
+    };
+    match res {
+        Ok((header, body, order, report)) => {
+            info!(
+                "load: converted classic .ess {} ({} globals, {} quests, {} items, {} remapped, {} dropped, {} warnings)",
+                pending.path.display(),
+                report.globals_applied,
+                report.quests_applied,
+                report.player_items_applied,
+                report.remapped_form_ids,
+                report.dropped_form_ids,
+                report.warnings.len(),
+            );
+            let load = PendingLoad {
+                path: pending.path,
+                body,
+                code_mod_versions: header.codemods,
+                order,
+            };
+            let (engine, scripts) = load.into_parts();
+            if let Err(why) = world.resource_mut::<ScriptState>().queue_pilot_reload(scripts) {
+                warn!("load: classic .ess restore queue failed: {why}");
+                world.write_message(LoadRefused(why));
+                return;
+            }
+            let mut sim = world.resource_mut::<SimState>();
+            sim.world = fnv_sim::World::new(sim.forms, sim.refs, fnv_sim::SimConfig::default());
+            world.insert_resource(engine);
+        }
+        Err(why) => {
+            warn!("load: classic .ess conversion refused: {why}");
+            world.write_message(LoadRefused(why));
+        }
+    }
+}
+
+/// Converts an already-parsed [`fnv_save::ess::EssLoadedSave`] into a validated native
+/// [`SaveHeader`] + [`SaveBody`] without re-reading disk.
+fn convert_loaded_ess(
+    path: &std::path::Path,
+    ess: &fnv_save::ess::EssLoadedSave,
+    data: &fnv_game::data::GameData,
+    world: fnv_sim::World<'_>,
+    current: &[PluginEntry],
+) -> Result<(SaveHeader, SaveBody, Option<OrderChange>, fnv_save_convert::ess_convert::EssConversionReport), String> {
+    let saved_entries: Vec<PluginEntry> = ess
+        .header
+        .plugins
+        .iter()
+        .map(|name| PluginEntry { name: name.clone(), size: 0 })
+        .collect();
+    let opts = fnv_save_convert::ess_convert::EssConvertOptions {
+        plugins: current.to_vec(),
+        include_thumbnail: false,
+    };
+    let conv = fnv_save_convert::ess_convert::ess_to_game_snapshot(ess, data, world, &opts)
+        .map_err(|e| format!("{}: could not convert classic .ess save: {e}", path.display()))?;
+    let body = SaveBody {
+        format: BODY_FORMAT.into(),
+        game_kind: fnv_save::SaveGameKind::Oblivion,
+        game: conv.snapshot,
+        engine: EngineSnapshot {
+            format: ENGINE_FORMAT.into(),
+            ..Default::default()
+        },
+        codemods: Default::default(),
+        runtime_forms_v1: None,
+        codemod_world_v1: None,
+        codemod_vehicles_v1: None,
+    };
+    check_body(&body).map_err(|e| format!("{}: {e}", path.display()))?;
+    let order = if conv.report.missing_plugins.is_empty() && conv.report.remapped_form_ids == 0 {
+        None
+    } else {
+        Some(OrderChange {
+            remap: fnv_save::PluginRemap::new(&saved_entries, current),
+            missing: conv.report.missing_plugins.clone(),
+        })
+    };
+    Ok((conv.header, body, order, conv.report))
+}
+
+/// Loads and converts a classic TES4 Oblivion `.ess` save into a validated native
+/// [`SaveHeader`] + [`SaveBody`] without mutating the source `.ess` file on disk.
+///
+/// Preserves globals, quest stages, player RPG/spells, placement, and both positive
+/// and negative inventory deltas via [`fnv_save_convert::ess_convert::ess_to_game_snapshot`].
+pub fn read_ess_for_load(
+    path: &std::path::Path,
+    data: &fnv_game::data::GameData,
+    world: fnv_sim::World<'_>,
+    current: &[PluginEntry],
+) -> Result<(SaveHeader, SaveBody, Option<OrderChange>, fnv_save_convert::ess_convert::EssConversionReport), String> {
+    let installed: Vec<&str> = current.iter().map(|p| p.name.as_str()).collect();
+    let ess = fnv_save::ess::load_ess(path, &installed)
+        .map_err(|e| format!("{}: invalid classic .ess save: {e}", path.display()))?;
+    convert_loaded_ess(path, &ess, data, world, current)
+}
+
 /// Read a save for `--load`: its header (to start the world at its place) and its body,
 /// refused here when the runtime could not restore it ([`check_body`]), before anything
 /// starts from it. A save made with another load order is remapped by plugin name (design §4.1): every
@@ -1855,6 +2116,20 @@ struct RemappableGame {
 /// when the remap would move its lambda index (callable-identity.md). Called before the log
 /// is set up: its lines go straight to the output, as nvforever's first `load:` line.
 pub fn read_for_load(path: &std::path::Path, current: &[PluginEntry]) -> Result<(SaveHeader, SaveBody, Option<OrderChange>), String> {
+    if fnv_save::is_ess_path(path) {
+        let installed: Vec<&str> = current.iter().map(|p| p.name.as_str()).collect();
+        let ess = fnv_save::ess::load_ess(path, &installed)
+            .map_err(|e| format!("{}: invalid classic .ess save: {e}", path.display()))?;
+        let missing = if ess.missing_plugins.is_empty() {
+            String::new()
+        } else {
+            format!(" (missing plugins: {})", ess.missing_plugins.join(", "))
+        };
+        return Err(format!(
+            "{}: classic TES4 .ess save validated{missing}; live conversion requires read_ess_for_load with GameData and World",
+            path.display()
+        ));
+    }
     let mut f = fnv_save::read(path).map_err(|e| e.to_string())?;
     // A newer build's save: the Load page asked first; `--load` and the console's load
     // only say so here. Its state this build does not know is dropped (#7912).
@@ -3028,5 +3303,42 @@ mod tests {
         assert!(unpad_rgba_rows(&mapped[..100], 2, 2, stride).is_none());
         assert!(unpad_rgba_rows(&mapped, 0, 2, stride).is_none());
         assert!(unpad_rgba_rows(&mapped, 2, 0, stride).is_none());
+    }
+
+    #[test]
+    fn t130_benchmark_blocks_manual_auto_and_system_writes() {
+        let mut w = World::new();
+        let dir = std::env::temp_dir().join(format!("t130-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir(&dir).unwrap();
+        w.insert_resource(SaveConfig::with_dir(Some(dir.clone())));
+        w.init_resource::<crate::live_benchmark::Session>();
+        for cancel in [false, true] {
+            w.resource_mut::<crate::live_benchmark::Session>().active = true;
+            for kind in [
+                SaveKind::Manual,
+                SaveKind::Auto,
+                SaveKind::System,
+                SaveKind::Quick,
+            ] {
+                let req = SaveRequest {
+                    name: "test".into(),
+                    kind,
+                };
+                assert_eq!(
+                    save_now(&mut w, &req).unwrap_err(),
+                    "Save unavailable during benchmark"
+                );
+                w.insert_resource(SaveQueue(vec![req]));
+                write_saves(&mut w);
+                assert_eq!(w.remove_resource::<SaveQueue>().unwrap().0.len(), 1);
+            }
+            let mut session = w.resource_mut::<crate::live_benchmark::Session>();
+            session.cancel = cancel;
+            session.finish("done".into());
+            assert!(!session.active);
+            assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 }

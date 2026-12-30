@@ -698,7 +698,10 @@ pub(crate) fn track(
     mut seen: Local<Vec<Seen>>,
     bridge: Option<Res<nvf_play::codemod_p4a::Phase4aBridge>>,
     mut frame: Option<ResMut<nvf_play::codemod_p4a::MotionFrame>>,
-    speech: Option<Res<crate::speech_look::SpeechLooks>>,
+    (speech, ai): (
+        Option<Res<crate::speech_look::SpeechLooks>>,
+        Option<Res<nvf_oblivion::ai::OblivionAiSystemState>>,
+    ),
 ) {
     let t0 = std::time::Instant::now();
     let dt = time.delta_secs();
@@ -763,7 +766,11 @@ pub(crate) fn track(
             // and dismemberment (#7380).
             rt.game.runtime_minor_flags(FormId(rig.base), seed, at).no_head_track
         }));
-        let active = settings.enabled && !off && !package_off && (forced.is_some() || near(g.translation(), ACTIVE_RADIUS));
+        let following_travel = forced.is_none() && nvf_assets::data::oblivion_game()
+            && ai.as_deref().and_then(|state| state.npcs.get(&FormId(rig.reference)))
+                .is_some_and(nvf_oblivion::ai::faces_travel);
+        let active = settings.enabled && !off && !package_off && !following_travel
+            && (forced.is_some() || near(g.translation(), ACTIVE_RADIUS));
         // The playing clips' `HeadTrack` float (the module notes).
         let speaking = forced.is_some_and(|f| speech.as_ref().is_some_and(|s| s.turns_head(rig.reference, f.0)));
         let value = clips.filter(|_| active && clip_decides(look.npc, seated, speaking)).and_then(BlendPlayer::head_track);

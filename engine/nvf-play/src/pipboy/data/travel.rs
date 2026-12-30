@@ -294,6 +294,19 @@ fn setting_str(sim: &SimState, name: &str) -> Option<String> {
     }
 }
 
+/// Recheck live presence and script visibility for TES4 on both the
+/// question and confirmation frames. The simulation owns enable parents.
+pub fn live_travel_target(st: &DataState, script: Option<&ScriptState>, sim: &SimState, m: &read::Marker) -> bool {
+    if let Some(rt) = script.and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
+        let present = super::is_codemod_marker(m.form) || sim.world.present(FormId(m.form));
+        if rt.game.marker_flag_override(FormId(m.form), fnv_extender::nvse_lu2::MARKER_VISIBLE) == Some(false) {
+            return false;
+        }
+        return super::eval_marker_visibility(Some(rt), present, st.is_discovered(m.form), m) == Some(true);
+    }
+    travel_target(st, script, m)
+}
+
 /// Whether the player may travel to `m` by the scripts' and the markers' word: found,
 /// flagged Can Travel To, or made a target by ShowMap or ShowAllMapMarkers.
 pub fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
@@ -344,7 +357,7 @@ pub fn answer(
                 warn!("fast travel: {} is not a named map marker", FormId(marker));
                 return;
             };
-            let target = travel_target(&st, script.as_deref(), &m);
+            let target = live_travel_target(&st, script.as_deref(), &sim, &m);
             (m.name, target, false, false)
         }
     };
@@ -353,14 +366,15 @@ pub fn answer(
     let feet = player.map(|c| c.feet);
     let outdoors = (!indoors).then_some(location.world);
     let cell = location.interior.or_else(|| sim.refs.world_cell_at(FormId(location.world), feet?).map(|c| c.0));
-    let place = match script.as_ref().and_then(|s| s.rt.as_ref()) {
-        // As the scripts left the flags (SetCellFlag, SetWorldspaceFlag).
-        Some(rt) => rt.game.place_forbids_travel(cell.map(FormId), outdoors.map(FormId)),
-        None => fnv_game::fast_travel::place_forbids(
-            cell.and_then(|c| world.index.cells.get(&c)).map_or(0, |c| c.data_flags.into()),
-            outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
-        ),
-    };
+    let place = (nvf_assets::data::oblivion_game() && indoors)
+        || match script.as_ref().and_then(|s| s.rt.as_ref()) {
+            // As the scripts left the flags (SetCellFlag, SetWorldspaceFlag).
+            Some(rt) => rt.game.place_forbids_travel(cell.map(FormId), outdoors.map(FormId)),
+            None => fnv_game::fast_travel::place_forbids(
+                cell.and_then(|c| world.index.cells.get(&c)).map_or(0, |c| c.data_flags.into()),
+                outdoors.map(|w| read::world_flags(world.lo, world.schema, w).into()),
+            ),
+        };
     let distance = fnv_game::rest::hostile_distance(&sim.world, indoors);
     let script_block = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.player.fast_travel.travel_disabled);
     let mut hostile = None;
@@ -372,7 +386,11 @@ pub fn answer(
     }
     // Long Haul's Has Fast Travel Always: over-encumbered does not stop it
     // (docs/spec-notes/perk-entry-points.md §7).
-    let over = sim.world.encumbrance(FormId::PLAYER_REF).is_ok_and(|e| e.over) && !crate::combat::god_mode();
+    let obl_over = nvf_assets::data::oblivion_game()
+        && script.as_ref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.player.oblivion.as_ref()).is_some_and(|obl| {
+            sim.world.carried_weight(FormId::PLAYER_REF).unwrap_or(0.0) > f64::from(obl.carry_capacity()) + 1e-4
+        });
+    let over = (sim.world.encumbrance(FormId::PLAYER_REF).is_ok_and(|e| e.over) || obl_over) && !crate::combat::god_mode();
     let long_haul = over
         && script.as_mut().and_then(|s| s.rt.as_mut()).is_some_and(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.player_has_entry(fnv_game::perks::HAS_FAST_TRAVEL_ALWAYS)));
     if long_haul {
@@ -431,9 +449,20 @@ pub fn landing_beside(feet: [f32; 3], yaw: f32) -> [f32; 3] {
     [feet[0] + yaw.cos() * BESIDE, feet[1] - yaw.sin() * BESIDE, feet[2]]
 }
 
-/// A trip waiting for the Pip-Boy to go away.
+/// A trip waiting for the Pip-Boy to go away, plus an optional TES4 resident-hours skip `(epoch, hours)`.
 #[derive(Resource, Default)]
-pub struct Pending(Option<Trip>);
+pub struct Pending(Option<Trip>, Option<(u64, f64)>);
+
+impl Pending {
+    /// Take the resident-hours skip once for the matching runtime session epoch.
+    pub fn take_resident_hours(&mut self, epoch: u64) -> Option<f64> {
+        let (e, h) = self.1?;
+        (e == epoch).then(|| {
+            self.1 = None;
+            h
+        })
+    }
+}
 
 /// A short fast travel under the player's Improved Weather tweak: the sky keeps its weather
 /// through the next change it would make (nvforever `sky`), then clears this.
@@ -573,6 +602,11 @@ pub fn go(
     }
     let Some(st) = state.as_deref() else { return };
     let Some(m) = st.find_marker(marker) else { return };
+    if script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.is_oblivion())
+        && !live_travel_target(st, script.as_deref(), &sim, m)
+    {
+        return;
+    }
     let (world, interior, dest_pos, dest_rot, dest_id, dest_cell) = if super::is_codemod_marker(marker) {
         let cell = sim.refs.world_cell_at(FormId(m.world), m.pos).map(|c| c.0);
         (Some(m.world), None, m.pos, [0.0; 3], marker, cell)
@@ -582,12 +616,23 @@ pub fn go(
         let interior = if world.is_some() { None } else { dest.cell.map(|c| c.0) };
         (world, interior, dest.pos, dest.rot, dest.id.0, dest.cell.map(|c| c.0))
     };
-    let distance = distance_to(st, &phys, &location, world, dest_pos);
+    let distance = if nvf_assets::data::oblivion_game() && location.interior.is_none() {
+        phys.player.as_ref().map_or(0.0, |c| {
+            ((dest_pos[0] - c.feet[0]).powi(2)
+                + (dest_pos[1] - c.feet[1]).powi(2)
+                + (dest_pos[2] - c.feet[2]).powi(2))
+            .sqrt()
+        })
+    } else {
+        distance_to(st, &phys, &location, world, dest_pos)
+    };
     let scale = sim.world.time_scale().unwrap_or(OWN_TIME_SCALE);
     // The player's tweak: no time passes on the trip (and so no needs) [design: docs/design/tweaks.md].
     // In a co-op game no time passes either: the clock is every player's (host or guest).
     let co_op = coop.as_ref().is_some_and(|c| c.role != crate::coop_progress::Role::Solo);
-    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, crate::player::MoveSpeeds::OBSERVED.walk, scale);
+    // Oblivion (T241): 17,640u at TimeScale 30 advances GameHour by +1.00h (147 u/s effective).
+    let travel_walk = if nvf_assets::data::oblivion_game() { 147.0 } else { crate::player::MoveSpeeds::OBSERVED.walk };
+    let hours = trip_hours(tweaks.as_ref().is_some_and(|t| t.no_travel_time), co_op, distance, travel_walk, scale);
     let travel = Travel { world, interior, feet: dest_pos, heading_deg: crate::activate::outcome::heading_deg(dest_rot), pitch_deg: None };
     info!(
         "fast travel: to {} ({}): arrive at {} {:?}, {:.0} units away, {hours:.2} hours on the clock",
@@ -648,7 +693,12 @@ pub fn depart(
     }
     if t.hours > 0.0 {
         match sim.world.advance_hours(t.hours) {
-            Ok(c) => info!("fast travel: {:.2} hours passed (GameHour {:.3}, GameDaysPassed {:.3})", t.hours, c.hour, c.days_passed),
+            Ok(c) => {
+                if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()).filter(|rt| rt.game.is_oblivion()) {
+                    pending.1 = Some((rt.session_epoch(), t.hours));
+                }
+                info!("fast travel: {:.2} hours passed (GameHour {:.3}, GameDaysPassed {:.3})", t.hours, c.hour, c.days_passed);
+            }
             Err(e) => warn!("fast travel: the game clock cannot advance: {e}"),
         }
         for _ in 0..t.hours.floor() as u32 {

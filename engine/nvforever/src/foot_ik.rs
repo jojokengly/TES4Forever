@@ -361,7 +361,7 @@ pub(crate) fn place(
     if let Some((root, rig)) = body.as_deref().and_then(PlayerBody::third_rig) {
         let ch = phys.as_deref().and_then(|p| p.player.as_ref());
         let alive = !is_dead(script.as_deref(), FormId::PLAYER_REF.0);
-        let stands = alive && ch.is_none_or(|c| c.grounded && !c.swimming) && !player_use.as_deref().is_some_and(PlayerUse::in_use);
+        let stands = alive && nvf_oblivion::riding::mounted(script.as_deref()).is_none() && ch.is_none_or(|c| c.grounded && !c.swimming) && !player_use.as_deref().is_some_and(PlayerUse::in_use);
         todo.push((root, rig, stands, ch.map(|c| c.key())));
     }
     for (e, rig, _, vis, dying, corpse, seated) in &actors {
@@ -437,10 +437,17 @@ pub(crate) fn place(
 
         // The ground under each ankle, against the root.
         let mut want_h = [0.0; 2];
+        let mut support = 0.0;
         let mut want_tilt = [Quat::IDENTITY; 2];
         if active {
             let from_world = to_world.inverse();
             let root_game = space::to_game(to_world.translation.into());
+            if nvf_assets::data::oblivion_game() && rig.reference != FormId::PLAYER_REF.0 {
+                if let Some(p) = phys.as_deref_mut() {
+                    let lift = nvf_oblivion::locomotion::tread_lift(p, root_game, rig.reference);
+                    support = from_world.transform_vector3(space::to_bevy([0.0, 0.0, lift])).z;
+                }
+            }
             for s in 0..2 {
                 let ankle = Vec3::from(joints[s][2].translation);
                 let g = space::to_game(to_world.transform_point3(ankle));
@@ -448,7 +455,7 @@ pub(crate) fn place(
                     let filter = Filter { exclude: key.into_iter().collect(), exclude_layers: layers::object_ignores().union(layers::actor_volumes()), ..Default::default() };
                     // On a model's drawn floor, not its collision when that lies lower
                     // (`PhysState::drawn_over`, floating-actors.md §7).
-                    let hit = p.world.queries().ray([g[0], g[1], root_game[2] + PROBE_UP], [0.0, 0.0, -1.0], PROBE_UP + PROBE_DOWN, &filter);
+                    let hit = p.world.queries().ray([g[0], g[1], root_game[2] + PROBE_UP + support * root_t.scale.z], [0.0, 0.0, -1.0], PROBE_UP + PROBE_DOWN, &filter);
                     hit.map(|hit| (p.drawn_over(&hit), Vec3::from(hit.normal)))
                 } else {
                     world.as_deref().and_then(|w| land.ground(w, Vec3::from(g)))
@@ -457,17 +464,17 @@ pub(crate) fn place(
                 let Some((z, n)) = ground else { continue };
                 stats.found += 1;
                 let at = from_world.transform_point3(space::to_bevy([g[0], g[1], z]));
-                if at.z > MAX_RAISE {
+                if at.z - support > MAX_RAISE {
                     stats.inside += 1;
                     continue;
                 }
-                want_h[s] = at.z;
+                want_h[s] = at.z - support;
                 let n_actor = from_world.transform_vector3(space::to_bevy(n.to_array())).normalize_or_zero();
                 want_tilt[s] = tilt_onto(n_actor, planted(ankle.z - legs.ankle_bind[s]));
             }
         }
         let (want_drop, want_raise) = drop_and_raise(want_h);
-        st.drop += (want_drop - st.drop) * ease;
+        st.drop += (support + want_drop - st.drop) * ease;
         for s in 0..2 {
             st.raise[s] += (want_raise[s] - st.raise[s]) * ease;
             st.tilt[s] = st.tilt[s].slerp(want_tilt[s], ease).normalize();

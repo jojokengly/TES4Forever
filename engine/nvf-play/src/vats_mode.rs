@@ -5804,6 +5804,7 @@ pub struct VatsModePlugin;
 impl Plugin for VatsModePlugin {
     fn build(&self, app: &mut App) {
         crate::player::MoveStep::Vats.configure(app);
+        if nvf_assets::data::oblivion_game() { app.init_resource::<VatsMode>(); return; }
         classic::register(app);
         touch::install(app);
         app.init_resource::<VatsMode>()

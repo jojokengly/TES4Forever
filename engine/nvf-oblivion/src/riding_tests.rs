@@ -835,6 +835,7 @@ fn t91_dismount_releases_a_supported_character() {
                 ch,
                 prev_feet: at,
                 velocity: [0.; 2],
+                script_vel: Default::default(),
                 jump: false,
                 sink: 0.,
                 lift: default(),

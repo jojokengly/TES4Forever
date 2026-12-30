@@ -263,6 +263,11 @@ impl NavState {
         let t0 = std::time::Instant::now();
         let records = NavRecords::read(world.lo);
         let mut graph = NavGraph::build(world.lo, world.schema, world.index, &records);
+        let pathgrids = (nvf_assets::data::oblivion_game() && graph.tris.is_empty()).then(|| {
+            let grids = fnv_nav::pathgrid::PathGrids::load(world.lo, world.schema, world.index, &mut graph);
+            startup.push((true, grids.summary()));
+            grids
+        });
         let fit = std::time::Instant::now();
         let fitted = data.map_or(0, |d| graph.fit_obstacles_to_models(world.lo, world.schema, |path| nvf_assets::guard::guarded(|| fnv_collide::nif::still_parts(&d.vfs.read(path).ok_or("not found")?.map_err(|e| e.to_string())?, &d.schema).ok_or_else(String::new)).ok()));
         let fit_ms = fit.elapsed().as_secs_f64() * 1e3;
@@ -354,7 +359,7 @@ impl NavState {
                 });
             }
         }
-        Ok(NavState { pathgrids: None, graph: std::sync::Arc::new(graph), travellers, show, follow, lead: None, cam: None, travel_asked: false, startup })
+        Ok(NavState { pathgrids, graph: std::sync::Arc::new(graph), travellers, show, follow, lead: None, cam: None, travel_asked: false, startup })
     }
 
     /// No nav graph: split screen's player 2's game is a

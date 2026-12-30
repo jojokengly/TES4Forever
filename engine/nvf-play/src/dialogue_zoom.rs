@@ -172,6 +172,24 @@ pub struct Framing {
     pub from_top: f32,
 }
 
+/// TES IV: Oblivion dialogue framing: bust shot giving helmets/crowns headroom while keeping face centered.
+pub const OBLIVION_HEAD_SHARE: f32 = 0.42;
+pub const OBLIVION_FACE_FROM_TOP: f32 = 0.40;
+pub const OBLIVION_HUMAN_FRAMING: Framing = Framing {
+    view_height: HEAD_HEIGHT / OBLIVION_HEAD_SHARE,
+    from_top: OBLIVION_FACE_FROM_TOP,
+};
+
+/// Returns `true` when a static-geometry ray hit sits between camera and speaker face,
+/// leaving at least `clearance` units before the face point.
+pub fn los_hit_occludes_face(hit_distance: f32, face_distance: f32, clearance: f32) -> bool {
+    hit_distance.is_finite()
+        && face_distance.is_finite()
+        && hit_distance >= 0.0
+        && face_distance > clearance
+        && hit_distance < (face_distance - clearance)
+}
+
 /// A human-style speaker.
 pub const HUMAN_FRAMING: Framing = Framing { view_height: HUMAN_VIEW_HEIGHT, from_top: FACE_FROM_TOP };
 
@@ -457,6 +475,121 @@ fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
+/// Wall-collision avoidance for TES4 dialogue cameras.
+pub fn resolve_dialogue_camera_clear(
+    point: [f32; 3],
+    eye: [f32; 3],
+    speaker_yaw: f32,
+    mut ray_hit: impl FnMut([f32; 3], [f32; 3], f32) -> Option<f32>,
+) -> Option<([f32; 3], f32)> {
+    const MIN_DIST: f32 = 24.0;
+    const MAX_DIST: f32 = 72.0;
+    const WALL_MARGIN: f32 = 10.0;
+    const LENS_RADIUS: f32 = 6.0;
+
+    let d = distance(eye, point);
+    if !d.is_finite() || d <= MIN_DIST {
+        return None;
+    }
+    let inv = 1.0 / d;
+    let to_speaker = [(point[0] - eye[0]) * inv, (point[1] - eye[1]) * inv, (point[2] - eye[2]) * inv];
+    let from_speaker = [-to_speaker[0], -to_speaker[1], -to_speaker[2]];
+
+    fn clear_distance(
+        ray_hit: &mut impl FnMut([f32; 3], [f32; 3], f32) -> Option<f32>,
+        point: [f32; 3],
+        dir: [f32; 3],
+        max_len: f32,
+    ) -> f32 {
+        let mut best = ray_hit(point, dir, max_len).unwrap_or(max_len);
+        let hlen = dir[0].hypot(dir[1]);
+        let right = if hlen > 1e-4 { [-dir[1] / hlen, dir[0] / hlen, 0.0] } else { [1.0, 0.0, 0.0] };
+        let offsets = [
+            [right[0] * LENS_RADIUS, right[1] * LENS_RADIUS, 0.0],
+            [-right[0] * LENS_RADIUS, -right[1] * LENS_RADIUS, 0.0],
+            [0.0, 0.0, LENS_RADIUS * 0.75],
+            [0.0, 0.0, -LENS_RADIUS * 0.75],
+        ];
+        for off in offsets {
+            let origin = [point[0] + off[0], point[1] + off[1], point[2] + off[2]];
+            if let Some(hit) = ray_hit(origin, dir, max_len) {
+                best = best.min(hit);
+            }
+        }
+        best
+    }
+
+    let out_clear = clear_distance(&mut ray_hit, point, from_speaker, d + WALL_MARGIN);
+    let in_blocked = ray_hit(eye, to_speaker, d).is_some_and(|hit| los_hit_occludes_face(hit, d, 20.0));
+    let out_blocked = out_clear < d + WALL_MARGIN * 0.5;
+    if !in_blocked && !out_blocked {
+        return None;
+    }
+
+    let pull_d = (out_clear - WALL_MARGIN).min(d);
+    if pull_d >= MIN_DIST {
+        let pulled = [
+            point[0] + from_speaker[0] * pull_d,
+            point[1] + from_speaker[1] * pull_d,
+            point[2] + from_speaker[2] * pull_d,
+        ];
+        let heading = to_speaker[0].atan2(to_speaker[1]);
+        return Some((pulled, heading));
+    }
+
+    let mut best_fallback: Option<(f32, [f32; 3], f32)> = None;
+    for offset in [0.0, 0.35, -0.35, 0.70, -0.70, 1.05, -1.05, 1.45, -1.45, 2.0, -2.0] {
+        let heading = speaker_yaw + offset;
+        let dir = crate::space::look_dir(heading, 0.0);
+        let free = clear_distance(&mut ray_hit, point, dir, MAX_DIST + WALL_MARGIN);
+        let usable = (free - WALL_MARGIN).min(MAX_DIST);
+        if usable < MIN_DIST {
+            continue;
+        }
+        let candidate = [point[0] + dir[0] * usable, point[1] + dir[1] * usable, point[2]];
+        let look = heading + std::f32::consts::PI;
+        if usable >= 42.0 {
+            return Some((candidate, look));
+        }
+        if best_fallback.is_none_or(|(bd, _, _)| usable > bd) {
+            best_fallback = Some((usable, candidate, look));
+        }
+    }
+    best_fallback.map(|(_, pos, look)| (pos, look))
+}
+
+/// Physics ray filter for TES4 dialogue camera clearance.
+pub(crate) fn dialogue_clear_ray_filter(phys: &PhysState, speaker: FormId) -> fnv_phys::Filter {
+    let mut exclude = Vec::with_capacity(6);
+    if let Some(c) = phys.player.as_ref() {
+        exclude.push(c.key());
+    }
+    for k in [
+        fnv_phys::Key::Character(FormId::PLAYER_REF.0),
+        fnv_phys::Key::Actor(FormId::PLAYER_REF.0),
+        fnv_phys::Key::Character(speaker.0),
+        fnv_phys::Key::Actor(speaker.0),
+    ] {
+        if !exclude.contains(&k) {
+            exclude.push(k);
+        }
+    }
+    if let Some(npc) = phys.npcs.get(&speaker.0) {
+        let k = npc.ch.key();
+        if !exclude.contains(&k) {
+            exclude.push(k);
+        }
+    }
+    let mut filter = fnv_phys::Filter {
+        exclude,
+        no_actors: false,
+        ..Default::default()
+    };
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter.exclude_layers.insert(fnv_phys::layers::DEAD_BIP);
+    filter
+}
+
 /// What the zoom wants this frame, and the third-person camera's travel with it. Before
 /// `crate::dialogue_look::face_speaker`, which aims under the face by the result.
 #[allow(clippy::too_many_arguments)]
@@ -466,7 +599,7 @@ pub(crate) fn track(
     (mode, paused): (Res<MenuPause>, Res<Paused>),
     script: Option<Res<ScriptState>>,
     face: Res<SpeakerFace>,
-    (phys, sim): (Res<PhysState>, Res<SimState>),
+    (mut phys, sim): (ResMut<PhysState>, Res<SimState>),
     free: Option<Res<FreeCam>>,
     player: Option<ResMut<Player>>,
     (mut control, listen): (ResMut<PlayerControl>, Option<Res<crate::coop_listen::ListenCamera>>),
@@ -526,8 +659,29 @@ pub(crate) fn track(
     let dt = if vats_ease { real.delta_secs().min(0.25) * if vats_target.is_some() { IN_SECONDS / VATS_IN_SECONDS } else { OUT_SECONDS / VATS_OUT_SECONDS } } else { time.delta_secs() };
     let mut said = None;
     let mut seen = None;
+    zoom.speaker_eye = None;
     let want = found.ok().map(|(actor, (point, from))| {
-        let d = distance(talk.and_then(|t| t.2).unwrap_or_else(|| player.eye()), point);
+        let eye = talk.and_then(|t| t.2).unwrap_or_else(|| player.eye());
+        let mut d = distance(eye, point);
+        if nvf_assets::data::oblivion_game() && vats_target.is_none() && d > 24.0 {
+            let yaw = sim
+                .world
+                .peek(actor)
+                .map(|r| r.rot[2])
+                .or_else(|| sim.refs.get(actor).map(|r| r.rot[2]))
+                .unwrap_or(0.0);
+            let filter = dialogue_clear_ray_filter(&phys, actor);
+            if let Some(shot) = resolve_dialogue_camera_clear(point, eye, yaw, |orig, dir, len| {
+                phys.world.queries().ray(orig, dir, len, &filter).map(|h| h.distance)
+            }) {
+                if zoom.told_none != Some(actor) {
+                    zoom.told_none = Some(actor);
+                    info!("dialogue zoom: wall pull-in from {d:.0}u -> {:.0}u, clear speaker camera {:?}", distance(shot.0, point), shot.0);
+                }
+                d = distance(shot.0, point);
+                zoom.speaker_eye = Some(shot);
+            }
+        }
         seen = Some(d);
         // From the start of a zoom the distance is taken as it is, then followed.
         let followed = zoom.follow_distance(d, from, dt, instant);
@@ -544,7 +698,15 @@ pub(crate) fn track(
                 let drawn = phys.world.actor_volume(actor.0).filter(|_| creature || vats_target.is_some());
                 let framing = match (vats_target, drawn) {
                     (Some(_), v) => vats_framing(v.map_or(HUMAN_HEIGHT, |v| v.height)),
-                    (None, v) => v.map_or(HUMAN_FRAMING, |v| creature_framing(v.height, v.feet[2] + v.height - point[2])),
+                    (None, v) => {
+                        if nvf_assets::data::oblivion_game()
+                            && v.is_none_or(|d| d.height <= HUMAN_HEIGHT)
+                        {
+                            OBLIVION_HUMAN_FRAMING
+                        } else {
+                            v.map_or(HUMAN_FRAMING, |v| creature_framing(v.height, v.feet[2] + v.height - point[2]))
+                        }
+                    }
                 };
                 zoom.framed = Some((actor, framing, drawn.map(|v| v.height)));
                 (framing, drawn.map(|v| v.height))

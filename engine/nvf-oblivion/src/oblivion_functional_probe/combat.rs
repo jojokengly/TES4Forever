@@ -461,6 +461,7 @@ fn destruction_projectile_speed_and_results_emit_hp_delta() {
         clip_path: "",
         cast_sound_path: String::new(),
         magicka_cost: 43.0,
+        origin: None,
     });
     app.world_mut().write_message(OblivionMagicImpactEvent {
         caster: FormId::PLAYER_REF,

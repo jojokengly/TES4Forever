@@ -34,6 +34,11 @@ const DRAWN: [&[u8; 4]; 25] = [
     b"WEAP", b"AMMO", b"ARMO", b"ALCH", b"BOOK", b"NOTE", b"KEYM", b"PWAT", b"IMOD", b"CHIP", b"CCRD", b"CMNY", b"PROJ",
 ];
 
+fn drawn_type(sig: &[u8; 4]) -> bool {
+    DRAWN.contains(&sig) || (matches!(sig, b"FLOR" | b"INGR") && nvf_assets::data::oblivion_game())
+}
+
+// Keep harvest visibility separate from script enable/disable on RefVisual children.
 #[derive(Component)]
 pub(crate) struct FloraVisual(pub u32);
 
@@ -138,13 +143,13 @@ impl WorldData {
         let mut built = WorldIndex::build(lo, schema);
         if merge_region_lists {
             built.set_merge_region_lists(true);
-            info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
+            crate::__nvf_fast_log_info!("hNVSE: bMergeRegionLists=1 enabled (merging exterior CELL XCLR region lists across overrides)");
         }
         if !bos_sources.is_empty() {
             let bos = build_bos_table(lo, &bos_sources, bos_seed.unwrap_or_else(bos_session_seed));
             let rep = bos.report();
             if rep.files_loaded > 0 {
-                info!(
+                crate::__nvf_fast_log_info!(
                     "base object swapper: {} file(s), {} form rule(s), {} reference rule(s), {} skipped",
                     rep.files_loaded,
                     rep.form_rules,
@@ -194,7 +199,8 @@ impl WorldData {
     /// The landscape surface of grid square `g` as this run draws and collides it (smoothed
     /// or as stored, `nvf_play::smooth_terrain::spec`); `None` without landscape.
     pub fn land_surface(&self, g: (i32, i32)) -> Option<fnv_world::land_surface::Surface> {
-        fnv_world::land_surface::load_surface(self.lo, self.schema, &self.land_ids(g), nvf_play::smooth_terrain::spec())
+        let spec = terrain_surface_spec(self.grid_cell(g));
+        fnv_world::land_surface::load_surface(self.lo, self.schema, &self.land_ids(g), spec)
     }
 
     /// Whether a reference is enabled at the start of a game: not deleted, and its enable
@@ -203,6 +209,17 @@ impl WorldData {
     /// own flag does not count, as `fnv_sim::World::is_enabled` has it (simulation.md §1).
     pub fn enabled(&self, p: &Placement, depth: usize) -> bool {
         enabled(self.lo, self.schema, p, depth)
+    }
+}
+
+/// Uses stored LAND heights on Oblivion child-worldspace cells inheriting parent terrain
+/// (e.g. Imperial City districts where road meshes clear stored LAND by ~1.5 units) so
+/// cubic terrain smoothing never pokes upward through cobblestone streets.
+fn terrain_surface_spec(cell: Option<&fnv_world::Cell>) -> fnv_world::land_surface::SurfaceSpec {
+    if nvf_assets::data::oblivion_game() && cell.is_some_and(|c| c.land_of_parent) {
+        fnv_world::land_surface::SurfaceSpec::Stored
+    } else {
+        nvf_play::smooth_terrain::spec()
     }
 }
 
@@ -801,10 +818,10 @@ fn stream_cells(
         streamer.settled = true;
         streamer.arrival = None;
         if let Some(line) = streamer.ahead.start.settled_line() {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
         if let Some(line) = streamer.ahead.travel.travel_line() {
-            info!("{line}");
+            crate::__nvf_fast_log_info!("{line}");
         }
     }
 }
@@ -1016,7 +1033,7 @@ fn stream_pool_wait() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("NVF_STREAM_POOL_WAIT").ok().as_deref().map(str::trim) != Some("0");
         if !on {
-            info!("test aid NVF_STREAM_POOL_WAIT=0: a travel's cells are drawn at once, their models and textures prepared on the main thread; the start's wait for the read pool is capped at {MAX_WAIT_SECS} s");
+            crate::__nvf_fast_log_info!("test aid NVF_STREAM_POOL_WAIT=0: a travel's cells are drawn at once, their models and textures prepared on the main thread; the start's wait for the read pool is capped at {MAX_WAIT_SECS} s");
         }
         on
     })
@@ -1388,7 +1405,7 @@ pub(crate) type ModelFilter = fn(&LoadOrder, &Placement, &BaseObject) -> bool;
 
 /// The models the loaded cells draw as static models ([`spawn_model`]).
 fn loaded_models(_: &LoadOrder, _: &Placement, base: &BaseObject) -> bool {
-    DRAWN.contains(&&base.sig) && !base.is_speedtree()
+    (drawn_type(&base.sig) || oblivion_wave_b::drawn(&base.sig)) && !base.is_speedtree()
 }
 
 fn interior_settled(cell: Option<Entity>, mut waiting_cells: impl Iterator<Item = Entity>) -> bool {
@@ -1574,10 +1591,17 @@ fn read_ahead_cells_with(
             refs.extend(world.persistent_by_grid.get(&c).into_iter().flatten());
             let land = cell.land;
             let around = world.land_ids(c);
-            let (spec, draw) = (nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw());
+            let (spec, draw) = (terrain_surface_spec(Some(cell)), crate::terrain_lod::first_draw());
             let (lo, schema, index, hide) = (world.lo, world.schema, world.index, hide.to_vec());
             // The water type its surface is drawn with (`spawn_water`), before any remap.
-            let cell_water = cell.has_water().then(|| cell.water_type.or(world.index.worldspaces.get(&world.world).and_then(|w| w.water))).flatten();
+            let cell_water = cell
+                .has_water()
+                .then(|| {
+                    cell.water_type
+                        .or(world.index.worldspaces.get(&world.world).and_then(|w| w.water))
+                        .or_else(|| nvf_assets::data::oblivion_game().then_some(0x0000_0018))
+                })
+                .flatten();
             let warmer = warmer.get_or_insert_with(|| models.texture_warmer()).clone();
             let cell_overrides = shared_overrides.get_or_insert_with(|| overrides.filter(|m| !m.is_empty()).map(|m| std::sync::Arc::new(m.clone()))).clone();
             let priority = cell_priority(c, centre, near);
@@ -1779,11 +1803,11 @@ fn upload_bytes_per_frame() -> usize {
     static BYTES: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| match std::env::var("NVF_PLAY_TEST_UPLOAD_BYTES").map(|v| v.trim().parse::<usize>()) {
         Ok(Ok(n)) => {
-            info!("test aid NVF_PLAY_TEST_UPLOAD_BYTES: {n} bytes sent to the GPU a frame while playing");
+            crate::__nvf_fast_log_info!("test aid NVF_PLAY_TEST_UPLOAD_BYTES: {n} bytes sent to the GPU a frame while playing");
             n
         }
         Ok(Err(e)) => {
-            warn!("NVF_PLAY_TEST_UPLOAD_BYTES: {e}");
+            crate::__nvf_fast_log_warn!("NVF_PLAY_TEST_UPLOAD_BYTES: {e}");
             UPLOAD_BYTES_PER_FRAME
         }
         Err(_) => UPLOAD_BYTES_PER_FRAME,
@@ -2079,14 +2103,14 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
         return;
     }
     let s = &streamer.stats;
-    info!(
+    crate::__nvf_fast_log_info!(
         "streaming summary: {} cells loaded ({:.0} ms on the main thread), spread over {} frames; {} waited for their read-ahead, {} drawn before it was done; {} models cached, {} in flight; {} late-mesh marks ({} meshes replaced under the upload limit watched; peak_waiting={}, peak_per_frame={}, deferred_frames={}, remaining={})",
         s.cells_loaded, s.load_ms, s.spawn_frames, s.cells_waited, s.cells_forced, models.held(), models.in_flight(), late.total_marked(), late.replaced, late.peak_waiting(), late.peak_marked_in_frame(), late.deferred_frames(), late.waiting_len()
     );
     // How long the streaming reads waited for a read-pool thread since the last such line
     // (the cell listings, read-ahead and model reads: `read_pool::spawn_at`).
     let pool = nvf_assets::read_pool::take_stats();
-    info!(
+    crate::__nvf_fast_log_info!(
         "read pool: {} streaming reads began, waited {:.1} ms on average and {:.1} ms at worst; at most {} queued, {} now; {}; {}",
         pool.started, pool.wait_ms_mean, pool.wait_ms_worst, pool.queued_peak, pool.queued_now,
         // From a model being asked for to its being prepared, wait included.
@@ -2094,26 +2118,26 @@ pub fn report(mut exit: MessageReader<AppExit>, streamer: Res<Streamer>, models:
         // The jobs given up before a thread took them, and each class's jobs and waits.
         pool.class_summary()
     );
-    info!("{}", nvf_assets::tangents::summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::tangents::summary());
     // The textures whose larger levels the Texture size setting left unread on disk.
-    info!("{}", nvf_assets::texture::ranged_summary());
-    info!("{}", nvf_assets::tangents::actor_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::texture::ranged_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::tangents::actor_summary());
     // Shapes that asked to be blended and are drawn opaque (#3230).
-    info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::nif_spawn::blend_opaque_summary());
     // Unlit shapes without a NiAlphaProperty that are blended all the same (#3443).
-    info!("{}", nvf_assets::nif_spawn::vertex_alpha_blended_summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::nif_spawn::vertex_alpha_blended_summary());
     // What the two readers of each model file cost (#3149).
-    info!("{}", nvf_assets::load_times::summary());
+    crate::__nvf_fast_log_info!("{}", nvf_assets::load_times::summary());
     // The smoke scenario `terrain-smoothing` reads it (#2149).
     if let Some(t) = terrain {
         // Cell draws counted over the run (a cell drawn again after it unloaded counts
         // again), not the cells loaded now.
         // Under 4 x 4 near, after the recipe: its redraws (terrain_lod.rs, #2676).
         let levels = t.lod.as_ref().map_or(String::new(), |l| format!("; {}", l.summary()));
-        info!("terrain summary: {} cells drawn smoothed, {} on the stored triangles ({}){levels}", t.smoothed_cells, t.stored_cells, nvf_play::smooth_terrain::spec().describe());
+        crate::__nvf_fast_log_info!("terrain summary: {} cells drawn smoothed, {} on the stored triangles ({}){levels}", t.smoothed_cells, t.stored_cells, nvf_play::smooth_terrain::spec().describe());
     }
     if s.billboards > 0 {
-        info!("world: {} placed billboard nodes turn to the camera ({} references)", s.billboards, s.refs_billboards);
+        crate::__nvf_fast_log_info!("world: {} placed billboard nodes turn to the camera ({} references)", s.billboards, s.refs_billboards);
     }
 }
 
@@ -2140,7 +2164,7 @@ pub fn start_pool_prep() -> bool {
     *ON.get_or_init(|| {
         let on = std::env::var("NVF_START_POOL_PREP").ok().as_deref().map(str::trim) != Some("0");
         if !on {
-            info!("test aid NVF_START_POOL_PREP=0: the start's cells are read ahead after the picture hold and drawn at once, their models prepared on the main thread");
+            crate::__nvf_fast_log_info!("test aid NVF_START_POOL_PREP=0: the start's cells are read ahead after the picture hold and drawn at once, their models prepared on the main thread");
         }
         on
     })
@@ -2178,7 +2202,7 @@ pub fn read_ahead_under_hold(
     let ahead = &mut streamer.ahead;
     let cells = ahead.listing.len() + ahead.listed.len();
     if ahead.start.held == 0 && cells > 0 {
-        info!("world: the start's read-ahead begins under the loading screen's picture hold: {cells} cells around ({}, {}) read on the read pool", centre.0, centre.1);
+        crate::__nvf_fast_log_info!("world: the start's read-ahead begins under the loading screen's picture hold: {cells} cells around ({}, {}) read on the read pool", centre.0, centre.1);
     }
     ahead.start.held = ahead.start.held.max(cells);
 }
@@ -2282,7 +2306,7 @@ fn loading_gate_with(
             models_in_flight,
         );
         if let Some(cap) = cap {
-            warn!(
+            crate::__nvf_fast_log_warn!(
                 "world: android load drain cap reached ({cap:?} after {:.2}s total, {:.2}s stalled; pending_uploads={pending_uploads}, prewarm_pending={prewarm_pending}, models_in_flight={models_in_flight}, late_meshes={late_waiting}); continuing",
                 drain_state.elapsed_secs,
                 drain_state.stalled_secs,
@@ -2453,7 +2477,7 @@ pub fn note_other_cameras(
 ) {
     let other = others.iter().find(|(c, _)| c.is_active).map(|(_, n)| n.map_or("unnamed", Name::as_str));
     if let Some(line) = state.step(streamer.stats.frames, other) {
-        info!("{line}");
+        crate::__nvf_fast_log_info!("{line}");
     }
 }
 
@@ -2480,7 +2504,7 @@ type TravelMemory<'w> = (Option<ResMut<'w, crate::memory_budget::MemoryBudget>>,
 #[allow(clippy::too_many_arguments)]
 pub fn travel(
     mut commands: Commands,
-    mut msgs: MessageReader<nvf_play::Travel>,
+    (mut msgs, mut preview): (MessageReader<nvf_play::Travel>, Option<ResMut<crate::benchmark::live::RenderTravel>>),
     world: Res<WorldData>,
     mut streamer: ResMut<Streamer>,
     mut sky: ResMut<crate::sky::SkyState>,
@@ -2493,7 +2517,9 @@ pub fn travel(
     mut saved_climate_res: Option<ResMut<ZeroEspClimateBackup>>,
     mut saved_climate_local: Local<Option<SavedZeroEspClimate>>,
 ) {
-    let Some(t) = msgs.read().last().copied() else { return };
+    // Options preview travels belong to rendering only. Gameplay, save, quest
+    // and physics travel consumers must never see a benchmark destination.
+    let Some(t) = msgs.read().last().copied().or_else(|| preview.as_deref_mut()?.0.take()) else { return };
     streamer.travels += 1;
     streamer.ahead.interior = None;
     streamer.ahead.interior_deadline = None;
@@ -2766,12 +2792,12 @@ pub fn cell_image_space(
                 Some(grade) => {
                     if sky.interior_grade != Some(grade) {
                         if scripted {
-                            info!("cell image space: {cell:#010x} graded with {id:#010x} (SetCellImageSpace)");
+                            crate::__nvf_fast_log_info!("cell image space: {cell:#010x} graded with {id:#010x} (SetCellImageSpace)");
                         }
                         sky.interior_grade = Some(grade);
                     }
                 }
-                None => warn!("cell image space: {id:#010x} for {cell:#010x} is not an image space the grade reads"),
+                None => crate::__nvf_fast_log_warn!("cell image space: {id:#010x} for {cell:#010x} is not an image space the grade reads"),
             },
             None => sky.interior_grade = None,
         }
@@ -2864,7 +2890,7 @@ pub fn apply_place_swap(
     sky.set_interior(interior.and_then(|id| effective_cell_lighting(&world, game, id)));
     sky.interior_grade = interior.and_then(|id| crate::sky::SkyState::cell_grade(world.lo, world.schema, id));
     lod.set_enabled(&mut commands, interior.is_none() && !args.no_lod);
-    info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
+    crate::__nvf_fast_log_info!("seamless: {:?} drawn as the current place (slot {:?}), {:?} kept as the staged place (slot {:?})", swap.to, slots.current, swap.from, slots.staged);
 }
 
 /// [design, #5771] Follow the staged place's life on the render side
@@ -2907,7 +2933,7 @@ pub fn stage_events(
                 release_staged(&mut commands, &mut staged.0, &streamer);
                 let exterior = link.dest.interior.is_none();
                 if exterior && link.dest.world != world.world {
-                    info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
+                    crate::__nvf_fast_log_info!("seamless: {:?} is outdoors in another worldspace than the one drawn: not drawn ahead (door 0x{:08X})", link.dest, link.door);
                     unstage(&mut commands, staged_root, &mut slots, &mut render);
                     render.declined = Some(link.dest);
                     continue;
@@ -3017,7 +3043,7 @@ pub fn staged_render(staged: Res<StagedStreamer>, place: Res<nvf_play::seamless:
     if render.settled != s.settled {
         render.settled = s.settled;
         if s.settled {
-            info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
+            crate::__nvf_fast_log_info!("seamless: {:?} drawn ahead behind door 0x{:08X}: {} cells in {:.0} ms of the main thread over {} frames", link.dest, link.door, s.stats.cells_loaded, s.stats.load_ms, s.stats.spawn_frames);
         }
     }
 }
@@ -3069,7 +3095,7 @@ fn begin_cell(
         if let Some((c, land_id)) = cell.and_then(|c| Some((c, c.land?))) {
             let prep = prep.or_else(|| {
                 let _span = info_span!("world::cell_terrain_unprepared").entered();
-                prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw())
+                prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), terrain_surface_spec(Some(c)), crate::terrain_lod::first_draw())
             });
             if let Some(prep) = prep {
                 // Grass grows on the landscape's textures (grass.rs), once the terrain is
@@ -3108,7 +3134,7 @@ pub(crate) fn spawn_cell_terrain(
     draw_only: bool,
 ) -> Option<(u32, fnv_world::land::Land, fnv_world::land_surface::Surface)> {
     let land_id = c.land?;
-    let prep = prep.or_else(|| prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), nvf_play::smooth_terrain::spec(), crate::terrain_lod::first_draw()))?;
+    let prep = prep.or_else(|| prepare_terrain(world.lo, world.schema, land_id, g, tile, world.land_ids(g), terrain_surface_spec(Some(c)), crate::terrain_lod::first_draw()))?;
     let tm = &mut TerrainCtx { tm: terrain, assets: models };
     let (land, surface) = if draw_only { crate::terrain::spawn_terrain_draw_only(commands, cell_e, world, prep, tm) } else { crate::terrain::spawn_terrain(commands, cell_e, world, prep, tm) };
     Some((land_id, land, surface))
@@ -3159,7 +3185,7 @@ pub(crate) fn classify_ref(p: &Placement, base: Option<&BaseObject>, enabled: im
     if is_actor(&base.sig) {
         return RefKind::Actor;
     }
-    if !DRAWN.contains(&&base.sig) {
+    if !drawn_type(&base.sig) && !oblivion_wave_b::drawn(&base.sig) {
         return RefKind::Skipped;
     }
     let how = if base.is_speedtree() {
@@ -3174,7 +3200,7 @@ pub(crate) fn classify_ref(p: &Placement, base: Option<&BaseObject>, enabled: im
 
 /// Whether a base record type is a placed NPC's or creature's.
 fn is_actor(sig: &[u8; 4]) -> bool {
-    matches!(sig, b"NPC_" | b"CREA")
+    matches!(sig, b"NPC_" | b"CREA") || oblivion_wave_b::leveled(sig)
 }
 
 /// Spawn reference `r` into the cell `cell_e` whose origin is `origin` (game space).
@@ -3238,7 +3264,7 @@ fn spawn_ref(
         RefKind::Actor => {
             // Placed NPCs and creatures (actors.rs `spawn`, `spawn_creature`, actors.md §10).
             if let (Some((aw, parts, sim, ahead)), Some(b)) = (actors.as_mut(), base.as_ref()) {
-                let w = WaitingActor { cell: cell_e, rt: to_cell * ref_affine(&p), at: Vec3::from_array(p.position), reference: r, base: b.form_id, creature: &b.sig == b"CREA", hidden: false };
+                let w = WaitingActor { cell: cell_e, rt: to_cell * ref_affine(&p), at: Vec3::from_array(p.position), reference: r, base: b.form_id, creature: &b.sig == b"CREA" || oblivion_wave_b::leveled(&b.sig), hidden: false };
                 if spawn_or_wait(commands, w, aw, *sim, ahead, &mut ActorCtx { cache: parts, models }, waits.then_some(&mut *waiting), &mut stats.actors) {
                     return;
                 }
@@ -3270,6 +3296,7 @@ fn spawn_ref(
         stats.lights += 1;
     }
     if how == DrawnAs::Tree {
+        if trees.turbo.is_some() { return; }
         // Geometry generated from the .spt parameters (tree.rs); without it, the
         // tree's billboard as one upright quad turned towards the camera. The
         // billboard drops the reference's rotation: it has no facing of its own.
@@ -3296,6 +3323,11 @@ fn spawn_ref(
     let base = match override_model {
         Some(m) => base_object_with_model(base, &m),
         None => base,
+    };
+    let cell_e = if &base.sig == b"FLOR" {
+        commands.spawn((FloraVisual(r), Transform::IDENTITY, Visibility::Inherited, ChildOf(cell_e))).id()
+    } else {
+        cell_e
     };
     // The reference transform replaces the model root's own (world.md §4).
     spawn_model(commands, cell_e, world, &p, r, &base, to_cell * ref_affine(&p), models, emittance, hide, stats, SpawnMode::Full, ajar_doors);
@@ -3391,7 +3423,7 @@ pub fn spawn_model(
         if scenery {
             return false;
         }
-        info!("world: 0x{r:08X} {}: armour only ever worn (Non-Playable, no world model), not drawn on its own", base.edid.as_deref().unwrap_or("?"));
+        crate::__nvf_fast_log_info!("world: 0x{r:08X} {}: armour only ever worn (Non-Playable, no world model), not drawn on its own", base.edid.as_deref().unwrap_or("?"));
         return false;
     }
     let Some(path) = base.world_model_path() else {
@@ -3414,7 +3446,7 @@ pub fn spawn_model(
             // Once per model: a broken mod can place hundreds of one missing model.
             static TOLD: std::sync::Mutex<Option<HashSet<String>>> = std::sync::Mutex::new(None);
             if TOLD.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert_with(HashSet::new).insert(path.clone()) {
-                info!("world: 0x{r:08X} {path}: its model did not load; drawn as the error marker (each reference of it)");
+                crate::__nvf_fast_log_info!("world: 0x{r:08X} {path}: its model did not load; drawn as the error marker (each reference of it)");
             }
         }
         return false;
@@ -3441,7 +3473,13 @@ pub fn spawn_model(
     let idle = model.rig.as_ref().and_then(|rig| rig.idle.as_ref()).filter(|c| !(c.only_free_motion() && is_item(&base.sig)));
     // An activator whose model joins its bodies (a swinging trap): its nodes, for its
     // bodies to move once it is let go (swing_traps.rs).
-    let jointed = model.jointed && &base.sig == b"ACTI";
+    let jointed = (model.jointed
+        && (&base.sig == b"ACTI"
+            || (nvf_assets::data::oblivion_game()
+                && nvf_oblivion::havok_objects::is_oblivion_constrained_base(&base.sig))))
+        || (nvf_assets::data::oblivion_game()
+            && &base.sig == b"ACTI"
+            && model.rig.as_ref().is_some_and(|r| r.group("Unequip").is_some()));
     // A destroyed reference drawn with its destruction model (destroyed.rs: not its base
     // object's model) whose bodies are loose parts, a car's hulk: its nodes, for the
     // bodies to move once they fall (wrecks.rs). Any other model in place of the base's
@@ -3466,7 +3504,14 @@ pub fn spawn_model(
         // (fnv_actor::anims::random_anim_start; animation.md §8).
         let phase = if random_anim_start(world, base.form_id) { crate::actors::clip_phase(r) } else { 0.0 };
         stats.refs_random_start += usize::from(phase > 0.0 && rig.idle.is_some());
-        let (root, drawn, nodes) = rig.spawn_nodes(commands, parent, Transform::from_matrix(Mat4::from(rt)), &path, phase);
+        let (root, drawn, nodes, entities) = rig.spawn_indexed(
+            commands,
+            parent,
+            Transform::from_matrix(Mat4::from(rt)),
+            &path,
+            phase,
+            rig.idle.as_ref(),
+        );
         commands.entity(root).insert(RefVisual(r));
         for e in &drawn {
             commands.entity(*e).insert(RefVisual(r));
@@ -3525,7 +3570,18 @@ pub fn spawn_model(
             commands.entity(root).insert(crate::lights::LightRig { reference: r, anchor });
         }
         if jointed {
-            commands.entity(root).insert(crate::swing_traps::TrapRig { form_id: r, path: path.clone(), nodes: nodes.clone() });
+            let nodes_by_block: HashMap<usize, Entity> = rig
+                .nodes
+                .iter()
+                .zip(entities.iter().copied())
+                .map(|(n, e)| (n.block, e))
+                .collect();
+            commands.entity(root).insert(crate::swing_traps::TrapRig {
+                form_id: r,
+                path: path.clone(),
+                nodes: nodes.clone(),
+                nodes_by_block,
+            });
         }
         if wreck {
             commands.entity(root).insert(crate::wrecks::WreckRig { form_id: r, path: path.clone(), nodes: nodes.clone(), kind: crate::wrecks::LooseKind::Destroyed });
@@ -3553,7 +3609,7 @@ pub fn spawn_model(
     // with (issue #2339).
     let posed = if scenery { None } else { nvf_play::clutter_pose::drawn(world.lo, &base.sig, r, &path, &model.nodes, || nvf_play::clutter_pose::body_nodes(&models.data, &path)) };
     if let Some(p) = &posed {
-        info!("clutter pose: 0x{r:08X} {path} drawn in its stored pose ({} bodies)", p.bodies);
+        crate::__nvf_fast_log_info!("clutter pose: 0x{r:08X} {path} drawn in its stored pose ({} bodies)", p.bodies);
     }
     stats.refs_posed += usize::from(posed.is_some());
     // [design] Census of every STAT and SCOL shape while the blend is on, before any
@@ -3792,7 +3848,7 @@ pub(crate) fn blend_backfill(
             tracked += 1;
         }
     }
-    info!("mesh terrain blend: backfill tracked-shapes={tracked} convertible-shapes={convertible}");
+    crate::__nvf_fast_log_info!("mesh terrain blend: backfill tracked-shapes={tracked} convertible-shapes={convertible}");
 }
 
 /// A placed model's own particle systems (a fire's flames: Gomorrah's roof,
@@ -3856,8 +3912,8 @@ pub(crate) fn spawn_dormant(
     let Some(base) = p.base.and_then(|b| base_object(world.lo, world.schema, b)) else { return };
     let rt = to_cell * ref_affine(p);
     match (&base.sig, actors.as_mut()) {
-        (b"NPC_" | b"CREA", Some((aw, parts, sim, ahead))) => {
-            let w = WaitingActor { cell: cell_e, rt, at: Vec3::from_array(p.position), reference: r, base: base.form_id, creature: &base.sig == b"CREA", hidden: true };
+        (sig, Some((aw, parts, sim, ahead))) if is_actor(sig) => {
+            let w = WaitingActor { cell: cell_e, rt, at: Vec3::from_array(p.position), reference: r, base: base.form_id, creature: &base.sig == b"CREA" || oblivion_wave_b::leveled(&base.sig), hidden: true };
             spawn_or_wait(commands, w, aw, *sim, ahead, &mut ActorCtx { cache: parts, models }, waiting, &mut stats.actors);
         }
         (b"LIGH", _) => {
@@ -3979,6 +4035,9 @@ fn spawn_water(
     if !c.has_water() {
         return;
     }
+    if c.is_interior() && nvf_assets::data::oblivion_game() {
+        return oblivion_wave_b::water(commands, cell_e, world, c, models, water, stats);
+    }
     if c.is_interior() {
         if c.water_surface(None).is_some() {
             info!("water: interior {:08X}: its XCLW plane is not drawn (the placed water is its water)", c.form_id);
@@ -3989,7 +4048,13 @@ fn spawn_water(
     let ws = world.index.worldspaces.get(&world.world);
     // The same surface the physics swims in (`Cell::water_surface`, physics.md §6.6).
     let Some(height) = c.water_surface(ws.and_then(|w| w.default_water_height)) else { return };
-    let Some(wid) = c.water_type.or(ws.and_then(|w| w.water)) else { return };
+    let Some(wid) = c
+        .water_type
+        .or(ws.and_then(|w| w.water))
+        .or_else(|| nvf_assets::data::oblivion_game().then_some(0x0000_0018))
+    else {
+        return;
+    };
     let Some(mat) = water_material(world, wid, true, false, c.grid.map(|grid| cell_water_center(grid, height)), models, water) else { return };
     let s = CELL_SIZE;
     let mesh = water.plane(&mut models.meshes);
@@ -4008,7 +4073,7 @@ pub(crate) fn billboard(world: &WorldData, tree: u32, models: &mut ModelCtx) -> 
         return b;
     }
     let made = (|| {
-        let ([w, h], tex) = fnv_world::placed::tree_billboard(world.lo, world.schema, tree)?;
+        let ([w, h], tex) = nvf_oblivion::landscape::tree_billboard(world.lo, world.schema, tree)?;
         let a = &mut *models;
         let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
         let hw = w / 2.0;
@@ -4097,7 +4162,7 @@ pub fn script_markers(script: Option<Res<nvf_play::script::ScriptState>>) {
             // Moved on while the write lock is held: a reader that sees the new generation
             // reads the new markers.
             SCRIPT_MARKERS_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            info!("render: {} base form(s) made markers or drawn by a script (SetInternalMarker)", m.len());
+            crate::__nvf_fast_log_info!("render: {} base form(s) made markers or drawn by a script (SetInternalMarker)", m.len());
         }
     }
 }
@@ -5846,3 +5911,6 @@ mod zero_esp_climate_tests {
         assert!(backup.0.is_none());
     }
 }
+
+#[path = "oblivion_wave_b.rs"]
+mod oblivion_wave_b;

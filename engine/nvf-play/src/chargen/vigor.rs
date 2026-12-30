@@ -1008,7 +1008,7 @@ mod tests {
                     }
                     assert!(now.complete(), "every point given out");
                 }
-                apply(&mut st, &mut script, &mut sim, Op::Done, "test")
+                apply(&mut st, &mut script, &mut sim, None, Op::Done, "test")
             })
         });
         assert_eq!(accepted, Some(UiEvent::Accepted));

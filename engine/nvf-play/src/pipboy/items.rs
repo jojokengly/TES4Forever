@@ -839,11 +839,12 @@ pub fn draw(
         info!("pipboy items: heading HP {hp}, DT {dt}; rows {first}.. of {} drawn", heights.len());
     }
     commands.entity(body).despawn_children().with_children(|p| {
+        let obl = nvf_assets::data::oblivion_game();
         let cards = [
             Card::new(WG.0, WG.1, built_in_label("sInventoryWeight"), wg_text(m)),
             Card::new(HP.0, HP.1, built_in_label("sHitPointsShort"), hp),
-            Card::new(DT.0, DT.1, built_in_label("sInventoryDamageThreshold"), dt),
-            Card::new(CAPS.0, CAPS.1, built_in_label("sInventoryCaps"), caps.to_string()),
+            Card::new(DT.0, DT.1, if obl { "AR" } else { built_in_label("sInventoryDamageThreshold") }, dt),
+            Card::new(CAPS.0, CAPS.1, if obl { "Gold" } else { built_in_label("sInventoryCaps") }, caps.to_string()),
         ];
         frame::heading(p, &mut c, Page::Items.title(), &cards);
         list(p, &mut c, m, first, &heights, pip.tab());
@@ -907,7 +908,7 @@ pub fn page_hints(tab: Category, row: Option<&Row>, repair: (&'static str, bool)
             Hint::new(super::labels::built_in_label("sInventoryHotKey"), hotkey_button(), !holdable),
         ]
     };
-    if tab == Category::Weapons {
+    if tab == Category::Weapons && !nvf_assets::data::oblivion_game() {
         // X, with a controller LB (`inventory_menu.xml`'s, `crate::pad::menu_buttons`).
         out.push(Hint::new(built_in_label("sInventoryMod"), key(KeyCode::KeyX), !mod_slots));
     }

@@ -1555,6 +1555,9 @@ fn hold_world(photo: Res<PhotoMode>, console: Res<nvf_play::console::Console>, p
 /// `at` brought within [`MAX_FREE_RANGE`] of `pivot` along the line between them (the free
 /// camera's range).
 fn within_range(at: [f32; 3], pivot: [f32; 3]) -> [f32; 3] {
+    if nvf_assets::data::oblivion_game() {
+        return if at.iter().all(|v| v.is_finite()) { at } else { pivot };
+    }
     let off = [at[0] - pivot[0], at[1] - pivot[1], at[2] - pivot[2]];
     let len = (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt();
     if len > MAX_FREE_RANGE {

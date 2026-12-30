@@ -11,35 +11,35 @@
       "warmup_secs": 10.0,
       "waypoints": [
         {
-          "x": 10900,
-          "y": 45500,
-          "z": 1850,
-          "yaw": 83,
-          "pitch": -14,
+          "x": 9600,
+          "y": 46200,
+          "z": 1500,
+          "yaw": 105,
+          "pitch": -12,
           "duration_secs": 0
         },
         {
-          "x": 15100,
-          "y": 44400,
-          "z": 1200,
-          "yaw": 55,
+          "x": 11400,
+          "y": 45600,
+          "z": 1350,
+          "yaw": 88,
           "pitch": -10,
           "duration_secs": 8
         },
         {
-          "x": 19900,
-          "y": 43000,
-          "z": 1600,
-          "yaw": 320,
-          "pitch": -12,
+          "x": 13800,
+          "y": 46200,
+          "z": 1650,
+          "yaw": 55,
+          "pitch": -13,
           "duration_secs": 8
         },
         {
-          "x": 22600,
-          "y": 46500,
-          "z": 2150,
-          "yaw": 285,
-          "pitch": -16,
+          "x": 15200,
+          "y": 47600,
+          "z": 1900,
+          "yaw": 240,
+          "pitch": -15,
           "duration_secs": 7
         }
       ]
@@ -97,36 +97,36 @@
       "warmup_secs": 10.0,
       "waypoints": [
         {
-          "x": 30800,
-          "y": 68900,
-          "z": 3830,
-          "yaw": 18,
-          "pitch": -14,
+          "x": 31300,
+          "y": 68200,
+          "z": 3815,
+          "yaw": 35,
+          "pitch": -10,
           "duration_secs": 0
         },
         {
-          "x": 31100,
-          "y": 69700,
-          "z": 3770,
-          "yaw": 30,
+          "x": 32200,
+          "y": 69400,
+          "z": 3744,
+          "yaw": 10,
           "pitch": -8,
           "duration_secs": 7
         },
         {
-          "x": 31850,
-          "y": 70650,
-          "z": 3740,
-          "yaw": 2,
-          "pitch": -12,
-          "duration_secs": 8
+          "x": 32200,
+          "y": 69800,
+          "z": 3744,
+          "yaw": 320,
+          "pitch": -8,
+          "duration_secs": 6
         },
         {
-          "x": 31950,
-          "y": 71400,
-          "z": 3790,
-          "yaw": 200,
-          "pitch": -16,
-          "duration_secs": 8
+          "x": 32500,
+          "y": 70200,
+          "z": 3740,
+          "yaw": 255,
+          "pitch": -10,
+          "duration_secs": 7
         }
       ]
     },
@@ -141,7 +141,7 @@
       "waypoints": [
         {
           "x": -12,
-          "y": -360,
+          "y": -280,
           "z": -169,
           "yaw": 0,
           "pitch": -4,
@@ -176,68 +176,283 @@
     {
       "id": "oblivion-skirmish",
       "world": "Tamriel",
-      "cell": "-7,9",
+      "cell": "-2,15",
       "hour": 15.0,
       "weather": "Clear",
       "day": 1.0,
       "warmup_secs": 10.0,
       "waypoints": [
         {
-          "x": -26000,
-          "y": 37200,
-          "z": 4380,
+          "x": -6100,
+          "y": 62150,
+          "z": 1820,
           "yaw": 0,
-          "pitch": -28,
+          "pitch": -20,
           "duration_secs": 0
         },
         {
-          "x": -25200,
-          "y": 38300,
-          "z": 4330,
+          "x": -4850,
+          "y": 63500,
+          "z": 1920,
           "yaw": 270,
-          "pitch": -28,
+          "pitch": -22,
           "duration_secs": 7
         },
         {
-          "x": -26300,
-          "y": 39200,
-          "z": 4370,
-          "yaw": 165,
-          "pitch": -27,
+          "x": -6100,
+          "y": 64800,
+          "z": 1900,
+          "yaw": 180,
+          "pitch": -21,
           "duration_secs": 8
         },
         {
-          "x": -26900,
-          "y": 38000,
-          "z": 4540,
-          "yaw": 85,
-          "pitch": -29,
+          "x": -7350,
+          "y": 63500,
+          "z": 1880,
+          "yaw": 90,
+          "pitch": -21,
           "duration_secs": 8
         }
       ],
       "battle": {
         "player": {
-          "x": -26000,
-          "y": 36800
+          "x": -6100,
+          "y": 61700
         },
         "sides": [
           {
             "base": "MS49LegionSoldier",
-            "count": 4,
-            "x": -26440,
-            "y": 38200
+            "count": 8,
+            "x": -6500,
+            "y": 63400,
+            "team": 0
           },
           {
             "base": "MS49LegionArcher",
-            "count": 4,
-            "x": -25560,
-            "y": 38580
+            "count": 6,
+            "x": -6900,
+            "y": 63550,
+            "team": 0
           },
           {
             "base": "KvatchCastleWallDremoraMage",
+            "count": 8,
+            "x": -5550,
+            "y": 63450,
+            "team": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "oblivion-magic",
+      "world": "Tamriel",
+      "cell": "-1,15",
+      "hour": 20.5,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": -2100,
+          "y": 62150,
+          "z": 1760,
+          "yaw": 0,
+          "pitch": -19,
+          "duration_secs": 0
+        },
+        {
+          "x": -900,
+          "y": 63450,
+          "z": 1860,
+          "yaw": 270,
+          "pitch": -21,
+          "duration_secs": 7
+        },
+        {
+          "x": -2100,
+          "y": 64750,
+          "z": 1820,
+          "yaw": 180,
+          "pitch": -20,
+          "duration_secs": 8
+        },
+        {
+          "x": -3300,
+          "y": 63450,
+          "z": 1800,
+          "yaw": 90,
+          "pitch": -20,
+          "duration_secs": 8
+        }
+      ],
+      "battle": {
+        "player": {
+          "x": -2100,
+          "y": 61700
+        },
+        "sides": [
+          {
+            "base": "AdrienneBerene",
+            "count": 5,
+            "x": -2650,
+            "y": 63300,
+            "team": 0
+          },
+          {
+            "base": "RaminusPolus",
             "count": 4,
-            "x": -25560,
-            "y": 37800
+            "x": -2650,
+            "y": 63650,
+            "team": 0
+          },
+          {
+            "base": "KvatchCastleWallDremoraMage",
+            "count": 5,
+            "x": -1550,
+            "y": 63300,
+            "team": 1
+          },
+          {
+            "base": "Mannimarco",
+            "count": 4,
+            "x": -1500,
+            "y": 63650,
+            "team": 1
+          }
+        ]
+      }
+    },
+    {
+      "id": "oblivion-physics",
+      "world": "Tamriel",
+      "cell": "-2,15",
+      "hour": 13.0,
+      "weather": "Clear",
+      "day": 1.0,
+      "warmup_secs": 10.0,
+      "waypoints": [
+        {
+          "x": -6140,
+          "y": 62900,
+          "z": 1560,
+          "yaw": 0,
+          "pitch": -24,
+          "duration_secs": 0
+        },
+        {
+          "x": -5650,
+          "y": 63480,
+          "z": 1620,
+          "yaw": 270,
+          "pitch": -26,
+          "duration_secs": 6
+        },
+        {
+          "x": -6140,
+          "y": 64060,
+          "z": 1600,
+          "yaw": 180,
+          "pitch": -25,
+          "duration_secs": 6
+        },
+        {
+          "x": -6630,
+          "y": 63480,
+          "z": 1580,
+          "yaw": 90,
+          "pitch": -25,
+          "duration_secs": 6
+        }
+      ],
+      "physics": {
+        "player": {
+          "x": -6140,
+          "y": 62450
+        },
+        "stacks": [
+          {
+            "base": "LowerCoveredPot01",
+            "x": -6220,
+            "y": 63420,
+            "z_offset": 35,
+            "cols": 3,
+            "rows": 3,
+            "layers": 3,
+            "spacing_xy": 38,
+            "spacing_z": 42,
+            "rot_z_step": 0.4
+          },
+          {
+            "base": "LowerThatchbasket01New",
+            "x": -6060,
+            "y": 63420,
+            "z_offset": 35,
+            "cols": 3,
+            "rows": 3,
+            "layers": 3,
+            "spacing_xy": 40,
+            "spacing_z": 40,
+            "rot_z_step": 0.55
+          },
+          {
+            "base": "skull01",
+            "x": -6200,
+            "y": 63570,
+            "z_offset": 45,
+            "cols": 3,
+            "rows": 3,
+            "layers": 2,
+            "spacing_xy": 26,
+            "spacing_z": 30,
+            "rot_z_step": 0.7
+          },
+          {
+            "base": "UpperSilverGoblet01",
+            "x": -6080,
+            "y": 63560,
+            "z_offset": 45,
+            "cols": 3,
+            "rows": 2,
+            "layers": 2,
+            "spacing_xy": 22,
+            "spacing_z": 26,
+            "rot_z_step": 0.6
+          },
+          {
+            "base": "MiddleMetalPlate",
+            "x": -6140,
+            "y": 63500,
+            "z_offset": 120,
+            "cols": 3,
+            "rows": 2,
+            "layers": 2,
+            "spacing_xy": 28,
+            "spacing_z": 18,
+            "rot_z_step": 0.35
+          }
+        ],
+        "impulses": [
+          {
+            "at_secs": 1.2,
+            "x": -6140,
+            "y": 63490,
+            "z_offset": 10,
+            "radius": 520,
+            "force": 1400,
+            "upward_lift": 540,
+            "repeat_secs": 6.0
+          },
+          {
+            "at_secs": 4.2,
+            "x": -6200,
+            "y": 63440,
+            "z_offset": 15,
+            "radius": 480,
+            "force": 1200,
+            "upward_lift": 480,
+            "repeat_secs": 6.0
           }
         ]
       }
@@ -245,84 +460,87 @@
     {
       "id": "oblivion-stress",
       "world": "Tamriel",
-      "cell": "-7,10",
+      "cell": "-2,15",
       "hour": 19.5,
       "weather": "Thunderstorm",
       "day": 1.0,
       "warmup_secs": 10.0,
       "waypoints": [
         {
-          "x": -25200,
-          "y": 42300,
-          "z": 5550,
+          "x": -6100,
+          "y": 61600,
+          "z": 2350,
           "yaw": 0,
-          "pitch": -35,
+          "pitch": -26,
           "duration_secs": 0
         },
         {
-          "x": -22800,
-          "y": 45900,
-          "z": 7200,
-          "yaw": 220,
-          "pitch": -36,
+          "x": -4400,
+          "y": 62600,
+          "z": 2550,
+          "yaw": 295,
+          "pitch": -28,
           "duration_secs": 4
         },
         {
-          "x": -28400,
-          "y": 44700,
-          "z": 6900,
-          "yaw": 110,
+          "x": -4500,
+          "y": 64700,
+          "z": 2650,
+          "yaw": 230,
+          "pitch": -29,
+          "duration_secs": 4
+        },
+        {
+          "x": -6500,
+          "y": 65200,
+          "z": 2500,
+          "yaw": 165,
           "pitch": -27,
           "duration_secs": 4
         },
         {
-          "x": -26200,
-          "y": 39700,
-          "z": 5900,
-          "yaw": 16,
-          "pitch": -24,
+          "x": -7800,
+          "y": 63500,
+          "z": 2400,
+          "yaw": 90,
+          "pitch": -26,
           "duration_secs": 4
         },
         {
-          "x": -23700,
-          "y": 43700,
-          "z": 6180,
-          "yaw": 265,
-          "pitch": -32,
-          "duration_secs": 4
-        },
-        {
-          "x": -25400,
-          "y": 44300,
-          "z": 5730,
-          "yaw": 185,
-          "pitch": -33,
+          "x": -6200,
+          "y": 62400,
+          "z": 2150,
+          "yaw": 5,
+          "pitch": -25,
           "duration_secs": 5
         }
       ],
       "battle": {
         "player": {
-          "x": -25300,
-          "y": 41900
+          "x": -6100,
+          "y": 61100
         },
         "sides": [
           {
             "base": "MS49LegionSoldier",
             "count": 24,
-            "x": -25740,
-            "y": 43300
+            "x": -6550,
+            "y": 63400,
+            "team": 0
           },
           {
             "base": "MS49LegionArcher",
             "count": 24,
-            "x": -24860,
-            "y": 43680
+            "x": -7100,
+            "y": 63600,
+            "team": 0
           },
           {
             "base": "KvatchCastleWallDremoraMage",
             "count": 24,
-            "x": -24860,
-            "y": 42900
+            "x": -5500,
+            "y": 63450,
+            "team": 1
           }
         ]
       }

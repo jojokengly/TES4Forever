@@ -211,8 +211,7 @@ struct Batch {
     walk_speed: f32,
     keep_apart: bool,
     known: Vec<super::Json>,
-    god: bool,
-    save_load: bool,
+    flags: nvf_oblivion::pilot::PilotRunFlags,
     saves: Option<PathBuf>,
     slot: usize,
 }
@@ -222,7 +221,7 @@ impl Batch {
         let Some(entry) = self.queue.pop_front() else {
             return Ok(None);
         };
-        fresh_pilot(entry, now, &self.known, self.god, self.save_load).map(Some)
+        fresh_pilot(entry, now, &self.known, self.flags).map(Some)
     }
 }
 
@@ -230,8 +229,7 @@ fn fresh_pilot(
     entry: Entry,
     now: f64,
     known: &[super::Json],
-    god: bool,
-    save_load: bool,
+    flags: nvf_oblivion::pilot::PilotRunFlags,
 ) -> Result<Pilot, String> {
     let chain = Chain::load(&entry.chain, entry.expect.as_deref())
         .map_err(|e| format!("{}: {e}", entry.chain.display()))?;
@@ -251,8 +249,9 @@ fn fresh_pilot(
     let mut pilot = Pilot::new(vec![chain], Some(entry.out), true);
     pilot.batch = true;
     pilot.set_given = true;
-    pilot.god = god;
-    pilot.save_load = save_load;
+    pilot.god = flags.god;
+    pilot.save_load = flags.save_load;
+    pilot.strict_target = flags.strict_target;
     pilot.known = known.to_vec();
     pilot.deadline = Some(now + entry.minutes * 60.0);
     Ok(pilot)
@@ -276,13 +275,16 @@ pub fn install(
         walk_speed: args.npc_speed,
         keep_apart: !args.actors_pass_through,
         known: super::read_known(args.pilot_known.as_deref()),
-        god: !args.pilot_no_god,
-        save_load: args.pilot_save_load,
+        flags: nvf_oblivion::pilot::PilotRunFlags::from_cli(
+            args.pilot_no_god,
+            args.pilot_save_load,
+            args.pilot_strict_target,
+        ),
         saves: None,
         slot: 0,
     };
     let pilot = batch.next(0.0)?.ok_or("pilot batch: no chains")?;
-    if batch.god {
+    if batch.flags.god {
         nvf_play::combat::set_god_mode(true);
     }
     nvf_play::dialogue::set_piloted(true);
@@ -376,7 +378,7 @@ fn advance(world: &mut World) {
             .saves
             .as_ref()
             .map(|root| root.join(batch.slot.to_string()));
-        nvf_play::combat::set_god_mode(batch.god);
+        nvf_play::combat::set_god_mode(batch.flags.god);
         world.insert_resource(next);
         world.resource_mut::<Loading>().arriving = false;
         world.insert_resource(StartCover);
@@ -546,7 +548,13 @@ mod tests {
             r#"{"observations":[{"step":1,"value":7}]}"#,
         )
         .unwrap();
-        let mut old = fresh_pilot(first, 0.0, &[], true, false).unwrap();
+        let mut old = fresh_pilot(
+            first,
+            0.0,
+            &[],
+            nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, false),
+        )
+        .unwrap();
         old.i = 12;
         old.now = 99.0;
         old.given_applied = true;
@@ -559,12 +567,18 @@ mod tests {
             r#"{"observations":[{"step":0,"value":5}]}"#,
         )
         .unwrap();
-        let new = fresh_pilot(second, 100.0, &[], true, false).unwrap();
+        let new = fresh_pilot(
+            second,
+            100.0,
+            &[],
+            nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, true),
+        )
+        .unwrap();
         assert_eq!(
             (new.chain.as_str(), new.i, new.now, new.deadline),
             ("second", 0, 0.0, Some(280.0))
         );
-        assert!(new.batch && new.campaign && new.set_given && new.god);
+        assert!(new.batch && new.campaign && new.set_given && new.god && new.strict_target);
         assert!(!new.done && !new.given_applied && new.engine_menu_since.is_none());
         assert!(new.steps.is_empty() && new.findings.is_empty() && new.divergences.is_empty());
         assert_eq!(new.expect.get(&0).unwrap()["value"], 5);
@@ -591,10 +605,30 @@ mod tests {
             "--pilot-low-render",
             "--pilot-speed=4",
             "--pilot-save-load",
+            "--pilot-strict-target",
         ]))
         .unwrap();
-        assert!(args.pilot_fast_voice && args.pilot_low_render && args.pilot_save_load);
+        assert!(
+            args.pilot_fast_voice
+                && args.pilot_low_render
+                && args.pilot_save_load
+                && args.pilot_strict_target
+        );
         assert_eq!(args.pilot_speed, Some(4.0));
+        let default_args = crate::Args::try_parse_from(base).unwrap();
+        assert!(!default_args.pilot_strict_target);
+        let single_args = crate::Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot",
+            "chain.json",
+            "--pilot-strict-target",
+        ])
+        .unwrap();
+        assert!(single_args.pilot_strict_target);
+        assert!(
+            crate::Args::try_parse_from(["nvforever", "--play", "--pilot-strict-target"]).is_err()
+        );
         for conflict in [
             "--pilot=chain.json",
             "--load=other",

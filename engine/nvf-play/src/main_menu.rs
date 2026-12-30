@@ -88,6 +88,8 @@ pub const OBLIVION_LOGO_SE: &str = "textures\\menus\\loading\\tesoblivionlogofin
 pub const OBLIVION_LOGO: &str = "textures\\menus\\loading\\tes_oblivion_logo_final.dds";
 /// The theme [documented: Fallout_default.ini `SMainMenuMusicTrack`].
 const THEME: &str = "music\\special\\maintitle.mp3";
+/// Oblivion's main menu theme [documented: Oblivion_default.ini `SMainMenuMusicTrack`].
+const OBLIVION_THEME: &str = fnv_voice::oblivion_sound_catalog::MUSIC_SPECIAL_TITLE;
 /// Seconds the theme takes to fade out after New Game [design].
 pub const THEME_FADE: f32 = 1.5;
 
@@ -352,9 +354,15 @@ fn open_at_start(
         info!("main menu: open (player 2's: black, no entries)");
         return;
     }
+    let oblivion = nvf_assets::data::oblivion_game();
     // The screens flagged Displays In Main Menu (docs/spec-notes/loading-screens.md §5).
     let screens = fnv_world::loadscreen::load_screens(play.0.lo, play.0.schema);
     let mut slides = fnv_world::loadscreen::main_menu_pictures(&screens);
+    if oblivion && slides.is_empty() {
+        if let Some(d) = data.as_deref() {
+            slides = d.vfs.paths(|p| p.starts_with("textures\\menus\\loading\\load_") && p.ends_with(".dds"));
+        }
+    }
     info!("main menu: {} loading screens flagged Displays In Main Menu of {}", screens.iter().filter(|s| s.main_menu).count(), screens.len());
     shuffle(&mut slides);
     menu.slides = slides;
@@ -368,28 +376,37 @@ fn open_at_start(
         None => raster.clone(),
     });
     menu.raster = Some(raster);
-    let logo = data.as_deref().and_then(|d| crate::interface::texture(LOGO, d, &mut images, bc));
-    let edge = images.add(vignette());
-    let theme = data.as_deref().and_then(|d| match d.vfs.read(THEME) {
+    let logo = data.as_deref().and_then(|d| {
+        if oblivion {
+            crate::interface::texture(OBLIVION_LOGO, d, &mut images, bc)
+                .or_else(|| crate::interface::texture(OBLIVION_LOGO_SE, d, &mut images, bc))
+        } else {
+            crate::interface::texture(LOGO, d, &mut images, bc)
+        }
+    });
+    let theme_path = if oblivion { OBLIVION_THEME } else { THEME };
+    let theme = data.as_deref().and_then(|d| match d.vfs.read(theme_path) {
         Some(Ok(b)) => crate::music::LayeredMusic::single(std::sync::Arc::from(b), true),
         Some(Err(e)) => {
-            warn!("main menu: {THEME}: {e}");
+            warn!("main menu: {theme_path}: {e}");
             None
         }
         None => {
-            warn!("main menu: {THEME}: not in the game's files");
+            warn!("main menu: {theme_path}: not in the game's files");
             None
         }
     });
     if let Some((music, levels)) = theme {
         let entity = commands.spawn((AudioPlayer::<crate::music::LayeredMusic>(music_assets.add(music)), PlaybackSettings::DESPAWN, crate::audio_out::SoundCategory::Music)).id();
         menu.theme = Some(Theme { levels, entity, level: 0.0 });
-        info!("main menu: theme {THEME}");
+        info!("main menu: theme {theme_path}");
     }
     menu.logo_aspect = logo.as_ref().map(|(_, s)| s.y / s.x.max(1.0));
     menu.open = true;
     paused.0 = true;
     next.set(PlayState::Menu);
+    if oblivion { return; }
+    let edge = images.add(vignette());
     let shade = images.add(shade());
     let view = windows.single().ok().map_or(Vec2::new(1280.0, 720.0), |w| Vec2::new(w.width(), w.height()));
     if crate::interface::menu_scale() > 1.0 {
@@ -631,6 +648,7 @@ fn relabel(
     mut logos: Query<(&mut Node, &mut Visibility), With<Logo>>,
     mut commands: Commands,
 ) {
+    if nvf_assets::data::oblivion_game() { return; }
     let sharp = menu_font.as_deref().is_some_and(crate::pause::MenuFont::drawn_sharp);
     let scale = crate::interface::menu_scale();
     let view = windows.single().ok().map_or(Vec2::new(1280.0, 720.0), |w| Vec2::new(w.width(), w.height()));
@@ -939,8 +957,13 @@ fn show_entries(
         let entry = Entry::ALL[e.0];
         let shown = if *page == Page::Main && entry.shown(menu.coop) { Visibility::Inherited } else { Visibility::Hidden };
         vis.set_if_neq(shown);
-        let c = color(if entry.enabled(menu.saves, menu.coop) { Shade::Bright } else { Shade::Dim });
+        let c = if !entry.enabled(menu.saves, menu.coop) && nvf_assets::data::oblivion_game() {
+            crate::start_menu::oblivion_dim_color()
+        } else {
+            color(if entry.enabled(menu.saves, menu.coop) { Shade::Bright } else { Shade::Dim })
+        };
         let chosen = e.0 == menu.selected;
+        if nvf_assets::data::oblivion_game() { continue; }
         let (mut ink, mut count) = (None, 0);
         // [design, #2247] set_line/set_marked put the coloured nodes below a line
         // anchor (interface.rs); reach them even when the label has extra containers.

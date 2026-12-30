@@ -166,10 +166,26 @@ pub struct Kit {
     pub screen: bool,
 }
 
+/// Resolve Pip-Boy font slot (`0..FONTS.len()`). On Oblivion, avoid letting slot 4
+/// (`HEADER_FONT`) map to `daedric_font.fnt`, and use `tahoma_bold_small.fnt` for body/cards/tabs.
+pub(crate) fn pipboy_font_path(index: usize, oblivion: bool) -> &'static str {
+    if !oblivion {
+        return FONTS[index.min(FONTS.len() - 1)];
+    }
+    match index {
+        0 => "fonts\\kingthings_regular.fnt",
+        3 => "fonts\\kingthings_shadowed.fnt",
+        _ => "fonts\\tahoma_bold_small.fnt",
+    }
+}
+
 impl Kit {
     fn load(&mut self, data: Option<&GameData>, images: &mut Assets<Image>, bc: bool) {
         if self.faces.is_empty() {
-            self.faces = FONTS.iter().map(|f| face(f, plain_font(31.0, 13.0), data, images, bc)).collect();
+            let obl = nvf_assets::data::oblivion_game();
+            self.faces = (0..FONTS.len())
+                .map(|i| face(pipboy_font_path(i, obl), plain_font(31.0, 13.0), data, images, bc))
+                .collect();
             self.pictures = Some(Pictures::load(data));
         }
     }

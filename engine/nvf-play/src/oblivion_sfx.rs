@@ -198,7 +198,7 @@ fn oblivion_archive_pools() {
             .values()
             .find(|s| s.edid.as_deref() == Some(name))
             .unwrap();
-        let folder = super::folder_of(&super::sound_path(snd.file.as_deref().unwrap())).unwrap();
-        assert_eq!(super::folder_index(vec![file.into()])[&folder], [file]);
+        let folder = crate::sfx::folder_of(&crate::sfx::sound_path(snd.file.as_deref().unwrap())).unwrap();
+        assert_eq!(crate::sfx::folder_index(vec![file.into()])[&folder], [file]);
     }
 }

@@ -235,22 +235,34 @@ pub enum Effect {
 /// The effects of activating `target` (whose name is `name`). `name_of` names other
 /// forms (items picked up, keys).
 pub fn effects(a: &Activation, target: u32, name: &str, index: &WorldIndex, name_of: impl Fn(FormId) -> String) -> Vec<Effect> {
-    effects_dyn(a, target, name, index, &name_of)
+    effects_for_game(a, target, name, index, name_of, nvf_assets::data::oblivion_game())
+}
+
+pub(crate) fn effects_for_game(
+    a: &Activation,
+    target: u32,
+    name: &str,
+    index: &WorldIndex,
+    name_of: impl Fn(FormId) -> String,
+    oblivion: bool,
+) -> Vec<Effect> {
+    effects_dyn(a, target, name, index, &name_of, oblivion)
 }
 
 #[inline(never)]
-fn effects_dyn(a: &Activation, target: u32, name: &str, index: &WorldIndex, name_of: &dyn Fn(FormId) -> String) -> Vec<Effect> {
+fn effects_dyn(a: &Activation, target: u32, name: &str, index: &WorldIndex, name_of: &dyn Fn(FormId) -> String, oblivion: bool) -> Vec<Effect> {
     let mut out = Vec::new();
     if let Some(k) = a.unlocked_with {
         out.push(Effect::Message(format!("Unlocked with {}", name_of(k))));
     }
     let nothing = || Effect::Message(format!("{name}: nothing happens"));
     match &a.outcome {
-        Outcome::PickedUp { item, count, .. } => {
+        Outcome::PickedUp { item, count, .. } if *count > 0 => {
             out.push(Effect::RefChanged(target));
             let n = name_of(*item);
             out.push(Effect::Message(if *count > 1 { trf("{name} ({count}) added", &[("name", &n), ("count", count)]) } else { trf("{name} added", &[("name", &n)]) }));
         }
+        Outcome::PickedUp { .. } => {}
         Outcome::Disarmed { item, placed } => {
             out.push(Effect::RefChanged(target));
             out.extend(placed.map(|p| Effect::RefChanged(p.0)));
@@ -271,6 +283,9 @@ fn effects_dyn(a: &Activation, target: u32, name: &str, index: &WorldIndex, name
             };
             out.push(Effect::Travel { world, interior, feet: *pos, heading_deg: heading_deg(*rot) });
         }
+        // Oblivion never displays a synthetic "<Door> opened/closed" HUD toast for normal
+        // unlocked doors; FNV retains its existing message behavior.
+        Outcome::DoorToggled { .. } if oblivion => {}
         Outcome::DoorToggled { open } => out.push(Effect::Message(format!("{name} {}", if *open { "opened" } else { "closed" }))),
         // An actor with a greeting is talked to before this is reached (`script::by_hand`,
         // `crate::dialogue`); this is the actor that has none, or a game without scripts.

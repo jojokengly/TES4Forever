@@ -11,6 +11,7 @@ use fnv_world::pathgrid::PathGrid;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub mod companion_arrival;
+pub mod social;
 
 /// Default Oblivion shop opening hour (`08:00`).
 pub const SHOP_OPEN_HOUR: f64 = 8.0;
@@ -1056,6 +1057,8 @@ pub struct OblivionAiSystemState {
     pub portal_floor_cache_key: Option<PortalFloorCacheKey>,
     /// Cached `portal_floor(phys, pos, down, pivot)` outcomes keyed by `(pivot_or_0, pos_bits, down_bits)`.
     pub portal_floor_cache: PortalFloorCache,
+    /// Transient ambient greeting, idle chatter, and NPC-to-NPC conversation state.
+    pub social: social::OblivionSocialState,
 }
 
 /// Authoritative stamp for stationary `find_airborne_landing_z` caching (`H6`):
@@ -6181,13 +6184,22 @@ pub(crate) fn apply_npc_live_steering_with_doors(
     //    gentle `~42u` crowd sidestep in `ClassicPgrd`). Exclude authorized & swinging doors so
     //    whiskers NEVER deflect an NPC away from a door it is walking up to open!
     let mut deflected = false;
-    let mut door_excludes: Vec<u32> = Vec::with_capacity(authorized_doors.len() + swinging_doors.len());
-    door_excludes.extend_from_slice(authorized_doors);
-    for &d in swinging_doors {
-        if !door_excludes.contains(&d) {
-            door_excludes.push(d);
+    let door_excludes_owned: Vec<u32>;
+    let door_excludes: &[u32] = if authorized_doors.is_empty() {
+        swinging_doors
+    } else if swinging_doors.is_empty() {
+        authorized_doors
+    } else {
+        let mut v = Vec::with_capacity(authorized_doors.len() + swinging_doors.len());
+        v.extend_from_slice(authorized_doors);
+        for &d in swinging_doors {
+            if !v.contains(&d) {
+                v.push(d);
+            }
         }
-    }
+        door_excludes_owned = v;
+        &door_excludes_owned
+    };
 
     let escaping = mode == OblivionNavMode::Hybrid
         && matches!(active_space, fnv_nav::Space::Interior(_))
@@ -6209,7 +6221,7 @@ pub(crate) fn apply_npc_live_steering_with_doors(
                     nearby_actors,
                     42.0,
                     goal_dist,
-                    &door_excludes,
+                    door_excludes,
                 );
                 if decision.deflected {
                     npc.pos[0] = prev_pos[0] + decision.dir[0] * horiz;
@@ -6223,7 +6235,11 @@ pub(crate) fn apply_npc_live_steering_with_doors(
                 crowd_radius: 56.0,
                 agent_radius: radius,
                 goal_dist,
-                exclude: door_excludes.iter().copied().map(fnv_phys::Key::Ref).collect(),
+                exclude: if door_excludes.is_empty() {
+                    Vec::new()
+                } else {
+                    door_excludes.iter().copied().map(fnv_phys::Key::Ref).collect()
+                },
                 ..Default::default()
             };
             if !npc.avoid_state.active {
@@ -6444,7 +6460,7 @@ pub(crate) fn apply_npc_live_steering_with_doors(
                         active_space,
                         phys,
                         cache,
-                        &door_excludes,
+                        door_excludes,
                         subspaces,
                     ) {
                         return (true, proactive_door_activation);
@@ -7782,10 +7798,25 @@ pub fn step_scripted_ai_with_world_nav<'a>(
             .filter(|n| !n.is_dead && n.unconscious_timer <= 0.0)
             .map(|n| (n.form_id, n.space, n.cell_id, n.pos))
             .collect();
+        // Spatial hash grid for O(N) `nearby_actors` lookup (bucket = 128u > max crowd_radius 56u).
+        const NEARBY_BUCKET: f32 = 128.0;
+        let bucket_of = |pos: [f32; 3]| -> (i32, i32) {
+            (
+                (pos[0] / NEARBY_BUCKET).floor() as i32,
+                (pos[1] / NEARBY_BUCKET).floor() as i32,
+            )
+        };
+        let mut nearby_grid: std::collections::HashMap<(i32, i32), Vec<usize>> =
+            std::collections::HashMap::with_capacity(live_poses.len());
+        for (idx, &(_, _, _, pos)) in live_poses.iter().enumerate() {
+            if pos[0].is_finite() && pos[1].is_finite() {
+                nearby_grid.entry(bucket_of(pos)).or_default().push(idx);
+            }
+        }
         // Precompute leader -> transitive followers in O(escorts) instead of O(N^2).
         let (_, follower_map) = compute_follower_maps(&state.npcs);
         let ids: Vec<FormId> = state.npcs.keys().copied().collect();
-        let mut nearby: Vec<[f32; 3]> = Vec::with_capacity(live_poses.len());
+        let mut nearby: Vec<[f32; 3]> = Vec::new();
         for id in ids {
             let (off, _) = controls(id);
             if off {
@@ -7812,22 +7843,33 @@ pub fn step_scripted_ai_with_world_nav<'a>(
                 || npc.local_package_goal().is_some_and(|t| {
                     (t[0] - npc.pos[0]).hypot(t[1] - npc.pos[1]) > WAYPOINT_ARRIVAL_RADIUS
                 });
+            let npc_ext_loaded = state.player_in_exterior
+                && state.loaded_exterior_cells.contains(&npc.cell_id);
             nearby.clear();
-            nearby.extend(
-                live_poses
-                    .iter()
-                    .filter(|&&(oid, ospace, cid, _)| {
-                        let same_space = same_nav_space(ospace, cid, npc.space, npc.cell_id)
-                            || (state.player_in_exterior
-                                && state.loaded_exterior_cells.contains(&cid)
-                                && state.loaded_exterior_cells.contains(&npc.cell_id));
-                        oid != id
-                            && same_space
-                            && !(is_moving_leader
-                                && my_followers.is_some_and(|fs| fs.contains(&oid)))
-                    })
-                    .map(|&(_, _, _, pos)| pos),
-            );
+            if npc.pos[0].is_finite() && npc.pos[1].is_finite() {
+                let (bx, by) = bucket_of(npc.pos);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        let Some(indices) = nearby_grid.get(&(bx + dx, by + dy)) else {
+                            continue;
+                        };
+                        for &idx in indices {
+                            let (oid, ospace, cid, pos) = live_poses[idx];
+                            if oid == id {
+                                continue;
+                            }
+                            let same_space = same_nav_space(ospace, cid, npc.space, npc.cell_id)
+                                || (npc_ext_loaded && state.loaded_exterior_cells.contains(&cid));
+                            if same_space
+                                && !(is_moving_leader
+                                    && my_followers.is_some_and(|fs| fs.contains(&oid)))
+                            {
+                                nearby.push(pos);
+                            }
+                        }
+                    }
+                }
+            }
             let doors = actor_doors(id);
             let swinging = actor_swinging_doors(id);
             let active_subs = state
@@ -9818,7 +9860,14 @@ fn separate_with_physics(
             .then_with(|| a.1.total_cmp(&b.1))
             .then_with(|| a.2.cmp(&b.2))
     });
+    const SEP_BUCKET: f32 = 192.0;
+    let sep_bucket = |p: Vec2| -> (i32, i32) {
+        ((p.x / SEP_BUCKET).floor() as i32, (p.y / SEP_BUCKET).floor() as i32)
+    };
     let mut occupied: BTreeMap<(u8, u32), Vec<Body>> = BTreeMap::new();
+    let mut occupied_grid: std::collections::HashMap<((u8, u32), i32, i32), Vec<usize>> =
+        std::collections::HashMap::new();
+    let mut candidate_indices: Vec<usize> = Vec::new();
     for (_tier, _, id, fixed, pos, goal, travel_dir, n) in actors {
         let bounds = phys.as_deref();
         let height = bounds
@@ -9840,7 +9889,20 @@ fn separate_with_physics(
         let mut center = pos;
         let mut budget = if fixed { 0. } else { n.move_speed.max(0.) * dt };
         let my_leaders = follower_links.get(&id);
-        for other in cell.iter() {
+        candidate_indices.clear();
+        if budget > 0. && pos.x.is_finite() && pos.y.is_finite() {
+            let (bx, by) = sep_bucket(center);
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    if let Some(bucket) = occupied_grid.get(&(space_key, bx + dx, by + dy)) {
+                        candidate_indices.extend_from_slice(bucket);
+                    }
+                }
+            }
+            candidate_indices.sort_unstable();
+        }
+        for &other_idx in &candidate_indices {
+            let other = &cell[other_idx];
             if budget <= 0. || feet >= other.top || feet + height <= other.feet {
                 continue;
             }
@@ -9877,6 +9939,7 @@ fn separate_with_physics(
             }
         }
         n.pos = [center.x, center.y, feet];
+        let body_idx = cell.len();
         cell.push(Body {
             id,
             center,
@@ -9885,6 +9948,13 @@ fn separate_with_physics(
             radius,
             travel_dir,
         });
+        if center.x.is_finite() && center.y.is_finite() {
+            let (bx, by) = sep_bucket(center);
+            occupied_grid
+                .entry((space_key, bx, by))
+                .or_default()
+                .push(body_idx);
+        }
     }
 }
 
@@ -16661,3 +16731,6 @@ mod t156b_tests;
 
 #[cfg(test)]
 mod t158a_tests;
+
+#[cfg(test)]
+mod social_tests;

@@ -547,8 +547,11 @@ fn spawn_screen(commands: &mut Commands, loading: &mut Loading, art: &mut Art, t
     if let Some(image) = picture {
         commands.spawn((ImageNode { image_mode: NodeImageMode::Stretch, ..ImageNode::new(image) }, picture_node(), ChildOf(root)));
     }
-    // Drawn by `look::fit_tip` (this frame too). No text, no band.
-    if let Some(text) = screen.map(|s| s.text.trim()).filter(|t| !t.is_empty() && !loading.hide_tips) {
+    // The TES4 progress track belongs to the picture, even when tips are hidden.
+    let tip = screen.map(|s| s.text.trim()).filter(|t| !t.is_empty() && !loading.hide_tips);
+    if nvf_assets::data::oblivion_game() {
+        commands.entity(root).insert(OblivionLoadingHint(tip.unwrap_or_default().to_owned()));
+    } else if let Some(text) = tip {
         let style = screen.and_then(|s| s.tip).unwrap_or(TipStyle::FALLBACK);
         let node = Node { position_type: PositionType::Absolute, left: Val::Px(0.0), top: Val::Px(0.0), width: Val::Percent(100.0), height: Val::Percent(100.0), ..default() };
         commands.spawn((look::Tip { text: text.to_string(), style, drawn_for: None }, node, ChildOf(root)));

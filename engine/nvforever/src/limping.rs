@@ -70,6 +70,9 @@ pub struct LimpingPlugin;
 
 impl Plugin for LimpingPlugin {
     fn build(&self, app: &mut App) {
+        if nvf_assets::data::oblivion_game() {
+            return;
+        }
         app.init_resource::<LimpStats>()
             .init_resource::<RemoteLimps>()
             .add_systems(Update, limp.after(nvf_play::PlaySet::Scripts).before(crate::locomotion::walk_test))

@@ -118,7 +118,7 @@ fn three_way_synthetic_multilevel_stairs_pillar_doorway_and_off_grid() {
             Some(&mut cache),
             &[],
         ),
-        Err(PathError::NoTriangle { .. })
+        Err(nvf_oblivion::pilot::RouteFailure::Native(PathError::NoTriangle { .. }))
     ));
 
     // 2. Hybrid bridges the missing-PGRD cell seamlessly around the pillar & through the narrow doorway!
@@ -495,7 +495,7 @@ fn installed_oblivion_esm_three_way_prison_skingrad_and_off_grid_bridge() {
                 Some(&mut cache),
                 &[],
             ),
-            Err(PathError::NoTriangle { .. })
+            Err(nvf_oblivion::pilot::RouteFailure::Native(PathError::NoTriangle { .. }))
         ),
         "ClassicPgrd must faithfully report NoTriangle on an off-grid interior spot"
     );

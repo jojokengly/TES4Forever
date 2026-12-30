@@ -17,7 +17,7 @@ pub(super) fn water(
     water: &mut WaterCtx,
     stats: &mut StreamStats,
 ) {
-    let Some((height, wid)) = nvf_play::phys::oblivion_water::surface(c) else { return };
+    let Some((height, wid)) = nvf_play::oblivion_water::surface(c) else { return };
     let Some(mat) = water_material(world, wid, false, false, None, models, water) else { return };
     // [design] One cached plane, padded by half a grid square on each side.
     let mut lo = Vec2::splat(f32::INFINITY);

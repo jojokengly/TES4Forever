@@ -1084,10 +1084,47 @@ fn tick_oblivion_ai(
         }
         _ => {state.exterior=Default::default(); (BTreeMap::new(), Vec::new(), BTreeMap::new())},
     };
+    let conversation_holds: std::collections::BTreeSet<FormId> = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .map(|rt| {
+            state
+                .npcs
+                .keys()
+                .copied()
+                .filter(|&id| {
+                    !state.combatants.contains(&id)
+                        && !rt.game.awareness.state(id).in_combat()
+                        && rt.game.in_actor_conversation(id)
+                        && !rt.game.conversation_moves(id)
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut social_facing_targets: BTreeMap<FormId, FormId> = BTreeMap::new();
+    if let Some(rt) = script.as_deref().and_then(|s| s.rt.as_ref()) {
+        for f in rt.game.facings() {
+            if conversation_holds.contains(&f.who)
+                || (f.speaking
+                    && rt
+                        .game
+                        .speech
+                        .iter()
+                        .any(|s| s.speaker == f.who && s.hello))
+            {
+                social_facing_targets.entry(f.who).or_insert(f.to);
+            }
+        }
+    }
     {
         let controls = |id| {
             let (off, freeze) = nvf_oblivion::riding::package_controls(script.as_deref(), id);
-            (off || disabled_npcs.contains(&id) || gravity.owns(id), freeze)
+            (
+                off || disabled_npcs.contains(&id)
+                    || gravity.owns(id)
+                    || conversation_holds.contains(&id),
+                freeze,
+            )
         };
         let world_grids = nav_state.as_deref().and_then(|n| n.pathgrids.as_ref());
         let hybrid = state.exterior.enabled();
@@ -1395,10 +1432,63 @@ fn tick_oblivion_ai(
         });
     }
     for intent in consumed.chatter {
-        crate::__nvf_fast_log_info!(
-            "oblivion_ai: chatter consumed speaker=0x{:08X} listener=0x{:08X}",
+        crate::__nvf_fast_log_debug!(
+            "oblivion_ai: chatter pair candidate speaker=0x{:08X} listener=0x{:08X}",
             intent.speaker.0, intent.listener.0
         );
+    }
+    // Drive real TES4 ambient `HELLO` greetings, optional `IdleChatter`, and
+    // NPC-to-NPC `HELLO` -> `TCLT`/`TCLF`/`GOODBYE` conversations directly on `Game`.
+    if let (Some(rt_mut), Some(sim_mut)) = (
+        script.as_deref_mut().and_then(|s| s.rt.as_mut()),
+        sim.as_deref_mut(),
+    ) {
+        let is_interior = matches!(active_space, fnv_nav::Space::Interior(_));
+        let epoch = rt_mut.session_epoch();
+        let social_events = nvf_play::script::with_world(rt_mut, sim_mut, |rt| {
+            nvf_oblivion::ai::social::tick_oblivion_social(
+                &mut state,
+                &mut rt.game,
+                is_interior,
+                Some(epoch),
+                |a, b| actor_has_clear_los(phys.as_deref_mut(), a, b),
+            )
+        });
+        for ev in social_events {
+            match ev {
+                nvf_oblivion::ai::social::OblivionSocialEvent::Hello {
+                    speaker,
+                    line,
+                    distance,
+                } => {
+                    crate::__nvf_fast_log_info!(
+                        "oblivion_social: hello speaker=0x{:08X} line=0x{:08X} dist={distance:.0}",
+                        speaker.0, line.0
+                    );
+                }
+                nvf_oblivion::ai::social::OblivionSocialEvent::ConversationStarted {
+                    speaker,
+                    listener,
+                    line,
+                    distance,
+                } => {
+                    crate::__nvf_fast_log_info!(
+                        "oblivion_social: conversation started speaker=0x{:08X} listener=0x{:08X} line=0x{:08X} dist={distance:.0}",
+                        speaker.0, listener.0, line.0
+                    );
+                }
+                nvf_oblivion::ai::social::OblivionSocialEvent::IdleChatter {
+                    speaker,
+                    line,
+                    distance,
+                } => {
+                    crate::__nvf_fast_log_info!(
+                        "oblivion_social: idle chatter speaker=0x{:08X} line=0x{:08X} dist={distance:.0}",
+                        speaker.0, line.0
+                    );
+                }
+            }
+        }
     }
     if let Some(&guard_id) = consumed.guard_arrests.first() {
         let bounty = state.player_bounty;
@@ -1718,6 +1808,35 @@ fn tick_oblivion_ai(
             // Preserve npc_combat's pursuit velocity when fighting another NPC while
             // oblivion_ai is not stepping a route (`!npc.combat_target_player && path_waypoints.is_empty()`).
             if npc.combat_target_player || !npc.path_waypoints.is_empty() {
+                locomotion.velocity = [0.0, 0.0];
+                locomotion.turn = 0.0;
+            }
+        } else if let Some(&to_id) = social_facing_targets
+            .get(&fid)
+            .filter(|_| npc.unconscious_timer <= 0.0 && (conversation_holds.contains(&fid) || horiz <= 0.05))
+        {
+            // Keep conversing NPCs stopped and smoothly facing each other; stationary
+            // actors saying a proximity `HELLO` also turn smoothly toward the player.
+            let tpos = if to_id == FormId::PLAYER_REF {
+                Some(player_pos)
+            } else {
+                live_actor_poses
+                    .iter()
+                    .find(|(id, _, _)| *id == to_id)
+                    .map(|(_, _, p)| *p)
+            };
+            if let (Some(tpos), Ok(cell)) = (tpos, globals.get(parent.parent())) {
+                let want_heading = (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1]);
+                npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, dt);
+                npc.has_heading = true;
+                nvf_oblivion::world::set_cell_actor_pose(&mut transform, cell, npc.pos, npc.heading);
+                if let Some(sim_mut) = sim.as_deref_mut() {
+                    if let Ok(npc_world) = sim_mut.world.get(fid) {
+                        npc_world.rot[2] = npc.heading;
+                    }
+                }
+            }
+            if conversation_holds.contains(&fid) {
                 locomotion.velocity = [0.0, 0.0];
                 locomotion.turn = 0.0;
             }

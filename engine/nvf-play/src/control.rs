@@ -1700,7 +1700,12 @@ pub fn detach_camera(
     }
     let c = *control;
     let dt = time.delta_secs();
-    let applies = settings.on && c.pov == Pov::Third && c.portrait.is_none() && !c.cinematic && seat.hold.is_none() && !driven.is_some_and(|d| d.0);
+    // On-foot travel would fold the rider's lateral keys into forward
+    // movement and turn the view before the mount could read either.
+    let applies = settings.on && c.pov == Pov::Third && c.portrait.is_none() && !c.cinematic && seat.hold.is_none()
+        && !driven.is_some_and(|d| d.0)
+        && script.as_deref().and_then(|s| s.rt.as_ref())
+            .and_then(|rt| crate::activate::mounted_oblivion_horse_id(&rt.game)).is_none();
     // The hold ends with the weapon put away or the detached camera not applying: a quick
     // redraw or a return to third person starts without it.
     turn.fired = if applies && c.weapon_out { fire_hold(turn.fired, c.trigger, dt) } else { 0.0 };

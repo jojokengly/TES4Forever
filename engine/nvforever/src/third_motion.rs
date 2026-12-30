@@ -325,6 +325,8 @@ pub struct ThirdMotionReadout {
 /// The motion's state across frames.
 #[derive(Clone, Debug, Default)]
 pub struct ThirdMotion {
+    /// Smoothed yaw and pitch of the TES4 player, independent of locomotion gain.
+    gaze: Vec2,
     /// How much of everything shows (0–1).
     gain: f32,
     /// Planar velocity in motion units (x right, y ahead) and vertical speed in motion
@@ -368,6 +370,51 @@ pub struct ThirdMotion {
 }
 
 impl ThirdMotion {
+    /// TES4 has an independent third-person look layer. Run the usual movement
+    /// model without its optional head contribution so enabling sway never
+    /// applies the view twice. Script, sight and attack owners take over at once.
+    pub fn update_tes4(
+        &mut self,
+        s: &ThirdMotionSettings,
+        i: &ThirdMotionInput,
+        available: bool,
+    ) -> ThirdMotionPose {
+        let mut pose = self.update(
+            &ThirdMotionSettings {
+                head_look: HeadLook::Off,
+                ..*s
+            },
+            i,
+        );
+        if !available || !i.body_own || i.aiming || s.head_look == HeadLook::Off {
+            self.gaze = Vec2::ZERO;
+            return pose;
+        }
+        let target = if s.head_look == HeadLook::WhileMoving && !i.moving {
+            Vec2::ZERO
+        } else {
+            let away = angle_diff(i.look_yaw, 0.).to_degrees();
+            // When the view and body turn together retain a short, bounded
+            // lag. Independent orbit uses the actual signed view difference.
+            let lag = (self.yaw_rate * 0.055).clamp(-12., 12.) * (1. - away.abs() / 15.).max(0.);
+            Vec2::new(
+                (lag - head_yaw_toward(away)).to_radians(),
+                i.pitch
+                    .clamp(-MAX_HEAD_PITCH.to_radians(), MAX_HEAD_PITCH.to_radians()),
+            )
+        };
+        self.gaze += (target - self.gaze) * (1. - (-i.dt.max(0.) / HEAD_SECONDS).exp());
+        if !self.gaze.is_finite() {
+            self.gaze = Vec2::ZERO;
+        }
+        pose.spine_yaw += self.gaze.x * 0.3;
+        pose.spine2_pitch += self.gaze.y * 0.3;
+        pose.neck_look_yaw = self.gaze.x * 0.7;
+        pose.neck_yaw += pose.neck_look_yaw;
+        pose.neck_pitch += self.gaze.y * 0.7;
+        pose
+    }
+
     pub fn update(&mut self, s: &ThirdMotionSettings, i: &ThirdMotionInput) -> ThirdMotionPose {
         if i.dt <= 0.0 {
             return self.pose.unwrap_or(ThirdMotionPose::NONE);
@@ -627,6 +674,52 @@ fn soft_clamp(x: f32, max: f32) -> f32 {
 /// `a - b` as the shorter way round, radians.
 fn angle_diff(a: f32, b: f32) -> f32 {
     (a - b + PI).rem_euclid(TAU) - PI
+}
+
+/// Existing skeleton roles shared by pose application and script ownership.
+pub const UPPER_BONES: [&str; 6] = [
+    "Bip01 Spine", "Bip01 Spine1", "Bip01 Spine2", "Bip01 Neck", "Bip01 Neck1", "Bip01 Head",
+];
+
+/// Apply model-space deltas in each animated parent frame. TES4 rigs
+/// with a shorter spine or no Neck1 can still drive the remaining nodes.
+pub fn apply_upper_turns(
+    a: &mut nvf_assets::anim_blend::Animator,
+    m: &ThirdMotionPose,
+    square: f32,
+    tes4: bool,
+) {
+    let root = m.root_rotation;
+    // A turn about the body frame's axes, in the rig's model space.
+    let in_rig = |q: Quat| root.inverse() * q * root;
+    let keep = 1.0 - square;
+    let [spine, middle, chest, neck, upper, head] = UPPER_BONES;
+    let turns = [
+        (
+            [spine, middle, chest],
+            Quat::from_rotation_z(m.spine_yaw).slerp(root.inverse(), square),
+        ),
+        (
+            [chest, middle, spine],
+            in_rig(Quat::from_rotation_x(m.spine2_pitch * keep)),
+        ),
+        ([upper, neck, head], {
+            let aside = Quat::from_rotation_z(m.neck_look_yaw * keep);
+            in_rig(aside * Quat::from_rotation_x(m.neck_pitch * keep) * aside.inverse())
+                * Quat::from_rotation_z(m.neck_yaw * keep)
+        }),
+    ];
+    for (roles, turn) in turns {
+        let mut names = roles.into_iter().take(if tes4 { 3 } else { 1 });
+        let Some(&b) = names.find_map(|name| a.skel.by_name.get(name)) else {
+            continue;
+        };
+        let parent = a.skel.parents[b].map_or(Quat::IDENTITY, |p| {
+            a.model_space(p).to_scale_rotation_translation().1
+        });
+        a.locals[b].rotation =
+            (parent.inverse() * turn * parent * a.locals[b].rotation).normalize();
+    }
 }
 
 #[cfg(test)]
@@ -1166,5 +1259,150 @@ mod tests {
             assert_eq!(HeadLook::from_index(n), h);
         }
         assert_eq!(HeadLook::WhileMoving.name(), "While moving");
+    }
+
+    #[test]
+    fn t141p2_held_gaze() {
+        let mut m = ThirdMotion::default();
+        let s = ThirdMotionSettings::default();
+        let i = ThirdMotionInput {
+            dt: 1. / 60.,
+            active: false,
+            body_own: true,
+            weapon_out: true,
+            aiming: false,
+            pitch: 0.55,
+            look_yaw: 0.8,
+            ..input()
+        };
+        let mut pose = ThirdMotionPose::NONE;
+        for _ in 0..120 {
+            pose = m.update_tes4(&s, &i, true);
+        }
+        assert!(
+            pose.neck_pitch > 0.2
+                && pose.spine2_pitch > 0.05
+                && pose.neck_yaw < -0.25
+                && pose.spine_yaw < -0.08
+        );
+        assert_eq!(pose.root_rotation, Quat::IDENTITY);
+    }
+
+    #[test]
+    fn t141p2_look_ownership_and_turns() {
+        let mut settled = None;
+        for hz in [30., 60., 120.] {
+            for on in [false, true] {
+                let settings = ThirdMotionSettings {
+                    on,
+                    ..Default::default()
+                };
+                let mut m = ThirdMotion::default();
+                let mut i = ThirdMotionInput {
+                    body_own: true,
+                    active: on,
+                    dt: 1. / hz,
+                    ..input()
+                };
+                i.heading = std::f32::consts::PI - 0.01;
+                m.update_tes4(&settings, &i, true);
+                i.heading = -std::f32::consts::PI + 0.01;
+                let turn = m.update_tes4(&settings, &i, true);
+                assert!(turn.neck_look_yaw > 0. && turn.neck_look_yaw < 0.1);
+                for _ in 0..(hz * 4.) as usize {
+                    m.update_tes4(&settings, &i, true);
+                }
+                assert!(m.gaze.length() < 1e-4);
+                for sign in [1., -1.] {
+                    i.look_yaw = sign * 0.65;
+                    i.pitch = sign * 0.4;
+                    for _ in 0..(hz * 4.) as usize {
+                        m.update_tes4(&settings, &i, true);
+                    }
+                    let pose = m.update_tes4(&settings, &i, true);
+                    let v = sign
+                        * Vec2::new(
+                            pose.spine_yaw + pose.neck_yaw,
+                            pose.neck_pitch + pose.spine2_pitch,
+                        );
+                    assert!(v.distance(*settled.get_or_insert(v)) < 0.001);
+                    assert!(v.distance(Vec2::new(-0.65, 0.4)) < 0.001);
+                }
+                for (look, own, allow, aim) in [
+                    (HeadLook::Off, true, true, false),
+                    (HeadLook::Always, false, true, false),
+                    (HeadLook::Always, true, false, false),
+                    (HeadLook::Always, true, true, true),
+                    (HeadLook::WhileMoving, true, true, false),
+                ] {
+                    let p = m.update_tes4(
+                        &ThirdMotionSettings {
+                            head_look: look,
+                            ..settings
+                        },
+                        &ThirdMotionInput {
+                            body_own: own,
+                            aiming: aim,
+                            ..i
+                        },
+                        allow,
+                    );
+                    assert_eq!(p.neck_look_yaw, 0.);
+                }
+                let mut other = ThirdMotion::default();
+                let off = ThirdMotionSettings::default();
+                assert!(other.update(&off, &i).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn t141p2_parent_space_and_missing_neck() {
+        use bevy::prelude::{Entity, Transform};
+        use nvf_assets::{actor::PreparedSkeleton, anim_blend::Animator};
+        for neck in [true, false] {
+            let names = [
+                "Root",
+                "Bip01 Spine",
+                "Bip01 Spine2",
+                if neck { "Bip01 Neck1" } else { "Spacer" },
+                "Bip01 Head",
+            ];
+            let skel = std::sync::Arc::new(PreparedSkeleton {
+                names: names.iter().map(|n| Some(n.to_string())).collect(),
+                by_name: names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.to_string(), i))
+                    .collect(),
+                parents: vec![None, Some(0), Some(1), Some(2), Some(3)],
+                locals: vec![Transform::from_rotation(Quat::from_rotation_y(0.3)); 5],
+                ..Default::default()
+            });
+            let mut a = Animator::new(skel, vec![Entity::PLACEHOLDER; 5], None);
+            let model = |a: &Animator, i| a.model_space(i).to_scale_rotation_translation().1;
+            a.pose();
+            let rest = model(&a, 4);
+            let pose = ThirdMotionPose {
+                spine_yaw: -0.15,
+                neck_yaw: -0.35,
+                neck_look_yaw: -0.35,
+                ..ThirdMotionPose::NONE
+            };
+            for _ in 0..8 {
+                a.pose();
+                apply_upper_turns(&mut a, &pose, 0., true);
+                assert!(model(&a, 4).abs_diff_eq(Quat::from_rotation_z(-0.5) * rest, 1e-4));
+                assert_eq!(a.locals[0], a.skel.locals[0]);
+            }
+            a.pose();
+            apply_upper_turns(&mut a, &pose, 1., true);
+            assert!(model(&a, 4).abs_diff_eq(rest, 1e-4));
+            if !neck {
+                a.pose();
+                apply_upper_turns(&mut a, &pose, 0., false);
+                assert!(model(&a, 4).abs_diff_eq(Quat::from_rotation_z(-0.15) * rest, 1e-4));
+            }
+        }
     }
 }

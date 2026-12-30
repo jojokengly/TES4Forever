@@ -391,6 +391,14 @@ fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
     [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]
 }
 
+struct StalledStep {
+    axes: [f32; 2],
+    requested: [f32; 2],
+    clipped: [f32; 2],
+    velocity: [f32; 3],
+    grounded: bool,
+}
+
 /// Once-a-second status (debug log).
 #[derive(Resource, Default)]
 struct Status {
@@ -400,6 +408,8 @@ struct Status {
     swimming_steps: u32,
     moved: f32,
     commanded: f32,
+    // Last stationary TES4 substep in the reporting interval.
+    stalled: Option<StalledStep>,
     touched: BTreeSet<u32>,
     touched_terrain: bool,
     last: Option<CharacterStep>,
@@ -471,6 +481,39 @@ pub(crate) fn sync_sneak_bounding_box(
 /// [observed: `fJumpSwimmingMult` reads 2 in FalloutNV.esm, physics.md §6.6].
 pub const SWIM_JUMP_SETTING: &str = "fJumpSwimmingMult";
 
+/// The TES4 mid-air horizontal steering base game setting [documented: CS Wiki FJumpMoveBase].
+pub const JUMP_MOVE_BASE_SETTING: &str = "fJumpMoveBase";
+
+/// The TES4 mid-air horizontal steering multiplier game setting [documented: CS Wiki FJumpMoveMult].
+pub const JUMP_MOVE_MULT_SETTING: &str = "fJumpMoveMult";
+
+/// Applies TES4 Oblivion mid-air jump momentum preservation (`air_release_decay == false`)
+/// and live `fJumpMoveBase` / `fJumpMoveMult` overrides onto player [`fnv_phys::CharacterParams`].
+pub(crate) fn apply_air_movement_params(
+    params: &mut fnv_phys::CharacterParams,
+    is_oblivion: bool,
+    played: Option<&fnv_sim::World>,
+    fallback: Option<&fnv_sim::World>,
+) {
+    let defaults = fnv_phys::CharacterParams::default();
+    params.air_release_decay = !is_oblivion;
+    if is_oblivion {
+        params.air_move_base = played
+            .and_then(|w| w.setting_f32(JUMP_MOVE_BASE_SETTING))
+            .or_else(|| fallback.and_then(|w| w.setting_f32(JUMP_MOVE_BASE_SETTING)))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(defaults.air_move_base);
+        params.air_move_mult = played
+            .and_then(|w| w.setting_f32(JUMP_MOVE_MULT_SETTING))
+            .or_else(|| fallback.and_then(|w| w.setting_f32(JUMP_MOVE_MULT_SETTING)))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(defaults.air_move_mult);
+    } else {
+        params.air_move_base = defaults.air_move_base;
+        params.air_move_mult = defaults.air_move_mult;
+    }
+}
+
 /// The swim jump multiplier the load order sets, as it is now (a script's or the console's
 /// SetGameSetting included): the running game's settings, else the plugins', else
 /// `fnv_phys`'s default (2, the value FalloutNV.esm sets) [design: #7377 gap 5].
@@ -490,10 +533,13 @@ pub(crate) fn sync_swim_jump(
     mut phys: Option<ResMut<PhysState>>,
 ) {
     let Some(p) = phys.as_deref_mut() else { return };
-    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.world);
-    let mult = swim_jump_mult(game, sim.as_deref().map(|s| &s.world));
+    let script_world = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.world);
+    let played = sim.as_deref().map(|s| &s.world);
+    let mult = swim_jump_mult(script_world, played);
+    let is_oblivion = nvf_assets::data::oblivion_game();
     if let Some(c) = p.player.as_mut() {
         c.params.swim_jump_mult = mult;
+        apply_air_movement_params(&mut c.params, is_oblivion, played, script_world);
     }
     for body in p.npcs.values_mut() {
         body.ch.params.swim_jump_mult = mult;
@@ -581,11 +627,12 @@ impl Plugin for PlayerPlugin {
             .add_systems(Update, crate::control::tell_scripts.after(MoveStep::Scripts).before(PlaySet::Scripts))
             .add_systems(Last, crate::control::report_locks)
             .configure_sets(Update, BodySet.in_set(PlaySet::Physics).after(log_status).before(crate::control::place_camera))
+            .configure_sets(Update, InputReadSet.in_set(PlaySet::Input).after(mouse_look).after(crate::codemod_p2b::snapshot_dynamic_input))
             // `interior_net` reads a seamless crossing (#5771), also in apps without its plugin.
             .add_message::<crate::seamless::PlaceSwap>()
             .add_systems(
                 Update,
-                (place_initial, interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, step, crate::phys::settle_created, sync_sim, log_status)
+                (place_initial.in_set(InitialPlacement), interior_net, crate::phys::piles_pass_their_corpses, sync_sneak_bounding_box, sync_swim_jump, step, crate::phys::settle_created, sync_sim, log_status)
                     .chain()
                     .in_set(PlaySet::Physics)
                     .after(crate::phys::PhysSystems),
@@ -874,7 +921,12 @@ fn grab_cursor(
     hud: Option<Res<crate::script_hud::ScriptHud>>,
     look: Option<Res<crate::dialogue::FreeLook>>,
     over_lock: Option<Res<crate::lockpick::PointerOverLock>>,
-    (free_cam, live_tool): (Option<Res<crate::free_cam::FreeCam>>, Option<Res<crate::live_tool::LiveTool>>),
+    (free_cam, live_tool, chargen, paused): (
+        Option<Res<crate::free_cam::FreeCam>>,
+        Option<Res<crate::live_tool::LiveTool>>,
+        Option<Res<crate::chargen::ChargenMenus>>,
+        Option<Res<crate::pause::Paused>>,
+    ),
     (intro, view, creator, panel, talk, tweaks, vats, photo): (
         Option<Res<crate::intro::Intro>>,
         Option<Res<ViewDriven>>,
@@ -889,11 +941,12 @@ fn grab_cursor(
     mut wanted_before: Local<Option<(bool, bool)>>,
     switches: Option<Res<crate::script_switches::ScriptSwitches>>,
     pad_pointer: Option<Res<crate::pad::pointer::PadPointer>>,
-    (glance, phase3f, phase3g, terminal): (
+    (glance, phase3f, phase3g, terminal, external_modal): (
         Option<Res<crate::pipboy::glance::Glance>>,
         Option<Res<crate::codemod_p3f::Phase3fBridge>>,
         Option<Res<crate::codemod_p3g::Phase3gBridge>>,
         crate::terminal::PointerWait,
+        Option<Res<crate::ExternalModalOverlay>>,
     ),
     #[cfg(target_os = "ios")] mut ios_capture: ResMut<IosMouseCapture>,
 ) {
@@ -901,26 +954,29 @@ fn grab_cursor(
     // The Pip-Boy glance has the pointer free while it is up (its screen is picked with it);
     // the view does not turn with the mouse then, the walk goes on.
     let glanced = glance.is_some_and(|g| g.open());
-    // A modal API 0.3 `ui-menus` panel or the Code Mod DevTools panel unlocks the cursor cleanly.
+    // A modal API 0.3 `ui-menus` panel, Code Mod DevTools, or external modal overlay (`B43`) unlocks the cursor cleanly.
     let codemod_modal = phase3f.is_some_and(|b| b.has_modal_open())
-        || phase3g.is_some_and(|b| b.is_devtools_open());
+        || phase3g.is_some_and(|b| b.is_devtools_open())
+        || external_modal.is_some_and(|m| m.0);
     // A script's HUD cursor (ToggleHUDCursor, `crate::script_switches`): the pointer shows
     // over the world, free.
     let hud_cursor = switches.is_some_and(|s| s.hud_cursor) && *state.get() == PlayState::Playing;
     // An unattended run leaves the mouse to the desktop, unless whoever watches it takes it
     // (`NVF_PLAY_HANDS_ON`, `crate::test_aid::HandsOn`).
-    let driven = d.auto_walk > 0.0 || (unattended.is_some_and(|u| u.0) && !hands_on.is_some_and(|h| h.0));
+    let driven = crate::oblivion_session::capture() || d.auto_walk > 0.0 || (unattended.is_some_and(|u| u.0) && !hands_on.is_some_and(|h| h.0));
     let boxed = hud.is_some_and(|h| h.front().is_some());
     // Also while an actor speaks in a conversation (free look, `crate::dialogue`), and
     // kept through a loading screen: the player is back in the world after it.
     // And while the console's free camera flies, also when it holds the world.
-    let creating = creator.is_some_and(|c| c.is_open());
+    let creating = creator.is_some_and(|c| c.is_open())
+        || chargen.is_some_and(|c| c.open.is_some() && !c.answered);
     // Photo mode turns its camera with the mouse, also while it holds the world. A live
     // tool (`crate::live_tool`) has the pointer free over the running game.
     let tool = live_tool.is_some_and(|t| t.holds());
-    let playing = !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
+    let modal_paused = paused.is_some_and(|p| p.0);
+    let playing = !modal_paused && !creating && !tool && (matches!(*state.get(), PlayState::Playing | PlayState::Loading) || look.is_some_and(|l| l.0) || free_cam.is_some_and(|f| f.active) || photo.is_some_and(|p| p.active));
     let film = intro.as_ref().is_some_and(|i| i.holds_game());
-    let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !boxed && !creating;
+    let scene = view.is_some_and(|v| v.0) && *state.get() != PlayState::Menu && !modal_paused && !boxed && !creating;
     // The classic VATS style's target screen has the pointer: its parts and arrows are
     // chosen with it [observed: the owner's screenshots of the original's VATS, 2026-11-10].
     let targeting = vats.is_some_and(|v| v.pointer_wanted());
@@ -962,7 +1018,7 @@ fn grab_cursor(
     // So does its other tweak over a conversation's choices.
     let message_box = tweaks.as_ref().is_some_and(|t| t.no_pointer_in_message_box) && panel.is_some_and(|p| p.view.is_some()) && window.focused && !driven;
     let message_box = message_box || (tweaks.as_ref().is_some_and(|t| t.no_pointer_in_dialogue) && talk.is_some_and(|t| t.view.is_some()) && window.focused && !driven);
-    let visible = (cfg!(target_os = "android") || (!grab && (wanted || driven || !window.focused || hud_cursor) && !over_lock.is_some_and(|o| o.0))) && !message_box;
+    let visible = crate::oblivion_session::capture() || (cfg!(target_os = "android") || (!grab && (wanted || driven || !window.focused || hud_cursor) && !over_lock.is_some_and(|o| o.0))) && !message_box;
     // Nor is it shown before the view has come to a terminal's own screen.
     let visible = visible && !(terminal.waits() && window.focused && !driven);
     if !cfg!(target_os = "android") && (cursor.grab_mode != mode || cursor.visible != visible) {
@@ -1210,6 +1266,7 @@ type StepHooks<'w> = (
     MessageWriter<'w, crate::rumble::Landed>,
     Option<ResMut<'w, crate::codemod_p2b::Phase2bEventQueue>>,
     Option<Res<'w, crate::codemod_p4a::RootMotionOverride>>,
+    Option<Res<'w, crate::script::ScriptState>>,
 );
 
 /// The step's blocks, collision switch and inertia, and what VATS holds (#8919).
@@ -1360,6 +1417,17 @@ impl VatsWatch {
 }
 
 impl Lunge {
+    /// Turn third-person melee root motion into world travel only when
+    /// the player's own controller is responsible for moving the body.
+    pub fn queue_melee_carry(&mut self, d: Vec2, heading: f32, scale: f32, riding_horse: bool) {
+        if !riding_horse {
+            let (s, c) = heading.sin_cos();
+            self.owed[0] += (d.x * c + d.y * s) * scale;
+            self.owed[1] += (-d.x * s + d.y * c) * scale;
+            self.carrying = true;
+        }
+    }
+
     /// Be pushed back by `k`; a new knockback takes over from one still going [design].
     pub fn knock(&mut self, k: crate::combat::Knockback) {
         self.knock = Some((k, k.secs, None));
@@ -1678,6 +1746,10 @@ const STICK_LOOK_RADIANS: f32 = 0.001;
 /// from far above (a start under the terrain). Indoors with nothing below, the start moves to the nearest door arrival into
 /// the cell ([`safe`]). With the `NVF_PLAY_TEST_NEAR` aid, a standing spot next to its
 /// reference replaces the start.
+/// Placement after streamed physics is ready, before the first movement step.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InitialPlacement;
+
 fn place_initial(mut phys: ResMut<PhysState>, mut player: ResMut<Player>, mut near: ResMut<NearAid>, sim: Res<SimState>, save: Option<Res<crate::save::PendingEngine>>) {
     if phys.player.is_some() || !phys.ready_around(player.feet) {
         return;
@@ -2145,7 +2217,7 @@ fn step(
     mut status: ResMut<Status>,
     (limbs, pace, perk_pace, reload_pace, stat_pace, toddler, sprinting): Paces,
     (turbo, mut load, mut rate): Meters,
-    (mut seat, mut landed, mut p2b_hooks, root_motion): StepHooks,
+    (mut seat, mut landed, mut p2b_hooks, root_motion, script): StepHooks,
     (mut blocks, noclip, mut inertia, vats, mut watch): StepHolds,
     (mut falls, mut fell, mut lunge): (Option<ResMut<crate::falls::Falls>>, MessageWriter<crate::falls::Fell>, ResMut<Lunge>),
     (tweaks, mut control, hold, off_chain, control_settings): StepSettings,
@@ -2224,6 +2296,45 @@ fn step(
         p.prev_feet = at;
         p.player_lift.reset();
         player.feet = at;
+        inertia.reset();
+        return;
+    }
+    // Oblivion horse riding: the mounted horse controller owns `player.feet` and movement
+    // before `PlaySet::Physics`. Step NPCs normally while keeping the rider's character
+    // capsule out of collision fights with the horse's own collider. FNV/TTW untouched.
+    if let Some(mount) = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| crate::activate::mounted_oblivion_horse_id(&rt.game))
+        .filter(|_| phys.player.is_some())
+    {
+        lunge.owed = [0.; 2];
+        lunge.knock = None;
+        intent.jump = false;
+        let at = player.feet;
+        let p = &mut *phys;
+        let ridden = p.npcs.remove(&mount);
+        let n = p.stepper.advance(&p.world.params, time.delta_secs());
+        for _ in 0..n {
+            let _tick = info_span!("phys::tick").entered();
+            let began = meter.now();
+            let listed = step_npcs_alone(&mut p.world, &mut p.npcs, &p.actor_block_radii, None, blocks.as_deref_mut(), falls.as_deref_mut(), &mut fell, &mut jump_events);
+            p.world.step();
+            meter.tick(began, p.npcs.len(), listed);
+        }
+        if let Some(body) = ridden {
+            p.npcs.insert(mount, body);
+        }
+        if let Some(c) = p.player.as_mut() {
+            p.world.place_character(c, at);
+            if let Some(f) = falls.as_deref_mut() {
+                f.forget(c.id);
+            }
+            c.grounded = true;
+            c.ground_gap = Some(0.0);
+        }
+        p.prev_feet = at;
+        p.player_lift.reset();
         inertia.reset();
         return;
     }
@@ -2671,6 +2782,15 @@ fn step(
             let _span = info_span!("phys::world_step").entered();
             p.world.step();
         }
+        if moved < dt && (intent.forward != 0. || intent.right != 0.) && p.world.oblivion_materials {
+            status.stalled = Some(StalledStep {
+                axes: [intent.forward, intent.right],
+                requested: [vx, vy],
+                clipped: go,
+                velocity: c.get_velocity(),
+                grounded: c.grounded,
+            });
+        }
         status.record(&s, p.prev_feet, [vx, vy], dt);
         // The player's controller and each walked actor's.
         meter.tick(began, 1 + p.npcs.len(), listed);
@@ -2969,6 +3089,13 @@ fn log_status(time: Res<Time>, phys: Res<PhysState>, player: Res<Player>, mut st
     let terrain = phys.terrain_z(f[0], f[1]);
     let water = phys.world.water_surface_at(f[0], f[1]);
     let touched: Vec<String> = s.touched.iter().map(|id| format!("{id:08X}")).collect();
+    if let Some(StalledStep { axes, requested, clipped, velocity, grounded }) = s.stalled.filter(|_| s.moved < 1.) {
+        info!(
+            ?axes, pre_blocks = ?requested, controller_input = ?clipped,
+            post_velocity = ?velocity, grounded, ?touched, terrain = s.touched_terrain,
+            "stationary player after physics"
+        );
+    }
     debug!(
         "player: feet ({:.0}, {:.0}, {:.1}) heading {:.1}° pitch {:.1}° terrain {} water {} swimming {}/{} grounded {}/{} sliding {} moved {:.0} of {:.0} units/s commanded, touched{} [{}]; physics: {} cells, {} refs with collision, {} steps{}",
         f[0],

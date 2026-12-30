@@ -1627,8 +1627,20 @@ fn lacks_walk(skeleton: Option<&str>, exists: impl Fn(&str) -> bool) -> Option<b
     }
     let s = fnv_vfs::normalize(skeleton);
     let folder = s.rfind('\\').map_or("", |i| &s[..i]);
-    let set = LocomotionSet::find(folder, Body::Male, crate::locomotion::STANCE, exists);
-    Some(!set.clips.contains_key(&Move::Forward) && !set.clips.contains_key(&Move::FastForward))
+    let oblivion = nvf_assets::data::oblivion_game();
+    let set = LocomotionSet::find_for(folder, Body::Male, crate::locomotion::STANCE, oblivion, &exists);
+    if set.clips.contains_key(&Move::Forward) || set.clips.contains_key(&Move::FastForward) {
+        return Some(false);
+    }
+    // Aquatic creatures may carry only `swim` locomotion clips without land `mt` clips (B115).
+    // Strictly gated to TES4 so Fallout keeps its original `mt`-only rooted decision.
+    if oblivion {
+        let swim = LocomotionSet::find_for(folder, Body::Male, "swim", true, &exists);
+        if swim.clips.contains_key(&Move::Forward) || swim.clips.contains_key(&Move::FastForward) {
+            return Some(false);
+        }
+    }
+    Some(true)
 }
 
 /// A resident standing with nothing else to do ([`Residents::standing`]).
@@ -1642,7 +1654,6 @@ pub struct Standing {
 /// Everything but the game state the choice runs in.
 struct Core {
     ai: Ai,
-    oblivion_pushes: Vec<(FormId, [f32; 3])>,
     /// Opt-in phase-gated #1497 regression aid; absent in ordinary runs.
     sandbox_interrupt: Option<sandbox_interrupt::Probe>,
     /// Opt-in #2027 guard wander measurement; absent in ordinary runs.
@@ -1688,6 +1699,9 @@ struct Core {
     hour_told: Option<(i32, Option<f64>)>,
     /// Trips, arrivals, unreachable places, packages chosen.
     counts: [usize; 4],
+    /// Accepted small Oblivion actor push deltas queued for one-shot handoff into
+    /// `OblivionAiSystemState` so standing-NPC nudges are never snapped back on the next tick.
+    oblivion_pushes: Vec<(FormId, [f32; 3])>,
     /// The character controller's stuck detection per actor, and who is left to the
     /// walker until when.
     unstuck: HashMap<u32, Unstuck>,
@@ -1733,6 +1747,7 @@ struct Core {
     pushing: HashMap<u32, Pushed>,
     /// Hours passed in the Wait menu, and the walks made in them.
     waited: [usize; 2],
+    schedule: nvf_oblivion::resident_schedule::Schedule,
     /// The fastest turn of a drawn resident between two frames (radians per second, who),
     /// and the frames in which one turned faster than [`SNAP_TURN`].
     fastest_turn: (f32, String),
@@ -2112,18 +2127,12 @@ impl Residents {
             self.core.ai.set_codemod_approach(FormId(actor), ring);
         }
     }
-    /// A game places actor `id` itself from now on, here: its AI does not walk it until
-    /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub(crate) fn take_oblivion_pushes(&mut self) -> Vec<(FormId, [f32; 3])> {
         std::mem::take(&mut self.core.oblivion_pushes)
     }
 
-    pub(crate) fn benchmark(world: &WorldData, sim: &nvf_play::sim::SimState, data: &'static GameData, clock: Clock, walk_speed: f32) -> Result<Self, String> {
-        let mut residents = Self::build_with_refs(world, &["all".into()], clock, walk_speed, true, sim.refs)?;
-        residents.own = Some(Box::new(nvf_play::live_benchmark::disposable_game(sim, data)));
-        Ok(residents)
-    }
-
+    /// A game places actor `id` itself from now on, here: its AI does not walk it until
+    /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
         self.core.scripted.insert(id, pose);
     }
@@ -2277,32 +2286,33 @@ fn hour_text(h: f32) -> String {
 }
 
 /// The cells a package's locations lie in: near a placed reference (that reference's cell)
-/// or in a cell ([`Core::take_bound_here`]).
+/// or in a cell ([`Core::take_bound_here`]). Preserves original stored-cell behavior for
+/// Fallout/TTW; TES4 Oblivion callers use `package_location_cells(..., true)` for
+/// exterior grid-cell resolution.
+#[cfg(test)]
 fn package_cells(def: &fnv_game::package::PackageDef, refs: &RefTable) -> Vec<FormId> {
-    [def.location, def.location2]
-        .into_iter()
-        .flatten()
-        .filter_map(|l| match l.kind {
-            fnv_game::package::LocationKind::NearReference(Some(r)) => refs.get(r).and_then(|p| p.cell),
-            fnv_game::package::LocationKind::InCell(Some(c)) => Some(c),
-            _ => None,
-        })
-        .collect()
+    nvf_oblivion::resident_schedule::package_location_cells(def, refs, false)
 }
 
 /// Every persistent placed actor by the cells its package list's locations lie in
 /// ([`Core::take_bound_here`]).
 fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
     let refs = game.world.placed;
+    let is_oblivion = game.is_oblivion();
     let mut out: HashMap<FormId, Vec<FormId>> = HashMap::new();
     for (id, r) in &refs.refs {
         if !matches!(&r.sig, b"ACHR" | b"ACRE") || r.flags & fnv_sim::refs::FLAG_PERSISTENT == 0 {
             continue;
         }
-        let mut cells: Vec<FormId> = game.package_list(*id).iter().filter_map(|p| game.package_def(p)).flat_map(|d| package_cells(d, refs)).collect();
+        let mut cells: Vec<FormId> = game
+            .package_list(*id)
+            .iter()
+            .filter_map(|p| game.package_def(p))
+            .flat_map(|d| nvf_oblivion::resident_schedule::package_location_cells(d, refs, is_oblivion))
+            .collect();
         cells.sort();
         cells.dedup();
-        for c in cells.into_iter().filter(|c| Some(*c) != r.cell) {
+        for c in cells.into_iter().filter(|c| is_oblivion || Some(*c) != r.cell) {
             out.entry(c).or_default().push(*id);
         }
     }
@@ -2311,6 +2321,16 @@ fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
 
 fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
+}
+
+/// In Oblivion (`Oblivion.esm`), exterior wilderness/road/water leveled creatures
+/// (`LL1WildernessPlains`, `LL0WaterShallow100`, etc.) are placed as `REFR` records
+/// whose base form is an `LVLC` (`B29`). Admit those as creature residents.
+fn is_oblivion_lvlc_ref(refs: &RefTable, lo: &fnv_esm::LoadOrder<'_>, id: FormId) -> bool {
+    nvf_assets::data::oblivion_game()
+        && refs.get(id).is_some_and(|r| {
+            &r.sig == b"REFR" && lo.winner(r.base.0).is_some_and(|(_, rec)| &rec.header.sig == b"LVLC")
+        })
 }
 
 fn is_persistent_actor(refs: &RefTable, id: FormId) -> bool {
@@ -2431,7 +2451,6 @@ impl Residents {
         let t0 = std::time::Instant::now();
         let mut all = false;
         let mut core = Core {
-            oblivion_pushes: Vec::new(),
             // Test aid: conversations between NPCs anywhere in the loaded area.
             ai: Ai::new(AiConfig { walk_speed, chats_anywhere: std::env::var("NVF_PLAY_TEST_CHATS_ANYWHERE").is_ok_and(|v| v == "1"), find_buying: std::env::var("NVF_PLAY_TEST_FIND_BUYING").is_ok_and(|v| v == "1"), ..AiConfig::default() }),
             sandbox_interrupt: sandbox_interrupt::Probe::from_env(refs),
@@ -2454,6 +2473,7 @@ impl Residents {
             clock_text: String::new(),
             hour_told: None,
             counts: [0; 4],
+            oblivion_pushes: Vec::new(),
             unstuck: HashMap::new(),
             skip_until: HashMap::new(),
             hopped: HashMap::new(),
@@ -2477,6 +2497,7 @@ impl Residents {
             pushed_units: 0.0,
             pushing: HashMap::new(),
             waited: [0; 2],
+            schedule: Default::default(),
             fastest_turn: (0.0, String::new()),
             snaps: 0,
             fight_moves: [0.0; 3],
@@ -2574,6 +2595,13 @@ impl Residents {
         }
         let start = StartPlacing { on: under_screen, game_frames: 0, placed: 0, told: false };
         Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start, land: Default::default(), ai_seconds: 0.0 })
+    }
+
+    /// The explorer's own-game path, sharing only immutable tables with play.
+    pub(crate) fn benchmark(world: &WorldData, sim: &nvf_play::sim::SimState, data: &'static GameData, clock: Clock, walk_speed: f32) -> Result<Self, String> {
+        let mut residents = Self::build_with_refs(world, &["all".into()], clock, walk_speed, true, sim.refs)?;
+        residents.own = Some(Box::new(nvf_play::live_benchmark::disposable_game(sim, data)));
+        Ok(residents)
     }
 
     pub(crate) fn clear_pilot_draws(&mut self, world: &mut bevy::prelude::World) {
@@ -3095,9 +3123,21 @@ impl Core {
     }
 
     fn add(&mut self, refs: &RefTable, id: FormId, name: Option<&str>) {
+        self.add_with_creature(refs, id, name, false);
+    }
+
+    fn add_with_creature(&mut self, refs: &RefTable, id: FormId, name: Option<&str>, force_creature: bool) {
         let Some(placed) = refs.get(id) else { return };
         let label = name.map(str::to_string).or_else(|| placed.edid.clone()).unwrap_or_else(|| id.to_string());
-        self.add_resident(id, placed.base.0, &placed.sig == b"ACRE", placed.scale.unwrap_or(1.0), placed.pos, label, name.is_some());
+        self.add_resident(
+            id,
+            placed.base.0,
+            force_creature || &placed.sig == b"ACRE",
+            placed.scale.unwrap_or(1.0),
+            placed.pos,
+            label,
+            name.is_some(),
+        );
     }
 
     /// The actors scripts created since the last frame (PlaceAtMe of an NPC_, CREA or
@@ -3226,8 +3266,9 @@ impl Core {
             let mine: Vec<u32> = persistent.get(&g).cloned().unwrap_or_default();
             let cell = ws.grid.get(&g).and_then(|c| world.index.cells.get(c));
             for r in cell.into_iter().flat_map(|c| c.refs.iter().copied()).chain(mine) {
-                if is_actor(refs, FormId(r)) {
-                    self.add(refs, FormId(r), None);
+                let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(r));
+                if is_actor(refs, FormId(r)) || lvlc {
+                    self.add_with_creature(refs, FormId(r), None, lvlc);
                 }
             }
         }
@@ -3278,8 +3319,9 @@ impl Core {
             let mut behind_doors = Vec::new();
             let mut behind_worlds = Vec::new();
             for r in cell.into_iter().flat_map(|c| c.refs.iter()).chain(persistent.into_iter().flatten()) {
-                if is_actor(refs, FormId(*r)) {
-                    self.add(refs, FormId(*r), None);
+                let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
+                if is_actor(refs, FormId(*r)) || lvlc {
+                    self.add_with_creature(refs, FormId(*r), None, lvlc);
                 } else if let Some(tp) = refs.get(FormId(*r)).and_then(|d| d.teleport.as_ref()) {
                     if let Some(c) = refs.teleport_cell(tp) {
                         match refs.world_of(c) {
@@ -3313,8 +3355,9 @@ impl Core {
             for id in behind_doors {
                 let Some(c) = world.index.cells.get(&id.0) else { continue };
                 let had = self.list.len();
-                for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r))) {
-                    self.add(refs, FormId(*r), None);
+                for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r)) || is_oblivion_lvlc_ref(refs, world.lo, FormId(**r))) {
+                    let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
+                    self.add_with_creature(refs, FormId(*r), None, lvlc);
                 }
                 if self.list.len() > had {
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
@@ -3474,22 +3517,138 @@ impl Core {
         let new: Vec<FormId> = game.loaded_cells.difference(&self.bound_seen).copied().collect();
         self.bound_seen = game.loaded_cells.clone();
         let refs = game.world.placed;
+        let is_oblivion = nvf_assets::data::oblivion_game();
         let index = self.bound_index.get_or_insert_with(|| bound_index(game));
-        let mut found: Vec<FormId> = new.iter().filter_map(|c| index.get(c)).flatten().copied().filter(|a| !self.known.contains(&a.0)).collect();
+        let mut found: Vec<FormId> = new
+            .iter()
+            .filter_map(|c| index.get(c))
+            .flatten()
+            .copied()
+            .filter(|a| {
+                !self.known.contains(&a.0)
+                    || (is_oblivion
+                        && !self.bound_pending.contains(a)
+                        && game.cell_of(*a).is_some_and(|c| !game.loaded_cells.contains(&c)))
+            })
+            .collect();
         found.sort();
         found.dedup();
         for id in found {
-            if !game.world.is_enabled(id).unwrap_or(false) || game.is_dead(id) {
+            if !game.present(id) || game.is_dead(id) {
                 continue;
             }
             let Some(package) = game.select_package(id) else { continue };
             let Some(def) = game.package_def(&package) else { continue };
-            let Some(cell) = package_cells(def, refs).into_iter().find(|c| game.loaded_cells.contains(c)) else { continue };
-            self.add(refs, id, None);
-            self.bound_pending.push(id);
-            let label = self.list.last().map_or_else(|| id.to_string(), |r| r.label.clone());
+            let Some(cell) = nvf_oblivion::resident_schedule::package_location_cells(
+                def,
+                refs,
+                game.is_oblivion(),
+            )
+            .into_iter()
+            .find(|c| game.loaded_cells.contains(c)) else {
+                continue;
+            };
+            let already_known = self.known.contains(&id.0);
+            if !already_known {
+                self.add(refs, id, None);
+            }
+            if !self.bound_pending.contains(&id) {
+                self.bound_pending.push(id);
+            }
+            let label = self
+                .list
+                .iter()
+                .rev()
+                .find(|r| r.actor == id)
+                .map_or_else(|| id.to_string(), |r| r.label.clone());
             info!("ai [{}] {label}: placed elsewhere, its package {} leads into {}, loaded now: a resident from where it was placed", self.clock_text, game.data.name(package), game.data.name(cell));
         }
+    }
+
+    /// Oblivion counterpart to [`Self::place_bound`]: once loaded cells settle, packages
+    /// are enabled (`runs_packages`), and `PathGrids` are ready, migrate unloaded,
+    /// out-of-sight persistent residents in `bound_pending` whose active package leads into
+    /// a currently loaded cell through a verified authorized portal chain [design].
+    fn place_bound_oblivion(
+        &mut self,
+        game: &mut Game,
+        nav: &NavState,
+        world: &WorldData,
+        streamer: &Streamer,
+        staged: Option<&Streamer>,
+        mut phys: Option<&mut PhysState>,
+    ) {
+        if self.bound_pending.is_empty() || !streamer.settled || !game.runs_packages() {
+            return;
+        }
+        let Some(grid) = nav.pathgrids.as_ref() else {
+            return;
+        };
+        self.join(game, Some((world, streamer, staged)));
+        let mut wait = Vec::new();
+        let mut world_changed = false;
+        let started = std::time::Instant::now();
+        let mut processed = 0usize;
+        let pending = std::mem::take(&mut self.bound_pending);
+        let mut pending_iter = pending.into_iter();
+        while let Some(id) = pending_iter.next() {
+            if processed > 0 && started.elapsed() >= std::time::Duration::from_millis(4) {
+                wait.push(id);
+                wait.extend(pending_iter);
+                break;
+            }
+            let Some(r) = self.list.iter_mut().find(|r| r.actor == id && !r.failed) else {
+                continue;
+            };
+            if !r.joined || !self.ai.agents.contains_key(&id) {
+                wait.push(id);
+                continue;
+            }
+            if r.moved || r.rooted == Some(true) || self.ai.agents.get(&id).is_some_and(|a| a.rooted) {
+                continue;
+            }
+            processed += 1;
+            let (settled_moved, placed) = self
+                .schedule
+                .place_bound_resident_after_settling(game, grid, &nav.graph, id);
+            world_changed |= settled_moved;
+            let Some(placed) = placed else {
+                continue;
+            };
+            world_changed = true;
+            self.arrivals[0] += 1;
+            r.present = game.present(id);
+            r.jumped = true;
+            r.wants = None;
+            r.seat = Seat::None;
+            if let Some(p) = phys.as_deref_mut() {
+                p.remove_npc(id.0);
+            }
+            self.unstuck.remove(&id.0);
+            self.skip_until.remove(&id.0);
+            self.skip_refusals.forget(id.0);
+            let to_space = fnv_ai::goal::space_of_cell(game.world.placed, placed.to_cell);
+            let from_space = fnv_ai::goal::space_of_cell(game.world.placed, placed.from_cell);
+            info!(
+                "ai [{}] {}: put at its package's place ({}), bound here from elsewhere: ({:.0}, {:.0}, {:.0}) in {}, from ({:.0}, {:.0}, {:.0}) in {}, {} portal hop(s)",
+                self.clock_text,
+                r.label,
+                game.data.name(placed.package),
+                placed.to_pos[0],
+                placed.to_pos[1],
+                placed.to_pos[2],
+                nav::space_name(world, to_space),
+                placed.from_pos[0],
+                placed.from_pos[1],
+                placed.from_pos[2],
+                nav::space_name(world, from_space),
+                placed.hops
+            );
+        }
+        if world_changed {
+            self.sync_oblivion_world(game);
+        }
+        self.bound_pending = wait;
     }
 
     /// The actors [`Self::take_bound_here`] took in, once joined and the loaded cells
@@ -4026,6 +4185,11 @@ impl Core {
         staged_render: StagedRender,
         mut phys: Option<&mut PhysState>,
     ) {
+        if nvf_assets::data::oblivion_game() {
+            let _span = info_span!("ai::arrive_oblivion").entered();
+            self.place_bound_oblivion(game, nav, world, streamer, staged, phys);
+            return;
+        }
         {
             let _span = info_span!("ai::arrive").entered();
             self.after_hour_jump(game, nav, world, streamer, staged, phys.as_deref_mut());
@@ -4390,7 +4554,7 @@ impl Core {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
+    fn think(&mut self, game: &mut Game, own: bool, restored: bool, nav: &NavState, world: &WorldData, streamer: &Streamer, doors: &mut nvf_play::doors::Doors, mut phys: Option<&mut PhysState>, mut blocks: Option<&mut ActorBlocks>, dt: f32, now: f32, waited: u32, trip_hours: Option<f64>, picture: (&Time<Virtual>, nvf_play::pause::MenuPause, nvf_play::dialogue_look::LookSettings)) {
         crate::profile::ai_count(crate::profile::AiCount::Think, 1);
         // Who a walker pushed since the last frame, and (below) who may be pushed in
         // the next: nobody while the game is held.
@@ -4414,6 +4578,7 @@ impl Core {
             })
             .map(|r| r.actor.0)
             .collect();
+        held.extend(nvf_play::activate::mounted_oblivion_horse_id(game));
         // One whose legs an idle poses (idles.md §15) stands while it shows; when its AI
         // has somewhere to go (nothing else holds it and it travels: its package walks on,
         // a patrol wait ended, it follows or flees, a conversation that moves) it breaks
@@ -4466,6 +4631,45 @@ impl Core {
             game.tick();
         }
         self.clock_text = clock_text(game);
+        if nvf_assets::data::oblivion_game() {
+            let residents = self.list.iter().filter_map(|r| {
+                let agent = self.ai.agents.get(&r.actor)?;
+                Some(nvf_oblivion::resident_schedule::Resident {
+                    actor: r.actor,
+                    speed: self.ai.calm_speeds(r.actor).walk,
+                    drawn: r.spawned,
+                    held: agent.rooted || held.contains(&r.actor.0),
+                })
+            });
+            self.schedule.tick(game, nav.pathgrids.as_ref(), &nav.graph, residents, dt, trip_hours);
+            self.sync_oblivion_world(game);
+            for (id, by) in pushed.into_iter().flatten() {
+                let fid = FormId(id);
+                if held.contains(&id) || !self.ai.agents.get(&fid).is_some_and(|a| !a.walker.moving) {
+                    continue;
+                }
+                let from = self.ai.agents.get(&fid).map_or([0.0; 3], |a| a.walker.feet);
+                let cap = nvf_play::phys::npc_params(phys.as_deref().and_then(|p| p.actor_heights.get(&id).copied()));
+                let radius = phys.as_deref().and_then(|p| p.actor_block_radii.get(&id).copied()).unwrap_or(cap.radius);
+                let (next, moved) = nvf_oblivion::locomotion::nudge_pushed_oblivion_npc(phys.as_deref_mut(), from, by, radius, cap.height.max(radius * 2.0));
+                if moved > 0.05 {
+                    if let Ok(st) = game.world.get(fid) { st.pos = next; }
+                    if let Some(a) = self.ai.agents.get_mut(&fid) { a.walker.feet = next; }
+                    self.oblivion_pushes.push((fid, next));
+                }
+            }
+            self.knock(game, phys.as_deref(), dt);
+            self.carry(game, phys.as_deref_mut(), dt);
+            if let Some(b) = blocks.as_deref_mut().filter(|b| b.carried.len() != self.carried.len() || !b.carried.iter().all(|id| self.carried.contains_key(id))) {
+                b.carried = self.carried.keys().copied().collect();
+            }
+            if own {
+                game.events.clear();
+            }
+            self.no_room.retain(|_, until| now < *until);
+            self.note(game, blocks, &held, now);
+            return;
+        }
         // Standing actors give way to who walked into them, where they have room.
         for (id, by) in pushed.into_iter().flatten() {
             let from = self.ai.agents.get(&FormId(id)).map_or([0.0; 3], |a| a.walker.feet);
@@ -4722,6 +4926,26 @@ impl Core {
         }
     }
 
+    /// Syncs Oblivion residents' walkers from `game.world` (`oblivion_ai.rs` PGRD movement,
+    /// cross-door escorts, and scripts) while skipping FNV `NAVM`-only travel.
+    fn sync_oblivion_world(&mut self, game: &Game) {
+        for r in self.list.iter().filter(|r| r.joined && !r.failed) {
+            let (Some(agent), Some(st)) = (self.ai.agents.get_mut(&r.actor), game.world.peek(r.actor)) else {
+                continue;
+            };
+            if let Some(place) = fnv_ai::goal::place_of_ref(game, r.actor) {
+                agent.walker.space = place.space;
+            }
+            let moved = (st.pos[0] - agent.walker.feet[0]).hypot(st.pos[1] - agent.walker.feet[1]) > 0.05;
+            agent.walker.feet = st.pos;
+            agent.walker.heading = st.rot[2];
+            agent.walker.moving = moved;
+            agent.walker.turning = false;
+            agent.walker.air = None;
+            agent.activity = if moved { Activity::Travelling } else { Activity::There };
+        }
+    }
+
     /// The first think sets the package interval and applies the direct-start clock.
     /// A restored game keeps the save's clock (#1607). New Game's clock belongs to
     /// the script startup, even when this runs behind the loading screen.
@@ -4775,7 +4999,19 @@ impl Core {
         let scale = game.world.forms.global_by_edid(clock::TIME_SCALE).map(|(id, authored)| game.world.global(id).unwrap_or(authored)).filter(|s| *s > 0.0).unwrap_or(30.0);
         for _ in 0..hours {
             game.choose_packages_now();
-            let walked = self.ai.pass_time(game, &nav.graph, 3600.0 / scale, WAITED_STEP);
+            let walked = if nvf_assets::data::oblivion_game() {
+                self.ai.events.clear();
+                let residents = self.ai.agents.iter().map(|(&id, agent)| {
+                    (id, self.ai.calm_speeds(id).walk, !self.ai.is_high(id), agent.rooted || held.contains(&id.0))
+                });
+                let count = nvf_oblivion::resident_schedule::pass_hour(
+                    game, nav.pathgrids.as_ref(), &nav.graph, residents, 3600.0 / scale,
+                );
+                self.sync_oblivion_world(game);
+                count
+            } else {
+                self.ai.pass_time(game, &nav.graph, 3600.0 / scale, WAITED_STEP)
+            };
             self.waited[0] += 1;
             self.waited[1] += walked;
             info!("ai [{}] an hour passed in the wait menu: {walked} of {} residents walked", clock_text(game), self.ai.agents.len());
@@ -5662,11 +5898,13 @@ type Moves<'w, 's> = (
     Option<MessageReader<'w, 's, nvf_play::Travel>>,
     Option<ResMut<'w, nvf_play::loading::Loading>>,
     Option<MessageReader<'w, 's, nvf_play::loading::TravelRequest>>,
+    Option<ResMut<'w, nvf_play::pipboy::data::travel::Pending>>,
 );
 
 /// Who is on furniture, the hours passed in the Wait menu, who plays a hit reaction, and
 /// who is locked on its target (`npc_combat`).
 type Held<'w, 's> = (
+    Option<Res<'w, nvf_oblivion::ai::OblivionAiSystemState>>,
     Query<'w, 's, &'static RefVisual, With<OnFurniture>>,
     Option<MessageReader<'w, 's, nvf_play::wait::HourPassed>>,
     Query<'w, 's, (&'static RefVisual, &'static crate::locomotion::Flinch, &'static GlobalTransform)>,
@@ -5698,6 +5936,8 @@ type ResidentStreaming<'w> = (
 );
 
 type DriveTime<'w> = (
+    Res<'w, Time<Real>>,
+    Option<Res<'w, nvf_oblivion::oblivion_options::benchmark::Session>>,
     Res<'w, Time>,
     Res<'w, Time<Virtual>>,
     Option<Res<'w, nvf_play::pause::MenuPause>>,
@@ -5718,7 +5958,7 @@ type Roots<'w, 's> = (
 #[allow(clippy::too_many_arguments)]
 pub fn drive(
     mut commands: Commands,
-    (time, virtual_time, menu_pause, dialogue_look): DriveTime,
+    (real, benchmark, time, virtual_time, menu_pause, dialogue_look): DriveTime,
     mut res: ResMut<Residents>,
     mut nav: ResMut<NavState>,
     world: Res<WorldData>,
@@ -5731,8 +5971,8 @@ pub fn drive(
     mut actors: Query<(&mut Transform, Option<&mut Locomotion>), Without<OnFurniture>>,
     mut doors: ResMut<nvf_play::doors::Doors>,
     (script, mut sim, mut phys, mut blocks): PlayState,
-    (seated, hours, flinches, fighters, idle_holds, mut refusals, stances, knocked_out): Held,
-    (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked): Moves,
+    (tes4_ai, seated, hours, flinches, fighters, idle_holds, mut refusals, stances, knocked_out): Held,
+    (mut door_fades, mut door_sounds, mut travel, mod_root, mut knocks, trips, mut screen, asked, mut pending): Moves,
 ) {
     let _timed = nvf_play::waits::ACTORS.enter();
     // Hours passed in the Wait menu since the last frame (`--play` only: without it
@@ -5753,8 +5993,12 @@ pub fn drive(
     // `nvf_play::phys::play_params`). It was capped at 0.1 s: below 10 frames a second the
     // actors walked and turned slower than the game's clock passed (Goodsprings at 6
     // frames a second: the settler of detection.md §5 came into view after the shot).
-    let dt = time.delta_secs().min(nvf_play::phys::MAX_FRAME_SECONDS);
-    let now = time.elapsed_secs();
+    let (delta, now) = if res.own.is_some() && benchmark.is_some_and(|b| b.active) {
+        (real.delta_secs(), real.elapsed_secs())
+    } else {
+        (time.delta_secs(), time.elapsed_secs())
+    };
+    let dt = delta.min(nvf_play::phys::MAX_FRAME_SECONDS);
     let picture = (
         &*virtual_time,
         menu_pause.as_deref().copied().unwrap_or_default(),
@@ -5852,6 +6096,7 @@ pub fn drive(
     // The game state: this module's, or the game being played (once its data is in).
     // Under the start's screen, the residents not handed to the AI yet, to draw.
     res.core.instant_speaker = None;
+    let ridden = nvf_oblivion::riding::mounted(script.as_deref());
     let mut script = script;
     let start_bodies = match (res.own.as_deref_mut(), script.as_deref_mut(), sim.as_deref_mut()) {
         (Some(game), _, _) => {
@@ -5868,7 +6113,7 @@ pub fn drive(
             res.core.process_levels(game, &world, &streamer, staged);
             res.core.process_arrivals(game, &mut nav, &world, &streamer, staged, staged_render, None);
             let _span = info_span!("ai::think").entered();
-            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0, picture);
+            res.core.think(game, true, false, &nav, &world, &streamer, &mut doors, None, None, dt, now, 0, None, picture);
             // Without `--play` there is no start's screen.
             None
         }
@@ -5896,6 +6141,11 @@ pub fn drive(
                 core.check_rooted(&rt.game, world_ref, assets, actors_ref);
                 let mut phys = phys;
                 let span = info_span!("ai::take_moved").entered();
+                if !rt.game.oblivion_scripts.companion_arrivals.is_empty() {
+                    if let (Some(p), Some(grid)) = (phys.as_deref_mut(), nav.pathgrids.as_ref()) {
+                        nvf_oblivion::ai::companion_arrival::settle(&mut rt.game, p, grid);
+                    }
+                }
                 core.take_moved(&mut rt.game, all, &nav.graph, phys.as_deref_mut());
                 drop(span);
                 let follow = follows_host(rt.game.world_logic_off, remote.is_some());
@@ -5926,7 +6176,15 @@ pub fn drive(
                 core.process_arrivals(&mut rt.game, &mut nav, world_ref, streamer_ref, staged, staged_render, phys.as_deref_mut());
                 let span = info_span!("ai::think").entered();
                 let restored = rt.restored_from_save;
-                core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, picture);
+                // The departure and loading frames return before residents can
+                // join. Consume travel only once, with the destination roster.
+                let hours = pending.as_deref_mut().and_then(|p| {
+                    if !rt.game.is_oblivion() || rt.game.loading || rt.game.time_held() || nav.pathgrids.is_none() {
+                        return None;
+                    }
+                    p.take_resident_hours(rt.session_epoch())
+                });
+                core.think(&mut rt.game, false, restored, &nav, &world, &streamer, &mut doors, phys.as_deref_mut(), blocks, dt, now, waited, hours, picture);
                 *ai_seconds += began.elapsed().as_secs_f64();
                 core.place_scripted(phys);
                 drop(span);
@@ -5984,10 +6242,22 @@ pub fn drive(
         p.begin_standing_drawn();
     }
     for r in core.list.iter_mut().filter(|r| r.joined && !r.failed) {
+        // Keep the resident and its package, but leave the ridden rig's pose
+        // and locomotion to the player until the first unmounted frame.
+        if ridden == Some(r.actor) && r.spawned && r.root.is_some_and(|e| roots.get(e).is_ok()) {
+            if let Some(agent) = core.ai.agents.get(&r.actor) {
+                r.last_feet = agent.walker.feet;
+                r.drawn_feet = agent.walker.feet;
+            }
+            continue;
+        }
         // Furniture: sit once drawn; get up before leaving.
         let on = core.on_furniture.contains(&r.actor.0);
         let entity = r.root.filter(|_| r.spawned);
-        let wants = r.wants;
+        let wants = r.wants.or_else(|| {
+            let ai = tes4_ai.as_deref().filter(|_| nvf_assets::data::oblivion_game())?;
+            ai.npcs.get(&r.actor)?.wander.seat().map(|id| id.0)
+        });
         let restart = std::mem::take(&mut r.restart);
         // Hours passed in the Wait menu and its package has it elsewhere, or a script moved
         // it (MoveTo): it is off its furniture at once (the AI has walked or put it on
@@ -6082,9 +6352,10 @@ pub fn drive(
             } else {
                 w.feet
             }
-        } else if drawn_at == Some(Root::Staged) {
+        } else if drawn_at == Some(Root::Staged) || (nvf_assets::data::oblivion_game() && !on && w.moving) {
             // [design, #5771] The staged place's collision is not the current physics
             // world's: no character moves the resident, drawn at its walker's feet.
+            // Moving Oblivion NPCs are already grounded via `nvf_oblivion::locomotion`.
             w.feet
         } else {
             phys.as_deref_mut().map_or(w.feet, |p| {

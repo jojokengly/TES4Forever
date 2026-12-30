@@ -48,6 +48,8 @@ pub(crate) struct Runtime {
     pub(super) view: Waypoint,
     /// A battle scene's staging and tallies, once staged (`battle::drive`).
     pub(super) battle: Option<super::battle::Tally>,
+    /// True once a physics showcase scene has staged its clutter stacks (`physics::drive`).
+    pub(super) physics_ready: bool,
     /// A settings sweep's measurement window, while one is open ([`Phase::Sweep`]).
     window: Option<SweepWindow>,
 }
@@ -292,6 +294,7 @@ impl Runtime {
         Self {
             view,
             battle: None,
+            physics_ready: false,
             job,
             index: 0,
             launched,
@@ -345,6 +348,7 @@ impl Runtime {
         self.warmup_s = 0.0;
         self.view = self.job.scenes[self.index].scene.waypoints[0];
         self.battle = None;
+        self.physics_ready = false;
         self.conditions = None;
         self.frames.clear();
         self.gpu_samples.clear();
@@ -570,17 +574,17 @@ pub(super) fn tick(
     let result = (|| -> Result<(), String> {
         match run.phase {
             Phase::Loading => {
-                let battle = run.job.battle();
-                let timeout = if battle { BATTLE_LOAD_TIMEOUT } else { LOAD_TIMEOUT };
+                let play_mode = run.job.uses_play_mode();
+                let timeout = if play_mode { BATTLE_LOAD_TIMEOUT } else { LOAD_TIMEOUT };
                 if now - run.launched >= timeout {
                     return Err("benchmark start cell loading timed out".into());
                 }
-                // A battle scene's warm-up begins once the play mode's own loading is done:
-                // its first frame stages the battle (`battle::drive`).
+                // A battle or physics scene's warm-up begins once the play mode's own
+                // loading is done.
                 if run.job.synthetic()
                     || (inputs.streamer.settled
                         && inputs.lod.gen_pending() == 0
-                        && (!battle || inputs.play_ready()))
+                        && (!play_mode || inputs.play_ready()))
                 {
                     run.load_s = (now - run.launched).as_secs_f64();
                     run.phase = Phase::Warmup(now);
@@ -592,11 +596,12 @@ pub(super) fn tick(
                 if elapsed > warmup + LOAD_TIMEOUT.as_secs_f64() {
                     return Err("benchmark render pipeline warmup timed out".into());
                 }
-                // A battle scene measures once its battle is staged and the free camera holds
-                // the view (`battle::drive`).
+                let staged_ready = (!run.job.battle()
+                    || (run.battle.is_some() && inputs.free_cam.as_ref().is_some_and(|f| f.on)))
+                    && (!run.job.physics()
+                        || (run.physics_ready && inputs.free_cam.as_ref().is_some_and(|f| f.on)));
                 if elapsed >= warmup
-                    && (!run.job.battle()
-                        || (run.battle.is_some() && inputs.free_cam.as_ref().is_some_and(|f| f.on)))
+                    && staged_ready
                     && pipelines_ready(
                         inputs.pipelines.frames(),
                         run.gate_frames,

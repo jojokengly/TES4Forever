@@ -152,7 +152,11 @@ impl Look {
                         Some(Arc::new(e))
                     }
                     Err(e) => {
-                        warn!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
+                        if nvf_assets::data::oblivion_game() {
+                            debug!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
+                        } else {
+                            warn!("loading screen: no emblem: {EMBLEM_MODEL}: {e}");
+                        }
                         None
                     }
                 }

@@ -390,6 +390,23 @@ pub struct ActorStrike {
     pub anim: Option<&'static str>,
 }
 
+impl ActorStrike {
+    /// Shared melee decision gate, before the fighter's block and style rolls.
+    pub fn decision_due(ready: bool, within_reach: bool, early: bool, dz: f32, strike_in: f32) -> bool {
+        ready && (within_reach || early) && dz.abs() < 128.0 && strike_in <= 0.0
+    }
+
+    /// Advance pending clip hit keys exactly once. The caller rechecks reach on landing.
+    pub fn take_due(pending: &mut Vec<(f32, Self)>, dt: f32) -> Vec<(f32, Self)> {
+        for (left, _) in pending.iter_mut() {
+            *left -= dt;
+        }
+        let (due, wait) = std::mem::take(pending).into_iter().partition(|b| b.0 <= 0.0);
+        *pending = wait;
+        due
+    }
+}
+
 /// A melee or unarmed blow a blocker stopped part of (docs/design/combat-ai.md §14.3).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlockedBlow {
@@ -2005,6 +2022,11 @@ impl Combat {
     /// Scripted actor shots queued since the last call (TES4 `Fire`/`Cast` bridges).
     pub fn take_script_shots(&mut self) -> Vec<ActorFire> {
         std::mem::take(&mut self.script_shots)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn push_script_shot_for_test(&mut self, shot: ActorFire) {
+        self.script_shots.push(shot);
     }
 
     /// The shots that left since the last call, for co-op to send on (nothing without it).
@@ -4259,11 +4281,19 @@ pub fn install_player_attack_fixture(app: &mut App, lo: &fnv_esm::LoadOrder, sch
 /// Four-parameter ECS entry point for callers without the script system.
 #[doc(hidden)]
 pub fn equip_sync(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut anim: ResMut<WeaponAnim>, tweaks: Option<Res<crate::tweaks::TweakSettings>>) {
+    // Oblivion combat (bows, spells, melee) runs in `oblivion_combat`, never FNV gun/VATS paths.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     equip_sync_step(&mut c, &mut sim, &mut anim, keep_chosen);
 }
 
 fn equip_sync_with_scripts(mut c: ResMut<Combat>, mut sim: ResMut<SimState>, mut anim: ResMut<WeaponAnim>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, mut script: Option<ResMut<ScriptState>>) {
+    // Oblivion combat (bows, spells, melee) runs in `oblivion_combat`, never FNV gun/VATS paths.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     sync_equipment(&mut c, &mut sim, &mut anim, keep_chosen, script.as_deref_mut());
 }
@@ -4273,8 +4303,19 @@ fn equip_sync_step(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, ke
 }
 
 fn sync_equipment(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, keep_chosen: bool, script: Option<&mut ScriptState>) {
-    let equipped = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
-    let mut equipped = equipped.into_iter().find(|id| c.forms.weapons.contains_key(id));
+    let equipped_all = sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped()).unwrap_or_default();
+    let oblivion = nvf_assets::data::oblivion_game();
+    let oblivion_equipped_ammo = if oblivion {
+        equipped_all.iter().copied().find(|id| c.forms.ammo.contains_key(id)).or_else(|| {
+            sim.world
+                .peek(FormId::PLAYER_REF)
+                .and_then(|s| s.inventory.as_ref())
+                .and_then(|inv| inv.iter().find_map(|(id, n)| (n > 0 && c.forms.ammo.contains_key(&id)).then_some(id)))
+        })
+    } else {
+        None
+    };
+    let mut equipped = equipped_all.into_iter().find(|id| c.forms.weapons.contains_key(id));
     // A weapon at zero condition does not stay in the hand, however it got there (a
     // script's SetWeaponHealthPerc) (§17); under the player's Equip Broken Items or Keep
     // Broken Items Equipped tweak it does, and does not fire (`broken_in_hand`).
@@ -4287,7 +4328,12 @@ fn sync_equipment(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, kee
         equipped = None;
     }
     let mods = equipped.and_then(|id| sim.world.peek(FormId::PLAYER_REF).and_then(|s| s.inventory.as_ref()).map(|i| i.equipped_mods(id))).unwrap_or(0);
-    if c.equipped == Some(equipped) && c.mods == mods {
+    let oblivion_bow_ammo_changed = oblivion
+        && equipped
+            .and_then(|id| c.forms.weapon(id))
+            .is_some_and(|w| w.skill.as_deref() == Some("Marksman"))
+        && c.ammo != oblivion_equipped_ammo;
+    if c.equipped == Some(equipped) && c.mods == mods && !oblivion_bow_ammo_changed {
         return;
     }
     // A mod put on the weapon in hand (`crate::pipboy::item_mod`): its rounds stay in.
@@ -4313,17 +4359,20 @@ fn sync_equipment(c: &mut Combat, sim: &mut SimState, anim: &mut WeaponAnim, kee
         return;
     };
     let w = c.player_stats(id).expect("weapon present");
-    let ammo = c.pick_equip_ammo(id, &w, keep_chosen, |a| player_count(sim, Some(a)) > 0);
+    let oblivion_bow = oblivion && w.skill.as_deref() == Some("Marksman");
+    let ammo = c
+        .pick_equip_ammo(id, &w, keep_chosen, |a| player_count(sim, Some(a)) > 0)
+        .or_else(|| oblivion_bow.then_some(oblivion_equipped_ammo).flatten());
     let chain = c.forms.chain_with(id, &w, ammo);
     let melee = AttackKind::of(&w) != AttackKind::Gun;
     c.melee = melee && chain.projectile.is_none();
     // An empty ammo list can also mean a held launcher with unsupported ammo (#8891).
-    c.self_ammo = !melee && chain.ammo_choices.is_empty() && chain.projectile.is_some() && c.player_weapon_is_throwable();
-    c.ammo = chain.ammo;
+    c.self_ammo = !melee && !oblivion_bow && chain.ammo_choices.is_empty() && chain.projectile.is_some() && c.player_weapon_is_throwable();
+    c.ammo = chain.ammo.or_else(|| oblivion_bow.then_some(ammo).flatten());
     let carried = player_count(sim, c.ammo);
     let timing = Timing::of(&w, &anim.timing, &c.tuning);
     // Ranged weapons without a projectile (the detonator, binoculars) use no ammo.
-    let no_ammo = melee || c.self_ammo || (chain.projectile.is_none() && chain.ammo_choices.is_empty());
+    let no_ammo = melee || c.self_ammo || (!oblivion_bow && chain.projectile.is_none() && chain.ammo_choices.is_empty());
     c.cycle = Some(Cycle::new(&w, timing, no_ammo, carried));
     if let (Some(n), Some(cy)) = (kept, c.cycle.as_mut()) {
         cy.magazine = n.min(cy.clip_size).min(carried);
@@ -5111,6 +5160,10 @@ fn weapon_sounds(
     mut was_out: Local<bool>,
     mut idle: Local<Option<FormId>>,
 ) {
+    // Oblivion weapon draw/sheathe SFX live in `oblivion_combat`.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     let out = control.weapon_out;
     let fx = c.weapon.zip(sfx.as_deref()).and_then(|(w, s)| s.forms.weapons.get(&w));
     if out != *was_out {
@@ -5222,6 +5275,10 @@ pub(crate) fn fire(
     mut loops: MessageWriter<LoopSound>,
     (mut hud, mut vats, lens_sway, inertia, mut scaled, tweaks, location, ws, kill_cam): (Option<ResMut<HudMessage>>, Option<ResMut<crate::vats_mode::VatsMode>>, Option<Res<crate::aim_zoom::LensSway>>, Option<Res<crate::inertia::MovementInertia>>, MessageWriter<ScaledSound>, Option<Res<crate::tweaks::TweakSettings>>, Option<Res<crate::Location>>, Option<Res<crate::world_sounds::WorldSounds>>, Option<Res<crate::camera_hooks::KillCamState>>),
 ) {
+    // Oblivion combat (bows, spells, melee) runs in `oblivion_combat`, never FNV gun/VATS paths.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     let keep_chosen = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);
     let dt = time.delta_secs();
     let c = &mut *c;
@@ -5337,6 +5394,11 @@ pub(crate) fn fire(
     let god = god_mode();
     // Before the weapon's readiness: a holstered gun, the HUD and VATS mode see the same count.
     cycle.magazine = magazine_in_hand(cycle.magazine, player_count(&sim, c.ammo), cycle.no_ammo, cycle.regen.is_some(), god);
+    // Native Oblivion bows are drawn, released, and spend arrows exclusively in `oblivion_combat.rs`.
+    if nvf_assets::data::oblivion_game() && w.skill.as_deref() == Some("Marksman") {
+        c.vats_cone = None;
+        return;
+    }
     if !anim.ready {
         if vats_shot.is_some() {
             info!("combat: the VATS mode shot could not leave (the weapon is not out)");
@@ -7690,6 +7752,10 @@ pub fn melee(
     (mut vats, mut dm, mut knocks): (Option<ResMut<crate::vats_mode::VatsMode>>, ResMut<crate::dismember::Dismemberment>, MessageWriter<Knockback>),
     (tweaks, mut p2b_hooks): (Option<Res<crate::tweaks::TweakSettings>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
+    // Oblivion melee, block, and fatigue rules live in `oblivion_combat`.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
     let c = &mut *c;
@@ -8470,6 +8536,10 @@ fn actor_attacks(
     mut launch_probe: Option<ResMut<projectile_launch_probe::Probe>>,
     (time, kill_cam): (Res<Time>, Option<Res<crate::camera_hooks::KillCamState>>),
 ) {
+    // Oblivion NPC combat uses Armor Rating & Resist Normal Weapons in `oblivion_combat`.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     sync_condition_penalty(&mut c, script.as_deref());
     let c = &mut *c;
     let gravity = phys.world.params.gravity;
@@ -9013,6 +9083,10 @@ fn fly(
     mut effects: ShotEffects,
     (mut dm, mut snap, kill_cam, mut p2b_hooks): (ResMut<crate::dismember::Dismemberment>, Option<ResMut<crate::bullet_snap::BulletSnap>>, Option<Res<crate::camera_hooks::KillCamState>>, Option<ResMut<crate::codemod_p2b::Phase2bEventQueue>>),
 ) {
+    // Oblivion melee, block, and fatigue rules live in `oblivion_combat`.
+    if nvf_assets::data::oblivion_game() {
+        return;
+    }
     sync_condition_penalty(&mut c, script.as_deref());
     let dt = time.delta_secs();
     let c = &mut *c;

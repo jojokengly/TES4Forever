@@ -192,12 +192,36 @@ impl Plugin for LevelUpPlugin {
             }),
             Err(_) => Vec::new(),
         };
-        app.init_resource::<LevelUpMenu>().insert_resource(LevelUpAid(aid)).add_systems(Update, (sync, input, draw_menu).chain().in_set(PlaySet::Ui).after(chargen::ChargenSet));
+        app.init_resource::<LevelUpMenu>()
+            .init_resource::<OblivionLevelUpState>()
+            .init_resource::<OblivionLevelUpAid>()
+            .insert_resource(LevelUpAid(aid))
+            .add_observer(on_oblivion_levelup_click)
+            .add_systems(
+                Update,
+                (
+                    crate::oblivion_session::after_sleep.run_if(nvf_assets::data::oblivion_game),
+                    oblivion_levelup_test_aid.run_if(nvf_assets::data::oblivion_game),
+                    sync,
+                    input.run_if(|| !nvf_assets::data::oblivion_game()),
+                    oblivion_levelup_input.run_if(nvf_assets::data::oblivion_game),
+                    draw_menu.run_if(|| !nvf_assets::data::oblivion_game()),
+                )
+                    .chain()
+                    .in_set(PlaySet::Ui)
+                    .after(chargen::ChargenSet),
+            );
     }
 }
 
 /// Open the menu when the game opens it, close it when the game closes it.
-fn sync(mut st: ResMut<LevelUpMenu>, script: Option<ResMut<ScriptState>>, sim: Option<ResMut<SimState>>, mut sounds: MessageWriter<UiSound>) {
+fn sync(
+    mut st: ResMut<LevelUpMenu>,
+    mut obl_lu: ResMut<OblivionLevelUpState>,
+    script: Option<ResMut<ScriptState>>,
+    sim: Option<ResMut<SimState>>,
+    mut sounds: MessageWriter<UiSound>,
+) {
     let (Some(mut script), Some(mut sim)) = (script, sim) else { return };
     let open = chargen::open_code(&script).is_some_and(draws);
     if st.open.is_some() == open {
@@ -211,6 +235,8 @@ fn sync(mut st: ResMut<LevelUpMenu>, script: Option<ResMut<ScriptState>>, sim: O
     st.answered = false;
     // Another menu's texts: nothing of them is measured yet.
     st.text_most = None;
+    obl_lu.chosen.clear();
+    obl_lu.revision = obl_lu.revision.wrapping_add(1);
     if !open {
         st.open = None;
         with_game(&mut script, &mut sim, |g| g.showoff.b5.levelup = Default::default());
@@ -598,6 +624,184 @@ fn or_none(s: &str) -> &str {
         "none"
     } else {
         s
+    }
+}
+
+#[derive(Resource, Default)]
+struct OblivionLevelUpAid {
+    loaded: bool,
+    pending: Vec<f32>,
+}
+
+fn oblivion_levelup_test_aid(
+    time: crate::pause::AidTime,
+    mut aid: ResMut<OblivionLevelUpAid>,
+    mut script: Option<ResMut<ScriptState>>,
+    mut next_state: Option<ResMut<NextState<crate::PlayState>>>,
+) {
+    if !aid.loaded {
+        aid.loaded = true;
+        if let Ok(raw) = std::env::var("NVF_PLAY_TEST_OBL_UI") {
+            for part in raw.split(',') {
+                let Some((t_str, screen)) = part.trim().split_once(':') else {
+                    continue;
+                };
+                if screen.trim().eq_ignore_ascii_case("levelup") {
+                    if let Ok(secs) = t_str.trim().parse::<f32>() {
+                        aid.pending.push(secs);
+                    }
+                }
+            }
+            aid.pending.sort_by(f32::total_cmp);
+        }
+    }
+    if aid.pending.is_empty() {
+        return;
+    }
+    let Some(now) = time.world_secs() else { return };
+    if now < aid.pending[0] {
+        return;
+    }
+    let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) else {
+        return;
+    };
+    aid.pending.remove(0);
+    if rt.game.menu != Some(menus::LEVEL_UP) {
+        rt.game.open_menu(menus::LEVEL_UP);
+    }
+    if let Some(ns) = next_state.as_deref_mut() {
+        ns.set(crate::PlayState::Menu);
+    }
+    info!("test aid NVF_PLAY_TEST_OBL_UI: opening 'levelup' at {:.2}s", now);
+}
+
+fn commit_oblivion_levelup(
+    obl_lu: &mut OblivionLevelUpState,
+    st: &mut LevelUpMenu,
+    script: Option<&mut ScriptState>,
+    sim: Option<&mut SimState>,
+    next_state: Option<&mut NextState<crate::PlayState>>,
+    sounds: &mut MessageWriter<UiSound>,
+) -> bool {
+    let Ok(chosen) = obl_lu.chosen.as_slice().try_into() else { return false };
+    let Some(rt) = script.and_then(|s| s.rt.as_mut()) else { return false };
+    let commit = |rt: &mut crate::script::Runtime| fnv_game::oblivion_systems::commit_sleep_level(&mut rt.game, chosen);
+    let accepted = match sim {
+        Some(sim) => crate::script::with_world(rt, sim, commit),
+        None => commit(rt),
+    };
+    if !accepted {
+        return false;
+    }
+    rt.game.close_menu();
+    obl_lu.chosen.clear();
+    obl_lu.revision = obl_lu.revision.wrapping_add(1);
+    st.answered = true;
+    st.open = None;
+    if let Some(ns) = next_state {
+        ns.set(crate::PlayState::Playing);
+    }
+    sounds.write(UiSound { menu: UiMenu::LevelUp, event: UiEvent::Accepted });
+    true
+}
+
+fn cancel_oblivion_levelup(
+    obl_lu: &mut OblivionLevelUpState,
+    st: &mut LevelUpMenu,
+    script: Option<&mut ScriptState>,
+    next_state: Option<&mut NextState<crate::PlayState>>,
+    sounds: &mut MessageWriter<UiSound>,
+) {
+    if let Some(rt) = script.and_then(|s| s.rt.as_mut()) {
+        if rt.game.menu == Some(menus::LEVEL_UP) {
+            rt.game.close_menu();
+        }
+    }
+    obl_lu.chosen.clear();
+    obl_lu.revision = obl_lu.revision.wrapping_add(1);
+    st.answered = true;
+    st.open = None;
+    if let Some(ns) = next_state {
+        ns.set(crate::PlayState::Playing);
+    }
+    sounds.write(UiSound { menu: UiMenu::LevelUp, event: UiEvent::Closed });
+}
+
+fn oblivion_levelup_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    console: Option<Res<crate::console::Console>>,
+    mut obl_lu: ResMut<OblivionLevelUpState>,
+    mut st: ResMut<LevelUpMenu>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<SimState>>),
+    mut next_state: Option<ResMut<NextState<crate::PlayState>>>,
+    mut sounds: MessageWriter<UiSound>,
+) {
+    if st.open.is_none() || st.answered || console.is_some_and(|c| c.open) {
+        return;
+    }
+    if keys.just_pressed(KeyCode::Escape) {
+        cancel_oblivion_levelup(
+            &mut obl_lu,
+            &mut st,
+            script.as_deref_mut(),
+            next_state.as_deref_mut(),
+            &mut sounds,
+        );
+        return;
+    }
+    if keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter]) {
+        let _ = commit_oblivion_levelup(
+            &mut obl_lu,
+            &mut st,
+            script.as_deref_mut(),
+            sim.as_deref_mut(),
+            next_state.as_deref_mut(),
+            &mut sounds,
+        );
+    }
+}
+
+fn on_oblivion_levelup_click(
+    click: On<PointerClick>,
+    btns: Query<&OblivionLevelUpBtn>,
+    mut obl_lu: ResMut<OblivionLevelUpState>,
+    mut st: ResMut<LevelUpMenu>,
+    (mut script, mut sim): (Option<ResMut<ScriptState>>, Option<ResMut<SimState>>),
+    mut next_state: Option<ResMut<NextState<crate::PlayState>>>,
+    mut sounds: MessageWriter<UiSound>,
+) {
+    let Ok(&btn) = btns.get(click.entity) else {
+        return;
+    };
+    match btn {
+        OblivionLevelUpBtn::Toggle(attr) => {
+            if let Some(pos) = obl_lu.chosen.iter().position(|&a| a == attr) {
+                obl_lu.chosen.remove(pos);
+            } else if obl_lu.chosen.len() < 3 {
+                obl_lu.chosen.push(attr);
+            }
+            obl_lu.revision = obl_lu.revision.wrapping_add(1);
+            sounds.write(UiSound { menu: UiMenu::LevelUp, event: UiEvent::Picked });
+        }
+        OblivionLevelUpBtn::Confirm => {
+            let _ = commit_oblivion_levelup(
+                &mut obl_lu,
+                &mut st,
+                script.as_deref_mut(),
+                sim.as_deref_mut(),
+                next_state.as_deref_mut(),
+                &mut sounds,
+            );
+        }
+        OblivionLevelUpBtn::Cancel => {
+            cancel_oblivion_levelup(
+                &mut obl_lu,
+                &mut st,
+                script.as_deref_mut(),
+                next_state.as_deref_mut(),
+                &mut sounds,
+            );
+        }
     }
 }
 

@@ -410,7 +410,13 @@ impl Plugin for MessageMenuPlugin {
         // (adding them twice is a no-op), an app without it (a test) gets none.
         app.init_resource::<MessagePanel>()
             .add_message::<bevy::input::mouse::MouseWheel>()
-            .add_systems(Update, (point, draw).chain().in_set(crate::PlaySet::Ui).in_set(DrawBox));
+            .add_systems(
+                Update,
+                (point, draw.run_if(|| !nvf_assets::data::oblivion_game()))
+                    .chain()
+                    .in_set(crate::PlaySet::Ui)
+                    .in_set(DrawBox),
+            );
     }
 }
 

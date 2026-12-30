@@ -141,6 +141,7 @@ pub(super) fn groups(scene: &Scene) -> Vec<Group> {
             base: s.base.clone(),
             count: s.count as usize,
             at: [s.x, s.y],
+            team: s.team,
         })
         .collect()
 }

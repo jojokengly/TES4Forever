@@ -8,10 +8,13 @@
 // hidden is lit. The main pass only drops a fragment this mask would give no sample
 // (#5823: a surface in the shape's plane passes the equality under its clear texels).
 
-// The share of a pixel's samples an alpha-tested fragment covers: 1 at the cutoff and
-// above, falling to 0 within a pixel outside it.
+// The share of a pixel's samples an alpha-tested fragment covers: for FNV (`+ 1.0`),
+// full coverage at the cutoff and above falling to 0 within a pixel outside it; for
+// `OBLIVION_FOLIAGE` (`+ 0.5`), symmetric half coverage at the cutoff so prepass
+// coverage and main-pass `SOFT_EDGES` agree identically.
 fn edge_share(alpha: f32, cutoff: f32) -> f32 {
-    return saturate((alpha - cutoff) / max(fwidth(alpha), 0.0001) + 1.0);
+    @if(OBLIVION_FOLIAGE) return saturate((alpha - cutoff) / max(fwidth(alpha), 0.0001) + 0.5);
+    @if(!OBLIVION_FOLIAGE) return saturate((alpha - cutoff) / max(fwidth(alpha), 0.0001) + 1.0);
 }
 
 // The samples, as a sample mask, of the pixel at `frag` that a fragment covering `share`

@@ -868,17 +868,31 @@ fn pose_groups(poses: Option<Res<ObjectPoses>>, script: Option<Res<crate::script
     if phys.animated.is_empty() {
         return;
     }
-    let anims = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game.anims);
-    phys.pose_animated(poses.as_deref(), |id| anims.and_then(|a| a.asked(FormId(id))).map(|(_, n)| n));
+    let game = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+    phys.pose_scripted_groups(poses.as_deref(), game);
 }
 
 impl PhysState {
     /// Pose every reference of [`PhysState::animated`] ([`group_pose`]): `asked` gives the
     /// last group a script asked of a reference.
     pub fn pose_animated<'a>(&mut self, poses: Option<&ObjectPoses>, asked: impl Fn(u32) -> Option<&'a str>) {
+        self.pose_groups_with(poses, |id, _| asked(id));
+    }
+
+    /// Pose every reference of [`PhysState::animated`] using the game's scripted animation
+    /// requests and TES4 reversible `Forward`/`Backward` group mapping ([`object_group_name`]).
+    pub fn pose_scripted_groups(&mut self, poses: Option<&ObjectPoses>, game: Option<&fnv_game::Game<'_>>) {
+        self.pose_groups_with(poses, |id, anim| {
+            let g = game?;
+            let (_, name) = g.anims.asked(FormId(id))?;
+            Some(object_group_name(g, FormId(id), name, |n| anim.sequence(n).is_some()))
+        });
+    }
+
+    fn pose_groups_with<'a>(&mut self, poses: Option<&ObjectPoses>, asked: impl Fn(u32, &fnv_collide::anim::ModelAnim) -> Option<&'a str>) {
         for (&id, g) in self.animated.iter_mut() {
             let drawn = poses.and_then(|p| p.playing.get(&id));
-            let (seq, time) = group_pose(&g.bodies.anim, drawn, asked(id));
+            let (seq, time) = group_pose(&g.bodies.anim, drawn, asked(id, &g.bodies.anim));
             let first = g.shown.is_none();
             if g.pose(&mut self.world, seq, time) && first {
                 let name = seq.and_then(|i| g.bodies.anim.sequences.get(i)).map_or("-", |s| s.name.as_str());
@@ -1033,6 +1047,17 @@ pub struct LoadCtx<'a> {
     pub sim: &'a SimState,
     /// The archives; without them only terrain and collision primitives load.
     pub data: Option<&'a GameData>,
+}
+
+/// TES4 actors have their own controllers, hit volumes and ragdolls. A
+/// RefChanged must not also install their model as a dropped object.
+fn created_actor(sim: &SimState, base: FormId) -> bool {
+    let original = if sim.forms.is_tes4 {
+        sim.world.temporary_scene_base(base).map_or(base, |alias| alias.original)
+    } else {
+        base
+    };
+    fnv_game::ai::is_actor_base(sim.forms, original)
 }
 
 /// Whether a placed reference is in the world now: not deleted in the plugins, and
@@ -1356,6 +1381,11 @@ impl PhysState {
         let Some(data) = data else { return Arc::default() };
         let _ = self.models.objects(data, path, &mut LoadTimes::default());
         self.models.triggers(path).unwrap_or_default()
+    }
+
+    pub fn model_objects_now(&self, data: Option<&GameData>, path: &str) -> Arc<Vec<fnv_collide::CollisionObject>> {
+        let Some(data) = data else { return Arc::default() };
+        self.models.objects(data, path, &mut LoadTimes::default()).unwrap_or_default()
     }
 
     pub fn has_collision(&self, form_id: u32) -> bool {
@@ -1869,7 +1899,12 @@ impl PhysState {
             _ => Default::default(),
         };
         let models = refs.iter().filter_map(|r| self.destruction_models.get(r).map(|m| (*r, m.clone()))).collect();
-        Job { cell, refs, land, lands, surface: crate::smooth_terrain::spec(), poses: Vec::new(), scales: Vec::new(), models }
+        let surface = if nvf_assets::data::oblivion_game() && record.is_some_and(|c| c.land_of_parent) {
+            fnv_world::land_surface::SurfaceSpec::Stored
+        } else {
+            crate::smooth_terrain::spec()
+        };
+        Job { cell, refs, land, lands, surface, poses: Vec::new(), scales: Vec::new(), models }
     }
 
     fn source(&self, ctx: &LoadCtx) -> Source {
@@ -1931,6 +1966,9 @@ impl PhysState {
             let record = ws.and_then(|w| w.grid.get(&(x, y))).and_then(|id| d.index.cells.get(id));
             let surface = record.and_then(|c| c.water_surface(ws.and_then(|w| w.default_water_height)));
             self.world.set_water(water_area(cell), surface);
+        } else if let (PhysCell::Interior(id), true) = (cell, nvf_assets::data::oblivion_game()) {
+            let surface = d.index.cells.get(&id).and_then(crate::oblivion_water::surface);
+            self.world.set_water(WaterArea::Interior, surface.map(|(height, _)| height));
         }
         if let Some(t) = terrain {
             self.world.insert_terrain(t);
@@ -2330,6 +2368,12 @@ impl PhysState {
     /// ragdoll.
     fn rebuild_moved(&mut self, ctx: &LoadCtx, id: u32, dist: f32) {
         self.repose_pending.remove(&id);
+        if FormId(id).is_dynamic() && ctx.sim.forms.is_tes4
+            && ctx.sim.world.peek(FormId(id)).is_some_and(|s| created_actor(ctx.sim, s.base))
+        {
+            self.sync_created(ctx, id, false);
+            return;
+        }
         // Turning them solid reports whether any were off; they are removed next anyway.
         let off = self.world.set_ref_keyframed_solid(id, true) > 0;
         self.world.remove_ref(id);
@@ -2405,8 +2449,25 @@ impl PhysState {
     /// A created reference (dropped item): collision while it is present and the physics
     /// cell containing it is loaded, none otherwise; tracked in that cell so it unloads
     /// with it.
+    /// TES4 actors have their own controllers, hit volumes and ragdolls. A
+    /// RefChanged must not also install their model as a dropped object.
     fn sync_created(&mut self, ctx: &LoadCtx, id: u32, broken: bool) {
-        let s = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s));
+        let s = ctx.sim.world.peek(FormId(id));
+        let actor = ctx.sim.forms.is_tes4 && s.is_some_and(|s| {
+            let original = ctx.sim.world.temporary_scene_base(s.base).map_or(s.base, |alias| alias.original);
+            fnv_game::ai::is_actor_base(ctx.sim.forms, original)
+        });
+        if actor && s.is_some_and(|s| s.deleted()) {
+            self.remove_npc(id);
+            self.left.remove(&id);
+            self.world.remove_actor_volume(id);
+            self.world.remove_ragdoll(id);
+        }
+        if actor && !self.created.contains_key(&id) {
+            self.move_created(id, None);
+            return;
+        }
+        let s = s.filter(|s| !actor && dropped::present(s));
         let cell = s.and_then(|s| dropped::phys_cell(ctx.d.index, self.worldspace, self.space, s)).filter(|c| self.cells.contains_key(c));
         match cell {
             None => {
@@ -2482,6 +2543,9 @@ impl PhysState {
     /// several dynamic bodies falls as one ([`one_dynamic_body`]).
     pub fn add_created(&mut self, ctx: &LoadCtx, id: u32) -> bool {
         let Some(s) = ctx.sim.world.peek(FormId(id)).filter(|s| dropped::present(s)) else { return false };
+        if ctx.sim.forms.is_tes4 && created_actor(ctx.sim, s.base) {
+            return false;
+        }
         let counts = &mut self.stats.counts;
         // An ash or goo pile stays where it is made: no body, no collision (#5909).
         if dropped::is_static_pile(ctx.sim.forms.get(s.base).as_deref().and_then(|b| b.edid.as_deref())) {

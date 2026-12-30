@@ -374,7 +374,7 @@ pub enum SettingsFocus {
 /// The rail's lines: Changed, every tab of `layout`, Defaults, Back.
 pub fn rail(layout: &ResolvedLayout) -> Vec<RailItem> {
     let mut out = vec![RailItem::Changed];
-    out.extend(layout.tab_names().into_iter().map(RailItem::Tab));
+    out.extend(layout.tab_names().into_iter().filter(|t| !crate::oblivion_options_filter::hide_shared_tab(t)).map(RailItem::Tab));
     out.extend([RailItem::Defaults, RailItem::Back]);
     out
 }
@@ -427,6 +427,9 @@ impl Visibility {
 
     /// Whether registered row `i` (`s`) is shown.
     pub fn shows(&self, i: usize, s: &Setting) -> bool {
+        if crate::oblivion_options_filter::hide_shared_setting(s.key) {
+            return false;
+        }
         if self.hidden.iter().any(|(h, _)| *h == i) {
             return false;
         }
@@ -440,7 +443,7 @@ impl Visibility {
     fn shows_item(&self, list: &[Setting], item: LayoutItem) -> bool {
         match item {
             LayoutItem::Setting(i) => list.get(i).is_some_and(|s| self.shows(i, s)),
-            LayoutItem::Control(name) => ControlRow::of_table(name, self.device).is_some(),
+            LayoutItem::Control(name) => !crate::oblivion_options_filter::hide_shared_control(name) && ControlRow::of_table(name, self.device).is_some(),
         }
     }
 }
@@ -450,7 +453,7 @@ impl Visibility {
 /// shown or has none.
 pub fn parent_of(list: &[Setting], i: usize, vis: &Visibility) -> Option<RowId> {
     let s = list.get(i)?;
-    if vis.shows(i, s) {
+    if crate::oblivion_options_filter::hide_shared_setting(s.key) || vis.shows(i, s) {
         return None;
     }
     if let Some((_, parent)) = vis.hidden.iter().find(|(h, p)| *h == i && *p != i) {
@@ -575,6 +578,7 @@ pub struct Found {
 /// ([`listing`]).
 pub fn project(layout: &ResolvedLayout, list: &[Setting], scope: SettingsScope, vis: &Visibility, found: &Found, folding: &Folding) -> Vec<ViewEntry> {
     let tab = match scope {
+        SettingsScope::Tab(tab) if crate::oblivion_options_filter::hide_shared_tab(tab) => return Vec::new(),
         SettingsScope::Tab(tab) => tab,
         SettingsScope::Search => return listing_folded(layout, &shown_rows(layout, list, &found.search, vis), |p| folding.crumb_open(p)),
         SettingsScope::Changed => return listing_folded(layout, &shown_rows(layout, list, &found.changed, vis), |p| folding.crumb_open(p)),
@@ -843,6 +847,7 @@ pub fn normalize(layout: &ResolvedLayout, list: &[Setting], scope: SettingsScope
     let entries = project(layout, list, scope, vis, found, folding);
     let stand_in = selected.and_then(|id| match id {
         RowId::Setting(i) => parent_of(list, i, vis),
+        RowId::Control(c) if crate::oblivion_options_filter::hide_shared_control_row(c) => None,
         RowId::Control(ControlRow::Binding(c, _)) => Some(RowId::Control(ControlRow::Binding(c, vis.device))),
         RowId::Control(ControlRow::Sensitivity(_)) => Some(RowId::Control(ControlRow::Sensitivity(vis.device))),
         RowId::Control(ControlRow::Vertical(_)) => Some(RowId::Control(ControlRow::Vertical(vis.device))),
@@ -1018,13 +1023,10 @@ pub fn search(layout: &ResolvedLayout, list: &[Setting], query: &str, control_wo
     let terms = search_terms(query);
     catalogue(layout)
         .into_iter()
-        .filter(|id| {
-            terms.is_empty()
-                || match id {
-                    RowId::Setting(i) => list.get(*i).is_some_and(|s| matches(&setting_haystack(s), &terms)),
-                    RowId::Control(c) => matches(&control_words(*c).to_lowercase(), &terms),
-                    RowId::Heading(_) | RowId::Group | RowId::Package(_) => false,
-                }
+        .filter(|id| match id {
+            RowId::Setting(i) => list.get(*i).is_some_and(|s| !crate::oblivion_options_filter::hide_shared_setting(s.key) && (terms.is_empty() || matches(&setting_haystack(s), &terms))),
+            RowId::Control(c) => !crate::oblivion_options_filter::hide_shared_control_row(*c) && (terms.is_empty() || matches(&control_words(*c).to_lowercase(), &terms)),
+            RowId::Heading(_) | RowId::Group | RowId::Package(_) => false,
         })
         .collect()
 }

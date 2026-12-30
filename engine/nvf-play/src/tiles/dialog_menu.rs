@@ -487,7 +487,7 @@ impl Written {
     /// Warn of a reason the menu stays hand-built, once in the run ([`Written::warned`]).
     fn warn(&mut self, status: &Tiled) {
         if let Tiled::No(reason) = status {
-            if self.warned.insert(reason.clone()) {
+            if self.warned.insert(reason.clone()) && !nvf_assets::data::oblivion_game() {
                 warn!("{DIALOG_MENU} drawn by hand: {reason}");
             }
         }

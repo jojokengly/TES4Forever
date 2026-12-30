@@ -6103,6 +6103,7 @@ dependencies = [
  "fnv-nif",
  "fnv-phys",
  "fnv-save",
+ "fnv-save-convert",
  "fnv-script",
  "fnv-sim",
  "fnv-ui",

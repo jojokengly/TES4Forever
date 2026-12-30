@@ -125,6 +125,7 @@ pub(super) fn scenes(selection: &str) -> Vec<Scene> {
                     key(650.0, -1250.0, 620.0, 333.0, -19.0, 6.0),
                 ],
                 battle: None,
+                physics: None,
             }
         })
         .collect()

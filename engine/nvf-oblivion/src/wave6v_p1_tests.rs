@@ -692,6 +692,7 @@ fn playing_ancestor_and_event_bound_flip_instances_match_frequency_and_direct_tr
         free: Vec::new(),
         free_visibility: Vec::new(),
         lights: Vec::new(),
+        head_track: None,
     };
 
     // Entity A: child of parent carrying `Playing::new("Open", start=0, stop=2, freq=2, CLAMP)`.

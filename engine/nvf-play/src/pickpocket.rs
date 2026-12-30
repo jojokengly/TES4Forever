@@ -227,6 +227,21 @@ fn results(mut done: MessageReader<Pickpocketed>, mut sim: ResMut<SimState>, mut
         if let Some(item) = p.caught {
             stats.caught += 1;
             let turned = crate::script::with_world(rt, &mut sim, |rt| rt.game.pickpocket_caught(victim));
+            if rt.game.is_oblivion()
+                && !rt.game.is_dead(victim)
+                && !rt.game.extra.get(&victim).is_some_and(|e| e.ignore_crime)
+            {
+                let item_value = sim.forms.item(item).and_then(|i| i.value).unwrap_or(0).max(0);
+                crate::script::with_world(rt, &mut sim, |rt| {
+                    fnv_game::oblivion_systems::report_player_incident(
+                        &mut rt.game,
+                        fnv_game::oblivion_systems::CrimeKind::Pickpocket,
+                        item_value,
+                        Some(victim),
+                        &[victim],
+                    )
+                });
+            }
             info!("pickpocket: caught by {name} {victim} with {}{}", item_name(&sim, item), if turned { ": it turns on the player" } else { "" });
             if let Some(h) = hud.as_deref_mut() {
                 h.show(trf("{name} caught you", &[("name", &name)]));

@@ -30,7 +30,7 @@ import bevy_pbr::{
 @if(!BINDLESS) import bevy_pbr::render::pbr_bindings;
 import nvf_assets::terrain_sampling::{TerrainFootprint, TerrainTaps, terrain_hex3, terrain_sample_diffuse, terrain_sample_normal, terrain_normal_tap, terrain_unit_normal, terrain_world_normal, terrain_world_uv};
 
-// The fragment's footprint: its texture coordinate from where it is (u = game x / repeat,
+// The fragment's planar footprint: its texture coordinate from where it is (u = game x / repeat,
 // v = game y / repeat, as the meshes carry it) through the material's coordinate transform,
 // and that coordinate's change across a view pixel, scaled by the view's mip bias (set by
 // the upscalers; a gradient read takes no bias of its own). Call it where every fragment of

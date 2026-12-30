@@ -308,7 +308,12 @@ impl Plugin for CreatorPlugin {
         };
         app.init_resource::<CreatorMenu>()
             .insert_resource(CreatorAid(aid))
-            .add_systems(Update, (sync, input, write_look, camera, draw).chain().in_set(PlaySet::Ui))
+            .add_systems(
+                Update,
+                (sync, input, write_look, camera, draw.run_if(|| !nvf_assets::data::oblivion_game()))
+                    .chain()
+                    .in_set(PlaySet::Ui),
+            )
             .add_systems(Startup, say_data);
     }
 }
@@ -352,7 +357,10 @@ fn sync(
     tweaks: Option<Res<crate::tweaks::TweakSettings>>,
     world: Option<Res<crate::PlayWorld>>,
 ) {
-    let open = script.as_deref().and_then(crate::chargen::open_code) == Some(menus::RACE) && data.is_some();
+    // TES4 renders its own race panel and owns the confirmation callback.
+    let open = !nvf_assets::data::oblivion_game()
+        && script.as_deref().and_then(crate::chargen::open_code) == Some(menus::RACE)
+        && data.is_some();
     if open == st.model.is_some() {
         return;
     }
@@ -1192,7 +1200,10 @@ fn write_look(mut st: ResMut<CreatorMenu>, mut script: Option<ResMut<ScriptState
 /// pointer closely and a tab's new framing still glides].
 fn camera(mut st: ResMut<CreatorMenu>, real: Res<Time<Real>>, mut control: ResMut<crate::control::PlayerControl>) {
     let Some(m) = st.model.as_mut() else { return };
-    let want = m.camera();
+    let mut want = m.camera();
+    if nvf_assets::data::oblivion_game() {
+        want.shift = want.distance * 0.39;
+    }
     let k = 1.0 - (-real.delta_secs() / 0.1).exp();
     let now = control.portrait.unwrap_or(want);
     let mix = |a: f32, b: f32| a + (b - a) * k;

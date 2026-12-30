@@ -54,6 +54,7 @@ pub fn ours(name: &str) -> bool {
     let listed = nvf_dlss_files::RELEASE_DLLS.iter().map(|(f, _)| *f).chain(nvf_dlss_files::FILES).chain(nvf_dlss_files::FG_FILES).any(|f| f.eq_ignore_ascii_case(&n));
     listed
         || n == "nvforever.exe"
+        || n == "tes4forever.exe"
         || n == "nvf-viewer.exe"
         || n.starts_with("nvngx_")
         || n.eq_ignore_ascii_case(nvf_dlss_files::ffx::LOADER_NAME)

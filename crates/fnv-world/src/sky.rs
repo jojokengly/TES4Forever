@@ -831,8 +831,12 @@ pub struct Water {
     pub noise_texture: Option<String>,
     /// ANAM opacity (0-255).
     pub opacity: u8,
+    /// FNAM bit 0 "Causes Damage" [documented: TES4 WATR FNAM].
+    pub causes_damage: bool,
     /// FNAM bit 1 "Reflective" [documented].
     pub reflective: bool,
+    /// TES4 WATR DATA damage per second (2-byte or 102-byte layout).
+    pub damage_per_sec: u16,
     pub shallow: [u8; 3],
     pub deep: [u8; 3],
     pub reflection: [u8; 3],
@@ -866,7 +870,9 @@ pub fn water(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Water> {
         edid: f.string(b"EDID"),
         noise_texture: f.string(b"NNAM").filter(|s| !s.is_empty()),
         opacity: f.get(b"ANAM").and_then(|v| v.as_u64()).unwrap_or(255) as u8,
+        causes_damage: f.get(b"FNAM").and_then(|v| num(&v, "value")).is_some_and(|v| (v as u64) & 1 != 0),
         reflective: f.get(b"FNAM").and_then(|v| num(&v, "value")).is_some_and(|v| (v as u64) & 2 != 0),
+        damage_per_sec: 0,
         ..Default::default()
     };
     if let Some(d) = f.get(b"DNAM") {
@@ -956,8 +962,15 @@ fn tes4_above_fog(fog_near: f32, fog_far: f32) -> (f32, f32) {
 /// Populate `w` from a TES4 (Oblivion) `WATR` `DATA` subrecord (102, 86, 62, 42, or 2 bytes).
 /// Short 2-byte records only hold lava damage and leave colors at their defaults.
 fn apply_tes4_water_data(w: &mut Water, data: &[u8]) {
+    if data.len() == 2 {
+        w.damage_per_sec = u16::from_le_bytes([data[0], data[1]]);
+        return;
+    }
     if data.len() < 42 {
         return;
+    }
+    if data.len() >= 102 {
+        w.damage_per_sec = u16::from_le_bytes([data[100], data[101]]);
     }
     let wind_velocity = read_f32_le(data, 0);
     let wind_direction = read_f32_le(data, 4);

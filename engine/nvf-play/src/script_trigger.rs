@@ -378,9 +378,14 @@ fn actors_into(rt: &mut Runtime, phys: &PhysState, player: Capsule, scratch: &mu
     scratch.ids.clear();
     scratch.here.clear();
     let placed = rt.game.world.placed;
+    let tes4 = rt.game.is_oblivion();
+    let forms = rt.game.world.forms;
+    let placed_actor = |r: &FormId| {
+        placed.get(*r).is_some_and(|p| is_actor(&p.sig) || (tes4 && fnv_game::ai::is_actor_base(forms, p.base)))
+    };
     for c in &rt.game.loaded_cells {
         let list = rt.triggers.actors_by_cell.entry(*c).or_insert_with(|| {
-            placed.by_cell.get(c).map_or_else(Vec::new, |v| v.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))).collect())
+            placed.by_cell.get(c).map_or_else(Vec::new, |v| v.iter().copied().filter(placed_actor).collect())
         });
         scratch.ids.extend(list.iter().copied());
     }
@@ -391,17 +396,33 @@ fn actors_into(rt: &mut Runtime, phys: &PhysState, player: Capsule, scratch: &mu
     for &c in &g.loaded_cells {
         g.world.changed_in_cell(c, &mut scratch.here);
     }
-    scratch.ids.extend(scratch.here.iter().copied().filter(|r| placed.get(*r).is_some_and(|p| is_actor(&p.sig))));
+    scratch.ids.extend(scratch.here.iter().copied().filter(|&r| {
+        placed_actor(&r)
+            || (tes4
+                && r.is_dynamic()
+                && !g.is_coop_actor(r)
+                && g.world.peek(r).is_some_and(|s| fnv_game::ai::is_actor_base(g.world.forms, s.base)))
+    }));
     let npc = CharacterParams::default();
     scratch.who.push((FormId::PLAYER_REF, player));
     for &r in &scratch.ids {
-        if !g.present(r) || g.extra.get(&r).is_some_and(|e| e.dead) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
+        if (tes4 && r == FormId::PLAYER_REF) || !g.present(r) || g.is_dead(r) || !g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c)) {
             continue;
         }
-        let Some(p) = placed.get(r) else { continue };
+        let body = phys.npcs.get(&r.0).map(|b| &b.ch);
+        if let Some(ch) = body.filter(|_| tes4) {
+            scratch.who.push((r, Capsule { feet: ch.feet, radius: ch.params.radius, height: ch.params.height }));
+            continue;
+        }
         // The live feet of its physics body, as the player's capsule; else its state's
         // position. Sized by its scale now, SetScale's included (#1091).
-        let feet = phys.npcs.get(&r.0).map(|b| b.ch.feet).unwrap_or_else(|| g.world.peek(r).map_or(p.pos, |s| s.pos));
+        let Some(feet) = body
+            .map(|ch| ch.feet)
+            .or_else(|| g.world.peek(r).map(|s| s.pos))
+            .or_else(|| placed.get(r).map(|p| p.pos))
+        else {
+            continue;
+        };
         let k = (fnv_game::functions::scale_of(g, r) as f32).max(0.0);
         scratch.who.push((r, Capsule { feet, radius: npc.radius * k, height: npc.height * k }));
     }
@@ -781,12 +802,34 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
                 // got no OnTriggerEnter.
                 Lookup::Model(path, pos, rot, scale, at) => {
                     let objects = phys.model_triggers_now(assets, &path);
-                    let s = model_shapes(&objects, pos, rot, scale);
+                    let mut s = model_shapes(&objects, pos, rot, scale);
+                    // TES4 Oblivion pressure plates attach `Begin OnTrigger*` scripts to solid-collider
+                    // NIFs without a `bhkSimpleShapePhantom`; synthesize a thin sensor box (+10u Z).
+                    if s.is_empty() && rt.game.is_oblivion() {
+                        let solid = phys.model_objects_now(assets, &path);
+                        s = model_shapes(&solid, pos, rot, scale)
+                            .into_iter()
+                            .map(|mut sh| {
+                                if let TriggerKind::Box { half_extents } = &mut sh.kind {
+                                    half_extents[2] = (half_extents[2] + 5.0).max(8.0);
+                                    sh.pos[2] += 5.0;
+                                }
+                                sh
+                            })
+                            .collect();
+                    }
                     if !s.is_empty() {
                         bevy::log::info!("script: trigger {} has {} trigger volume(s) in its model", rt.game.data.name(r), s.len());
                     }
                     rt.triggers.from_model.insert(r);
-                    let gas: Vec<_> = objects.iter().filter(|o| o.layer == fnv_phys::layers::GAS_TRAP).cloned().collect();
+                    let gas: Vec<_> = objects
+                        .iter()
+                        .filter(|o| {
+                            o.layer == fnv_phys::layers::GAS_TRAP
+                                || (rt.game.is_oblivion() && o.layer == fnv_phys::layers::CLOUD_TRAP)
+                        })
+                        .cloned()
+                        .collect();
                     let gas = model_shapes(&gas, pos, rot, scale);
                     if !gas.is_empty() {
                         bevy::log::info!("script: {} has {} gas volume(s) in its model", rt.game.data.name(r), gas.len());
@@ -934,11 +977,28 @@ pub fn update(rt: &mut Runtime, play: &PlayWorld, phys: &PhysState, assets: Opti
     // The runs for the second and later actors inside one trigger come 0 s after its
     // first (`Game::trigger_again`, issue #2455).
     let mut ran = BTreeSet::new();
+    let is_obl = g.is_oblivion();
+    let active = |g: &fnv_game::Game, t, a| {
+        g.present(t) && !g.is_dead(a) && (a == FormId::PLAYER_REF || g.present(a))
+    };
     for &(t, a) in &inside {
+        if is_obl && !active(g, t, a) {
+            continue;
+        }
         if !ran.insert(t) {
             g.trigger_again(t);
         }
         g.ref_event(t, event::ON_TRIGGER, Some(Value::Ref(a.0)), Some(a));
+        if is_obl {
+            // [hypothesis] In TES4 Oblivion block 0x001B is `OnTriggerMob`, run while a living
+            // actor overlaps the trigger, never on leaving; `OnTriggerActor` (0x001A) likewise.
+            for block in [event::ON_TRIGGER_ENTER, event::ON_TRIGGER_LEAVE] {
+                if !active(g, t, a) {
+                    break;
+                }
+                g.ref_event(t, block, Some(Value::Ref(a.0)), Some(a));
+            }
+        }
     }
     let mut away = BTreeSet::new();
     // The players whose Leave has run this frame, so that two leaving together leave once.

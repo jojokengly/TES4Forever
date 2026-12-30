@@ -280,7 +280,7 @@ impl Plugin for MenuPlugin {
                     sync_jip_barter_overrides,
                     (sync_script_item_filter_steps, quantity_keys, menu_keys, menu_mouse, quantity_mouse, apply_input.in_set(MenuCommands)).chain().run_if(menu_open),
                     publish_jip_menus,
-                    draw,
+                    draw.run_if(|| !nvf_assets::data::oblivion_game()),
                 )
                     .chain()
                     .in_set(PlaySet::Ui)
@@ -1836,6 +1836,11 @@ fn apply_input(
             let a = apply_in_play(m, &mut sim, script.as_deref_mut(), cmd);
             if let Some((w, prev)) = stashed {
                 crate::combat::unstash_magazine(&mut sim.world, w, prev);
+            }
+            if let (Mode::Container(c), Some(rt)) = (m.mode, script.as_mut().and_then(|s| s.rt.as_mut())) {
+                if a.changed && rt.game.is_oblivion() {
+                    crate::script::with_world(rt, &mut sim, |rt| rt.container_transferred(c, &a));
+                }
             }
             if let (Some(ammo), Some(c)) = (a.load_ammo, combat.as_deref_mut()) {
                 let keep = tweaks.as_deref().is_some_and(|t| t.keep_chosen_ammo);

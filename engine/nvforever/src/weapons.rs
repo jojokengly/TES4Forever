@@ -29,6 +29,263 @@ pub enum WeaponMode {
 /// `Bip01 R Hand`].
 pub const WEAPON_NODE: &str = "Weapon";
 
+/// Oblivion left-hand shield attachment bone (`Bip01 L Forearm`).
+/// [observed: `Oblivion - Meshes.bsa` / `obl-w7-asset-manifest.md`]
+pub const SHIELD_BONE: &str = "Bip01 L Forearm";
+
+/// Alternate dedicated shield helper bone checked before [`SHIELD_BONE`].
+pub const SHIELD_ALT_BONE: &str = "Shield";
+
+// The Iron Shield Prn names the twist bone. Its face is on local -Y,
+// while the rear strap reaches +Y. BlockIdle already raises the forearm.
+const SHIELD_BLOCK_TRANSLATION: Vec3 = Vec3::new(0.0, -0.6, 0.0);
+const SHIELD_BLOCK_EULER_XYZ: (f32, f32, f32) = (0.0, 0.11, 0.0);
+
+pub fn oblivion_shield_bone(skel: &PreparedSkeleton) -> Option<(usize, &'static str)> {
+    [SHIELD_ALT_BONE, "Bip01 L ForearmTwist", SHIELD_BONE]
+        .into_iter()
+        .find_map(|name| skel.by_name.get(name).map(|&idx| (idx, name)))
+}
+
+pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
+    nvf_oblivion::combat_render::oblivion_1p_shield_rest_transform(base)
+}
+
+/// Computes the local transform for an Oblivion shield shape given its rest `base`
+/// transform and whether the actor is actively blocking.
+pub fn oblivion_shield_transform(base: Transform, blocking: bool) -> Transform {
+    if !blocking {
+        return base;
+    }
+    let guard_rot = Quat::from_euler(
+        EulerRot::XYZ,
+        SHIELD_BLOCK_EULER_XYZ.0,
+        SHIELD_BLOCK_EULER_XYZ.1,
+        SHIELD_BLOCK_EULER_XYZ.2,
+    );
+    Transform {
+        translation: base.translation + SHIELD_BLOCK_TRANSLATION,
+        rotation: base.rotation * guard_rot,
+        scale: base.scale,
+    }
+}
+
+/// Resolved Oblivion weapon/quiver mount bones for drawn vs. sheathed state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OblivionSheatheMount {
+    pub bone_index: Option<usize>,
+    pub bone_name: &'static str,
+    pub quiver_bone_index: Option<usize>,
+    pub drawn: bool,
+}
+
+/// Resolves the active Oblivion attachment bone for `kind` in either drawn
+/// (`Weapon` / `Bip01 R Hand`) or sheathed (`WeaponHip`, `WeaponBack`, plus
+/// optional `Quiver` for bows) state.
+pub fn oblivion_sheathe_mount(
+    skel: &PreparedSkeleton,
+    kind: fnv_combat::oblivion::OblivionWeaponKind,
+    drawn: bool,
+) -> OblivionSheatheMount {
+    let plan = fnv_combat::oblivion::sheathe_plan(kind);
+    let (_, quiver_bone_index, sheathed_name) = oblivion_sheathe_bones(skel, kind);
+    if drawn {
+        let primary = plan.drawn_bone;
+        let (bone_index, bone_name) = if let Some(&idx) = skel.by_name.get(primary.bone_name()) {
+            (Some(idx), primary.bone_name())
+        } else {
+            (
+                skel.by_name.get(primary.fallback_bone_name()).copied(),
+                primary.fallback_bone_name(),
+            )
+        };
+        OblivionSheatheMount { bone_index, bone_name, quiver_bone_index, drawn: true }
+    } else {
+        let (bone_index, _, _) = oblivion_sheathe_bones(skel, kind);
+        OblivionSheatheMount {
+            bone_index,
+            bone_name: sheathed_name,
+            quiver_bone_index,
+            drawn: false,
+        }
+    }
+}
+
+/// Reparents `weapon_entity` onto the resolved Oblivion drawn or sheathed skeleton
+/// bone (`Weapon`, `WeaponHip`, `WeaponBack`). Returns the chosen bone name, or
+/// `None` when `!nvf_assets::data::oblivion_game()` or no bone is present.
+pub fn sync_oblivion_weapon_sheathe(
+    commands: &mut Commands,
+    weapon_entity: Entity,
+    nodes: &[Entity],
+    skel: &PreparedSkeleton,
+    kind: fnv_combat::oblivion::OblivionWeaponKind,
+    drawn: bool,
+) -> Option<&'static str> {
+    if !nvf_assets::data::oblivion_game() {
+        return None;
+    }
+    let mount = oblivion_sheathe_mount(skel, kind, drawn);
+    let bone_index = mount.bone_index?;
+    let parent = *nodes.get(bone_index)?;
+    commands.entity(parent).add_child(weapon_entity);
+    Some(mount.bone_name)
+}
+
+pub use nvf_oblivion::world::OblivionWeaponMount;
+
+/// Oblivion sheathing node selection for `kind` on `skel`, preferring real Oblivion
+/// helper bones (`SideWeapon`/`BackWeapon`, then `WeaponHip`/`WeaponBack`, plus `Quiver`)
+/// and falling back cleanly when absent. Strictly for Oblivion (`nvf_assets::data::oblivion_game()`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn oblivion_sheathe_bones(
+    skel: &PreparedSkeleton,
+    kind: fnv_combat::oblivion::OblivionWeaponKind,
+) -> (Option<usize>, Option<usize>, &'static str) {
+    let plan = fnv_combat::oblivion::sheathe_plan(kind);
+    let resolve = |node: fnv_combat::oblivion::SheatheNode| -> (Option<usize>, &'static str) {
+        if let Some(alias) = nvf_oblivion::world::oblivion_sheathe_bone_alias(node.bone_name()) {
+            if let Some(&idx) = skel.by_name.get(alias) {
+                return (Some(idx), alias);
+            }
+        }
+        if let Some(&idx) = skel.by_name.get(node.bone_name()) {
+            return (Some(idx), node.bone_name());
+        }
+        (skel.by_name.get(node.fallback_bone_name()).copied(), node.fallback_bone_name())
+    };
+    let (primary, chosen_name) = resolve(plan.primary_holster);
+    let secondary = plan.secondary_holster.and_then(|n| resolve(n).0);
+    (primary, secondary, chosen_name)
+}
+
+/// Maps an NVF stance prefix to an Oblivion weapon kind for manifest-verified `.kf`
+/// path lookup.
+pub const fn oblivion_weapon_kind_for_prefix(prefix: &str) -> Option<fnv_combat::oblivion::OblivionWeaponKind> {
+    match prefix.as_bytes() {
+        b"1hm" => Some(fnv_combat::oblivion::OblivionWeaponKind::Blade1H),
+        b"2hm" => Some(fnv_combat::oblivion::OblivionWeaponKind::Blade2H),
+        b"h2h" => Some(fnv_combat::oblivion::OblivionWeaponKind::HandToHand),
+        b"bow" | b"2hr" => Some(fnv_combat::oblivion::OblivionWeaponKind::Bow),
+        b"staff" => Some(fnv_combat::oblivion::OblivionWeaponKind::Staff),
+        _ => None,
+    }
+}
+
+/// Whether equipping `kind` automatically unequips a left-hand shield in Oblivion
+/// (`Blade2H`, `Blunt2H`, `Bow`, `Staff`).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const fn oblivion_auto_unequips_shield(kind: fnv_combat::oblivion::OblivionWeaponKind) -> bool {
+    fnv_combat::oblivion::sheathe_plan(kind).auto_unequip_shield
+}
+
+/// Left-hand shield attachment state for Oblivion actors (attached to
+/// [`SHIELD_ALT_BONE`] = `Shield`, falling back to [`SHIELD_BONE`] = `Bip01 L Forearm`).
+#[derive(Component, Clone, Debug)]
+#[allow(dead_code)]
+pub struct ShieldHold {
+    pub shield: fnv_sim::FormId,
+    pub bone_index: usize,
+    pub heavy: bool,
+    pub blocking: bool,
+    pub is_first_person: bool,
+    pub shapes: Vec<Entity>,
+    pub base_transforms: Vec<Transform>,
+}
+
+/// Attaches a shield model's shapes to [`SHIELD_ALT_BONE`] (`Shield`) or fallback
+/// [`SHIELD_BONE`] (`Bip01 L Forearm`) when `nvf_assets::data::oblivion_game()` is
+/// true and the weapon allows active shield rendering (`Blade1H` / `Blunt1H`; per `GAP-01`,
+/// 2H/Bow/Staff/Unarmed visually hide the shield while keeping its constant-effect enchant).
+pub fn attach_oblivion_shield(
+    commands: &mut Commands,
+    nodes: &[Entity],
+    skel: &PreparedSkeleton,
+    part: &PreparedPart,
+    shield: fnv_sim::FormId,
+    heavy: bool,
+    equipped_weapon: fnv_combat::oblivion::OblivionWeaponKind,
+) -> Option<ShieldHold> {
+    if !nvf_assets::data::oblivion_game()
+        || !fnv_combat::oblivion::shield_contributes_ar_and_block(equipped_weapon)
+    {
+        return None;
+    }
+    let (bone_index, _) = oblivion_shield_bone(skel)?;
+    let parent = *nodes.get(bone_index)?;
+    let mut shapes = Vec::new();
+    let mut base_transforms = Vec::new();
+    for s in part.shapes.iter().filter(|s| !s.cap) {
+        let tr = Transform::from_matrix(Mat4::from(part.root * s.transform));
+        let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), tr)).id();
+        commands.entity(parent).add_child(e);
+        shapes.push(e);
+        base_transforms.push(tr);
+    }
+    Some(ShieldHold {
+        shield,
+        bone_index,
+        heavy,
+        blocking: false,
+        is_first_person: false,
+        shapes,
+        base_transforms,
+    })
+}
+
+/// Updates an attached Oblivion shield's raised-block pose from `blocking`, deriving
+/// each shape's transform from its rest `base_transforms` so repeated toggles never
+/// accumulate floating-point drift.
+pub fn set_oblivion_shield_blocking(
+    hold: &mut ShieldHold,
+    blocking: bool,
+    transforms: &mut Query<&mut Transform>,
+) {
+    if hold.blocking == blocking {
+        return;
+    }
+    hold.blocking = blocking;
+    for (&entity, &base) in hold.shapes.iter().zip(hold.base_transforms.iter()) {
+        if let Ok(mut tr) = transforms.get_mut(entity) {
+            *tr = if hold.is_first_person {
+                nvf_oblivion::combat_render::oblivion_1p_shield_transform(base, blocking)
+            } else {
+                oblivion_shield_transform(base, blocking)
+            };
+        }
+    }
+}
+
+/// Despawns `hold`'s attached shield shapes cleanly when unequipping or hiding a shield
+/// (e.g. switching to a 2H weapon, Bow, Staff, or Unarmed per `GAP-01`).
+pub fn detach_oblivion_shield(commands: &mut Commands, hold: &ShieldHold) {
+    for &e in &hold.shapes {
+        commands.entity(e).try_despawn();
+    }
+}
+
+/// Despawns `target_actor`'s attached shield shapes when switching to a 2H weapon,
+/// Bow, or Staff in Oblivion, leaving every other actor's shield untouched.
+/// No-op when `!nvf_assets::data::oblivion_game()`.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn sync_oblivion_shield_for_weapon(
+    commands: &mut Commands,
+    holds: &Query<(Entity, &ShieldHold)>,
+    target_actor: Entity,
+    equipped_weapon: fnv_combat::oblivion::OblivionWeaponKind,
+) {
+    if !nvf_assets::data::oblivion_game() || !oblivion_auto_unequips_shield(equipped_weapon) {
+        return;
+    }
+    let Ok((actor, hold)) = holds.get(target_actor) else {
+        return;
+    };
+    for &e in &hold.shapes {
+        commands.entity(e).despawn();
+    }
+    commands.entity(actor).remove::<ShieldHold>();
+}
+
 /// The clips of one weapon stance bound to one skeleton, shared by the actors using them.
 pub struct Stance {
     /// The stance prefix (`2hr`, `1hp`, …).
@@ -131,15 +388,42 @@ impl Stance {
         };
         let s = fnv_vfs::normalize(skeleton);
         let folder = s.rfind('\\').map_or("", |i| &s[..i]).to_string();
+        let oblivion = nvf_assets::data::oblivion_game();
         let mut clips = BTreeMap::new();
         let mut facts = StanceFacts::new();
+        let bind_stance = |c: EquipClip, clip: Arc<nvf_assets::anim_play::Clip>| {
+            let mut bound = bind_clip(skel, clip);
+            // In 2006 Oblivion, weapon stance idle clips (`onehandidle.kf`, `twohandidle.kf`,
+            // `bowidle.kf`, `handtohandidle.kf`, `sneak*idle.kf`) author upper-body tracks at
+            // priority 20 — identical to unarmed `idle.kf`. Lift ONLY `EquipClip::Aim` upper-body
+            // priority-20 tracks to 21 so drawn poses cleanly beat `idle.kf` (20) while staying
+            // strictly below attacks (25/55), blocks (26/46..66), block-hits (27/75), crouch legs
+            // (28), locomotion (30), recoil (25/55), and stagger (70/90).
+            if oblivion {
+                let is_aim = c == EquipClip::Aim;
+                for (node_idx, _, prio) in &mut bound.tracks {
+                    if let Some(bone_name) = skel.names.get(*node_idx).and_then(|n| n.as_deref()) {
+                        *prio = nvf_oblivion::world::adjust_oblivion_stance_track_priority(
+                            is_aim,
+                            bone_name,
+                            *prio,
+                        );
+                    }
+                }
+            }
+            Arc::new(bound)
+        };
         for c in EquipClip::ALL {
             let path = clip_path(&folder, prefix, c);
             // A creature's stance may be in its `specialanims` folder (Mister Handy and
             // Gutsy, protectrons: `fnv_actor::anims::special_anims_path`).
-            if let Some(clip) = ctx.clip(&path).or_else(|| fnv_actor::anims::special_anims_path(&path).and_then(|p| ctx.clip(&p))) {
+            let loaded = ctx
+                .clip(&path)
+                .or_else(|| fnv_actor::anims::special_anims_path(&path).and_then(|p| ctx.clip(&p)))
+                .or_else(|| oblivion.then(|| fnv_actor::weapon::clip_path_oblivion(&folder, prefix, c)).flatten().and_then(|p| ctx.clip(&p)));
+            if let Some(clip) = loaded {
                 facts.insert(c, fnv_actor::weapon::ClipFacts::from_parts(clip.start, clip.stop, &clip.text_keys));
-                clips.insert(c, Arc::new(bind_clip(skel, clip)));
+                clips.insert(c, bind_stance(c, clip));
             }
         }
         if !clips.contains_key(&EquipClip::Holster) && !clips.contains_key(&EquipClip::Aim) {
@@ -148,10 +432,12 @@ impl Stance {
         let mut sneak = BTreeMap::new();
         let mut sneak_facts = facts.clone();
         for c in EquipClip::ALL {
-            let Some(path) = sneak_clip_path(&folder, prefix, c) else { continue };
-            if let Some(clip) = ctx.clip(&path) {
+            let loaded = sneak_clip_path(&folder, prefix, c)
+                .and_then(|p| ctx.clip(&p))
+                .or_else(|| oblivion.then(|| fnv_actor::weapon::sneak_clip_path_oblivion(&folder, prefix, c)).flatten().and_then(|p| ctx.clip(&p)));
+            if let Some(clip) = loaded {
                 sneak_facts.insert(c, fnv_actor::weapon::ClipFacts::from_parts(clip.start, clip.stop, &clip.text_keys));
-                sneak.insert(c, Arc::new(bind_clip(skel, clip)));
+                sneak.insert(c, bind_stance(c, clip));
             }
         }
         let (moves, moves_line) = crate::locomotion::WeaponMoves::load(ctx, skeleton, skel, prefix);
@@ -177,13 +463,40 @@ impl Stance {
     /// from them.
     fn assemble(skel: &PreparedSkeleton, p: StanceParts) -> Stance {
         let StanceParts { prefix, folder, weapon_node, no_weapon_node, clips, facts, sneak, sneak_facts, moves, replaced } = p;
+        let oblivion = nvf_assets::data::oblivion_game();
         let parent = skel.parents[weapon_node].and_then(|p| skel.names[p].clone()).unwrap_or_default();
-        let (holster, drawn) = mount_bones(&facts, &parent);
+        // [observed: 2006 GOG GOTY v1.2.0416 equip clips] TES4 clips can omit
+        // Prn keys. Use skeleton mounts only when the clip gives no distinction.
+        let (holster, drawn) = nvf_assets::actor::weapon_mount_pair(oblivion, mount_bones(&facts, &parent), |name| skel.by_name.contains_key(name), || {
+            let kind = oblivion_weapon_kind_for_prefix(&prefix)?;
+            Some((
+                fnv_combat::oblivion::sheathe_plan(kind).primary_holster.bone_name(),
+                oblivion_sheathe_mount(skel, kind, false).bone_name,
+                oblivion_sheathe_mount(skel, kind, true).bone_name,
+            ))
+        });
         let mut bones = HashMap::new();
         let names = facts.values().chain(sneak_facts.values()).flat_map(|f| f.prn.iter().map(|(_, b)| b.clone())).chain([holster.clone(), drawn.clone()]);
         for n in names {
             if let Some(&i) = skel.by_name.get(&n) {
                 bones.insert(n, i);
+            }
+        }
+        if oblivion {
+            for name in [
+                "SideWeapon",
+                "BackWeapon",
+                WEAPON_NODE,
+                "Bip01 R Hand",
+                LEFT_HAND,
+                fnv_combat::oblivion::SheatheNode::WeaponHip.bone_name(),
+                fnv_combat::oblivion::SheatheNode::WeaponBack.bone_name(),
+                fnv_combat::oblivion::SheatheNode::Quiver.bone_name(),
+                SHIELD_BONE,
+            ] {
+                if let Some(&i) = skel.by_name.get(name) {
+                    bones.insert(name.to_string(), i);
+                }
             }
         }
         // Without a `Weapon` node nothing hangs, rests or is gripped: the root's own track
@@ -294,10 +607,47 @@ impl Stance {
         if let Some(f) = self.replaced.get(&(c, crouched && self.sneak.contains_key(&c))) {
             return f.clone();
         }
-        match sneak_clip_path(&self.folder, &self.prefix, c).filter(|_| crouched && self.sneak.contains_key(&c)) {
-            Some(p) => p,
-            None => clip_path(&self.folder, &self.prefix, c),
+        let obl = nvf_assets::data::oblivion_game();
+        if obl {
+            if let Some(kind) = oblivion_weapon_kind_for_prefix(&self.prefix) {
+                let slot = match c {
+                    EquipClip::Equip => Some(fnv_combat::oblivion::CombatAnimSlot::Equip),
+                    EquipClip::Aim => Some(fnv_combat::oblivion::CombatAnimSlot::Idle),
+                    EquipClip::Unequip => Some(fnv_combat::oblivion::CombatAnimSlot::Unequip),
+                    EquipClip::Holster => None,
+                };
+                if let Some(slot) = slot {
+                    let perspective = if self.folder.to_ascii_lowercase().contains("_1stperson") {
+                        fnv_combat::oblivion::AnimPerspective::FirstPerson
+                    } else {
+                        fnv_combat::oblivion::AnimPerspective::ThirdPerson
+                    };
+                    return fnv_combat::oblivion::combat_anim_path(
+                        perspective,
+                        kind,
+                        slot,
+                        crouched && self.sneak.contains_key(&c),
+                    )
+                    .to_string();
+                }
+            }
         }
+        if crouched && self.sneak.contains_key(&c) {
+            if obl {
+                if let Some(p) = fnv_actor::weapon::sneak_clip_path_oblivion(&self.folder, &self.prefix, c) {
+                    return p;
+                }
+            }
+            if let Some(p) = sneak_clip_path(&self.folder, &self.prefix, c) {
+                return p;
+            }
+        }
+        if obl {
+            if let Some(p) = fnv_actor::weapon::clip_path_oblivion(&self.folder, &self.prefix, c) {
+                return p;
+            }
+        }
+        clip_path(&self.folder, &self.prefix, c)
     }
 }
 
@@ -308,58 +658,6 @@ fn holstered_off(clip: &nvf_assets::anim_play::Clip) -> Vec<String> {
 }
 
 /// `clip` with only the track of the `Weapon` node (index `weapon_node`).
-const SHIELD_BLOCK_TRANSLATION: Vec3 = Vec3::new(0.0, -0.6, 0.0);
-const SHIELD_BLOCK_EULER_XYZ: (f32, f32, f32) = (0.0, 0.11, 0.0);
-
-/// Attached shield model state on an actor (`oblivion_combat_render.rs`).
-#[derive(Component, Clone, Debug)]
-pub struct ShieldHold {
-    pub shield: fnv_sim::FormId,
-    pub bone_index: usize,
-    pub heavy: bool,
-    pub blocking: bool,
-    pub is_first_person: bool,
-    pub shapes: Vec<Entity>,
-    pub base_transforms: Vec<Transform>,
-}
-
-pub fn oblivion_shield_transform(base: Transform, blocking: bool) -> Transform {
-    if !blocking {
-        return base;
-    }
-    let guard_rot = Quat::from_euler(
-        EulerRot::XYZ,
-        SHIELD_BLOCK_EULER_XYZ.0,
-        SHIELD_BLOCK_EULER_XYZ.1,
-        SHIELD_BLOCK_EULER_XYZ.2,
-    );
-    Transform {
-        translation: base.translation + SHIELD_BLOCK_TRANSLATION,
-        rotation: base.rotation * guard_rot,
-        scale: base.scale,
-    }
-}
-
-pub fn set_oblivion_shield_blocking(
-    hold: &mut ShieldHold,
-    blocking: bool,
-    transforms: &mut Query<&mut Transform>,
-) {
-    if hold.blocking == blocking {
-        return;
-    }
-    hold.blocking = blocking;
-    for (&entity, &base) in hold.shapes.iter().zip(hold.base_transforms.iter()) {
-        if let Ok(mut tr) = transforms.get_mut(entity) {
-            *tr = if hold.is_first_person {
-                nvf_oblivion::combat_render::oblivion_1p_shield_transform(base, blocking)
-            } else {
-                oblivion_shield_transform(base, blocking)
-            };
-        }
-    }
-}
-
 pub fn weapon_track_only(clip: &BoundClip, weapon_node: usize) -> BoundClip {
     BoundClip { clip: clip.clip.clone(), tracks: clip.tracks.iter().filter(|(i, ..)| *i == weapon_node).cloned().collect(), root: None, root_track: None, carried: None, hold_xy: None, drifts: None, unbound: Default::default() }
 }
@@ -437,11 +735,19 @@ pub struct WeaponHold {
     /// A creature's body weapon (`body_weapons.rs`): no model of its own, nothing to hide
     /// or drop.
     pub body: bool,
+    /// Oblivion dedicated weapon mount holder entity (`Transform::IDENTITY`) that moves
+    /// between `SideWeapon`/`BackWeapon` (holstered) and `Weapon` (drawn) without ever
+    /// reparenting the skeleton's `Weapon` bone itself (avoiding both self-parenting on
+    /// `Weapon` and double-rotating `SideWeapon * Weapon.local`!). Always `None` in FNV/TTW.
+    pub mount_holder: Option<Entity>,
+    /// Scabbard shapes (`Scb` / `Scb:*`) hidden while drawn in hand and shown while holstered.
+    pub scabbards: Vec<Entity>,
+    scabbards_shown: Option<bool>,
 }
 
 impl WeaponHold {
     pub fn new(stance: Arc<Stance>, drawn: bool, skel_parent: usize) -> WeaponHold {
-        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, script_rate: 1.0, hold: false, parent: skel_parent, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, prev_stance: None, logged: Vec::new(), body: false }
+        WeaponHold { stance, anim: WeaponAnim::new(drawn), drawn, script_rate: 1.0, hold: false, parent: skel_parent, test: None, visibility: WeaponVisibility::default(), visibility_stage: None, back: Vec::new(), parts: Vec::new(), parts_in_hand: None, crouched: false, prev_crouched: false, prev_stance: None, logged: Vec::new(), body: false, mount_holder: None, scabbards: Vec::new(), scabbards_shown: None }
     }
 
     /// Crouch with the weapon or stand up with it (the actor's locomotion sneaking,
@@ -633,9 +939,15 @@ pub struct Muzzle {
 /// part's own reading, not the file prepared again as a model: that cost the frame an
 /// armed NPC was drawn in 28-30 ms, again after each release of the unused model (#3057).
 pub fn spawn_muzzle(commands: &mut Commands, actor: &SpawnedActor, weapon_node: usize, part: &PreparedPart, reference: u32) -> Option<Entity> {
+    spawn_muzzle_on(commands, actor.nodes[weapon_node], part, reference)
+}
+
+/// Put a [`Muzzle`] directly under `parent` (either the `Weapon` node in FNV/TTW or the
+/// dedicated `WeaponMount` holder entity in Oblivion).
+pub fn spawn_muzzle_on(commands: &mut Commands, parent: Entity, part: &PreparedPart, reference: u32) -> Option<Entity> {
     let at = part.muzzle?;
     let e = commands.spawn((Name::new("Muzzle"), Muzzle { reference }, Transform::from_matrix(Mat4::from(at)), Visibility::Inherited)).id();
-    attach(commands, actor.nodes[weapon_node], e);
+    attach(commands, parent, e);
     Some(e)
 }
 
@@ -648,10 +960,40 @@ pub fn spawn_muzzle(commands: &mut Commands, actor: &SpawnedActor, weapon_node: 
 /// on. Taking the hold away after that left a disarmed NPC with no arm clips at all,
 /// running with its arms out in the bind pose (#1714). This runs before it, so a drop
 /// seen in the same frame is cleared first and the fists come after.
+/// Centralized teardown of an actor's held weapon visuals, muzzle, dedicated Oblivion
+/// weapon mount holder (`OblivionWeaponMount`), [`WeaponHold`] component, and weapon blend
+/// layers. Invoked uniformly by [`drop_broken`], `outfits::follow_inventory`, and
+/// `outfits::arm_creatures` so no holder entity ever leaks across swaps, unequips, or breaks.
+pub fn clear_actor_weapon_hold(
+    commands: &mut Commands,
+    actor: Entity,
+    reference: u32,
+    player: Option<&mut BlendPlayer>,
+    held: &Query<(Entity, &HeldWeapon)>,
+    muzzles: &Query<(Entity, &Muzzle)>,
+    holders: &Query<(Entity, &OblivionWeaponMount)>,
+) {
+    for (e, _) in held.iter().filter(|(_, h)| h.reference == reference) {
+        commands.entity(e).try_despawn();
+    }
+    for (e, _) in muzzles.iter().filter(|(_, m)| m.reference == reference) {
+        commands.entity(e).try_despawn();
+    }
+    for (e, _) in holders.iter().filter(|(_, h)| h.reference == reference) {
+        commands.entity(e).try_despawn();
+    }
+    commands.entity(actor).remove::<WeaponHold>();
+    if let Some(p) = player {
+        (p.layers[2], p.layers[3]) = (None, None);
+    }
+}
+
 pub fn drop_broken(
     mut commands: Commands,
     mut broken: MessageReader<WeaponBroken>,
     held: Query<(Entity, &HeldWeapon)>,
+    muzzles: Query<(Entity, &Muzzle)>,
+    holders: Query<(Entity, &OblivionWeaponMount)>,
     mut holds: Query<(Entity, &crate::limbs::ActorRig, &mut BlendPlayer, &WeaponHold)>,
 ) {
     for b in broken.read() {
@@ -659,13 +1001,19 @@ pub fn drop_broken(
             info!("weapons: {:08X}'s {} is no longer in its hand: its hold now is left alone", b.form_id, b.weapon);
             continue;
         }
-        for (e, _) in held.iter().filter(|(_, h)| h.reference == b.form_id) {
-            commands.entity(e).despawn();
-        }
+        let mut cleared_any = false;
         // A body weapon is part of the creature (it does not wear, `nvf_play::combat`).
         for (e, _, mut player, _) in holds.iter_mut().filter(|(_, rig, _, h)| rig.reference == b.form_id && !h.body) {
-            commands.entity(e).remove::<WeaponHold>();
-            (player.layers[2], player.layers[3]) = (None, None);
+            clear_actor_weapon_hold(&mut commands, e, b.form_id, Some(&mut player), &held, &muzzles, &holders);
+            cleared_any = true;
+        }
+        if !cleared_any {
+            for (e, _) in held.iter().filter(|(_, h)| h.reference == b.form_id) {
+                commands.entity(e).try_despawn();
+            }
+            for (e, _) in holders.iter().filter(|(_, h)| h.reference == b.form_id) {
+                commands.entity(e).try_despawn();
+            }
         }
     }
 }
@@ -684,6 +1032,10 @@ pub struct SpawnedWeapon {
     /// Those under a part the aim or draw clip moves: the shape, its place in the model
     /// and its place in the hand ([`WeaponHold::parts`]).
     pub posed: Vec<(Entity, Transform, Transform)>,
+    /// Oblivion dedicated weapon mount holder entity (`None` in FNV/TTW).
+    pub mount_holder: Option<Entity>,
+    /// Scabbard shapes (`Scb` / `Scb:*`) hidden while drawn in hand.
+    pub scabbards: Vec<Entity>,
 }
 
 /// On a weapon shape that hangs from a bone of its own (the flamer's tank): not part of
@@ -713,6 +1065,23 @@ pub fn spawn_model(
     held: &[&nvf_assets::anim_play::Clip],
 ) -> SpawnedWeapon {
     let mut out = SpawnedWeapon::default();
+    let oblivion = nvf_assets::data::oblivion_game();
+    // In 2006 Oblivion, `SideWeapon`, `BackWeapon`, and `Weapon` are independent skeleton
+    // mount bones that each carry their own authored bind/keyframe transform under their
+    // own parent (`Bip01 Pelvis`, `Bip01 Spine2`, `Bip01 R Hand`). Spawning the weapon
+    // shapes under a dedicated `Transform::IDENTITY` holder lets `reparent` move the
+    // weapon cleanly between `SideWeapon`/`BackWeapon` and `Weapon` without reparenting
+    // the `Weapon` skeleton bone itself (which otherwise double-rotates `SideWeapon * Weapon.local`
+    // ~90° sideways when holstered and self-parents `Weapon -> Weapon` when drawn!).
+    // FNV/TTW keeps `mount_holder = None` for 100% byte-identical behavior.
+    let holder = oblivion.then(|| {
+        let h = commands
+            .spawn((Name::new("OblivionWeaponMount"), Transform::IDENTITY, Visibility::Inherited))
+            .id();
+        commands.entity(actor.nodes[weapon_node]).add_child(h);
+        out.mount_holder = Some(h);
+        h
+    });
     for s in part.shapes.iter().filter(|s| !s.cap) {
         // No clip can reveal a block without a target name.
         let unnamed = |n: &Option<String>| n.as_deref().is_none_or(str::is_empty);
@@ -721,7 +1090,8 @@ pub fn spawn_model(
         }
         let names = || s.ancestors.iter().filter_map(|(n, _)| n.as_deref()).chain(s.name.as_deref());
         let bone = names().find_map(|n| nvf_assets::actor::upb_bone(bones, n, &skel.by_name));
-        let tr = Transform::from_matrix(Mat4::from(s.transform));
+        let is_scabbard = oblivion && names().any(nvf_assets::actor::scabbard_node);
+        let tr = Transform::from_matrix(Mat4::from(if oblivion { part.root * s.transform } else { s.transform }));
         let e = commands.spawn((Mesh3d(s.mesh.clone()), MeshMaterial3d(s.material.clone()), tr)).id();
         if let Some((_, names)) = &s.skin {
             nvf_assets::actor::skin_in_place(commands, e, names.len());
@@ -731,7 +1101,10 @@ pub fn spawn_model(
         if let Some(n) = &s.name {
             commands.entity(e).insert((nvf_assets::actor::ShapeName(n.to_ascii_lowercase()), s.stored_look()));
         }
-        let node = actor.nodes[bone.unwrap_or(weapon_node)];
+        let node = match bone {
+            Some(b) => actor.nodes[b],
+            None => holder.unwrap_or(actor.nodes[weapon_node]),
+        };
         if bone.is_some() {
             commands.entity(e).insert(OnBack);
             out.back.push(e);
@@ -741,11 +1114,15 @@ pub fn spawn_model(
         if s.is_initially_hidden() {
             commands.entity(e).insert(Visibility::Hidden);
         }
-        // The root transform is omitted from ancestors, but its hidden bit still applies.
-        let hidden = s.hidden_ancestors.iter().filter_map(|a| a.name.as_deref());
-        let ancestors = s.ancestors.iter().filter_map(|(n, _)| n.as_deref()).chain(hidden.clone());
-        let defaults = ancestors.map(|name| (name, !hidden.clone().any(|n| n == name)));
-        out.visibility.bind_shape(e, defaults.chain(s.name.as_deref().map(|name| (name, !s.initial_hidden))));
+        if is_scabbard {
+            out.scabbards.push(e);
+        } else {
+            // The root transform is omitted from ancestors, but its hidden bit still applies.
+            let hidden = s.hidden_ancestors.iter().filter_map(|a| a.name.as_deref());
+            let ancestors = s.ancestors.iter().filter_map(|(n, _)| n.as_deref()).chain(hidden.clone());
+            let defaults = ancestors.map(|name| (name, !hidden.clone().any(|n| n == name)));
+            out.visibility.bind_shape(e, defaults.chain(s.name.as_deref().map(|name| (name, !s.initial_hidden))));
+        }
         if let Some(drawn) = bone.is_none().then(|| drawn_place(held, s)).flatten() {
             out.posed.push((e, tr, Transform::from_matrix(Mat4::from(drawn))));
         }
@@ -880,7 +1257,7 @@ type ReparentItem<'a> = (&'a mut WeaponHold, &'a BlendPlayer, Option<&'a crate::
 
 /// [design, #2512] Hang the weapon from its draw-cycle bone and apply the current
 /// attack/reload visibility sample after `locomotion::drive` advanced it.
-pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Query<&ChildOf>) {
+pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Query<&ChildOf>, mut bows: Query<(&nvf_oblivion::equipment_pose::ActorBow, &mut Transform)>) {
     for (mut w, player, pose, name, package_hidden) in &mut q {
         for (node, shown) in w.part_visibility(pose.and_then(|p| p.weapon_visibility.as_ref())) {
             info!("npc weapon part: {} {node} {}", name.map_or("actor", |n| n.as_str()), if shown { "shown" } else { "hidden" });
@@ -896,6 +1273,15 @@ pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Que
             }
         }
         let in_hand = w.in_hand();
+        if !w.scabbards.is_empty() {
+            let show_scabbard = nvf_assets::actor::weapon_part_visible(false, true, in_hand, !package_hidden);
+            if w.scabbards_shown != Some(show_scabbard) {
+                for &e in &w.scabbards {
+                    commands.entity(e).try_insert(if show_scabbard { Visibility::Inherited } else { Visibility::Hidden });
+                }
+                w.scabbards_shown = Some(show_scabbard);
+            }
+        }
         if w.parts_in_hand != Some(in_hand) {
             for (e, holstered, drawn) in &w.parts {
                 commands.entity(*e).try_insert(if in_hand { *drawn } else { *holstered });
@@ -905,11 +1291,36 @@ pub fn reparent(mut commands: Commands, mut q: Query<ReparentItem>, parents: Que
         // Without a `Weapon` node the root stands in (`Stance::no_weapon_node`): it hangs
         // from nothing, or the root would become its own bone's child.
         let Some(p) = w.parent_node().filter(|_| !w.stance.no_weapon_node) else { continue };
-        // Compared with where the node really hangs, not only with the bone the hold last
-        // chose: a hold made for a weapon the actor swapped to starts out believing the
-        // node hangs from its bind bone (the right hand) while the previous weapon's
-        // holster left it on the hip, and a two-handed stance draws from the same hand it
-        // holsters at, so the node was never moved and the weapon hung at the hip.
+        if let Some(holder) = w.mount_holder {
+            let p = if let Ok((bow, mut local)) = bows.get_mut(holder) {
+                let (bone, pose) = if in_hand {
+                    (bow.hand, bow.drawn)
+                } else {
+                    bow.back.unwrap_or((p, Transform::IDENTITY))
+                };
+                local.set_if_neq(pose);
+                bone
+            } else {
+                p
+            };
+            // Oblivion path: move the dedicated `Transform::IDENTITY` weapon mount holder
+            // between `SideWeapon`/`BackWeapon` (holstered) and `Weapon` (drawn), keeping
+            // the skeleton's `Weapon` bone permanently under `Bip01 R Hand`.
+            if p != w.parent || parents.get(holder).map_or(true, |c| c.parent() != player.nodes[p]) {
+                commands.entity(player.nodes[p]).add_child(holder);
+                w.parent = p;
+            }
+            continue;
+        }
+        // Holderless Oblivion holds (fists, own-addon weapons, body weapons): never reparent
+        // the skeleton's `Weapon` bone onto `SideWeapon`/`BackWeapon`.
+        if nvf_assets::data::oblivion_game() {
+            continue;
+        }
+        // FNV/TTW path: reparent the skeleton's `Weapon` node directly (never self-parent).
+        if p == w.stance.weapon_node {
+            continue;
+        }
         let node = player.nodes[w.stance.weapon_node];
         if p != w.parent || parents.get(node).map_or(true, |c| c.parent() != player.nodes[p]) {
             commands.entity(player.nodes[p]).add_child(node);
@@ -1434,5 +1845,192 @@ pub(crate) mod tests {
         app.world_mut().spawn((w, BlendPlayer::new(nodes.clone(), Arc::new(vec![Transform::IDENTITY; 10]))));
         app.update();
         assert_eq!(app.world().get::<ChildOf>(nodes[8]).map(|c| c.parent()), Some(nodes[7]), "the weapon node moves to the hand");
+    }
+
+    #[test]
+    fn oblivion_sheathe_bones_and_shield_auto_unequip_rules() {
+        use fnv_combat::oblivion::OblivionWeaponKind as K;
+        let by_name = HashMap::from([
+            ("Weapon".to_string(), 1usize),
+            ("WeaponHip".to_string(), 2usize),
+            ("WeaponBack".to_string(), 3usize),
+            ("Quiver".to_string(), 4usize),
+            (SHIELD_BONE.to_string(), 5usize),
+        ]);
+        let skel = PreparedSkeleton {
+            names: vec![Some("Root".into()), Some("Weapon".into()), Some("WeaponHip".into()), Some("WeaponBack".into()), Some("Quiver".into()), Some(SHIELD_BONE.into())],
+            parents: vec![None, Some(0), Some(0), Some(0), Some(0), Some(0)],
+            locals: vec![Transform::IDENTITY; 6],
+            bind_world: vec![Affine3A::IDENTITY; 6],
+            by_name,
+            bbx_half_width: None,
+        };
+        assert_eq!(oblivion_sheathe_bones(&skel, K::Blade1H), (Some(2), None, "WeaponHip"));
+        assert_eq!(oblivion_sheathe_bones(&skel, K::Blade2H), (Some(3), None, "WeaponBack"));
+        assert_eq!(oblivion_sheathe_bones(&skel, K::Staff), (Some(3), None, "WeaponBack"));
+        assert_eq!(oblivion_sheathe_bones(&skel, K::Bow), (Some(3), Some(4), "WeaponBack"));
+        assert!(!oblivion_auto_unequips_shield(K::Blade1H));
+        assert!(!oblivion_auto_unequips_shield(K::Blunt1H));
+        assert!(!oblivion_auto_unequips_shield(K::HandToHand));
+        assert!(oblivion_auto_unequips_shield(K::Blade2H));
+        assert!(oblivion_auto_unequips_shield(K::Blunt2H));
+        assert!(oblivion_auto_unequips_shield(K::Bow));
+        assert!(oblivion_auto_unequips_shield(K::Staff));
+        assert_eq!(oblivion_weapon_kind_for_prefix("1hm"), Some(K::Blade1H));
+        assert_eq!(oblivion_weapon_kind_for_prefix("2hm"), Some(K::Blade2H));
+        assert_eq!(oblivion_weapon_kind_for_prefix("bow"), Some(K::Bow));
+        assert_eq!(oblivion_weapon_kind_for_prefix("staff"), Some(K::Staff));
+        assert_eq!(oblivion_weapon_kind_for_prefix("h2h"), Some(K::HandToHand));
+        assert_eq!(oblivion_weapon_kind_for_prefix("1hp"), None);
+    }
+
+    #[test]
+    fn sync_oblivion_shield_only_despawns_target_actor_shield() {
+        use fnv_combat::oblivion::OblivionWeaponKind as K;
+
+        #[derive(Resource, Clone, Copy)]
+        struct TargetActor(Entity, K);
+
+        fn run_sync(
+            mut commands: Commands,
+            holds: Query<(Entity, &ShieldHold)>,
+            target: Res<TargetActor>,
+        ) {
+            sync_oblivion_shield_for_weapon(&mut commands, &holds, target.0, target.1);
+        }
+
+        let prev_obl = nvf_assets::data::oblivion_game();
+        nvf_assets::data::set_oblivion_game(true);
+
+        let mut app = App::new();
+        app.add_systems(Update, run_sync);
+
+        let shape_a = app.world_mut().spawn_empty().id();
+        let actor_a = app
+            .world_mut()
+            .spawn(ShieldHold {
+                shield: fnv_sim::FormId(0x101),
+                bone_index: 5,
+                heavy: true,
+                blocking: false,
+                is_first_person: false,
+                shapes: vec![shape_a],
+                base_transforms: vec![Transform::IDENTITY],
+            })
+            .id();
+
+        let shape_b = app.world_mut().spawn_empty().id();
+        let actor_b = app
+            .world_mut()
+            .spawn(ShieldHold {
+                shield: fnv_sim::FormId(0x102),
+                bone_index: 5,
+                heavy: false,
+                blocking: false,
+                is_first_person: false,
+                shapes: vec![shape_b],
+                base_transforms: vec![Transform::IDENTITY],
+            })
+            .id();
+
+        // Equipping a 1H blade keeps actor_a's shield.
+        app.insert_resource(TargetActor(actor_a, K::Blade1H));
+        app.update();
+        assert!(app.world().get::<ShieldHold>(actor_a).is_some());
+        assert!(app.world().get_entity(shape_a).is_ok());
+
+        // Equipping a 2H blade removes ONLY actor_a's shield; actor_b stays untouched.
+        app.insert_resource(TargetActor(actor_a, K::Blade2H));
+        app.update();
+        assert!(app.world().get::<ShieldHold>(actor_a).is_none());
+        assert!(app.world().get_entity(shape_a).is_err());
+        assert!(app.world().get::<ShieldHold>(actor_b).is_some());
+        assert!(app.world().get_entity(shape_b).is_ok());
+
+        nvf_assets::data::set_oblivion_game(prev_obl);
+    }
+
+    #[test]
+    fn oblivion_shield_bone_fallback_and_block_pose_transform() {
+        use fnv_combat::oblivion::OblivionWeaponKind as K;
+
+        let make_skel = |by_name: HashMap<String, usize>| {
+            let count = by_name.values().copied().max().unwrap_or(0) + 1;
+            PreparedSkeleton {
+                names: vec![None; count],
+                parents: vec![None; count],
+                locals: vec![Transform::IDENTITY; count],
+                bind_world: vec![Affine3A::IDENTITY; count],
+                by_name,
+                bbx_half_width: None,
+            }
+        };
+
+        let both = make_skel(HashMap::from([
+            (SHIELD_ALT_BONE.to_string(), 4),
+            (SHIELD_BONE.to_string(), 5),
+        ]));
+        assert_eq!(oblivion_shield_bone(&both), Some((4, SHIELD_ALT_BONE)));
+
+        let forearm_only = make_skel(HashMap::from([(SHIELD_BONE.to_string(), 5)]));
+        assert_eq!(oblivion_shield_bone(&forearm_only), Some((5, SHIELD_BONE)));
+
+        let neither = make_skel(HashMap::from([("Weapon".to_string(), 1)]));
+        assert_eq!(oblivion_shield_bone(&neither), None);
+
+        let full = make_skel(HashMap::from([
+            ("Weapon".to_string(), 1),
+            ("WeaponHip".to_string(), 2),
+            ("WeaponBack".to_string(), 3),
+            ("Quiver".to_string(), 4),
+        ]));
+        assert_eq!(
+            oblivion_sheathe_mount(&full, K::Blade1H, false),
+            OblivionSheatheMount { bone_index: Some(2), bone_name: "WeaponHip", quiver_bone_index: None, drawn: false }
+        );
+        assert_eq!(
+            oblivion_sheathe_mount(&full, K::Blade1H, true),
+            OblivionSheatheMount { bone_index: Some(1), bone_name: "Weapon", quiver_bone_index: None, drawn: true }
+        );
+        assert_eq!(
+            oblivion_sheathe_mount(&full, K::Bow, false),
+            OblivionSheatheMount { bone_index: Some(3), bone_name: "WeaponBack", quiver_bone_index: Some(4), drawn: false }
+        );
+
+        let base = Transform::from_xyz(1.0, 2.0, 3.0);
+        let resting = oblivion_shield_transform(base, false);
+        let raised = oblivion_shield_transform(base, true);
+        assert_eq!(resting, base);
+        assert_ne!(raised.translation, base.translation);
+        assert!(raised.rotation.angle_between(base.rotation) > 0.1);
+
+        let mut app = App::new();
+        let shape = app.world_mut().spawn(base).id();
+        let hold = ShieldHold {
+            shield: fnv_sim::FormId(0x222),
+            bone_index: 5,
+            heavy: true,
+            blocking: false,
+            is_first_person: false,
+            shapes: vec![shape],
+            base_transforms: vec![base],
+        };
+        #[derive(Resource, Clone, Copy)]
+        struct WantBlock(bool);
+        #[derive(Resource)]
+        struct HoldBox(Option<ShieldHold>);
+        fn apply_block(want: Res<WantBlock>, mut hb: ResMut<HoldBox>, mut tr: Query<&mut Transform>) {
+            if let Some(h) = hb.0.as_mut() {
+                set_oblivion_shield_blocking(h, want.0, &mut tr);
+            }
+        }
+        app.insert_resource(WantBlock(true))
+            .insert_resource(HoldBox(Some(hold)))
+            .add_systems(Update, apply_block);
+        app.update();
+        assert_eq!(*app.world().get::<Transform>(shape).unwrap(), raised);
+        app.insert_resource(WantBlock(false));
+        app.update();
+        assert_eq!(*app.world().get::<Transform>(shape).unwrap(), base);
     }
 }

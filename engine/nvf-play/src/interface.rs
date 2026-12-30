@@ -1070,10 +1070,22 @@ static INSTALL_FONTS: std::sync::OnceLock<[Option<String>; 9]> = std::sync::Once
 /// path in small letters with backslashes; `None` where the INI names none
 /// [documented: Fallout_default.ini `[Fonts]`; hypothesis: a localized install points
 /// these at its own files, #1439].
+/// Oblivion's default font files (`Oblivion_default.ini` `[Fonts]`, inside `Oblivion - Misc.bsa`).
+pub const OBLIVION_FONT_FILES: [&str; 5] = [
+    "fonts\\kingthings_regular.fnt",
+    "fonts\\kingthings_shadowed.fnt",
+    "fonts\\tahoma_bold_small.fnt",
+    "fonts\\daedric_font.fnt",
+    "fonts\\handwritten.fnt",
+];
+
 pub fn fonts_in_ini(text: &str) -> [Option<String>; 9] {
     std::array::from_fn(|i| {
         let v = fnv_install::ini_get(text, "Fonts", &format!("sFontFile_{}", i + 1))?;
-        let v = v.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
+        let mut v = v.trim().trim_matches('"').replace('/', "\\").to_ascii_lowercase();
+        if let Some(rest) = v.strip_prefix("data\\") {
+            v = rest.to_string();
+        }
         (!v.is_empty()).then_some(v)
     })
 }
@@ -1101,7 +1113,20 @@ pub(crate) fn font_file_in(path: &str, install: Option<&[Option<String>; 9]>) ->
         let n = FONT_FILES.iter().position(|f| f.eq_ignore_ascii_case(path))?;
         fonts[n].clone()
     });
-    own.unwrap_or_else(|| path.to_string())
+    if let Some(found) = own {
+        return found;
+    }
+    if nvf_assets::data::oblivion_game() {
+        if let Some(n) = FONT_FILES.iter().position(|f| f.eq_ignore_ascii_case(path)) {
+            let slot = match n {
+                0 | 3 | 7 => 0, // fonts\kingthings_regular.fnt
+                2 => 2,         // fonts\tahoma_bold_small.fnt
+                _ => 1,         // fonts\kingthings_shadowed.fnt (HUD/subtitles/dialogs)
+            };
+            return OBLIVION_FONT_FILES[slot].to_string();
+        }
+    }
+    path.to_string()
 }
 
 /// Font 9 (`FONT_FILES[8]`, `NVFont_Test`) is not loaded in the original game (fonts 1-8

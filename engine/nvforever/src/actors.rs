@@ -10,6 +10,7 @@
 //! disabled enable parent) are spawned hidden ([`SpawnedDisabled`]), so a script's
 //! Enable can show them through `RefVisual` sync (docs/design/layer5-play.md §4).
 
+
 use bevy::ecs::lifecycle::HookContext;
 use bevy::ecs::world::DeferredWorld;
 use bevy::math::Affine3A;
@@ -647,6 +648,7 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             }
         }
     }
+    let mut tes4_skin = world.actors.tes4.then(|| oblivion_skin::prepare(a, world, ctx, fgts, &mut skins)).flatten();
     let pipboy = a.parts.iter().any(|p| world.actors.armors.get(&p.form).is_some_and(|ar| ar.slots & fnv_actor::resolve::slot::PIPBOY != 0));
     for (pi, p) in a.parts.iter().enumerate() {
         // A worn item's or head part's alternate textures (texture-swaps.md §4) are in
@@ -659,9 +661,51 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         // The part's texture goes on its skin shapes when it has any: the race bodies
         // also hold the underwear, which keeps its own texture (actors.md §3.1).
         let takes_texture = part.texture_targets();
-        if let Some(t) = &p.texture {
+        // B34 Layer #2: In Oblivion, choose the sex + FaceGen-age face diffuse & normal map
+        // (`head<race><f|m><10..60>.dds` + `_n.dds`) when present in VFS, falling back cleanly
+        // to the race's base head diffuse when a race has no age variants (Khajiit/Dremora).
+        let (tes4_face_tex, tes4_face_norm) = if world.actors.tes4 && p.role == "head:head" {
+            let base_face = p
+                .texture
+                .as_deref()
+                .or_else(|| part.shapes.iter().find(|s| !s.cap && s.is_skin()).and_then(|s| s.base_texture()));
+            match base_face {
+                Some(base) => {
+                    let combined_fg = shape.as_ref().map(|sh| fnv_actor::records::FaceGen {
+                        fggs: sh.fggs.clone(),
+                        fgga: sh.fgga.clone(),
+                        fgts: fgts.map_or_else(Vec::new, |s| s.to_vec()),
+                    });
+                    let age = {
+                        let mut cache = world.facegen.lock().expect("facegen cache");
+                        let ctl_age = cache.oblivion_age_control(&ctx.models.data);
+                        fnv_actor::oblivion_facegen::estimate_oblivion_face_age(
+                            combined_fg.as_ref().or(a.facegen.as_ref()),
+                            ctl_age,
+                        )
+                    };
+                    let (diff, norm) = fnv_actor::oblivion_facegen::resolve_oblivion_face_texture(
+                        base,
+                        a.female,
+                        age,
+                        |v| ctx.models.data.vfs.exists(v),
+                    );
+                    (Some(diff), norm)
+                }
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        if let Some(t) = tes4_face_tex.as_deref().or(p.texture.as_deref()) {
             for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
-                materials[i] = ctx.material_with_texture(&p.model, &part, i, t);
+                materials[i] = ctx.material_with_texture_and_normal(
+                    &p.model,
+                    &part,
+                    i,
+                    t,
+                    tes4_face_norm.as_deref(),
+                );
             }
         }
         let (worn_skin, skin_lookup) = skin_textures(&part, p.texture.as_deref(), p.role == "armor", |t| a.worn_skin_texture(t));
@@ -681,17 +725,18 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             for (i, s) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
                 let given = worn_skin[i].or(p.texture.as_deref().filter(|_| takes_texture[i]));
                 let race_skin = given.or_else(|| s.base_texture()).map(fnv_vfs::texture_path).is_some_and(|t| {
-                    [&a.body_texture, &a.hand_texture].into_iter().flatten().any(|k| fnv_vfs::texture_path(k) == t)
+                    [&a.body_texture, &a.leg_texture, &a.hand_texture, &a.foot_texture]
+                        .into_iter()
+                        .flatten()
+                        .any(|k| fnv_vfs::texture_path(k) == t)
                 });
-                if race_skin || p.role == "hair" || (p.role == "head:head" && takes_texture[i]) {
+                if race_skin || p.role == "hair" || ((p.role == "head:head" || (world.actors.tes4 && p.role == "head:ears")) && takes_texture[i]) {
                     materials[i] = cache.role_legacy(&mut ctx.models.materials, &materials[i]);
                 }
             }
         }
-        // The head's mesh is open at the eyes and the mouth, and the parts behind cast no
-        // shadow (`is_internal_head_part`): its inside closes the openings in the shadow
-        // maps (#5423). Before the tint, whose copy keeps it.
-        if p.role == "head:head" {
+        // [design] Keep backface culling for TES4 head shadows under point lights.
+        if p.role == "head:head" && !world.actors.tes4 {
             let mut cache = world.facegen.lock().expect("facegen cache");
             for (i, _) in part.shapes.iter().enumerate().filter(|(_, s)| !s.cap) {
                 materials[i] = cache.shadow_closed(&mut ctx.models.materials, &materials[i]);
@@ -703,17 +748,23 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
             let _span = info_span!("actor::facegen_morph").entered();
             let mut cache = world.facegen.lock().expect("facegen cache");
             (meshes, shaped) = cache.morph(ctx, &part, &p.model, shape).into_iter().map(Option::unzip).unzip();
-            // The face: the head's texture (the race's, on its skin shapes) takes the
-            // offset of the `.egt` beside the head model.
-            if p.role == "head:head" {
+            // The face (and Oblivion ears, `B34` Layer #3): the head/ear texture takes
+            // the FaceGen `.egt` offset sitting beside its NIF (`head*.egt`, `ears*.egt`).
+            if p.role == "head:head" || (world.actors.tes4 && p.role == "head:ears") {
                 let _face_span = info_span!("actor::face_tint").entered();
-            if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
+                if let Some(offset) = fgts.and_then(|fgts| cache.face_offset(ctx, &p.model, fgts)) {
                     for (i, _) in takes_texture.iter().enumerate().filter(|(_, &takes)| takes) {
                         if let Some(m) = cache.tinted(&mut ctx.models.materials, &materials[i], &offset) {
                             materials[i] = m;
                         }
                     }
                 }
+            }
+        }
+        if world.actors.tes4 && p.role == "hair" {
+            if let Some(len) = a.hair_length.filter(|&v| v > 1e-4) {
+                let mut cache = world.facegen.lock().expect("facegen cache");
+                cache.apply_hair_length(ctx, &part, &p.model, &mut meshes, len);
             }
         }
         // Skin: every shape whose diffuse is one of the race's skin textures (the race
@@ -735,6 +786,9 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
                     .clone();
                 if let Some(m) = offset.and_then(|offset| cache.tinted(&mut ctx.models.materials, &materials[i], &offset)) {
                     materials[i] = m;
+                    if let Some(skin) = &mut tes4_skin {
+                        skin.record(&mut cache, stats);
+                    }
                 }
             }
         }
@@ -747,7 +801,11 @@ pub fn part_uses(a: &Appearance, world: &ActorWorld, ctx: &mut ActorCtx, stats: 
         drop(skin_span);
         if p.role == "hair" || p.role == "head_part" {
             if let Some([r, g, b]) = a.hair_color {
-                let tint = Color::srgb(2.0 * f32::from(r) / 255.0, 2.0 * f32::from(g) / 255.0, 2.0 * f32::from(b) / 255.0).to_linear();
+                let [tr, tg, tb] = fnv_actor::oblivion_facegen::hair_tint_rgb_linear(
+                    [r, g, b],
+                    nvf_assets::data::oblivion_game(),
+                );
+                let tint = LinearRgba::new(tr, tg, tb, 1.0);
                 for (i, s) in part.shapes.iter().enumerate() {
                     if s.cap || (p.role == "head_part" && !s.is_hair()) {
                         continue;
@@ -1004,7 +1062,7 @@ pub fn spawn_creature_body(
             stats.parts_missing += 1;
             continue;
         };
-        if plays_on_bone(&part, &skel) && !idle.get_or_insert_with(|| ctx.clip(&idle_path(&c.skeleton))).as_deref().is_some_and(|clip| drives_part(clip, &part)) {
+        if plays_on_bone(&part, &skel) && !idle.get_or_insert_with(|| ctx.clip(&idle_path_for(&c.skeleton, nvf_assets::data::oblivion_game()))).as_deref().is_some_and(|clip| drives_part(clip, &part)) {
             playing.push((p.model.clone(), part));
             continue;
         }
@@ -1136,9 +1194,19 @@ fn plays_on_bone(part: &nvf_assets::actor::PreparedPart, skel: &PreparedSkeleton
 }
 
 /// The creature's idle clip: `mtidle.kf` beside its skeleton (`locomotion::STANCE`).
+#[cfg(test)]
 fn idle_path(skeleton: &str) -> String {
+    idle_path_for(skeleton, false)
+}
+
+/// [`idle_path`] with Oblivion's flat `idle.kf` naming when `oblivion` is true.
+fn idle_path_for(skeleton: &str, oblivion: bool) -> String {
     let folder = skeleton.rfind(['\\', '/']).map_or("", |i| &skeleton[..i]);
-    format!("{folder}\\{}idle.kf", crate::locomotion::STANCE)
+    if oblivion {
+        format!("{folder}\\idle.kf")
+    } else {
+        format!("{folder}\\{}idle.kf", crate::locomotion::STANCE)
+    }
 }
 
 /// Whether `clip` drives a shape of `part` (a material track naming the shape) or moves
@@ -1258,9 +1326,27 @@ pub(crate) fn arm_weapon(
         }
     }
     // Where its shots leave (`npc_combat`): the part's `ProjectileNode`.
-    crate::weapons::spawn_muzzle(commands, spawned, stance.weapon_node, &part, reference);
-    let skel_parent = skel.parents[stance.weapon_node].unwrap_or(0);
+    if let Some(holder) = shapes.mount_holder {
+        commands.entity(holder).insert(crate::weapons::OblivionWeaponMount { reference });
+        if crate::weapons::oblivion_weapon_kind_for_prefix(prefix) == Some(fnv_combat::oblivion::OblivionWeaponKind::Bow) {
+            if let Some(pose) = ctx.models.model(&path).and_then(|model|
+                nvf_oblivion::equipment_pose::ActorBow::new(skel, &model.nodes, part.root))
+            {
+                commands.entity(holder).insert(pose);
+            }
+        }
+        crate::weapons::spawn_muzzle_on(commands, holder, &part, reference);
+    } else {
+        crate::weapons::spawn_muzzle(commands, spawned, stance.weapon_node, &part, reference);
+    }
+    let skel_parent = if shapes.mount_holder.is_some() {
+        stance.weapon_node
+    } else {
+        skel.parents[stance.weapon_node].unwrap_or(0)
+    };
     let mut hold = WeaponHold::new(stance, world.weapon_mode == WeaponMode::Drawn, skel_parent);
+    hold.mount_holder = shapes.mount_holder;
+    hold.scabbards = shapes.scabbards;
     if !shapes.back.is_empty() || !shapes.gun.is_empty() {
         info!("actor weapons: {reference:08X} {path}: {} shape(s) on the back, {} gun shape(s) the clips show and hide", shapes.back.len(), shapes.gun.len());
     }

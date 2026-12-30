@@ -1059,6 +1059,9 @@ pub(crate) fn follow(
         cmd = Command::OneSingle;
     }
     let a = s.take(&mut sim, script.as_deref_mut(), cmd);
+    if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()).filter(|rt| a.changed && rt.game.is_oblivion()) {
+        crate::script::with_world(rt, &mut sim, |rt| rt.container_transferred(s.holder, &a));
+    }
     if !a.taken.is_empty() || !a.picked.is_empty() {
         TOOK.store(true, Ordering::Relaxed);
     }
@@ -1392,7 +1395,7 @@ impl Plugin for QuickLootPlugin {
         );
         app.init_resource::<QuickLoot>()
             .add_systems(OnExit(PlayState::Playing), leave_play)
-            .add_systems(Update, draw.in_set(crate::PlaySet::Ui));
+            .add_systems(Update, draw.run_if(|| !nvf_assets::data::oblivion_game()).in_set(crate::PlaySet::Ui));
     }
 }
 

@@ -223,7 +223,11 @@ fn show_notes(
     let g = &mut rt.game;
     let major = g.crime_settings().killing_evil.abs();
     for n in notes {
+        if nvf_assets::data::oblivion_game() {
+            fnv_game::oblivion_systems::report_crime_note(g, &n);
+        }
         match n {
+            Note::Karma { .. } if nvf_assets::data::oblivion_game() => continue,
             Note::Karma { change, asked, now, why } => {
                 stats.karma_changes += 1;
                 stats.karma_first.get_or_insert(now - change);

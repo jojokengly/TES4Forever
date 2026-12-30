@@ -27,7 +27,7 @@ fn input_union_scene(moving:bool)->(App,Entity,Entity) {
         game:Picking::new(rules::Level::VeryEasy,100.0,2,0.5,Settings::default()),
         status:None,opened:-ENTER_SECONDS,pin_clip:PinClip::In,pin_since:-PIN_IN_SECONDS,ended:None,help:None,
         words:Words {skill:"Skill".into(),picks:"Pins".into(),level:"Level".into(),exit:"Leave".into(),force_hint:"F".into(),exit_hint:"E".into()},
-        leaving:None,moved:0.0,aid_torque_until:None,
+        leaving:None,moved:0.0,aid_torque_until:None,oblivion:None,
     })));
     app.add_systems(Update,(input_union_source,touch::input,keys,apply).chain());
     let window=app.world_mut().spawn((Window {resolution:(960,540).into(),focused:true,..default()},bevy::window::PrimaryWindow)).id();

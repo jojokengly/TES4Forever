@@ -35,19 +35,6 @@
 //! A `ui sounds summary` line at the end.
 
 use crate::menu::model::{Applied, Category, Command, MenuModel, Mode, Row, Side};
-
-/// Explicit Oblivion UI SFX trigger message routing OblivionUiSfx cues.
-#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PlayOblivionUiSfx {
-    pub cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx,
-    pub variant: Option<usize>,
-}
-
-impl PlayOblivionUiSfx {
-    pub const fn cue(cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx) -> Self {
-        Self { cue, variant: None }
-    }
-}
 use crate::menu::ActiveMenu;
 use crate::sfx::{PlaySound, Sfx};
 use crate::world_sounds::WorldSounds;
@@ -301,6 +288,57 @@ pub enum Choice {
 
 /// The caps item [observed: MISC 0x0000000F `Caps001`, "Bottle Cap"].
 pub const CAPS: FormId = crate::menu::model::CAPS;
+
+/// Explicit Oblivion UI SFX trigger message routing any of the 40
+/// [`fnv_voice::oblivion_sound_catalog::OblivionUiSfx`] cues (56 verified BSA WAV
+/// variants) through the engine's existing `PlaySoundPath` -> `sfx.rs` audio pipeline.
+/// Strictly gated on `nvf_assets::data::oblivion_game()` at playback time.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayOblivionUiSfx {
+    pub cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx,
+    /// `None` cycles cleanly across the cue's verified BSA variants; `Some(i)` picks `i % len`.
+    pub variant: Option<usize>,
+}
+
+impl PlayOblivionUiSfx {
+    pub const fn cue(cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx) -> Self {
+        Self { cue, variant: None }
+    }
+}
+
+/// Map a `(UiMenu, UiEvent)` pair to its canonical [`fnv_voice::oblivion_sound_catalog::OblivionUiSfx`]
+/// cue (zero duplicated BSA WAV path strings).
+pub fn oblivion_ui_sfx(menu: UiMenu, event: UiEvent) -> Option<fnv_voice::oblivion_sound_catalog::OblivionUiSfx> {
+    use fnv_voice::oblivion_sound_catalog::OblivionUiSfx as O;
+    use UiEvent::*;
+    use UiMenu::*;
+    match (menu, event) {
+        (Inventory, Opened) => Some(O::InventoryOpen),
+        (Inventory, Closed) => Some(O::InventoryClose),
+        (Inventory, Switch) | (Container, Switch) | (Barter, Switch) => Some(O::MenuTab),
+        (Lockpick, PinMoved) => Some(O::LockpickTumblerNudge),
+        (Lockpick, Turning) => Some(O::LockpickTumblerLock),
+        (Lockpick, Stopped) => Some(O::LockpickTumblerFall),
+        (Lockpick, PinBroke) | (Lockpick, ForceFailed) => Some(O::LockpickBreak),
+        (Lockpick, Unlocked) => Some(O::LockpickUnlock),
+        (Barter, Traded { caps }) => Some(if caps >= 0 { O::GoldCoinUp } else { O::GoldCoinDown }),
+        (Repair, Picked) | (Repair, Accepted) => Some(O::RepairHammer),
+        (LevelUp, Accepted) => Some(O::SkillUpChime),
+        (_, Focus) => Some(O::MenuFocus),
+        (_, Slider) | (_, Value { .. }) => Some(O::MenuPrevNext),
+        (_, Back) | (_, Closed) => Some(O::MenuCancel),
+        (_, Picked) | (_, Accepted) | (_, Answered) | (_, Opened) | (_, TakeAll) | (_, Flipped) => {
+            Some(O::MenuClick)
+        }
+        _ => None,
+    }
+}
+
+/// Verified `Oblivion - Sounds.bsa` parchment, book, gold, and lockpick UI WAV paths
+/// used strictly when `nvf_assets::data::oblivion_game()` is true (FNV/TTW keeps `sound_for`).
+pub fn oblivion_ui_sound_path(menu: UiMenu, event: UiEvent) -> Option<&'static str> {
+    oblivion_ui_sfx(menu, event).map(|cue| cue.pick_path(0))
+}
 
 /// Which sound an event in a menu makes. Tags: see audio.md §12.2, where this table is
 /// written out with its sources.
@@ -617,6 +655,8 @@ pub struct UiSounds {
     seen: Seen,
     pending_inventory_open: bool,
     by_edid: Option<HashMap<String, FormId>>,
+    /// Per-cue variant cursor cycling across all 56 verified Oblivion BSA UI WAVs.
+    oblivion_variants: HashMap<fnv_voice::oblivion_sound_catalog::OblivionUiSfx, usize>,
     pub stats: UiSoundStats,
 }
 
@@ -624,6 +664,7 @@ pub struct UiSounds {
 /// [documented: xEdit ALCH ENIT `sound_consume`, schemas/fnv/objects.json].
 fn consume_sounds(lo: &LoadOrder) -> (u32, HashMap<FormId, FormId>) {
     let (mut records, mut out) = (0, HashMap::new());
+    let swallow = crate::sfx::oblivion::sounds(lo).and_then(|m| m.get("npchumanswallow").copied());
     for (&g, defs) in &lo.index {
         let Some(d) = defs.last() else { continue };
         let pi = d.plugin as usize;
@@ -632,6 +673,7 @@ fn consume_sounds(lo: &LoadOrder) -> (u32, HashMap<FormId, FormId>) {
             continue;
         }
         records += 1;
+        if let Some(sound) = swallow { out.insert(FormId(g), sound); }
         let Ok(subs) = r.subrecords() else { continue };
         let Some(enit) = subs.iter().find(|s| &s.sig == b"ENIT") else { continue };
         let Some(local) = enit.data.get(16..20).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])) else { continue };
@@ -658,6 +700,13 @@ impl UiSounds {
 fn init(mut commands: Commands, d: Res<PlayWorld>) {
     let (records, consume) = consume_sounds(d.lo);
     info!("ui sounds: {records} ALCH records, {} name a consume sound", consume.len());
+    if nvf_assets::data::oblivion_game() {
+        info!(
+            "oblivion ui sfx: wired {} cues ({} verified BSA WAV paths)",
+            fnv_voice::oblivion_sound_catalog::OblivionUiSfx::ALL.len(),
+            fnv_voice::oblivion_sound_catalog::all_ui_sfx_bsa_paths().count()
+        );
+    }
     commands.insert_resource(UiSounds { consume, ..Default::default() });
 }
 
@@ -699,7 +748,7 @@ fn inventory_access(events: &mut Vec<UiSound>, pending: &mut bool, inventory: bo
 #[allow(clippy::too_many_arguments)]
 fn play(
     mut ui: ResMut<UiSounds>,
-    mut sent: MessageReader<UiSound>,
+    (mut sent, mut obl_sent): (MessageReader<UiSound>, MessageReader<PlayOblivionUiSfx>),
     active: Res<ActiveMenu>,
     pip: Option<Res<crate::pipboy::PipBoy>>,
     wait: Option<Res<crate::wait::WaitMenu>>,
@@ -711,6 +760,7 @@ fn play(
     (real, mut gap): (Option<Res<Time<Real>>>, Option<ResMut<HoverSoundGap>>),
     mut music: Option<ResMut<crate::music::MusicCues>>,
     mut out: MessageWriter<PlaySound>,
+    mut paths_out: Option<ResMut<bevy::ecs::message::Messages<crate::sfx::PlaySoundPath>>>,
     mut loops: MessageWriter<crate::sfx::LoopSound>,
 ) {
     let ui = &mut *ui;
@@ -732,9 +782,66 @@ fn play(
     events.extend(sent.read().copied());
     let hidden = pip.is_some_and(|p| p.frame == crate::pipboy::Frame::Device && (p.warming.is_some() || p.pose_hidden));
     inventory_access(&mut events, &mut ui.pending_inventory_open, ui.seen.menu == Some(Mode::Inventory), hidden);
-    let Some(sfx) = sfx.as_deref() else { return };
+    let Some(sfx) = sfx.as_deref() else {
+        obl_sent.clear();
+        return;
+    };
+    // Explicit Oblivion UI SFX cues (all 40 cues / 56 verified BSA WAV variants).
+    if nvf_assets::data::oblivion_game() {
+        for req in obl_sent.read() {
+            let is_focus = matches!(
+                req.cue,
+                fnv_voice::oblivion_sound_catalog::OblivionUiSfx::MenuFocus
+                    | fnv_voice::oblivion_sound_catalog::OblivionUiSfx::PersuasionRollover
+            );
+            if is_focus {
+                if let (Some(real), Some(gap)) = (real.as_deref(), gap.as_deref_mut()) {
+                    if !gap.allow(real.elapsed()) {
+                        continue;
+                    }
+                }
+            }
+            let idx = match req.variant {
+                Some(i) => i,
+                None => {
+                    let cur = ui.oblivion_variants.entry(req.cue).or_insert(0);
+                    let v = *cur;
+                    *cur = cur.wrapping_add(1);
+                    v
+                }
+            };
+            let path = req.cue.pick_path(idx);
+            *ui.stats.played.entry(path.to_string()).or_default() += 1;
+            if let Some(ref mut po) = paths_out {
+                po.write(crate::sfx::PlaySoundPath { path: path.to_string(), at: None });
+            }
+        }
+    } else {
+        obl_sent.clear();
+    }
     for UiSound { menu, event } in events {
         *ui.stats.by_menu.entry(menu).or_default() += 1;
+        // Oblivion mode: route UI events directly to verified `Oblivion - Sounds.bsa` WAVs
+        // via `fnv_voice::oblivion_sound_catalog::OblivionUiSfx` (rotating across variants).
+        if nvf_assets::data::oblivion_game() {
+            if let Some(cue) = oblivion_ui_sfx(menu, event) {
+                if event == UiEvent::Focus {
+                    if let (Some(real), Some(gap)) = (real.as_deref(), gap.as_deref_mut()) {
+                        if !gap.allow(real.elapsed()) {
+                            continue;
+                        }
+                    }
+                }
+                let cur = ui.oblivion_variants.entry(cue).or_insert(0);
+                let path = cue.pick_path(*cur);
+                *cur = cur.wrapping_add(1);
+                *ui.stats.played.entry(path.to_string()).or_default() += 1;
+                if let Some(ref mut po) = paths_out {
+                    po.write(crate::sfx::PlaySoundPath { path: path.to_string(), at: None });
+                }
+                continue;
+            }
+        }
         let mut choice = sound_for(menu, event);
         // One fanfare per level: the default objects' Level Up Music already played for
         // it at the LEVEL UP notice (`crate::music`; a load order whose `DefaultSuccess`
@@ -822,7 +929,7 @@ pub struct UiSoundsPlugin;
 
 impl Plugin for UiSoundsPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<HoverSoundGap>().add_systems(Startup, init).add_systems(PreUpdate, follow_output).add_systems(Update, play.run_if(resource_exists::<UiSounds>).after(PlaySet::Ui).before(PlaySet::Sync)).add_systems(Last, report);
+        app.init_resource::<HoverSoundGap>().add_message::<PlayOblivionUiSfx>().add_systems(Startup, init).add_systems(PreUpdate, follow_output).add_systems(Update, play.run_if(resource_exists::<UiSounds>).after(PlaySet::Ui).before(PlaySet::Sync)).add_systems(Last, report);
     }
 }
 
@@ -994,6 +1101,7 @@ mod tests {
             .add_message::<UiSound>()
             .add_message::<PlaySound>()
             .add_message::<crate::sfx::LoopSound>()
+            .add_message::<PlayOblivionUiSfx>()
             .add_systems(Update, play);
         app
     }

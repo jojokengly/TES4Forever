@@ -266,10 +266,11 @@ impl ClipSet {
     pub fn load_stance(ctx: &mut impl ClipSource, skeleton: &str, skel: &PreparedSkeleton, body: Body, stance: &str) -> (ClipSet, String) {
         let s = fnv_vfs::normalize(skeleton);
         let folder = s.rfind('\\').map_or("", |i| &s[..i]).to_string();
-        let found = LocomotionSet::find(&folder, body, stance, |p| ctx.data().vfs.exists(p));
+        let oblivion = nvf_assets::data::oblivion_game();
+        let found = LocomotionSet::find_for(&folder, body, stance, oblivion, |p| ctx.data().vfs.exists(p));
         let (mut set, mut report) = ClipSet::bind_moves(ctx, skel, found);
         if stance == STANCE && !set.clips.contains_key(&Move::Idle) {
-            let present: Vec<String> = fnv_actor::locomotion::idle_fallbacks(&folder, body).into_iter().filter(|p| ctx.data().vfs.exists(p)).collect();
+            let present: Vec<String> = fnv_actor::locomotion::idle_fallbacks_for(&folder, body, oblivion).into_iter().filter(|p| ctx.data().vfs.exists(p)).collect();
             if let Some(path) = set.fill_missing_idle(ctx, skel, &present) {
                 report.push(format!("Idle stood in for by {path}"));
             }
@@ -453,8 +454,9 @@ impl WeaponMoves {
     pub fn load(ctx: &mut impl ClipSource, skeleton: &str, skel: &PreparedSkeleton, prefix: &str) -> (WeaponMoves, String) {
         let s = fnv_vfs::normalize(skeleton);
         let folder = s.rfind('\\').map_or("", |i| &s[..i]).to_string();
+        let oblivion = nvf_assets::data::oblivion_game();
         let mut find = |stance: &str| {
-            let found = fnv_actor::locomotion::weapon_moves(&folder, stance, |p| ctx.data().vfs.exists(p));
+            let found = fnv_actor::locomotion::weapon_moves_for(&folder, stance, oblivion, |p| ctx.data().vfs.exists(p));
             ClipSet::bind_moves(ctx, skel, found).0
         };
         let mut stand = find(prefix);
@@ -1198,6 +1200,7 @@ const DRIVE_CHUNK: usize = 8;
 pub fn drive(
     time: Res<Time>,
     mut actors: Query<ActorAnimParts>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
     mut transforms: Query<&mut Transform>,
     mut cost: ResMut<ActorAnimCost>,
     kill_cam: Option<Res<nvf_play_photo::kill_cam::KillCam>>,
@@ -1210,11 +1213,18 @@ pub fn drive(
     // (`BlendPlayer::pose_held`): asked here, before anything is written.
     let written: Vec<bool> = items.iter().map(|it| it.3.is_some() && it.1.written_since(&mut transforms)).collect();
     let mut jobs: Vec<(_, bool)> = items.iter_mut().zip(written).collect();
+    let ridden = mount.as_deref().filter(|m| m.mounted).and_then(|m| m.mount_form_id);
     let one_chunk = |chunk: &mut [(&mut ActorAnimItem, bool)]| {
         let mut c = ActorAnimCost::default();
         let (mut scratch, mut out) = (Vec::new(), Vec::new());
         for (item, written) in chunk.iter_mut() {
-            drive_one(item, *written, dt, now, target_scale, &mut scratch, &mut out, &mut c);
+            if item.11.is_some_and(|rig| Some(rig.reference) == ridden) {
+                // The mounted gait already owns this rig before player physics.
+                c.tracks += item.1.sample_into(&mut scratch, &mut out) as u64;
+                c.actor_frames += 1;
+            } else {
+                drive_one(item, *written, dt, now, target_scale, &mut scratch, &mut out, &mut c);
+            }
         }
         (c, out)
     };
@@ -1472,6 +1482,7 @@ pub fn turn_to(
     time: Res<Time>,
     mut commands: Commands,
     mut turning: Query<(Entity, &TurnTo, &mut Transform, &mut Locomotion), Without<Dying>>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
     mut ended: RemovedComponents<TurnTo>,
     mut others: Query<&mut Locomotion, Without<TurnTo>>,
     test: Option<ResMut<TurnTest>>,
@@ -1487,7 +1498,7 @@ pub fn turn_to(
     }
     let mut done_now = 0;
     for (e, to, mut tr, mut lo) in &mut turning {
-        if lo.hold {
+        if lo.hold || mount.as_deref().is_some_and(|m| m.mounted && m.mounted_entity == Some(e)) {
             continue;
         }
         let (step, done) = spot_turn(heading_of_rotation(tr.rotation), to.heading, dt);

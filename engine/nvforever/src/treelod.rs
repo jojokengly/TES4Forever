@@ -37,9 +37,10 @@ use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::tasks::{futures::check_ready, Task};
-use fnv_world::placed::{base_object, tree_billboard};
+use fnv_world::placed::base_object;
 use fnv_world::{cell_of, CELL_SIZE};
 use nvf_assets::model::ModelCtx;
+use nvf_oblivion::landscape::tree_billboard;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
@@ -123,6 +124,7 @@ pub fn part_reach(far: f32, part: f32) -> f32 {
 /// The billboards' reach in game units: `part` of `far` ([`part_reach`]), none while
 /// `--tree-distance` (`flag`) is 0 whatever the part.
 pub fn reach(flag: f32, far: f32, part: f32) -> f32 {
+    let far = if nvf_assets::data::oblivion_game() { nvf_oblivion::landscape::tree_limit(far) } else { far };
     if flag <= 0.0 {
         0.0
     } else {
@@ -134,6 +136,7 @@ pub fn reach(flag: f32, far: f32, part: f32) -> f32 {
 /// taken as `far` (the part 1), so an untouched slider reaches as the flag says. 0 when
 /// either is 0 (no billboards, or no distant LOD to stand on).
 pub fn start_part(flag: f32, far: f32) -> f32 {
+    let far = if nvf_assets::data::oblivion_game() { nvf_oblivion::landscape::tree_limit(far) } else { far };
     if far <= 0.0 {
         0.0
     } else {
@@ -248,12 +251,13 @@ fn board(world: &WorldData, base: u32, models: &mut ModelCtx, materials: &mut As
     let (size, tex) = tree_billboard(world.lo, world.schema, base)?;
     let a = &mut *models;
     let image = a.textures.get(&tex, true, &a.data, &mut a.images, a.formats.as_deref())?;
+    let oblivion = nvf_assets::data::oblivion_game();
     let mat = materials.add(BillboardMaterial {
         base: StandardMaterial {
             base_color_texture: Some(image),
-            alpha_mode: AlphaMode::Mask(0.5),
+            alpha_mode: AlphaMode::Mask(if oblivion { 0.42 } else { 0.5 }),
             cull_mode: None,
-            perceptual_roughness: 0.9,
+            perceptual_roughness: if oblivion { 1.0 } else { 0.9 },
             reflectance: 0.1,
             ..default()
         },
@@ -289,7 +293,7 @@ pub fn update_distant_trees(
     let g = bevy_to_game(cam.translation());
     let c = cell_of(g.x, g.y);
     if let Some(was) = trees.follow_reach(dist).filter(|was| *was > 0.0) {
-        info!("distant trees: reach {was:.0} -> {dist:.0} units");
+        crate::__nvf_fast_log_info!("distant trees: reach {was:.0} -> {dist:.0} units");
     }
     if trees.centre != Some(c) {
         trees.centre = Some(c);

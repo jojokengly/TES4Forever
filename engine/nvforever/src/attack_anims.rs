@@ -204,7 +204,11 @@ impl Power {
 
     /// A creature's clip.
     pub fn clip(self) -> String {
-        format!("h2h{}.kf", self.dir().stem())
+        if nvf_assets::data::oblivion_game() {
+            format!("handtohand{}.kf", self.dir().stem())
+        } else {
+            format!("h2h{}.kf", self.dir().stem())
+        }
     }
 
     pub fn group(self) -> &'static str {
@@ -1182,18 +1186,33 @@ pub(crate) fn start(
             let creature = hold.is_none() && a.weapon.is_none() && facts.creature;
             let found = if creature {
                 // The creature's own attack clips, in turn.
+                let is_oblivion = nvf_assets::data::oblivion_game();
                 let list = clips
                     .creature
                     .entry(folder.clone())
                     .or_insert_with(|| {
-                        let pre = format!("{folder}\\h2hattack");
-                        ctx.models
+                        let pre = if is_oblivion {
+                            format!("{folder}\\handtohandattack")
+                        } else {
+                            format!("{folder}\\h2hattack")
+                        };
+                        let mut found_clips: Vec<String> = ctx.models
                             .data
                             .vfs
                             .paths(|p| p.starts_with(&pre) && p.ends_with(".kf") && !p[folder.len() + 1..].contains('\\') && !p.contains("power") && !p.contains("forward"))
                             .into_iter()
                             .map(|p| p[folder.len() + 1..].to_string())
-                            .collect()
+                            .collect();
+                        if is_oblivion && found_clips.is_empty() {
+                            found_clips = ctx.models
+                                .data
+                                .vfs
+                                .paths(|p| p.starts_with(&pre) && p.ends_with(".kf") && !p[folder.len() + 1..].contains('\\'))
+                                .into_iter()
+                                .map(|p| p[folder.len() + 1..].to_string())
+                                .collect();
+                        }
+                        found_clips
                     })
                     .clone();
                 // A power attack plays its own clip; the others go in turn.
@@ -1212,7 +1231,7 @@ pub(crate) fn start(
             } else {
                 let prefix = weapon_prefix(a.weapon);
                 let stance = if new_pose.crouched { Stance::Sneak } else { Stance::Stand };
-                let names = match a.kind {
+                let mut names = match a.kind {
                     Move::Attack => {
                         let attack = a.weapon.and_then(|w| combat.as_deref().and_then(|c| c.forms.weapons.get(&w))).and_then(|w| w.attack_anim.clone());
                         let stem = attack_stem(attack.as_deref());
@@ -1235,6 +1254,34 @@ pub(crate) fn start(
                         reload.map_or(Vec::new(), |r| if opens { reload_open_clips(stance, prefix, &r).into_iter().chain(reload_clips(stance, prefix, &r)).collect() } else { reload_clips(stance, prefix, &r) })
                     }
                 };
+                if nvf_assets::data::oblivion_game() {
+                    let obl_pre = match prefix {
+                        "1hm" => "onehand",
+                        "2hm" => "twohand",
+                        "2hr" | "2ha" => "bow",
+                        _ => "handtohand",
+                    };
+                    let k = clips.turn.entry(id).or_insert(0);
+                    let flip = *k % 2 == 1;
+                    *k = k.wrapping_add(1);
+                    let obl_names: Vec<String> = match a.kind {
+                        Move::Attack if obl_pre == "bow" => vec!["bowattack.kf".to_string()],
+                        Move::Attack => {
+                            let (first, second) = if flip { ("attackright.kf", "attackleft.kf") } else { ("attackleft.kf", "attackright.kf") };
+                            vec![
+                                format!("{obl_pre}{first}"),
+                                format!("{obl_pre}{second}"),
+                                format!("{obl_pre}attackpower.kf"),
+                                "onehandattackleft.kf".to_string(),
+                                "handtohandattackleft.kf".to_string(),
+                            ]
+                        }
+                        Move::BlockHit => vec![format!("{obl_pre}blockhit.kf"), "blockhit.kf".to_string()],
+                        Move::Recoil => vec![format!("{obl_pre}recoil.kf"), "recoil.kf".to_string()],
+                        _ => Vec::new(),
+                    };
+                    names = obl_names.into_iter().chain(names).collect();
+                }
                 let body = hold.is_some_and(|h| h.body) && a.kind == Move::Attack;
                 clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &names).or_else(|| {
                     // A creature's body weapon without the people's clip names (Mister

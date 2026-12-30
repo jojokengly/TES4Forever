@@ -5,6 +5,7 @@ mod battle;
 mod folder;
 pub(crate) mod live;
 mod path;
+mod physics;
 mod report;
 mod runtime;
 pub(crate) mod sweep;
@@ -13,6 +14,7 @@ mod sweep_run;
 mod torture;
 mod upload;
 
+pub(crate) use nvf_oblivion::oblivion_options::benchmark::is_tes4;
 pub(crate) use report::Process;
 pub(crate) use runtime::{exit_status, Runtime};
 pub(crate) use sweep::{Baseline as SweepBaseline, Mode as SweepMode};
@@ -258,10 +260,10 @@ fn batches(scenes: &[path::Scene], process: Process) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for (i, scene) in scenes.iter().enumerate() {
         let joins = process == Process::Shared
-            && scene.battle.is_none()
+            && !scene.uses_play_mode()
             && out
                 .last()
-                .is_some_and(|r| r.end == i && scenes[r.start].battle.is_none());
+                .is_some_and(|r| r.end == i && !scenes[r.start].uses_play_mode());
         match out.last_mut() {
             Some(last) if joins => last.end = i + 1,
             _ => out.push(i..i + 1),
@@ -337,6 +339,8 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         );
     }
     let ttw = is_ttw(selection);
+    let tes4 = is_tes4(selection);
+    let actors = args.benchmark_actors || tes4;
     if torture::selection(selection) && args.benchmark_actors {
         return Err("torture scenes use their own procedural rigs".into());
     }
@@ -346,6 +350,12 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         return Err("torture scenes bring their own graphics; --benchmark-settings stored is for world routes".into());
     }
     let install = crate::setup::game_install(args.data.as_deref(), true, &|_| {})?;
+    if tes4 && !install.is_oblivion() {
+        return Err("Oblivion benchmark requires an original Oblivion installation".into());
+    }
+    if tes4 {
+        nvf_oblivion::oblivion_options::benchmark::check_master(&install.data)?;
+    }
     let quality = quality_job(
         args.benchmark_quality,
         stored,
@@ -375,7 +385,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
         engine_revision: revision.as_ref().ok().cloned(),
         revision_unavailable: revision.err().map(str::to_owned),
         builtin,
-        actors: args.benchmark_actors,
+        actors,
         weather_seed: WEATHER_SEED,
         suite_version: path::suite_version(selection, builtin),
         skipped: Vec::new(),
@@ -387,7 +397,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
     let process = process_mode(
         requested,
         torture::selection(selection),
-        args.benchmark_actors,
+        actors,
         from_folder,
     );
     if process != requested {
@@ -451,7 +461,7 @@ pub(crate) fn run(args: &Args, selection: &str, line: &[String]) -> Result<(), S
                 stored,
                 overlay: true,
                 quality: quality.clone(),
-                skip_data_errors: from_folder,
+                skip_data_errors: from_folder || tes4,
                 sweep: None,
             };
             run_job(&executable, &line[1..], &job, &label)?;
@@ -625,6 +635,8 @@ impl Job {
             .map_err(|e| e.to_string())?;
         let mut job: Job =
             serde_json::from_slice(&data).map_err(|e| format!("invalid benchmark job: {e}"))?;
+        let tes4 = args.benchmark.as_deref().is_some_and(is_tes4);
+        args.benchmark_actors |= tes4;
         job.check(args.benchmark_actors)?;
         job.stored =
             args.benchmark_settings == Some(SettingsSource::Stored) || job.sweep.is_some();
@@ -659,8 +671,9 @@ impl Job {
         // Both modes: the play mode's start, which a stored Sun shadows row then changes like
         // any row (it keeps this state only for a shadow switch given on the command line).
         args.sun_shadows = sun_shadows_at_start(args.no_sun_shadows, args.sun_shadows);
-        if job.builtin {
-            args.plugins = vec!["FalloutNV.esm".into()];
+        if job.builtin || tes4 {
+            let master = if tes4 { "Oblivion.esm" } else { "FalloutNV.esm" };
+            args.plugins = vec![master.into()];
             args.mo2 = None;
             args.mod_layers.clear();
         }
@@ -677,14 +690,14 @@ impl Job {
     }
 
     /// A job has valid scenes, and only world routes of a shared run share a process (never a
-    /// battle scene).
+    /// battle or physics showcase scene).
     fn check(&self, actors: bool) -> Result<(), String> {
         if self.scenes.is_empty()
             || (self.scenes.len() > 1
                 && (self.process != Process::Shared
                     || self.torture.is_some()
                     || actors
-                    || self.scenes.iter().any(|s| s.scene.battle.is_some())))
+                    || self.scenes.iter().any(|s| s.scene.uses_play_mode())))
         {
             return Err("invalid benchmark job: these scenes cannot share a process".into());
         }
@@ -706,6 +719,16 @@ impl Job {
     /// A battle scene's job (#5421): one scene, run in the play mode.
     pub(crate) fn battle(&self) -> bool {
         self.scenes.len() == 1 && self.scenes[0].scene.battle.is_some()
+    }
+
+    /// A dynamic clutter physics showcase job: one scene, run in the play mode.
+    pub(crate) fn physics(&self) -> bool {
+        self.scenes.len() == 1 && self.scenes[0].scene.physics.is_some()
+    }
+
+    /// Whether this job runs in a play-mode process (battle or physics showcase).
+    pub(crate) fn uses_play_mode(&self) -> bool {
+        self.battle() || self.physics()
     }
 
     /// A settings sweep that measures: after warm-up the process stands at the first key and
@@ -933,6 +956,24 @@ fn validate_scene(world: &crate::world::WorldData, scene: &path::Scene) -> Resul
             }
         }
     }
+    if let Some(physics) = &scene.physics {
+        if !interior {
+            let spots = physics
+                .stacks
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (format!("stack {}", i + 1), s.x, s.y))
+                .chain(scene.player_spot().map(|p| ("player".to_owned(), p.x, p.y)));
+            for (what, x, y) in spots {
+                if world.grid_cell(fnv_world::cell_of(x, y)).is_none() {
+                    return Err(format!(
+                        "{}: physics {what}: {x},{y} is outside mapped cells of {}",
+                        scene.id, scene.world
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -1005,6 +1046,7 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
         app.add_plugins(crate::pipeline_gate::PipelineGatePlugin);
     }
     let battle = job.battle();
+    let physics = job.physics();
     let sweep = job.sweep.clone();
     app.init_resource::<runtime::Captured>()
         .insert_resource(Runtime::new(job, start))
@@ -1019,6 +1061,18 @@ pub(crate) fn install(app: &mut App, job: Job, start: Instant) {
                     .before(crate::fly::fly)
                     .before(nvf_play::PlaySet::Physics),
                 battle::drive
+                    .after(runtime::tick)
+                    .before(nvf_play::PlaySet::Physics),
+            ),
+        );
+    } else if physics {
+        app.add_systems(
+            Update,
+            (
+                runtime::tick
+                    .before(crate::fly::fly)
+                    .before(nvf_play::PlaySet::Physics),
+                physics::drive
                     .after(runtime::tick)
                     .before(nvf_play::PlaySet::Physics),
             ),

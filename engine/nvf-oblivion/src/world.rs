@@ -606,22 +606,27 @@ impl Default for OblivionWaterEnvState {
     }
 }
 
-/// Advances underwater breath, drowning damage, audio low-pass muffle, fog, and lava DPS.
+/// Advances underwater breath, drowning damage, audio low-pass muffle, record-driven
+/// underwater fog, and `WATR` contact damage (`contact_dps` from `WATR.damage_per_sec`
+/// when `causes_damage` is set, separated from fog presentation).
+#[allow(clippy::too_many_arguments)]
 pub fn tick_water_environment(
     state: &mut OblivionWaterEnvState,
     dt: f32,
     eye_submerged: bool,
     body_submerged: bool,
-    in_lava: bool,
+    contact_dps: f32,
+    fog_rgb: Option<[u8; 3]>,
     has_water_breathing: bool,
     endurance: f32,
 ) -> WaterEnvStep {
     let step_dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+    let dps = if contact_dps.is_finite() && contact_dps > 0.0 { contact_dps } else { 0.0 };
     state.max_breath_secs = max_breath_for_endurance(endurance);
     state.swimming = body_submerged || eye_submerged;
     state.eye_submerged = eye_submerged;
     state.body_submerged = body_submerged;
-    state.in_lava = in_lava;
+    state.in_lava = dps > 0.0;
     state.has_water_breathing = has_water_breathing;
     state.endurance = endurance;
 
@@ -637,16 +642,16 @@ pub fn tick_water_environment(
         state.breath_remaining_secs = state.max_breath_secs;
     }
 
-    let lava_damage = if in_lava { LAVA_DPS * step_dt } else { 0.0 };
+    let lava_damage = dps * step_dt;
 
+    // Environmental fog follows submersion and the winning WATR record's colour, never
+    // hardcoding lava fog solely from `causes_damage`.
     let (audio_muffle_factor, fog_color_rgb, fog_density) = if eye_submerged {
-        if in_lava {
-            (WATER_LOWPASS_MUFFLE_FACTOR, Some(LAVA_FOG_COLOR_RGB), LAVA_FOG_DENSITY)
-        } else {
-            (WATER_LOWPASS_MUFFLE_FACTOR, Some(WATER_FOG_COLOR_RGB), WATER_FOG_DENSITY)
-        }
-    } else if in_lava {
-        (1.0, Some(LAVA_FOG_COLOR_RGB), LAVA_FOG_DENSITY * 0.5)
+        (
+            WATER_LOWPASS_MUFFLE_FACTOR,
+            Some(fog_rgb.unwrap_or(WATER_FOG_COLOR_RGB)),
+            WATER_FOG_DENSITY,
+        )
     } else {
         (1.0, None, 0.0)
     };
@@ -2318,22 +2323,33 @@ mod tests {
     }
 
     #[test]
-    fn water_breath_muffle_and_lava() {
+    fn water_breath_muffle_and_record_driven_damage() {
         let mut water = OblivionWaterEnvState::default();
-        let step1 = tick_water_environment(&mut water, 2.0, true, true, false, false, 40.0);
+        // Non-damaging water with default fog.
+        let step1 = tick_water_environment(&mut water, 2.0, true, true, 0.0, None, false, 40.0);
         assert!(step1.swimming);
         assert!(!step1.drowning);
+        assert_eq!(step1.lava_damage, 0.0);
         assert_eq!(step1.audio_muffle_factor, WATER_LOWPASS_MUFFLE_FACTOR);
         assert_eq!(step1.fog_color_rgb, Some(WATER_FOG_COLOR_RGB));
 
-        let step2 = tick_water_environment(&mut water, 30.0, true, true, false, false, 40.0);
+        // Breath exhaustion triggers drowning.
+        let step2 = tick_water_environment(&mut water, 30.0, true, true, 0.0, None, false, 40.0);
         assert!(step2.drowning);
         assert!(step2.drowning_damage > 0.0);
 
-        let lava = tick_water_environment(&mut water, 1.0, false, true, true, true, 40.0);
-        assert!(!lava.drowning);
-        assert_eq!(lava.lava_damage, LAVA_DPS);
-        assert_eq!(lava.fog_color_rgb, Some(LAVA_FOG_COLOR_RGB));
+        // Damaging non-lava override (e.g. modded green acid pool at 12 DPS) uses exact
+        // WATR damage_per_sec and preserves its own fog colour rather than forcing lava fog.
+        let acid_rgb = [20, 180, 30];
+        let acid = tick_water_environment(&mut water, 0.5, true, true, 12.0, Some(acid_rgb), true, 40.0);
+        assert!(!acid.drowning);
+        assert!((acid.lava_damage - 6.0).abs() < 1e-5);
+        assert_eq!(acid.fog_color_rgb, Some(acid_rgb));
+
+        // High-damage WATR (e.g. 5000 DPS) applies exact magnitude without forcing above-surface fog.
+        let high = tick_water_environment(&mut water, 0.25, false, true, 5000.0, None, true, 40.0);
+        assert!((high.lava_damage - 1250.0).abs() < 1e-3);
+        assert_eq!(high.fog_color_rgb, None);
     }
 
     #[test]

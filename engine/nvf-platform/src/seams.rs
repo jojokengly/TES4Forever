@@ -83,7 +83,7 @@ pub fn restart_args(args: &[String]) -> Vec<String> {
             continue;
         }
         // These options require a pilot mode, which the successor no longer has.
-        if follower && matches!(name, "--pilot-fast-voice" | "--pilot-low-render" | "--pilot-no-god" | "--pilot-save-load") {
+        if follower && matches!(name, "--pilot-fast-voice" | "--pilot-turbo" | "--pilot-low-render" | "--pilot-no-god" | "--pilot-save-load") {
             i += 1;
             continue;
         }

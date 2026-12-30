@@ -8,6 +8,7 @@
 //! display units.
 
 use fnv_extender::traits::*;
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::shader::Shader;
 use fnv_world::lighting::{light_data, light_flags, placed_light_radius, ref_xrds};
@@ -192,6 +193,7 @@ impl Plugin for LightsPlugin {
                     animate_lights.run_if(nvf_play_photo::photo_mode::view_live),
                     bind_model_lights,
                     animate_model_lights.run_if(nvf_play_photo::photo_mode::view_live),
+                    update_oblivion_interior_shadows.run_if(nvf_assets::data::oblivion_game),
                 )
                     .chain()
                     .after(nvf_play::PlaySet::Sync),
@@ -234,7 +236,7 @@ fn dropped_lights(
         let pos = sim.as_ref().and_then(|s| s.world.peek(fnv_sim::FormId(l.reference))).map_or([0.0; 3], |s| s.pos);
         let placed = created_placement(l.reference, l.base, pos);
         let lit = spawn_light(&mut commands, root, &world, l.base, base.model.as_deref(), &mut models, bevy::math::Affine3A::IDENTITY, scale, &placed, emittance).is_some_and(|s| s.emitting);
-        info!("lights: created light 0x{:08X} (base 0x{:08X}) {}", l.reference, l.base, if lit { "lit" } else { "sheds no light (negative, off by default, no radius or black)" });
+        crate::__nvf_fast_log_info!("lights: created light 0x{:08X} (base 0x{:08X}) {}", l.reference, l.base, if lit { "lit" } else { "sheds no light (negative, off by default, no radius or black)" });
     }
 }
 
@@ -283,7 +285,7 @@ fn patch_clip(mut state: ResMut<TonemapShader>, mut shaders: ResMut<Assets<Shade
         if source.contains(from) {
             let patched = crate::fog::with_source(shader, source.replace(from, to));
             let _ = shaders.insert(&state.handle, patched);
-            info!("lights: the tonemapping clip switched to {}", if hdr { "HDR" } else { "SDR" });
+            crate::__nvf_fast_log_info!("lights: the tonemapping clip switched to {}", if hdr { "HDR" } else { "SDR" });
         }
         state.hdr = hdr;
         return;
@@ -296,20 +298,20 @@ fn patch_clip(mut state: ResMut<TonemapShader>, mut shaders: ResMut<Assets<Shade
     }
     state.patched = true;
     if std::env::var("NVF_TONEMAP").is_ok_and(|v| v.eq_ignore_ascii_case("tony")) {
-        info!("lights: NVF_TONEMAP=tony, the main view keeps Tony McMapface");
+        crate::__nvf_fast_log_info!("lights: NVF_TONEMAP=tony, the main view keeps Tony McMapface");
         return;
     }
     if physical_tony() {
-        info!("lights: physical PBR, the main view keeps Tony McMapface");
+        crate::__nvf_fast_log_info!("lights: physical PBR, the main view keeps Tony McMapface");
         return;
     }
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        error!("{TONEMAPPING_SHARED}: not WESL; the main view keeps Tony McMapface");
+        crate::__nvf_fast_log_error!("{TONEMAPPING_SHARED}: not WESL; the main view keeps Tony McMapface");
         return;
     };
     let source = unix_lines(source);
     if !source.contains(BEVY_TONY) {
-        error!("{TONEMAPPING_SHARED}: Tony McMapface not found (Bevy changed?); the main view keeps it");
+        crate::__nvf_fast_log_error!("{TONEMAPPING_SHARED}: Tony McMapface not found (Bevy changed?); the main view keeps it");
         return;
     }
     let hdr = bevy::render::view::window::NVF_HDR_SURFACE_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
@@ -320,7 +322,7 @@ fn patch_clip(mut state: ResMut<TonemapShader>, mut shaders: ResMut<Assets<Shade
     if let Some(mut sky) = sky {
         sky.refresh();
     }
-    info!("lights: display values shown {} (in Tony McMapface's place)", if hdr { "unclipped for HDR output" } else { "clipped" });
+    crate::__nvf_fast_log_info!("lights: display values shown {} (in Tony McMapface's place)", if hdr { "unclipped for HDR output" } else { "clipped" });
 }
 
 #[derive(Resource)]
@@ -404,13 +406,13 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
     let report_gate = !physical || pairing;
     let rt_hard = crate::rt_shadows::arm() == crate::rt_shadows::Arm::Hard;
     if rt_hard && physical {
-        info!("RT lamp shadows: not under physical PBR yet (their hook edits the display-value lamp loop)");
+        crate::__nvf_fast_log_info!("RT lamp shadows: not under physical PBR yet (their hook edits the display-value lamp loop)");
         crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Failed);
     }
     let sss = nvf_assets::authored::sss_enabled();
     let rt_hooked = rt_hard && !physical;
     let failed = |why: &str| {
-        error!("{PBR_FUNCTIONS}: {why}; surfaces keep Bevy's lighting sum");
+        crate::__nvf_fast_log_error!("{PBR_FUNCTIONS}: {why}; surfaces keep Bevy's lighting sum");
         crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Failed);
         crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Failed);
         if rt_hooked {
@@ -434,32 +436,32 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
         return;
     }
     if physical {
-        info!("lights: physical PBR linear lighting installed");
+        crate::__nvf_fast_log_info!("lights: physical PBR linear lighting installed");
     } else {
-        info!("lights: display-value lighting sum installed");
+        crate::__nvf_fast_log_info!("lights: display-value lighting sum installed");
     }
     crate::ssao_lighting::set_hook_state(crate::ssao_lighting::HookState::Installed);
-    info!("lights: ambient occlusion hook installed");
+    crate::__nvf_fast_log_info!("lights: ambient occlusion hook installed");
     if sss {
-        info!("lights: subsurface scattering hook installed");
+        crate::__nvf_fast_log_info!("lights: subsurface scattering hook installed");
     }
     crate::rtgi_volume::set_hook_state(crate::rtgi_volume::HookState::Installed);
     if physical {
-        info!("lights: physical RTGI volume hook installed without the reflection gate (the sky's diffuse cube and the flat ambient take the volume's bounce; the reflection pairing, where made, edits only the specular)");
+        crate::__nvf_fast_log_info!("lights: physical RTGI volume hook installed without the reflection gate (the sky's diffuse cube and the flat ambient take the volume's bounce; the reflection pairing, where made, edits only the specular)");
     } else {
-        info!("lights: RTGI volume hook installed");
+        crate::__nvf_fast_log_info!("lights: RTGI volume hook installed");
     }
     // Only now that the shader is stored (rt_shadows.rs: the hard arm's views wait for it).
     if rt_hooked {
         crate::rt_shadows::set_shadows_hook_state(crate::rt_shadows::ShadowsHookState::Installed);
-        info!("lights: RT lamp shadows hook installed");
+        crate::__nvf_fast_log_info!("lights: RT lamp shadows hook installed");
     }
     if report_gate {
         nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Installed);
         if physical {
-            info!("lights: physical PBR reflection pairing installed (the sky's diffuse light on every surface; the cube's specular on opted-in fragments only, the sky's diffuse cube along the reflection on the rest)");
+            crate::__nvf_fast_log_info!("lights: physical PBR reflection pairing installed (the sky's diffuse light on every surface; the cube's specular on opted-in fragments only, the sky's diffuse cube along the reflection on the rest)");
         } else {
-            info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
+            crate::__nvf_fast_log_info!("lights: reflection gate installed (the environment map light reaches opted-in fragments only)");
         }
     }
 }
@@ -469,7 +471,7 @@ fn patch_display_sum(mut state: ResMut<FunctionsShader>, mut shaders: ResMut<Ass
 /// lit shader.
 fn reflection_gate_failed() {
     nvf_assets::reflection_cube::set_gate_state(nvf_assets::reflection_cube::GateState::Failed);
-    error!("{PBR_FUNCTIONS}: the reflection gate is not in place; reflections on authored materials stay off (no cube is attached)");
+    crate::__nvf_fast_log_error!("{PBR_FUNCTIONS}: the reflection gate is not in place; reflections on authored materials stay off (no cube is attached)");
 }
 
 /// How a light's brightness moves by itself: LIGH DATA flags 3 "Flicker", 6 "Flicker
@@ -622,22 +624,164 @@ struct LightValues {
     emitting: bool,
 }
 
+/// Maximum number of nearest interior hero lights casting real shadow maps in Oblivion
+/// interiors (guards, pillars, stairs cast shadows while keeping GPU shadow cost bounded).
+const MAX_OBLIVION_INTERIOR_SHADOW_LIGHTS: usize = 4;
+const OBLIVION_SHADOW_LIGHT_MAX_DIST: f32 = 2200.0;
+
+/// Enable real shadow maps + `SHADOW_LAYER`/`BODY_LAYER` on the nearest hero interior
+/// lights in Oblivion interiors so NPCs, guards, pillars, and stone stairs cast shadows.
+/// Strictly gated on `nvf_assets::data::oblivion_game()` — zero change to FNV/TTW.
+#[allow(clippy::type_complexity)]
+fn update_oblivion_interior_shadows(
+    mut commands: Commands,
+    streamer: Option<Res<crate::world::Streamer>>,
+    cameras: Query<&GlobalTransform, crate::particles::WorldCamera>,
+    mut point_lights: Query<
+        (Entity, &GlobalTransform, &mut PointLight, Option<&MovingLight>, Option<&RenderLayers>),
+        With<SessionLight>,
+    >,
+    mut spot_lights: Query<
+        (Entity, &GlobalTransform, &mut SpotLight, Option<&MovingLight>, Option<&RenderLayers>),
+        With<SessionLight>,
+    >,
+) {
+    let in_interior = streamer.as_deref().is_some_and(|s| s.interior.is_some());
+    let cam_pos = cameras.iter().next().map(|t| t.translation());
+
+    if !in_interior || cam_pos.is_none() {
+        for (_, _, mut pl, _, _) in &mut point_lights {
+            if pl.shadow_maps_enabled {
+                pl.shadow_maps_enabled = false;
+            }
+        }
+        for (_, _, mut sl, _, _) in &mut spot_lights {
+            if sl.shadow_maps_enabled {
+                sl.shadow_maps_enabled = false;
+            }
+        }
+        return;
+    }
+    let Some(cam_pos) = cam_pos else { return };
+    let shadow_layers = RenderLayers::layer(0)
+        .with(crate::sky::SHADOW_LAYER)
+        .with(crate::sky::BODY_LAYER);
+
+    // Score candidate lights: prefer flickering wall torches/sconces and bright nearby hero lights.
+    let mut candidates: Vec<(Entity, f32)> = Vec::new();
+    for (e, gt, pl, moving, _) in &point_lights {
+        let dist = gt.translation().distance(cam_pos);
+        if dist <= OBLIVION_SHADOW_LIGHT_MAX_DIST && pl.range >= 180.0 && pl.intensity > 0.0 {
+            let bonus = if moving.is_some() { 0.72 } else { 1.0 };
+            candidates.push((e, dist * bonus));
+        }
+    }
+    for (e, gt, sl, moving, _) in &spot_lights {
+        let dist = gt.translation().distance(cam_pos);
+        if dist <= OBLIVION_SHADOW_LIGHT_MAX_DIST && sl.range >= 180.0 && sl.intensity > 0.0 {
+            let bonus = if moving.is_some() { 0.72 } else { 1.0 };
+            candidates.push((e, dist * bonus));
+        }
+    }
+    candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let winners: Vec<Entity> = candidates
+        .into_iter()
+        .take(MAX_OBLIVION_INTERIOR_SHADOW_LIGHTS)
+        .map(|(e, _)| e)
+        .collect();
+
+    for (e, _, mut pl, _, layers) in &mut point_lights {
+        let want = winners.contains(&e);
+        if pl.shadow_maps_enabled != want {
+            pl.shadow_maps_enabled = want;
+            if want {
+                pl.shadow_depth_bias = 0.14;
+                pl.shadow_normal_bias = 0.9;
+            }
+        }
+        if want && layers.is_none_or(|l| *l != shadow_layers) {
+            commands.entity(e).insert(shadow_layers.clone());
+        }
+    }
+    for (e, _, mut sl, _, layers) in &mut spot_lights {
+        let want = winners.contains(&e);
+        if sl.shadow_maps_enabled != want {
+            sl.shadow_maps_enabled = want;
+            if want {
+                sl.shadow_depth_bias = 0.14;
+                sl.shadow_normal_bias = 0.9;
+            }
+        }
+        if want && layers.is_none_or(|l| *l != shadow_layers) {
+            commands.entity(e).insert(shadow_layers.clone());
+        }
+    }
+}
+
+fn effective_light_params(fade: f32, radius: f32, flags: u32, oblivion: bool) -> (f32, f32) {
+    let fade = fade.max(0.0);
+    let flicker = matches!(LightMotion::of(flags), Some(LightMotion::Flicker | LightMotion::FlickerSlow));
+    let radius = if flicker { radius * FLAME_REACH } else { radius };
+    if oblivion {
+        nvf_oblivion::lighting::tes4_light_params(fade, radius, flicker)
+    } else {
+        (fade, radius)
+    }
+}
+
+/// [design] Bounded TES4 radius approximation from verified positive `LIGH.DATA.falloff_exponent`
+/// (`B143`). Short 24-byte variants that decode to `0.0` (and standard `1.0` exponents) stay at
+/// neutral `radius` without guessing an unverified layout; finite positive exponents are
+/// clamped to `[0.25, 4.0]` so malformed tiny values cannot explode light range.
+pub fn tes4_light_falloff_radius(radius: f32, falloff_exponent: f32) -> f32 {
+    if !falloff_exponent.is_finite() || falloff_exponent <= 0.0 || (falloff_exponent - 1.0).abs() < 1e-4 {
+        radius
+    } else {
+        let clamped = falloff_exponent.clamp(0.25, 4.0);
+        (radius / clamped.sqrt()).max(0.0)
+    }
+}
+
+#[cfg(test)]
+mod b143_falloff_tests {
+    use super::*;
+
+    #[test]
+    fn b143_tes4_light_falloff_radius_keeps_short_variant_neutral() {
+        assert_eq!(tes4_light_falloff_radius(512.0, 0.0), 512.0);
+        assert_eq!(tes4_light_falloff_radius(512.0, 1.0), 512.0);
+        assert_eq!(tes4_light_falloff_radius(512.0, f32::NAN), 512.0);
+        assert!((tes4_light_falloff_radius(512.0, 4.0) - 256.0).abs() < 1e-4);
+        assert!((tes4_light_falloff_radius(512.0, 0.25) - 1024.0).abs() < 1e-4);
+        // Tiny/huge malformed exponents clamp safely to [0.25, 4.0].
+        assert!((tes4_light_falloff_radius(512.0, 1e-20) - 1024.0).abs() < 1e-4);
+        assert!((tes4_light_falloff_radius(512.0, 100.0) - 256.0).abs() < 1e-4);
+    }
+}
+
 fn light_values(l: fnv_world::lighting::LightData, instance: &SessionLight) -> LightValues {
-    let radius = placed_light_radius(l.radius, instance.radius_offset);
+    let base_radius = placed_light_radius(l.radius, instance.radius_offset);
     let shown = if l.color == [0; 3] {
         instance.model_color.unwrap_or([0.0; 3]).map(|v| v.clamp(0.0, 1.0))
     } else {
         l.color.map(|b| b as f32 / 255.0)
     };
-    let intensity = lumens(l.fade.max(0.0) * instance.scale, crate::sky::light_unit());
+    let oblivion = nvf_assets::data::oblivion_game();
+    let (fade, raw_radius) = effective_light_params(l.fade, base_radius, l.flags, oblivion);
+    let radius = if oblivion {
+        tes4_light_falloff_radius(raw_radius, l.falloff_exponent)
+    } else {
+        raw_radius
+    };
+    let intensity = lumens(fade * instance.scale, crate::sky::light_unit());
     let motion = LightMotion::of(l.flags);
     LightValues {
         shown,
         intensity,
-        radius: if matches!(motion, Some(LightMotion::Flicker | LightMotion::FlickerSlow)) { radius * FLAME_REACH } else { radius },
+        radius,
         moving: motion.map(|motion| MovingLight { motion, full: intensity, seed: instance.seed }),
         spot: (l.flags & light_flags::SPOT != 0).then(|| (l.fov.clamp(1.0, 179.0) / 2.0).to_radians()),
-        emitting: l.flags & (light_flags::NEGATIVE | light_flags::OFF_BY_DEFAULT) == 0 && radius > 0.0
+        emitting: l.flags & (light_flags::NEGATIVE | light_flags::OFF_BY_DEFAULT) == 0 && base_radius > 0.0
             && (l.color != [0; 3] || instance.model_color.is_some() || instance.model_driven),
     }
 }
@@ -771,7 +915,7 @@ fn animate_lights(time: Res<Time>, mut lights: AnimatedLights, mut seen: Local<u
     }
     if n != *seen {
         *seen = n;
-        info!("lights: {n} flickering or pulsing");
+        crate::__nvf_fast_log_info!("lights: {n} flickering or pulsing");
     }
 }
 
@@ -894,7 +1038,7 @@ fn bind_model_lights(
 fn bind_model_light(commands: &mut Commands, entity: Entity, light: &mut ModelDrivenLight, root: Entity, rig: &LightRig) {
     light.root = Some(root);
     commands.entity(entity).insert((ChildOf(rig.anchor), light.light.local));
-    debug!("model lights: 0x{:08X} light {} hangs from {}", rig.reference, light.light.name, light.light.parent.as_deref().unwrap_or("the root"));
+    crate::__nvf_fast_log_debug!("model lights: 0x{:08X} light {} hangs from {}", rig.reference, light.light.name, light.light.parent.as_deref().unwrap_or("the root"));
 }
 
 /// Colour the model-driven lights by their rig's playing clip: the diffuse key times
@@ -923,7 +1067,7 @@ fn animate_model_lights(
     let n = (lights.iter().len(), driven);
     if n != *seen {
         *seen = n;
-        info!("model lights: {} following their models, {} coloured by a playing clip", n.0, n.1);
+        crate::__nvf_fast_log_info!("model lights: {} following their models, {} coloured by a playing clip", n.0, n.1);
     }
 }
 
@@ -942,21 +1086,21 @@ fn patch_attenuation(mut state: ResMut<LightingShader>, mut shaders: ResMut<Asse
     let Some(shader) = shaders.get(&state.handle) else { return };
     state.patched = true;
     let bevy::shader::Source::Wesl(source) = &shader.source else {
-        warn!("{PBR_LIGHTING}: not WESL; lights keep Bevy's inverse-square falloff");
+        crate::__nvf_fast_log_warn!("{PBR_LIGHTING}: not WESL; lights keep Bevy's inverse-square falloff");
         return;
     };
     let source = unix_lines(source);
     let physical = nvf_assets::authored::physical_pbr();
     let Some(patched) = display_shader::lighting_patched(&source, physical) else {
-        error!("{PBR_LIGHTING}: expected anchors not found (Bevy changed?); lights keep Bevy's defaults");
+        crate::__nvf_fast_log_error!("{PBR_LIGHTING}: expected anchors not found (Bevy changed?); lights keep Bevy's defaults");
         return;
     };
     let patched = crate::fog::with_source(shader, patched);
     let _ = shaders.insert(&state.handle, patched);
     if physical {
-        info!("lights: physical PBR installed (EON diffuse, Cook-Torrance GGX, 0.045 roughness floor, inverse-square attenuation)");
+        crate::__nvf_fast_log_info!("lights: physical PBR installed (EON diffuse, Cook-Torrance GGX, 0.045 roughness floor, inverse-square attenuation)");
     } else {
-        info!("lights: game attenuation and display-value Fresnel installed");
+        crate::__nvf_fast_log_info!("lights: game attenuation and display-value Fresnel installed");
     }
 }
 
@@ -2374,5 +2518,33 @@ mod tests {
             2,
             "world and third-person point and spot specular stay unscaled",
         );
+    }
+
+    #[test]
+    fn oblivion_light_params_lift_fade_and_radius_without_changing_fnv() {
+        // FNV/TTW path stays exact.
+        let (fnv_fade, fnv_steady_r) = effective_light_params(1.0, 300.0, 0, false);
+        assert_eq!((fnv_fade, fnv_steady_r), (1.0, 300.0));
+        let (fnv_flicker_fade, fnv_flicker_r) = effective_light_params(1.0, 200.0, light_flags::FLICKER, false);
+        assert_eq!(fnv_flicker_fade, 1.0);
+        assert!((fnv_flicker_r - 200.0 * FLAME_REACH).abs() < 1e-4);
+        assert_eq!(effective_light_params(-0.5, 100.0, 0, false).0, 0.0);
+
+        // Oblivion path calibrates fade and reach cleanly for both steady and flickering lights.
+        let (obl_fade, obl_steady_r) = effective_light_params(1.0, 300.0, 0, true);
+        assert!((obl_fade - nvf_oblivion::lighting::TES4_LIGHT_FADE_SCALE).abs() < 1e-5);
+        assert!(
+            (obl_steady_r - 300.0 * nvf_oblivion::lighting::TES4_LIGHT_RADIUS_SCALE).abs() < 1e-4
+        );
+        let (obl_flicker_fade, obl_flicker_r) =
+            effective_light_params(1.0, 200.0, light_flags::FLICKER, true);
+        assert!((obl_flicker_fade - nvf_oblivion::lighting::TES4_LIGHT_FADE_SCALE).abs() < 1e-5);
+        assert!(
+            (obl_flicker_r
+                - 200.0 * FLAME_REACH * nvf_oblivion::lighting::TES4_FLAME_RADIUS_SCALE)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(effective_light_params(-0.5, 100.0, 0, true).0, 0.0);
     }
 }

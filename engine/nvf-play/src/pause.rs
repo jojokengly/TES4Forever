@@ -972,13 +972,14 @@ impl LoadList {
     /// List existing manual saves (newest first) for the save page, excluding rolling slots
     /// (`quicksave`, `autosave`, `systemsave`), and compute the next numbered slot name once.
     fn open_save(&mut self, cfg: &crate::save::SaveConfig) {
+        let active = crate::save::active_save_game_kind();
         self.saves = cfg
             .dir
             .as_deref()
-            .map(fnv_save::list)
+            .map(|d| fnv_save::list_for_game(d, active))
             .unwrap_or_default()
             .into_iter()
-            .filter(|(p, h)| h.kind == SaveKind::Manual && fnv_save::check_manual_name(&stem(p)).is_ok())
+            .filter(|(p, h)| h.kind == SaveKind::Manual && !fnv_save::is_ess_path(p) && fnv_save::check_manual_name(&stem(p)).is_ok())
             .collect();
         self.next_name = new_save_name(cfg);
         self.thumb = None;
@@ -1108,6 +1109,12 @@ fn stem(p: &Path) -> String {
 fn delete_save(path: &Path) -> std::io::Result<()> {
     if path.extension().is_none_or(|x| x != fnv_save::EXTENSION) {
         return Err(std::io::Error::other("not a save file"));
+    }
+    // Another game's save is refused; one whose header cannot be read (truncated, broken)
+    // can still be deleted, as before (TES4Forever #14).
+    let active = crate::save::active_save_game_kind();
+    if fnv_save::read_header(path).is_ok_and(|h| h.header.game_kind != active) {
+        return Err(std::io::Error::other("save belongs to a different game"));
     }
     std::fs::remove_file(path)?;
     let _ = std::fs::remove_file(path.with_extension(format!("{}.bak", fnv_save::EXTENSION)));
@@ -2538,7 +2545,15 @@ impl Plugin for PausePlugin {
                             .or_else(crate::menu::esc_pauses),
                     )
                     .after(choose),
-                    (crate::settings_view::update_hidden_rows, choose.run_if(no_form), finish_resume, show_status, draw).chain().run_if(in_state(PlayState::Menu)),
+                    (
+                        crate::settings_view::update_hidden_rows.run_if(oblivion_shared_page),
+                        choose.in_set(PauseChooseSet).run_if(no_form).run_if(oblivion_shared_page),
+                        finish_resume,
+                        show_status,
+                        draw,
+                    )
+                        .chain()
+                        .run_if(in_state(PlayState::Menu)),
                 )
                     .in_set(PlaySet::Ui),
             )
@@ -2730,7 +2745,7 @@ fn band(root: &mut ChildSpawnerCommands, look: &PauseLook, node: Node) {
 
 /// Draw the page `d` (the one before it is gone already).
 fn spawn_page(commands: &mut Commands, d: &Drawn, look: &PauseLook, settings: &[Setting], list: &LoadList, glyphs: &crate::pad::PadGlyphs) {
-    if d.under_main && d.page == Page::Main {
+    if (d.under_main && d.page == Page::Main) || oblivion_owns_page(d.page) {
         return;
     }
     let f = &look.faces;

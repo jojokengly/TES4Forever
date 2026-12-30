@@ -186,6 +186,8 @@ pub struct OblivionSpellCastRequest {
     pub clip_path: &'static str,
     pub cast_sound_path: String,
     pub magicka_cost: f32,
+    /// Optional world-space cast origin for NPC casters (`None` uses the player's eye).
+    pub origin: Option<[f32; 3]>,
 }
 
 /// Requests spawning a real `MGEF.MODL` projectile NIF from `meshes\magiceffects\`.
@@ -2042,6 +2044,74 @@ pub(crate) fn launch_projectile(
     });
 }
 
+/// Launches an `OnTarget` spell's projectiles on behalf of any non-player actor (e.g.
+/// combat mages) through the exact same `OblivionMagicRuntime` projectile, NIF, light,
+/// impact, and SFX pipeline used by player spells. Returns the number of projectiles fired.
+pub fn launch_actor_spell_projectile(
+    runtime: &mut OblivionMagicRuntime,
+    caster: FormId,
+    spell: &SpellDef,
+    origin: [f32; 3],
+    look_dir: [f32; 3],
+    effectiveness: f32,
+    magicka_cost: f32,
+) -> (usize, MagicCastEvents) {
+    let mut events = MagicCastEvents::default();
+    let Some(data) = runtime.data.clone() else {
+        return (0, events);
+    };
+    let len = (look_dir[0] * look_dir[0] + look_dir[1] * look_dir[1] + look_dir[2] * look_dir[2]).sqrt();
+    if !len.is_finite() || len <= 1e-4 {
+        return (0, events);
+    }
+    let dir = [look_dir[0] / len, look_dir[1] / len, look_dir[2] / len];
+    let primary_sig = spell.effects.first().map_or([0; 4], |e| e.effect_sig);
+    let primary_school = data.effect_by_sig(primary_sig).map_or(MagicSchool::Destruction, |m| m.school);
+    let (primary_cast_sfx, _, _, _) = resolve_effect_sfx(&data, primary_sig, primary_school);
+    let clip_path = spell_cast_anim_path(AnimPerspective::ThirdPerson, SpellCastRange::Target, false);
+    let disable_ra = spell.disables_absorb_reflect();
+    let ignores_los = spell.ignores_los();
+    let mut launched = 0usize;
+    for (eff_idx, eff) in spell.effects.iter().enumerate() {
+        if eff.delivery != CastDelivery::OnTarget {
+            continue;
+        }
+        let eff_school = data.effect_by_sig(eff.effect_sig).map_or(primary_school, |m| m.school);
+        let cast = ProjectileCast {
+            caster,
+            source: spell.form_id,
+            kind: ActiveEffectSourceKind::Spell,
+            origin,
+            look_dir: dir,
+            effectiveness,
+            ignores_los,
+            disable_reflect_absorb: disable_ra,
+            magicka_cost,
+        };
+        launch_projectile(runtime, &mut events, &cast, eff, eff_idx, eff_school);
+        launched += 1;
+    }
+    if launched > 0 {
+        events.cast_requests.push(OblivionSpellCastRequest {
+            caster,
+            spell_id: spell.form_id,
+            school: primary_school,
+            delivery: CastDelivery::OnTarget,
+            perspective: AnimPerspective::ThirdPerson,
+            clip_path,
+            cast_sound_path: primary_cast_sfx.clone(),
+            magicka_cost,
+            origin: Some(origin),
+        });
+        events.sfx_requests.push(OblivionMagicSfxRequest {
+            kind: MagicSfxKind::Cast,
+            path: primary_cast_sfx,
+            at: Some(origin),
+        });
+    }
+    (launched, events)
+}
+
 /// Casts an Oblivion spell through [`OblivionMagicRuntime`], executing ALL 145
 /// `MGEF`s via [`execute_effect`], enforcing mastery/Magicka/silence/24h Power
 /// cooldowns, handling Reflect/Absorb/Resists on direct targets, and emitting
@@ -2190,6 +2260,7 @@ pub fn cast_with_owner(
         clip_path,
         cast_sound_path: primary_cast_sfx.clone(),
         magicka_cost: outcome.magicka_cost,
+        origin: None,
     });
     events.sfx_requests.push(OblivionMagicSfxRequest {
         kind: MagicSfxKind::Cast,
@@ -4285,6 +4356,7 @@ fn process_oblivion_magic_item_requests(
                     clip_path,
                     cast_sound_path: cast_sfx.clone(),
                     magicka_cost: 0.0,
+                    origin: Some(req.origin),
                 });
                 sfx_out.write(OblivionMagicSfxRequest {
                     kind: MagicSfxKind::Cast,
@@ -5013,7 +5085,9 @@ pub(crate) fn step_oblivion_projectiles(
             let mut hit_ref: Option<FormId> = None;
 
             match hit.owner {
-                Owner::Actor { form_id, .. } if form_id != FormId::PLAYER_REF.0 => {
+                Owner::Actor { form_id, .. }
+                    if form_id != FormId::PLAYER_REF.0 && form_id != proj.caster.0 =>
+                {
                     hit_actors.push(FormId(form_id));
                 }
                 Owner::Ref { form_id, .. } => {
@@ -5047,7 +5121,7 @@ pub(crate) fn step_oblivion_projectiles(
                         let dz = (feet[2] + 64.0) - hit.point[2];
                         if dx * dx + dy * dy + dz * dz <= r_sq {
                             let id = FormId(fid);
-                            if !hit_actors.contains(&id) {
+                            if id != proj.caster && !hit_actors.contains(&id) {
                                 hit_actors.push(id);
                             }
                         }

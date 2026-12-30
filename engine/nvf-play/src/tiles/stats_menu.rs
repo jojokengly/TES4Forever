@@ -2159,7 +2159,7 @@ pub(crate) fn settle(mut p: StatsPage) {
         Some(Ok(menu)) => Some(menu),
         Some(Err(reason)) => {
             let line = format!("{STATS_MENU} drawn by hand: {reason}");
-            if p.tiles.written.fallbacks.insert(line.clone()) {
+            if p.tiles.written.fallbacks.insert(line.clone()) && !nvf_assets::data::oblivion_game() {
                 warn!("{line}");
             }
             None

@@ -1,5 +1,6 @@
-//! Conversion from classic Fallout saves and NVSE co-saves to native snapshots.
+//! Conversion from classic Fallout saves, NVSE co-saves, and TES4 Oblivion `.ess` saves to native snapshots.
 
+pub mod ess_convert;
 pub mod fos_convert;
 
 #[cfg(test)]

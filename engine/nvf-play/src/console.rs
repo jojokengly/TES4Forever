@@ -2532,9 +2532,68 @@ pub fn coc(sim: &SimState, d: &PlayData, name: &str) -> Result<(Travel, String),
         return Err("coc <cell>".into());
     }
     let refs = sim.refs;
-    let cell = refs.cell_edids.get(&name.to_ascii_lowercase()).copied().or_else(|| parse_form_id(name).filter(|c| refs.by_cell.contains_key(c))).ok_or_else(|| format!("No cell named {name}"))?;
+    let is_oblivion = nvf_assets::data::oblivion_game();
+    let lower = name.to_ascii_lowercase();
+    let spot_for = |cell: FormId| -> Option<crate::player::safe::Spot> {
+        crate::player::safe::cell_spot(refs, cell.0).or_else(|| {
+            if !is_oblivion {
+                return None;
+            }
+            // Safe fallback for TES4 cells lacking COCMarkerHeading / XMarker / doors:
+            // arrive above the first finite non-deleted placement in the cell.
+            let ids = refs.by_cell.get(&cell)?;
+            let (pid, placed) = ids
+                .iter()
+                .filter_map(|id| Some((*id, refs.get(*id)?)))
+                .find(|(_, p)| p.pos.iter().all(|v| v.is_finite()) && p.pos[2] > -1.0e5)?;
+            Some(crate::player::safe::Spot {
+                feet: [placed.pos[0], placed.pos[1], placed.pos[2] + 16.0],
+                heading: placed.rot[2],
+                source: crate::player::safe::Source::Marker(pid.0),
+            })
+        })
+    };
+    let has_arrival = |cell: FormId| -> bool {
+        if spot_for(cell).is_some() {
+            return true;
+        }
+        refs.cell_world.get(&cell).and_then(|w| {
+            let g = refs.world_grid.get(w)?.iter().find(|(_, &c)| c == cell).map(|(&g, _)| g)?;
+            surface_z(d, w.0, g, [CELL_CENTRE; 2])
+        }).is_some()
+    };
+    let cell = refs
+        .cell_edids
+        .get(&lower)
+        .copied()
+        .filter(|&c| !is_oblivion || has_arrival(c))
+        .or_else(|| parse_form_id(name).filter(|c| refs.by_cell.contains_key(c)))
+        .or_else(|| {
+            if !is_oblivion {
+                return None;
+            }
+            // Generic TES4 suffix & prefix cell resolution against winning loaded cell EDIDs
+            // (e.g. an empty interior stub falling through to `<name>Exterior`, or `<name>01`).
+            for suffix in ["01", "exterior", "exterior01", "house"] {
+                if let Some(&c) = refs.cell_edids.get(&format!("{lower}{suffix}")) {
+                    if has_arrival(c) {
+                        return Some(c);
+                    }
+                }
+            }
+            let mut matches: Vec<(&String, FormId)> = refs
+                .cell_edids
+                .iter()
+                .filter(|(k, _)| k.starts_with(&lower))
+                .map(|(k, &v)| (k, v))
+                .collect();
+            matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
+            matches.into_iter().find(|(_, c)| has_arrival(*c)).map(|(_, c)| c)
+        })
+        .or_else(|| refs.cell_edids.get(&lower).copied())
+        .ok_or_else(|| format!("No cell named {name}"))?;
     let world = refs.cell_world.get(&cell).map(|w| w.0);
-    let (feet, heading_deg) = match crate::player::safe::cell_spot(refs, cell.0) {
+    let (feet, heading_deg) = match spot_for(cell) {
         Some(spot) => (world.map_or(spot.feet, |w| on_the_land(d, w, spot.feet, name)), spot.heading.to_degrees()),
         None => {
             let centre = world.and_then(|w| {
@@ -2559,11 +2618,29 @@ fn on_the_land(d: &PlayData, world: u32, feet: [f32; 3], name: &str) -> [f32; 3]
     let g = [feet[0], feet[1]].map(|v| (v / fnv_world::CELL_SIZE).floor());
     let local = [feet[0] - g[0] * fnv_world::CELL_SIZE, feet[1] - g[1] * fnv_world::CELL_SIZE];
     match surface_z(d, world, (g[0] as i32, g[1] as i32), local) {
+        Some(z) if nvf_assets::data::oblivion_game() => {
+            let snapped = snap_exterior_z(feet[2], z - 32.0);
+            if (snapped - feet[2]).abs() > 1e-3 {
+                info!("console: coc {name}: TES4 exterior spot ({:.0}, {:.0}, {:.0}) snapped to z {snapped:.0}", feet[0], feet[1], feet[2]);
+            }
+            [feet[0], feet[1], snapped]
+        }
         Some(z) if feet[2] < z - crate::player::FELL_THROUGH => {
             info!("console: coc {name}: the cell's spot ({:.0}, {:.0}, {:.0}) is far under the land: arriving on it, z {z:.0}", feet[0], feet[1], feet[2]);
             [feet[0], feet[1], z]
         }
         _ => feet,
+    }
+}
+
+/// Pure Z-snap rule for exterior `coc` arrival (`B26`): keeps valid grounded/plaza markers
+/// within `[ground - 16, ground + 128]`, and snaps floating mid-air drops or underground
+/// spawns softly to `ground + 32.0`.
+pub fn snap_exterior_z(raw_z: f32, ground_z: f32) -> f32 {
+    if !raw_z.is_finite() || raw_z < ground_z - 16.0 || raw_z > ground_z + 128.0 {
+        ground_z + 32.0
+    } else {
+        raw_z
     }
 }
 
@@ -2604,15 +2681,36 @@ fn surface_z(d: &PlayData, world: u32, g: (i32, i32), local: [f32; 2]) -> Option
     // Only a cell the worldspace itself has: physics stands on a worldspace's own land,
     // not its parent's (`PhysState::set_world`).
     let cell = ws.grid.get(&g).and_then(|c| d.index.cells.get(c))?;
+    let oblivion = nvf_assets::data::oblivion_game();
     let land = cell.land.and_then(|_| {
         let ids = fnv_world::land_surface::land_ids(g, |n| ws.grid.get(&n).and_then(|c| d.index.cells.get(c)).and_then(|c| c.land));
         fnv_world::land_surface::load_surface(d.lo, d.schema, &ids, crate::smooth_terrain::spec())?.height_at(local[0], local[1])
+            .filter(|h| !oblivion || (h.is_finite() && *h > -1.0e5))
     });
-    // A cell without landscape: the worldspace's default land height.
-    let land = land.or(ws.default_land_height).unwrap_or(0.0);
+    // Preserve Fallout's exact default_land_height fallback; only Oblivion probes adjacent
+    // LAND cells when an exterior cell lacks its own valid LAND and worldspace default.
+    let land = if oblivion {
+        land.or_else(|| {
+            [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)]
+                .into_iter()
+                .find_map(|(dx, dy)| {
+                    let ng = (g.0 + dx, g.1 + dy);
+                    let nc = ws.grid.get(&ng).and_then(|c| d.index.cells.get(c))?;
+                    nc.land?;
+                    let ids = fnv_world::land_surface::land_ids(ng, |n| ws.grid.get(&n).and_then(|c| d.index.cells.get(c)).and_then(|c| c.land));
+                    fnv_world::land_surface::load_surface(d.lo, d.schema, &ids, crate::smooth_terrain::spec())?.height_at(CELL_CENTRE, CELL_CENTRE)
+                        .filter(|h| h.is_finite() && *h > -1.0e5)
+                })
+        })
+        .or_else(|| ws.default_land_height.filter(|h| h.is_finite() && *h > -1.0e5))
+        .unwrap_or(0.0)
+    } else {
+        land.or(ws.default_land_height).unwrap_or(0.0)
+    };
     // Water over the land there: on its surface, not on the bed.
     let water = cell.has_water().then(|| cell.water_height.or(ws.default_water_height)).flatten().filter(|w| w.abs() < 1.0e6);
-    Some(water.map_or(land, |w| land.max(w)))
+    let clearance = if oblivion { 32.0 } else { 0.0 };
+    Some(water.map_or(land, |w| land.max(w)) + clearance)
 }
 
 /// Half a cell's width: an exterior cell's centre from its corner.
@@ -3488,6 +3586,13 @@ fn run_line(rt: &mut Runtime, call: &ConsoleCall) -> Result<ConsoleReply, String
     };
     let g = &mut rt.game;
     let console_ctx = ConsoleCtx { on, active_quest: call.active_quest.map(FormId) };
+    if nvf_assets::data::oblivion_game() {
+        if let Some(result) = fnv_game::functions::console::oblivion_console(g, line) {
+            let requests = std::mem::take(&mut g.console_requests);
+            let lines = result?;
+            return Ok(ConsoleReply { lines, requests, ..Default::default() });
+        }
+    }
     // `AdvancePCLevel` (`AdvLevel`): the catalogue gives it neither an opcode nor the
     // console category, so the console knows it by name; the console closes so the
     // level-up menu it opens is on top [design].

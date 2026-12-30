@@ -61,8 +61,10 @@ use crate::clip_edits::KeyEdits;
 use crate::player_body::PlayerBody;
 use crate::world::bevy_to_game;
 use bevy::prelude::*;
+use fnv_actor::anim_sounds::oblivion;
+use nvf_assets::data::oblivion_game;
 use fnv_actor::anim_sounds::{
-    Gait, Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, normalize_sound_path, parse, parse_script_line, passed, worn_foley, ArmourStep, FoleySound, KeySound,
+    Gait, Side, armour_foley, armour_step, clip_gait, footstep_candidates, footstep_family, foley_for, land_texture_material, normalize_sound_path, parse, parse_script_line, parse_tes4, passed, worn_foley, ArmourStep, FoleySound, KeySound,
 };
 use fnv_combat::rng::SplitMix;
 use fnv_phys::{layers, Filter, Key, Owner};
@@ -317,6 +319,7 @@ fn ground(s: &mut AnimSounds, phys: &mut PhysState, d: &PlayWorld, world: u32, f
     let filter = Filter { exclude, exclude_layers: layers::object_ignores(), ..Default::default() };
     let from = [feet[0], feet[1], feet[2] + 30.0];
     let Some(hit) = phys.world.queries().ray(from, [0.0, 0.0, -1.0], 90.0, &filter) else { return ("Dirt", false) };
+    let footstep_family = if oblivion_game() { oblivion::surface } else { footstep_family };
     match hit.owner {
         Owner::Terrain { x, y } => {
             let code = terrain_material(s, d, world, x, y, hit.point);
@@ -438,7 +441,8 @@ fn sound_heard(
             } else {
                 family
             };
-            let Some(sound) = footstep_candidates(family, stairs, gait, side).iter().find_map(|n| s.by_edid.get(&n.to_ascii_lowercase()).copied()) else {
+            let names = if oblivion_game() { vec![oblivion::step_cue(family, gait, swimming)] } else { footstep_candidates(family, stairs, gait, side) };
+            let Some(sound) = names.iter().find_map(|n| s.by_edid.get(&n.to_ascii_lowercase()).copied()) else {
                 s.counts.unknown_keys += 1;
                 return;
             };
@@ -452,7 +456,8 @@ fn sound_heard(
             s.told.push((sound, source, false));
             // Armour's footfall, beside the ground's step (#2541).
             if let Some(step) = armour.filter(|_| !swimming) {
-                if let Some(sound) = s.sound(step.record(side)) {
+                let name = oblivion_game().then(|| oblivion::armour_cue(step, gait));
+                if let Some(sound) = s.sound(name.as_deref().unwrap_or_else(|| step.record(side))) {
                     s.counts.armour_steps += 1;
                     play_key(out, actor, sound, at);
                     s.told.push((sound, source, false));
@@ -708,6 +713,11 @@ fn publish_sounds(s: &mut AnimSounds, sounds: &mut fnv_extender::nvse_sound::Sou
 /// [design, #2352] Only regular layers supply events. When the creature's pose
 /// fallback is active, the real Idle owns its continuing sound timeline, unless
 /// an audible regular layer already owns that source.
+/// A clip's text key as a sound: Oblivion's reading in Oblivion ([`parse_tes4`]).
+fn key_sound(k: &str) -> Option<KeySound<'_>> {
+    if oblivion_game() { parse_tes4(k) } else { parse(k) }
+}
+
 fn actor_sound_sources<'a>(bp: &'a BlendPlayer, lo: Option<&'a crate::locomotion::Locomotion>) -> impl Iterator<Item = (&'a Arc<Clip>, f32)> {
     let audible = || bp.layers.iter().flatten().filter(|l| l.weight >= HEARD_WEIGHT);
     let idle = lo.filter(|_| bp.pose_only.as_ref().is_some_and(|l| l.weight > 0.0)).and_then(|l| l.idle_timeline())
@@ -738,7 +748,7 @@ fn actor_keys(
     (mut out, mut by_actors, mut path_sounds): (MessageWriter<PlaySound>, MessageWriter<ActorSound>, MessageWriter<PlaySoundPath>),
     (mut loops, mut moved): (MessageWriter<SoundSource>, Local<HashMap<Entity, Vec3>>),
     mut seen: Local<Vec<(Playing, f32)>>,
-    mut p2b_hooks: Option<ResMut<nvf_play::codemod_p2b::Phase2bEventQueue>>,
+    (mut p2b_hooks, obl_audio): (Option<ResMut<nvf_play::codemod_p2b::Phase2bEventQueue>>, Option<Res<nvf_play::oblivion_audio::OblivionAudioCatalog>>),
 ) {
     let (Some(sfx), Some(player)) = (sfx, player) else { return };
     let edits = edits.map(|e| e.clone()).unwrap_or_default();
@@ -770,7 +780,7 @@ fn actor_keys(
             for (clip, phase) in actor_sound_sources(bp, lo) {
                 let now = clip.start + phase.clamp(0.0, 1.0) * clip.length();
                 for k in keys_of(&s.last, &mut seen, (who, Arc::as_ptr(clip) as usize, 0), (clip, edits.keys(rig.map_or(0, |r| r.reference), clip)), now, false) {
-                    if let Some(KeySound::Foot(side)) = parse(k) {
+                    if let Some(KeySound::Foot(side)) = key_sound(k) {
                         if stepped.insert(side) {
                             if let (Some(r), Some(q)) = (rig, p2b_hooks.as_deref_mut()) {
                                 let gait = clip_gait(&clip.text_keys, &clip.name);
@@ -795,7 +805,7 @@ fn actor_keys(
         // A creature's sounds, and its loops while it lives and is awake: an out-cold one
         // (a robot switched off by SetUnconscious or the perk's Deactivate, #5519) sounds no
         // Conscious Loop [hypothesis: the type's name].
-        let creature = rig.and_then(|r| creature_list(s, &d, actor_world.as_deref(), r)).filter(|l| !l.is_empty());
+        let creature = rig.and_then(|r| creature_list(s, &d, actor_world.as_deref(), obl_audio.as_deref(), r)).filter(|l| !l.is_empty());
         let before = s.last_pos.get(&e).copied();
         moved.insert(e, feet);
         if let (Some(list), Some(r)) = (&creature, rig) {
@@ -828,7 +838,7 @@ fn actor_keys(
                     creature_heard(s, &mut by_actors, who, kind, list, feet.to_array());
                     continue;
                 }
-                if let Some(k) = parse(k) {
+                if let Some(k) = key_sound(k) {
                     heard.push((clip, k));
                 }
             }
@@ -888,7 +898,13 @@ fn actor_keys(
 
 /// The sounds a creature lists, by reference (see the module notes); `None` for one
 /// that is not a creature.
-fn creature_list(s: &mut AnimSounds, d: &PlayWorld, w: Option<&crate::actors::ActorWorld>, rig: &ActorRig) -> Option<Arc<Vec<CreatureSound>>> {
+fn creature_list(
+    s: &mut AnimSounds,
+    d: &PlayWorld,
+    w: Option<&crate::actors::ActorWorld>,
+    obl_audio: Option<&nvf_play::oblivion_audio::OblivionAudioCatalog>,
+    rig: &ActorRig,
+) -> Option<Arc<Vec<CreatureSound>>> {
     s.creatures
         .entry(rig.reference)
         .or_insert_with(|| {
@@ -907,6 +923,28 @@ fn creature_list(s: &mut AnimSounds, d: &PlayWorld, w: Option<&crate::actors::Ac
             let mut list = picked.as_ref().map(|c| creature_sounds(d.lo, d.schema, c.model_source.0).0).unwrap_or_default();
             if list.is_empty() && picked.is_none() {
                 list = creature_sounds(d.lo, d.schema, rig.base).0;
+            }
+            // Oblivion deep `CREA.CSCR` fallback (up to `MAX_CSCR_HOPS = 8` via `OblivionAudioCatalog`).
+            if list.is_empty() && nvf_assets::data::oblivion_game() {
+                if let Some(cat) = obl_audio.filter(|c| c.loaded) {
+                    let target_id = picked.as_ref().map_or(rig.base, |c| c.model_source.0);
+                    let entries = cat.creatures.resolve_entries(target_id);
+                    if !entries.is_empty() {
+                        list = entries
+                            .iter()
+                            .map(|e| CreatureSound {
+                                kind: e.sound_type.as_u32(),
+                                sound: e.sound_form_id,
+                                chance: e.chance,
+                            })
+                            .collect();
+                        debug!(
+                            "anim sounds: Oblivion CSCR catalog resolved {} sounds for creature {:08X}",
+                            list.len(),
+                            rig.reference
+                        );
+                    }
+                }
             }
             debug!("anim sounds: creature {:08X} lists {} sounds", rig.reference, list.len());
             Some(Arc::new(list))
@@ -938,13 +976,14 @@ fn creature_hits(
     mut hits: MessageReader<ActorHit>,
     d: Res<PlayWorld>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
+    obl_audio: Option<Res<nvf_play::oblivion_audio::OblivionAudioCatalog>>,
     actors: Query<(&ActorRig, &GlobalTransform)>,
     mut out: MessageWriter<ActorSound>,
 ) {
     let s = &mut *s;
     for h in hits.read() {
         let Some((rig, gt)) = actors.iter().find(|(r, _)| r.reference == h.form_id) else { continue };
-        let Some(list) = creature_list(s, &d, actor_world.as_deref(), rig).filter(|l| !l.is_empty()) else { continue };
+        let Some(list) = creature_list(s, &d, actor_world.as_deref(), obl_audio.as_deref(), rig).filter(|l| !l.is_empty()) else { continue };
         let kind = if h.died { creature_sound::DEATH } else { creature_sound::HIT };
         let (pick, roll) = (s.rng.next_f32(), s.rng.next_f32());
         let Some(sound) = pick_creature_sound(&list, kind, pick, roll) else { continue };
@@ -990,7 +1029,7 @@ fn jumps_and_landings(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, ph
 fn jump_sound(s: &mut AnimSounds, out: &mut MessageWriter<PlaySound>, actor: Option<&mut MessageWriter<ActorSound>>, p: &mut PhysState, d: &PlayWorld, world: u32, feet: [f32; 3], exclude: Vec<Key>, landing: bool, at: Option<[f32; 3]>) -> Option<&'static str> {
     let what = if landing { "Land" } else { "Jump" };
     let (family, _) = ground(s, p, d, world, feet, exclude);
-    let sound = s.first_of(&[format!("FST{family}{what}"), format!("FSTDirt{what}")])?;
+    let sound = if oblivion_game() { s.sound(&oblivion::cue(family, Gait::Walk, landing)) } else { s.first_of(&[format!("FST{family}{what}"), format!("FSTDirt{what}")]) }?;
     play_key(out, actor, sound, at);
     Some(family)
 }
@@ -1009,6 +1048,7 @@ fn actor_jumps(
     d: Res<PlayWorld>,
     location: Res<Location>,
     actor_world: Option<Res<crate::actors::ActorWorld>>,
+    obl_audio: Option<Res<nvf_play::oblivion_audio::OblivionAudioCatalog>>,
     rigs: Query<&ActorRig>,
     (mut out, mut by_actors, swimmers): (MessageWriter<PlaySound>, MessageWriter<ActorSound>, Option<Res<crate::swimming::Swimmers>>),
 ) {
@@ -1034,7 +1074,7 @@ fn actor_jumps(
             continue;
         }
         let Ok(rig) = rigs.get(m.actor) else { continue };
-        if creature_list(s, &d, actor_world.as_deref(), rig).is_some_and(|l| !l.is_empty()) {
+        if creature_list(s, &d, actor_world.as_deref(), obl_audio.as_deref(), rig).is_some_and(|l| !l.is_empty()) {
             continue;
         }
         let exclude = vec![Key::Actor(m.reference), Key::Character(m.reference)];

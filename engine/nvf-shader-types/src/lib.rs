@@ -480,6 +480,10 @@ pub struct WindParams {
     /// the sun's shadow on the cards is taken (tree.wesl `NVF_CROWN_SHADOW`); zero on
     /// bark and billboards.
     pub crown: Vec4,
+    /// Oblivion leaf card shape parameters (`(gain, radius)`; zero on FNV).
+    pub leaf_shape: Vec2,
+    /// Smooth leaf LOD transition `(near, far)` world distances (`0, 0` on FNV).
+    pub lod_fade: Vec2,
 }
 
 /// medium_air_grid.wesl `AirLightVolume` (binding 8), field for field.

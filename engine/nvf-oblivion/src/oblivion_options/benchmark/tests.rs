@@ -4,7 +4,7 @@ use bevy::picking::{
     events::Pointer,
     pointer::{Location, PointerButton, PointerId},
 };
-use nvf_play::camera_path::{pose_eased, Waypoint};
+use nvf_play_photo::camera_path::{pose_eased, Waypoint};
 
 #[test]
 fn catalog_matches_selector_and_finishes_every_camera_path() {
@@ -298,6 +298,7 @@ fn installed_master_resolves_every_benchmark_input() {
                     at: xy(side),
                     count: side["count"].as_u64().unwrap() as usize,
                     base: side["base"].as_str().unwrap().to_owned(),
+                    team: side["team"].as_u64().map(|t| t as u32),
                 });
                 let id = lookup(b"NPC_", side["base"].as_str().unwrap());
                 let (_, base) = lo.winner(id).unwrap();
@@ -348,13 +349,165 @@ fn installed_master_resolves_every_benchmark_input() {
             let (staged, targets) = stage_battle(rt, &mut sim, &phys, &groups, how).unwrap();
             assert_eq!(targets, expected);
             assert_eq!(staged.iter().map(|s| s.made.len()).sum::<usize>(), expected);
-            assert!(roles.iter().any(|s| s.contains(b"SPEL")));
-            assert!(roles
-                .iter()
-                .any(|s| s.contains(b"WEAP") && s.contains(b"AMMO")));
-            assert!(roles
-                .iter()
-                .any(|s| s.contains(b"WEAP") && !s.contains(b"AMMO")));
+            assert!(
+                roles.iter().any(|s| s.contains(b"SPEL")),
+                "battle scene {} must include spellcasters",
+                scene["id"]
+            );
+            if scene["id"] == "oblivion-skirmish" || scene["id"] == "oblivion-stress" {
+                assert!(roles
+                    .iter()
+                    .any(|s| s.contains(b"WEAP") && s.contains(b"AMMO")));
+                assert!(roles
+                    .iter()
+                    .any(|s| s.contains(b"WEAP") && !s.contains(b"AMMO")));
+            }
+        }
+        if let Some(stacks) = scene["physics"]["stacks"].as_array() {
+            let nif_schema_dir =
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+            nvf_assets::data::set_oblivion_game(true);
+            let assets = nvf_assets::GameData::open_for_plugins(
+                &Path::new(&root).join("Data"),
+                &["Oblivion.esm"],
+                &nif_schema_dir,
+            )
+            .unwrap();
+            let probe = PhysState::default();
+            for stack in stacks {
+                let name = stack["base"].as_str().unwrap();
+                let found = lo
+                    .records[0]
+                    .iter()
+                    .find_map(|r| {
+                        let f = fnv_world::fields::Fields::new(r, 0, schema).ok()?;
+                        f.string(b"EDID")?
+                            .eq_ignore_ascii_case(name)
+                            .then_some(r)
+                    })
+                    .unwrap_or_else(|| panic!("unresolved physics base {name}"));
+                let modl = fnv_world::fields::Fields::new(found, 0, schema)
+                    .unwrap()
+                    .string(b"MODL")
+                    .unwrap_or_else(|| panic!("physics base {name} lacks MODL"));
+                let path = format!("meshes\\{}", modl.to_ascii_lowercase());
+                let objs = probe.model_objects_now(Some(&assets), &path);
+                assert!(
+                    objs.iter().any(|o| o.motion == fnv_collide::Motion::Dynamic),
+                    "physics base {name} ({path}) must contain a Dynamic Havok body"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn installed_master_routes_have_zero_collision_hits() {
+    let Some(root) = std::env::var_os("NVF_OBLIVION_DATA") else {
+        return;
+    };
+    let data_dir = Path::new(&root).join("Data");
+    let schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+    let nif_schema_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+    nvf_assets::data::set_oblivion_game(true);
+    let assets = nvf_assets::GameData::open_for_plugins(&data_dir, &["Oblivion.esm"], &nif_schema_dir)
+        .expect("open GameData");
+    let plugins = Box::leak(Box::new([fnv_esm::Plugin::open(&data_dir.join("Oblivion.esm")).unwrap()]));
+    let lo = Box::leak(Box::new(fnv_esm::LoadOrder::new(plugins).unwrap()));
+    let schema = Box::leak(Box::new(fnv_esm::Schema::load_dir(&schema_dir).unwrap()));
+    let index = Box::leak(Box::new(fnv_world::WorldIndex::build(lo, schema)));
+    let sim = nvf_play::sim::SimState::new_with_mod_roots(lo, schema, index, &[]);
+
+    use fnv_phys::{layers, Filter};
+    use nvf_play::phys::{cells::PhysCell, LoadCtx, PhysState};
+    let static_filter = Filter {
+        no_actors: true,
+        no_dynamic: true,
+        exclude_layers: layers::object_ignores().union(layers::actor_volumes()),
+        ..Default::default()
+    };
+    let catalog: serde_json::Value = serde_json::from_str(CATALOG).unwrap();
+    for scene in catalog["scenes"].as_array().unwrap() {
+        let sid = scene["id"].as_str().unwrap();
+        let wname = scene["world"].as_str().unwrap();
+        let cname = scene["cell"].as_str().unwrap();
+        let space = index.world_by_name(wname).unwrap();
+        let points: Vec<Waypoint> = serde_json::from_value(scene["waypoints"].clone()).unwrap();
+        let is_ext = cname.contains(',');
+        let interior = if is_ext { None } else { index.cell_by_name(cname).map(|c| c.form_id) };
+        let play = nvf_play::PlayData {
+            lo,
+            schema,
+            index,
+            world: space.form_id,
+            interior,
+            eye: [points[0].x, points[0].y, points[0].z],
+            heading_deg: 0.,
+            pitch_deg: 0.,
+            auto_walk: 0.,
+            start_at_cell_spot: false,
+            packages: true,
+        };
+        let mut phys = PhysState::default();
+        phys.world = nvf_play::phys::deferred::DeferredWorld::new(fnv_phys::PhysWorld::new(Default::default()));
+        phys.set_world(&play, space.form_id);
+        let ctx = LoadCtx { d: &play, sim: &sim, data: Some(&assets) };
+        let duration = points.iter().map(|p| p.duration_secs).sum::<f64>();
+        if let Some(int_id) = interior {
+            phys.load(&ctx, PhysCell::Interior(int_id));
+        } else {
+            let mut cells = std::collections::BTreeSet::new();
+            for i in 0..=200 {
+                let p = pose_eased(&points, duration * f64::from(i) / 200.0);
+                let (gx, gy) = fnv_world::cell_of(p.x, p.y);
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        cells.insert((gx + dx, gy + dy));
+                    }
+                }
+            }
+            for (gx, gy) in cells {
+                phys.load(&ctx, PhysCell::Exterior(gx, gy));
+            }
+        }
+        let mut prev = pose_eased(&points, 0.0);
+        let samples = 400;
+        let mut hits = Vec::new();
+        let mut min_clr = f32::INFINITY;
+        for s in 1..=samples {
+            let cur = pose_eased(&points, duration * f64::from(s) / f64::from(samples));
+            let d = [cur.x - prev.x, cur.y - prev.y, cur.z - prev.z];
+            let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+            if len > 1e-2 {
+                let dir = [d[0] / len, d[1] / len, d[2] / len];
+                if let Some(h) = phys.ray([prev.x, prev.y, prev.z], dir, len, static_filter.clone()) {
+                    hits.push(format!(
+                        "t={:.2}s hit {:?} at ({:.0},{:.0},{:.0})",
+                        duration * f64::from(s) / f64::from(samples),
+                        h.owner,
+                        h.point[0],
+                        h.point[1],
+                        h.point[2]
+                    ));
+                }
+            }
+            if is_ext {
+                if let Some(tz) = phys.terrain_z(cur.x, cur.y) {
+                    min_clr = min_clr.min(cur.z - tz);
+                }
+            }
+            prev = cur;
+        }
+        assert!(
+            hits.is_empty(),
+            "scene {sid} has {} camera-path collision hit(s): {hits:?}",
+            hits.len()
+        );
+        if is_ext {
+            assert!(
+                min_clr >= 150.0,
+                "scene {sid} dips too close to terrain (min clearance {min_clr:.1}u)"
+            );
         }
     }
 }

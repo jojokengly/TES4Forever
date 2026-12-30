@@ -405,6 +405,10 @@ fn take_hurts(mut splatter: ResMut<ScreenSplatter>, feedback: Option<ResMut<crat
     if feedback.player_hurt.is_empty() {
         return;
     }
+    if nvf_assets::data::oblivion_game() {
+        feedback.player_hurt.clear();
+        return;
+    }
     // The player's tweak: no blood on the screen while the player wears power armour on
     // the body [design: docs/design/tweaks.md].
     if tweaks.as_ref().is_some_and(|t| t.power_armor_no_screen_blood) && sim.as_deref().is_some_and(|s| wears_power_armor(&s.world, fnv_sim::FormId::PLAYER_REF)) {
@@ -437,6 +441,10 @@ fn settings_of(sim: Option<&SimState>) -> SplatterSettings {
 fn take_requests(mut splatter: ResMut<ScreenSplatter>, script: Option<ResMut<crate::script::ScriptState>>, sim: Option<Res<SimState>>) {
     let Some(rt) = script.and_then(|s| s.into_inner().rt.as_mut()) else { return };
     let asked = &mut rt.game.ui.splatter;
+    if nvf_assets::data::oblivion_game() {
+        asked.triggers.clear();
+        return;
+    }
     let sp = &mut *splatter;
     if asked.clears != sp.clears_seen {
         sp.clears_seen = asked.clears;
@@ -490,6 +498,13 @@ fn draw(
     mut flares: Query<(&FlarePicture, &mut Node, &mut ImageNode), Without<SplatPicture>>,
 ) {
     let sp = &mut *splatter;
+    if nvf_assets::data::oblivion_game() {
+        sp.splats.clear();
+        if let Some(root) = sp.root.take() {
+            commands.entity(root).despawn();
+        }
+        return;
+    }
     if sp.splats.is_empty() {
         if let Some(root) = sp.root.take() {
             commands.entity(root).despawn();

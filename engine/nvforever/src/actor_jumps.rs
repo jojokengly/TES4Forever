@@ -154,11 +154,31 @@ struct JumpStats {
 }
 
 /// Actors with a character: in the air by their character.
-fn in_air(phys: Option<Res<PhysState>>, mut actors: Query<(&ActorRig, &mut Locomotion)>) {
-    let Some(phys) = phys else { return };
+fn in_air(
+    phys: Option<ResMut<PhysState>>,
+    mount: Option<Res<nvf_oblivion::world::OblivionHorseMountState>>,
+    mut actors: Query<(&ActorRig, &mut Locomotion)>,
+) {
+    let Some(mut phys) = phys else { return };
     for (rig, mut lo) in &mut actors {
-        let Some(b) = phys.npcs.get(&rig.reference) else { continue };
-        lo.in_air = off_ground(&b.ch, lo.jump.falling());
+        if let Some(h) = mount
+            .as_deref()
+            .filter(|h| h.mounted && h.mount_form_id == Some(rig.reference))
+        {
+            lo.in_air = h.airborne;
+            continue;
+        }
+        let Some(b) = phys.npcs.get(&rig.reference) else {
+            continue;
+        };
+        let c = &b.ch;
+        let air = off_ground(c, lo.jump.falling());
+        let feet = c.feet;
+        let check = air
+            && c.vertical_speed <= RISING
+            && nvf_assets::data::oblivion_game()
+            && (rig.skel.by_name.contains_key("ActorParent") || rig.skel.by_name.contains_key("Bip02 Pelvis"));
+        lo.in_air = air && !(check && nvf_oblivion::locomotion::supported_gait(&mut phys, feet, rig.reference));
     }
 }
 

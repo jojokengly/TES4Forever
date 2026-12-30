@@ -1084,8 +1084,9 @@ fn draw(
         *tile_logged = Some(reticle_hidden);
     }
     // The player's tweaks: no crosshair in first or in third person (the prompt stays)
-    // [design: docs/design/tweaks.md].
-    let view_hidden = fx.is_some_and(|b| b.hud_hidden("crosshair")) || reticle_hidden || tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
+    // [design: docs/design/tweaks.md]. In Oblivion mode, `oblivion_hud` draws the
+    // authentic crosshair + stealth eye while keeping this prompt layer active.
+    let view_hidden = nvf_assets::data::oblivion_game() || fx.is_some_and(|b| b.hud_hidden("crosshair")) || reticle_hidden || tweaks.as_ref().is_some_and(|t| if third { t.hide_crosshair_third } else { t.hide_crosshair_first });
     for (d, mut v, mut node, mut fill, mut edge, children) in &mut bars {
         let on = look::apply(d.0, plain, &look, *spread, colour, (&mut node, &mut fill, &mut edge), children, &mut rings);
         v.set_if_neq(show(!view_hidden && !locks.movement && !aimed && on));

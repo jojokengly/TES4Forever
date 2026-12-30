@@ -1244,8 +1244,30 @@ pub(crate) fn pose(
             c.live = false;
             continue;
         }
+        let lowest = nodes.iter().flatten().map(|b| b.translation[2]).fold(f32::INFINITY, f32::min);
         if !ragdolls.sank.contains(&id) && !phys.world.ragdoll_asleep(id) {
             note_sinking(&mut phys, &mut ragdolls, id, &c, &nodes, first);
+        }
+        // Guard interior-cell corpses (no terrain heightmap) and exploded/torn live ragdolls
+        // so dead NPCs/creatures never sink through dungeon floors or stretch infinitely.
+        // Oblivion only: New Vegas keeps its own rules above and below (TES4Forever #14).
+        if nvf_assets::data::oblivion_game() && phys.terrain_z(first[0], first[1]).is_none() {
+            let root_z = globals.get(rig.nodes[0]).map_or(first[2], |g| space::to_game(g.translation())[2]);
+            let scale = globals.get(rig.nodes[0]).map_or(1.0, |g| g.affine().matrix3.x_axis.length().max(0.1));
+            let cut = phys.world.ragdoll_cut(id);
+            let poses: Vec<Option<Iso>> = nodes.iter().map(|b| b.as_ref().map(iso_of)).collect();
+            let torn = fnv_phys::ragdoll::widest_joint_gap(&c.data, scale, &cut, &poses)
+                .is_some_and(|(_, gap)| gap > TORN_GAP * scale.max(1.0));
+            if torn || nvf_oblivion::world::interior_corpse_fell_through(lowest, root_z) {
+                warn!("ragdoll: actor {id:08X} stopped (interior fall/stretch guard: lowest_z={lowest:.0}, root_z={root_z:.0}, torn={torn})");
+                phys.world.remove_ragdoll(id);
+                ragdolls.rest.remove(&id);
+                ragdolls.falling.remove(&id);
+                c.lifts = MAX_LIFTS + 1;
+                c.live = false;
+                c.ragdolled = false;
+                continue;
+            }
         }
         // Each bone against the terrain at its own x, y: down a slope the ground lies lower
         // than under the first bone, and a severed head can roll far down it (#9270). A floor
@@ -1625,14 +1647,28 @@ fn write_bones_under(root: Affine3A, rig: &ActorRig, c: &Corpse, body: impl Fn(u
                 // The bone's own scale in the bind pose stays on it.
                 let own = rig.skel.bind_world.get(i).map_or(1.0, |w| w.matrix3.x_axis.length());
                 let g = bevy_affine(b.translation, &b.rotation, scale * own);
+                let mut written = g;
                 if let Ok(mut t) = transforms.get_mut(rig.nodes[i]) {
                     let (_, rotation, translation) = (parent.inverse() * g).to_scale_rotation_translation();
                     if rotation.is_finite() && translation.is_finite() {
-                        t.translation = translation;
+                        let clamped = if i > 1 {
+                            let bind_local = rig
+                                .skel
+                                .bind_world
+                                .get(i)
+                                .zip(rig.skel.parents[i].and_then(|p| rig.skel.bind_world.get(p)))
+                                .map(|(child_b, parent_b)| (parent_b.inverse() * *child_b).translation.into())
+                                .unwrap_or(t.translation);
+                            nvf_oblivion::world::clamp_ragdoll_bone_translation(translation, bind_local)
+                        } else {
+                            translation
+                        };
+                        t.translation = clamped;
                         t.rotation = rotation.normalize();
+                        written = parent * t.compute_affine();
                     }
                 }
-                g
+                written
             }
             None => parent * transforms.get(rig.nodes[i]).map_or(Affine3A::IDENTITY, |t| t.compute_affine()),
         };

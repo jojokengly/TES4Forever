@@ -41,10 +41,15 @@ pub fn npc_movement_filter(exclude_refs: &[u32]) -> Filter {
     let mut exclude_layers = fnv_phys::layers::character_ignores()
         .union(fnv_phys::layers::actor_volumes());
     exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    let exclude = if exclude_refs.is_empty() {
+        Vec::new()
+    } else {
+        exclude_refs.iter().copied().map(Key::Ref).collect()
+    };
     Filter {
         no_actors: true,
         no_dynamic: true,
-        exclude: exclude_refs.iter().copied().map(Key::Ref).collect(),
+        exclude,
         exclude_layers,
         ..Default::default()
     }
@@ -216,13 +221,26 @@ pub fn verify_step_floor(
     if phys.world.fixed_bounds().is_none() {
         return Some(from[2]);
     }
+    let filter = npc_movement_filter(exclude_refs);
+    verify_step_floor_with_filter(phys, from, to_xy, step_lift, &filter)
+}
+
+pub(crate) fn verify_step_floor_with_filter(
+    phys: &mut PhysState,
+    from: [f32; 3],
+    to_xy: [f32; 2],
+    step_lift: f32,
+    filter: &Filter,
+) -> Option<f32> {
+    if phys.world.fixed_bounds().is_none() {
+        return Some(from[2]);
+    }
     let dx = to_xy[0] - from[0];
     let dy = to_xy[1] - from[1];
     let length = dx.hypot(dy);
     if !length.is_finite() || length > 4096.0 {
         return None;
     }
-    let filter = npc_movement_filter(exclude_refs);
     let q = phys.world.queries_no_hitvol();
     let samples = (length / 12.0).ceil().clamp(1.0, 64.0) as usize;
     let chord_dir = if length > 1e-3 { [dx / length, dy / length] } else { [0.0, 0.0] };
@@ -238,7 +256,7 @@ pub fn verify_step_floor(
         let px = from[0] + dx * t;
         let py = from[1] + dy * t;
         let probe_z = cur_z + probe_up;
-        let hit = crate::steering::sample_walkable_floor(&q, px, py, probe_z, chord_dir, cur_z, &filter)?;
+        let hit = crate::steering::sample_walkable_floor(&q, px, py, probe_z, chord_dir, cur_z, filter)?;
         let dz = hit.point[2] - cur_z;
         if hit.normal[2] < NPC_MIN_WALKABLE_NORMAL_Z || dz < -NPC_MAX_STEP_DOWN || dz > max_step_rise {
             return None;
@@ -315,11 +333,20 @@ pub fn step_npc_swept(
 
     let (step_lift, body_height) = npc_body_envelope(radius, height);
     // Keep `stop_on_doors` SOLID in the sweep filter so we detect them cleanly!
-    let sweep_exclude: Vec<u32> = exclude_refs
-        .iter()
-        .copied()
-        .filter(|id| !stop_on_doors.contains(id))
-        .collect();
+    let sweep_exclude: std::borrow::Cow<'_, [u32]> = if exclude_refs.is_empty()
+        || stop_on_doors.is_empty()
+        || !exclude_refs.iter().any(|id| stop_on_doors.contains(id))
+    {
+        std::borrow::Cow::Borrowed(exclude_refs)
+    } else {
+        std::borrow::Cow::Owned(
+            exclude_refs
+                .iter()
+                .copied()
+                .filter(|id| !stop_on_doors.contains(id))
+                .collect(),
+        )
+    };
     let filter = npc_movement_filter(&sweep_exclude);
 
     let interior = matches!(phys.space, nvf_play::phys::cells::Space::Interior(_));
@@ -386,7 +413,7 @@ pub fn step_npc_swept(
 
         let Some(hit) = hit_opt else {
             // Unobstructed horizontally — confirm continuous walkable floor!
-            if let Some(floor_z) = verify_step_floor(phys, cur, target_xy, step_lift, &sweep_exclude) {
+            if let Some(floor_z) = verify_step_floor_with_filter(phys, cur, target_xy, step_lift, &filter) {
                 cur = [target_xy[0], target_xy[1], floor_z];
                 break;
             }

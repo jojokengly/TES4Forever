@@ -333,7 +333,7 @@ pub struct BookMenuPlugin;
 impl Plugin for BookMenuPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<BookView>()
-            .add_systems(Update, draw.in_set(PlaySet::Ui));
+            .add_systems(Update, draw.run_if(|| !nvf_assets::data::oblivion_game()).in_set(PlaySet::Ui));
     }
 }
 

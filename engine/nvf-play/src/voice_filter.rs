@@ -53,6 +53,9 @@ pub const INTERCOM_TOP_HZ: f32 = 6000.0;
 /// Whether `speaker`'s lines go through the voice filter (module notes): a speaker
 /// wearing an armour that modulates the voice. A talking activator never is.
 pub fn speaker_filtered(sim: &SimState, speaker: FormId) -> bool {
+    if nvf_assets::data::oblivion_game() {
+        return false;
+    }
     sim.world.equipment(speaker).is_some_and(|items| items.iter().any(|&i| sim.forms.item(i).is_some_and(|it| it.modulates_voice)))
 }
 

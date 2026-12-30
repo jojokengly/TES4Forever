@@ -360,6 +360,13 @@ impl OblivionTumblerState {
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct LockpickApplySet;
 
+/// Read-only counters for the live menu integration tests.
+#[doc(hidden)]
+pub fn picked_and_broken(world: &World) -> (u32, u32) {
+    let stats = world.resource::<LockpickStats>();
+    (stats.picked, stats.pins_broken)
+}
+
 #[derive(Resource, Clone, Copy)]
 pub struct NoPicksText(pub fn(&fnv_game::Game<'_>) -> Option<String>);
 use crate::pause::{AidTime, Paused};
@@ -371,7 +378,8 @@ use bevy::input::mouse::AccumulatedMouseMotion;
 use bevy::prelude::*;
 use crate::ui_pointer::PointerState;
 use bevy::window::PrimaryWindow;
-use fnv_game::lockpick::{self as rules, Opening, Phase, Picking, Refusal, Settings, PIN_RANGE};
+pub use fnv_game::lockpick as rules;
+use fnv_game::lockpick::{Opening, Phase, Picking, Refusal, Settings, PIN_RANGE};
 use fnv_sim::FormId;
 use fnv_util::words::{tr, trf};
 use rand_chacha::ChaCha8Rng;
@@ -718,7 +726,13 @@ impl Plugin for LockpickPlugin {
         #[cfg(target_os = "android")]
         app.add_systems(
             Update,
-            (run_aid, open, (touch::input, keys, stick::input, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
+            (
+                run_aid,
+                open,
+                (touch::input, keys, stick::input, buttons, apply.in_set(LockpickApplySet), step).chain().run_if(in_state(PlayState::Menu)),
+                pointer,
+                (screen::draw, screen::draw_debug, screen::fade).chain().run_if(|| !nvf_assets::data::oblivion_game()),
+            )
                 .chain()
                 .after(crate::menu::open_menus)
                 .in_set(PlaySet::Ui),
@@ -727,7 +741,13 @@ impl Plugin for LockpickPlugin {
         #[cfg(not(target_os = "android"))]
         app.add_systems(
             Update,
-            (run_aid, open, (keys, stick::input, buttons, apply, step).chain().run_if(in_state(PlayState::Menu)), pointer, screen::draw, screen::draw_debug, screen::fade)
+            (
+                run_aid,
+                open,
+                (keys, stick::input, buttons, apply.in_set(LockpickApplySet), step).chain().run_if(in_state(PlayState::Menu)),
+                pointer,
+                (screen::draw, screen::draw_debug, screen::fade).chain().run_if(|| !nvf_assets::data::oblivion_game()),
+            )
                 .chain()
                 .after(crate::menu::open_menus)
                 .in_set(PlaySet::Ui),
@@ -792,6 +812,7 @@ fn open(
     state: Res<State<PlayState>>,
     mut next: ResMut<NextState<PlayState>>,
     mut screen: ResMut<LockpickScreen>,
+    no_picks: Option<Res<NoPicksText>>,
     paused: Res<Paused>,
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
@@ -839,7 +860,17 @@ fn open(
         Opening::NotLocked => info!("lockpick: {reference} {name} is not locked"),
         Opening::Refused(r) => {
             stats.refused += 1;
-            let line = refusal_line(r);
+            let line = if r == Refusal::NoPins && nvf_assets::data::oblivion_game() {
+                let text = with_world(rt, &mut sim, |rt| no_picks.as_ref().and_then(|f| (f.0)(&rt.game)));
+                let Some(line) = text else {
+                    warn!("lockpick: {reference} refused: {r:?}, no localized message");
+                    sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Refused });
+                    return;
+                };
+                line
+            } else {
+                refusal_line(r)
+            };
             // The player's tweak names the key a lock needs [design: docs/design/tweaks.md].
             let key = matches!(r, Refusal::RequiresKey).then(|| rt.game.tweaks.lock_needs_key_name).unwrap_or(false).then(|| rt.game.world.peek(reference).and_then(|s| s.lock).and_then(|l| l.key)).flatten();
             // The player's tweak says the player's own skill [design: docs/design/tweaks.md].
@@ -882,12 +913,54 @@ fn open(
             if let Some(h) = &help {
                 info!("lockpick: help message {} {:?} shown (first use): {:?}", rules::HELP_MESSAGE, h.title, h.text.lines().next().unwrap_or(""));
             }
+            let oblivion = if nvf_assets::data::oblivion_game() {
+                let sec = rt
+                    .game
+                    .player
+                    .oblivion
+                    .as_ref()
+                    .map_or(skill.round().clamp(5.0, 100.0) as u8, |o| {
+                        o.skill(fnv_game::oblivion_rpg::OblivionSkill::Security)
+                    });
+                let luck = rt
+                    .game
+                    .player
+                    .oblivion
+                    .as_ref()
+                    .map_or(50, |o| {
+                        o.attribute(fnv_game::oblivion_rpg::OblivionAttribute::Luck)
+                    });
+                let has_skel = rules::has_skeleton_key(&mut sim.world);
+                let mut tumblers = OblivionTumblerState::new(
+                    level,
+                    sec,
+                    luck,
+                    pins.max(0) as u32,
+                    has_skel,
+                    seed(reference, now),
+                );
+                use fnv_game::oblivion_gmst::GmstValue;
+                for key in [
+                    "fLockPickAutoBase",
+                    "fLockPickAutoOffset",
+                    "fLockPickAutoDifficulty",
+                    "iActorLuckSkillBase",
+                    "fActorLuckSkillMult",
+                ] {
+                    if let Some(value) = sim.world.setting_value(key).and_then(GmstValue::from_sim_setting) {
+                        tumblers.auto_gmsts.set_override(key, value);
+                    }
+                }
+                Some(tumblers)
+            } else {
+                None
+            };
             screen.0 = Some(Session {
                 reference,
                 practice: practice.is_some(),
                 name,
                 game,
-                oblivion: None,
+                oblivion,
                 status: None,
                 opened: now,
                 pin_clip: PinClip::In,
@@ -935,6 +1008,23 @@ fn keys(
     }
     if keys.just_pressed(KeyCode::KeyF) {
         out.write(LockpickInput::Force(None));
+    }
+    // Oblivion tumbler keyboard controls: A/D or Left/Right move pick between tumblers,
+    // W/Up lifts, Space/Enter sets; mouse/pin clicks run in `nvf_oblivion::oblivion_lockpick_input`.
+    if s.oblivion.is_some() {
+        if keys.any_just_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
+            out.write(LockpickInput::OblivionMove(-1));
+        }
+        if keys.any_just_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
+            out.write(LockpickInput::OblivionMove(1));
+        }
+        if keys.any_just_pressed([KeyCode::KeyW, KeyCode::ArrowUp]) {
+            out.write(LockpickInput::OblivionPush);
+        }
+        if keys.any_just_pressed([KeyCode::Space, KeyCode::Enter]) {
+            out.write(LockpickInput::OblivionSet);
+        }
+        return;
     }
     let dt = time.delta_secs_f64() as f32;
     let mut turn = 0.0;
@@ -1061,36 +1151,65 @@ fn apply(
                 if let Some(obl) = s.oblivion.as_mut() {
                     if obl.push_selected() {
                         s.status = None;
+                        sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::PinMoved });
                     }
                 }
             }
             LockpickInput::OblivionSet => {
                 let reference = s.reference;
+                let level = s.game.level;
                 let practice = s.practice;
                 if let Some(obl) = s.oblivion.as_mut() {
                     match obl.attempt_set_selected() {
-                        fnv_game::oblivion_systems::TumblerResult::TumblerSet { unlocked, security_xp, .. } => {
+                        fnv_game::oblivion_systems::TumblerResult::TumblerSet { index, unlocked, security_xp } => {
                             if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
                                 with_world(rt, &mut sim, |rt| {
                                     fnv_game::oblivion_systems::award_security_xp(&mut rt.game, security_xp);
                                 });
                             }
                             if unlocked {
-                                s.status = Some("Unlocked!".to_string());
-                                s.ended = Some(now);
+                                stats.picked += 1;
                                 if !practice {
                                     if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
-                                        with_world(rt, &mut sim, |rt| rt.game.world.unlock(reference));
+                                        let owner = with_world(rt, &mut sim, |rt| {
+                                            rules::menu_opened(&mut rt.game, target, level, true)
+                                        });
+                                        crime_hook(&mut opened, reference, owner, false);
                                     }
                                 }
+                                s.game.phase = Phase::Open;
+                                s.status = Some("Lock picked!".to_string());
+                                s.ended = Some(now);
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Unlocked });
+                            } else {
+                                s.status = Some(format!("Tumbler {} pinned!", index + 1));
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Turning });
                             }
                         }
-                        fnv_game::oblivion_systems::TumblerResult::Missed { pick_broke, .. } => {
+                        fnv_game::oblivion_systems::TumblerResult::Missed { pick_broke, picks_remaining, tumblers_dropped, .. } => {
                             if pick_broke {
+                                stats.pins_broken += 1;
+                                s.game.pins = picks_remaining as i32;
                                 if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
-                                    let target = (!practice).then_some(reference);
                                     with_world(rt, &mut sim, |rt| rules::pin_broke(&mut rt.game, target));
                                 }
+                                s.pin(PinClip::Break, now);
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::PinBroke });
+                                if picks_remaining == 0 {
+                                    stats.out_of_pins += 1;
+                                    s.status = Some("Out of lockpicks!".to_string());
+                                    s.ended = Some(now);
+                                } else if tumblers_dropped > 0 {
+                                    s.status = Some(format!(
+                                        "Lockpick broke! ({tumblers_dropped} tumbler{} dropped)",
+                                        if tumblers_dropped == 1 { "" } else { "s" }
+                                    ));
+                                } else {
+                                    s.status = Some("Lockpick broke!".to_string());
+                                }
+                            } else {
+                                s.status = Some("Missed timing — try again".to_string());
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Stopped });
                             }
                         }
                         fnv_game::oblivion_systems::TumblerResult::NoPicksLeft => {
@@ -1146,6 +1265,67 @@ fn apply(
             }
             LockpickInput::Torque(secs) => s.aid_torque_until = Some(now + secs),
             LockpickInput::Force(roll) => {
+                // Oblivion Auto-Attempt uses `OblivionTumblerState::auto_attempt` (Security + Luck
+                // + Skeleton Key +40, +1.5/+6.0 Security XP, never permanently breaks the lock).
+                if let Some(obl) = s.oblivion.as_mut() {
+                    let reference = s.reference;
+                    let level = s.game.level;
+                    let practice = s.practice;
+                    match obl.auto_attempt() {
+                        fnv_game::oblivion_systems::AutoAttemptResult::Unlocked { chance_pct, security_xp } => {
+                            stats.forced += 1;
+                            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                                with_world(rt, &mut sim, |rt| {
+                                    fnv_game::oblivion_systems::award_security_xp(&mut rt.game, security_xp);
+                                });
+                                if !practice {
+                                    let owner = with_world(rt, &mut sim, |rt| {
+                                        rules::menu_opened(&mut rt.game, target, level, true)
+                                    });
+                                    crime_hook(&mut opened, reference, owner, true);
+                                }
+                            }
+                            s.game.phase = Phase::Open;
+                            s.status = Some(format!("Auto-Attempt succeeded ({chance_pct:.0}%)!"));
+                            s.ended = Some(now);
+                            sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Unlocked });
+                        }
+                        fnv_game::oblivion_systems::AutoAttemptResult::Failed { chance_pct, pick_broke, picks_remaining } => {
+                            if let Some(rt) = script.as_mut().and_then(|s| s.rt.as_mut()) {
+                                with_world(rt, &mut sim, |rt| {
+                                    fnv_game::oblivion_systems::award_security_xp(&mut rt.game, 1.5);
+                                    if pick_broke {
+                                        rules::pin_broke(&mut rt.game, target);
+                                    }
+                                });
+                            }
+                            if pick_broke {
+                                stats.pins_broken += 1;
+                                s.game.pins = picks_remaining as i32;
+                                s.pin(PinClip::Break, now);
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::PinBroke });
+                                if picks_remaining == 0 {
+                                    stats.out_of_pins += 1;
+                                    s.status = Some("Out of lockpicks!".to_string());
+                                    s.ended = Some(now);
+                                } else {
+                                    s.status = Some(format!("Auto-Attempt failed ({chance_pct:.0}%) — lockpick broke"));
+                                }
+                            } else {
+                                s.status = Some(format!("Auto-Attempt failed ({chance_pct:.0}%) — Skeleton Key held!"));
+                                sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Stopped });
+                            }
+                        }
+                        fnv_game::oblivion_systems::AutoAttemptResult::NoPicksLeft => {
+                            s.status = Some("Out of lockpicks!".to_string());
+                            s.ended = Some(now);
+                        }
+                        fnv_game::oblivion_systems::AutoAttemptResult::NeedsKey => {
+                            s.status = Some("This lock requires a key.".to_string());
+                        }
+                    }
+                    continue;
+                }
                 if g.phase != Phase::Picking {
                     continue;
                 }
@@ -1251,6 +1431,12 @@ fn step(
     // Nothing is picked while the help box is up.
     if s.help.is_some() {
         s.game.step(dt, false);
+        return;
+    }
+    if let Some(obl) = s.oblivion.as_mut() {
+        if obl.step_physics(dt) {
+            sounds.write(UiSound { menu: UiMenu::Lockpick, event: UiEvent::Turning });
+        }
         return;
     }
     let mut ui = |event| {
@@ -1432,6 +1618,18 @@ pub fn report_progress_fixture(step: usize) -> LockpickScreen {
         moved: step as f32,
         aid_torque_until: Some(step as f32),
     }))
+}
+
+/// Exercise the actual opening system without the rendering and input systems.
+#[cfg(feature = "test-support")]
+pub fn run_open_for_test(world: &mut World) -> u32 {
+    use bevy::ecs::system::RunSystemOnce;
+    world.init_resource::<LockpickStats>();
+    world.init_resource::<LockpickAid>();
+    world.init_resource::<PracticeLock>();
+    world.init_resource::<LockpickScreen>();
+    world.run_system_once(open).unwrap();
+    world.resource::<LockpickStats>().refused
 }
 
 #[cfg(test)]

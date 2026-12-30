@@ -21,11 +21,16 @@ struct Flight {
     live: bool,
 }
 
+type SupportStamp = (u32, [u32; 3], u64, u64, u64, (u64, u64), usize);
+
 #[derive(Resource, Default)]
 pub struct Gravity {
     actors: BTreeMap<u32, Flight>,
     // Hold touchdown or streaming pauses through the AI tick.
     held: BTreeSet<u32>,
+    // Transient cache of stationary actors proven `Support::Near` at the exact
+    // same position and physics world state (never saved; cleared on load/stream).
+    support_cache: BTreeMap<u32, SupportStamp>,
 }
 
 pub const SAVE: nvf_play::save::SaveHook = nvf_play::save::SaveHook {
@@ -40,6 +45,7 @@ pub const SAVE: nvf_play::save::SaveHook = nvf_play::save::SaveHook {
         if let Some(mut g) = w.get_resource_mut::<Gravity>() {
             g.actors = serde_json::from_value(v.clone()).unwrap_or_default();
             g.held.clear();
+            g.support_cache.clear();
         }
     },
     remap: Some(|v, order| {
@@ -153,6 +159,15 @@ impl Gravity {
         falls: &mut Falls,
     ) {
         self.held.clear();
+        self.support_cache.retain(|id, _| drawn.contains(&FormId(*id)));
+        let phys_rev = (
+            p.travel_serial,
+            p.ref_cell_or_created_rev(),
+            p.refs_built,
+            p.collision_rev(),
+            p.cells.len(),
+        );
+        let no_animated = p.animated.is_empty();
         let mut floor = None;
         let mut prior = std::mem::take(&mut self.actors);
         for &id in drawn {
@@ -199,7 +214,27 @@ impl Gravity {
             {
                 continue;
             }
+            let stamp: SupportStamp = (
+                cell.0,
+                [at[0].to_bits(), at[1].to_bits(), at[2].to_bits()],
+                phys_rev.0,
+                phys_rev.1,
+                phys_rev.2,
+                phys_rev.3,
+                phys_rev.4,
+            );
+            if previous.is_none()
+                && no_animated
+                && self.support_cache.get(&id.0) == Some(&stamp)
+            {
+                continue;
+            }
             let check = support(p, id.0, at, &mut floor);
+            if previous.is_none() && no_animated && check == Support::Near {
+                self.support_cache.insert(id.0, stamp);
+            } else {
+                self.support_cache.remove(&id.0);
+            }
             if previous.is_none()
                 && (check != Support::Shaft
                     || !eligible(g, npc)

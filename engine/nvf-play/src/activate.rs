@@ -42,8 +42,6 @@ pub enum OblivionActivateKind {
     Flora,
     Bed,
     Horse,
-    WelkyndStone,
-    VarlaStone,
     Pickpocket,
 }
 
@@ -90,6 +88,29 @@ pub fn resolve_oblivion_horse_access(
     }
 }
 
+/// Resolves the Oblivion `"Ride"` prompt override for a living creature target
+/// (`Action::Talk`), preserving the target's shown/translated display name when `base_id`
+/// is a live TES4 Horse (`CREA.DATA[0] == 4`). Returns `None` outside Oblivion, for dead
+/// horses (so they fall through to `Action::Search`), or for non-horse creatures.
+pub fn oblivion_horse_prompt(
+    sim: &SimState,
+    game: Option<&fnv_game::Game<'_>>,
+    form_id: u32,
+) -> Option<(String, Action)> {
+    if !nvf_assets::data::oblivion_game()
+        || !sim.is_creature(form_id)
+        || game.is_some_and(|g| g.is_dead(FormId(form_id)))
+    {
+        return None;
+    }
+    let base_id = sim.base_of(form_id)?;
+    if !is_oblivion_horse_base(sim, base_id) {
+        return None;
+    }
+    let name = sim.ref_shown_name(game, form_id).unwrap_or_default().to_string();
+    Some((name, Action::Custom("Ride".into())))
+}
+
 /// Returns the FormID of the horse the player is currently riding in Oblivion.
 pub fn is_oblivion_horse_base(sim: &SimState, base_id: FormId) -> bool {
     nvf_assets::data::oblivion_game()
@@ -113,12 +134,6 @@ pub fn classify_oblivion_target(
     let sig = sim.forms.sig(base_id);
     if sig == Some(*b"FLOR") {
         return Some(OblivionActivateKind::Flora);
-    }
-    if base_id == fnv_game::oblivion_living_world::FORM_WELKYND_STONE {
-        return Some(OblivionActivateKind::WelkyndStone);
-    }
-    if base_id == fnv_game::oblivion_living_world::FORM_VARLA_STONE {
-        return Some(OblivionActivateKind::VarlaStone);
     }
     if sig == Some(*b"FURN")
         && game.is_some_and(|g| {
@@ -158,6 +173,36 @@ pub fn mounted_oblivion_horse_id(game: &fnv_game::Game<'_>) -> Option<u32> {
         .or(game.oblivion_scripts.last_ridden_horse)
         .map(|f| f.0)
 }
+
+/// A fresh Activate edge, independent of the object the rider is looking at.
+pub fn mounted_dismount(input: &crate::bindings::ControlInput, script: Option<&crate::script::ScriptState>) -> Option<u32> {
+    let rt = script?.rt.as_ref()?;
+    mounted_oblivion_horse_id(&rt.game).filter(|_| input.just_pressed(crate::bindings::Control::Activate))
+}
+
+pub fn mount_in_view(
+    phys: &mut PhysState, mount: u32, eye: [f32; 3], origin: [f32; 3], dir: [f32; 3],
+    visual_distance: impl FnOnce() -> Option<f32>,
+) -> bool {
+    let reach = REACH + Vec3::from_array(eye).distance(Vec3::from_array(origin));
+    let mut filter = Filter::default();
+    filter.exclude_layers.insert(layers::TRIGGER);
+    let hit = phys.ray(origin, dir, reach, filter);
+    if let Some(h) = hit.as_ref() {
+        let id = match h.owner {
+            Owner::Actor { form_id, .. } | Owner::Ref { form_id, .. } => Some(form_id),
+            Owner::Character { id } => Some(id),
+            _ => None,
+        };
+        if id == Some(mount) {
+            return h.distance > 0.;
+        }
+    }
+    if phys.world.actor_volume(mount).is_some() || phys.npcs.contains_key(&mount) {
+        return false;
+    }
+    visual_distance().is_some_and(|t| t > 0. && t <= reach && hit.is_none_or(|h| t < h.distance))
+}
 use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;
@@ -181,11 +226,13 @@ impl Plugin for ActivatePlugin {
     fn build(&self, app: &mut App) {
         crate::visual_root_cache::install(app);
         app.init_resource::<Target>()
+            .init_resource::<MountUnderReticle>()
             .init_resource::<touch::TouchActivation>()
             .init_resource::<HudMessage>()
             .init_resource::<ActivateNext>()
+            .add_message::<OblivionActivateEvent>()
             .insert_resource(AutoActivate::from_env())
-            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activate).chain().in_set(PlaySet::Activation).before(crate::combat::CombatSteps).run_if(in_state(PlayState::Playing)))
+            .add_systems(Update, (shift_talks, find_target, crate::quick_loot::follow, activation_input()).chain().in_set(PlaySet::Activation).before(crate::combat::CombatSteps).run_if(in_state(PlayState::Playing)))
             .add_systems(Update, sync_visuals.in_set(PlaySet::Sync));
     }
 }
@@ -264,11 +311,40 @@ impl HudMessage {
 /// no quest is blocked; cells-refs.md §2]. A primitive is never offered (level-design.md
 /// §4.1). Placed leveled items and explosives with no weapon to give are not offered.
 pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> Option<(String, Action)> {
+    describe_with_game(sim, index, None, form_id)
+}
+
+/// [`describe`] with live `Game` rules (so TES4 faction-authorized unkeyed `RequiresKey`
+/// doors prompt as openable travel/doors rather than red `Locked (Requires Key)`).
+pub fn describe_with_game(
+    sim: &SimState,
+    index: &fnv_world::WorldIndex,
+    game: Option<&fnv_game::Game<'_>>,
+    form_id: u32,
+) -> Option<(String, Action)> {
     if !sim.present(form_id) {
         return None;
     }
     let id = FormId(form_id);
-    let base = sim.world.activation_base(sim.base_of(form_id)?)?;
+    let base_id = sim.base_of(form_id)?;
+    if nvf_assets::data::oblivion_game() && sim.forms.sig(base_id) == Some(*b"FLOR") {
+        let name = sim.name(base_id).map_or_else(|| "Flora".to_string(), |n| n.to_string());
+        return Some((name, Action::Custom("Harvest".into())));
+    }
+    // A TES4 leveled actor keeps its list as the simulation base. Resolve the same
+    // instance as rendering without rolling again.
+    if sim.forms.is_tes4 && matches!(sim.forms.sig(base_id).as_ref(), Some(b"LVLC" | b"LVLN"))
+        && sim.is_actor(form_id)
+    {
+        let game = game?;
+        let (seed, level) = sim.pick(game, id);
+        let actor = game.runtime_template_source_id(base_id, seed, level, |d| d.template_base)?;
+        if !matches!(sim.forms.sig(actor).as_ref(), Some(b"NPC_" | b"CREA")) {
+            return None;
+        }
+        return Some((sim.ref_shown_name(Some(game), form_id).unwrap_or_default().into_owned(), Action::Talk));
+    }
+    let base = sim.world.activation_base(base_id)?;
     let renamed = sim.world.renamed(id).filter(|n| !n.trim().is_empty());
     let name = renamed.map(str::to_string).or_else(|| sim.name(base.id).map(|n| n.into_owned()))?;
     let state = sim.world.peek(id);
@@ -288,7 +364,10 @@ pub fn describe(sim: &SimState, index: &fnv_world::WorldIndex, form_id: u32) -> 
     }
     // [design, #2538] Use the same applicable lock as activation, including a load
     // door's partner (`World::lock_of`, docs/spec-notes/cells-refs.md section 6).
-    let lock = sim.world.lock_of(id).filter(|l| l.locked).map(|l| (l.level, l.key));
+    let faction_ok = game.is_some_and(|g| g.faction_door_authorized_in(&sim.world, FormId::PLAYER_REF, id));
+    let lock = (!faction_ok)
+        .then(|| sim.world.lock_of(id).filter(|l| l.locked).map(|l| (l.level, l.key)))
+        .flatten();
     let carried = |k: FormId| {
         sim.world.peek(FormId::PLAYER_REF).and_then(|p| p.inventory.as_ref()).is_some_and(|inv| inv.count(k) > 0)
     };
@@ -443,7 +522,12 @@ type TargetLogged = (u32, Action, bool, bool, Option<u32>);
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn find_target(
-    player: Option<Res<Player>>,
+    (player, mount_look, snapshot, frame): (
+        Option<Res<Player>>,
+        Option<ResMut<MountUnderReticle>>,
+        Option<ResMut<aim::PickView>>,
+        Option<Res<bevy::diagnostic::FrameCount>>,
+    ),
     mut phys: Option<ResMut<PhysState>>,
     mut sim: ResMut<SimState>,
     play: Res<PlayWorld>,
@@ -465,8 +549,23 @@ pub(crate) fn find_target(
         Option<Res<crate::Location>>,
     ),
 ) {
-    let Some(player) = player else { return };
     let crosshair = control.as_deref().and_then(|c| c.crosshair);
+    if let Some(mut seen) = mount_look {
+        seen.0 = script.as_deref().and_then(|s| s.rt.as_ref())
+            .and_then(|rt| mounted_oblivion_horse_id(&rt.game))
+            .filter(|&id| {
+                let (Some(player), Some(ph)) = (player.as_deref(), phys.as_deref_mut()) else { return false };
+                let (origin, dir) = crosshair.map_or_else(|| (player.eye(), player.look_dir()), |c| (c.camera, c.dir));
+                let o = space::to_bevy(origin);
+                let d = space::to_bevy(dir);
+                mount_in_view(ph, id, player.eye(), origin, dir, || {
+                    visuals.iter().filter(|(r, _, _, v)| r.0 == id && v.get()).filter_map(|(_, a, gt, _)| {
+                        pick::ray_box(o, d, &gt.affine(), a.center.into(), a.half_extents.into())
+                    }).filter(|t| *t > 0.).min_by(f32::total_cmp)
+                })
+            });
+    }
+    let Some(player) = player else { return };
     let (eye, dir) = crate::control::Crosshair::ray(crosshair.as_ref(), player.eye(), player.look_dir());
     let mut picker=TargetPicker {phys:phys.as_deref_mut(),sim:&mut sim,play:&play,
         visuals:&visuals,script:script.as_deref_mut(),talkers:&mut talkers,parts:parts.as_deref(),combat:combat.as_deref(),talk:talk.as_deref(),bindings:Some(&*input.bindings),here:place.here(),p2b_hooks:p2b_hooks.as_deref_mut()};
@@ -584,9 +683,44 @@ pub(crate) fn find_target(
             None => info!("target none"),
         }
     }
+    if let (Some(mut snapshot), Some(frame)) = (snapshot, frame) {
+        *snapshot = aim::PickView::capture(frame.0, new.as_ref(), eye, dir, phys.as_deref());
+    }
     if target.0 != new {
         target.0 = new;
     }
+}
+
+/// Inspect ordered collision hits within `first_dist..=first_dist + pick::DOOR_SLACK`
+/// to find a recessed `DOOR` reference behind one or more non-activatable facade/doorframe
+/// solids. Stops immediately if an intervening interactive/activatable reference is hit.
+fn probe_door_behind(
+    first_dist: f32,
+    first_id: Option<u32>,
+    hits: impl IntoIterator<Item = (f32, Option<u32>)>,
+    is_door: impl Fn(u32) -> bool,
+    is_interactive: impl Fn(u32) -> bool,
+) -> Option<RayHit> {
+    if first_id.is_some_and(&is_interactive) {
+        return None;
+    }
+    let limit = first_dist + pick::DOOR_SLACK;
+    for (dist, hit_id) in hits {
+        if dist < first_dist || dist > limit {
+            continue;
+        }
+        let Some(id) = hit_id else { continue };
+        if Some(id) == first_id {
+            continue;
+        }
+        if is_door(id) {
+            return Some(RayHit { form_id: Some(id), distance: dist });
+        }
+        if is_interactive(id) {
+            return None;
+        }
+    }
+    None
 }
 
 struct TargetPicker<'a,'w,'s>{
@@ -632,6 +766,12 @@ impl TargetPicker<'_,'_,'_>{
         };
         Some((id, distance))
     });
+    // Exclude the horse the player is currently riding in Oblivion so `[E] Ride` never
+    // targets or prompts the mount underneath the camera.
+    let mounted_horse = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| mounted_oblivion_horse_id(&rt.game));
     let hit = phys.as_deref_mut().and_then(|p| {
         let mut filter = p.player.as_ref().map_or_else(Filter::default, |c| Filter::excluding(c.key()));
         // Trigger volumes do not block the view [hypothesis].
@@ -639,6 +779,9 @@ impl TargetPicker<'_,'_,'_>{
         // Nor does what the player's grab holds in front of the eye: the crosshair names
         // what is beyond it (#6943).
         filter.exclude.extend(p.world.held_key());
+        if let Some(mid) = mounted_horse {
+            filter.exclude.extend(p.npcs.get(&mid).map(|n| n.ch.key()));
+        }
         let far_hit = p.world.queries().ray(eye, dir, fnv_game::functions::senses::RETICLE_REACH, &filter);
         far = far_hit.as_ref().map(|h| h.distance);
         far_limb = far_hit.as_ref().and_then(|h| reticle_target_limb(h.owner, parts, combat));
@@ -666,20 +809,27 @@ impl TargetPicker<'_,'_,'_>{
             Owner::Ref { form_id, .. } | Owner::Actor { form_id, .. } => Some(form_id),
             _ => None,
         };
-        let first = owner(h.owner);
-        // The first other reference within DOOR_SLACK behind it (a door set just
-        // behind a building's face, `pick::door_behind`), past the first hit's other faces.
-        let mut from = h.distance;
-        while behind.is_none() && from < h.distance + pick::DOOR_SLACK {
-            let start = [eye[0] + dir[0] * (from + NUDGE), eye[1] + dir[1] * (from + NUDGE), eye[2] + dir[2] * (from + NUDGE)];
-            let Some(b) = p.world.queries().ray(start, dir, h.distance + pick::DOOR_SLACK - from - NUDGE, &filter) else { break };
-            from += NUDGE + b.distance;
-            behind = owner(b.owner).filter(|id| Some(*id) != first).map(|id| RayHit { form_id: Some(id), distance: from });
+        let first = owner(h.owner).filter(|id| mounted_horse != Some(*id));
+        let is_door = |id: u32| {
+            sim.base_of(id)
+                .and_then(|base| sim.forms.get(base))
+                .is_some_and(|f| matches!(f.data, BaseData::Door(_)))
+        };
+        let is_interactive = |id: u32| describe(sim, play.index, id).is_some();
+        if !first.is_some_and(is_interactive) {
+            let max_probe = (h.distance + pick::DOOR_SLACK).min(REACH);
+            let all_hits = p.world.queries().ray_all(eye, dir, max_probe, &filter);
+            behind = probe_door_behind(
+                h.distance,
+                first,
+                all_hits.into_iter().map(|b| (b.distance, owner(b.owner).filter(|id| mounted_horse != Some(*id)))),
+                is_door,
+                is_interactive,
+            );
         }
         Some(RayHit { form_id: first, distance: h.distance })
     });
-    // Only a door is looked for behind a face.
-    let behind = behind.filter(|b| b.form_id.and_then(|id| sim.base_of(id)).and_then(|base| sim.forms.get(base)).is_some_and(|f| matches!(f.data, BaseData::Door(_))));
+    // `probe_door_behind` already filters to `BaseData::Door(_)`.
     // Render bounds are in Bevy space; distances are game units in both.
     let (o, d) = (space::to_bevy(eye), space::to_bevy(dir));
     // [design, #5771] While a seamless door holds a second place live only the current
@@ -690,7 +840,7 @@ impl TargetPicker<'_,'_,'_>{
         let talks = sim.base_of(id).and_then(|b| sim.forms.get(b)).is_some_and(|f| f.sig == *b"TACT");
         talks && phys.as_deref().is_some_and(|p| !p.world.ref_has_body(id))
     };
-    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
+    let bounds = visuals.iter().filter(|(r, _, _, v)| v.get() && mounted_horse != Some(r.0) && place.is_none_or(|p| p.holds(r.0))).filter_map(|(r, aabb, gt, _)| {
         let t = gt.affine();
         let (c, h) = (Vec3::from(aabb.center), Vec3::from(aabb.half_extents));
         let (sc, sr) = pick::bounding_sphere(&t, c, h);
@@ -726,7 +876,7 @@ impl TargetPicker<'_,'_,'_>{
         // Use the event's collision reference, even when the prompt picker below
         // promotes a different reference. Avoid formatting on steady frames.
         let preview = now.filter(|_| now != rt.game.senses.crosshair_ref).and_then(|id| {
-            let (mut name, mut action) = describe(sim, play.index, id.0)?;
+            let (mut name, mut action) = describe_with_game(sim, play.index, Some(&rt.game), id.0)?;
             if action == Action::Activate && is_bed(&rt.game, sim, id.0) {
                 action = Action::Sleep;
             }
@@ -785,7 +935,20 @@ impl TargetPicker<'_,'_,'_>{
     let containers = of_kind(|d| matches!(d, BaseData::Container(_)));
     let activators = of_kind(|d| matches!(d, BaseData::Activator));
     let items = of_kind(|d| matches!(d, BaseData::Item(_)));
-    let yields = |outer: u32, inner: u32| containers.contains(&outer) || (activators.contains(&outer) && items.contains(&inner));
+    // Oblivion only: an item inside an open door's box (TES4Forever #14).
+    let oblivion = nvf_assets::data::oblivion_game();
+    let open_doors: std::collections::HashSet<u32> = bounds
+        .iter()
+        .map(|b| b.0)
+        .chain(hit.and_then(|h| h.form_id))
+        .filter(|_| oblivion)
+        .filter(|&id| {
+            sim.refs.get(FormId(id)).is_some_and(|p| p.teleport.is_none())
+                && sim.base_of(id).and_then(|b| sim.world.activation_base(b)).is_some_and(|f| matches!(f.data, BaseData::Door(_)))
+                && sim.world.peek(FormId(id)).is_some_and(|s| s.open)
+        })
+        .collect();
+    let yields = |outer: u32, inner: u32| containers.contains(&outer) || ((activators.contains(&outer) || open_doors.contains(&outer)) && items.contains(&inner));
     let beds: std::collections::HashSet<u32> = match script.as_deref().and_then(|s| s.rt.as_ref()) {
         Some(rt) if furniture_seen => {
             bounds.iter().map(|b| b.0).filter(|&id| is_bed(&rt.game, sim, id)).collect()
@@ -819,6 +982,9 @@ impl TargetPicker<'_,'_,'_>{
         described
             .entry(id)
             .or_insert_with(|| {
+                if mounted_horse == Some(id) {
+                    return None;
+                }
                 // A body culled by its critical stage (turned to ash or goo) is gone.
                 // Nor a form type or reference scripts closed to the player
                 // (SetInteractionDisabledType, SetInteractionDisabled).
@@ -826,7 +992,7 @@ impl TargetPicker<'_,'_,'_>{
                     return None;
                 }
                 let pile = rt.as_deref().is_some_and(|rt| rt.game.ash_pile_source(FormId(id)).is_some());
-                describe(sim, play.index, id).map(|(n, a)| match a {
+                describe_with_game(sim, play.index, rt.as_deref().map(|rt| &rt.game), id).map(|(n, a)| match a {
                     // An ash or goo pile is searched as the body was (ash-piles.md §3).
                     Action::Activate if pile => (n, Action::Search),
                     Action::Activate if rt.as_deref().is_some_and(|rt| is_bed(&rt.game, sim, id)) => (n, Action::Sleep),
@@ -839,6 +1005,11 @@ impl TargetPicker<'_,'_,'_>{
                         (water_label(&n, h2o), Action::Drink)
                     }
                     Action::Talk => {
+                        if let Some(ride) =
+                            oblivion_horse_prompt(sim, rt.as_deref().map(|rt| &rt.game), id)
+                        {
+                            return ride;
+                        }
                         // An actor's shown name, never its base's Editor ID (#3445): one with no
                         // name in its template chain is prompted for without one.
                         let name = sim.ref_shown_name(rt.as_deref().map(|rt| &rt.game), id).unwrap_or_default().to_string();
@@ -1024,9 +1195,6 @@ fn water_target(rt: &mut crate::script::Runtime, sim: &mut SimState, id: u32, di
     })
 }
 
-/// How far past a surface the ray behind it starts, game units.
-const NUDGE: f32 = 0.5;
-
 /// Whether `NVF_PLAY_TEST_PICK_LOG` is on: each new target logs the raw first collision
 /// hit, every render box the view ray enters (reference, entry and exit, rough, bed) and
 /// the boxes set aside (`pick::set_aside_enclosing`, #3323).
@@ -1117,7 +1285,10 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
     if g.is_dead(r) || (g.tweaks.loot_unconscious && g.knockout(r).is_some()) {
         return Action::Search;
     }
-    let fighting_player = g.awareness.get(r).is_some_and(|a| a.state.in_combat() && a.targets.contains_key(&FormId::PLAYER_REF));
+    let fighting_player = g.awareness.get(r).is_some_and(|a| {
+        a.state.in_combat() && (a.targets.contains_key(&FormId::PLAYER_REF) || g.is_oblivion())
+    });
+    let obl_in_combat = g.is_oblivion() && g.combat_target_of(r).is_some();
     // On a co-op guest, the host's verdict (`Game::would_attack_player_in_view`, as the
     // compass reads it): the host's quest stages turn people hostile (VMS16 stage 70's
     // SetEnemy) in its world, which the guest's own factions don't know [observed:
@@ -1127,7 +1298,7 @@ fn actor_action_in(g: &mut fnv_game::Game, creature: bool, id: u32, talkers: &mu
     // One lying pushed down and in no fight with the player can be searched
     // (unconscious.md §5.2 rule 7), an enemy too (#10202: it still counts as one).
     let searchable = !g.coop_guest && g.knockout(r).is_some_and(|k| k.pushed && k.lying());
-    if fighting_player || (!searchable && g.would_attack_player_in_view(r)) {
+    if fighting_player || obl_in_combat || (!searchable && g.would_attack_player_in_view(r)) {
         return Action::Hostile;
     }
     // In a conversation with another player (co-op): no second one, "Wait for <them>"
@@ -1220,6 +1391,15 @@ pub(crate) fn owned_by_other(game: Option<&fnv_game::Game>, sim: &SimState, form
     let Some(g) = game else { return false };
     if *action == Action::Drink {
         return g.own_owner_in(&sim.world, FormId(form_id)).is_some();
+    }
+    if nvf_assets::data::oblivion_game()
+        && *action != Action::Inaccessible
+        && classify_oblivion_target(sim, Some(g), form_id, action) == Some(OblivionActivateKind::Horse)
+    {
+        return matches!(
+            resolve_oblivion_horse_access(g, &sim.world, FormId(form_id)),
+            HorseAccess::ForeignOwned(_)
+        );
     }
     if *action == Action::Sleep {
         return !g.tweaks.sleep_in_owned_beds && fnv_game::rest::bed_owned_by_another_in(g, &sim.world, FormId(form_id)).is_some();
@@ -1455,6 +1635,26 @@ fn log_refused_activation(target: &Targeted, script: Option<&mut crate::script::
 /// in tests that build without them).
 type SeamlessDoor<'w> = (Option<ResMut<'w, crate::seamless::Staged>>, Option<Res<'w, crate::Location>>, Option<Res<'w, crate::phys::StagedPhys>>, Option<Res<'w, Time<Real>>>, Option<Res<'w, crate::seamless::fade::Held>>, Option<Res<'w, crate::control::IdleHold>>);
 
+// The renderer has validated the destination and pose. The common gate
+// transaction resolves the placed door and checks both winning records.
+fn record_portal_travel(
+    game: &mut fnv_game::Game<'_>,
+    door: FormId,
+    peer: FormId,
+    destination: FormId,
+    world: Option<FormId>,
+    before: (Option<FormId>, [f32; 3], [f32; 3]),
+) -> bool {
+    let (cell, pos, rot) = before;
+    let anchor = fnv_game::oblivion_gates::GateReturnAnchor { world, cell, pos, rot_z: rot[2] };
+    fnv_game::oblivion_gates::commit_crossing(game, door, peer, destination, anchor)
+}
+
+/// Bind the same gameplay input consumer to a host's activation schedule.
+pub fn activation_input() -> bevy::ecs::schedule::ScheduleConfigs<bevy::ecs::system::ScheduleSystem> {
+    (activate,).chain()
+}
+
 /// Activate (E) activates the target; the outcome's effects go out as messages.
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn activate(
@@ -1468,12 +1668,13 @@ pub(crate) fn activate(
     mut travel: MessageWriter<TravelRequest>,
     mut open: MessageWriter<OpenContainer>,
     mut changed: MessageWriter<RefChanged>,
-    (mut sit, mut sounds, world_sounds, mut terminals, mut lockpicks): (
+    (mut sit, mut sounds, world_sounds, mut terminals, mut lockpicks, mut obl_activate): (
         MessageWriter<crate::furniture::UseFurniture>,
         MessageWriter<crate::world_sounds::Activated>,
         Option<Res<crate::world_sounds::WorldSounds>>,
         MessageWriter<crate::terminal::OpenTerminal>,
         MessageWriter<crate::lockpick::OpenLockpick>,
+        Option<MessageWriter<OblivionActivateEvent>>,
     ),
     (mut seat, mut steal, mut ui, mut screen): (ResMut<crate::furniture::PlayerSeat>, MessageWriter<crate::pickpocket::OpenPickpocket>, MessageWriter<crate::ui_sounds::UiSound>, Option<ResMut<crate::loading::Loading>>),
     script: Option<ResMut<crate::script::ScriptState>>,
@@ -1510,7 +1711,8 @@ pub(crate) fn activate(
     // The player's Hold to Activate tweak: on the kinds it names E must be held
     // [`HOLD_ACTIVATE`] before it acts [design: docs/design/tweaks.md].
     let kinds = script.as_ref().and_then(|s| s.rt.as_ref()).map(|rt| HoldKinds::of(&rt.game.tweaks)).unwrap_or_default();
-    let needs_hold = target.0.as_ref().filter(|t| kinds.needs(&sim, t));
+    let dismount = mounted_dismount(&input, script.as_deref());
+    let needs_hold = target.0.as_ref().filter(|t| dismount.is_none() && kinds.needs(&sim, t));
     let mut pressed_now = input.just_pressed(crate::bindings::Control::Activate);
     if let Some(t) = needs_hold {
         let dt = hold_dt;
@@ -1534,7 +1736,7 @@ pub(crate) fn activate(
     // Drinking is paced, and goes on while Activate is held on the water ([`SipPace`],
     // #5896), also when the drinking animation takes the crosshair off it (#10229). After the Hold to Activate tweak: its completed hold is the press.
     let locked = locks.as_deref().is_some_and(|l| l.movement);
-    match target.0.as_ref().filter(|t| t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
+    match target.0.as_ref().filter(|t| dismount.is_none() && t.action == Action::Drink && queued.is_none() && touched.is_none() && !fired) {
         Some(t) => {
             let down = input.pressed(crate::bindings::Control::Activate);
             let now = elapsed;
@@ -1565,7 +1767,7 @@ pub(crate) fn activate(
     // full menu, activated here as Activate would (`crate::quick_loot`) [design,
     // #2933].
     let full = crate::quick_loot::take_full_request();
-    if full || crate::quick_loot::holds_input() {
+    if dismount.is_none() && (full || crate::quick_loot::holds_input()) {
         pressed_now = full;
         *hold = None;
     }
@@ -1601,6 +1803,27 @@ pub(crate) fn activate(
         info!("activate: ignored, {} (movement)", by.why());
         if let (Some(mut s), crate::seamless::fade::LockHolder::Script) = (stats, by) {
             s.held[crate::control::group::MOVEMENT] += 1;
+        }
+        return;
+    }
+    // A physical Activate press belongs to the current mount even if
+    // another target is under the crosshair. Retain the normal input locks.
+    if let Some(mounted_id) = dismount {
+        if let Some(writer) = obl_activate.as_mut() {
+            let name = sim
+                .ref_shown_name(
+                    script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game),
+                    mounted_id,
+                )
+                .unwrap_or_default()
+                .to_string();
+            info!("oblivion dismount 0x{:08X} {} (Horse)", mounted_id, name);
+            writer.write(OblivionActivateEvent {
+                reference: mounted_id,
+                base: sim.base_of(mounted_id).map_or(0, |b| b.0),
+                kind: OblivionActivateKind::Horse,
+                name,
+            });
         }
         return;
     }
@@ -1775,6 +1998,16 @@ pub(crate) fn activate(
         let refusal = script.as_deref_mut().and_then(|s| s.rt.as_mut()).map(|rt| crate::script::with_world(rt, &mut sim, |rt| rt.game.pickpocket_refusal(FormId(t.form_id))));
         match refusal {
             Some(None) => {
+                if nvf_assets::data::oblivion_game() {
+                    if let Some(writer) = obl_activate.as_mut() {
+                        writer.write(OblivionActivateEvent {
+                            reference: t.form_id,
+                            base: sim.base_of(t.form_id).map_or(0, |b| b.0),
+                            kind: OblivionActivateKind::Pickpocket,
+                            name: t.name.clone(),
+                        });
+                    }
+                }
                 info!("activate 0x{:08X} {} (Steal): its pocket opens", t.form_id, t.name);
                 steal.write(crate::pickpocket::OpenPickpocket { victim: t.form_id });
             }
@@ -1790,6 +2023,66 @@ pub(crate) fn activate(
     if t.action == Action::Inaccessible {
         info!("activate 0x{:08X} {}: nothing to do (an inaccessible door)", t.form_id, t.name);
         return;
+    }
+    // Native Oblivion interactables. Scripted doors continue to the normal activation path.
+    // Horses with a winning `OnActivate` script get first refusal before default Ride.
+    if nvf_assets::data::oblivion_game() {
+        let initial_kind = {
+            let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+            classify_oblivion_target(&sim, game_ref, t.form_id, &t.action)
+        };
+        if let Some(kind) = initial_kind {
+            if kind == OblivionActivateKind::Horse {
+                let mut delegated_or_unscripted = true;
+                if let Some(done) = crate::script::script_activate_horse(
+                    script.as_deref_mut(),
+                    &mut sim,
+                    t.form_id,
+                ) {
+                    match done {
+                        Ok(true) => delegated_or_unscripted = true,
+                        Ok(false) => {
+                            sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+                            info!("oblivion activate 0x{:08X} {}: horse OnActivate script consumed activation", t.form_id, t.name);
+                            delegated_or_unscripted = false;
+                        }
+                        Err(e) => {
+                            warn!("activate 0x{:08X} {}: {e}", t.form_id, t.name);
+                            hud.show(format!("{}: {e}", t.name));
+                            delegated_or_unscripted = false;
+                        }
+                    }
+                }
+                if !delegated_or_unscripted {
+                    return;
+                }
+                let fid = FormId(t.form_id);
+                let still_enabled = sim.world.present_or(fid, true);
+                let still_horse = {
+                    let game_ref = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
+                    still_enabled
+                        && classify_oblivion_target(&sim, game_ref, t.form_id, &t.action)
+                            == Some(OblivionActivateKind::Horse)
+                };
+                if !still_horse {
+                    info!("oblivion activate 0x{:08X} {}: horse no longer mountable after OnActivate", t.form_id, t.name);
+                    return;
+                }
+            }
+            if let Some(writer) = obl_activate.as_mut() {
+                writer.write(OblivionActivateEvent {
+                    reference: t.form_id,
+                    base: sim.base_of(t.form_id).map_or(0, |b| b.0),
+                    kind,
+                    name: t.name.clone(),
+                });
+            }
+            if kind != OblivionActivateKind::Bed && kind != OblivionActivateKind::Pickpocket {
+                sounds.write(crate::world_sounds::Activated { reference: t.form_id });
+                info!("oblivion activate 0x{:08X} {} ({kind:?})", t.form_id, t.name);
+                return;
+            }
+        }
     }
     // A darts board, a Five Finger Fillet knife or a pool table in a co-op session with the
     // extra games on: the co-op match opens on the activation (`nvf_minigames::minigames`,
@@ -1853,6 +2146,7 @@ pub(crate) fn activate(
     }
     // The actor's place before, to put back if a teleport cannot be followed.
     let before = sim.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos, p.rot));
+    let before_world = sim.world.worldspace_of(FormId::PLAYER_REF);
     // The player's Quick Use tweak: Shift held as an item is taken [design: docs/design/tweaks.md].
     let quick = script.as_ref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| rt.game.tweaks.quick_use) && input.keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
     // Talked to through bars or a fence (#3233, [`see_through`]): E only opens the
@@ -1954,7 +2248,7 @@ pub(crate) fn activate(
         || script.as_deref().and_then(|s| s.rt.as_ref()).is_some_and(|rt| outcome::did_something(&rt.game, &sim.world, &a, FormId(t.form_id)));
     // Quick Use: a weapon taken goes in hand, an aid item is used, apparel but armour goes
     // on, as its hotkey would (`crate::hotkeys::use_slot`) [design: docs/design/tweaks.md].
-    if let (true, Outcome::PickedUp { item, .. }) = (quick, &a.outcome) {
+    if let (true, Outcome::PickedUp { item, count: 1.., .. }) = (quick, &a.outcome) {
         let armour = sim.forms.item(*item).is_some_and(|i| i.kind == ItemKind::Armor && i.armor_dt.is_some_and(|dt| dt > 0.0));
         if !armour {
             let allowed = match script.as_deref_mut().and_then(|s| s.rt.as_mut()).filter(|rt| rt.game.has_pre_activate_inventory_handlers()) {
@@ -1962,7 +2256,7 @@ pub(crate) fn activate(
                 None => true,
             };
             if allowed {
-                let r = crate::hotkeys::use_live_slot(&mut sim, script, Some(crate::hotkeys::Slot::new(item.0, 0)));
+                let r = crate::hotkeys::use_live_slot(&mut sim, script.as_deref_mut(), Some(crate::hotkeys::Slot::new(item.0, 0)));
                 if let crate::hotkeys::Used::UsedUp(u) = r {
                     if let Some(m) = used.as_mut() {
                         m.write(crate::ItemUsed { item: u.0, limb: None });
@@ -2038,7 +2332,7 @@ pub(crate) fn activate(
         match e {
             Effect::RefChanged(form_id) => {
                 let change = match &a.outcome {
-                    Outcome::PickedUp { item, count, .. } if form_id == t.form_id => RefChanged {
+                    Outcome::PickedUp { item, count, .. } if *count > 0 && form_id == t.form_id => RefChanged {
                         transfer: Some((*item, *count)),
                         ..RefChanged::picked_up(form_id, FormId::PLAYER_REF.0)
                     },
@@ -2047,6 +2341,32 @@ pub(crate) fn activate(
                 changed.write(change);
             }
             Effect::Travel { world, interior, feet, heading_deg } => {
+                if interior.is_none() && world.is_none() {
+                    warn!("activate 0x{:08X} {}: travel refused (no valid destination cell or worldspace)", t.form_id, t.name);
+                    return;
+                }
+                let coords_ok = feet.iter().all(|v| v.is_finite()) && heading_deg.is_finite();
+                let dest_exists = match (interior, world) {
+                    (Some(c), _) => play.0.index.cells.contains_key(&c),
+                    (None, Some(w)) => play.0.index.worldspaces.contains_key(&w),
+                    (None, None) => false,
+                };
+                if !coords_ok || !dest_exists {
+                    warn!(
+                        "activate 0x{:08X} {}: travel refused (invalid coords={coords_ok} or missing destination interior={interior:?} world={world:?})",
+                        t.form_id, t.name
+                    );
+                    return;
+                }
+                if let (Some(dest), Some(pose), Some(rt)) =
+                    (world, before, script.as_deref_mut().and_then(|s| s.rt.as_mut()))
+                {
+                    if let (true, Outcome::Teleported { to_door, .. }) = (rt.game.is_oblivion(), &a.outcome) {
+                        crate::script::with_world(rt, &mut sim, |rt| {
+                            record_portal_travel(&mut rt.game, FormId(t.form_id), *to_door, FormId(dest), before_world, pose);
+                        });
+                    }
+                }
                 let to = match (interior, world) {
                     (Some(c), _) => format!("interior 0x{c:08X}"),
                     (None, Some(w)) => format!("worldspace 0x{w:08X}"),

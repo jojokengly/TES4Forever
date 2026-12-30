@@ -175,7 +175,15 @@ fn read_model_unguarded(data: &GameData, path: &str, times: &mut LoadTimes) -> M
     // sphere phantom on layer 24 and nothing solid [observed: `fnvtool nif decode`]):
     // kept with the triggers, so walking in, shots and blasts reach their scripts
     // (`crate::gas_traps`, #2687).
-    let triggers: Vec<CollisionObject> = rest.into_iter().filter(|o| o.layer == fnv_phys::layers::TRIGGER || o.layer == fnv_phys::layers::GAS_TRAP).collect();
+    let triggers: Vec<CollisionObject> = rest
+        .into_iter()
+        .filter(|o| {
+            o.layer == fnv_phys::layers::TRIGGER
+                || o.layer == fnv_phys::layers::GAS_TRAP
+                || (nvf_assets::data::oblivion_game()
+                    && (o.layer == fnv_phys::layers::TRAP || o.layer == fnv_phys::layers::CLOUD_TRAP))
+        })
+        .collect();
     let dec = dec.expect("decoded with the file");
     // Only a model with embedded sequences and a body physics does not move itself can
     // have collision that follows an animation.
@@ -435,7 +443,12 @@ pub fn cell(src: &Source, job: &Job) -> Prepared {
 /// #7224: `script_draw::ScriptDrawnLoose`), let go awake once its collision is in.
 fn hold_jointed(objects: &mut [fnv_collide::CollisionObject], tallies: &mut Vec<&'static str>) {
     use fnv_collide::Motion;
-    if objects.iter().filter(|o| o.motion == Motion::Dynamic).count() < 2 {
+    let dyn_count = objects.iter().filter(|o| o.motion == Motion::Dynamic).count();
+    let has_anchor = objects.iter().any(|o| matches!(o.motion, Motion::Static | Motion::Keyframed));
+    // Oblivion hanging signs/fixtures often pair 1 anchored Static/Keyframed bracket with 1
+    // Dynamic hanging board; hold them here so object-ragdoll setup owns their jointed swing.
+    let single_anchored_fixture = nvf_assets::data::oblivion_game() && dyn_count == 1 && has_anchor;
+    if dyn_count < 2 && !single_anchored_fixture {
         return;
     }
     for o in objects.iter_mut().filter(|o| o.motion == Motion::Dynamic) {
@@ -448,6 +461,7 @@ fn hold_jointed(objects: &mut [fnv_collide::CollisionObject], tallies: &mut Vec<
 /// counts items, nvforever `world.rs`].
 fn is_item_base(sig: &[u8; 4]) -> bool {
     matches!(sig, b"WEAP" | b"ARMO" | b"AMMO" | b"MISC" | b"ALCH" | b"BOOK" | b"KEYM" | b"NOTE" | b"IMOD" | b"CHIP" | b"CMNY" | b"CCRD")
+        || (nvf_assets::data::oblivion_game() && matches!(sig, b"CLOT" | b"INGR" | b"SLGM" | b"SGST" | b"APPA" | b"LIGH"))
 }
 
 /// A placed item whose model is several dynamic bodies (a teddy bear: six on five limited
@@ -515,6 +529,16 @@ pub(super) fn pose_stored(tree: &NodeTree, bones: &[fnv_world::xrgd::Bone], obje
 pub(super) fn fix_static_base(base_sig: Option<[u8; 4]>, objects: &mut [fnv_collide::CollisionObject], tallies: &mut Vec<&'static str>) {
     use fnv_collide::Motion;
     if !matches!(base_sig.as_ref(), Some(b"STAT" | b"SCOL")) || !objects.iter().any(|o| o.motion == Motion::Dynamic) {
+        return;
+    }
+    // TES4 Oblivion authors hanging chains, roots, tapestries, and lanterns as `STAT`
+    // records whose NIFs mix a Static/Keyframed anchor with Dynamic constrained links;
+    // keep their dynamic bodies intact so `hold_jointed` + object ragdoll simulates them.
+    if nvf_assets::data::oblivion_game()
+        && matches!(base_sig.as_ref(), Some(b"STAT"))
+        && objects.len() >= 2
+        && objects.iter().any(|o| matches!(o.motion, Motion::Static | Motion::Keyframed))
+    {
         return;
     }
     for o in objects.iter_mut().filter(|o| o.motion == Motion::Dynamic) {

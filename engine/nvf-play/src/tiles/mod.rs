@@ -160,8 +160,14 @@ impl MenuFiles<'_, '_> {
         let report = ui_loading::load(game, source, paths);
         self.write(game);
         game.ui_tree.update();
+        let is_oblivion = nvf_assets::data::oblivion_game();
         for (file, messages) in &report.warnings {
-            warn!("ui: {file}: {}", messages.join("; "));
+            if is_oblivion {
+                // Known leftover duplicate/malformed XML warnings in vanilla Oblivion - Misc.bsa.
+                debug!("ui: {file}: {}", messages.join("; "));
+            } else {
+                warn!("ui: {file}: {}", messages.join("; "));
+            }
         }
         info!("ui: {} menus loaded ({} tiles), {} warnings", report.menus, report.tiles, report.warning_count());
         // T10 (menu-xml.md §2.4): names with no GMST record read NVForever's own labels.

@@ -223,6 +223,7 @@ pub(crate) fn pages_with(g: &fnv_game::Game<'_>, text: fn(&str) -> String, keys:
                 message: m,
                 title: def.and_then(|d| d.title.clone()).unwrap_or_default(),
                 text: match keys {
+                    _ if g.is_oblivion() => crate::lockpick::help::expand_oblivion_text(&body, keys, Some(&g.world)),
                     Some(k) => crate::lockpick::help::expand_keys(&body, k),
                     None => body,
                 },

@@ -265,6 +265,56 @@ pub fn skin_normal_map(skin: bool, texture: &str, exists: impl Fn(&str) -> bool)
     exists(&fnv_vfs::texture_path(&normal)).then_some(normal)
 }
 
+/// Keep legacy texture-only keys stable and distinguish authored normal overrides.
+pub fn skin_texture_key(texture: &str, normal: Option<&str>) -> String {
+    let diffuse = fnv_vfs::normalize(texture);
+    match normal.map(fnv_vfs::normalize).filter(|n| !n.is_empty()) {
+        Some(path) => format!("{diffuse}|n:{path}"),
+        None => diffuse,
+    }
+}
+
+/// Resolve a paired normal through the same asset provider as the diffuse.
+pub fn paired_normal_map(vfs: &fnv_vfs::Vfs, skin: bool, texture: &str, normal: Option<&str>) -> Option<String> {
+    normal.filter(|n| !n.is_empty() && vfs.exists(&fnv_vfs::texture_path(n)))
+        .map(str::to_owned)
+        .or_else(|| skin_normal_map(skin, texture, |p| vfs.exists(p)))
+}
+
+/// [documented: TES4 NIF Scb node convention] Match the shape or its ancestors.
+pub fn scabbard_node(name: &str) -> bool {
+    name.split(':').next().is_some_and(|prefix| prefix.eq_ignore_ascii_case("Scb"))
+}
+
+pub fn weapon_part_visible(never: bool, scabbard: bool, in_hand: bool, enabled: bool) -> bool {
+    enabled && !(never || scabbard && in_hand)
+}
+
+/// TES4 skeleton mounts supply missing transitions only when the clip
+/// provides no distinct attachment points.
+pub fn weapon_mount_pair(
+    oblivion: bool,
+    pair: (String, String),
+    has_bone: impl Fn(&str) -> bool,
+    resolve: impl FnOnce() -> Option<(&'static str, &'static str, &'static str)>,
+) -> (String, String) {
+    if !oblivion || pair.0 != pair.1 {
+        return pair;
+    }
+    if let Some((primary, fallback, held)) = resolve() {
+        // [documented: TES4 skeleton attachment node convention]
+        let mount = match primary {
+            "WeaponHip" => "SideWeapon",
+            "WeaponBack" => "BackWeapon",
+            other => other,
+        };
+        if let Some(rest) = [mount, primary, fallback].into_iter().find(|n| has_bone(n)) {
+            return (rest.to_owned(), if has_bone(held) { held.to_owned() } else { pair.1 });
+        }
+    }
+    pair
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct PreparedPart {
     pub shapes: Vec<PartShape>,
@@ -512,6 +562,32 @@ fn fetch(data: &GameData, path: &str) -> Fetched {
 }
 
 impl ActorParts {
+    /// Removes a cached failed (`None`) entry for `path` (and any failed swapped variants
+    /// derived from it) so a bounded retry or reload can reload the exact same normalized
+    /// asset path once it becomes ready. Successful (`Some`) entries are never evicted.
+    pub fn invalidate_failed_part(&mut self, path: &str) -> bool {
+        let key = fnv_vfs::normalize(path);
+        let mut cleared = false;
+        if matches!(self.parts.get(&key), Some(None)) {
+            self.parts.remove(&key);
+            cleared = true;
+        }
+        let prefix = format!("{key}|swap");
+        let before = self.parts.len();
+        self.parts
+            .retain(|k, v| !(v.is_none() && k.starts_with(&prefix)));
+        cleared || self.parts.len() != before
+    }
+
+    /// Invalidates cached failed (`None`) entries for all `paths`, returning how many
+    /// paths cleared a failed cache entry.
+    pub fn invalidate_failed_parts<'p>(&mut self, paths: impl IntoIterator<Item = &'p str>) -> usize {
+        paths
+            .into_iter()
+            .filter(|p| self.invalidate_failed_part(p))
+            .count()
+    }
+
     /// Take in what worker threads finished: parts prepared (their assets into `models`'
     /// stores, the part into the cache) and skeletons read; drop skeletons nobody took in
     /// time. The number taken in.
@@ -526,9 +602,13 @@ impl ActorParts {
         });
         let mut n = prepared.len();
         for (path, (part, assets, failures)) in prepared {
-            // Prepared on the main thread meanwhile (its actor was drawn first): the
-            // worker's copy is dropped, its reserved handles with it.
-            if self.parts.contains_key(&path) {
+            // Prepared on the main thread meanwhile (its actor was drawn first): only drop
+            // the worker's copy if a successful `Some` entry is already cached. Allow a
+            // successful worker fetch to overwrite a previously cached `None` failure.
+            if matches!(self.parts.get(&path), Some(Some(_))) {
+                continue;
+            }
+            if part.is_err() && self.parts.contains_key(&path) {
                 continue;
             }
             models.put_in(assets, now);
@@ -1108,7 +1188,19 @@ impl ActorCtx<'_, '_> {
     /// `texture` (a texture path; cached). A skin shape also takes the normal map that
     /// lies beside `texture` ([`skin_normal_map`]).
     pub fn material_with_texture(&mut self, path: &str, part: &PreparedPart, i: usize, texture: &str) -> Handle<NifMaterial> {
-        let key = (fnv_vfs::normalize(path), i, fnv_vfs::normalize(texture));
+        self.material_with_texture_and_normal(path, part, i, texture, None)
+    }
+
+    /// [design] Pair an explicit face normal with the diffuse texture when available.
+    pub fn material_with_texture_and_normal(
+        &mut self,
+        path: &str,
+        part: &PreparedPart,
+        i: usize,
+        texture: &str,
+        normal_override: Option<&str>,
+    ) -> Handle<NifMaterial> {
+        let key = (fnv_vfs::normalize(path), i, skin_texture_key(texture, normal_override));
         if let Some(m) = self.cache.materials.get(&key) {
             return m.clone();
         }
@@ -1119,8 +1211,8 @@ impl ActorCtx<'_, '_> {
             props.textures.push(String::new());
         }
         props.textures[0] = texture.to_string();
-        let vfs = &self.models.data.vfs;
-        if let Some(normal) = skin_normal_map(s.is_skin(), texture, |p| vfs.exists(p)) {
+        let chosen_normal = paired_normal_map(&self.models.data.vfs, s.is_skin(), texture, normal_override);
+        if let Some(normal) = chosen_normal {
             if props.textures.len() < 2 {
                 props.textures.push(String::new());
             }
@@ -3293,5 +3385,185 @@ mod upb_tests {
         assert_eq!(upb_bone(&strings, "Backpack", &by_name), Some(7));
         assert_eq!(upb_bone(&strings, "Minigun", &by_name), None);
         assert_eq!(upb_bone(&strings, "Barrel", &by_name), None);
+    }
+
+    #[test]
+    fn failed_part_cache_recovers_on_same_normalized_path_after_invalidation_and_worker_fetch() {
+        use bevy::ecs::system::RunSystemOnce;
+
+        fn words(out: &mut Vec<u8>, ws: &[u32]) {
+            for w in ws {
+                out.extend(w.to_le_bytes());
+            }
+        }
+        fn floats(out: &mut Vec<u8>, fs: &[f32]) {
+            for f in fs {
+                out.extend(f.to_le_bytes());
+            }
+        }
+        fn minimal_nif(shape: &str) -> Vec<u8> {
+            fn string(out: &mut Vec<u8>, s: &str) {
+                words(out, &[s.len() as u32]);
+                out.extend(s.as_bytes());
+            }
+            fn av_object(name: u32) -> Vec<u8> {
+                let mut out = vec![];
+                words(&mut out, &[name, 0, u32::MAX, 14]);
+                floats(&mut out, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0]);
+                words(&mut out, &[0, u32::MAX]);
+                out
+            }
+            let mut node = av_object(0);
+            words(&mut node, &[1, 1, 0]);
+            let mut mesh = av_object(1);
+            words(&mut mesh, &[2, u32::MAX, 0, u32::MAX]);
+            mesh.push(0);
+            let mut data = vec![];
+            words(&mut data, &[0]);
+            data.extend(4u16.to_le_bytes());
+            data.extend([0, 0, 1]);
+            floats(&mut data, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, -2.0]);
+            data.extend(1u16.to_le_bytes());
+            data.push(0);
+            floats(&mut data, &[0.5, 0.5, 0.0, 1.0]);
+            data.push(0);
+            floats(&mut data, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+            data.extend(0u16.to_le_bytes());
+            words(&mut data, &[u32::MAX]);
+            for v in [2u16, 1, 4] {
+                data.extend(v.to_le_bytes());
+            }
+            data.push(1);
+            for v in [0u16, 1, 2, 3] {
+                data.extend(v.to_le_bytes());
+            }
+            let blocks = [("NiNode", node), ("NiTriStrips", mesh), ("NiTriStripsData", data)];
+            let strings = ["Root", shape];
+            let mut out = b"Gamebryo File Format, Version 20.2.0.7\n".to_vec();
+            words(&mut out, &[0x1402_0007]);
+            out.push(1);
+            words(&mut out, &[11, blocks.len() as u32, 34]);
+            out.extend([1, 0, 1, 0, 1, 0]);
+            out.extend((blocks.len() as u16).to_le_bytes());
+            for (kind, _) in &blocks {
+                string(&mut out, kind);
+            }
+            for i in 0..blocks.len() {
+                out.extend((i as u16).to_le_bytes());
+            }
+            for (_, block) in &blocks {
+                words(&mut out, &[block.len() as u32]);
+            }
+            words(
+                &mut out,
+                &[strings.len() as u32, strings.iter().map(|s| s.len()).max().unwrap_or(0) as u32],
+            );
+            for s in &strings {
+                string(&mut out, s);
+            }
+            words(&mut out, &[0]);
+            for (_, block) in &blocks {
+                out.extend(block);
+            }
+            words(&mut out, &[1, 0]);
+            out
+        }
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("nvf_actor_same_path_retry_{unique}"));
+        let armor_dir = dir.join("meshes").join("armor");
+        std::fs::create_dir_all(&armor_dir).unwrap();
+        let existing_path = armor_dir.join("already_loaded.nif");
+        std::fs::write(&existing_path, minimal_nif("LoadedShape")).unwrap();
+
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+        let schema = Arc::new(fnv_nif::Schema::load_dir(&schema_dir).expect("nif schema"));
+        let vfs = Arc::new(fnv_vfs::Vfs::open(&dir, &[]).expect("open vfs"));
+
+        let mut app = App::new();
+        app.insert_resource(crate::GameData::new(vfs, schema))
+            .init_resource::<ActorParts>()
+            .init_resource::<crate::model::ModelCache>()
+            .init_resource::<crate::texture::TextureCache>()
+            .init_resource::<Assets<Mesh>>()
+            .init_resource::<Assets<Image>>()
+            .init_resource::<Assets<crate::NifMaterial>>()
+            .init_resource::<Assets<bevy::mesh::skinning::SkinnedMeshInverseBindposes>>();
+
+        const SYNC_PATH: &str = "meshes\\armor\\same_garment.nif";
+        const WORKER_PATH: &str = "meshes\\armor\\worker_garment.nif";
+        const LOADED_PATH: &str = "meshes\\armor\\already_loaded.nif";
+
+        // 1. Initial lookup fails and caches None for both missing paths while already_loaded succeeds.
+        app.world_mut()
+            .run_system_once(|mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
+                assert!(ctx.part(LOADED_PATH).is_some(), "existing model must load");
+                assert!(ctx.part(SYNC_PATH).is_none(), "missing sync model caches None");
+                assert!(ctx.part(WORKER_PATH).is_none(), "missing worker model caches None");
+            })
+            .unwrap();
+
+        // 2. Make BOTH models appear at the EXACT SAME normalized paths without changing paths!
+        std::fs::write(armor_dir.join("same_garment.nif"), minimal_nif("SyncShape")).unwrap();
+        std::fs::write(armor_dir.join("worker_garment.nif"), minimal_nif("WorkerShape")).unwrap();
+        let refreshed_vfs = Arc::new(fnv_vfs::Vfs::open(&dir, &[]).expect("reopen vfs"));
+        app.world_mut()
+            .resource_mut::<crate::GameData>()
+            .set_vfs(refreshed_vfs);
+
+        // 3. Invalidation clears ONLY failed None entries (never evicts LOADED_PATH) and allows
+        //    immediate same-path recovery through ActorCtx::part.
+        app.world_mut()
+            .run_system_once(|mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                assert!(!cache.invalidate_failed_part(LOADED_PATH), "successful entry must not be evicted");
+                assert_eq!(cache.invalidate_failed_parts([SYNC_PATH, WORKER_PATH]), 2);
+                let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
+                let recovered = ctx.part(SYNC_PATH).expect("same normalized path must recover after invalidation");
+                assert_eq!(recovered.shapes.len(), 1);
+                assert_eq!(recovered.shapes[0].name.as_deref(), Some("SyncShape"));
+
+                // Start worker read-ahead for WORKER_PATH, then re-seed a failed None entry before
+                // take_fetched completes to verify take_fetched overwrites cached None with Ok(part)!
+                assert!(!ctx.parts_ready([WORKER_PATH], LOADED_PATH));
+                ctx.cache.parts.insert(fnv_vfs::normalize(WORKER_PATH), None);
+            })
+            .unwrap();
+
+        // Wait for the background worker task to finish and verify take_fetched overwrites None!
+        let mut taken = 0usize;
+        for _ in 0..200 {
+            taken += app
+                .world_mut()
+                .run_system_once(|mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                    cache.take_fetched(&mut models, 1.0)
+                })
+                .unwrap();
+            let loaded_worker = app
+                .world()
+                .resource::<ActorParts>()
+                .parts
+                .get(&fnv_vfs::normalize(WORKER_PATH))
+                .is_some_and(Option::is_some);
+            if loaded_worker {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(taken > 0, "worker task should complete");
+        app.world_mut()
+            .run_system_once(|mut cache: ResMut<ActorParts>, mut models: ModelCtx| {
+                let mut ctx = ActorCtx { cache: &mut cache, models: &mut models };
+                let worker_part = ctx
+                    .part(WORKER_PATH)
+                    .expect("take_fetched must overwrite cached None with successful worker part");
+                assert_eq!(worker_part.shapes[0].name.as_deref(), Some("WorkerShape"));
+            })
+            .unwrap();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

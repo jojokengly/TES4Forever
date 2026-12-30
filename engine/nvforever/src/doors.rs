@@ -121,7 +121,9 @@ pub struct DoorRig {
 }
 
 impl DoorRig {
-    pub fn new(form_id: u32, model: Arc<PreparedModel>, source: &str, nodes: HashMap<String, Entity>, open_by_default: bool) -> DoorRig {
+    pub fn new(form_id: u32, model: Arc<PreparedModel>, source: &str, mut nodes: HashMap<String, Entity>, open_by_default: bool) -> DoorRig {
+        let root = model.rig.as_ref().and_then(|r| r.nodes.first()).and_then(|n| n.name.as_deref());
+        nvf_play::doors::retain_door_parts(&mut nodes, root, nvf_assets::data::oblivion_game());
         DoorRig { form_id, model, source: source.to_string(), nodes, open_by_default, shown: None }
     }
 

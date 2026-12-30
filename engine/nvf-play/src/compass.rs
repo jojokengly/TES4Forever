@@ -356,7 +356,7 @@ pub(crate) const SAVE_HOOK: SaveHook = SaveHook {
 
 /// Markers found since the last frame: the message, the experience, the log.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, messages: Option<ResMut<QuestMessages>>, loading_save: Option<Res<crate::save::PendingEngine>>, mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, (player, location): (Option<Res<Player>>, Option<Res<Location>>)) {
+pub fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResMut<ScriptState>>, mut sim: ResMut<SimState>, messages: Option<ResMut<QuestMessages>>, loading_save: Option<Res<crate::save::PendingEngine>>, mut corner: Option<ResMut<crate::corner_messages::CornerMessages>>, tweaks: Option<Res<crate::tweaks::TweakSettings>>, (player, location): (Option<Res<Player>>, Option<Res<Location>>)) {
     let in_corner = tweaks.is_some_and(|t| t.discovered_in_corner);
     let Some(mut state) = state else { return };
     // Found before the game runs (the first frames): kept until it does, for the XP.
@@ -395,7 +395,10 @@ pub(crate) fn discover(state: Option<ResMut<DataState>>, mut script: Option<ResM
     let mut messages = messages;
     let xp = sim.world.setting_f32("iXPRewardDiscoverMapMarker").map_or(DISCOVER_XP, |v| v as f64);
     for (form, name) in found {
-        let gained = fnv_game::experience::award(&mut rt.game, fnv_game::experience::Source::Discovery, xp);
+        // TES4 levels through skills. Discovery must not grant Fallout XP.
+        let gained = if rt.game.is_oblivion() { 0. } else {
+            fnv_game::experience::award(&mut rt.game, fnv_game::experience::Source::Discovery, xp)
+        };
         // Discovery challenges and Locations Discovered ones (`fnv_game::challenges`), and
         // JIP's location-discover event, whose handlers see the world.
         with_world(rt, &mut sim, |rt| rt.game.challenge_marker_found(FormId(form)));

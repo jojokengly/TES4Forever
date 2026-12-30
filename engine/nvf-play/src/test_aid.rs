@@ -1000,6 +1000,31 @@ pub(crate) fn setup(app: &mut App) {
         }
     }
     melee_knockback::setup(app);
+    if let Ok(ids) = std::env::var("NVF_PLAY_TEST_OBL_WATCH") {
+        let watch: Vec<_> = ids.split(',').filter_map(|id| u32::from_str_radix(id, 16).ok().map(FormId)).collect();
+        let mut next = 0.0;
+        app.add_systems(Last, move |clock: crate::pause::AidTime, sim: Res<SimState>, script: Option<Res<crate::script::ScriptState>>, player: Option<Res<Player>>| {
+            let now = clock.elapsed_secs();
+            if now < next || !nvf_assets::data::oblivion_game() {
+                return;
+            }
+            let Some(rt) = script.as_ref().and_then(|s| s.rt.as_ref()) else { return };
+            next = now + 1.0;
+            let game = &rt.game;
+            let gates = &game.oblivion_world.gates;
+            info!("play watch t={now:.2} feet={:?} cell={:?} menu={:?} talk={:?} gate={:?} anchor={:?} closed={:?}",
+                player.map(|p| p.feet), sim.world.peek(FormId::PLAYER_REF).and_then(|r| r.cell), game.menu,
+                game.dialogue.as_ref().map(|c| c.actor), gates.active_gate_ref, gates.return_anchor, gates.closed_gates);
+            for &id in &watch {
+                let live = sim.world.peek(id);
+                let placed = sim.refs.get(id);
+                let package = game.extra.get(&id).and_then(|e| e.current_package);
+                info!("play watch id={:08X} name={} stage={:?} live={:?} placed={:?} package={package:?}",
+                    id.0, game.data.name(id), game.quests.get(&id).map(|q| q.stage()),
+                    live.map(|r| (r.cell, r.pos)), placed.map(|r| (r.cell, r.pos)));
+            }
+        });
+    }
     let var = |name: &str| std::env::var(name).ok();
     if let Some(v) = var("NVF_PLAY_TEST_KEYS") {
         match timed(&v).and_then(|items| items.into_iter().map(|(s, r)| real_input(r).map(|k| (s, k))).collect::<Result<Vec<_>, _>>()) {

@@ -2613,6 +2613,18 @@ impl<'a> Game<'a> {
         data.by_edid("HELLO").filter(|t| data.topic_defs.contains_key(t))
     }
 
+    /// The engine-reserved `IdleChatter` conversation-tab topic, when the load order defines
+    /// it and populates INFO lines (`DATA` type Conversation / Miscellaneous) [documented:
+    /// TES4 Construction Set / GECK Conversation Tab, "IdleChatter": spoken on a random basis
+    /// by non-combat actors; verified in `Oblivion.esm` `DIAL 0x000000D5` (`DATA=1`,
+    /// Conversation) directly adjacent to `DIAL 0x000000D2` (`HELLO`) and `DIAL 0x000000D4`
+    /// (`GOODBYE`), paired with `GMST fIdleChatterCommentTimer = 100.0`].
+    pub fn idle_chatter_topic(&self) -> Option<FormId> {
+        let data = self.data;
+        data.by_edid("IdleChatter")
+            .filter(|t| data.topic_defs.contains_key(t) && !data.lines_tried(*t).is_empty())
+    }
+
     /// `actor` says hello to the player as the player passes (docs/spec-notes/dialogue.md
     /// §5.2): its line of HELLO for the player as the conditions' target, Link From blank
     /// as for the start of a conversation [documented: Conversation Tab, HELLO; the

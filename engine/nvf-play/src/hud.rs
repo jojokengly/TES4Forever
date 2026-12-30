@@ -253,7 +253,8 @@ fn hp() -> &'static str {
     crate::pipboy::labels::word("sHitPointsShort", "HP")
 }
 fn ap() -> &'static str {
-    crate::pipboy::labels::word("sActionPointsShort", "AP")
+    let fallback = if nvf_assets::data::oblivion_game() { "FAT" } else { "AP" };
+    crate::pipboy::labels::word("sActionPointsShort", fallback)
 }
 fn cnd() -> &'static str {
     crate::pipboy::labels::word("sStatsCNDAbbrev", "CND")
@@ -1625,6 +1626,11 @@ fn draw(
         return;
     }
     if art.is_none() {
+        // Oblivion uses its own authentic HUD (`oblivion_hud.rs`); skip spawning FNV's
+        // amber corner brackets and compass strip so zero FNV assets/nodes load.
+        if nvf_assets::data::oblivion_game() {
+            return;
+        }
         // The first frame the HUD is wanted: read the game's pictures and set it up.
         if view.shown {
             let mut loaded = load_art(data.as_deref(), &mut images, bc_supported(formats.as_deref()));

@@ -313,6 +313,9 @@ pub struct FlashlightPlugin;
 
 impl Plugin for FlashlightPlugin {
     fn build(&self, app: &mut App) {
+        if nvf_assets::data::oblivion_game() {
+            return;
+        }
         app.init_resource::<FlashlightLook>()
             .init_resource::<FlashlightRuntime>()
             .add_systems(Startup, crate::flashlight_ini::load_from_vfs)

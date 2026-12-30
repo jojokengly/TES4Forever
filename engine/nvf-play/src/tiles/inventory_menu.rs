@@ -1347,7 +1347,7 @@ pub(crate) fn settle(mut p: ItemsPage) {
             let w = &mut p.tiles.written;
             w.failed(tried, tree);
             let line = format!("{INVENTORY_MENU} drawn by hand: {reason}");
-            if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) {
+            if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) && !nvf_assets::data::oblivion_game() {
                 warn!("{line}");
             }
             w.reason = reason;

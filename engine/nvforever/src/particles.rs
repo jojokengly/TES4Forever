@@ -402,11 +402,12 @@ struct Key {
     /// ([`AddonEmitter::puff`]): fewer squares lie on one another than where one stays.
     lasts: Option<u32>,
     effect: u32,
+    sequence: Option<String>,
 }
 
 impl Key {
     fn new(source: Source, instance: Option<Entity>, effect: f32) -> Key {
-        Key { source, instance, effect: effect.to_bits(), lasts: None }
+        Key { source, instance, effect: effect.to_bits(), lasts: None, sequence: None }
     }
 
     fn effect(&self) -> f32 {
@@ -528,6 +529,7 @@ fn sort_bounds(sort_at: Option<Vec3>) -> Option<bevy::shape::Aabb3d> {
 /// last frames' geometry, and a system that empties drops its scratch set.
 #[derive(Default)]
 struct ParticleGeometry {
+    template: Option<Arc<fnv_nif::scene::MeshData>>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
@@ -555,6 +557,9 @@ fn trim<T>(v: &mut Vec<T>) {
         v.shrink_to(v.len() * 2);
     }
 }
+
+#[path = "oblivion_precipitation.rs"]
+mod oblivion_precipitation;
 
 impl ParticleGeometry {
     fn clear(&mut self) {
@@ -616,6 +621,10 @@ impl ParticleGeometry {
         for (k, q) in particles.iter().enumerate().filter(|_| d.strip.is_none()) {
             let t = (q.age / q.life).clamp(0.0, 1.0);
             let half = q.radius * d.scale(q.age, q.life);
+            if self.template.is_some() {
+                self.append_template(d, q, half, t);
+                continue;
+            }
             let (s, c) = q.angle.sin_cos();
             let (x, y) = ((right * c + up * s) * half, (up * c - right * s) * half);
             for corner in [-x - y, x - y, x + y, -x + y] {
@@ -1089,7 +1098,8 @@ fn systems_of<'a>(
             }
             pp.systems
                 .iter()
-                .map(|def| {
+                .enumerate()
+                .map(|(index, def)| {
                     let mut def = def.clone();
                     if key.effect() != 1.0 && def.soft > 0.0 {
                         if let Some(mut m) = models.materials.get(&def.material).cloned() {
@@ -1118,7 +1128,8 @@ fn systems_of<'a>(
                     if let Some(idle) = idle {
                         def.bind_idle(&idle.clip);
                     }
-                    Live { def, particles: Vec::new(), geometry: ParticleGeometry::default(), mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None, place: None }
+                    let geometry = ParticleGeometry { template: pp.templates.get(&index).cloned(), ..default() };
+                    Live { def, particles: Vec::new(), geometry, mesh, entity, served: 0, owed: 0.0, camera_local, sort_at: None, place: None }
                 })
                 .collect()
         });
@@ -1180,7 +1191,13 @@ type ModelEmitterItem = (
 /// clips' word, the factor on its particles' size ([`ModelEmitter::size`]) with whether the holder's scale
 /// counts and whether it runs once ([`ModelEmitter::once`]), optional
 /// render layer, and optional local space root (e.g. a camera overlay holder).
-type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool, bool), Option<RenderLayers>, Option<Entity>);
+/// Optional sequence selection & frame-0 pre-warm parameters for a [`ModelEmitter`].
+struct EmitSeqOpts {
+    sequences: Vec<String>,
+    prewarm_secs: f32,
+}
+
+type EmitSource = (Entity, Key, f32, Option<u32>, Option<Drive>, Option<HashMap<String, Option<f32>>>, (f32, bool, bool), Option<RenderLayers>, Option<Entity>, EmitSeqOpts);
 
 /// [`emit`]'s per-frame lists, kept across frames so their memory is reused.
 /// Each is cleared before it is filled; none carries anything between frames.
@@ -1247,7 +1264,7 @@ fn emit(
                 p.placed_seen.insert(r);
             }
             if part_seen(part) && !hidden(em.age, v) && !staged(e) {
-                sources.push((e, Key { lasts: em.lasts, ..Key::new(Source::Addon(em.index), None, em.effect) }, em.age, em.placed, None, None, (1.0, false, em.once), None, None));
+                sources.push((e, Key { lasts: em.lasts, ..Key::new(Source::Addon(em.index), None, em.effect) }, em.age, em.placed, None, None, (1.0, false, em.once), None, None, EmitSeqOpts { sequences: Vec::new(), prewarm_secs: 0.0 }));
             }
             em.age += dt;
         }
@@ -1293,7 +1310,10 @@ fn emit(
         // A held model whose clips switch nothing on costs nothing.
         let idle = em.driven.as_ref().is_some_and(HashMap::is_empty);
         if part_seen(part) && !hidden(em.age, v) && !idle && !(em.space_root.is_none() && staged(e)) {
-            sources.push((e, Key::new(Source::Model(em.path.clone()), instance, em.effect), em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder, em.once), em.layer.clone(), em.space_root));
+            let seq_key = em.sequences.first().cloned();
+            let mut key = Key::new(Source::Model(em.path.clone()), instance, em.effect);
+            key.sequence = seq_key;
+            sources.push((e, key, em.age, em.placed, drive, em.driven.clone(), (em.size.max(0.0), em.scale_radius_with_holder, em.once), em.layer.clone(), em.space_root, EmitSeqOpts { sequences: em.sequences.clone(), prewarm_secs: em.prewarm_secs }));
         }
         em.age += dt;
     }
@@ -1301,7 +1321,7 @@ fn emit(
     // camera [hypothesis, particles.md §7.2], so the fires in view burn when more barrels
     // than that are loaded.
     places.clear();
-    places.extend(sources.iter().map(|(e, .., space_root)| {
+    places.extend(sources.iter().map(|(e, .., space_root, _)| {
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         game_affine(*e, &transforms, &parents, sr)
     }));
@@ -1311,7 +1331,7 @@ fn emit(
         order.sort_by(|&a, &b| places[a].translation.distance_squared(eye).total_cmp(&places[b].translation.distance_squared(eye)));
     }
     for &i in order.iter() {
-        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder, once), layer, space_root) = &sources[i];
+        let (_, key, age, placed, drive, driven, (size, scale_radius_with_holder, once), layer, space_root, seq_opts) = &sources[i];
         let (age, placed) = (*age, *placed);
         let sr = space_root.or_else(|| world_root.map(|(r, _)| r)).expect("source root");
         let rig = drive.as_ref().and_then(|d| rigs.get(d.rig).ok());
@@ -1334,6 +1354,14 @@ fn emit(
         // the radius it is born with (for the log of a scaled placed reference).
         let mut first_sizes: Vec<String> = Vec::new();
         let mut born = 0;
+        let pref_seqs = &seq_opts.sequences;
+        let prewarm = if age == 0.0 { seq_opts.prewarm_secs } else { 0.0 };
+        let eff_dt = dt + prewarm;
+        let pref_matched_any = !pref_seqs.is_empty()
+            && systems.iter().any(|l| {
+                !l.def.sequences.is_empty()
+                    && pref_seqs.iter().any(|want| l.def.sequence(want).is_some())
+            });
         if let Some((name, ..)) = drive.as_ref().filter(|d| d.began).and_then(|d| d.playing.as_ref()) {
             let by = systems.iter().filter(|l| l.def.sequence(name).is_some()).count();
             if by > 0 {
@@ -1346,16 +1374,25 @@ fn emit(
             // A drawn model's sequences drive it: by the one playing, on its time, else
             // not at all (particles.md §6.7).
             let by_sequence = drive.as_ref().filter(|_| !d.sequences.is_empty()).map(|dr| dr.playing.as_ref().and_then(|(name, from, to)| d.sequence(name).map(|s| (s, *from, *to))));
-            let (on, rate, t, sequence) = match by_sequence {
+            let by_pref = if by_sequence.is_none() && pref_matched_any {
+                if d.sequences.is_empty() {
+                    None
+                } else {
+                    Some(pref_seqs.iter().find_map(|want| d.sequence(want)).map(|s| (s, age, age + eff_dt)))
+                }
+            } else {
+                None
+            };
+            let (on, rate, t, sequence) = match by_sequence.or(by_pref) {
                 Some(None) => continue,
                 Some(Some((s, from, to))) => (s.on_time(from, to), s.rate_at((from + to) * 0.5), to, Some(s)),
                 None => match driven.as_ref().map(|m| m.get(&d.name).copied()) {
                     // A held model's system: on for the whole frame while the clips say
                     // so, at their rate where they key one, else its own (§7.6).
                     Some(None) => continue,
-                    Some(Some(rate)) => (dt, rate.unwrap_or_else(|| d.rate_at(age + dt * 0.5)), age, None),
+                    Some(Some(rate)) => (eff_dt, rate.unwrap_or_else(|| d.rate_at(age + eff_dt * 0.5)), age, None),
                     // A keyed rate at the middle of the frame (particles.md §6.6).
-                    None => (if *once { d.on_time_once(age, age + dt) } else { d.on_time(age, age + dt) }, d.rate_at(age + dt * 0.5), age, None),
+                    None => (if *once { d.on_time_once(age, age + eff_dt) } else { d.on_time(age, age + eff_dt) }, d.rate_at(age + eff_dt * 0.5), age, None),
                 },
             };
             // The emitter's node as a sequence of its file moves it (a dust devil on its
@@ -1389,6 +1426,8 @@ fn emit(
             // without end.
             let free = d.max.saturating_sub(live.particles.len()) as f32;
             *owed = if owed.is_finite() { owed.min(free + owed.fract()) } else { 0.0 };
+            let batch_total = (*owed).floor().max(1.0);
+            let mut batch_idx = 0.0f32;
             while *owed >= 1.0 {
                 *owed -= 1.0;
                 if live.particles.len() >= d.max {
@@ -1431,16 +1470,26 @@ fn emit(
                 if rot.random_sign && rng.next_f32() < 0.5 {
                     spin = -spin;
                 }
+                let vel = axis * dir * speed;
+                let life = (vals.life + vals.life_variation * spread(&mut rng) * 0.5).max(0.02);
+                let spawn_age = if prewarm > 0.0 {
+                    let frac = (batch_idx / batch_total).clamp(0.0, 1.0);
+                    batch_idx += 1.0;
+                    (prewarm * frac).min(life * 0.8)
+                } else {
+                    0.0
+                };
+                let pos = start + vel * spawn_age;
                 live.particles.push(Particle {
                     frame: node,
-                    pos: start,
-                    vel: axis * dir * speed,
+                    pos,
+                    vel,
                     scale: spray,
                     effect: key.effect(),
                     born_at: t,
                     sequence: sequence.map(|s| s.index),
-                    age: 0.0,
-                    life: (vals.life + vals.life_variation * spread(&mut rng) * 0.5).max(0.02),
+                    age: spawn_age,
+                    life,
                     // The system node sizes the drops. Placed reference scale affects
                     // the spray but leaves that radius alone, but for the models in
                     // `RADIUS_TAKES_REFERENCE_SCALE` (`size`, particles.md §3, §7.7).
@@ -1506,62 +1555,98 @@ fn emit(
 /// Ageing and movement of every live particle.
 fn simulate(time: Res<Time>, mut p: ResMut<Particles>) {
     let dt = time.delta_secs();
+    let drag_steps = dt * DRAG_STEPS_PER_SECOND;
     let mut alive = 0;
+    let mut drag_keep_cache: Vec<f32> = Vec::new();
     for live in p.systems.values_mut().flatten().flatten() {
         let d = &live.def;
+        let has_gravity = !d.gravity.is_empty();
+        let has_bombs = !d.bombs.is_empty();
+        let has_drag = !d.drag.is_empty();
+        let has_colliders = !d.colliders.is_empty();
+        let has_sequences = !d.sequences.is_empty();
+        if has_drag {
+            drag_keep_cache.clear();
+            drag_keep_cache.extend(
+                d.drag
+                    .iter()
+                    .map(|g| (1.0 - g.percentage.clamp(0.0, 1.0)).powf(drag_steps)),
+            );
+        }
         for q in &mut live.particles {
             q.age += dt;
             let at = q.born_at + q.age;
             // Born under a drawn model's sequence: that sequence's keys and length.
-            let (seq, period, loops) = match q.sequence.and_then(|i| d.sequences.iter().find(|s| s.index == i)) {
-                Some(s) => (Some(s.index), s.period, s.loops),
-                None => (None, d.period, d.loops),
-            };
-            for g in d.gravity.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
-                let centre = q.frame.transform_point3(g.origin);
-                let pull = if g.spherical { (centre - q.pos).normalize_or_zero() } else { g.direction };
-                // Weaker away from its object, by the distance in the system's own units
-                // (those of its speeds and radii: `scale`).
-                let fall = g.falloff(q.pos.distance(centre) / q.scale);
-                q.vel += pull * g.strength_at(at) * fall * q.scale * dt;
-            }
-            for b in d.bombs.iter().filter(|b| b.active.on_in(seq, at, period, loops)) {
-                q.vel += b.push_at(&q.frame, q.pos, q.effect) * dt;
-            }
-            for drag in d.drag.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
-                // The share of the speed along the axis kept after `dt`.
-                // Only near its object, when the file gives it a range.
-                // Its range is in the model's units, about its object's place in the file
-                // (particles.md §7.7: fitted to the owner's video of the fountain).
-                let reach = drag.reach(q.pos.distance(q.frame.transform_point3(drag.origin)) / frame_scale(&q.frame));
-                if reach <= 0.0 {
-                    continue;
+            let (seq, period, loops) = if has_sequences {
+                match q.sequence.and_then(|i| d.sequences.iter().find(|s| s.index == i)) {
+                    Some(s) => (Some(s.index), s.period, s.loops),
+                    None => (None, d.period, d.loops),
                 }
-                let keep = (1.0 - drag.percentage.clamp(0.0, 1.0) * reach).powf(dt * DRAG_STEPS_PER_SECOND);
-                // The axis is the model's: it turns with the effect (#10168).
-                let axis = turned(&q.frame, drag.axis);
-                let along = q.vel.dot(axis);
-                q.vel -= axis * along * (1.0 - keep);
+            } else {
+                (None, d.period, d.loops)
+            };
+            if has_gravity {
+                for g in d.gravity.iter().filter(|g| g.active.on_in(seq, at, period, loops)) {
+                    let centre = q.frame.transform_point3(g.origin);
+                    let pull = if g.spherical { (centre - q.pos).normalize_or_zero() } else { g.direction };
+                    // Weaker away from its object, by the distance in the system's own units
+                    // (those of its speeds and radii: `scale`).
+                    let fall = g.falloff(q.pos.distance(centre) / q.scale);
+                    q.vel += pull * g.strength_at(at) * fall * q.scale * dt;
+                }
+            }
+            if has_bombs {
+                for b in d.bombs.iter().filter(|b| b.active.on_in(seq, at, period, loops)) {
+                    q.vel += b.push_at(&q.frame, q.pos, q.effect) * dt;
+                }
+            }
+            if has_drag {
+                for (g_idx, drag) in d.drag.iter().enumerate() {
+                    if !drag.active.on_in(seq, at, period, loops) {
+                        continue;
+                    }
+                    // The share of the speed along the axis kept after `dt`.
+                    // Only near its object, when the file gives it a range.
+                    // Its range is in the model's units, about its object's place in the file
+                    // (particles.md §7.7: fitted to the owner's video of the fountain).
+                    let reach = drag.reach(q.pos.distance(q.frame.transform_point3(drag.origin)) / frame_scale(&q.frame));
+                    if reach <= 0.0 {
+                        continue;
+                    }
+                    let keep = if reach == 1.0 {
+                        drag_keep_cache[g_idx]
+                    } else {
+                        (1.0 - drag.percentage.clamp(0.0, 1.0) * reach).powf(drag_steps)
+                    };
+                    // The axis is the model's: it turns with the effect (#10168).
+                    let axis = turned(&q.frame, drag.axis);
+                    let along = q.vel.dot(axis);
+                    q.vel -= axis * along * (1.0 - keep);
+                }
             }
             let mut to = q.pos + q.vel * dt;
             // Where one collider puts it back may be past another (a snow globe's flake in
             // the corner of glass and base, #9481): looked at again, a few times at most,
             // and a particle that finds no place stays where it was this frame.
-            for _ in 0..MOST_BOUNCES {
-                match d.colliders.iter().find_map(|c| c.hit(&q.frame, q.pos, to, q.vel)) {
-                    None => {
-                        q.pos = to;
-                        break;
-                    }
-                    Some(None) => {
-                        q.life = q.age;
-                        break;
-                    }
-                    Some(Some((at, vel))) => {
-                        to = at;
-                        q.vel = vel;
+            if has_colliders {
+                for _ in 0..MOST_BOUNCES {
+                    match d.colliders.iter().find_map(|c| c.hit(&q.frame, q.pos, to, q.vel)) {
+                        None => {
+                            q.pos = to;
+                            break;
+                        }
+                        Some(None) => {
+                            q.life = q.age;
+                            break;
+                        }
+                        Some(Some((at, vel))) => {
+                            to = at;
+                            q.vel = vel;
+                        }
                     }
                 }
+            } else {
+                q.pos = to;
             }
             q.angle += q.spin * dt;
             if let Some(st) = d.strip {
@@ -1623,11 +1708,13 @@ fn draw(
     views: ParticleViews,
     camera: Query<(&Camera, &GlobalTransform), WorldCamera>,
     mut counts: Option<ResMut<crate::profile::ParticleCull>>,
+    mut view_buf: Local<Vec<(Frustum, RenderLayers)>>,
 ) {
     // Taken: a frame whose `take_basis` did not run draws no world systems, as before;
     // camera-local overlay systems use the camera's local game-space basis directly.
     let world_basis = p.basis.take();
-    let frame = views.frame();
+    view_buf.clear();
+    let frame = views.frame_with_buf(std::mem::take(&mut *view_buf));
     if let Some(c) = counts.as_deref_mut() {
         c.views(frame.count());
     }
@@ -1671,6 +1758,7 @@ fn draw(
         mesh.final_aabb = sort_bounds(live.sort_at);
         debug_assert!(matched, "particles: {}: mesh layout differs from particle_mesh's; geometry inserted", live.def.name);
     }
+    *view_buf = frame.views;
 }
 
 /// A game-space box holding every vertex [`ParticleGeometry::rebuild`] makes of
@@ -1723,7 +1811,18 @@ impl ParticleViews<'_, '_> {
     /// This frame's active cameras, their frusta as `VisibilitySystems::UpdateFrusta` left
     /// them.
     pub fn frame(&self) -> FrameViews {
-        FrameViews::new(self.cameras.iter().filter(|(c, ..)| c.is_active).map(|(_, f, l)| (*f, l.cloned().unwrap_or_default())).collect())
+        self.frame_with_buf(Vec::new())
+    }
+
+    pub fn frame_with_buf(&self, mut buf: Vec<(Frustum, RenderLayers)>) -> FrameViews {
+        buf.clear();
+        buf.extend(
+            self.cameras
+                .iter()
+                .filter(|(c, ..)| c.is_active)
+                .map(|(_, f, l)| (*f, l.cloned().unwrap_or_default())),
+        );
+        FrameViews::new(buf)
     }
 }
 
@@ -1748,13 +1847,20 @@ pub struct FrameViews {
 }
 
 impl FrameViews {
-    pub fn new(views: Vec<(Frustum, RenderLayers)>) -> FrameViews {
+    pub fn new(mut views: Vec<(Frustum, RenderLayers)>) -> FrameViews {
         // A side plane whose normal is not clearly unit length (zero, tiny or NaN) means the
         // frustum was never set: NaN compares as None, so it counts as unset too.
         let unset = |f: &Frustum| f.half_spaces[..4].iter().any(|h| h.normal().length_squared().partial_cmp(&0.25) != Some(std::cmp::Ordering::Greater));
         let unsure = views.is_empty();
-        let (unset_views, views): (Vec<_>, Vec<_>) = views.into_iter().partition(|(f, _)| unset(f));
-        let unset_layers = unset_views.iter().fold(RenderLayers::none(), |all, (_, l)| all.union(l));
+        let mut unset_layers = RenderLayers::none();
+        views.retain(|(f, l)| {
+            if unset(f) {
+                unset_layers = unset_layers.union(l);
+                false
+            } else {
+                true
+            }
+        });
         FrameViews { views, unsure, unset_layers, layer0: RenderLayers::default() }
     }
 
@@ -2155,6 +2261,10 @@ pub(crate) mod tests {
         for (k, q) in particles.iter().enumerate().filter(|_| d.strip.is_none()) {
             let t = (q.age / q.life).clamp(0.0, 1.0);
             let half = q.radius * d.scale(q.age, q.life);
+            if self.template.is_some() {
+                self.append_template(d, q, half, t);
+                continue;
+            }
             let (s, c) = q.angle.sin_cos();
             let (x, y) = ((right * c + up * s) * half, (up * c - right * s) * half);
             for corner in [-x - y, x - y, x + y, -x + y] {
@@ -2168,7 +2278,7 @@ pub(crate) mod tests {
             let b = (k * 4) as u32;
             indices.extend([b, b + 1, b + 2, b, b + 2, b + 3]);
         }
-        ParticleGeometry { normals: vec![back.to_array(); positions.len()], positions, uvs, colors, indices, points: Vec::new() }
+        ParticleGeometry { template: None, normals: vec![back.to_array(); positions.len()], positions, uvs, colors, indices, points: Vec::new() }
     }
 
     fn assert_geometry_eq(actual: &ParticleGeometry, expected: &ParticleGeometry) {

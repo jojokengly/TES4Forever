@@ -172,6 +172,11 @@ pub fn menu_name(code: u16) -> String {
     }
 }
 
+/// TES4 has its own renderer and input handler for these script menus.
+fn native_chargen(game: &fnv_game::Game<'_>, code: u16) -> bool {
+    game.is_oblivion() && matches!(code, menus::RACE | menus::OBL_CLASS | menus::OBL_BIRTHSIGN)
+}
+
 /// The placeholder panel of a menu a script opened: its name, a text and its one button.
 pub fn menu_panel(code: u16) -> PanelView {
     PanelView {
@@ -531,7 +536,11 @@ fn draw(
         }
         if (subs.on_screen != shown.on_screen || font_changed) && !rebuilt {
             let _hud = crate::interface::hud_units();
-            let face = font.get_or_make(|| crate::interface::screen_face(SUBTITLE_FONT, plain_font(36.0, 17.0), data.as_deref(), &mut images, bc_supported(formats.as_deref())));
+            let oblivion = nvf_assets::data::oblivion_game();
+            let face = font.get_or_make(|| {
+                let fallback = if oblivion { plain_font(22.0, 10.5) } else { plain_font(36.0, 17.0) };
+                crate::interface::screen_face(SUBTITLE_FONT, fallback, data.as_deref(), &mut images, bc_supported(formats.as_deref()))
+            });
             let lines = subtitle_layout(&subs.on_screen, &face.font);
             // Centred by their ink (the sharp lines' start shift is for words set from their
             // start; 0 for the game's font). While Sharp, their middle (the first line's
@@ -540,10 +549,16 @@ fn draw(
             // upstream's place, [`SUBTITLE_BASE`].
             let shift = face.vector.as_ref().map_or(0.0, |v| v.shift);
             let top = subtitle_first_base(face, lines.len(), crate::vector_font::sharp());
+            // Authentic 2006 Oblivion subtitles use crisp white/cream Kingthings with a subtle
+            // dark drop shadow; FNV keeps HUD amber.
+            let color = if oblivion { Color::srgba(0.96, 0.94, 0.88, 0.98) } else { amber(255.0) };
             for area in &areas {
                 commands.entity(area).despawn_related::<Children>().with_children(|a| {
                     for (line, x, base) in &lines {
-                        crate::interface::set_marked_with_fallback_halo(a, face, line, *x - shift, top + *base, amber(255.0), ());
+                        if oblivion {
+                            crate::interface::set_marked_with_fallback_halo(a, face, line, *x - shift + 1.5, top + *base + 1.5, Color::srgba(0.03, 0.02, 0.01, 0.85), ());
+                        }
+                        crate::interface::set_marked_with_fallback_halo(a, face, line, *x - shift, top + *base, color, ());
                     }
                 });
             }
@@ -590,6 +605,18 @@ pub fn menu_keys(
     }
     let clicked = clicks.iter().find(|(i, _)| **i == PointerState::Pressed).map(|(_, b)| b.0).or(tile_click);
     let enter = keys.any_just_pressed([Enter, NumpadEnter]);
+    if game.is_oblivion() {
+        if native_chargen(game, code) {
+            return;
+        }
+        if code == MENU_MESSAGE && keys.just_pressed(Escape)
+            && game.front_box_state().is_some_and(|state| state.waiting() && state.buttons > 1)
+            && game.front_box().is_some_and(|q| q.formless.is_some())
+        {
+            script.answer(None, "Escape");
+            return;
+        }
+    }
     if code == menus::TUTORIAL || code == menus::BOOK || crate::chargen::has_own_menu(code) || crate::levelup::draws(code) || crate::script_quantity::draws(code) || crate::creator::draws(code, creator.is_some()) {
         return;
     }

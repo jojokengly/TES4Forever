@@ -54,7 +54,7 @@ use crate::actors::{part_uses, ActorStats, ActorWorld};
 use crate::limbs::ActorRig;
 use crate::lips::LipRig;
 use crate::ragdoll::Corpse;
-use crate::weapons::{HeldWeapon, Muzzle, WeaponHold};
+use crate::weapons::{clear_actor_weapon_hold, HeldWeapon, Muzzle, OblivionWeaponMount};
 
 pub struct OutfitsPlugin;
 
@@ -88,6 +88,12 @@ pub struct Dressed {
     pub rigid_roots: Vec<(String, Vec<Entity>)>,
     /// Hidden ancestors in spawn order, including wrappers outside rigid subtrees.
     hidden_wrappers: Vec<(String, Vec<Entity>)>,
+    /// True when spawn or redress could not materialize all parts for the requested outfit
+    /// (e.g. a garment mesh was not yet ready), so unchanged `worn` IDs still retry fairly.
+    pub incomplete: bool,
+    /// Preserves a one-shot `ReloadEquippedModels` armour/body reload across a failed retry
+    /// until all parts materialize cleanly.
+    pub pending_force_worn: bool,
 }
 
 /// The simulation's drawable equipment, shared by spawning, prefetch and reconciliation.
@@ -223,6 +229,8 @@ impl Dressed {
             parts: grouped(a, part_index, pipboy, spawned.part_of.iter().copied().zip(spawned.drawn.iter().copied())),
             hidden_wrappers: grouped(a, part_index, pipboy, spawned.hidden_wrappers.iter().copied()),
             rigid_roots: grouped(a, part_index, pipboy, spawned.rigid_roots.iter().copied()),
+            incomplete: part_index.len() < a.parts.len(),
+            pending_force_worn: false,
         }
     }
 }
@@ -310,14 +318,19 @@ fn follow_inventory(
     mut script: Option<ResMut<ScriptState>>,
     creature_reloads: Option<ResMut<PendingCreatureReloads>>,
     mut deferred_reloads: Local<BTreeMap<FormId, u32>>,
+    mut frame: Local<u64>,
+    mut failed_retry: Local<BTreeMap<FormId, (u64, Vec<FormId>)>>,
     mut parts: ResMut<ActorParts>,
     mut models: ModelCtx,
     mut stats: ResMut<OutfitStats>,
     mut actors: Query<Followed>,
     held: Query<(Entity, &HeldWeapon)>,
     muzzles: Query<(Entity, &Muzzle)>,
+    holders: Query<(Entity, &OblivionWeaponMount)>,
 ) {
     let (Some(world), Some(sim)) = (world, sim) else { return };
+    *frame = frame.wrapping_add(1);
+    let now_frame = *frame;
     let mut batch = std::mem::take(&mut *deferred_reloads);
     if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
         for (actor, mask) in rt.game.take_npc_equipped_model_reloads() {
@@ -327,14 +340,51 @@ fn follow_inventory(
     let profiling = crate::profile::interval().is_some();
     let (mut replacements, mut replacement_ms) = (0, 0.0);
     let mut deferred = 0;
-    for (entity, rig, mut dressed, mut player, dead, puppet, lip_rig) in &mut actors {
+    // Collect candidates first and partition fresh/changed actors ahead of previously failing
+    // retries (round-robin by oldest failure frame), so persistent missing outfits never starve
+    // `REDRESS_PER_FRAME` for other actors.
+    let mut candidates: Vec<(bool, u64, u32, Entity, u32, Equipment)> = Vec::new();
+    for (entity, rig, dressed, _player, _dead, puppet, _lip_rig) in actors.iter() {
         let reload_mask = batch.remove(&FormId(rig.reference)).unwrap_or(0);
-        let Some(equipment) = puppet.map(|p| p.0.clone()).or_else(|| Equipment::of(&world, Some(&sim.world), rig.reference)) else { continue };
+        let Some(equipment) = puppet
+            .map(|p| p.0.clone())
+            .or_else(|| Equipment::of(&world, Some(&sim.world), rig.reference))
+        else {
+            continue;
+        };
+        let force_weapon = (reload_mask & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+        let force_worn = (reload_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0
+            || dressed.pending_force_worn;
+        let same_worn = !force_worn
+            && !dressed.incomplete
+            && same_worn(&world.actors, &equipment.worn, equipment.weapon, &dressed.worn, dressed.weapon);
+        let same_weapon = !force_weapon
+            && equipment.weapon == dressed.weapon
+            && equipment.weapon_mods == dressed.weapon_mods;
+        if same_worn && same_weapon {
+            failed_retry.remove(&FormId(rig.reference));
+            continue;
+        }
+        let (is_retry, last_failed) = match failed_retry.get(&FormId(rig.reference)) {
+            Some((f, prev_worn)) if reload_mask == 0 && *prev_worn == equipment.worn => (true, *f),
+            _ => (false, 0),
+        };
+        candidates.push((is_retry, last_failed, rig.reference, entity, reload_mask, equipment));
+    }
+    candidates.sort_by_key(|&(is_retry, last_failed, reference, ..)| (is_retry, last_failed, reference));
+
+    for (_, _, _, entity, reload_mask, equipment) in candidates {
+        let Ok((_, rig, mut dressed, mut player, dead, _, lip_rig)) = actors.get_mut(entity) else {
+            continue;
+        };
         let Equipment { ref worn, weapon, weapon_mods: mods } = equipment;
         let dressed = &mut *dressed;
         let force_weapon = (reload_mask & fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
-        let force_worn = (reload_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
-        let same_worn = !force_worn && same_worn(&world.actors, worn, weapon, &dressed.worn, dressed.weapon);
+        let force_worn_now = (reload_mask & !fnv_extender::nvse_gaps::EQUIP_SLOT_WEAPON_BIT) != 0;
+        let force_worn = force_worn_now || dressed.pending_force_worn;
+        let same_worn = !force_worn
+            && !dressed.incomplete
+            && same_worn(&world.actors, worn, weapon, &dressed.worn, dressed.weapon);
         let same_weapon = !force_weapon && weapon == dressed.weapon && mods == dressed.weapon_mods;
         if same_worn && same_weapon {
             continue;
@@ -352,24 +402,30 @@ fn follow_inventory(
             Ok(n) => n,
             Err(e) => {
                 warn!("outfit: actor {who}: cannot be dressed again ({e})");
-                (dressed.worn, dressed.weapon, dressed.weapon_mods) = (worn.clone(), weapon, mods);
+                dressed.incomplete = true;
+                if force_worn_now {
+                    dressed.pending_force_worn = true;
+                }
+                failed_retry.insert(FormId(rig.reference), (now_frame, worn.clone()));
+                replacements += 1;
+                replacement_ms += started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
                 continue;
             }
         };
         let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
         let mut spawned = SpawnedActor { root: rig.nodes[0], nodes: rig.nodes.clone(), drawn: Vec::new(), part_of: Vec::new(), shape_of: Vec::new(), unbound: 0, part_nodes: Vec::new(), hidden_wrappers: Vec::new(), rigid_roots: Vec::new() };
         if !same_weapon {
-            // The old hold goes, the weapon's or the fists' (`actors::arm`).
-            for (e, _) in held.iter().filter(|(_, h)| h.reference == rig.reference) {
-                commands.entity(e).despawn();
-            }
-            for (e, _) in muzzles.iter().filter(|(_, m)| m.reference == rig.reference) {
-                commands.entity(e).despawn();
-            }
-            commands.entity(entity).remove::<WeaponHold>();
-            if let Some(p) = player.as_deref_mut() {
-                (p.layers[2], p.layers[3]) = (None, None);
-            }
+            // The old hold goes, the weapon's or the fists' (`actors::arm`), including any
+            // dedicated Oblivion weapon mount holder entity.
+            clear_actor_weapon_hold(
+                &mut commands,
+                entity,
+                rig.reference,
+                player.as_deref_mut(),
+                &held,
+                &muzzles,
+                &holders,
+            );
             if let Some(w) = dressed.weapon {
                 stats.weapons_off += 1;
                 info!("outfit: actor {who}: weapon {w} no longer held: taken off the body");
@@ -393,16 +449,56 @@ fn follow_inventory(
             (dressed.weapon, dressed.weapon_mods) = (weapon, mods);
         }
         if same_worn {
+            failed_retry.remove(&FormId(rig.reference));
             replacements += 1;
             replacement_ms += started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
             continue;
         }
         let pipboy = pipboy_of(&world, &new);
         let new_keys: Vec<String> = new.parts.iter().map(|p| part_key(&new, p, pipboy)).collect();
-        // Parts no longer drawn come off (or all parts when ReloadEquippedModels forces
-        // an armour/body reload so updated models/textures respawn fresh).
-        // Remove leaves first. Hidden ancestors spawn outermost first, so visit
-        // them in reverse before removing the rigid trees they can hang from.
+        // Prepare all replacement parts BEFORE despawning old visible shapes so a missing
+        // garment model retains a coherent visible set instead of stripping the actor bare.
+        let keep_keys: Vec<String> = dressed
+            .parts
+            .iter()
+            .filter(|(key, _)| !force_worn && new_keys.contains(key))
+            .map(|(key, _)| key.clone())
+            .collect();
+        let mut put_on = new.clone();
+        put_on.parts = new
+            .parts
+            .iter()
+            .zip(&new_keys)
+            .filter(|(_, k)| !keep_keys.contains(k))
+            .map(|(p, _)| p.clone())
+            .collect();
+        // When retrying an incomplete outfit or executing a forced reload, clear only cached
+        // failed (`None`) entries for the pending part paths so an unchanged normalized model
+        // path can actually reload once its asset becomes available.
+        if dressed.incomplete || force_worn {
+            ctx.cache
+                .invalidate_failed_parts(put_on.parts.iter().map(|p| p.model.as_str()));
+        }
+        let mut st = ActorStats::default();
+        let (part_index, uses): (Vec<usize>, Vec<_>) = part_uses(&put_on, &world, &mut ctx, &mut st).into_iter().unzip();
+        let all_materialized = part_index.len() == put_on.parts.len();
+        if !all_materialized {
+            dressed.incomplete = true;
+            if force_worn_now {
+                dressed.pending_force_worn = true;
+            }
+            failed_retry.insert(FormId(rig.reference), (now_frame, worn.clone()));
+            warn!(
+                "outfit: actor {who}: materialized {}/{} outfit part(s); retaining current shapes until assets are ready",
+                part_index.len(),
+                put_on.parts.len()
+            );
+            replacements += 1;
+            replacement_ms += started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
+            continue;
+        }
+        // All replacement parts materialized cleanly: despawn replaced shapes, hidden wrappers,
+        // and rigid roots (leaves first), then swap atomically.
         for groups in [&mut dressed.parts, &mut dressed.hidden_wrappers, &mut dressed.rigid_roots] {
             groups.retain(|(key, entities)| {
                 if !force_worn && new_keys.contains(key) {
@@ -414,12 +510,7 @@ fn follow_inventory(
                 false
             });
         }
-        // Parts drawn now that were not: on the same skeleton.
-        let have: Vec<String> = dressed.parts.iter().map(|(k, _)| k.clone()).collect();
-        let mut put_on = new.clone();
-        put_on.parts = new.parts.iter().zip(&new_keys).filter(|(_, k)| !have.contains(k)).map(|(p, _)| p.clone()).collect();
-        let mut st = ActorStats::default();
-        let (part_index, uses): (Vec<usize>, Vec<_>) = part_uses(&put_on, &world, &mut ctx, &mut st).into_iter().unzip();
+
         spawn_parts(&mut commands, &rig.skel, &uses, &mut spawned);
         for e in &spawned.drawn {
             commands.entity(*e).insert(RefVisual(rig.reference));
@@ -442,7 +533,8 @@ fn follow_inventory(
             None => {}
         }
         let added = grouped(&put_on, &part_index, pipboy, spawned.part_of.into_iter().zip(spawned.drawn));
-        stats.parts_on += added.len();
+        let added_len = added.len();
+        stats.parts_on += added_len;
         dressed.parts.extend(added);
         dressed.hidden_wrappers.extend(grouped(&put_on, &part_index, pipboy, spawned.hidden_wrappers.into_iter()));
         dressed.rigid_roots.extend(grouped(&put_on, &part_index, pipboy, spawned.rigid_roots.into_iter()));
@@ -455,10 +547,13 @@ fn follow_inventory(
             "outfit: actor {who}: armour {} taken off, {} put on; {} part(s) put on ({})",
             list(&off),
             list(&on),
-            put_on.parts.len(),
+            added_len,
             put_on.parts.iter().map(|p| p.role.as_str()).collect::<Vec<_>>().join(", ")
         );
         dressed.worn = worn.clone();
+        dressed.incomplete = false;
+        dressed.pending_force_worn = false;
+        failed_retry.remove(&FormId(rig.reference));
         replacements += 1;
         replacement_ms += started.map_or(0.0, |s| s.elapsed().as_secs_f64() * 1000.0);
     }
@@ -491,6 +586,7 @@ fn arm_creatures(
     mut actors: Query<Armed, (Without<Dressed>, Without<crate::locomotion::Dying>)>,
     held: Query<(Entity, &HeldWeapon)>,
     muzzles: Query<(Entity, &Muzzle)>,
+    holders: Query<(Entity, &OblivionWeaponMount)>,
 ) {
     let (Some(world), Some(sim)) = (world, sim) else { return };
     let mut reloads = creature_reloads.as_deref_mut().map(|c| std::mem::take(&mut c.0)).unwrap_or_default();
@@ -520,16 +616,17 @@ fn arm_creatures(
         if !force_weapon && arms.is_none() && weapon.is_none() {
             continue;
         }
-        // The old weapon goes (model, muzzle, clips).
+        // The old weapon goes (model, muzzle, dedicated mount holder, clips).
         if before.is_some() || force_weapon {
-            for (e, _) in held.iter().filter(|(_, h)| h.reference == rig.reference) {
-                commands.entity(e).despawn();
-            }
-            for (e, _) in muzzles.iter().filter(|(_, m)| m.reference == rig.reference) {
-                commands.entity(e).despawn();
-            }
-            commands.entity(entity).try_remove::<WeaponHold>();
-            (p.layers[2], p.layers[3]) = (None, None);
+            clear_actor_weapon_hold(
+                &mut commands,
+                entity,
+                rig.reference,
+                Some(p),
+                &held,
+                &muzzles,
+                &holders,
+            );
             info!("creature weapons: {:08X}: weapon {} no longer held", rig.reference, before.map_or(String::new(), |w| w.to_string()));
         }
         let Some(w) = weapon else { continue };

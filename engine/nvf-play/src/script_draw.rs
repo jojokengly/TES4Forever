@@ -278,7 +278,7 @@ pub(crate) fn is_marker(path: &str) -> bool {
 
 /// Whether a base form is of a type drawn from its model ([`DRAWN`]; not a SpeedTree).
 pub(crate) fn drawn_type(b: &BaseObject) -> bool {
-    DRAWN.contains(&&b.sig) && !b.is_speedtree()
+    (DRAWN.contains(&&b.sig) || (nvf_assets::data::oblivion_game() && fnv_world::placed::oblivion_placed::drawable(&b.sig))) && !b.is_speedtree()
 }
 
 /// The dormant references of a render cell.
@@ -815,7 +815,7 @@ pub(crate) mod tests {
     #[test]
     fn a_loose_moveable_static_gets_nodes_for_its_parts_to_fall() {
         use nvf_assets::model::{Rig, RigNode};
-        let node = |name: &str, parent: Option<usize>| RigNode { name: Some(name.into()), parent, local: Transform::IDENTITY, hidden: false, billboard: None };
+        let node = |name: &str, parent: Option<usize>| RigNode { name: Some(name.into()), parent, local: Transform::IDENTITY, hidden: false, billboard: None, block: 0 };
         let rig = Rig { nodes: vec![node("Planks", None), node("Plank02", Some(0)), node("Plank03", Some(0))], shapes: Vec::new(), idle: None, door: None, groups: Vec::new(), effect: None };
         let planks = PreparedModel { loose: true, rig: Some(rig.clone()), ..Default::default() };
         assert!(falls_loose(b"MSTT", &planks));

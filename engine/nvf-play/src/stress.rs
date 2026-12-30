@@ -215,6 +215,21 @@ pub struct Group {
     pub base: String,
     pub count: usize,
     pub at: [f32; 2],
+    /// Optional team identifier: groups sharing the same `Some(team)` are treated as
+    /// allies (never face or target each other). `None` keeps every group hostile to
+    /// every other group.
+    pub team: Option<u32>,
+}
+
+/// Returns `true` when groups `a` and `b` should fight each other (`team` aware).
+pub fn groups_are_enemies(a_idx: usize, a_team: Option<u32>, b_idx: usize, b_team: Option<u32>) -> bool {
+    if a_idx == b_idx {
+        return false;
+    }
+    match (a_team, b_team) {
+        (Some(ta), Some(tb)) => ta != tb,
+        _ => true,
+    }
 }
 
 /// `<at seconds>;<base>:<count>:<x>:<y>;…` (two groups at least).
@@ -227,7 +242,7 @@ pub fn parse_battle(v: &str) -> Result<(f32, Vec<Group>), String> {
             let [base, count, x, y] = f[..] else { return Err(format!("group {g:?}: expected <base>:<count>:<x>:<y>")) };
             let n = |s: &str| s.parse::<f32>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("group {g:?}: {s:?} is not a number"));
             let count = count.parse::<usize>().map_err(|_| format!("group {g:?}: {count:?} is not a count"))?;
-            Ok(Group { base: base.to_string(), count, at: [n(x)?, n(y)?] })
+            Ok(Group { base: base.to_string(), count, at: [n(x)?, n(y)?], team: None })
         })
         .collect::<Result<Vec<_>, _>>()?;
     if groups.len() < 2 {
@@ -673,9 +688,17 @@ pub fn stage_in_game(g: &mut fnv_game::Game<'_>, phys: &PhysState, groups: &[Gro
     let world = phys.worldspace;
     let feet_z = phys.player.as_ref().map_or(0.0, |c| c.feet[2]);
     let centre = |skip: usize| {
-        let others: Vec<[f32; 2]> = groups.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, g)| g.at).collect();
-        let n = others.len().max(1) as f32;
-        [others.iter().map(|p| p[0]).sum::<f32>() / n, others.iter().map(|p| p[1]).sum::<f32>() / n]
+        let my_team = groups[skip].team;
+        let others: Vec<[f32; 2]> = groups
+            .iter()
+            .enumerate()
+            .filter(|(i, g)| groups_are_enemies(skip, my_team, *i, g.team))
+            .map(|(_, g)| g.at)
+            .collect();
+        let fallback: Vec<[f32; 2]> = groups.iter().enumerate().filter(|(i, _)| *i != skip).map(|(_, g)| g.at).collect();
+        let pts = if others.is_empty() { &fallback } else { &others };
+        let n = pts.len().max(1) as f32;
+        [pts.iter().map(|p| p[0]).sum::<f32>() / n, pts.iter().map(|p| p[1]).sum::<f32>() / n]
     };
     let label = how.label;
     let word = how.group;
@@ -730,15 +753,17 @@ pub fn stage_in_game(g: &mut fnv_game::Game<'_>, phys: &PhysState, groups: &[Gro
             Staged { base, made }
         })
         .collect();
+    // Each fighter on the nearest fighter of an opposing group/team.
     let pos = |r: FormId| g.world.peek(r).map(|s| s.pos);
     let mut pairs = Vec::new();
     for (i, side) in sides.iter().enumerate() {
+        let my_team = groups[i].team;
         for &a in &side.made {
             let Some(pa) = pos(a) else { continue };
             let nearest = sides
                 .iter()
                 .enumerate()
-                .filter(|(j, _)| *j != i)
+                .filter(|(j, _)| groups_are_enemies(i, my_team, *j, groups[*j].team))
                 .flat_map(|(_, s)| s.made.iter().copied())
                 .filter_map(|b| pos(b).map(|pb| (b, (pb[0] - pa[0]).hypot(pb[1] - pa[1]))))
                 .min_by(|x, y| x.1.total_cmp(&y.1));
@@ -900,6 +925,15 @@ mod tests {
         let ys: Vec<f32> = b[..4].iter().map(|p| p[1]).collect();
         assert!((ys[3] - ys[0] - 3.0 * BATTLE_SPACING).abs() < 1e-3, "{ys:?}");
         assert!((b[4][0] + BATTLE_SPACING).abs() < 1e-3);
+    }
+
+    #[test]
+    fn allied_teams_never_target_each_other() {
+        assert!(!groups_are_enemies(0, Some(0), 0, Some(0)));
+        assert!(!groups_are_enemies(0, Some(0), 1, Some(0)));
+        assert!(groups_are_enemies(0, Some(0), 2, Some(1)));
+        assert!(groups_are_enemies(0, None, 1, None));
+        assert!(groups_are_enemies(0, Some(0), 1, None));
     }
 
     /// #5421: a base is a fixed actor unless it is a leveled list or its template chain,

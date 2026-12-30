@@ -246,6 +246,9 @@ pub struct DismemberPlugin;
 
 impl Plugin for DismemberPlugin {
     fn build(&self, app: &mut App) {
+        if nvf_assets::data::oblivion_game() {
+            return;
+        }
         app.init_resource::<Gore>()
             .add_systems(
                 Update,

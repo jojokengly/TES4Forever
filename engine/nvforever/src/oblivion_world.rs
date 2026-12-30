@@ -6,7 +6,7 @@ use crate::limbs::ActorRig;
 use crate::locomotion::Locomotion;
 use crate::oblivion_ai::OblivionAiSystemState;
 use crate::sky::SkyState;
-use crate::water::{is_oblivion_lava, DistantWater};
+use crate::water::DistantWater;
 use crate::world::WorldData;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::prelude::*;
@@ -16,13 +16,10 @@ use fnv_game::oblivion_living_world::{
     decode_leveled_list_with_plugin_index, evaluate_mastery_perks,
     pickpocket_effective_chance, record_oblivion_skill_xp_on_game,
     resolve_leveled_list, stealth_alert_tier,
-    use_varla_stone, use_welkynd_stone,
     tick_oblivion_vitals_guarded,
     AyleidTrapState, FloraNode, HorseState, NirnrootTracker,
     OblivionMovementInputs, SkillUseEvent, SneakAttackKind,
     StealthEyeInputs, StealthStatus, DEFAULT_HOURS_TO_RESPAWN_CELL,
-    FORM_NIRNROOT_INGREDIENT, FORM_NIRNROOT_PLANT,
-    FORM_NIRNROOT_PLANT_SMALL, FORM_VARLA_STONE, FORM_WELKYND_STONE,
 };
 use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionCharacterState, OblivionSkill};
 use fnv_game::oblivion_systems::HorseDef;
@@ -460,11 +457,10 @@ fn sync_flora_visibility(
     }
 }
 
-/// Disjoint synthetic `SOUN` FormID range for Oblivion looping ambient/torch/Nirnroot beds.
+/// Disjoint synthetic `SOUN` FormID range for Oblivion looping ambient/torch beds.
 /// Disjoint from plugin indices (`0x00..=0xFD`), JG9 (`0xFFF0_0000..`), and `PlaySoundPath` (`0xFFF1_0000..`).
 const OBLIVION_LOOP_SOUND_BASE: u32 = 0xFFF2_0000;
 const OBLIVION_TORCH_LOOP_ID: FormId = FormId(OBLIVION_LOOP_SOUND_BASE);
-const OBLIVION_NIRNROOT_LOOP_ID: FormId = FormId(OBLIVION_LOOP_SOUND_BASE + 1);
 const OBLIVION_WEATHER_LOOP_BASE: u32 = OBLIVION_LOOP_SOUND_BASE + 16;
 
 fn play_sfx_write(writer: &mut MessageWriter<PlaySoundPath>, raw: &str) {
@@ -489,7 +485,6 @@ struct OblivionWorldAudioLocals {
     weather_loop_ids: std::collections::BTreeMap<String, FormId>,
     registered_loops: std::collections::BTreeSet<FormId>,
     torch_loop_on: bool,
-    nirnroot_loop_on: bool,
 }
 
 #[derive(bevy::ecs::system::SystemParam)]
@@ -541,9 +536,9 @@ struct OblivionWaterSources<'w> {
 fn sample_live_water_contact(
     player: Option<&Player>,
     sources: &mut OblivionWaterSources<'_>,
-) -> (bool, bool, bool) {
+) -> (bool, bool, f32, Option<[u8; 3]>) {
     let Some(p) = player else {
-        return (false, false, false);
+        return (false, false, 0.0, None);
     };
     let feet_z = p.feet[2];
     let eye_z = p.eye()[2];
@@ -571,17 +566,29 @@ fn sample_live_water_contact(
     }
 
     if let Some((surface_z, wid)) = surface_info {
-        let is_lava = sources
+        let water_rec = sources
             .world_data
             .as_deref()
-            .and_then(|wd| fnv_world::sky::water(wd.lo, wd.schema, wid))
-            .is_some_and(|w| is_oblivion_lava(&w));
+            .and_then(|wd| fnv_world::sky::water(wd.lo, wd.schema, wid));
         let body_sub = phys_swimming || feet_z < surface_z - 12.0;
         let eye_sub = breath_under || eye_z < surface_z;
-        let lava_contact = is_lava && (feet_z <= surface_z + 8.0 || eye_sub);
-        (body_sub, eye_sub, lava_contact)
+        let in_contact = feet_z <= surface_z + 8.0 || eye_sub;
+        let contact_dps = water_rec
+            .as_ref()
+            .filter(|w| in_contact && w.causes_damage)
+            .map_or(0.0, |w| f32::from(w.damage_per_sec));
+        let fog_rgb = water_rec.as_ref().and_then(|w| {
+            if w.shallow != [0, 0, 0] {
+                Some(w.shallow)
+            } else if w.deep != [0, 0, 0] {
+                Some(w.deep)
+            } else {
+                None
+            }
+        });
+        (body_sub, eye_sub, contact_dps, fog_rgb)
     } else {
-        (phys_swimming, breath_under, false)
+        (phys_swimming, breath_under, 0.0, None)
     }
 }
 
@@ -630,8 +637,8 @@ fn tick_oblivion_world(
         water.endurance = f32::from(obl.attribute(OblivionAttribute::Endurance));
     }
 
-    // Compute real water submersion & lava volume contact from live geometry/WATR records.
-    let (body_submerged, eye_submerged, in_lava) =
+    // Compute real water submersion & record-driven WATR damage/fog from live geometry/WATR records.
+    let (body_submerged, eye_submerged, water_contact_dps, water_fog_rgb) =
         sample_live_water_contact(player.as_deref(), &mut water_sources);
 
     // Resolve only an equipped carryable light, using the winning record.
@@ -661,7 +668,8 @@ fn tick_oblivion_world(
         dt,
         eye_submerged,
         body_submerged,
-        in_lava,
+        water_contact_dps,
+        water_fog_rgb,
         has_water_breathing,
         endurance,
     );
@@ -741,41 +749,10 @@ fn tick_oblivion_world(
         audio.locals.last_weather_beds = next_beds;
     }
 
-    // Advance timed Dungeon Traps reset timers & Nirnroot proximity hum.
+    // Advance timed Dungeon Traps reset timers (ambient world/flora sounds run through
+    // generic placed SOUN records and FLOR scripts via sfx.rs / script.rs).
     for trap in interactables.traps.values_mut() {
         let _ = trap.tick_reset(dt);
-    }
-    interactables.active_nirnroot_hum_sfx = None;
-    if let Some(p) = player.as_deref() {
-        for node in interactables.flora_nodes.values() {
-            let dx = node.position[0] - p.feet[0];
-            let dy = node.position[1] - p.feet[1];
-            let dz = node.position[2] - p.feet[2];
-            let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-            if let Some(sfx) = NirnrootTracker::hum_sfx_for_distance(node, dist) {
-                interactables.active_nirnroot_hum_sfx = Some(sfx);
-                break;
-            }
-        }
-    }
-    let want_nirnroot_loop = interactables.active_nirnroot_hum_sfx.is_some();
-    if want_nirnroot_loop != audio.locals.nirnroot_loop_on {
-        if let Some(sfx_path) = interactables.active_nirnroot_hum_sfx {
-            if audio.locals.registered_loops.insert(OBLIVION_NIRNROOT_LOOP_ID) {
-                if let Some(ss) = audio.script_sounds.as_deref_mut() {
-                    ss.paths.push((
-                        OBLIVION_NIRNROOT_LOOP_ID,
-                        sfx_path.to_string(),
-                        true,
-                    ));
-                }
-            }
-        }
-        audio.loop_sfx.write(LoopSound {
-            sound: OBLIVION_NIRNROOT_LOOP_ID,
-            on: want_nirnroot_loop,
-        });
-        audio.locals.nirnroot_loop_on = want_nirnroot_loop;
     }
 
     // The mounted controller owns the exact clip and shared phase. Do
@@ -1094,24 +1071,8 @@ fn sync_oblivion_cell_leveled_spawns(
     }
 
     if leveled.cell_spawns.contains_key(&cell_id) {
-        discover_cell_nirnroots(
-            &mut interactables,
-            world_data.as_deref(),
-            sim.as_deref(),
-            loc,
-            player.as_deref(),
-            cell_id,
-        );
         return;
     }
-    discover_cell_nirnroots(
-        &mut interactables,
-        world_data.as_deref(),
-        sim.as_deref(),
-        loc,
-        player.as_deref(),
-        cell_id,
-    );
     let player_level = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
@@ -1147,62 +1108,6 @@ fn sync_oblivion_cell_leveled_spawns(
         );
     }
     leveled.cell_spawns.insert(cell_id, resolved_spawns);
-}
-
-fn discover_cell_nirnroots(
-    interactables: &mut OblivionInteractablesState,
-    world_data: Option<&WorldData>,
-    sim: Option<&SimState>,
-    loc: &Location,
-    player: Option<&Player>,
-    active_cell_id: u32,
-) {
-    let (Some(wd), Some(s)) = (world_data, sim) else {
-        return;
-    };
-    let mut cell_ids = vec![active_cell_id];
-    if loc.interior.is_none() {
-        if let (Some(p), Some(ws)) = (player, wd.index.worldspaces.get(&loc.world)) {
-            let (gx, gy) = fnv_world::cell_of(p.feet[0], p.feet[1]);
-            for dy in -1..=1 {
-                for dx in -1..=1 {
-                    if let Some(&cid) = ws.grid.get(&(gx + dx, gy + dy)) {
-                        if cid != active_cell_id {
-                            cell_ids.push(cid);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for cid in cell_ids {
-        let Some(cell) = wd.index.cells.get(&cid) else {
-            continue;
-        };
-        for &ref_id in &cell.refs {
-            let fid = FormId(ref_id);
-            let Some(placed) = s.refs.get(fid) else {
-                continue;
-            };
-            let base_fid = placed.base;
-            if base_fid != FORM_NIRNROOT_PLANT && base_fid != FORM_NIRNROOT_PLANT_SMALL {
-                continue;
-            }
-            if interactables.nirnroot.is_collected(fid) {
-                continue;
-            }
-            let pos = s.world.peek(fid).map_or(placed.pos, |st| st.pos);
-            let entry = interactables.flora_nodes.entry(fid).or_insert_with(|| FloraNode {
-                form_id: base_fid,
-                ingredient: FORM_NIRNROOT_INGREDIENT,
-                is_nirnroot: true,
-                harvested: false,
-                respawn_hour: None,
-                position: pos,
-            });
-            entry.position = pos;
-        }
-    }
 }
 
 /// Live 21-skill XP mutations onto `game.player.oblivion`, GAP-19 vitals (zero passive HP
@@ -1489,7 +1394,7 @@ fn handle_oblivion_world_activations(
     mut ref_changed: MessageWriter<RefChanged>,
     world_data: Option<Res<WorldData>>,
     sky: Option<Res<SkyState>>,
-    mut magic: Option<ResMut<OblivionMagicRuntime>>,
+    _magic: Option<ResMut<OblivionMagicRuntime>>,
     mut player_ctx: OblivionActivationPlayerCtx,
     progression: Res<OblivionProgressionRuntime>,
 ) {
@@ -1530,7 +1435,6 @@ fn handle_oblivion_world_activations(
                 } else {
                     None
                 };
-                let is_nirn = base_fid == FORM_NIRNROOT_PLANT || base_fid == FORM_NIRNROOT_PLANT_SMALL;
                 let ref_pos = sim
                     .as_deref()
                     .and_then(|s| {
@@ -1548,11 +1452,11 @@ fn handle_oblivion_world_activations(
                     );
                     continue;
                 };
-                let nirn_already_collected = is_nirn && interactables.nirnroot.is_collected(fid);
+                let nirn_already_collected = false;
                 let node = interactables.flora_nodes.entry(fid).or_insert_with(|| FloraNode {
                     form_id: base_fid,
                     ingredient: resolved_ingr,
-                    is_nirnroot: is_nirn,
+                    is_nirnroot: false,
                     harvested: false,
                     respawn_hour: None,
                     position: ref_pos,
@@ -1573,9 +1477,6 @@ fn handle_oblivion_world_activations(
                         let added = committed.is_some() || sim.as_deref_mut()
                             .is_some_and(|s| s.world.add_item(FormId::PLAYER_REF, ingr, 1).is_ok());
                         if added {
-                            if is_nirn {
-                                interactables.nirnroot.record_collected(fid);
-                            }
                             interactables.harvested_refs.insert(ev.reference);
                             ref_changed.write(RefChanged::new(ev.reference));
                             let msg = format!("Harvested {}", ev.name);
@@ -1815,62 +1716,6 @@ fn handle_oblivion_world_activations(
                         "oblivion horse: mounted 0x{:08X} ({}) access={access:?}",
                         ev.reference, ev.name
                     );
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                }
-            }
-            OblivionActivateKind::WelkyndStone => {
-                // Remove one Welkynd Stone BEFORE granting full Magicka restoration.
-                let removed = sim
-                    .as_deref_mut()
-                    .is_some_and(|s| s.world.remove_item(FormId::PLAYER_REF, FORM_WELKYND_STONE, 1).is_ok());
-                if !removed {
-                    let msg = "No Welkynd Stone in inventory.".to_string();
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                } else if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
-                    let obl = rt
-                        .game
-                        .player
-                        .oblivion
-                        .get_or_insert_with(OblivionCharacterState::default);
-                    let restored = use_welkynd_stone(obl);
-                    ref_changed.write(RefChanged::new(ev.reference));
-                    let msg = format!("Welkynd Stone restored {:.0} Magicka", restored);
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                }
-            }
-            OblivionActivateKind::VarlaStone => {
-                // Remove one Varla Stone BEFORE recharging, then apply to real equipped items.
-                let removed = sim
-                    .as_deref_mut()
-                    .is_some_and(|s| s.world.remove_item(FormId::PLAYER_REF, FORM_VARLA_STONE, 1).is_ok());
-                if !removed {
-                    let msg = "No Varla Stone in inventory.".to_string();
-                    interactables.last_activated_summary = Some(msg.clone());
-                    if let Some(h) = hud.as_deref_mut() {
-                        h.show(msg);
-                    }
-                } else {
-                    let mut count = 0usize;
-                    if let Some(m) = magic.as_deref_mut() {
-                        if let Some(ref mut weapon_ench) = m.equipped_weapon_enchant {
-                            let mut charges = [(weapon_ench.current_charge, weapon_ench.max_charge)];
-                            count = use_varla_stone(&mut charges);
-                            weapon_ench.current_charge = charges[0].0;
-                            m.item_charges
-                                .insert(weapon_ench.form_id, weapon_ench.current_charge);
-                        }
-                    }
-                    ref_changed.write(RefChanged::new(ev.reference));
-                    let msg = format!("Varla Stone recharged {count} enchanted item(s)");
                     interactables.last_activated_summary = Some(msg.clone());
                     if let Some(h) = hud.as_deref_mut() {
                         h.show(msg);

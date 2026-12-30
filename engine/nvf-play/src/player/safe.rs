@@ -261,6 +261,47 @@ pub fn reach_spot(phys: &mut PhysState, eye_height: f32, target: u32, target_pos
     unblocked
 }
 
+/// Stand beside the saved chair through its actual entry. Never ignore it
+/// for landing, or ignore other obstacles along the way out.
+pub fn chair_exit(
+    phys: &mut PhysState,
+    start: [f32; 3],
+    saved: fnv_game::game::FurnitureUse,
+    record: &fnv_actor::furniture::Furniture,
+    points: &[fnv_actor::furniture::EntryPoint],
+    connected: impl Fn([f32; 3]) -> bool,
+) -> Option<[f32; 3]> {
+    let id = saved.reference.0;
+    if !record.sit() || record.sleep() || !crate::furniture::ordinary_seat(saved) {
+        return None;
+    }
+    let p = params(phys);
+    let entry = fnv_actor::furniture::nearest_entry(points, start, |e| {
+        e.marker_id == saved.marker_id && record.marker_enabled(e.index)
+    })?;
+    if dist2(entry.pos, start) > p.height * p.height || !phys.ready_near(entry.pos, p.radius) {
+        return None;
+    }
+    let floor = stand(phys, entry.pos, Some(id))?;
+    let step = p.stair_step_height.max(p.step_height);
+    if (floor[2] - start[2]).abs() > step || !connected(floor) {
+        return None;
+    }
+    // The chair back can already be inside the standing capsule at the
+    // seated root. Check the exit direction against it at torso height,
+    // and sweep the full body against every other solid.
+    let high = start[2].max(floor[2]) + 2. * p.skin;
+    let mut path = filter(phys);
+    let q = phys.world.queries();
+    let clear = |lift: f32, radius: f32, filter: &Filter| {
+        q.sweep_capsule([start[0], start[1], high + lift], [floor[0], floor[1], high + lift],
+            radius, p.height - lift, filter).is_none()
+    };
+    if !clear(p.height * 0.4, p.bottom_flat, &path) { return None; }
+    path.exclude.push(fnv_phys::Key::Ref(id));
+    clear(0., p.radius, &path).then_some(floor)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

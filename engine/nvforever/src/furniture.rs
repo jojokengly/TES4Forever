@@ -366,7 +366,7 @@ impl Furnishings {
         };
         // A panic reading a broken file counts as no markers (logged once: cached).
         let m = nvf_assets::guard::guarded(|| Ok(read().unwrap_or_default())).unwrap_or_else(|e| {
-            bevy::log::warn!("{model}: furniture markers not read: {e}");
+            warn!("{model}: furniture markers not read: {e}");
             Vec::new()
         });
         let m = Arc::new(m);
@@ -402,39 +402,61 @@ impl Furnishings {
         }
     }
 
-    /// Decide how `who`, standing at `from` (game space), uses `furniture`. `game`
-    /// answers the idle conditions that are about the game's state ([`game_value`]).
-    #[allow(clippy::too_many_arguments)]
-    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, game: furn::World) -> Result<Plan, PlanError> {
+    // Share the marker lookup and live reservation rules with the approach
+    // check. Only plan() chooses clips and only drive_player takes the seat.
+    fn entry(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, data: &GameData,
+        furniture: u32, from: [f32; 3], user: u32) -> Result<(u32, EntryPoint), PlanError> {
         let missing = |what: &str| refused(Refusal::MissingContent, what);
         let placed = placed_at(world, sim, furniture).ok_or_else(|| missing("no such reference"))?;
         let base = placed.base.ok_or_else(|| missing("no base"))?;
         let record = self.bases.get(&base).ok_or_else(|| missing("not furniture"))?.clone();
         let model = record.model.clone().ok_or_else(|| missing("the furniture has no model"))?;
-        let markers = self.markers(&ctx.models.data, &model);
+        let markers = self.markers(data, &model);
         if markers.is_empty() {
             return Err(missing(&format!("{model} has no furniture markers")));
         }
         let points = furn::entry_points(&markers, placed.position, placed.rotation[2], placed.scale);
-        // One user per reference, except where every marker is a seat of its own
-        // (benches, stools around a table), or a bed's, where each sleeper needs a
-        // sleeping place of its own: a queen bed's two halves, not a twin bed's two
-        // sides (#9016) [design, furniture.md §5].
-        let ids: Vec<u8> = points.iter().map(|p| p.marker_id).collect();
-        // Its own earlier use does not count (an actor drawn again).
-        let taken: Vec<usize> = self.users.get(&furniture).into_iter().flatten().filter(|(_, u)| *u != who.reference).map(|(i, _)| *i).collect();
-        if !furn::one_per_marker(&ids) && !taken.is_empty() {
-            return Err(refused(Refusal::Busy, "in use"));
+        let users = self.users.get(&furniture).map(Vec::as_slice).unwrap_or_default();
+        let entry = if nvf_assets::data::oblivion_game() {
+            nvf_play::furniture::free_entry(&record, &points, from, users, user)
+        } else {
+            // One user per reference, except where every marker is a seat of its own
+            // (benches, stools around a table), or a bed's, where each sleeper needs a
+            // sleeping place of its own: a queen bed's two halves, not a twin bed's two
+            // sides (#9016) [design, furniture.md §5].
+            let ids: Vec<u8> = points.iter().map(|p| p.marker_id).collect();
+            let taken: Vec<usize> = users.iter().filter(|(_, u)| *u != user).map(|(i, _)| *i).collect();
+            if !furn::one_per_marker(&ids) && !taken.is_empty() {
+                return Err(refused(Refusal::Busy, "in use"));
+            }
+            let is_taken = |p: &EntryPoint| furn::place_taken(&points, &taken, p);
+            furn::nearest_entry(&points, from, |p| record.marker_enabled(p.index) && !is_taken(p))
         }
-        let is_taken = |p: &EntryPoint| furn::place_taken(&points, &taken, p);
-        let entry = furn::nearest_entry(&points, from, |p| record.marker_enabled(p.index) && !is_taken(p)).ok_or_else(|| {
+        .ok_or_else(|| {
             // Someone may yet leave an enabled entry point; none enabled stays so.
-            if points.iter().any(|p| record.marker_enabled(p.index) && is_taken(p)) {
+            let ids: Vec<u8> = points.iter().map(|p| p.marker_id).collect();
+            if users.iter().any(|&(_, id)| id != user) && !furn::one_per_marker(&ids) {
+                refused(Refusal::Busy, "in use")
+            } else if points.iter().any(|p| record.marker_enabled(p.index)) {
                 refused(Refusal::Busy, "no free entry point")
             } else {
                 refused(Refusal::NoEnabledEntry, "no enabled entry point")
             }
         })?;
+        Ok((base, entry))
+    }
+
+    pub(crate) fn player_entry(&mut self, world: &WorldData, sim: &nvf_play::sim::SimState,
+        data: &GameData, furniture: u32, feet: [f32; 3]) -> Option<u8> {
+        self.entry(world, Some(sim), data, furniture, feet, FormId::PLAYER_REF.0)
+            .ok().map(|(_, entry)| entry.marker_id)
+    }
+
+    /// Decide how `who`, standing at `from` (game space), uses `furniture`. `game`
+    /// answers the idle conditions that are about the game's state ([`game_value`]).
+    #[allow(clippy::too_many_arguments)]
+    fn plan(&mut self, world: &WorldData, sim: Option<&nvf_play::sim::SimState>, ctx: &mut ActorCtx, furniture: u32, from: [f32; 3], who: Who, game: furn::World) -> Result<Plan, PlanError> {
+        let (base, entry) = self.entry(world, sim, &ctx.models.data, furniture, from, who.reference)?;
         let pick = |tree: &UseIdles, s: u8| tree.pick_in(&Self::user(&entry, furniture, base, who, s), game);
         let stay_pick = pick(&self.tree, state::LOOP);
         // A work spot with no getting-on clip: its loop gets it on, or it steps on (#5550).
@@ -445,7 +467,7 @@ impl Furnishings {
             GetOn::Step => None,
         };
         let (get_on, get_on_path) = match by {
-            GetOn::Clip(on) => (Some(ctx.clip(&on.clip).ok_or_else(|| missing(&format!("{} does not load", on.clip)))?), Some(on.clip)),
+            GetOn::Clip(on) => (Some(ctx.clip(&on.clip).ok_or_else(|| refused(Refusal::MissingContent, format!("{} does not load", on.clip)))?), Some(on.clip)),
             GetOn::Step => (None, None),
         };
         let stay_idle = stay_pick.as_ref().map(|p| p.idle.0);
@@ -1164,6 +1186,83 @@ struct PlayerUsing {
     get_on: Arc<Clip>,
     usage: Use,
     get_off: Option<(Arc<Clip>, ClipEnds)>,
+}
+
+/// A pilot reload replaces PlayerSeat but keeps renderer resources. Retire
+/// the previous session's body override and reservation at that same boundary.
+pub fn reset_player_use(world: &mut World) {
+    if !nvf_assets::data::oblivion_game() { return; }
+    let Some(old) = world.get_resource_mut::<PlayerUse>().and_then(|mut u| u.using.take()) else { return };
+    if let Some(mut furniture) = world.get_resource_mut::<Furnishings>() {
+        furniture.release(old.plan.furniture, FormId::PLAYER_REF.0);
+    }
+    if let Some(mut body) = world.get_resource_mut::<BodyOverride>() {
+        body.0 = None;
+    }
+}
+
+/// The save stores the held animation root. Once Restore has released
+/// the seat, use its winning marker before the ordinary ground ray runs.
+pub fn restore_chair_exit(
+    mut script: ResMut<ScriptState>,
+    mut phys: ResMut<nvf_play::phys::PhysState>,
+    mut player: ResMut<nvf_play::player::Player>,
+    sim: Res<SimState>,
+    mut furniture: Option<ResMut<Furnishings>>,
+    assets: Option<Res<GameData>>,
+    nav: Option<Res<NavState>>,
+) {
+    use fnv_nav::{Place, Space};
+    use nvf_play::phys::cells::Space as Loaded;
+    let Some(rt) = script.rt.as_mut().filter(|rt| rt.restored_seat.is_some()) else { return };
+    if phys.player.is_none() && !phys.ready_around(player.feet) { return; }
+    let Some((saved, root)) = rt.restored_seat.take() else { return };
+    let id = saved.reference;
+    if !sim.forms.is_tes4 || !sim.world.present(id) { return; }
+    // The script loader can finish after initial physics placement. Only
+    // repair that placement when it actually landed on this same chair.
+    if phys.player.is_some() {
+        let Some(placed) = player.placed else { return };
+        if (placed[0] - root[0]).hypot(placed[1] - root[1]) > 1.
+            || !matches!(phys.ground_below(placed, 4., 8.).map(|h| h.owner),
+                Some(fnv_phys::Owner::Ref { form_id, .. }) if form_id == id.0)
+        { return; }
+    } else if Vec3::from(player.feet).distance(Vec3::from(root)) > 1. {
+        return;
+    }
+    let (Some(f), Some(data)) = (furniture.as_deref_mut(), assets.as_deref()) else { return };
+    let Some(reference) = sim.refs.get(id) else { return };
+    let Some(cell) = sim.world.peek(id).and_then(|s| s.cell).or(reference.cell) else { return };
+    let space = match phys.space {
+        Loaded::Interior(c) if c == cell.0 => Space::Interior(c),
+        Loaded::Exterior if sim.refs.world_of(cell) == Some(FormId(phys.worldspace)) => Space::World(phys.worldspace),
+        _ => return,
+    };
+    let Some(base) = sim.base_of(id.0) else { return };
+    let Some(record) = f.bases.get(&base.0).cloned() else { return };
+    let Some(model) = record.model.as_deref() else { return };
+    let (pos, rot) = sim.moved_pose(id.0).unwrap_or((reference.pos, reference.rot));
+    let markers = f.markers(data, model);
+    let points = furn::entry_points(&markers, pos, rot[2], sim.ref_scale(id.0));
+    let users = f.users.get(&id.0).map(Vec::as_slice).unwrap_or_default();
+    let points: Vec<_> = points.iter()
+        .filter(|e| nvf_play::furniture::unoccupied(&points, e.index, users, FormId::PLAYER_REF.0))
+        .copied().collect();
+    let start = Place { space, pos: root };
+    let connected = |pos| nav.as_ref().and_then(|n| n.pathgrids.as_ref()).is_none_or(|grid| {
+        let end = Place { space, pos };
+        grid.same_subspace_places(start, end) && grid.segment_respects_subspaces_places(start, end)
+    });
+    if let Some(at) = nvf_play::player::safe::chair_exit(&mut phys, start.pos, saved, &record, &points, connected) {
+        player.feet = at;
+        if phys.player.is_some() {
+            phys.place_player(at, 4., 8.);
+            player.placed = Some(at);
+            phys.placed_at = Some(at);
+        }
+    } else {
+        warn!("load: no clear exit from saved furniture {id:?}");
+    }
 }
 
 /// The player's use of furniture.

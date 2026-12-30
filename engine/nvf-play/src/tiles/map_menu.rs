@@ -2387,7 +2387,7 @@ pub(crate) fn settle(mut p: MapPage) {
             let w = &mut p.tiles.written;
             w.failed(tried, tree);
             let line = format!("{MAP_MENU} drawn by hand: {reason}");
-            if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) {
+            if w.failing >= FAILING_PASSES && w.fallbacks.insert(told_once(&line)) && !nvf_assets::data::oblivion_game() {
                 warn!("{line}");
             }
             let state = (w.failing >= FAILING_PASSES).then(|| Err(reason.clone()));

@@ -135,6 +135,9 @@ fn install_screen_and_pointer(app: &mut App) {
 
 impl Plugin for PipBoyArmPlugin {
     fn build(&self, app: &mut App) {
+        if nvf_assets::data::oblivion_game() {
+            return;
+        }
         crate::pipboy_ready::setup(app);
         install_screen_and_pointer(app);
         app.init_resource::<crate::pipboy_controls::ControlAngles>()

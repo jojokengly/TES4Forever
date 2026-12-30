@@ -978,6 +978,10 @@ fn drive(
     p2c: Option<Res<nvf_play::codemod_p2c::Phase2cBridge>>,
     talk: Option<Res<crate::dialogue_look::Looks>>,
     out: Option<Res<nvf_play::audio_out::AudioOut>>,
+    (play_world, mut obl_lip): (
+        Option<Res<nvf_play::PlayWorld>>,
+        Option<ResMut<nvf_oblivion::oblivion_lip_sync::OblivionLipSyncState>>,
+    ),
 ) {
     let st = &mut *state;
     let Some(world) = world else { return };
@@ -1026,9 +1030,38 @@ fn drive(
         }
         st.seen.insert(*speaker, (path.clone(), *started_at));
         let before = st.speaking.remove(speaker);
+        // Clear any stale Oblivion viseme pose on line change even if lookup/parse fails.
+        if nvf_assets::data::oblivion_game() {
+            if let Some(ol) = obl_lip.as_deref_mut() {
+                if ol.active_entry(*speaker).is_some_and(|e| e.sound_path != *path) {
+                    ol.invalidate_speaker(*speaker);
+                }
+            }
+        }
         let lip_path = fnv_voice::lip::lip_path(path);
         let who = script.as_ref().and_then(|s| s.rt.as_ref()).map_or_else(|| format!("{:08X}", speaker.0), |rt| rt.game.data.name(*speaker));
-        let lip = voice.bank.as_ref().and_then(|b| b.read(&lip_path)).map(|bytes| Lip::parse(&bytes));
+        let (lip_path, lip_bytes) = if let Some(bytes) = voice.bank.as_ref().and_then(|b| b.read(&lip_path)) {
+            (lip_path, Some(bytes))
+        } else if nvf_assets::data::oblivion_game() {
+            if let (Some(bank), Some(ol), Some(pw)) =
+                (voice.bank.as_ref(), obl_lip.as_deref_mut(), play_world.as_deref())
+            {
+                match ol.resolve_lip_bytes_for_path(bank, path, pw.0.lo) {
+                    Some((resolved, bytes, used_fb)) => {
+                        if used_fb {
+                            info!("lip: Oblivion RACE.VNAM fallback {lip_path} -> {resolved} (speaker {who})");
+                        }
+                        (resolved, Some(bytes))
+                    }
+                    None => (lip_path, None),
+                }
+            } else {
+                (lip_path, None)
+            }
+        } else {
+            (lip_path, None)
+        };
+        let lip = lip_bytes.map(|bytes| Lip::parse(&bytes));
         let lip = match lip {
             Some(Ok(l)) => Arc::new(l),
             Some(Err(e)) => {
@@ -1194,13 +1227,56 @@ fn drive(
             if sp.blinks {
                 lid_share = 1.0 - speech;
             }
-            let lip = weights_at(&sp.lip, sp.position(heard), speech);
+            let lip = if nvf_assets::data::oblivion_game() {
+                if let Some(pose) = obl_lip.as_deref().and_then(|o| o.active_pose(FormId(reference))) {
+                    // Single facial clock: sample directly from `OblivionLipSyncState`
+                    // (including shared-race fallback `.lip` poses) instead of re-sampling `sp.lip`.
+                    let mut out = [0.0_f32; CHANNELS];
+                    for (dst, &src) in out[..pose.visemes.len()].iter_mut().zip(&pose.visemes) {
+                        *dst = src * speech;
+                    }
+                    let mod_end = (pose.visemes.len() + pose.modifiers.len()).min(CHANNELS);
+                    for (dst, &src) in out[pose.visemes.len()..mod_end].iter_mut().zip(&pose.modifiers) {
+                        *dst = src * speech;
+                    }
+                    if let Some(dom) = obl_lip.as_deref().and_then(|o| o.dominant_viseme(FormId(reference))) {
+                        let di = dom.channel();
+                        if di < pose.visemes.len() {
+                            out[di] = out[di].max(pose.visemes[di] * speech);
+                        }
+                    }
+                    out
+                } else {
+                    weights_at(&sp.lip, sp.position(heard), speech)
+                }
+            } else {
+                weights_at(&sp.lip, sp.position(heard), speech)
+            };
             w[..CHANNELS].copy_from_slice(&lip);
             face.turn = head_turn(&lip);
             w[HEAD_PITCH..=HEAD_YAW].fill(0.0);
             if let Some((s, full)) = sp.emotion.filter(|_| !st.emotions_off) {
                 taken = sp.emotion_share(heard);
                 w[s] += full * taken;
+            }
+        } else if nvf_assets::data::oblivion_game() {
+            // Also drive faces animated solely by `OblivionLipSyncState` (e.g. shared-race fallback).
+            if let Some(pose) = obl_lip.as_deref().and_then(|o| o.active_pose(FormId(reference))) {
+                speech = pose.mouth_openness.clamp(0.0, 1.0);
+                let mut out = [0.0_f32; CHANNELS];
+                for (dst, &src) in out[..pose.visemes.len()].iter_mut().zip(&pose.visemes) {
+                    *dst = src;
+                }
+                let mod_end = (pose.visemes.len() + pose.modifiers.len()).min(CHANNELS);
+                for (dst, &src) in out[pose.visemes.len()..mod_end].iter_mut().zip(&pose.modifiers) {
+                    *dst = src;
+                }
+                w[..CHANNELS].copy_from_slice(&out);
+                face.turn = head_turn(&out);
+                w[HEAD_PITCH..=HEAD_YAW].fill(0.0);
+            } else if let Some(jaw) = p2c.as_deref().and_then(|b| b.jaw_open(reference)) {
+                speech = jaw;
+                w[0] = jaw;
             }
         } else if let Some(jaw) = p2c.as_deref().and_then(|b| b.jaw_open(reference)) {
             speech = jaw;

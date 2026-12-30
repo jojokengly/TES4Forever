@@ -854,7 +854,7 @@ type NotFlashlight = (Without<crate::flashlight::PlayerFlashlight>, Without<crat
 /// and roulette tables' lamps, the pool table's), the creator view's, photo mode's, the
 /// torture benchmark's [design: they are not the game's lights, as the flashlight cone
 /// is not].
-type WorldLight = (NotFlashlight, Or<(With<crate::lights::SessionLight>, With<crate::light_shadows::ShadowSource>)>);
+type WorldLight = (NotFlashlight, Or<(With<crate::lights::SessionLight>, With<crate::light_shadows::ShadowSource>, With<crate::oblivion_world::OblivionTorchLight>, With<crate::oblivion_magic_render::SpellLamp>)>);
 
 /// What the player is doing and where, the player's weapons and the sky.
 type Inputs<'w> = (
@@ -1115,7 +1115,7 @@ fn measure(
     // The Pip-Boy light, on the player while it is on (the module notes).
     let pip_on = flashlight.as_deref().is_some_and(|f| f.on);
     let lit_puppets = lit_puppets.as_deref().map(|l| &l.0).filter(|l| !l.is_empty());
-    let pip = if pip_on || lit_puppets.is_some() {
+    let pip = if !nvf_assets::data::oblivion_game() && (pip_on || lit_puppets.is_some()) {
         *state.pip_light.get_or_insert_with(|| {
             let w = world.as_deref()?;
             let l = fnv_world::lighting::light_data(w.lo, w.schema, PIPBOY_LIGHT)?;
@@ -1220,7 +1220,7 @@ fn measure(
     let first_fighter = &mut state.first_fighter;
     let combat_holders = &mut state.combat_holders;
     let holding = &mut state.holding;
-    let (alert_changes, holds, barks, held, companions) = with_world(rt, sim, |rt| {
+    let (alert_changes, holds, barks, held, excluded, tes4) = with_world(rt, sim, |rt| {
         let g = &mut rt.game;
         // The player's own noise, for the sneak gauges (nvf_play::sneak_gauges).
         let me = &people[0];
@@ -1532,8 +1532,9 @@ fn measure(
         let why: Vec<Option<String>> = changes.iter().map(|c| (c.to == State::Combat).then_some(c.about).flatten().map(|o| g.combat_reason(c.actor, o))).collect();
         // The detectors with the player (teammates, followers: `Game::with_player`), left
         // out of the meter as the HUD's sneak word leaves them out (#1159, #6106).
-        let companions: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id).filter(|&id| g.with_player(FormId(id))).collect();
-        (changes.into_iter().zip(why).collect::<Vec<_>>(), holds, std::mem::take(&mut g.awareness.barks), held.len(), companions)
+        let excluded: HashSet<u32> = player_bands.iter().map(|(i, _)| people[*i].id)
+            .filter(|&id| !nvf_oblivion::pilot::threat_eligible(g, FormId(id))).collect();
+        (changes.into_iter().zip(why).collect::<Vec<_>>(), holds, std::mem::take(&mut g.awareness.barks), held.len(), excluded, g.is_oblivion())
     });
     if let Some(g) = gauges.as_deref_mut() {
         g.noise = player_noise as f32;
@@ -1629,13 +1630,14 @@ fn measure(
     // neither CAUTION nor DANGER (#1159; #6106: a report's log showed Boone and ED-E
     // setting it while the player sneaked with no one else about). Their detection is
     // still measured and logged above, for their own AI.
-    let top = player_bands.iter().filter(|(i, _)| !companions.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
+    let top = player_bands.iter().filter(|(i, _)| !excluded.contains(&people[*i].id)).max_by(|a, b| a.1.value.total_cmp(&b.1.value));
     let meter = top.map_or(Band::Hidden, |(_, d)| d.band);
     st.meter_secs[meter as usize] += INTERVAL;
     if state.meter != Some(meter) {
         match top {
             Some((i, d)) => info!("detection: the player is {} ({}: {:.1})", meter.meter(), people[*i].label, d.value),
             None if player_bands.is_empty() => info!("detection: the player is {} (no actor within reach)", meter.meter()),
+            None if tes4 => info!("detection: the player is {} (no threatening observer)", meter.meter()),
             None => info!("detection: the player is {} (only the player's companions within reach)", meter.meter()),
         }
         state.meter = Some(meter);

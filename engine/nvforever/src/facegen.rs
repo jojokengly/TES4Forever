@@ -62,6 +62,7 @@ pub type Morphed = (Handle<Mesh>, Arc<Vec<[f32; 3]>>);
 pub struct FaceGenCache {
     egm: HashMap<String, Option<Arc<Egm>>>,
     egt: HashMap<String, Option<Arc<Egt>>>,
+    tri: HashMap<String, Option<Arc<fnv_actor::tri::Tri>>>,
     /// Offset images made, while something holds them.
     made: HashMap<OffsetKey, AssetId<Image>>,
     /// Offset images made ahead on a worker thread (`readahead.rs`), held until their
@@ -93,6 +94,19 @@ pub struct FaceGenCache {
     /// Copies of head materials drawn from both sides in the shadow maps
     /// ([`Self::shadow_closed`]), likewise.
     shadow_copies: HashMap<AssetId<NifMaterial>, AssetId<NifMaterial>>,
+    /// Cached FaceGen `si.ctl` age control for Oblivion sex+age face map selection (`B34`).
+    ctl_age: Option<Option<fnv_actor::facegen::OffsetControl>>,
+}
+
+impl FaceGenCache {
+    /// Lazily reads `facegen\si.ctl` once to obtain the FaceGen age control vector (`B34`).
+    pub fn oblivion_age_control(&mut self, data: &GameData) -> Option<&fnv_actor::facegen::OffsetControl> {
+        let slot = self.ctl_age.get_or_insert_with(|| {
+            let bytes = data.read(fnv_actor::creator::CTL_PATH)?;
+            fnv_actor::facegen::Ctl::parse(&bytes).ok()?.age
+        });
+        slot.as_ref()
+    }
 }
 
 /// `meshes\a\b.nif` → `meshes\a\b.<ext>`.
@@ -209,6 +223,48 @@ impl FaceGenCache {
             self.morphed_shapes += 1;
         }
         out
+    }
+
+    fn tri(&mut self, data: &GameData, path: &str) -> Option<Arc<fnv_actor::tri::Tri>> {
+        self.tri
+            .entry(path.to_string())
+            .or_insert_with(|| {
+                let bytes = data.vfs.read(path)?.ok()?;
+                fnv_actor::tri::Tri::parse(&bytes).ok().map(Arc::new)
+            })
+            .clone()
+    }
+
+    /// Applies the sibling `.tri` `HairMorph` differential morph (driven by TES4 `NPC_.LNAM`
+    /// `hair_length`) on top of each hair shape's base or EGM-morphed mesh.
+    pub fn apply_hair_length(
+        &mut self,
+        ctx: &mut ActorCtx,
+        part: &PreparedPart,
+        model: &str,
+        meshes: &mut [Option<Handle<Mesh>>],
+        hair_length: f32,
+    ) {
+        let Some(tri) = self.tri(&ctx.models.data, &sibling(model, "tri")) else {
+            return;
+        };
+        for (i, s) in part.shapes.iter().enumerate() {
+            if s.cpu.count_vertices() != tri.vertices {
+                continue;
+            }
+            let mut mesh = meshes
+                .get(i)
+                .and_then(|h| h.as_ref())
+                .and_then(|h| ctx.models.meshes.get(h))
+                .cloned()
+                .unwrap_or_else(|| (*s.cpu).clone());
+            let Some(VertexAttributeValues::Float32x3(p)) = mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else {
+                continue;
+            };
+            if fnv_actor::oblivion_facegen::apply_hair_length_morph(p, &tri, hair_length) {
+                meshes[i] = Some(ctx.models.meshes.add(mesh));
+            }
+        }
     }
 
     fn egt(&mut self, data: &GameData, path: &str) -> Option<Arc<Egt>> {

@@ -161,8 +161,10 @@ impl GroupRig {
         self.model.rig.as_ref().map(|r| r.groups.iter().map(|c| c.name.clone()).collect()).unwrap_or_default()
     }
 
-    fn find(&self, name: &str) -> Option<usize> {
-        self.model.rig.as_ref()?.groups.iter().position(|c| c.name.eq_ignore_ascii_case(name))
+    fn find(&self, game: &fnv_game::Game<'_>, name: &str) -> Option<usize> {
+        let groups = &self.model.rig.as_ref()?.groups;
+        let find = |n: &str| groups.iter().position(|c| c.name.eq_ignore_ascii_case(n));
+        find(nvf_play::phys::object_group_name(game, FormId(self.form_id), name, |n| find(n).is_some()))
     }
 }
 
@@ -358,7 +360,7 @@ pub fn drive(
         }
         let Some((r, asked)) = st.waiting.remove(&rig.form_id) else {
             let Some((group, name)) = game.anims.asked(FormId(rig.form_id)).map(|(g, n)| (g, n.to_string())) else { continue };
-            let Some(i) = rig.find(&name) else {
+            let Some(i) = rig.find(game, &name) else {
                 // A group its model lacks (an older save's): not what it shows (#2420).
                 game.anims.not_in_model(FormId(rig.form_id), &name);
                 continue;
@@ -375,7 +377,7 @@ pub fn drive(
             continue;
         };
         let Some(name) = r.name.as_deref() else { continue };
-        let Some(i) = rig.find(name) else { continue };
+        let Some(i) = rig.find(game, name) else { continue };
         let once = rig.clip(i).is_some_and(|c| c.cycle_type == CLAMP);
         let from = match (once, rig.run_time) {
             (false, _) => StartAt::Start,
@@ -436,7 +438,7 @@ pub fn drive(
             continue;
         };
         let Ok((_, rig, ..)) = rigs.get(e) else { continue };
-        let Some(i) = r.name.as_deref().and_then(|n| rig.find(n)) else {
+        let Some(i) = r.name.as_deref().and_then(|n| rig.find(game, n)) else {
             st.stats.no_sequence += 1;
             if fresh {
                 info!("playgroup: {who} plays {group}: its model has no sequence of that name");

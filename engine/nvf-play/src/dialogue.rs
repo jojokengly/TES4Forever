@@ -341,11 +341,14 @@ pub fn subtitle(g: &Game, sim: &SimState) -> Option<String> {
     response_text(g).map(|text| format!("{}: {text}", speaker_name(g, sim, c.actor)))
 }
 
-fn offers(g: &Game, choices: &[Choice]) -> Vec<Offer> {
-    choices
-        .iter()
-        .map(|c| Offer { topic: c.topic, edid: g.data.edid_of.get(&c.topic).cloned(), text: shown_text(&g.shown_choice_text(c)), goodbye: c.goodbye, only_leaves: g.choice_only_leaves(c) })
-        .collect()
+fn offer_for(g: &Game, c: &Choice) -> Offer {
+    Offer {
+        topic: c.topic,
+        edid: g.data.edid_of.get(&c.topic).cloned(),
+        text: shown_text(&g.shown_choice_text(c)),
+        goodbye: c.goodbye,
+        only_leaves: g.choice_only_leaves(c),
+    }
 }
 
 /// What a choice reads: a check's tag and the line [observed: two spaces between them on
@@ -398,8 +401,8 @@ pub(crate) fn choice_tag(g: &Game, ch: &Choice) -> Option<String> {
 
 /// The rows the menu offers: the conversation's choices, then the entries scripts added
 /// while the list was built ([`view_named`]).
-fn rows(g: &Game, conv: &fnv_game::dialogue::Conversation) -> usize {
-    conv.choices.len() + g.itr_topic_entries().len()
+fn rows(g: &Game, _conv: &fnv_game::dialogue::Conversation) -> usize {
+    g.visible_dialogue_choices().count() + g.itr_topic_entries().len()
 }
 
 /// The id of the script's entry (ITR's AddDialogueTopicEntry) the menu's row `i` shows;
@@ -430,14 +433,20 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
     }
     if c.line.is_some() || c.choices.is_empty() {
         // Talk subtitles off: the line is heard, not shown (#7519, `crate::voice::talk_line`).
-        return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), crate::voice::dialogue_subtitles()), choices: Vec::new(), goodbye: false });
+        // Honor TES4 `ShowDialogSubtitles` script override when set (`B142`).
+        let show_subs = if g.is_oblivion() {
+            g.oblivion_scripts
+                .show_dialog_subtitles_override
+                .unwrap_or_else(crate::voice::dialogue_subtitles)
+        } else {
+            crate::voice::dialogue_subtitles()
+        };
+        return Some(MenuView { speaker, line: crate::voice::talk_line(response_text(g), show_subs), choices: Vec::new(), goodbye: false });
     }
     let own = c.choices.len();
     let entry_alpha = |idx: usize| g.other.itr2.entry_alpha.get(&idx).map(|&a| a.clamp(0, 255) as u8);
-    let choices = c
-        .choices
-        .iter()
-        .enumerate()
+    let choices = g
+        .visible_dialogue_choices()
         .map(|(i, ch)| {
             let fallback = g.data.name(ch.topic);
             let tag = choice_tag(g, ch);
@@ -449,6 +458,7 @@ pub(crate) fn view_named(g: &Game, speaker: String) -> Option<MenuView> {
         .chain(g.itr_topic_entries().iter().enumerate().map(|(k, (prompt, _))| ChoiceRow {
             label: shown_text(prompt),
             alpha: entry_alpha(own + k),
+            source_index: Some(own + k),
             ..default()
         }))
         .collect();
@@ -746,6 +756,37 @@ fn resolve(act: Act, leave: Option<usize>, topic_list: bool) -> Act {
     }
 }
 
+/// Filtered row numbers are not VM choice indices. Only an eligible visible
+/// farewell can be selected implicitly, even when the speaker offers commands
+/// whose result would also end the conversation.
+fn resolve_visible(act: Act, topic_list: bool, mut rows: impl Iterator<Item = (usize, bool)>) -> Act {
+    let exit = rows.find_map(|(source, only_leaves)| only_leaves.then_some(source));
+    resolve(act, exit, topic_list)
+}
+
+/// One unforced Tab-equivalent action on the current conversation. The caller
+/// owns speech timing. A held conversation must keep its menu and response.
+pub fn end_talk(g: &mut Game) -> Result<bool, String> {
+    let Some(c) = g.dialogue.as_ref() else { return Ok(true) };
+    if held(g) {
+        return Err("end_talk blocked by a menu, handle it explicitly first".into());
+    }
+    if c.line.is_some() || c.ending {
+        return Ok(false);
+    }
+    let act = resolve_visible(
+        Act::Leave { force: false },
+        c.topic_list,
+        g.visible_dialogue_choices().map(|(source, choice)| (source, g.choice_only_leaves(choice))),
+    );
+    match act {
+        Act::Choose(source) => { g.choose(source)?; }
+        Act::LeaveTopicList => { g.end_dialogue(); }
+        _ => return Err("end_talk requires an explicit dialogue choice".into()),
+    }
+    Ok(g.dialogue.is_none())
+}
+
 /// Which screen of the conversation a view's input was for: its actor, its generation
 /// (`fnv_game::dialogue::conversation_stamp`: the conversation, the lines said, the response)
 /// and the topics offered (none while a line is being said). A conversation that goes on, a
@@ -884,6 +925,30 @@ pub fn held(g: &Game) -> bool {
     g.menu.is_some()
 }
 
+/// Translate a displayed choice to its original conversation index exactly once.
+pub fn choice_from_input(
+    keys: &ButtonInput<KeyCode>,
+    visible: &[usize],
+    selected: usize,
+    confirm: bool,
+    clicked: Option<usize>,
+    by_tiles: bool,
+) -> Option<(usize, &'static str)> {
+    use KeyCode::*;
+    let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
+    let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+    let digit = (0..9).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i]));
+    if let Some(&source) = digit.and_then(|i| visible.get(i)) {
+        Some((source, "number key"))
+    } else if let Some(&source) = clicked.and_then(|i| visible.get(i)) {
+        Some((source, if by_tiles { "tile click" } else { "click" }))
+    } else if confirm {
+        visible.get(selected).map(|&source| (source, "Enter"))
+    } else {
+        None
+    }
+}
+
 /// The test aid's due steps and the player's keys and clicks, as actions on the runtime.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn input(
@@ -1016,7 +1081,13 @@ pub(crate) fn input(
     let mut asked = asked.for_list(list_now.as_ref());
     // What the view asked is held to its list; the hand-built buttons carry theirs below.
     let by_tiles = asked.list.is_some() && !touch_active;
-    let offered = offers(&rt.game, &conv.choices);
+    let (mut visible, offered): (Vec<_>, Vec<_>) = rt
+        .game
+        .visible_dialogue_choices()
+        .map(|(index, choice)| (index, offer_for(&rt.game, choice)))
+        .unzip();
+    let own = conv.choices.len();
+    visible.extend((0..rt.game.itr_topic_entries().len()).map(|k| own + k));
     let chosen_for = |since: Option<f32>, limit: f32| since.is_some_and(|t| now - t >= limit);
 
     // The aid.
@@ -1057,7 +1128,7 @@ pub(crate) fn input(
                     Some(step) => match pick(&step, &offered) {
                         Ok(i) => {
                             info!("test aid NVF_PLAY_TEST_TALK: step {step:?} picks choice {i}");
-                            (Act::Choose(i), "test aid")
+                            (Act::Choose(visible[i]), "test aid")
                         }
                         Err(e) => {
                             warn!("test aid NVF_PLAY_TEST_TALK: step {step:?}: {e}; leaving the conversation");
@@ -1131,9 +1202,7 @@ pub(crate) fn input(
                 act = Some((Act::Skip, if asked.skip { "tile click" } else { "key or click" }));
             }
         } else if choosing {
-            let len = rows(&rt.game, &conv);
-            let digits = [Digit1, Digit2, Digit3, Digit4, Digit5, Digit6, Digit7, Digit8, Digit9];
-            let pads = [Numpad1, Numpad2, Numpad3, Numpad4, Numpad5, Numpad6, Numpad7, Numpad8, Numpad9];
+            let len = visible.len();
             // The free camera has the wheel and the pointer while the right button holds it
             // (`crate::dialogue_orbit`, #6623): no scrolling and no hover then.
             let camera_holds = orbit.as_deref().is_some_and(|o| o.grabs(controls.mouse.pressed(MouseButton::Right)));
@@ -1141,9 +1210,10 @@ pub(crate) fn input(
             // The hand-built buttons ask as the tiles do, for the list they were spawned or last
             // brought up to date for.
             for (i, b) in clicks.iter().filter(|(_, b)| !touch_active && !voice_click && b.1 == list_now) {
+                let Some(row) = visible.iter().position(|&source| source == b.0) else { continue };
                 match i {
-                    PointerState::Pressed => asked.pick = Some(b.0),
-                    PointerState::Hovered => asked.hover = Some(b.0),
+                    PointerState::Pressed => asked.pick = Some(row),
+                    PointerState::Hovered => asked.hover = Some(row),
                     PointerState::None => {}
                 }
             }
@@ -1159,14 +1229,9 @@ pub(crate) fn input(
             let selected = asked.selection(sc.selected, len, up && !first_press, down && !first_press);
             sc.framed |= moved_by_key || asked.hover.is_some();
             sc.keyed += u64::from(moved_by_key);
-            let clicked = asked.pick;
             sc.selected = selected;
-            if let Some(i) = (0..9).find(|&i| keys.just_pressed(digits[i]) || keys.just_pressed(pads[i])).filter(|&i| i < len) {
-                act = Some((Act::Choose(i), "number key"));
-            } else if let Some(i) = clicked.filter(|&i| i < len) {
-                act = Some((Act::Choose(i), if by_tiles { "tile click" } else { "click" }));
-            } else if confirm {
-                act = Some((Act::Choose(selected), "Enter"));
+            if let Some((source, by)) = choice_from_input(&keys, &visible, selected, confirm, asked.pick, by_tiles) {
+                act = Some((Act::Choose(source), by));
             } else if asked.leave || keys.just_pressed(Tab) {
                 act = Some((Act::Leave { force: false }, if asked.leave { "power button" } else { "Tab" }));
             }
@@ -1174,9 +1239,12 @@ pub(crate) fn input(
     }
 
     if let Some((act, by)) = act {
-        let leave = offered.iter().position(|o| o.only_leaves);
         let goodbye = offered.iter().any(|o| o.goodbye);
-        let act = resolve(act, leave, conv.topic_list);
+        let act = resolve_visible(
+            act,
+            conv.topic_list,
+            visible.iter().copied().zip(offered.iter().map(|o| o.only_leaves)),
+        );
         match act {
             Act::LeaveTopicList if goodbye => {
                 info!("dialogue: {by} leaves {}: every Goodbye offered does something (a command, a script), so none is chosen (#6090)", conv.actor)
@@ -1667,5 +1735,33 @@ mod tests {
         for unit in ["Made.esp|INFO 0x01000ABC begin", "INFO 0x1|x", "Made.esp|SCPT 0x01000ABE", "MESG 0x01000ABF button 0"] {
             assert_eq!(line("0x1ABC", "MadeUpCheck", unit), None, "{unit}");
         }
+    }
+
+    #[test]
+    fn t151d2_visible_exit_uses_source_and_never_rewrites_explicit_input() {
+        // The shared human resolver must remain equivalent to the former
+        // displayed-index mapping for both sibling games and TES4.
+        for mask in 0..8 {
+            for list in [true, false] {
+                for force in [true, false] {
+                    let act = Act::Leave { force };
+                    let visible = [1, 4, 5];
+                    let offered = [1, 2, 4].map(|bit| mask & bit != 0);
+                    let old = offered.iter().position(|v| *v).map(|row| visible[row]);
+                    assert_eq!(
+                        resolve_visible(act, list, visible.into_iter().zip(offered)),
+                        resolve(act, old, list),
+                    );
+                }
+            }
+        }
+        let rows = [(1, false), (4, true), (5, true)];
+        let tab = Act::Leave { force: false };
+        assert_eq!(resolve_visible(tab, false, rows.into_iter()), Act::Choose(4));
+        for action in [Act::Choose(1), Act::Skip, Act::BreakOff] {
+            assert_eq!(resolve_visible(action, true, rows.into_iter()), action);
+        }
+        assert_eq!(resolve_visible(tab, false, std::iter::empty()), tab);
+        assert_eq!(resolve_visible(tab, true, std::iter::empty()), Act::LeaveTopicList);
     }
 }
