@@ -40,6 +40,8 @@ impl PluginHeader {
 
 pub struct Plugin {
     pub name: String,
+    /// Header layout detected at file offset 0 (`Fallout` 24-byte or `Tes4` 20-byte).
+    pub format: raw::HeaderFormat,
     pub nodes: Vec<Node>,
     pub header: PluginHeader,
     pub file_size: u64,
@@ -60,7 +62,8 @@ impl Plugin {
 
     /// Parse without copying: records are slices of `data`.
     pub fn parse_bytes(data: Bytes, name: String) -> Result<Plugin, EsmError> {
-        let nodes = raw::parse_nodes(&data, 0, data.len(), 0)?;
+        let format = raw::HeaderFormat::detect(&data);
+        let nodes = raw::parse_nodes_with_format(&data, 0, data.len(), 0, format)?;
         let first = match nodes.first() {
             Some(Node::Record(r)) if &r.header.sig == b"TES4" => r,
             _ => {
@@ -68,13 +71,19 @@ impl Plugin {
             }
         };
         let header = parse_header(first)?;
-        tracing::debug!(plugin = %name, masters = header.masters.len(), bytes = data.len(), "parsed plugin");
-        Ok(Plugin { name, nodes, header, file_size: data.len() as u64 })
+        tracing::debug!(
+            plugin = %name,
+            ?format,
+            masters = header.masters.len(),
+            bytes = data.len(),
+            "parsed plugin"
+        );
+        Ok(Plugin { name, format, nodes, header, file_size: data.len() as u64 })
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.file_size as usize);
-        raw::write_nodes(&self.nodes, &mut out);
+        raw::write_nodes_with_format(&self.nodes, self.format, &mut out);
         out
     }
 

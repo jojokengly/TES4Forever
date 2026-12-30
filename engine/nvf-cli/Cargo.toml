@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
+nvf-oblivion.workspace = true
 
 [features]
 dev-aids = []

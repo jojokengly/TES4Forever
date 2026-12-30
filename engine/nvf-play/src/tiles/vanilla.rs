@@ -33,6 +33,9 @@
 //!   [design: the tree's values for mods stay T4's when it is off].
 
 use crate::settings::SettingsFile;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HideHandBuiltSet;
 use bevy::prelude::*;
 use fnv_install::ini_get;
 use fnv_ui::{TileId, Ui, Value};
@@ -330,13 +333,13 @@ pub fn drawn_line(file: usize, code: usize, kept: &[&str]) -> String {
 /// [design] Shared visibility markers moved here from the hand-built modules so the
 /// tile switch can hide their roots without changing their drawing/timing logic.
 #[derive(Component)]
-pub(crate) struct EnemyPiece;
+pub struct EnemyPiece;
 #[derive(Component)]
-pub(crate) struct WordsRoot;
+pub struct WordsRoot;
 #[derive(Component)]
-pub(crate) struct LimbRoot;
+pub struct LimbRoot;
 #[derive(Component)]
-pub(crate) struct MeterRoot;
+pub struct MeterRoot;
 #[derive(Component)]
 pub(crate) struct PromptTexts;
 /// The hand-built corner messages', quest lines' and subtitles' areas
@@ -345,13 +348,13 @@ pub(crate) struct PromptTexts;
 #[derive(Component)]
 pub struct MessagesArea;
 #[derive(Component)]
-pub(crate) struct QuestArea;
+pub struct QuestArea;
 #[derive(Component)]
 pub(crate) struct SubtitlesArea;
 /// The hand-built breath meter's root (`hud_breath.rs`); its model is still read and its
 /// ticks set, only its node is hidden [design].
 #[derive(Component)]
-pub(crate) struct BreathRoot;
+pub struct BreathRoot;
 
 /// The compass window, whose picture is the strip the heading moves [observed: hud.md
 /// §14.4, the name read; §14.5].

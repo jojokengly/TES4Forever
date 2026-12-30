@@ -7,6 +7,19 @@ use fnv_vfs::Vfs;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static OBLIVION_GAME: AtomicBool = AtomicBool::new(false);
+
+/// Set whether the running session is Oblivion.
+pub fn set_oblivion_game(on: bool) {
+    OBLIVION_GAME.store(on, Ordering::Relaxed);
+}
+
+/// Whether the running session is Oblivion.
+pub fn oblivion_game() -> bool {
+    OBLIVION_GAME.load(Ordering::Relaxed)
+}
 
 #[derive(Resource, Clone)]
 pub struct GameData {

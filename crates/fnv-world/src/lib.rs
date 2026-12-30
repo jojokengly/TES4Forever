@@ -36,6 +36,7 @@ pub mod land;
 pub mod land_surface;
 pub mod lighting;
 pub mod loadscreen;
+pub mod pathgrid;
 pub mod placed;
 pub mod radio;
 pub mod reach;

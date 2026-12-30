@@ -526,6 +526,12 @@ fn collect_json(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Resul
     Ok(())
 }
 
+/// Resolve the schema directory under `schemas_root` for a plugin header format
+/// (`fnv` for 24-byte Fallout headers, `oblivion` for 20-byte TES4 headers).
+pub fn schema_dir_for(schemas_root: impl AsRef<Path>, format: crate::raw::HeaderFormat) -> std::path::PathBuf {
+    schemas_root.as_ref().join(format.schema_subdir())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

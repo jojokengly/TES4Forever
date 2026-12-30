@@ -27,9 +27,12 @@ pub mod jump;
 pub mod load;
 pub mod obstacles;
 pub mod path;
+pub mod pathgrid;
 mod reach;
 pub mod record;
+pub mod runtime_navmesh;
 pub mod runtime_patch;
+pub mod terrain_corridor;
 
 pub use follow::{Follower, SkipCandidate, Steer, WalkEvent, Walker};
 pub use detour::DirectWay;
@@ -37,7 +40,13 @@ pub use doors::InPlaceDoor;
 pub use graph::{CoverEdge, NavGraph, Space};
 pub use load::NavRecords;
 pub use path::{DoorStop, Leg, LedgeHop, Path, PathError, PathParams, Place};
+pub use pathgrid::{EdgePolicy, PathGrids, SubSpaceVolume};
 pub use record::{DoorLink, EdgeLink, NavInfoMap, NavMeshRecord, Triangle};
+pub use runtime_navmesh::{
+    BakeConfig, DoorPortalVolume, NavSpanEdge, NavSpanNode, OblivionNavMode, RuntimeNavMesh,
+    RuntimeNavPath, SurfaceHit, TileCoord, TileNodeId, TileSeamEdge, TiledRuntimeNavMesh,
+    HARD_MAX_STEP_UP,
+};
 pub use runtime_patch::{RuntimeNavRegion, MAX_RUNTIME_REGION_TRIS, MIN_WALKABLE_NORMAL_Z};
 
 #[cfg(test)]

@@ -4,7 +4,7 @@
 //!
 //! - [`path`]: the file name rule (plugin, voice type, quest, topic, FormID, response
 //!   number)
-//! - [`length`]: seconds of an Ogg Vorbis or WAV file from its headers
+//! - [`length`]: seconds of an Ogg Vorbis, WAV or MP3 file from its headers
 //! - [`index`]: the lines of a load order and the names their paths are built from
 //! - [`bank`]: the index over the archives, with lengths; `fnv_game`'s line-length hook
 //! - [`coverage`]: how many lines of a load order have a sound (`fnvtool voice coverage`)
@@ -21,10 +21,12 @@ pub mod index;
 pub mod length;
 pub mod lip;
 pub mod lip_coverage;
+pub mod oblivion_lip;
+pub mod oblivion_sound_catalog;
 pub mod path;
 
 pub use bank::VoiceBank;
 pub use index::{Line, Response, VoiceIndex};
-pub use length::{sound_info, SoundInfo};
+pub use length::{mp3_info, sound_info, SoundFormat, SoundInfo};
 pub use lip::Lip;
-pub use path::{voice_path, voice_stem};
+pub use path::{oblivion_voice_path, oblivion_voice_stem, parse_oblivion_voice_path, voice_path, voice_stem};

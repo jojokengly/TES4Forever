@@ -1,0 +1,1649 @@
+{
+  "format": "fnv.schema/1",
+  "types": {
+    "WeatherType": {
+      "struct": [
+        {
+          "name": "weather",
+          "type": "formid"
+        },
+        {
+          "name": "chance",
+          "type": "i32"
+        }
+      ]
+    },
+    "ClimateTiming": {
+      "struct": [
+        {
+          "name": "sunrise_begin",
+          "type": "u8"
+        },
+        {
+          "name": "sunrise_end",
+          "type": "u8"
+        },
+        {
+          "name": "sunset_begin",
+          "type": "u8"
+        },
+        {
+          "name": "sunset_end",
+          "type": "u8"
+        },
+        {
+          "name": "volatility",
+          "type": "u8"
+        },
+        {
+          "name": "moons_phase_length",
+          "note": "Low six bits phase length, high bits Masser and Secunda",
+          "type": "u8"
+        }
+      ]
+    },
+    "WeatherFog": {
+      "struct": [
+        {
+          "name": "day_near",
+          "type": "f32"
+        },
+        {
+          "name": "day_far",
+          "type": "f32"
+        },
+        {
+          "name": "night_near",
+          "type": "f32"
+        },
+        {
+          "name": "night_far",
+          "type": "f32"
+        }
+      ]
+    },
+    "WeatherData": {
+      "struct": [
+        {
+          "name": "wind_speed",
+          "type": "u8"
+        },
+        {
+          "name": "cloud_lower_speed",
+          "type": "u8"
+        },
+        {
+          "name": "cloud_upper_speed",
+          "type": "u8"
+        },
+        {
+          "name": "trans_delta",
+          "type": "u8"
+        },
+        {
+          "name": "sun_glare",
+          "type": "u8"
+        },
+        {
+          "name": "sun_damage",
+          "type": "u8"
+        },
+        {
+          "name": "precipitation_begin_fade_in",
+          "type": "u8"
+        },
+        {
+          "name": "precipitation_end_fade_out",
+          "type": "u8"
+        },
+        {
+          "name": "lightning_begin_fade_in",
+          "type": "u8"
+        },
+        {
+          "name": "lightning_end_fade_out",
+          "type": "u8"
+        },
+        {
+          "name": "lightning_frequency",
+          "type": "u8"
+        },
+        {
+          "name": "flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Pleasant",
+              "1": "Cloudy",
+              "2": "Rainy",
+              "3": "Snow"
+            }
+          }
+        },
+        {
+          "name": "lightning_color",
+          "type": {
+            "array": "u8",
+            "count": 3
+          }
+        }
+      ]
+    },
+    "WaterVisual": {
+      "struct": [
+        {
+          "name": "unknown_0",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_1",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_2",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_3",
+          "type": "f32"
+        },
+        {
+          "name": "sun_power",
+          "type": "f32"
+        },
+        {
+          "name": "reflectivity_amount",
+          "type": "f32"
+        },
+        {
+          "name": "fresnel_amount",
+          "type": "f32"
+        },
+        {
+          "name": "unused_0",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "above_fog_near",
+          "type": "f32"
+        },
+        {
+          "name": "above_fog_far",
+          "type": "f32"
+        },
+        {
+          "name": "shallow_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "deep_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "reflection_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "unused_1",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "rain_force",
+          "type": "f32"
+        },
+        {
+          "name": "rain_velocity",
+          "type": "f32"
+        },
+        {
+          "name": "rain_falloff",
+          "type": "f32"
+        },
+        {
+          "name": "rain_dampner",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_starting_size",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_force",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_velocity",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_falloff",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_dampner",
+          "type": "f32"
+        },
+        {
+          "name": "rain_starting_size",
+          "type": "f32"
+        },
+        {
+          "name": "noise_normals_scale",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer2_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer3_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer2_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer3_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_depth_falloff_start",
+          "type": "f32"
+        },
+        {
+          "name": "noise_depth_falloff_end",
+          "type": "f32"
+        },
+        {
+          "name": "above_fog_amount",
+          "type": "f32"
+        },
+        {
+          "name": "noise_normals_uv_scale",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_amount",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_near",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_far",
+          "type": "f32"
+        },
+        {
+          "name": "distortion_amount",
+          "type": "f32"
+        },
+        {
+          "name": "shininess",
+          "type": "f32"
+        },
+        {
+          "name": "reflection_hdr_multiplier",
+          "type": "f32"
+        },
+        {
+          "name": "light_radius",
+          "type": "f32"
+        },
+        {
+          "name": "light_brightness",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_uv_scale",
+          "type": "f32",
+          "optional": true
+        },
+        {
+          "name": "noise_layer2_uv_scale",
+          "type": "f32",
+          "optional": true
+        },
+        {
+          "name": "noise_layer3_uv_scale",
+          "type": "f32",
+          "optional": true
+        },
+        {
+          "name": "noise_layer1_amplitude",
+          "type": "f32",
+          "optional": true
+        },
+        {
+          "name": "noise_layer2_amplitude",
+          "type": "f32",
+          "optional": true
+        },
+        {
+          "name": "noise_layer3_amplitude",
+          "type": "f32",
+          "optional": true
+        }
+      ]
+    },
+    "WaterVisualOldData": {
+      "struct": [
+        {
+          "name": "unknown_0",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_1",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_2",
+          "type": "f32"
+        },
+        {
+          "name": "unknown_3",
+          "type": "f32"
+        },
+        {
+          "name": "sun_power",
+          "type": "f32"
+        },
+        {
+          "name": "reflectivity_amount",
+          "type": "f32"
+        },
+        {
+          "name": "fresnel_amount",
+          "type": "f32"
+        },
+        {
+          "name": "unused_0",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "above_fog_near",
+          "type": "f32"
+        },
+        {
+          "name": "above_fog_far",
+          "type": "f32"
+        },
+        {
+          "name": "shallow_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "deep_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "reflection_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "unused_1",
+          "type": {
+            "array": "u8",
+            "count": 4
+          }
+        },
+        {
+          "name": "rain_force",
+          "type": "f32"
+        },
+        {
+          "name": "rain_velocity",
+          "type": "f32"
+        },
+        {
+          "name": "rain_falloff",
+          "type": "f32"
+        },
+        {
+          "name": "rain_dampner",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_starting_size",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_force",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_velocity",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_falloff",
+          "type": "f32"
+        },
+        {
+          "name": "displacement_dampner",
+          "type": "f32"
+        },
+        {
+          "name": "rain_starting_size",
+          "type": "f32"
+        },
+        {
+          "name": "noise_normals_scale",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer2_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer3_wind_direction",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer2_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer3_wind_speed",
+          "type": "f32"
+        },
+        {
+          "name": "noise_depth_falloff_start",
+          "type": "f32"
+        },
+        {
+          "name": "noise_depth_falloff_end",
+          "type": "f32"
+        },
+        {
+          "name": "above_fog_amount",
+          "type": "f32"
+        },
+        {
+          "name": "noise_normals_uv_scale",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_amount",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_near",
+          "type": "f32"
+        },
+        {
+          "name": "under_fog_far",
+          "type": "f32"
+        },
+        {
+          "name": "distortion_amount",
+          "type": "f32"
+        },
+        {
+          "name": "shininess",
+          "type": "f32"
+        },
+        {
+          "name": "reflection_hdr_multiplier",
+          "type": "f32"
+        },
+        {
+          "name": "light_radius",
+          "type": "f32"
+        },
+        {
+          "name": "light_brightness",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer1_uv_scale",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer2_uv_scale",
+          "type": "f32"
+        },
+        {
+          "name": "noise_layer3_uv_scale",
+          "type": "f32"
+        },
+        {
+          "name": "damage",
+          "type": "u16"
+        }
+      ]
+    },
+    "LightingData": {
+      "struct": [
+        {
+          "name": "ambient_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "directional_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "fog_color",
+          "type": "ByteColor"
+        },
+        {
+          "name": "fog_near",
+          "type": "f32"
+        },
+        {
+          "name": "fog_far",
+          "type": "f32"
+        },
+        {
+          "name": "directional_rotation_xy",
+          "type": "i32"
+        },
+        {
+          "name": "directional_rotation_z",
+          "type": "i32"
+        },
+        {
+          "name": "directional_fade",
+          "type": "f32"
+        },
+        {
+          "name": "fog_clip_dist",
+          "type": "f32"
+        },
+        {
+          "name": "fog_power",
+          "type": "f32"
+        }
+      ]
+    },
+    "ImageSpaceData": {
+      "struct": [
+        {
+          "name": "eye_adapt_speed",
+          "type": "f32"
+        },
+        {
+          "name": "blur_radius",
+          "type": "f32"
+        },
+        {
+          "name": "blur_passes",
+          "type": "f32"
+        },
+        {
+          "name": "emissive_mult",
+          "type": "f32"
+        },
+        {
+          "name": "target_lum",
+          "type": "f32"
+        },
+        {
+          "name": "upper_lum_clamp",
+          "type": "f32"
+        },
+        {
+          "name": "bright_scale",
+          "type": "f32"
+        },
+        {
+          "name": "bright_clamp",
+          "type": "f32"
+        },
+        {
+          "name": "lum_ramp_no_tex",
+          "type": "f32"
+        },
+        {
+          "name": "lum_ramp_min",
+          "type": "f32"
+        },
+        {
+          "name": "lum_ramp_max",
+          "type": "f32"
+        },
+        {
+          "name": "sunlight_dimmer",
+          "type": "f32"
+        },
+        {
+          "name": "grass_dimmer",
+          "type": "f32"
+        },
+        {
+          "name": "tree_dimmer",
+          "type": "f32"
+        },
+        {
+          "name": "rest",
+          "type": "bytes"
+        }
+      ]
+    },
+    "TimeKey": {
+      "struct": [
+        {
+          "name": "time",
+          "type": "f32"
+        },
+        {
+          "name": "value",
+          "type": "f32"
+        }
+      ]
+    },
+    "ColorKey": {
+      "struct": [
+        {
+          "name": "time",
+          "type": "f32"
+        },
+        {
+          "name": "red",
+          "type": "f32"
+        },
+        {
+          "name": "green",
+          "type": "f32"
+        },
+        {
+          "name": "blue",
+          "type": "f32"
+        },
+        {
+          "name": "alpha",
+          "type": "f32"
+        }
+      ]
+    },
+    "ImageSpaceAdapterHeader": {
+      "struct": [
+        {
+          "name": "animatable",
+          "type": "u32"
+        },
+        {
+          "name": "duration",
+          "type": "f32"
+        },
+        {
+          "name": "rest",
+          "type": "bytes"
+        }
+      ]
+    },
+    "RegionDataHeader": {
+      "struct": [
+        {
+          "name": "type",
+          "type": "u32"
+        },
+        {
+          "name": "flags",
+          "type": "u8"
+        },
+        {
+          "name": "priority",
+          "type": "u8"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 2
+          }
+        }
+      ]
+    },
+    "RegionSound": {
+      "struct": [
+        {
+          "name": "sound",
+          "type": "formid"
+        },
+        {
+          "name": "flags",
+          "type": {
+            "flags": "u32",
+            "bits": {
+              "0": "Pleasant",
+              "1": "Cloudy",
+              "2": "Rainy",
+              "3": "Snowy"
+            }
+          }
+        },
+        {
+          "name": "chance",
+          "type": "u32"
+        }
+      ]
+    }
+  },
+  "records": {
+    "CLMT": {
+      "name": "Climate",
+      "confidence": "documented",
+      "subrecords": {
+        "WLST": {
+          "name": "Weather Types",
+          "type": {
+            "array": "WeatherType"
+          },
+          "confidence": "observed",
+          "note": "TES4 CLMT.WLST (18 occurrences across official Oblivion plugins, 8..=56 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "FNAM": {
+          "name": "Sun Texture",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 CLMT.FNAM (17 occurrences across official Oblivion plugins, 12..=13 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "GNAM": {
+          "name": "Sun Glare Texture",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 CLMT.GNAM (17 occurrences across official Oblivion plugins, 17..=18 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "TNAM": {
+          "name": "Timing",
+          "type": "ClimateTiming",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbClimateTiming; times in 10-minute units (wbClmtTime)"
+        }
+      }
+    },
+    "WTHR": {
+      "name": "Weather",
+      "confidence": "documented",
+      "subrecords": {
+        "DNAM": {
+          "name": "Cloud Texture Layer 0",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 WTHR.DNAM (38 occurrences across official Oblivion plugins, 17..=30 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "CNAM": {
+          "name": "Cloud Texture Layer 1",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 WTHR.CNAM (39 occurrences across official Oblivion plugins, 16..=35 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "ANAM": {
+          "name": "Cloud Texture Layer 2",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 WTHR.ANAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "BNAM": {
+          "name": "Cloud Texture Layer 3",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 WTHR.BNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "LNAM": {
+          "name": "Max Cloud Layers",
+          "type": "u32",
+          "confidence": "documented",
+          "note": "TES4 WTHR.LNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "ONAM": {
+          "name": "Cloud Speeds",
+          "type": {
+            "array": "u8",
+            "count": 4
+          },
+          "confidence": "documented",
+          "note": "TES4 WTHR.ONAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "PNAM": {
+          "name": "Cloud Colors",
+          "type": {
+            "array": "ByteColor"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWeatherCloudColors: per cloud layer, one colour per time of day; observed 96 bytes (4 layers x 6 times) or 64 (x 4 times)"
+        },
+        "NAM0": {
+          "name": "Weather Colors",
+          "type": {
+            "array": "ByteColor"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWeatherColors/wbWeatherTimeOfDay: 10 colour types (sky upper, fog, unused, ambient, sunlight, sun, stars, sky lower, horizon, effect lighting), each one colour per time of day (sunrise, day, sunset, night[, high noon, midnight]); observed 240 bytes (x 6) in 90 records, 160 (x 4) in 8. Expressed as a flat list because schema v1 has no size-selected union"
+        },
+        "FNAM": {
+          "name": "Fog Distance",
+          "type": "WeatherFog",
+          "confidence": "observed",
+          "note": "TES4 Oblivion WeatherFog (16 bytes: four floats day_near/day_far/night_near/night_far; 40 occurrences across official Oblivion plugins)"
+        },
+        "INAM": {
+          "name": "Unused",
+          "type": "bytes",
+          "confidence": "documented",
+          "note": "TES4 WTHR.INAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Data",
+          "type": "WeatherData",
+          "confidence": "observed",
+          "note": "TES4 WTHR.DATA (40 occurrences across official Oblivion plugins, 15 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "SNAM": {
+          "name": "Sound",
+          "type": {
+            "struct": [
+              {
+                "name": "sound",
+                "type": "formid"
+              },
+              {
+                "name": "type",
+                "type": {
+                  "enum": "u32",
+                  "values": {
+                    "0": "Default",
+                    "1": "Precipitation",
+                    "2": "Wind",
+                    "3": "Thunder"
+                  }
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWeatherSounds"
+        },
+        "\u0000IAD": {
+          "name": "Sunrise Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0000IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "\u0001IAD": {
+          "name": "Day Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0001IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "\u0002IAD": {
+          "name": "Sunset Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0002IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "\u0003IAD": {
+          "name": "Night Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0003IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "\u0004IAD": {
+          "name": "High Noon Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0004IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "\u0005IAD": {
+          "name": "Midnight Image Space Adapter",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WTHR.\u0005IAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "HNAM": {
+          "name": "HDR Data",
+          "type": {
+            "array": "f32",
+            "count": 14
+          },
+          "confidence": "observed"
+        }
+      }
+    },
+    "WATR": {
+      "name": "Water",
+      "confidence": "documented",
+      "subrecords": {
+        "NNAM": {
+          "name": "Noise Map",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 WATR.NNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "ANAM": {
+          "name": "Opacity",
+          "type": "u8",
+          "confidence": "observed",
+          "note": "TES4 WATR.ANAM (24 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "FNAM": {
+          "name": "Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Causes Damage",
+              "1": "Reflective"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 WATR.FNAM (24 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "MNAM": {
+          "name": "Material ID",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 WATR.MNAM (21 occurrences across official Oblivion plugins, 1..=5 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "SNAM": {
+          "name": "Sound",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 WATR.SNAM (19 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XNAM": {
+          "name": "Actor Effect",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WATR.XNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Damage / Visual Data (TES4)",
+          "type": {
+            "union": [
+              {
+                "size": 2,
+                "type": "u16"
+              },
+              {
+                "type": "bytes"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 WATR DATA: 2-byte damage or legacy 42/62/86/102-byte visual data."
+        },
+        "GNAM": {
+          "name": "Related Waters",
+          "type": {
+            "struct": [
+              {
+                "name": "daytime",
+                "type": "formid"
+              },
+              {
+                "name": "nighttime",
+                "type": "formid"
+              },
+              {
+                "name": "underwater",
+                "type": "formid"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 WATR.GNAM (17 occurrences across official Oblivion plugins, 12 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "DNAM": {
+          "name": "Visual Data",
+          "type": "WaterVisual",
+          "confidence": "documented",
+          "note": "TES4 WATR.DNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "TNAM": {
+          "name": "Noise/Texture Name",
+          "type": "zstring",
+          "confidence": "observed"
+        }
+      }
+    },
+    "LGTM": {
+      "name": "Lighting Template",
+      "confidence": "documented",
+      "subrecords": {
+        "DATA": {
+          "name": "Lighting",
+          "type": "LightingData",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of LGTM across official Oblivion plugins; retained from shared base schema)"
+        }
+      }
+    },
+    "IMGS": {
+      "name": "Image Space",
+      "confidence": "documented",
+      "subrecords": {
+        "DNAM": {
+          "name": "Data",
+          "type": "ImageSpaceData",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMGS across official Oblivion plugins; retained from shared base schema)"
+        }
+      }
+    },
+    "IMAD": {
+      "name": "Image Space Adapter",
+      "confidence": "documented",
+      "subrecords": {
+        "DNAM": {
+          "name": "Data",
+          "type": "ImageSpaceAdapterHeader",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "TNAM": {
+          "name": "Tint Color",
+          "type": {
+            "array": "ColorKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "NAM3": {
+          "name": "Fade Color",
+          "type": {
+            "array": "ColorKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0000IAD": {
+          "name": "Eye Adapt Speed Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "@IAD": {
+          "name": "Eye Adapt Speed Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0001IAD": {
+          "name": "Blur Radius Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "AIAD": {
+          "name": "Blur Radius Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0002IAD": {
+          "name": "Skin Dimmer Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "BIAD": {
+          "name": "Skin Dimmer Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0003IAD": {
+          "name": "Emissive Mult Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "CIAD": {
+          "name": "Emissive Mult Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0004IAD": {
+          "name": "Target LUM Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "DIAD": {
+          "name": "Target LUM Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0005IAD": {
+          "name": "Upper LUM Clamp Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "EIAD": {
+          "name": "Upper LUM Clamp Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0006IAD": {
+          "name": "Bright Scale Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "FIAD": {
+          "name": "Bright Scale Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0007IAD": {
+          "name": "Bright Clamp Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "GIAD": {
+          "name": "Bright Clamp Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\bIAD": {
+          "name": "LUM Ramp No Tex Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "HIAD": {
+          "name": "LUM Ramp No Tex Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\tIAD": {
+          "name": "LUM Ramp Min Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "IIAD": {
+          "name": "LUM Ramp Min Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\nIAD": {
+          "name": "LUM Ramp Max Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "JIAD": {
+          "name": "LUM Ramp Max Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u000bIAD": {
+          "name": "Sunlight Dimmer Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "KIAD": {
+          "name": "Sunlight Dimmer Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\fIAD": {
+          "name": "Grass Dimmer Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "LIAD": {
+          "name": "Grass Dimmer Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\rIAD": {
+          "name": "Tree Dimmer Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "MIAD": {
+          "name": "Tree Dimmer Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u000eIAD": {
+          "name": "Bloom Blur Radius Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "NIAD": {
+          "name": "Bloom Blur Radius Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u000fIAD": {
+          "name": "Bloom Alpha Mult Interior Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "OIAD": {
+          "name": "Bloom Alpha Mult Interior Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0010IAD": {
+          "name": "Bloom Alpha Mult Exterior Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "PIAD": {
+          "name": "Bloom Alpha Mult Exterior Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0011IAD": {
+          "name": "Cinematic Saturation Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "QIAD": {
+          "name": "Cinematic Saturation Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0012IAD": {
+          "name": "Cinematic Contrast Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "RIAD": {
+          "name": "Cinematic Contrast Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0013IAD": {
+          "name": "Cinematic Contrast Avg Lum Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "SIAD": {
+          "name": "Cinematic Contrast Avg Lum Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "\u0014IAD": {
+          "name": "Cinematic Brightness Mult",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "TIAD": {
+          "name": "Cinematic Brightness Add",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "BNAM": {
+          "name": "Blur Radius",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "VNAM": {
+          "name": "Double Vision Strength",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "RNAM": {
+          "name": "Radial Blur Strength",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "SNAM": {
+          "name": "Radial Blur Ramp Up",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "UNAM": {
+          "name": "Radial Blur Start",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "NAM1": {
+          "name": "Radial Blur Ramp Down",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "NAM2": {
+          "name": "Radial Blur Down Start",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "WNAM": {
+          "name": "Depth of Field Strength",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "XNAM": {
+          "name": "Depth of Field Distance",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "YNAM": {
+          "name": "Depth of Field Range",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "NAM4": {
+          "name": "Motion Blur Strength",
+          "type": {
+            "array": "TimeKey"
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "RDSD": {
+          "name": "Sound - Intro",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        },
+        "RDSI": {
+          "name": "Sound - Outro",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of IMAD across official Oblivion plugins; retained from shared base schema)"
+        }
+      }
+    },
+    "REGN": {
+      "name": "Region",
+      "confidence": "documented",
+      "subrecords": {
+        "RCLR": {
+          "name": "Map Color",
+          "type": "ByteColor",
+          "confidence": "observed",
+          "note": "TES4 REGN.RCLR (226 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "WNAM": {
+          "name": "Worldspace",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 REGN.WNAM (225 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RPLI": {
+          "name": "Edge Fall-off",
+          "type": "u32",
+          "confidence": "observed",
+          "note": "TES4 REGN.RPLI (403 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RPLD": {
+          "name": "Region Points",
+          "type": {
+            "array": {
+              "struct": [
+                {
+                  "name": "x",
+                  "type": "f32"
+                },
+                {
+                  "name": "y",
+                  "type": "f32"
+                }
+              ]
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 REGN.RPLD (403 occurrences across official Oblivion plugins, 24..=3272 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RDAT": {
+          "name": "Data Header",
+          "type": "RegionDataHeader",
+          "confidence": "observed",
+          "note": "TES4 REGN.RDAT (404 occurrences across official Oblivion plugins, 8 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RDWT": {
+          "name": "Weather Types",
+          "type": {
+            "array": "WeatherType"
+          },
+          "confidence": "observed",
+          "note": "TES4 REGN.RDWT (69 occurrences across official Oblivion plugins, 8..=48 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RDMP": {
+          "name": "Map Name",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 REGN.RDMP (117 occurrences across official Oblivion plugins, 5..=28 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RDMO": {
+          "name": "Music Type",
+          "type": {
+            "enum": "u32",
+            "values": {
+              "0": "Default",
+              "1": "Public",
+              "2": "Dungeon"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 REGN.RDMO is a 4-byte music-type enum (0=Default, 1=Public, 2=Dungeon), not a FormID"
+        },
+        "RDSI": {
+          "name": "Incidental MediaSet",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REGN.RDSI (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "RDSB": {
+          "name": "Battle MediaSet",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REGN.RDSB (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "RDID": {
+          "name": "Imposters",
+          "type": {
+            "array": "formid"
+          },
+          "confidence": "observed",
+          "note": "TES4 REGN.RDID (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "RDSD": {
+          "name": "Sounds",
+          "type": {
+            "array": "RegionSound"
+          },
+          "confidence": "observed",
+          "note": "TES4 REGN.RDSD (142 occurrences across official Oblivion plugins, 0..=384 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "RDGS": {
+          "name": "Grasses",
+          "type": {
+            "array": {
+              "struct": [
+                {
+                  "name": "grass",
+                  "type": "formid"
+                },
+                {
+                  "name": "unknown",
+                  "type": "u32"
+                }
+              ]
+            }
+          },
+          "confidence": "observed"
+        },
+        "RDMD": {
+          "name": "Music Type",
+          "type": "u32",
+          "confidence": "observed"
+        },
+        "RDOT": {
+          "name": "Objects",
+          "type": "bytes",
+          "confidence": "observed",
+          "note": "TES4 region object entries (0..6916 bytes observed)."
+        }
+      }
+    }
+  }
+}

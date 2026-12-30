@@ -202,7 +202,7 @@ impl SkinShown {
     fn shown(&self, ctx: &mut ActorCtx) -> Option<bool> {
         use fnv_actor::resolve::{worn_skin, WornSkin};
         let worn = |t: Option<&str>| match worn_skin(t)? {
-            WornSkin::Body => self.body.as_deref(),
+            WornSkin::Body | WornSkin::LowerBody | WornSkin::Foot => self.body.as_deref(),
             WornSkin::Hand => self.hand.as_deref(),
         };
         let mut shown = false;

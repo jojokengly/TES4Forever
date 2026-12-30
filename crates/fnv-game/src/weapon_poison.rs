@@ -31,6 +31,9 @@ use fnv_sim::FormId;
 /// Hits a poison lasts [hypothesis: observer check 189].
 pub const POISON_HITS: u32 = 5;
 
+/// Hits a poison lasts in Oblivion (single strike per coated application).
+pub const OBLIVION_POISON_HITS: u32 = 1;
+
 /// The poison on one of the player's weapons and the hits it has left (named fields, so a
 /// save's remap reads the poison as a form and the hits as a number).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -62,8 +65,16 @@ impl Game<'_> {
     }
 
     /// Whether `weapon` takes a poison: Melee Weapons (incl. thrown knives) or Unarmed
-    /// [observed: w6d6p2_32_weapon_poison_classes_settled].
+    /// in FNV [observed: w6d6p2_32_weapon_poison_classes_settled]; Blade, Blunt, or
+    /// Marksman (bows) in Oblivion.
     pub fn poisonable(&self, weapon: FormId) -> bool {
+        if self.is_oblivion() {
+            return self.data.weapon_skills.get(&self.unclone(weapon)).is_some_and(|&s| {
+                s == i64::from(crate::oblivion_rpg::OblivionSkill::Blade.as_av())
+                    || s == i64::from(crate::oblivion_rpg::OblivionSkill::Blunt.as_av())
+                    || s == i64::from(crate::oblivion_rpg::OblivionSkill::Marksman.as_av())
+            });
+        }
         self.data
             .weapon_skills
             .get(&self.unclone(weapon))
@@ -84,9 +95,18 @@ impl Game<'_> {
             self.player.poison_asked = Some((item, weapon));
             return PoisonUse::Asks { weapon };
         }
-        self.player.weapon_poisons.insert(weapon, WeaponPoison { poison: item, hits: POISON_HITS });
-        tracing::info!("poison: {} on the player's {} for {POISON_HITS} hits", self.data.name(item), self.data.name(weapon));
+        let hits = if self.is_oblivion() { OBLIVION_POISON_HITS } else { POISON_HITS };
+        self.player.weapon_poisons.insert(weapon, WeaponPoison { poison: item, hits });
+        tracing::info!("poison: {} on the player's {} for {hits} hits", self.data.name(item), self.data.name(weapon));
         PoisonUse::Applied { weapon }
+    }
+
+    /// Clears a coated poison when `weapon` is unequipped (Oblivion-only; no-op in FNV).
+    pub fn clear_poison_on_unequip(&mut self, weapon: FormId) -> Option<FormId> {
+        if !self.is_oblivion() {
+            return None;
+        }
+        self.player.weapon_poisons.remove(&weapon).map(|w| w.poison)
     }
 
     /// The poison on the player's `weapon`, and the hits it has left.

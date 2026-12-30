@@ -172,13 +172,37 @@ fn read_info(ty: i64, c: &Struct) -> Option<(JointKind, [f32; 3], [f32; 3], f32)
     };
     let kind = match ty {
         0 => JointKind::Ball,
-        1 | 2 => JointKind::Hinge {
-            axis_a: ax("axis_a")?,
-            perp_a: ax("perp_axis_in_a1")?,
-            axis_b: ax("axis_b")?,
-            perp_b: ax("perp_axis_in_b1")?,
-            limits: (ty == 2).then_some(()).and_then(|()| Some([c.float("min_angle")?, c.float("max_angle")?])),
-        },
+        1 | 2 => {
+            // TES4 (`bs_version <= 16`) omits `perp_axis_in_b1` on `bhkLimitedHingeConstraint`
+            // (storing `axis_b` + `perp_axis_in_b2` instead) and omits `axis_a`/`axis_b` on
+            // `bhkHingeConstraint` (storing `perp_axis_in_a1/a2` and `perp_axis_in_b1/b2`).
+            // Derive the missing orthonormal basis axis via cross product.
+            let perp_a = ax("perp_axis_in_a1")?;
+            let axis_a = ax("axis_a").or_else(|| ax("perp_axis_in_a2").and_then(|a2| unit(cross(perp_a, a2))))?;
+            let axis_b = ax("axis_b").or_else(|| {
+                ax("perp_axis_in_b1")
+                    .zip(ax("perp_axis_in_b2"))
+                    .and_then(|(b1, b2)| unit(cross(b1, b2)))
+            })?;
+            let perp_b = ax("perp_axis_in_b1")
+                .or_else(|| ax("perp_axis_in_b2").and_then(|b2| unit(cross(axis_b, b2))))
+                .or_else(|| {
+                    // TES4 (`until 20.0.0.5`) unlimited `bhkHingeConstraint` stores only `axis_b`
+                    // with no `perp_axis_in_b1`/`b2`; any orthonormal vector perpendicular to
+                    // `axis_b` defines the same free hinge axis.
+                    (ty == 1).then(|| {
+                        let ref_v = if axis_b[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] };
+                        unit(cross(axis_b, ref_v)).unwrap_or([0.0, 0.0, 1.0])
+                    })
+                })?;
+            JointKind::Hinge {
+                axis_a,
+                perp_a,
+                axis_b,
+                perp_b,
+                limits: (ty == 2).then_some(()).and_then(|()| Some([c.float("min_angle")?, c.float("max_angle")?])),
+            }
+        }
         6 => {
             let sliding_a = ax("sliding_a")?;
             let sliding_b = ax("sliding_b")?;

@@ -18,6 +18,8 @@ pub struct Leaf {
     /// Lighting normal: horizontally away from the middle of the crown, tilted up 45°
     /// (a rule chosen by eye; speedtree.md §6).
     pub normal: [f32; 3],
+    /// Inherited trunk wind flexibility weight (`6002`/`6003`; `0.0` for FNV).
+    pub wind_weight: f32,
 }
 
 /// Branch triangles (Z up) and leaf cards.
@@ -31,6 +33,8 @@ pub struct Geometry {
     pub leaves: Vec<Leaf>,
     /// Lowest and highest leaf attachment point (z): the crown, for dimming.
     pub crown: [f32; 2],
+    /// Per-vertex SpeedTree 4.x wind flexibility weight (`6002`/`6003`; empty for FNV).
+    pub wind_weights: Vec<f32>,
 }
 
 impl Geometry {
@@ -87,17 +91,477 @@ pub fn angle_from_axis(tree: &Tree) -> Vec<bool> {
     (0..tree.levels.len()).map(|i| springs_from_stub(tree, i)).collect()
 }
 
+/// [`angle_from_axis`] historical Oblivion heuristic kept under `cfg(test)` for
+/// regression diagnostics; live TES4 generation uses [`crate::tes4`].
+#[cfg(test)]
+pub fn angle_from_axis_tes4(tree: &Tree) -> Vec<bool> {
+    // [hypothesis] Fixed primary pitches open from the stem axis. Require
+    // a woody primary, and keep this independent of the conifer reading
+    // below so it cannot change the convention for secondary twigs.
+    let fixed_primary = tree.levels.len() >= 3 && {
+        let pitch = tree.levels[1].angle();
+        pitch.min == pitch.max && pitch.variance == 0.0 && (0.0..=90.0).contains(&pitch.min)
+    };
+    let lv1_conifer = tree.levels.len() >= 3 && {
+        let a = tree.levels[1].angle();
+        let len_ratio_max = {
+            let p = tree.levels[0].length();
+            let c = tree.levels[1].length();
+            let p_hi = p.min.max(p.max) + p.variance.abs();
+            let c_hi = c.min.max(c.max) + c.variance.abs();
+            if p_hi > 1e-4 { c_hi / p_hi } else { 0.0 }
+        };
+        // Some primary bough levels author 6007 directly
+        // from the vertical trunk axis (`0°..90..120°`, or long-bough `0..60°` where
+        // boughs exceed 2× trunk length). Exclude tiny low-trunk shrubs (`len <= 0.15`).
+        let trunk_len = tree.levels[0].length().max;
+        (trunk_len >= 0.16 && a.min >= -0.01 && a.max >= 85.0 && a.max <= 150.0)
+            || (len_ratio_max >= STUB_RATIO && a.min >= -0.01 && a.max <= 85.0 && a.at(0.0) > a.at(1.0) + 1.0)
+    };
+    (0..tree.levels.len())
+        .map(|i| {
+            if springs_from_stub(tree, i) {
+                return true;
+            }
+            if i == 1 && (lv1_conifer || fixed_primary) {
+                return true;
+            }
+            // Conifer Level 2 needle-bearing twigs (`0°..15°` on WhitePine/ScotchPine):
+            // author 6007 along the parent bough axis rather than 85°..90° perpendicular,
+            // preventing flat radial bristle paddles.
+            if i == 2 && lv1_conifer && i + 1 < tree.levels.len() {
+                let a = tree.levels[i].angle();
+                if a.min >= -0.01 && a.max <= 15.0 {
+                    return true;
+                }
+            }
+            false
+        })
+        .collect()
+}
+
 /// [`generate`] with the angle reading of each level given (`from_axis[i]`; missing
 /// entries read from the plane): for the measuring aids of `crate::probe`, which hold the
 /// readings fixed while they edit other parameters.
 pub fn generate_with(tree: &Tree, from_axis: &[bool]) -> Geometry {
+    grow_tree(tree, from_axis)
+}
+
+/// TES4 Oblivion SpeedTree 4.x generator (docs/spec-notes/speedtree.md).
+///
+/// Keeps FNV (`generate` / `generate_with`) 100% untouched on the original path, while
+/// delegating Oblivion trees to [`crate::tes4::generate_tes4_tree`].
+pub fn generate_tes4(tree: &Tree) -> Geometry {
+    crate::tes4::generate_tes4_tree(tree, None)
+}
+
+/// Return wood/leaf cards plus optional separate frond atlas triangles when enabled (`13007 != 0`).
+pub fn generate_tes4_with_fronds(tree: &Tree) -> (Geometry, Geometry) {
+    let mut blades = Geometry::default();
+    let wood = crate::tes4::generate_tes4_tree(tree, Some(&mut blades));
+    (wood, blades)
+}
+
+#[cfg(test)]
+fn strong_bend(tree: &Tree, crooked: bool) -> bool {
+    crooked
+        || tree.levels.get(1).is_some_and(|l| {
+            (l.curves[1].min >= 0.8
+                && l.curves[3].at(1.0) - l.curves[3].at(0.0) > 0.75
+                && l.curves[2].max < 0.4)
+                || (l.angle().variance.abs() >= 0.2 * l.angle().max.abs().max(45.0) && l.curves[1].min > 0.0)
+        })
+}
+
+/// [design] Historical calibration helper kept under `cfg(test)` for regression diagnostics.
+#[cfg(test)]
+fn crown_response(tree: &Tree, g: &Geometry, width: f32, top: f32) -> f32 {
+    let [stem, primary, ..] = tree.levels.as_slice() else {
+        return 1.0;
+    };
+    if width <= 1e-5 || top <= 1e-5 || g.leaves.is_empty() {
+        return 1.0;
+    }
+    let count = g.leaves.len() as f32;
+    let centre = scale(
+        g.leaves.iter().fold([0.0; 3], |p, l| add(p, l.position)),
+        count.recip(),
+    );
+    let high = g.leaves.iter().map(|l| l.position[2]).fold(1e-5, f32::max);
+    let skew = centre[0].hypot(centre[1]) / width;
+    let height = stem.length().max;
+    // A displaced crown needs more room around the supporting axis.
+    // Use only relative heights and lengths in normalized recipe units.
+    let profile = 0.30 * (top / width).ln() + skew - 0.60 * centre[2] / high;
+    let support = 3.0 * stem.radius().max - height * (0.28 + 0.52 * stem.first)
+        + 0.28 * stem.last
+        + 0.25 * primary.first;
+    let reach = 0.25 * primary.length().max - 0.82 * primary.length().variance.abs()
+        + 0.1 * primary.angle().min.to_radians().sin()
+        + 0.20 * (primary.curves[1].min - 0.5).clamp(0.0, 1.0);
+    let density = 0.06 * (0.25 + count / 2000.0).ln();
+    let secondary = tree.levels.get(2).map_or(0.0, |l| l.length().max.max(0.0));
+    // Near-horizontal boughs carry a second tier beyond the main fork.
+    let expansion = if primary.angle().max >= 85.0 {
+        ((secondary - 0.05) * 3.5).clamp(0.0, 0.25)
+    } else {
+        0.0
+    };
+    // For stems much shorter than their forks, use the measured
+    // envelope instead of extrapolating the main-stem relationship.
+    let correction = if height < 0.1 && primary.angle().variance.abs() >= 10.0 && tree.levels.len() > 3 {
+        let target = if stem.last < 0.08 {
+            1.06 + 2.4 * secondary
+        } else {
+            1.0
+        };
+        (top / width / target).ln()
+    } else {
+        profile + support + reach + density + expansion - 0.065
+    };
+    let tiers = if height < 0.2 && !tree.fronds.uvs.is_empty() && tree.levels.len() >= 4 {
+        0.25
+    } else {
+        0.0
+    };
+    let pitch = -0.30
+        * ((height - 0.5) * 4.0).clamp(0.0, 1.0)
+        * ((45.0 - primary.angle().max) / 20.0).clamp(0.0, 1.0)
+        * ((0.45 - primary.length().max) * 5.0).clamp(0.0, 1.0);
+    let damping = if tree.levels.len() > 4 {
+        0.15
+    } else if height < 0.2 && primary.angle().variance.abs() < 10.0 {
+        0.55
+    } else {
+        1.0
+    };
+    ((correction + tiers + pitch) * damping).exp().clamp(0.7, 1.85)
+}
+
+#[cfg(test)]
+fn frame_dimensions(g: &Geometry) -> (f32, f32, f32) {
+    let mut lo = [f32::MAX; 2];
+    let mut hi = [f32::MIN; 2];
+    let mut top = 0.0_f32;
+    for p in &g.positions {
+        for k in 0..2 {
+            lo[k] = lo[k].min(p[k]);
+            hi[k] = hi[k].max(p[k]);
+        }
+        top = top.max(p[2]);
+    }
+    let width = (hi[0] - lo[0]).max(hi[1] - lo[1]);
+    (width, 0.5 * ((hi[0] - lo[0]) + (hi[1] - lo[1])), top)
+}
+
+#[cfg(test)]
+fn card_limit(leaves: &[Leaf], extent: f32) -> f32 {
+    let mut area = 0.0;
+    let mut largest = f32::EPSILON;
+    for leaf in leaves {
+        let [w, h] = leaf.size;
+        area += w * h;
+        largest = largest.max(w).max(h);
+    }
+    let side = 0.35 * extent / largest;
+    if area > 0.0 {
+        side.min((320.0 * extent * extent / area).sqrt())
+    } else {
+        side
+    }
+}
+
+/// [design] Estimate overlap from total raw card area divided by a
+/// side rectangle of the scaffold. Convert area to linear scale once.
+#[cfg(test)]
+fn coverage_scale(tree: &Tree, coverage: f32) -> f32 {
+    let [stem, primary, ..] = tree.levels.as_slice() else {
+        return 1.0;
+    };
+    let depth = tree.levels.len();
+    let height = stem.length().max;
+    let reach = primary.length().max;
+    let angle = primary.angle().max;
+    let dispersed = primary.angle().variance.abs();
+    let adjust = |target: f32, low: f32, high: f32| (target / coverage.max(1e-5)).sqrt().clamp(low, high);
+    if depth == 3 && height < 0.2 {
+        return if dispersed > 0.0 {
+            0.8
+        } else if stem.first <= 0.0 {
+            0.9
+        } else {
+            1.0
+        };
+    }
+    if strong_bend(tree, false) {
+        // Crowded rising shoots have a smaller lateral envelope.
+        if stem.last > 0.5 {
+            return 1.0;
+        }
+        let max_scale = if height < 0.1 && stem.last < 0.08 {
+            1.32
+        } else {
+            1.1
+        };
+        return adjust(12.0, 0.55, max_scale);
+    }
+    if depth < 4 {
+        return 1.0;
+    }
+    if height < 0.2 {
+        if tree.levels[2].length().max >= reach && reach > 2.0 * height {
+            return adjust(28.0, 1.0, 1.8);
+        }
+        return if angle < 85.0 && reach >= 2.0 * height {
+            adjust(22.0, 0.65, 1.55)
+        } else {
+            adjust(20.0, 1.0, 1.55)
+        };
+    }
+    if angle >= 85.0 || stem.last <= 0.5 {
+        return 1.0;
+    }
+    if angle <= 20.0 && stem.first < 0.3 {
+        return adjust(46.0, 1.0, 1.45);
+    }
+    if stem.first >= 0.3 && reach <= 0.32 && angle <= 80.0 {
+        return adjust(6.0, 0.45, 1.0);
+    }
+    if stem.first < 0.3 {
+        return adjust(18.0, 0.65, 1.0);
+    }
+    1.0
+}
+
+/// [design] Fit the radial spread of the branch frame before the engine
+/// computes world scale. Measure both horizontal axes to avoid tuning to
+/// one camera. Keep wood, strip seams and billboard pivots coincident.
+#[cfg(test)]
+pub(super) fn fit_tes4_crown(g: &mut Geometry, blades: Option<&mut Geometry>, tree: &Tree) {
+    let (width, mean_width, top) = frame_dimensions(g);
+    if width <= 1e-5 || top <= 1e-5 {
+        return;
+    }
+    let aspect = top / width;
+    // [design] Dampen extreme aspect ratios and compensate sparse coverage.
+    let [stem, primary, ..] = tree.levels.as_slice() else {
+        return;
+    };
+    let unmapped = tree.leaf_uvs.is_empty() && !g.leaves.is_empty() && tree.fronds.uvs.is_empty();
+    let axial = primary.angle().max <= 20.0 && primary.length().max > stem.length().max * 0.5;
+    let stub = stem.length().max < 0.08 && primary.length().max > 2.0 * stem.length().max;
+    let density = g.leaves.len().max(1) as f32;
+    let spread = if strong_bend(tree, false) && !g.leaves.is_empty() {
+        (aspect / 1.35).clamp(0.45, 1.1)
+    } else if axial && !stub {
+        (aspect / 2.4).clamp(0.30, 0.85)
+    } else if g.leaves.is_empty() {
+        (aspect / 1.6).powf(0.35).clamp(1.0, 1.45)
+    } else if stem.length().max < 0.2 {
+        (aspect / 0.95).powf(0.55).clamp(0.45, 1.4)
+    } else {
+        (aspect / aspect.clamp(1.15, 2.25)).clamp(0.4, 1.55)
+    };
+    let long = stem.length().max > 0.35
+        && primary.length().max > stem.length().max * 0.55
+        && stem.first < 0.25
+        && primary.angle().max < 60.0;
+    let extra_spread = if stem.last > 0.5 && ((stem.length().max < 0.2 && tree.levels.len() == 3) || long) {
+        1.2
+    } else {
+        1.0
+    };
+    let radial = if density < 900.0 {
+        1.0
+    } else if density < 3500.0 {
+        0.9
+    } else if axial || primary.angle().max >= 85.0 {
+        1.0
+    } else {
+        0.95
+    };
+    let spread = spread * extra_spread * radial;
+    // [design] Limit the final correction to ten percent. Wide crowns
+    // tend toward a rounded envelope, upright ones toward a taller spire.
+    let fitted = aspect / spread;
+    let spread = if g.leaves.is_empty() {
+        spread
+    } else if stub && !strong_bend(tree, false) {
+        spread * (fitted / 0.8).clamp(0.9, 1.5)
+    } else {
+        let target = if fitted < 1.8 { 1.0 } else { 2.6 };
+        spread * (fitted / target).clamp(0.9, 1.1)
+    };
+    // [design] A very short stem supports a fan of primary stems.
+    // Allow extra reach when they dominate the vertical scaffold.
+    let fan = stem.length().max < 0.15
+        && !strong_bend(tree, false)
+        && (tree.levels.len() == 3
+            || (primary.length().max > 10.0 * stem.length().max && primary.length().max < 0.4));
+    let exposed = g.leaves.is_empty() && strong_bend(tree, false);
+    let compact = !fan && stem.length().max < 0.08 && !strong_bend(tree, false);
+    let spread = if fan || exposed {
+        spread * 1.25
+    } else if compact {
+        spread * 0.8
+    } else {
+        spread
+    };
+
+    let spread = if unmapped && primary.angle().max <= 90.0 {
+        1.0
+    } else if strong_bend(tree, false) && stem.length().max > 0.2 && stem.last <= 0.5 {
+        spread * (top / (1.95 * mean_width * spread)).clamp(0.75, 1.22)
+    } else {
+        spread * crown_response(tree, g, mean_width * spread, top)
+    };
+    // [design] Size cards once. Extra branch reach must not compound
+    // with overlap or inflate the extents used to scale the entire model.
+    let mut card: f32 = if primary.angle().max >= 85.0 && density > 3500.0 {
+        0.48
+    } else if tree.levels.len() > 3 {
+        0.65
+    } else {
+        1.0
+    };
+    // Reduce overlap along long, shallow primary forks.
+    let crowding = ((stem.length().max - 0.55) * 5.0).clamp(0.0, 1.0)
+        * ((45.0 - primary.angle().max) / 20.0).clamp(0.0, 1.0);
+    card *= 1.0 - 0.52 * crowding;
+    // A compact leaf row on an open tier may use the full authored span.
+    if primary.angle().max > 90.0 && tree.levels.get(2).is_some_and(|l| l.length().max > 0.07) {
+        card = card.max(0.8);
+    }
+    let short_fork = stem.length().max < 0.1 && primary.angle().variance.abs() >= 10.0;
+    let basal = tree.levels.len() == 3
+        && stem.length().max < 0.2
+        && primary.angle().variance == 0.0
+        && stem.first <= 0.0;
+    let long = primary.length().max > 2.0 * stem.length().max;
+    // [design] Compensate for the narrower upper section on low fans.
+    let spread = if basal || (short_fork && stem.last >= 0.3 && long) {
+        spread * 1.13
+    } else {
+        spread
+    };
+    let spread = if short_fork {
+        if stem.last < 0.08 || !long {
+            spread * 0.8
+        } else if stem.last <= 0.5 && tree.levels.len() >= 4 {
+            spread * (1.55 - 1.4 * stem.last).clamp(0.90, 1.4)
+        } else {
+            spread
+        }
+    } else if strong_bend(tree, false) && !g.leaves.is_empty() && stem.last <= 0.5 {
+        spread * 1.06
+    } else {
+        spread
+    };
+    let extent = top.max(width * spread);
+    let area = g.leaves.iter().map(|l| l.size[0] * l.size[1]).sum::<f32>();
+    let coverage = area * card * card / (top * width * spread).max(1e-6);
+    card = (card * coverage_scale(tree, coverage)).min(card_limit(&g.leaves, extent));
+    for leaf in &mut g.leaves {
+        leaf.position[0] *= spread;
+        leaf.position[1] *= spread;
+        leaf.size = leaf.size.map(|s| s * card);
+    }
+    for mesh in std::iter::once(g).chain(blades) {
+        for (p, n) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
+            p[0] *= spread;
+            p[1] *= spread;
+            *n = norm([n[0], n[1], n[2] * spread]);
+        }
+    }
+}
+
+/// [design] Use fuller sprays in the core and smaller cards near
+/// exposed tips. Transform normals by the inverse transpose of the
+/// height-dependent radial scale so bark and blade lighting follow it.
+#[cfg(test)]
+fn taper_crown(g: &mut Geometry, blades: Option<&mut Geometry>, taper: f32, gain: f32, upturn: f32) {
+    shape_crown(g, blades, taper, 0.0, Some(gain), upturn);
+}
+
+#[cfg(test)]
+fn shape_crown(
+    g: &mut Geometry,
+    blades: Option<&mut Geometry>,
+    taper: f32,
+    shoulder: f32,
+    gain: Option<f32>,
+    upturn: f32,
+) {
+    let [lo, hi] = g.crown;
+    let height = (hi - lo).max(1e-5);
+    let width = |z: f32| {
+        let t = ((z - lo) / height).clamp(0.0, 1.0);
+        1.0 + taper * (t - 0.5) + shoulder * (4.0 * t * (1.0 - t) - 0.5)
+    };
+    let radius = |p: V| p[0].hypot(p[1]);
+    let reach = if gain.is_some() {
+        g.leaves.iter().map(|l| radius(l.position)).fold(1e-5, f32::max)
+    } else {
+        1.0
+    };
+    let lift = |p: V| upturn * radius(p) * (1.0 - ((p[2] - lo) / height).clamp(0.0, 1.0)).powi(2);
+    for leaf in &mut g.leaves {
+        if let Some(gain) = gain {
+            let r = radius(leaf.position) / reach;
+            let size = gain * (1.0 - 1.65 * (r - 0.4)).clamp(0.25, 2.0);
+            leaf.size = leaf.size.map(|s| s * size);
+        }
+        let w = width(leaf.position[2]);
+        leaf.position[2] += lift(leaf.position);
+        leaf.position[0] *= w;
+        leaf.position[1] *= w;
+    }
+    for mesh in std::iter::once(g).chain(blades) {
+        for (p, n) in mesh.positions.iter_mut().zip(&mut mesh.normals) {
+            let w = width(p[2]);
+            let slope = if p[2] > lo && p[2] < hi {
+                (taper + 4.0 * shoulder * (1.0 - 2.0 * (p[2] - lo) / height)) / height
+            } else {
+                0.0
+            };
+            let falloff = 1.0 - ((p[2] - lo) / height).clamp(0.0, 1.0);
+            let radial = upturn * falloff.powi(2) / radius(*p).max(1e-6);
+            let dz = if p[2] > lo && p[2] < hi {
+                -2.0 * upturn * radius(*p) * falloff / height
+            } else {
+                0.0
+            };
+            let det = w * (1.0 + dz) - slope * radial * (p[0] * p[0] + p[1] * p[1]);
+            let nz = w * n[2] - slope * (p[0] * n[0] + p[1] * n[1]);
+            *n = norm([
+                (det * n[0] - radial * p[0] * nz) / w,
+                (det * n[1] - radial * p[1] * nz) / w,
+                nz,
+            ]);
+            p[2] += lift(*p);
+            p[0] *= w;
+            p[1] *= w;
+        }
+    }
+}
+
+/// New Vegas tree generator: preserves exact FNV seed stream and geometry.
+fn grow_tree(tree: &Tree, from_axis: &[bool]) -> Geometry {
     let mut g = Geometry::default();
     let mut rng = Rng::new(tree.seed);
-    let trunk = &tree.levels[0];
+    let Some(trunk) = tree.levels.first() else {
+        return g;
+    };
     let length = trunk.length().sample(0.0, rng.f()).max(1e-4);
     let radius = trunk.radius().sample(0.0, rng.f()).max(0.0);
     let mut budget = Budget { branches: MAX_BRANCHES };
-    let at = Branch { li: 0, base: [0.0, 0.0, 0.0], dir: [0.0, 0.0, 1.0], length, radius };
+    let at = Branch {
+        li: 0,
+        base: [0.0, 0.0, 0.0],
+        dir: [0.0, 0.0, 1.0],
+        length,
+        radius,
+    };
     grow(tree, from_axis, at, &mut rng, &mut g, &mut budget);
     light_leaves(&mut g.leaves);
     let zs = || g.leaves.iter().map(|l| l.position[2]);
@@ -110,7 +574,7 @@ pub fn generate_with(tree: &Tree, from_axis: &[bool]) -> Geometry {
 }
 
 /// Guard against runaway counts from odd parameters.
-const MAX_CHILDREN: f32 = 4096.0;
+pub(crate) const MAX_CHILDREN: f32 = 4096.0;
 
 /// Limits on the whole tree, so a broken file's frequencies (4096 children a level,
 /// level after level) cannot grow it without end: past them the tree stops growing
@@ -176,7 +640,8 @@ fn grow(tree: &Tree, from_axis: &[bool], b: Branch, rng: &mut Rng, g: &mut Geome
     let n = (lv.frequency.max(0.0) * length + rng.f()).floor().min(MAX_CHILDREN) as usize;
     let mut azimuth = rng.f() * std::f32::consts::TAU;
     for k in 0..n {
-        let t = lv.first + (lv.last - lv.first) * ((k as f32 + rng.f()) / n as f32);
+        let frac = (k as f32 + rng.f()) / n as f32;
+        let t = lv.first + (lv.last - lv.first) * frac;
         let (at, along) = point_at(&pts, &dirs, t);
         if leafy {
             if tree.leaf_maps.is_empty() || g.leaves.len() >= MAX_LEAVES {
@@ -185,7 +650,14 @@ fn grow(tree: &Tree, from_axis: &[bool], b: Branch, rng: &mut Rng, g: &mut Geome
             let map = ((rng.f() * tree.leaf_maps.len() as f32) as usize).min(tree.leaf_maps.len() - 1);
             let m = &tree.leaf_maps[map];
             let s = 0.85 + 0.3 * rng.f();
-            g.leaves.push(Leaf { position: at, map, size: [m.size[0] * s, m.size[1] * s], pivot: m.pivot, normal: [0.0, 0.0, 1.0] });
+            g.leaves.push(Leaf {
+                position: at,
+                map,
+                size: [m.size[0] * s, m.size[1] * s],
+                pivot: m.pivot,
+                normal: [0.0, 0.0, 1.0],
+                wind_weight: 0.0,
+            });
             continue;
         }
         let clen = cl.length().sample(t, rng.f()).max(1e-4);
@@ -195,9 +667,6 @@ fn grow(tree: &Tree, from_axis: &[bool], b: Branch, rng: &mut Rng, g: &mut Geome
         // [hypothesis: WhiteOak01's level-1 range −10° to 60° only makes sense so]; from
         // the parent's axis for branches springing from a stub (`springs_from_stub`).
         let angle = if axis_reading {
-            // The spread taken as 1 − r: the same branches, up to rounding, as the curve
-            // mirrored about 90° under the plane reading (the probe rows measured in
-            // speedtree.md §7 before this reading).
             cl.angle().sample(t, 1.0 - rng.f()).to_radians()
         } else {
             std::f32::consts::FRAC_PI_2 - cl.angle().sample(t, rng.f()).to_radians()
@@ -390,8 +859,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn taper_keeps_blades_attached_and_concentrates_area_near_the_axis() {
+        let mut tree = Geometry {
+            positions: vec![[0.0, 0.0, 0.25], [0.3, 0.0, 0.25], [0.3, 0.0, 0.75]],
+            normals: vec![[1.0, 0.0, 0.0]; 3],
+            crown: [0.0, 1.0],
+            ..Geometry::default()
+        };
+        let mut blades = tree.clone();
+        tree.leaves = tree.positions.iter().map(|&position| Leaf {
+            position, map: 0, size: [0.1, 0.05], pivot: [0.5, 0.5], normal: [0.0, 0.0, 1.0], wind_weight: 0.0,
+        }).collect();
+        taper_crown(&mut tree, Some(&mut blades), -0.8, 1.5, 0.4);
+        assert_eq!(tree.positions, blades.positions);
+        assert_eq!(tree.normals, blades.normals);
+        for (i, leaf) in tree.leaves.iter().enumerate() {
+            assert_eq!(leaf.position, tree.positions[i]);
+            assert!((dot(tree.normals[i], tree.normals[i]) - 1.0).abs() < 1e-5);
+            assert_eq!(leaf.size[0], 2.0 * leaf.size[1]);
+        }
+        assert!(tree.leaves[0].size[0] > tree.leaves[1].size[0]);
+        assert!(tree.positions[1][0] > tree.positions[2][0]);
+        assert!(tree.positions[1][2] > 0.25);
+    }
+
+    #[test]
+    fn shoulder_keeps_blade_seams_and_leaf_origins_on_the_frame() {
+        let mut wood = Geometry {
+            positions: vec![[0.3, 0.0, 0.25], [0.3, 0.0, 0.5], [0.3, 0.0, 0.75]],
+            normals: vec![[1.0, 0.0, 0.0]; 3],
+            crown: [0.0, 1.0],
+            ..Geometry::default()
+        };
+        let mut blades = wood.clone();
+        for &position in &wood.positions {
+            wood.leaves.push(Leaf {
+                position, map: 0, size: [0.1, 0.08], pivot: [0.5, 0.5], normal: [0.0, 0.0, 1.0], wind_weight: 0.0,
+            });
+        }
+        shape_crown(&mut wood, Some(&mut blades), 0.0, 0.3, None, 0.0);
+        assert_eq!(wood.positions, blades.positions);
+        assert_eq!(wood.normals, blades.normals);
+        for (i, leaf) in wood.leaves.iter().enumerate() {
+            assert_eq!(leaf.position, wood.positions[i]);
+            assert_eq!(leaf.size, [0.1, 0.08]);
+        }
+        assert!(wood.positions[1][0] > wood.positions[0][0]);
+        assert!(wood.normals[0][2] < 0.0 && wood.normals[2][2] > 0.0);
+    }
+
+    #[test]
     fn canopy_normals_point_up_and_out_from_the_lowered_core() {
-        let leaf = |p: [f32; 3]| Leaf { position: p, map: 0, size: [1.0, 1.0], pivot: [0.5, 0.5], normal: [0.0; 3] };
+        let leaf = |p: [f32; 3]| Leaf {
+            position: p, map: 0, size: [1.0, 1.0], pivot: [0.5, 0.5], normal: [0.0; 3], wind_weight: 0.0,
+        };
         let mut leaves = vec![leaf([-10.0, 0.0, 0.0]), leaf([10.0, 0.0, 0.0]), leaf([0.0, 0.0, 20.0]), leaf([0.0, 0.0, 0.0])];
         canopy_normals(&mut leaves);
         for l in &leaves {

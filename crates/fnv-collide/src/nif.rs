@@ -266,17 +266,18 @@ impl Walk<'_> {
         let i = r as usize;
         let ty = self.ty(i).to_string();
         self.types.push(ty.clone());
-        // Box, convex-vertices and triangle-mesh shapes store a `radius` beside their
-        // geometry [documented: nif.xml bhkConvexShape, bhkPackedNiTriStripsShape,
-        // bhkNiTriStripsShape]; a sphere's or capsule's radius is its geometry.
-        if matches!(ty.as_str(), "bhkBoxShape" | "bhkConvexVerticesShape" | "bhkPackedNiTriStripsShape" | "bhkNiTriStripsShape") {
+        // Box, convex-vertices, convex-sweep and triangle-mesh shapes store a `radius`
+        // beside their geometry [documented: nif.xml bhkConvexShape, bhkConvexSweepShape,
+        // bhkPackedNiTriStripsShape, bhkNiTriStripsShape]; a sphere's or capsule's radius
+        // is its geometry.
+        if matches!(ty.as_str(), "bhkBoxShape" | "bhkConvexVerticesShape" | "bhkConvexSweepShape" | "bhkPackedNiTriStripsShape" | "bhkNiTriStripsShape") {
             if let Some(r) = s.float("radius").filter(|r| r.is_finite() && *r > 0.0) {
                 self.shell = self.shell.max(r);
             }
         }
         // Every sphere-rep shape stores one material [documented: nif.xml
         // bhkSphereRepShape]; triangle meshes carry theirs per triangle.
-        if matches!(ty.as_str(), "bhkBoxShape" | "bhkSphereShape" | "bhkCapsuleShape" | "bhkMultiSphereShape" | "bhkConvexVerticesShape") && self.convex_material.is_none() {
+        if matches!(ty.as_str(), "bhkBoxShape" | "bhkSphereShape" | "bhkCapsuleShape" | "bhkMultiSphereShape" | "bhkConvexVerticesShape" | "bhkConvexSweepShape") && self.convex_material.is_none() {
             self.convex_material = Some(material(s));
         }
         match ty.as_str() {
@@ -319,6 +320,17 @@ impl Walk<'_> {
                 let child = self.shape(s.block_ref("shape")?)?;
                 let child = if (scale - 1.0).abs() > 1e-6 { child.scaled(scale) } else { child };
                 Some(Shape::Compound { children: vec![(iso, child)] })
+            }
+            "bhkConvexSweepShape" => {
+                if let Some(r) = s.float("radius").filter(|r| !(r.is_finite() && *r > 0.0)) {
+                    self.problems.push(format!("invalid bhkConvexSweepShape radius {r} in block {i}"));
+                    return None;
+                }
+                let Some(child) = s.block_ref("shape").filter(|&c| c >= 0) else {
+                    self.problems.push(format!("bhkConvexSweepShape block {i} has missing or null shape ref"));
+                    return None;
+                };
+                self.shape(child)
             }
             "bhkMoppBvTreeShape" => self.shape(s.block_ref("shape")?),
             "bhkPackedNiTriStripsShape" => self.packed(s),
@@ -419,11 +431,32 @@ impl Walk<'_> {
     }
 }
 
+/// Root node rotation to preserve on TES4 Oblivion NIFs (`version <= 20.0.0.5`) whose
+/// root `NiNode` stores a non-identity rotation (e.g. `ICBasementCorner01.nif`,
+/// `ICBasement1Way.nif`, `ICDomeStairs01.nif`). Matches `oblivion_nif::root_rotation_for_shapes`
+/// so collision and rendered geometry stay aligned, while leaving FNV/TTW (`20.2.0.7`) unchanged.
+fn tes4_root_rotation(file: &NifFile, root_obj: &SceneObject) -> Option<Similarity> {
+    if file.header.version > fnv_nif::header::V20_0_0_5 {
+        return None;
+    }
+    let r = root_obj.transform.rotation;
+    let id = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
+    let max_err = r.iter().zip(id).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
+    if max_err <= 1e-3 || !r.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    Some(Similarity { iso: Iso { translation: [0.0; 3], rotation: r }, scale: 1.0 })
+}
+
 /// Transforms of every scene node and shape in `objs` into the mesh root's frame (the
-/// root's own transform excluded).
+/// root's own transform excluded, except TES4 root rotations baked by the renderer).
 fn node_to_root(file: &NifFile, objs: &[SceneObject]) -> HashMap<usize, Similarity> {
     let root = file.footer.roots.first().copied();
     let by_block: HashMap<usize, usize> = objs.iter().enumerate().map(|(k, o)| (o.block, k)).collect();
+    let root_rot = root
+        .and_then(|r| usize::try_from(r).ok())
+        .and_then(|b| by_block.get(&b).copied())
+        .and_then(|k| tes4_root_rotation(file, &objs[k]));
     let mut to_root: HashMap<usize, Similarity> = HashMap::new();
     for o in objs {
         let mut chain = vec![o.block];
@@ -438,9 +471,16 @@ fn node_to_root(file: &NifFile, objs: &[SceneObject]) -> HashMap<usize, Similari
         let mut acc = Similarity::IDENTITY;
         // The mesh root (the footer's first root) contributes nothing: a placed reference's
         // transform replaces the root's own transform [observed: docs/spec-notes/world.md
-        // §4], so collision lives in the root's frame, like the drawn geometry. Objects
-        // not below it compose their whole chain.
-        let skip = usize::from(chain.last().is_some_and(|&top| Some(top as i32) == root));
+        // §4], so collision lives in the root's frame, like the drawn geometry. On TES4
+        // NIFs (`<= 20.0.0.5`) with a rotated root node, apply its rotation so collision
+        // matches `oblivion_nif::root_rotation_for_shapes`.
+        let under_root = chain.last().is_some_and(|&top| Some(top as i32) == root);
+        if under_root {
+            if let Some(rr) = root_rot {
+                acc = rr;
+            }
+        }
+        let skip = usize::from(under_root);
         for b in chain.iter().rev().skip(skip) {
             if let Some(&k) = by_block.get(b) {
                 acc = acc.compose(&Similarity::from_local(&objs[k].transform));
@@ -547,7 +587,7 @@ fn extract_with(file: &NifFile, dec: &Decoded, render: bool) -> Extracted {
             node_to_root: to_root.get(&i).copied().unwrap_or(Similarity::IDENTITY),
             body_block: body_ref as usize,
             body_type,
-            layer: body.strukt("havok_filter").and_then(|f| f.int("layer")),
+            layer: body.strukt("havok_filter").and_then(|f| f.int("layer")).map(|id| oblivion_layers::canonical(file.header.version, file.header.bs_version(), id)),
             motion_system: info.and_then(|s| s.int("motion_system")),
             quality_type: info.and_then(|s| s.int("quality_type")),
             mass: info.and_then(|s| s.float("mass")),
@@ -584,7 +624,11 @@ impl NodeTree {
             .iter()
             .filter(|o| o.is_node)
             .map(|o| {
-                let local = if Some(o.block as i32) == root { Similarity::IDENTITY } else { Similarity::from_local(&o.transform) };
+                let local = if Some(o.block as i32) == root {
+                    tes4_root_rotation(file, o).unwrap_or(Similarity::IDENTITY)
+                } else {
+                    Similarity::from_local(&o.transform)
+                };
                 (o.block, (o.parent, local))
             })
             .collect();
@@ -1042,4 +1086,186 @@ mod tests {
         b.add([-1.0, 2.0, 5.0]);
         assert_eq!((b.extent(), b.center()), ([2.0, 4.0, 2.0], [0.0, 0.0, 4.0]));
     }
+
+    #[test]
+    fn oblivion_10_0_1_0_rigid_body_extracts_nonzero_collision_layer() {
+        let schema_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/nif");
+        let schema = fnv_nif::Schema::load_dir(&schema_dir).unwrap();
+        let build = |layer: u32, motion: u8| {
+            let mut out = Vec::new();
+            let u8_ = |b: &mut Vec<u8>, v: u8| b.push(v);
+            let u16_ = |b: &mut Vec<u8>, v: u16| b.extend_from_slice(&v.to_le_bytes());
+            let u32_ = |b: &mut Vec<u8>, v: u32| b.extend_from_slice(&v.to_le_bytes());
+            let i32_ = |b: &mut Vec<u8>, v: i32| b.extend_from_slice(&v.to_le_bytes());
+            let f32_ = |b: &mut Vec<u8>, v: f32| b.extend_from_slice(&v.to_le_bytes());
+            let sized = |b: &mut Vec<u8>, s: &str| {
+                u32_(b, s.len() as u32);
+                b.extend_from_slice(s.as_bytes());
+            };
+
+            out.extend_from_slice(b"NetImmerse File Format, Version 10.0.1.0\n");
+            u32_(&mut out, 0x0A00_0100);
+            u32_(&mut out, 4); // NiNode, bhkBoxShape, bhkRigidBodyT, bhkCollisionObject
+            u16_(&mut out, 4);
+            for t in ["NiNode", "bhkBoxShape", "bhkRigidBodyT", "bhkCollisionObject"] {
+                sized(&mut out, t);
+            }
+            for i in 0..4u16 {
+                u16_(&mut out, i);
+            }
+            u32_(&mut out, 0); // num_groups
+
+            // Block 0: NiNode (with legacy_group)
+            u32_(&mut out, 0); // legacy_group
+            sized(&mut out, "Root");
+            u32_(&mut out, 0); // num_extra_data
+            i32_(&mut out, -1); // controller
+            u16_(&mut out, 0); // flags (bs_version == 0 <= 26)
+            for _ in 0..3 { f32_(&mut out, 0.0); } // translation
+            for v in [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0] { f32_(&mut out, v); } // rotation
+            f32_(&mut out, 1.0); // scale
+            u32_(&mut out, 0); // num_properties
+            i32_(&mut out, 3); // collision_object -> block 3
+            u32_(&mut out, 0); // num_children
+            u32_(&mut out, 0); // num_effects
+
+            // Block 1: bhkBoxShape (no NiObject.legacy_group; bhkSphereRepShape.legacy_unused = 0)
+            u32_(&mut out, 0); // legacy_unused
+            u32_(&mut out, 5); // material
+            f32_(&mut out, 0.1); // radius
+            u32_(&mut out, 0); u32_(&mut out, 0); // unused_01
+            f32_(&mut out, 1.0); f32_(&mut out, 2.0); f32_(&mut out, 3.0); // dimensions
+            f32_(&mut out, 0.0); // unused_float
+
+            // Block 2: bhkRigidBodyT (212 bytes)
+            let rb_start = out.len();
+            i32_(&mut out, 1); // shape -> block 1
+            u32_(&mut out, 0); // bhkWorldObject.legacy_unused
+            u32_(&mut out, layer); // havok_filter (+0x008)
+            u32_(&mut out, 0); u32_(&mut out, 0); u32_(&mut out, 0); // property
+            u32_(&mut out, 0); u32_(&mut out, 0x8000_0000); // legacy_pad_1
+            u8_(&mut out, 1); u8_(&mut out, 0); u16_(&mut out, 0xFFFF);
+            u32_(&mut out, 0); // unused_04
+            for _ in 0..4 { f32_(&mut out, 0.0); } // translation
+            for v in [0.0, 0.0, 0.0, 1.0] { f32_(&mut out, v); } // rotation
+            for _ in 0..8 { f32_(&mut out, 0.0); } // lin_vel + ang_vel
+            for _ in 0..12 { f32_(&mut out, 0.0); } // inertia_tensor
+            for _ in 0..4 { f32_(&mut out, 0.0); } // center
+            for v in [2.0, 0.1, 0.05, 0.3, 0.3] { f32_(&mut out, v); }
+            u8_(&mut out, motion); u8_(&mut out, 2); u8_(&mut out, 0); u8_(&mut out, 0);
+            u32_(&mut out, 0); u32_(&mut out, 0); u32_(&mut out, 0); // unused_05
+            u32_(&mut out, 0); // num_constraints
+            u32_(&mut out, 0); // body_flags
+            assert_eq!(out.len() - rb_start, 212);
+
+            // Block 3: bhkCollisionObject (10 bytes; no legacy_group)
+            i32_(&mut out, 0); // target -> NiNode 0
+            u16_(&mut out, 1); // flags
+            i32_(&mut out, 2); // body -> block 2
+
+            u32_(&mut out, 1); // num_roots
+            i32_(&mut out, 0);
+            out
+        };
+
+        for (layer, motion) in [(4u32, 4u8), (1u32, 7u8), (19u32, 7u8)] {
+            let expected = oblivion_layers::canonical(0x0A00_0100, 0, i64::from(layer));
+            let bytes = build(layer, motion);
+            let file = NifFile::parse(&bytes, Some(&schema)).expect("parse 10.0.1.0 nif");
+            let dec = Decoded::new(&file, &bytes, &schema);
+            let ext = extract_collision(&file, &dec);
+            assert_eq!(ext.objects.len(), 1);
+            assert_eq!(ext.objects[0].layer, Some(expected));
+            assert_eq!(ext.objects[0].motion_system, Some(i64::from(motion)));
+        }
+    }
+
+    #[test]
+    fn bhk_convex_sweep_shape_preserves_child_shell_and_material_and_repeats_identically() {
+        let (raw, dec) = blocks(vec![
+            (
+                "bhkConvexSweepShape",
+                vec![
+                    ("shape", Value::Ref(1)),
+                    ("material", Value::Struct(Struct { fields: vec![("material".into(), Value::Int(7))] })),
+                    ("radius", Value::Float(0.25)),
+                ],
+            ),
+            (
+                "bhkBoxShape",
+                vec![
+                    ("material", Value::Struct(Struct { fields: vec![("material".into(), Value::Int(3))] })),
+                    ("radius", Value::Float(0.05)),
+                    ("dimensions", Value::FloatList { dim: 3, data: vec![1.0, 2.0, 3.0] }),
+                ],
+            ),
+        ]);
+        let mut w1 = walk(&raw, &dec);
+        let s1 = w1.shape(0).expect("sweep shape must delegate to inner box");
+        let mut w2 = walk(&raw, &dec);
+        let s2 = w2.shape(0).expect("repeat decode must succeed");
+        assert_eq!(s1, Shape::Box { half_extents: [1.0, 2.0, 3.0] });
+        assert_eq!(s1, s2);
+        assert!(w1.problems.is_empty(), "{:?}", w1.problems);
+        assert!(w2.problems.is_empty(), "{:?}", w2.problems);
+        assert_eq!(w1.shell, 0.25);
+        assert_eq!(w1.shell, w2.shell);
+        assert_eq!(w1.convex_material, Some(7));
+        assert_eq!(w1.convex_material, w2.convex_material);
+    }
+
+    #[test]
+    fn bhk_convex_sweep_shape_fails_closed_on_missing_null_cycle_depth_unsupported_and_bad_radius() {
+        // Missing shape field
+        let (raw, dec) = blocks(vec![("bhkConvexSweepShape", vec![("radius", Value::Float(0.1))])]);
+        let mut w = walk(&raw, &dec);
+        assert!(w.shape(0).is_none());
+        assert!(w.problems.iter().any(|p| p.contains("missing or null shape ref")), "{:?}", w.problems);
+
+        // Null shape ref (-1)
+        let (raw, dec) = blocks(vec![("bhkConvexSweepShape", vec![("shape", Value::Ref(-1)), ("radius", Value::Float(0.1))])]);
+        let mut w = walk(&raw, &dec);
+        assert!(w.shape(0).is_none());
+        assert!(w.problems.iter().any(|p| p.contains("missing or null shape ref")), "{:?}", w.problems);
+
+        // Self-referential cycle
+        let (raw, dec) = blocks(vec![("bhkConvexSweepShape", vec![("shape", Value::Ref(0)), ("radius", Value::Float(0.1))])]);
+        let mut w = walk(&raw, &dec);
+        assert!(w.shape(0).is_none());
+        assert!(w.problems.iter().any(|p| p.contains("contains itself")), "{:?}", w.problems);
+
+        // Unsupported inner child shape
+        let (raw, dec) = blocks(vec![
+            ("bhkConvexSweepShape", vec![("shape", Value::Ref(1)), ("radius", Value::Float(0.1))]),
+            ("bhkUnknownShape", vec![]),
+        ]);
+        let mut w = walk(&raw, &dec);
+        assert!(w.shape(0).is_none());
+        assert!(w.problems.iter().any(|p| p.contains("unsupported shape type bhkUnknownShape")), "{:?}", w.problems);
+
+        // Depth > 32
+        let mut chain: Vec<(&str, Vec<(&str, Value)>)> = (0..35)
+            .map(|i| ("bhkConvexSweepShape", vec![("shape", Value::Ref(i + 1)), ("radius", Value::Float(0.1))]))
+            .collect();
+        chain.push(("bhkSphereShape", vec![("radius", Value::Float(1.0))]));
+        let (raw, dec) = blocks(chain);
+        let mut w = walk(&raw, &dec);
+        assert!(w.shape(0).is_none());
+        assert!(w.problems.iter().any(|p| p.contains("deeper than 32")), "{:?}", w.problems);
+
+        // Non-finite and non-positive radii fail closed
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 0.0, -0.5] {
+            let (raw, dec) = blocks(vec![
+                ("bhkConvexSweepShape", vec![("shape", Value::Ref(1)), ("radius", Value::Float(bad))]),
+                ("bhkBoxShape", vec![("dimensions", Value::FloatList { dim: 3, data: vec![1.0, 1.0, 1.0] })]),
+            ]);
+            let mut w = walk(&raw, &dec);
+            assert!(w.shape(0).is_none(), "bad radius {bad} must fail closed");
+            assert!(w.problems.iter().any(|p| p.contains("invalid bhkConvexSweepShape radius")), "{:?}", w.problems);
+            assert_eq!(w.shell, 0.0, "bad radius {bad} must not pollute shell");
+        }
+    }
 }
+
+#[path = "oblivion_layers.rs"]
+pub mod oblivion_layers;

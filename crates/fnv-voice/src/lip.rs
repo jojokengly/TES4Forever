@@ -173,6 +173,34 @@ fn u32_at(b: &[u8], o: usize) -> u32 {
 
 impl Lip {
     pub fn parse(bytes: &[u8]) -> Result<Lip, LipError> {
+        // TES4 Oblivion ships 63 headerless RLE `.lip` files prefixed with a `0xFF` sentinel
+        // byte followed directly by the zero-RLE stream (either `[count, start, frames...]` or
+        // raw `CHANNELS * 4`-byte float frames).
+        if bytes.first() == Some(&0xFF) && bytes.len() > 1 {
+            let raw = unpack_at_most(&bytes[1..], MAX_UNPACKED)?;
+            let frame_bytes = CHANNELS * 4;
+            let (start_frame, payload) = if raw.len() >= 8 {
+                let count = u32_at(&raw, 0) as usize;
+                if count > 0 && 8 + count.saturating_mul(frame_bytes) == raw.len() {
+                    (u32_at(&raw, 4) as i32, &raw[8..])
+                } else {
+                    (0, raw.as_slice())
+                }
+            } else {
+                (0, raw.as_slice())
+            };
+            let frames = payload
+                .chunks_exact(frame_bytes)
+                .map(|f| {
+                    let mut v = [0.0f32; CHANNELS];
+                    for (c, x) in v.iter_mut().enumerate() {
+                        *x = Some(f32::from_bits(u32_at(f, c * 4))).filter(|v| v.is_finite()).unwrap_or(0.0);
+                    }
+                    v
+                })
+                .collect();
+            return Ok(Lip { version: 1, flag: 0, start_frame, frames });
+        }
         if bytes.len() < HEADER_BYTES {
             return Err(LipError::NoHeader { have: bytes.len() });
         }
@@ -492,5 +520,24 @@ mod tests {
         assert_eq!(l.sample(f64::NAN), None);
         assert_eq!(l.sample(f64::INFINITY), None);
         assert_eq!(l.sample(f64::NEG_INFINITY), None);
+    }
+
+    #[test]
+    fn parses_oblivion_0xff_headerless_rle_lip() {
+        let mut raw = Vec::new();
+        raw.extend(2u32.to_le_bytes()); // 2 frames
+        raw.extend(0i32.to_le_bytes()); // start_frame = 0
+        for val in [0.25f32, 0.75f32] {
+            for c in 0..CHANNELS {
+                let x = if c == 2 { val } else { 0.0f32 };
+                raw.extend(x.to_le_bytes());
+            }
+        }
+        let mut bytes = vec![0xFFu8];
+        bytes.extend(pack(&raw));
+        let lip = Lip::parse(&bytes).expect("0xFF headerless Oblivion .lip should parse");
+        assert_eq!(lip.frames.len(), 2);
+        assert!((lip.frames[0][2] - 0.25).abs() < 1e-6);
+        assert!((lip.frames[1][2] - 0.75).abs() < 1e-6);
     }
 }

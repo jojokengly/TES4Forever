@@ -10,6 +10,7 @@ use serde::Serialize;
 pub enum SoundFormat {
     OggVorbis,
     Wav,
+    Mp3,
 }
 
 /// What the headers of a sound file say.
@@ -31,6 +32,8 @@ pub enum LengthError {
     NotVorbis,
     #[error("not a RIFF WAVE file")]
     NotWav,
+    #[error("not an MPEG Layer III audio stream")]
+    NotMp3,
     #[error("the file ends inside its {0}")]
     Truncated(&'static str),
     #[error("no {0}")]
@@ -175,11 +178,139 @@ pub fn wav_info(bytes: &[u8]) -> Result<SoundInfo, LengthError> {
     Ok(SoundInfo { format: SoundFormat::Wav, channels, sample_rate, samples, seconds })
 }
 
-/// Length of a sound by what the file starts with (`OggS` or `RIFF`).
+/// Parsed MPEG Layer III frame header.
+struct Mp3Frame {
+    version: u8,
+    channels: u16,
+    sample_rate: u32,
+    bitrate_kbps: u32,
+    frame_len: usize,
+    samples_per_frame: u64,
+}
+
+fn parse_mp3_frame_header(b: &[u8], at: usize) -> Option<Mp3Frame> {
+    let h = b.get(at..at + 4)?;
+    if h[0] != 0xFF || (h[1] & 0xE0) != 0xE0 {
+        return None;
+    }
+    let version = (h[1] >> 3) & 0x03; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
+    let layer = (h[1] >> 1) & 0x03; // 1 = Layer III
+    if version == 1 || layer != 1 {
+        return None;
+    }
+    let bitrate_idx = ((h[2] >> 4) & 0x0F) as usize;
+    let sr_idx = ((h[2] >> 2) & 0x03) as usize;
+    let padding = ((h[2] >> 1) & 0x01) as usize;
+    if bitrate_idx == 0 || bitrate_idx == 15 || sr_idx == 3 {
+        return None;
+    }
+    const SR_MPEG1: [u32; 3] = [44_100, 48_000, 32_000];
+    const SR_MPEG2: [u32; 3] = [22_050, 24_000, 16_000];
+    const SR_MPEG25: [u32; 3] = [11_025, 12_000, 8_000];
+    const BR_MPEG1_L3: [u32; 16] = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0];
+    const BR_MPEG2_L3: [u32; 16] = [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0];
+    let (sample_rate, bitrate_kbps, coeff, samples_per_frame) = match version {
+        3 => (SR_MPEG1[sr_idx], BR_MPEG1_L3[bitrate_idx], 144usize, 1152u64),
+        2 => (SR_MPEG2[sr_idx], BR_MPEG2_L3[bitrate_idx], 72usize, 576u64),
+        _ => (SR_MPEG25[sr_idx], BR_MPEG2_L3[bitrate_idx], 72usize, 576u64),
+    };
+    let frame_len = (coeff * (bitrate_kbps as usize) * 1000) / (sample_rate as usize) + padding;
+    if frame_len < 4 {
+        return None;
+    }
+    let channels = if ((h[3] >> 6) & 0x03) == 3 { 1 } else { 2 };
+    Some(Mp3Frame { version, channels, sample_rate, bitrate_kbps, frame_len, samples_per_frame })
+}
+
+fn u32be(b: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(b.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn skip_id3v2(bytes: &[u8]) -> usize {
+    let mut at = 0usize;
+    while bytes.get(at..at + 3) == Some(b"ID3") && at + 10 <= bytes.len() {
+        let s = &bytes[at + 6..at + 10];
+        if s.iter().any(|&x| x & 0x80 != 0) {
+            break;
+        }
+        let size = ((s[0] as usize) << 21) | ((s[1] as usize) << 14) | ((s[2] as usize) << 7) | (s[3] as usize);
+        let footer = if bytes[at + 5] & 0x10 != 0 { 10 } else { 0 };
+        let next = at.saturating_add(10).saturating_add(size).saturating_add(footer);
+        if next <= at || next > bytes.len() {
+            return bytes.len();
+        }
+        at = next;
+    }
+    at
+}
+
+/// Length of an MPEG Layer III (MP3) file from its headers: skips leading ID3v2 and
+/// trailing ID3v1 tags, uses a VBR `Xing`/`Info`/`VBRI` frame count when present, and
+/// otherwise estimates duration from the audio byte length and first frame's CBR bitrate.
+pub fn mp3_info(bytes: &[u8]) -> Result<SoundInfo, LengthError> {
+    let start = skip_id3v2(bytes);
+    if start >= bytes.len() {
+        return Err(LengthError::NotMp3);
+    }
+    let end = if bytes.len() >= start + 128 && bytes.get(bytes.len() - 128..bytes.len() - 125) == Some(b"TAG") {
+        bytes.len() - 128
+    } else {
+        bytes.len()
+    };
+    let search_end = end.min(start.saturating_add(65_536));
+    let mut found: Option<(usize, Mp3Frame)> = None;
+    let mut i = start;
+    while i + 4 <= search_end {
+        if let Some(f) = parse_mp3_frame_header(bytes, i) {
+            let next = i + f.frame_len;
+            if next + 4 <= end {
+                if let Some(f2) = parse_mp3_frame_header(bytes, next) {
+                    if f2.version == f.version && f2.sample_rate == f.sample_rate {
+                        found = Some((i, f));
+                        break;
+                    }
+                }
+            } else if i == start || next <= end {
+                found = Some((i, f));
+                break;
+            }
+        }
+        i += 1;
+    }
+    let (frame_start, frame) = found.ok_or(LengthError::NotMp3)?;
+    let side_info = match (frame.version, frame.channels) {
+        (3, 1) => 17,
+        (3, _) => 32,
+        (_, 1) => 9,
+        (_, _) => 17,
+    };
+    let xing_at = frame_start + 4 + side_info;
+    let vbr_frames = if matches!(bytes.get(xing_at..xing_at + 4), Some(b"Xing" | b"Info")) {
+        u32be(bytes, xing_at + 4).filter(|flags| flags & 0x01 != 0).and_then(|_| u32be(bytes, xing_at + 8))
+    } else if bytes.get(frame_start + 36..frame_start + 40) == Some(b"VBRI") {
+        u32be(bytes, frame_start + 36 + 14)
+    } else {
+        None
+    };
+    let (samples, seconds) = if let Some(n) = vbr_frames.filter(|&n| n > 0) {
+        let s = n as u64 * frame.samples_per_frame;
+        (s, s as f64 / frame.sample_rate as f64)
+    } else {
+        let audio_bytes = end.saturating_sub(frame_start) as f64;
+        let bytes_per_sec = frame.bitrate_kbps as f64 * 1000.0 / 8.0;
+        let sec = audio_bytes / bytes_per_sec;
+        ((sec * frame.sample_rate as f64).round() as u64, sec)
+    };
+    Ok(SoundInfo { format: SoundFormat::Mp3, channels: frame.channels, sample_rate: frame.sample_rate, samples, seconds })
+}
+
+/// Length of a sound by what the file starts with (`OggS`, `RIFF`, `ID3`, or an MPEG
+/// Layer III frame sync).
 pub fn sound_info(bytes: &[u8]) -> Result<SoundInfo, LengthError> {
     match bytes.get(0..4) {
         Some(b"OggS") => ogg_vorbis_info(bytes),
         Some(b"RIFF") => wav_info(bytes),
+        Some(h) if h.starts_with(b"ID3") || (h[0] == 0xFF && (h[1] & 0xE0) == 0xE0) => mp3_info(bytes),
         other => Err(LengthError::UnknownType(String::from_utf8_lossy(other.unwrap_or_default()).into_owned())),
     }
 }
@@ -298,7 +429,8 @@ mod tests {
         assert_eq!(ogg_vorbis_info(&ogg_page(2, 0, 1, 0, &vorbis_id(1, 0))), Err(LengthError::ZeroRate));
         // Headers only: no page says how many samples there are.
         assert!(matches!(ogg_vorbis_info(&ogg_page(2, 0, 1, 0, &vorbis_id(1, 44_100))), Err(LengthError::Missing(_))));
-        assert!(matches!(sound_info(b"ID3\x03 mp3"), Err(LengthError::UnknownType(_))));
+        assert!(matches!(sound_info(b"ID3\x03 mp3"), Err(LengthError::NotMp3)));
+        assert!(matches!(sound_info(b"FLAC"), Err(LengthError::UnknownType(_))));
         assert!(matches!(sound_info(b""), Err(LengthError::UnknownType(_))));
     }
 
@@ -391,5 +523,49 @@ mod tests {
         let mut garbage = b"OggS".to_vec();
         garbage.extend((0..4096u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8));
         assert!(sound_info(&garbage).is_err());
+    }
+
+    #[test]
+    fn mp3_cbr_id3v2_and_xing_vbr() {
+        // MPEG1 Layer III, 44.1 kHz, 64 kbps, mono: frame size = 144 * 64000 / 44100 = 208 bytes.
+        let hdr = [0xFF, 0xFB, 0x50, 0xC0];
+        let mut cbr = Vec::new();
+        // 10-byte ID3v2 header + 16-byte tag body.
+        cbr.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x10");
+        cbr.extend_from_slice(&[0u8; 16]);
+        for _ in 0..100 {
+            cbr.extend_from_slice(&hdr);
+            cbr.extend_from_slice(&[0u8; 204]);
+        }
+        let i = sound_info(&cbr).unwrap();
+        assert_eq!((i.format, i.channels, i.sample_rate), (SoundFormat::Mp3, 1, 44_100));
+        // 20,800 bytes / 8,000 B/s = 2.6 s
+        assert!((i.seconds - 2.6).abs() < 1e-6, "got {}", i.seconds);
+
+        // With a trailing ID3v1 TAG block, duration should stay 2.6 s.
+        let mut with_v1 = cbr.clone();
+        with_v1.extend_from_slice(b"TAG");
+        with_v1.extend_from_slice(&[0u8; 125]);
+        assert!((mp3_info(&with_v1).unwrap().seconds - 2.6).abs() < 1e-6);
+
+        // Xing VBR header at frame_start + 4 + 17 (MPEG1 mono) declaring 50 frames = 57,600 samples.
+        let mut vbr = Vec::new();
+        vbr.extend_from_slice(&hdr);
+        vbr.extend_from_slice(&[0u8; 17]);
+        vbr.extend_from_slice(b"Xing");
+        vbr.extend_from_slice(&1u32.to_be_bytes()); // frames flag
+        vbr.extend_from_slice(&50u32.to_be_bytes());
+        vbr.resize(208, 0);
+        vbr.extend_from_slice(&hdr);
+        vbr.resize(416, 0);
+        let iv = mp3_info(&vbr).unwrap();
+        assert_eq!(iv.samples, 50 * 1152);
+        assert!((iv.seconds - (57_600.0 / 44_100.0)).abs() < 1e-9);
+
+        // Truncated/garbage MP3 inputs never panic.
+        for n in 0..cbr.len().min(64) {
+            let _ = mp3_info(&cbr[..n]);
+        }
+        assert_eq!(mp3_info(b"\xFF\xFB\xFF\xFF"), Err(LengthError::NotMp3));
     }
 }

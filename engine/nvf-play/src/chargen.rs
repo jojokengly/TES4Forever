@@ -37,6 +37,313 @@ pub mod name;
 pub mod vigor;
 
 use fnv_extender::traits::*;
+
+#[cfg(test)]
+pub mod script_menus;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OblivionClassEntry {
+    pub form_id: Option<FormId>,
+    pub name: String,
+    pub icon: Option<String>,
+    pub specialization: fnv_game::oblivion_rpg::OblivionSpecialization,
+    pub favored_attributes: [fnv_game::oblivion_rpg::OblivionAttribute; 2],
+    pub major_skills: [fnv_game::oblivion_rpg::OblivionSkill; 7],
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OblivionRaceEntry {
+    pub description: String,
+    pub female_attributes: [u8; 8],
+    pub form_id: FormId,
+    pub name: String,
+    pub base_attributes: [u8; 8],
+    pub magicka_bonus: f32,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OblivionBirthsignEntry {
+    pub description: String,
+    pub icon: Option<String>,
+    pub form_id: FormId,
+    pub name: String,
+    pub magicka_bonus: f32,
+}
+
+/// 12 natural/Tamrielic hair color swatches (`[R, G, B]`) for Oblivion CharGen.
+pub const OBLIVION_HAIR_COLORS: [([u8; 3], &str); 12] = [
+    ([38, 28, 22], "Raven Black"),
+    ([82, 52, 34], "Dark Brown"),
+    ([132, 86, 48], "Chestnut"),
+    ([184, 146, 84], "Golden Blonde"),
+    ([218, 194, 134], "Flaxen"),
+    ([156, 62, 34], "Auburn"),
+    ([192, 82, 38], "Copper Red"),
+    ([144, 140, 134], "Ash Grey"),
+    ([226, 224, 218], "Silver White"),
+    ([64, 96, 58], "Moss Green"),
+    ([76, 64, 118], "Dusk Violet"),
+    ([54, 88, 118], "Deep Indigo"),
+];
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct OblivionChargenMenu {
+    pub player_name: String,
+    pub female: bool,
+    pub kind: fnv_game::oblivion_chargen::OblivionMenuKind,
+    pub races: Vec<OblivionRaceEntry>,
+    pub classes: Vec<OblivionClassEntry>,
+    pub birthsigns: Vec<OblivionBirthsignEntry>,
+    pub selected_race: usize,
+    pub selected_class: usize,
+    pub selected_birthsign: usize,
+    pub race_tab: u8,
+    pub editing_name: bool,
+    pub hair_idx: usize,
+    pub hair_color_idx: usize,
+    pub eye_idx: usize,
+    pub face_sliders: [f32; 6],
+    pub hair_options: Vec<(FormId, String)>,
+    pub eye_options: Vec<(FormId, String)>,
+    pub draft: Option<ClassDraft>,
+    pub custom_class: Option<fnv_game::oblivion_chargen::ClassSelection>,
+    pub last_error: Option<String>,
+}
+
+impl OblivionChargenMenu {
+    pub fn menu_code(&self) -> u16 {
+        use fnv_game::oblivion_chargen::OblivionMenuKind;
+        match self.kind {
+            OblivionMenuKind::RaceMenu => menus::RACE,
+            OblivionMenuKind::ClassMenu => menus::OBL_CLASS,
+            OblivionMenuKind::BirthsignMenu => menus::OBL_BIRTHSIGN,
+            _ => menus::RACE,
+        }
+    }
+
+    pub fn sync_catalogue(&mut self, creator: Option<&crate::creator::CreatorData>) {
+        let Some(race) = self.races.get(self.selected_race) else {
+            return;
+        };
+        let sex = usize::from(self.female);
+        if let Some(rc) = creator.and_then(|c| c.0.catalogue.race(race.form_id)) {
+            self.hair_options = rc.hairs[sex].iter().map(|h| (h.id, h.name.clone())).collect();
+            self.eye_options = rc.eyes[sex].iter().map(|e| (e.id, e.name.clone())).collect();
+        } else {
+            self.hair_options.clear();
+            self.eye_options.clear();
+        }
+        if !self.hair_options.is_empty() {
+            self.hair_idx %= self.hair_options.len();
+        } else {
+            self.hair_idx = 0;
+        }
+        if !self.eye_options.is_empty() {
+            self.eye_idx %= self.eye_options.len();
+        } else {
+            self.eye_idx = 0;
+        }
+    }
+
+    pub fn apply_live_appearance(
+        &mut self,
+        game: &mut Game<'_>,
+        creator: Option<&crate::creator::CreatorData>,
+    ) {
+        if self.kind != fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu {
+            return;
+        }
+        self.sync_catalogue(creator);
+        let Some(race) = self.races.get(self.selected_race).cloned() else {
+            return;
+        };
+        let sex = usize::from(self.female);
+        let hair = self
+            .hair_options
+            .get(self.hair_idx)
+            .map(|(id, _)| *id)
+            .or_else(|| {
+                creator
+                    .and_then(|c| c.0.catalogue.race(race.form_id))
+                    .and_then(|rc| rc.default_hair[sex])
+            });
+        let eyes = self.eye_options.get(self.eye_idx).map(|(id, _)| *id);
+        let hair_color = Some(
+            OBLIVION_HAIR_COLORS[self.hair_color_idx % OBLIVION_HAIR_COLORS.len()].0,
+        );
+        let base_fg = creator
+            .map(|c| {
+                fnv_actor::oblivion_facegen::default_oblivion_face_delta(
+                    &c.0.catalogue,
+                    race.form_id,
+                    self.female,
+                )
+            })
+            .unwrap_or_else(|| {
+                let empty = fnv_actor::creator::Catalogue::default();
+                fnv_actor::oblivion_facegen::default_oblivion_face_delta(
+                    &empty,
+                    race.form_id,
+                    self.female,
+                )
+            });
+        let mut fggs = vec![0.0_f32; 50];
+        let mut fgga = vec![0.0_f32; 30];
+        let mut fgts = vec![0.0_f32; 50];
+        for (dst, &src) in fggs.iter_mut().zip(base_fg.fggs.iter()) {
+            *dst = src as f32;
+        }
+        for (dst, &src) in fgga.iter_mut().zip(base_fg.fgga.iter()) {
+            *dst = src as f32;
+        }
+        for (dst, &src) in fgts.iter_mut().zip(base_fg.fgts.iter()) {
+            *dst = src as f32;
+        }
+        fgts[0] += self.face_sliders[0] * 1.4;
+        fgts[1] += self.face_sliders[1] * 1.4;
+        fggs[0] += self.face_sliders[0] * 0.9;
+        fggs[4] += self.face_sliders[2] * 1.6;
+        fggs[8] += self.face_sliders[3] * 1.6;
+        fggs[12] += self.face_sliders[4] * 1.6;
+        fggs[16] += self.face_sliders[5] * 1.6;
+
+        let look = fnv_game::chargen::Look {
+            race: race.form_id,
+            female: self.female,
+            hair,
+            hair_color,
+            eyes,
+            head_parts: Vec::new(),
+            fggs,
+            fgga,
+            fgts,
+        };
+        fnv_game::chargen::apply_look(game, look);
+        game.player.race = Some(race.form_id);
+        game.player.female = Some(self.female);
+        game.extra.entry(FormId::PLAYER_REF).or_default().race = Some(race.form_id);
+        let trimmed = self.player_name.trim();
+        if !trimmed.is_empty() {
+            game.player.name = Some(trimmed.to_string());
+        }
+    }
+
+    pub fn commit(&mut self, game: &mut Game<'_>) -> Result<bool, String> {
+        use fnv_game::oblivion_chargen::{
+            apply_birthsign_menu, apply_class_menu, apply_race_menu, ClassSelection, RaceSelection,
+        };
+        let res: Result<bool, String> = match self.kind {
+            fnv_game::oblivion_chargen::OblivionMenuKind::RaceMenu => {
+                let Some(race) = self.races.get(self.selected_race) else {
+                    return Err("no race selected".into());
+                };
+                apply_race_menu(
+                    game,
+                    RaceSelection {
+                        race: race.form_id,
+                        base_attributes: if self.female { race.female_attributes } else { race.base_attributes },
+                        magicka_bonus: race.magicka_bonus,
+                    },
+                )
+                .map_err(|e| e.to_string())?;
+                if self.female != game.actor_female(FormId::PLAYER_REF) {
+                    game.sex_change(FormId::PLAYER_REF, Some(self.female), false);
+                }
+                let trimmed = self.player_name.trim();
+                if !trimmed.is_empty() {
+                    game.player.name = Some(trimmed.to_string());
+                }
+                game.other.jip14.update_player_3d = true;
+                Ok(true)
+            }
+            fnv_game::oblivion_chargen::OblivionMenuKind::ClassMenu => {
+                let sel = if let Some(custom) = self.custom_class {
+                    custom
+                } else {
+                    let Some(cls) = self.classes.get(self.selected_class) else {
+                        return Err("no class selected".into());
+                    };
+                    if cls.form_id.is_none() {
+                        return Err(format!(
+                            "class '{}' could not be matched to a loaded CLAS record",
+                            cls.name
+                        ));
+                    }
+                    ClassSelection {
+                        class: cls.form_id,
+                        specialization: cls.specialization,
+                        favored_attributes: cls.favored_attributes,
+                        major_skills: cls.major_skills,
+                    }
+                };
+                apply_class_menu(game, sel).map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            fnv_game::oblivion_chargen::OblivionMenuKind::BirthsignMenu => {
+                let Some(sign) = self.birthsigns.get(self.selected_birthsign) else {
+                    return Err("no birthsign selected".into());
+                };
+                apply_birthsign_menu(game, sign.form_id, sign.magicka_bonus)
+                    .map_err(|e| e.to_string())?;
+                Ok(true)
+            }
+            _ => Ok(true),
+        };
+        if matches!(res, Ok(true)) {
+            self.close_script_menu(game);
+        }
+        self.last_error = res.as_ref().err().cloned();
+        res
+    }
+
+    fn close_script_menu(&self, game: &mut Game<'_>) {
+        if game.is_oblivion() && game.open_menu_code() == Some(self.menu_code()) {
+            game.close_menu();
+        }
+    }
+
+    pub fn cancel(&mut self, game: &mut Game<'_>) {
+        self.close_script_menu(game);
+        self.last_error = None;
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ClassDraft {
+    pub page: usize,
+    pub cursor: usize,
+    pub specialization: usize,
+    pub attributes: Vec<usize>,
+    pub skills: Vec<usize>,
+}
+
+impl ClassDraft {
+    pub fn options(&self) -> Vec<&'static str> {
+        use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill, OblivionSpecialization};
+        match self.page {
+            0 => OblivionSpecialization::ALL.map(|s| s.name()).to_vec(),
+            1 => OblivionAttribute::ALL.map(|a| a.name()).to_vec(),
+            _ => OblivionSkill::ALL.map(|s| s.name()).to_vec(),
+        }
+    }
+}
+
+#[derive(Component, Clone, Copy)]
+pub enum CardAction {
+    Accept,
+    Back,
+    Custom,
+    Gender,
+    Race(i32),
+    Choose(usize),
+    RaceTab(u8),
+    ToggleNameEdit,
+    Hair(i32),
+    HairColor(usize),
+    Eyes(i32),
+    FaceSlider(usize, i8),
+    Randomize,
+}
 use crate::pause::AidTime;
 use crate::script::ScriptState;
 use crate::sim::SimState;
@@ -85,15 +392,16 @@ pub fn finish(script: &mut ScriptState, sim: &mut SimState, code: u16, how: &str
 }
 
 /// Run `f` on the game with the simulation's world in it.
-pub(crate) fn with_game<R>(script: &mut ScriptState, sim: &mut SimState, f: impl FnOnce(&mut Game) -> R) -> Option<R> {
+pub fn with_game<R>(script: &mut ScriptState, sim: &mut SimState, f: impl FnOnce(&mut Game) -> R) -> Option<R> {
     let rt = script.rt.as_mut()?;
     Some(crate::script::with_world(rt, sim, |rt| f(&mut rt.game)))
 }
 
 /// The open menu drawn here.
-enum OpenMenu {
+pub enum OpenMenu {
     Name(NameMenu),
     List(ListMenu),
+    Oblivion(OblivionChargenMenu),
 }
 
 impl OpenMenu {
@@ -101,17 +409,18 @@ impl OpenMenu {
         match self {
             OpenMenu::Name(_) => menus::NAME,
             OpenMenu::List(m) => m.code,
+            OpenMenu::Oblivion(m) => m.menu_code(),
         }
     }
 }
 
 #[derive(Resource, Default)]
 pub struct ChargenMenus {
-    open: Option<OpenMenu>,
+    pub open: Option<OpenMenu>,
     /// Redraw on the next frame.
-    dirty: bool,
+    pub dirty: bool,
     /// Done was pressed; the runtime closes the menu after this frame's scripts.
-    answered: bool,
+    pub answered: bool,
     /// Counted up each time a menu opens, so nothing a drawing queued for one acts on the next.
     generation: u64,
     /// The game's count of character menu reopenings (`UiRequests::char_menu_reopens`) when
@@ -166,6 +475,7 @@ impl ChargenMenus {
                     match o {
                         OpenMenu::Name(m) => (Some(m.text.as_str()), None),
                         OpenMenu::List(m) => (None, Some((&m.sheet, m.selected, m.scroll))),
+                        OpenMenu::Oblivion(_) => (None, None),
                     },
                 ),
             )
@@ -218,7 +528,7 @@ fn tile_ops(m: &ListMenu, act: TileAct) -> Vec<(Op, &'static str)> {
 }
 
 #[derive(Component)]
-struct ChargenRoot;
+pub struct ChargenRoot;
 
 /// A change asked for by keys, the pointer or the test aid.
 #[derive(Debug, Clone, PartialEq)]
@@ -562,7 +872,7 @@ fn input(
                 }
             }
         }
-        None => {}
+        Some(OpenMenu::Oblivion(_)) | None => {}
     }
     // The pointer over a button draws its box.
     let st: &mut ChargenMenus = &mut st;
@@ -586,7 +896,7 @@ fn input(
                 }
             }
         }
-        None => {}
+        Some(OpenMenu::Oblivion(_)) | None => {}
     }
     for (op, how) in ops {
         if let Some(event) = apply(st, &mut script, &mut sim, op, how) {
@@ -771,6 +1081,7 @@ fn apply(st: &mut ChargenMenus, script: &mut ScriptState, sim: &mut SimState, op
             st.dirty |= *m != before;
             event
         }
+        OpenMenu::Oblivion(_) => None,
     }
 }
 
@@ -845,6 +1156,7 @@ fn draw_menus(
             Some(v) => View::List(v),
             None => return,
         },
+        Some(OpenMenu::Oblivion(_)) => return,
     };
     let bc = crate::interface::bc_supported(formats.as_deref());
     let st = st.into_inner();

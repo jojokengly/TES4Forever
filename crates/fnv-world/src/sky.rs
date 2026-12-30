@@ -144,6 +144,8 @@ pub struct Weather {
     pub classification: u8,
     /// DATA lightning colour (RGB bytes) [documented: xEdit].
     pub lightning_color: [u8; 3],
+    /// Loaded from a TES4 (Oblivion) plugin whose `WTHR` records omit `PNAM`.
+    pub is_oblivion: bool,
 }
 
 /// The kinds of a weather sound (WTHR SNAM type) [documented: xEdit wbWeatherSounds].
@@ -279,7 +281,8 @@ pub fn climate(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Climate> {
 pub fn weather(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Weather> {
     let (pi, r) = winner(lo, fid)?;
     let f = Fields::new(r, pi, schema).ok()?;
-    let mut w = Weather { form_id: fid, edid: f.string(b"EDID"), plugin: lo.plugins.get(pi).map(|p| p.name.clone()), ..Default::default() };
+    let is_oblivion = lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4);
+    let mut w = Weather { form_id: fid, edid: f.string(b"EDID"), plugin: lo.plugins.get(pi).map(|p| p.name.clone()), is_oblivion, ..Default::default() };
     let flat: Vec<[u8; 3]> =
         f.get(b"NAM0").and_then(|v| v.as_array().map(|a| a.iter().filter_map(byte_color).collect())).unwrap_or_default();
     // Ten colour types; 4 or 6 times each [observed: 160 or 240 bytes].
@@ -314,6 +317,10 @@ pub fn weather(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Weather> {
     if let Some(d) = f.get(b"DATA") {
         let b = |k: &str| num(&d, k).map_or(0, |v| v as u8);
         w.wind_speed = b("wind_speed");
+        if is_oblivion {
+            w.cloud_textures.swap(0, 1);
+            w.cloud_speeds = [b("cloud_lower_speed"), b("cloud_upper_speed"), 0, 0];
+        }
         w.trans_delta = Some(b("trans_delta"));
         w.sun_glare = Some(b("sun_glare"));
         w.precipitation_fade = (b("precipitation_begin_fade_in"), b("precipitation_end_fade_out"));
@@ -631,6 +638,21 @@ impl Weather {
         overrides: Option<&[[Option<[u8; 3]>; 6]; 4]>,
     ) -> [f32; 3] {
         let slot_ov = overrides.and_then(|o| o.get(layer));
+        let any_ov = slot_ov.is_some_and(|ov| ov.iter().any(Option::is_some));
+        if self.is_oblivion && self.cloud_colors.is_empty() && !any_ov {
+            if layer == 1 && self.colors.get(9).is_some_and(|v| !v.is_empty()) {
+                return blend_with(self.colors.get(9), None, c, hour);
+            }
+            // Oblivion WTHR records omit PNAM (0/37 in Oblivion.esm); fall back to
+            // NAM0[2] (CloudsLower in TES4) when present, else SkyLower or Horizon.
+            if let Some(clouds_lower) = self.colors.get(ColorType::Unused as usize).filter(|v| !v.is_empty()) {
+                return blend_with(Some(clouds_lower), None, c, hour);
+            }
+            if let Some(sky_lower) = self.colors.get(ColorType::SkyLower as usize).filter(|v| !v.is_empty()) {
+                return blend_with(Some(sky_lower), None, c, hour);
+            }
+            return self.color_with(c, ColorType::Horizon, hour, None);
+        }
         blend_with(self.cloud_colors.get(layer), slot_ov, c, hour)
     }
 
@@ -838,6 +860,7 @@ pub struct Water {
 pub fn water(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Water> {
     let (pi, r) = winner(lo, fid)?;
     let f = Fields::new(r, pi, schema).ok()?;
+    let is_oblivion = lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4);
     let mut w = Water {
         form_id: fid,
         edid: f.string(b"EDID"),
@@ -878,8 +901,158 @@ pub fn water(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<Water> {
                 amplitude: n(&format!("noise_layer{k}_amplitude")),
             };
         }
+    } else if is_oblivion {
+        if w.noise_texture.is_none() {
+            w.noise_texture = f
+                .string(b"TNAM")
+                .or_else(|| {
+                    f.raw(b"TNAM").map(|s| {
+                        let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+                        String::from_utf8_lossy(&s.data[..end]).into_owned()
+                    })
+                })
+                .filter(|s| !s.is_empty());
+        }
+        if let Some(raw) = f.raw(b"DATA") {
+            apply_tes4_water_data(&mut w, &raw.data);
+        }
     }
     Some(w)
+}
+
+fn read_f32_le(data: &[u8], off: usize) -> f32 {
+    let v = data
+        .get(off..off + 4)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .map(f32::from_le_bytes)
+        .unwrap_or(0.0);
+    if v.is_finite() { v } else { 0.0 }
+}
+
+fn read_rgb(data: &[u8], off: usize) -> [u8; 3] {
+    match data.get(off..off + 3) {
+        Some(s) => [s[0], s[1], s[2]],
+        None => [0, 0, 0],
+    }
+}
+
+/// Map TES4 `WATR` fresnel bias to NVForever's Schlick blend weight (`mix(1, schlick, w)`).
+/// In Oblivion, `DefaultWater` / `SEDefaultWater` store low values (0.15) that produce a
+/// strong angle-dependent falloff rather than an 85% flat mirror even looking straight down.
+fn tes4_fresnel_blend(fresnel: f32) -> f32 {
+    (1.0 - fresnel.clamp(0.0, 1.0)).clamp(0.55, 0.92)
+}
+
+/// Clamp TES4 above-water fog range so deeply negative exterior `fog_near` values
+/// (e.g. -8192 for `DefaultWater`, -1024 for `SEDefaultWater`) do not render the water
+/// surface nearly opaque right at the shoreline. Positive `fog_near < fog_far` ranges
+/// (e.g. small interior pools) are left untouched.
+fn tes4_above_fog(fog_near: f32, fog_far: f32) -> (f32, f32) {
+    let near = fog_near.max(-32.0);
+    let far = if fog_far > near { fog_far } else { near + 512.0 };
+    (near, far)
+}
+
+/// Populate `w` from a TES4 (Oblivion) `WATR` `DATA` subrecord (102, 86, 62, 42, or 2 bytes).
+/// Short 2-byte records only hold lava damage and leave colors at their defaults.
+fn apply_tes4_water_data(w: &mut Water, data: &[u8]) {
+    if data.len() < 42 {
+        return;
+    }
+    let wind_velocity = read_f32_le(data, 0);
+    let wind_direction = read_f32_le(data, 4);
+    let wave_amplitude = read_f32_le(data, 8);
+    let sun_power = read_f32_le(data, 16);
+    let reflectivity = read_f32_le(data, 20);
+    let fresnel = read_f32_le(data, 24);
+    w.sun_power = sun_power;
+    w.shininess = sun_power.max(1.0);
+    w.reflectivity = reflectivity.clamp(0.0, 1.0);
+    w.fresnel = if w.reflective { tes4_fresnel_blend(fresnel) } else { fresnel.clamp(0.0, 1.0) };
+
+    let (fog_near, fog_far, scroll_x, scroll_y) = if data.len() >= 56 {
+        let sx = read_f32_le(data, 28);
+        let sy = read_f32_le(data, 32);
+        let near = read_f32_le(data, 36);
+        let far = read_f32_le(data, 40);
+        w.shallow = read_rgb(data, 44);
+        w.deep = read_rgb(data, 48);
+        w.reflection = read_rgb(data, 52);
+        if data.len() >= 80 {
+            w.rain = RippleParams {
+                force: read_f32_le(data, 60),
+                velocity: read_f32_le(data, 64),
+                falloff: read_f32_le(data, 68),
+                dampner: read_f32_le(data, 72),
+                starting_size: read_f32_le(data, 76),
+            };
+        }
+        if data.len() >= 100 {
+            w.displacement = RippleParams {
+                force: read_f32_le(data, 80),
+                velocity: read_f32_le(data, 84),
+                falloff: read_f32_le(data, 88),
+                dampner: read_f32_le(data, 92),
+                starting_size: read_f32_le(data, 96),
+            };
+        }
+        (near, far, sx, sy)
+    } else {
+        // Legacy 42-byte layout (e.g. Blood, CamoranLava02): RGB colors at 28..40.
+        w.shallow = read_rgb(data, 28);
+        w.deep = read_rgb(data, 32);
+        w.reflection = read_rgb(data, 36);
+        (0.0, 256.0, 0.0, 0.0)
+    };
+    let opacity = f32::from(w.opacity) / 255.0;
+    let (above_near, above_far) = if w.reflective { tes4_above_fog(fog_near, fog_far) } else { (fog_near, fog_far) };
+    w.above_fog = [above_near, above_far, opacity];
+    w.under_fog = [fog_near.max(0.0), fog_far.max(1.0), 0.8];
+    if w.reflective && w.depth_falloff == [0.0, 0.0] {
+        // TES4 WATR omits edge depth falloff; fade shoreline smoothly over 3.5% of above_fog far
+        // (~36 game units at far = 1024) so shallow water blends into rock and sand without a seam.
+        w.depth_falloff = [0.0, 0.035];
+    }
+    if w.noise_texture.is_some() {
+        let speed = (scroll_x * scroll_x + scroll_y * scroll_y).sqrt() * 20.0;
+        let wind_speed = if speed > 0.0 { speed } else { (wind_velocity * 0.005).max(0.0) };
+        w.noise_normals_scale = wave_amplitude.clamp(0.0, 2.0);
+        w.noise_normals_uv_scale = 256.0;
+        w.noise_layers[0] = NoiseLayer {
+            wind_direction,
+            wind_speed,
+            uv_scale: 256.0,
+            amplitude: 0.5,
+        };
+    } else if w.reflective {
+        // Reflective TES4 WATR records (e.g. DefaultWater, SEDefaultWater) leave TNAM
+        // empty; scale the synthesized multi-octave noise into visible lake ripples (~2.2 deg
+        // RMS slope at wave_amplitude = 0.15) to break up flat half-resolution reflections
+        // without perturbing non-reflective lava planes.
+        let base_speed = (wind_velocity * 0.005).clamp(0.01, 0.06);
+        w.noise_normals_scale = (1.5 + wave_amplitude.clamp(0.0, 1.0) * 1.8).clamp(1.5, 3.3);
+        w.noise_normals_uv_scale = 384.0;
+        w.noise_layers = [
+            NoiseLayer {
+                wind_direction,
+                wind_speed: base_speed,
+                uv_scale: 384.0,
+                amplitude: 0.55,
+            },
+            NoiseLayer {
+                wind_direction: wind_direction + 47.0,
+                wind_speed: (base_speed * 1.15).clamp(0.01, 0.06),
+                uv_scale: 192.0,
+                amplitude: 0.40,
+            },
+            NoiseLayer {
+                wind_direction: wind_direction - 73.0,
+                wind_speed: (base_speed * 1.35).clamp(0.01, 0.06),
+                uv_scale: 88.0,
+                amplitude: 0.28,
+            },
+        ];
+    }
 }
 
 impl Water {
@@ -1228,5 +1401,165 @@ mod tests {
         assert_eq!(w.color_bytes_with(&c, ColorType::Fog, 12.0, None), [0.0, 0.0, 0.0]);
         assert_eq!(w.color_bytes_with(&c, ColorType::Fog, 12.0, Some(&ov)), [200.0, 100.0, 50.0]);
         assert!(w.cloud_color_with(&c, 1, 12.0, Some(&cloud_ov))[0] > 0.99);
+    }
+
+    #[test]
+    fn oblivion_weather_without_pnam_uses_clouds_lower_or_sky_lower() {
+        let c = Climate { sunrise: (6.0, 8.0), sunset: (18.0, 20.0), ..Default::default() };
+        let mut colors = vec![vec![[0, 0, 0]; 4]; COLOR_TYPES];
+        colors[ColorType::Unused as usize] = vec![[170, 215, 190]; 4];
+        colors[ColorType::SkyLower as usize] = vec![[169, 216, 202]; 4];
+        let mut w = Weather { colors, is_oblivion: true, ..Default::default() };
+        let col = w.cloud_color(&c, 0, 12.0);
+        assert!(col[0] > 0.3 && col[1] > 0.6 && col[2] > 0.4, "got {col:?}");
+        w.colors[9] = vec![[255, 0, 0]; 4];
+        assert_eq!(w.cloud_color(&c, 1, 12.0), [1.0, 0.0, 0.0]);
+        // FNV keeps exact [0.0; 3] when PNAM is absent.
+        w.is_oblivion = false;
+        assert_eq!(w.cloud_color(&c, 0, 12.0), [0.0, 0.0, 0.0]);
+        // Oblivion falls back to SkyLower when NAM0[2] is empty.
+        w.is_oblivion = true;
+        w.colors[ColorType::Unused as usize].clear();
+        let lower = w.cloud_color(&c, 0, 12.0);
+        assert!(lower[0] > 0.3 && lower[1] > 0.6 && lower[2] > 0.5, "got {lower:?}");
+    }
+
+    #[test]
+    fn tes4_water_data_decodes_all_oblivion_layouts() {
+        // 102-byte DefaultWater-style payload.
+        let mut d102 = [0u8; 102];
+        let wf = |buf: &mut [u8], off: usize, v: f32| buf[off..off + 4].copy_from_slice(&v.to_le_bytes());
+        wf(&mut d102, 0, 5.0);
+        wf(&mut d102, 4, 100.0);
+        wf(&mut d102, 8, 0.15);
+        wf(&mut d102, 16, 15.0);
+        wf(&mut d102, 20, 0.9);
+        wf(&mut d102, 24, 0.15);
+        wf(&mut d102, 28, 0.0011);
+        wf(&mut d102, 32, 0.0011);
+        wf(&mut d102, 36, -8192.0);
+        wf(&mut d102, 40, 1024.0);
+        d102[44..47].copy_from_slice(&[2, 21, 30]);
+        d102[48..51].copy_from_slice(&[32, 46, 53]);
+        d102[52..55].copy_from_slice(&[31, 68, 75]);
+        wf(&mut d102, 60, 1.5);
+        wf(&mut d102, 76, 3.0);
+        wf(&mut d102, 80, 2.5);
+        wf(&mut d102, 96, 4.0);
+
+        let mut w = Water { opacity: 100, reflective: true, ..Default::default() };
+        apply_tes4_water_data(&mut w, &d102);
+        assert_eq!(w.shallow, [2, 21, 30]);
+        assert_eq!(w.deep, [32, 46, 53]);
+        assert_eq!(w.reflection, [31, 68, 75]);
+        assert!((w.reflectivity - 0.9).abs() < 1e-6);
+        assert!((w.fresnel - 0.85).abs() < 1e-6);
+        assert!((w.shininess - 15.0).abs() < 1e-6);
+        assert_eq!(w.above_fog[0], -32.0);
+        assert_eq!(w.above_fog[1], 1024.0);
+        assert_eq!(w.under_fog[0], 0.0);
+        assert_eq!(w.under_fog[1], 1024.0);
+        assert_eq!(w.depth_falloff, [0.0, 0.035]);
+        assert!((w.edge_falloff().unwrap().1 - 35.84).abs() < 1e-3);
+        assert!((w.rain.force - 1.5).abs() < 1e-6);
+        assert!((w.rain.starting_size - 3.0).abs() < 1e-6);
+        assert!((w.displacement.force - 2.5).abs() < 1e-6);
+        assert!((w.displacement.starting_size - 4.0).abs() < 1e-6);
+        assert!((w.noise_normals_scale - 1.77).abs() < 1e-5);
+        assert!((w.noise_normals_uv_scale - 384.0).abs() < 1e-6);
+        assert!((w.noise_layers[0].wind_direction - 100.0).abs() < 1e-6);
+        assert!((w.noise_layers[1].wind_direction - 147.0).abs() < 1e-6);
+        assert!((w.noise_layers[2].wind_direction - 27.0).abs() < 1e-6);
+        assert!((w.noise_layers[0].uv_scale - 384.0).abs() < 1e-6);
+        assert!((w.noise_layers[1].uv_scale - 192.0).abs() < 1e-6);
+        assert!((w.noise_layers[2].uv_scale - 88.0).abs() < 1e-6);
+        assert!((w.noise_layers[0].amplitude - 0.55).abs() < 1e-6);
+        assert!((w.noise_layers[1].amplitude - 0.40).abs() < 1e-6);
+        assert!((w.noise_layers[2].amplitude - 0.28).abs() < 1e-6);
+        for layer in &w.noise_layers {
+            assert!((0.01..=0.06).contains(&layer.wind_speed));
+        }
+
+        // Reflective water with extreme wave amplitude clamps cleanly.
+        let mut d_hi = d102;
+        wf(&mut d_hi, 0, 500.0);
+        wf(&mut d_hi, 8, 5.0);
+        let mut w_hi = Water { opacity: 120, reflective: true, ..Default::default() };
+        apply_tes4_water_data(&mut w_hi, &d_hi);
+        assert!((w_hi.noise_normals_scale - 3.3).abs() < 1e-6);
+        for layer in &w_hi.noise_layers {
+            assert!((layer.wind_speed - 0.06).abs() < 1e-6);
+        }
+
+        // Non-reflective water with empty TNAM (e.g. lava plane) stays unperturbed with raw fields.
+        let mut w_lava = Water { opacity: 255, reflective: false, ..Default::default() };
+        apply_tes4_water_data(&mut w_lava, &d102);
+        assert!((w_lava.fresnel - 0.15).abs() < 1e-6);
+        assert_eq!(w_lava.above_fog[0], -8192.0);
+        assert_eq!(w_lava.depth_falloff, [0.0, 0.0]);
+        assert_eq!(w_lava.noise_normals_scale, 0.0);
+        assert_eq!(w_lava.noise_layers, [NoiseLayer::default(); 3]);
+
+        // 86-byte layout populates colors and rain ripple, leaves displacement default.
+        let mut w86 = Water { opacity: 100, noise_texture: Some("Water\\OblivionLava06.dds".into()), ..Default::default() };
+        apply_tes4_water_data(&mut w86, &d102[..86]);
+        assert_eq!(w86.deep, [32, 46, 53]);
+        assert!((w86.rain.force - 1.5).abs() < 1e-6);
+        assert_eq!(w86.displacement.force, 0.0);
+        assert!((w86.noise_normals_scale - 0.15).abs() < 1e-6);
+        assert!(w86.noise_layers[0].wind_speed > 0.0);
+
+        // 62-byte layout populates colors without ripples.
+        let mut w62 = Water::default();
+        apply_tes4_water_data(&mut w62, &d102[..62]);
+        assert_eq!(w62.shallow, [2, 21, 30]);
+        assert_eq!(w62.rain.force, 0.0);
+
+        // 42-byte legacy layout (Blood): colors at 28..40.
+        let mut d42 = [0u8; 42];
+        wf(&mut d42, 16, 0.0);
+        wf(&mut d42, 20, 0.0);
+        wf(&mut d42, 24, 0.025);
+        d42[28..31].copy_from_slice(&[60, 0, 0]);
+        d42[32..35].copy_from_slice(&[150, 0, 0]);
+        d42[36..39].copy_from_slice(&[255, 102, 102]);
+        let mut w42 = Water::default();
+        apply_tes4_water_data(&mut w42, &d42);
+        assert_eq!(w42.shallow, [60, 0, 0]);
+        assert_eq!(w42.deep, [150, 0, 0]);
+        assert_eq!(w42.reflection, [255, 102, 102]);
+        assert_eq!(w42.shininess, 1.0);
+
+        // 2-byte layout leaves defaults intact.
+        let mut w2 = Water::default();
+        apply_tes4_water_data(&mut w2, &[50, 0]);
+        assert_eq!(w2, Water::default());
+
+        // Non-finite values are clamped to 0.
+        let mut bad = d102;
+        wf(&mut bad, 20, f32::NAN);
+        wf(&mut bad, 36, f32::INFINITY);
+        let mut wb = Water::default();
+        apply_tes4_water_data(&mut wb, &bad);
+        assert_eq!(wb.reflectivity, 0.0);
+        assert_eq!(wb.above_fog[0], 0.0);
+    }
+
+    #[test]
+    fn tes4_fresnel_and_above_fog_helpers_handle_oblivion_ranges() {
+        assert!((tes4_fresnel_blend(0.15) - 0.85).abs() < 1e-6);
+        assert!((tes4_fresnel_blend(0.002) - 0.92).abs() < 1e-6);
+        assert!((tes4_fresnel_blend(0.70) - 0.55).abs() < 1e-6);
+        assert!((tes4_fresnel_blend(-1.0) - 0.92).abs() < 1e-6);
+        assert!((tes4_fresnel_blend(2.0) - 0.55).abs() < 1e-6);
+
+        // Deeply negative exterior ranges clamp near to -32 while preserving far.
+        assert_eq!(tes4_above_fog(-8192.0, 1024.0), (-32.0, 1024.0));
+        assert_eq!(tes4_above_fog(-1024.0, 1024.0), (-32.0, 1024.0));
+        // Positive valid pool ranges are preserved untouched.
+        assert_eq!(tes4_above_fog(50.0, 100.0), (50.0, 100.0));
+        // Inverted/degenerate far ranges expand safely above near.
+        assert_eq!(tes4_above_fog(10.0, 0.0), (10.0, 522.0));
+        assert_eq!(tes4_above_fog(-500.0, -400.0), (-32.0, 480.0));
     }
 }

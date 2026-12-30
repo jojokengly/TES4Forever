@@ -81,6 +81,20 @@
 //!   stays for the player [decision: the flag never chooses an answer].
 
 use fnv_extender::traits::*;
+
+/// Oblivion capture steps share the world aid clock, including WAIT_READY.
+#[derive(Debug, PartialEq)]
+pub enum Capture {
+    Ui(String),
+    Console(String),
+    Goto([f32; 3], Option<(f32, f32)>),
+    Shot(String),
+    Proof(String),
+}
+
+/// Stashed Oblivion capture steps consumed by `nvf_oblivion::oblivion_test_aid`.
+#[derive(Resource, Default)]
+pub struct OblivionCaptureSteps(pub Vec<(f32, Capture)>);
 use crate::activate::outcome::{self, Destination, Effect};
 use crate::control::ControlLocks;
 use crate::menu::model::Mode;
@@ -2335,7 +2349,7 @@ fn hand(script: Option<&mut ScriptState>, sim: &mut SimState, target: u32, defer
     match script.and_then(|s| s.rt.as_mut()) {
         Some(rt) => with_world(rt, sim, |rt| if rt.out_of_hand(FormId(target)) { Ok(ByHand::Refused) } else { rt.by_hand_with(FormId(target), defer_door) }),
         None => {
-            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door };
+            let opts = ActivateOpts { scripted: false, defer_teleport: defer_door, bypass_lock: false };
             sim.world.activate_with(FormId::PLAYER_REF, FormId(target), opts).map(ByHand::Default).map_err(|e| e.to_string())
         }
     }
@@ -3697,7 +3711,7 @@ pub(crate) fn run_scripts(
                                     "load: runtime_forms_v1 restored: {} rebound, {} tombstoned forms, {} refs dropped, {} items dropped",
                                     rep.rebound_ids, rep.tombstoned_forms, rep.dropped_refs, rep.dropped_items
                                 );
-                                fnv_game::snapshot_serde::snapshot_from_value(v).ok()
+                                fnv_game::snapshot_serde::snapshot_from_value(&v).ok()
                             }) {
                                 Some(rebound) => Box::new(rebound),
                                 None => snap,

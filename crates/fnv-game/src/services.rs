@@ -72,6 +72,10 @@ pub const FOOD: u32 = 1 << 4;
 pub const CHEMS: u32 = 1 << 5;
 pub const STIMPAKS: u32 = 1 << 6;
 pub const MISC: u32 = 1 << 10;
+/// TES4 AIDT/CLAS wbServiceFlags (xEdit wbDefinitionsTES4). Keep spell
+/// service separate from inventory goods, including magic items and potions.
+pub const TES4_SPELLS: u32 = 1 << 11;
+pub const TES4_GOODS: u32 = 0x001f | 0x0080 | 0x0100 | 0x0400 | 0x1000 | 0x2000;
 pub const TRAINING: u32 = 1 << 14;
 pub const RECHARGE: u32 = 1 << 16;
 pub const REPAIR: u32 = 1 << 17;
@@ -146,6 +150,30 @@ impl Game<'_> {
         // read until then), which "Autocalc Service" overrides [observed: lutana1
         // actor.setservice.tender2].
         self.other.lutana.services.get(&b).copied().unwrap_or(ai.services)
+    }
+
+    /// Oblivion trainer skill index (`0..=20` TES4 skill index) and max training level
+    /// (`40`/`70`/`100`) decoded from `NPC_.AIDT` (following `template_ai`, or `CLAS.DATA`
+    /// when `Autocalc Service` is set and class provides training values) (`B54`).
+    pub fn trainer_spec(&self, actor: FormId) -> Option<(Option<u8>, Option<u8>)> {
+        let b = crate::functions::base_of(self, actor)?;
+        let (ai_id, ai) = self.template_source(b, actor, |d| d.template_ai)?;
+        let mut skill = ai.train_skill.filter(|&s| s < 21);
+        let mut level = ai.train_level.filter(|&l| l > 0);
+        if (skill.is_none() || level.is_none())
+            && &ai.sig == b"NPC_"
+            && self.acbs_flag(ai_id, ai, crate::actor_values::acbs::AUTOCALC_SERVICE, |d| d.autocalc_service)
+        {
+            if let Some(&(cs, cl)) = self.traits_class(actor).and_then(|c| self.data.class_training.get(&c)) {
+                if skill.is_none() {
+                    skill = cs.filter(|&s| s < 21);
+                }
+                if level.is_none() {
+                    level = cl.filter(|&l| l > 0);
+                }
+            }
+        }
+        (skill.is_some() || level.is_some()).then_some((skill, level))
     }
 
     /// The service category `item` is sold under in this session, reading live

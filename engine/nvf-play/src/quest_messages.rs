@@ -89,7 +89,7 @@ const MAX_WAITING: usize = 32;
 /// the original shows them [observed: docs/spec-notes/screen-strings-observed.md, #5566,
 /// #7613]; "Quest failed" NVForever's own until the original's is seen on its screen
 /// [design, #2984].
-pub(crate) fn label(n: &QuestNotice) -> Option<&'static str> {
+pub fn label(n: &QuestNotice) -> Option<&'static str> {
     match n {
         QuestNotice::Added(_) => Some(tr("Quest added")),
         QuestNotice::Completed(_) => Some(tr("Quest completed")),
@@ -145,7 +145,7 @@ fn sound(n: &QuestNotice) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn objective_text(o: &Objective) -> String {
+pub fn objective_text(o: &Objective) -> String {
     if o.completed {
         trf("COMPLETED: {text}", &[("text", &o.text.trim())])
     } else {

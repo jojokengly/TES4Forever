@@ -5,7 +5,7 @@
 //! registers) and the launcher's Settings page (`crates/nvf-launcher/src/catalog.rs`), so the
 //! launcher never shows a tab or category the game does not have [design: owner 2026-11-16].
 //!
-//! [`menu`] is the file the game writes beside `NVForever.ini` once every row is registered:
+//! [`menu`] is the file the game writes beside `TES4Forever.ini` once every row is registered:
 //! the page as that run lays it out, with each row's label, note and kind, which the
 //! launcher shows in place of its built-in copy while the versions match.
 //!

@@ -145,6 +145,14 @@ impl Follower {
 
     /// Advance past reached corners and say where to head from `feet`.
     pub fn steer(&mut self, feet: [f32; 3]) -> Steer {
+        self.steer_checked(feet, |_| true)
+    }
+
+    /// Apply an optional movement policy before consuming each intermediate
+    /// corner, including pass-by and multiple advances in the same tick.
+    /// A veto keeps the point as the walking target. Endpoints retain their
+    /// existing goal and door semantics.
+    pub fn steer_checked(&mut self, feet: [f32; 3], mut reached: impl FnMut([f32; 3]) -> bool) -> Steer {
         let Some(leg) = self.path.legs.get(self.leg) else { return Steer::Arrived };
         let pts = &leg.points;
         let pending = leg.door_stops.get(self.stop).copied();
@@ -179,6 +187,9 @@ impl Follower {
             };
             // A hair over, from a step that stopped at the radius (`Walker::update_with`).
             if d <= radius + rounding(feet, q) || passed {
+                if !last && !reached(q) {
+                    break;
+                }
                 if let Some(s) = stop {
                     self.holding = true;
                     return Steer::OpenDoor { door: s.door, at: q };

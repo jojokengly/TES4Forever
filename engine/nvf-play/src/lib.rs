@@ -182,8 +182,14 @@ pub mod mines;
 pub mod thrown;
 pub mod perk_marks;
 pub mod message_menu;
+pub mod live_benchmark;
 pub mod moved;
 pub mod music;
+pub mod oblivion_audio;
+pub mod oblivion_options_filter;
+pub mod oblivion_session;
+pub mod oblivion_sfx;
+pub mod oblivion_water;
 pub mod occlusion;
 pub mod os_key_layout;
 pub mod pad;
@@ -316,6 +322,12 @@ pub use nvf_base::{Location, PlayState, PlaySet, PlayerCamera, Travel};
 /// [`PlayData`] as a resource, for systems that read the plugins.
 #[derive(Resource, Clone, Copy, Deref)]
 pub struct PlayWorld(pub PlayData);
+
+/// Set by external modal overlays (e.g. Oblivion interactive submenus) that hold
+/// `PlayState::Menu` with a free visible cursor so `script::hold_player` and
+/// `player::sync_cursor` never recapture the pointer (`B43`).
+#[derive(Resource, Default, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExternalModalOverlay(pub bool);
 
 
 /// The steps of [`PlaySet::Scripts`], in this order (#7899). Every system of the set that

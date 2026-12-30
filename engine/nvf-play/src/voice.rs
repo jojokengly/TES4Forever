@@ -111,6 +111,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
+/// Optional read-only PCM tap callback invoked after Oblivion voice decode/resample.
+pub type VoicePcmTap = fn(&str, u32, u16, &[f32]);
+
+static VOICE_PCM_TAP: std::sync::RwLock<Option<VoicePcmTap>> = std::sync::RwLock::new(None);
+
+/// Register a read-only PCM tap for decoded voice buffers (zero overhead when unset).
+pub fn set_voice_pcm_tap(tap: Option<VoicePcmTap>) {
+    if let Ok(mut g) = VOICE_PCM_TAP.write() {
+        *g = tap;
+    }
+}
+
 /// How dialogue voice behaves; insert before the play plugins to change the defaults.
 #[derive(Resource, Clone, Copy, Debug)]
 pub struct VoiceSettings {

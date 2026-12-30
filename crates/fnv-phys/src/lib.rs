@@ -60,7 +60,7 @@ pub mod vehicles;
 pub mod water;
 pub mod world;
 
-pub use actors::{HitVolume, PartCapsule};
+pub use actors::{HitBox, HitVolume, PartCapsule};
 pub use arrival::Arrival;
 pub use character::{Character, CharacterInput, CharacterParams, CharacterStep, Freed, Push, SpotRefused, secs_reached, PINNED_SECS, STUCK_RETRY_SECS};
 pub use convert::ConvertError;

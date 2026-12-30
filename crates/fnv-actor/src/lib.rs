@@ -49,6 +49,7 @@ pub mod idle_play;
 pub mod jump;
 pub mod locomotion;
 pub mod mesh;
+pub mod oblivion_facegen;
 pub mod player_clips;
 pub mod records;
 pub mod resolve;

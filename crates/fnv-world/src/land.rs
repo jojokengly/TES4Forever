@@ -26,6 +26,50 @@ pub const DEFAULT_DIFFUSE: &str = "landscape\\dirtwasteland01.dds";
 /// Its normal map: `SDefaultLandNormalTexture=DirtWasteland01_N.dds` in the same INI
 /// [documented]; the folder is the same [hypothesis].
 pub const DEFAULT_NORMAL: &str = "landscape\\dirtwasteland01_n.dds";
+/// Default Oblivion landscape texture (present in `Oblivion - Textures - Compressed.bsa`).
+pub const OBLIVION_DEFAULT_DIFFUSE: &str = "landscape\\default.dds";
+/// Normal map paired with [`OBLIVION_DEFAULT_DIFFUSE`].
+pub const OBLIVION_DEFAULT_NORMAL: &str = "landscape\\default_n.dds";
+
+/// Returns the default landscape diffuse texture for `lo` (FNV `dirtwasteland01.dds` or
+/// Oblivion `default.dds`).
+pub fn default_diffuse(lo: &LoadOrder) -> &'static str {
+    if lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+        OBLIVION_DEFAULT_DIFFUSE
+    } else {
+        DEFAULT_DIFFUSE
+    }
+}
+
+/// Returns the default landscape normal texture for `lo`.
+pub fn default_normal(lo: &LoadOrder) -> &'static str {
+    if lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+        OBLIVION_DEFAULT_NORMAL
+    } else {
+        DEFAULT_NORMAL
+    }
+}
+
+/// Normalize an Oblivion `LTEX.ICON` path to a diffuse/normal pair relative to `textures\`.
+fn oblivion_ltex_paths(raw: &str) -> Option<(String, Option<String>)> {
+    let trimmed = raw.trim().replace('/', "\\");
+    if trimmed.is_empty() {
+        return None;
+    }
+    let rel = trimmed.strip_prefix('\\').unwrap_or(&trimmed);
+    let lower = rel.to_ascii_lowercase();
+    let diffuse = if lower.starts_with("landscape\\") {
+        rel.to_string()
+    } else {
+        format!("landscape\\{rel}")
+    };
+    let normal = if diffuse.len() >= 4 && diffuse[diffuse.len() - 4..].eq_ignore_ascii_case(".dds") {
+        Some(format!("{}_n.dds", &diffuse[..diffuse.len() - 4]))
+    } else {
+        None
+    };
+    Some((diffuse, normal))
+}
 /// Names of the quadrant enum in `schemas/fnv/world.json` (LandQuadrant), by index.
 pub const QUADRANTS: [&str; 4] = ["Bottom Left", "Bottom Right", "Top Left", "Top Right"];
 
@@ -250,6 +294,13 @@ pub fn land_texture(lo: &LoadOrder, schema: &Schema, ltex: u32) -> Option<LandTe
         let nonempty = |s: Option<String>| s.filter(|s| !s.trim().is_empty());
         t.diffuse = nonempty(tf.string(b"TX00"));
         t.normal = nonempty(tf.string(b"TX01"));
+    } else if lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+        if let Some(icon) = f.string(b"ICON") {
+            if let Some((diffuse, normal)) = oblivion_ltex_paths(&icon) {
+                t.diffuse = Some(diffuse);
+                t.normal = normal;
+            }
+        }
     }
     Some(t)
 }
@@ -291,5 +342,24 @@ mod tests {
     #[test]
     fn spacing() {
         assert_eq!(SPACING, 128.0);
+    }
+
+    #[test]
+    fn oblivion_ltex_icon_normalization() {
+        assert_eq!(
+            oblivion_ltex_paths("Dementia/DementiaMoss01.dds"),
+            Some((
+                "landscape\\Dementia\\DementiaMoss01.dds".to_string(),
+                Some("landscape\\Dementia\\DementiaMoss01_n.dds".to_string()),
+            ))
+        );
+        assert_eq!(
+            oblivion_ltex_paths("landscape\\Default.DDS"),
+            Some((
+                "landscape\\Default.DDS".to_string(),
+                Some("landscape\\Default_n.dds".to_string()),
+            ))
+        );
+        assert_eq!(oblivion_ltex_paths("   "), None);
     }
 }

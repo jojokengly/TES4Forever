@@ -988,6 +988,8 @@ pub(crate) fn rtgi_volume_opt_out(descriptor: &mut RenderPipelineDescriptor) {
 #[cfg_attr(not(apple_metal), bindless(limit(512), index_table(range(50..57), binding(100))))]
 #[bind_group_data(NifSurfaceKey)]
 pub struct NifSurface {
+    #[reflect(ignore)]
+    pub oblivion_flip: Option<std::sync::Arc<crate::nif_spawn::oblivion_nif::OblivionFlipAnim>>,
     /// Start angle, stop angle (cosines), start opacity, stop opacity; constant opacity 1
     /// when the shape has no falloff ([`Falloff::NONE`]).
     pub falloff: Vec4,
@@ -1387,6 +1389,7 @@ pub(crate) fn may_discard(alpha_cut: f32, holes: Vec4) -> bool {
 impl Default for NifSurface {
     fn default() -> Self {
         NifSurface {
+            oblivion_flip: None,
             falloff: Falloff::NONE.params,
             alpha_cut: 0.0,
             add_whole: 0.0,

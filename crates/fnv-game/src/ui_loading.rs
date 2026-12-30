@@ -63,6 +63,25 @@ fn headless_hud(game: &mut Game<'_>) {
 /// Menus kept for the run [documented: InjectUIXML notes, ui-tile-tree.md §3.3].
 pub const ALWAYS_LOADED: &[&str] = &["HUDMainMenu", "InventoryMenu", "MapMenu", "RepairMenu", "StatsMenu", "ItemModMenu"];
 
+/// Oblivion XML menus discovered from `Oblivion - Misc.bsa` / `Data\Menus\`.
+pub const OBLIVION_ALWAYS_LOADED: &[&str] = &[
+    "HUDMainMenu",
+    "InventoryMenu",
+    "MagicMenu",
+    "MapMenu",
+    "StatsMenu",
+    "RepairMenu",
+    "DialogMenu",
+    "PersuasionMenu",
+    "LockpickMenu",
+    "AlchemyMenu",
+    "LevelUpMenu",
+    "SleepWaitMenu",
+    "RaceSexMenu",
+    "ClassMenu",
+    "BirthsignMenu",
+];
+
 /// Logging remembered until the tree is rebuilt after a load [design].
 #[derive(Default)]
 pub struct MenuLifetime {
@@ -90,6 +109,11 @@ fn class_code(ui: &Ui, root: fnv_ui::TileId) -> Option<u16> {
 
 fn always_loaded(name: &str) -> bool {
     ALWAYS_LOADED.iter().any(|menu| name.eq_ignore_ascii_case(menu))
+}
+
+fn always_loaded_for(name: &str, is_oblivion: bool) -> bool {
+    let list = if is_oblivion { OBLIVION_ALWAYS_LOADED } else { ALWAYS_LOADED };
+    list.iter().any(|menu| name.eq_ignore_ascii_case(menu))
 }
 
 /// A nonpersistent menu can still have tiles during its synchronous close callback.
@@ -230,7 +254,7 @@ fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> L
         let roots: Vec<_> = game.ui_tree.menus().collect();
         for root in roots {
             let tile = game.ui_tree.tile(root);
-            if always_loaded(&tile.name) {
+            if always_loaded_for(&tile.name, game.is_oblivion()) {
                 continue;
             }
             if let Some(code) = class_code(&game.ui_tree, root) {
@@ -278,6 +302,7 @@ fn sync_open(game: &mut Game<'_>, open: BTreeSet<u16>, retire_closed: bool) -> L
         let span = tracing::info_span!("tiles::write::menu_build").entered();
         let result = match desired_path {
             Some(path) => game.ui_tree.load_menu(files, &path).map(|root| (path, root)),
+            None if game.is_oblivion() => continue,
             None => Err(format!("{name}: no file with matching menu class")),
         };
         drop(span);
@@ -413,7 +438,8 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
     let texts = game.ui_player_text();
     ui.set_player_text(texts.each_ref().map(String::as_str));
     ui.configure_uio(files.as_ref(), |name| game.data.load_order.iter().any(|p| p.eq_ignore_ascii_case(name)));
-    if !ui.load_globals(files.as_ref()) {
+    let is_oblivion = game.is_oblivion();
+    if !ui.load_globals(files.as_ref()) && !is_oblivion {
         ui.warnings.push("menus\\globals.xml: not found".into());
     }
     let index = MenuIndex::build(files.as_ref(), paths);
@@ -421,9 +447,12 @@ pub fn load(game: &mut Game<'_>, files: Box<dyn Source + Send + Sync>, paths: im
     let mut report = LoadReport::default();
     let menu_search = crate::ui_search_bar::menu_search_enabled(game);
     let ysi_present = game.ysi_xml_enabled() && crate::ui_ysi::is_present(files.as_ref());
-    for name in ALWAYS_LOADED {
+    let always_loaded = if is_oblivion { OBLIVION_ALWAYS_LOADED } else { ALWAYS_LOADED };
+    for name in always_loaded {
         let Some(path) = index.path(name) else {
-            ui.warnings.push(format!("{name}: menu not found"));
+            if !is_oblivion {
+                ui.warnings.push(format!("{name}: menu not found"));
+            }
             continue;
         };
         match ui.load_menu(files.as_ref(), path) {

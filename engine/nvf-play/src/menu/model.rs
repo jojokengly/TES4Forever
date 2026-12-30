@@ -505,6 +505,16 @@ fn mark_dim(rows: &mut [Row], firable: Option<&[FormId]>) {
     }
 }
 
+/// Display groups in a TES4 exchange.
+pub fn tes4_section(kind: Option<ItemKind>) -> usize {
+    match kind {
+        Some(ItemKind::Weapon | ItemKind::Ammo) => 0,
+        Some(ItemKind::Armor) => 1,
+        Some(ItemKind::Aid | ItemKind::Ingredient | ItemKind::Apparatus) => 2,
+        _ => 3,
+    }
+}
+
 fn sort_rows(rows: &mut [Row]) {
     sort_rows_by(rows, true);
 }

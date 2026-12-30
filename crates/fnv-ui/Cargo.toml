@@ -8,5 +8,8 @@ license.workspace = true
 [dependencies]
 fnv-util = { path = "../fnv-util" }
 
+[dev-dependencies]
+fnv-vfs = { path = "../fnv-vfs" }
+
 [lints.rust]
 unsafe_code = "forbid"

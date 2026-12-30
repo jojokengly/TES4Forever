@@ -61,15 +61,28 @@ fn with_game<R>(script: &mut ScriptState, sim: &mut SimState, f: impl FnOnce(&mu
 
 #[derive(Resource, Default)]
 pub struct LevelUpMenu {
-    open: Option<LevelUp>,
+    pub open: Option<LevelUp>,
     /// Redraw on the next frame.
     dirty: bool,
     /// Done was pressed; the runtime closes the menu after this frame's scripts.
-    answered: bool,
+    pub answered: bool,
     kit: crate::interface::Kept<chargen::draw::Kit>,
     /// How many lines the description reaches past its box, as last drawn, and the row
     /// it was drawn for (#7553).
     text_most: Option<model::TextReach>,
+}
+
+#[derive(Resource, Default)]
+pub struct OblivionLevelUpState {
+    pub chosen: Vec<fnv_game::oblivion_rpg::OblivionAttribute>,
+    pub revision: u64,
+}
+
+#[derive(Component, Clone, Copy)]
+pub enum OblivionLevelUpBtn {
+    Toggle(fnv_game::oblivion_rpg::OblivionAttribute),
+    Confirm,
+    Cancel,
 }
 
 impl LevelUpMenu {
@@ -107,7 +120,7 @@ pub fn report_progress_fixture(step: usize) -> LevelUpMenu {
 }
 
 #[derive(Component)]
-struct LevelUpRoot;
+pub struct LevelUpRoot;
 
 /// A change asked for by keys, the pointer or the test aid.
 #[derive(Debug, Clone, PartialEq)]

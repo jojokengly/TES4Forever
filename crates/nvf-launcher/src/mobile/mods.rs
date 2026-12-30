@@ -134,10 +134,11 @@ pub(super) fn deactivate_disabled_folder_plugins(home: &EngineHome, game: Option
     let mut active_elsewhere = plugins_in_folders(&mods, rows.iter().filter(|r| !r.separator && r.on).map(|r| r.name.as_str()));
     active_elsewhere.extend(loose_mod_plugins(&mods));
 
+    let master = game.map_or("FalloutNV.esm", GameInstall::master_esm);
     let mut list = plugins::PluginList::parse(&text);
     let mut changed = false;
     for entry in &mut list.entries {
-        if !entry.active || entry.name.eq_ignore_ascii_case("FalloutNV.esm") {
+        if !entry.active || entry.name.eq_ignore_ascii_case(master) {
             continue;
         }
         let key = entry.name.to_ascii_lowercase();
@@ -168,7 +169,8 @@ pub(super) fn activate_folder_plugins(home: &EngineHome, game: Option<&GameInsta
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => plugins::PluginList::default(),
         Err(e) => return Err(e.to_string()),
     };
-    list.add_new(&found);
+    let kind = game.map_or(fnv_install::GameKind::FalloutNV, GameInstall::kind);
+    list.add_new_for(&found, kind);
     for entry in &mut list.entries {
         if found.iter().any(|n| n.eq_ignore_ascii_case(&entry.name)) {
             entry.active = true;
@@ -181,7 +183,8 @@ pub(super) fn activate_folder_plugins(home: &EngineHome, game: Option<&GameInsta
 }
 
 pub(super) fn plugin_only_in_disabled_folder(home: &EngineHome, game: Option<&GameInstall>, rows: &[ModLine], plugin_name: &str) -> bool {
-    if plugin_name.eq_ignore_ascii_case("FalloutNV.esm") {
+    let master = game.map_or("FalloutNV.esm", GameInstall::master_esm);
+    if plugin_name.eq_ignore_ascii_case(master) {
         return false;
     }
     if game.is_some_and(|g| g.data_file(plugin_name).is_some()) {

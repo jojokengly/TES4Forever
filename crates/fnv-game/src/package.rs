@@ -25,6 +25,8 @@ pub enum PackageType {
     UseItemAt,
     Ambush,
     FleeNotCombat,
+    /// TES4 Oblivion `PKDT` type `11` (`CastMagic`) [documented: UESP Tes4Mod:Mod_File_Format/PACK].
+    CastMagic,
     Sandbox,
     Patrol,
     Guard,
@@ -71,8 +73,19 @@ impl PackageType {
                 | PackageType::Find
                 | PackageType::Escort
                 | PackageType::Ambush
+                | PackageType::CastMagic
                 | PackageType::UseWeapon
         )
+    }
+
+    /// Decodes a `PKDT` type byte for a specific ESM `HeaderFormat`: in TES4 Oblivion,
+    /// code `11` is [`PackageType::CastMagic`]; in Fallout: New Vegas, code `11` stays
+    /// [`PackageType::Other(11)`] (while FNV `Sandbox` is `12`).
+    pub fn from_code_for_format(c: u8, format: fnv_esm::raw::HeaderFormat) -> PackageType {
+        if format == fnv_esm::raw::HeaderFormat::Tes4 && c == 11 {
+            return PackageType::CastMagic;
+        }
+        Self::from_code(c)
     }
 
     pub fn from_code(c: u8) -> PackageType {
@@ -111,6 +124,7 @@ impl PackageType {
             PackageType::UseItemAt => 8,
             PackageType::Ambush => 9,
             PackageType::FleeNotCombat => 10,
+            PackageType::CastMagic => 11,
             PackageType::Sandbox => 12,
             PackageType::Patrol => 13,
             PackageType::Guard => 14,
@@ -133,6 +147,7 @@ impl PackageType {
             PackageType::UseItemAt => "Use Item At",
             PackageType::Ambush => "Ambush",
             PackageType::FleeNotCombat => "Flee Not Combat",
+            PackageType::CastMagic => "Cast Magic",
             PackageType::Sandbox => "Sandbox",
             PackageType::Patrol => "Patrol",
             PackageType::Guard => "Guard",
@@ -161,6 +176,7 @@ impl PackageType {
             PackageType::UseItemAt => 16,
             PackageType::Ambush => 17,
             PackageType::FleeNotCombat => 18,
+            PackageType::CastMagic => 11,
             PackageType::UseWeapon => 33,
             PackageType::Dialogue => 34,
             PackageType::Guard => 35,
@@ -407,6 +423,21 @@ impl Schedule {
         self.duration.max(1) as f64
     }
 
+    /// Effective schedule window duration in hours for a package with an explicit starting
+    /// hour (`hour >= 0`). In TES4 Oblivion (`tes4 == true`), `PSDT.duration == 0` with an
+    /// explicit `hour` (`0..=23`) runs during that starting hour `[hour, hour + 1)`
+    /// [observed: 2006 GOG `Oblivion.esm` `v1.2.0416`, 273 explicit-hour `duration == 0`
+    /// packages]. In Fallout: New Vegas / TTW (`tes4 == false`), `duration == 0` keeps a
+    /// zero-hour window.
+    #[inline]
+    pub fn effective_duration(&self, tes4: bool) -> u32 {
+        if tes4 && (0..=23).contains(&self.hour) && self.duration == 0 {
+            1
+        } else {
+            self.duration
+        }
+    }
+
     /// Whether the time of day is inside the schedule's window: from the starting hour
     /// for [`Schedule::window_hours`], across midnight if need be; any time of day without a
     /// starting hour [observed: nine scheduled packages of Goodsprings ran only inside
@@ -414,6 +445,13 @@ impl Schedule {
     /// packages.md §4].
     pub fn in_window(&self, hour: f64) -> bool {
         self.hours_in(hour).is_none_or(|h| h < self.window_hours())
+    }
+
+    /// [`Schedule::in_window`] parameterized by game format (`tes4 == true` for TES4
+    /// Oblivion, where explicit-hour `duration == 0` spans `[hour, hour + 1)`).
+    pub fn in_window_for(&self, hour: f64, tes4: bool) -> bool {
+        let dur = self.effective_duration(tes4);
+        self.hours_in(hour).is_none_or(|h| h < dur as f64)
     }
 
     /// Whether the schedule lets the package run at `clock`: the window of the day and
@@ -424,10 +462,15 @@ impl Schedule {
     /// hypothesis: which months a season covers; no master package sets a month or a
     /// date]; date: the day of the month.
     pub fn allows(&self, clock: &Clock) -> bool {
+        self.allows_for(clock, false)
+    }
+
+    /// [`Schedule::allows`] parameterized by game format (`tes4 == true` for TES4 Oblivion).
+    pub fn allows_for(&self, clock: &Clock, tes4: bool) -> bool {
         let Some(h) = self.hours_in(clock.hour) else {
             return self.day_allows(&clock.today);
         };
-        if h >= self.window_hours() {
+        if h >= self.effective_duration(tes4) as f64 {
             return false;
         }
         // The window started today when the clock has not passed midnight since.
@@ -707,6 +750,9 @@ pub(crate) struct ReadCtx<'a> {
     pub code: CodeOf<'a>,
     /// A plugin-local FormID in the load order.
     pub map: &'a dyn Fn(u32) -> Option<u32>,
+    /// Plugin header format so TES4 `PKDT` type `11` decodes as `CastMagic` without
+    /// altering FNV/TTW package decoding.
+    pub format: fnv_esm::raw::HeaderFormat,
 }
 
 fn int(v: &Json, k: &str) -> i64 {
@@ -791,7 +837,7 @@ pub(crate) fn read(
             b"POBA" => section = 1,
             b"POEA" => section = 2,
             b"POCA" => section = 3,
-            b"CTDA" if section == 0 => p.conditions.extend(conditions(value)),
+            b"CTDA" | b"CTDT" if section == 0 => p.conditions.extend(conditions(value)),
             _ => {}
         }
         let Some(v) = value else { continue };
@@ -807,8 +853,11 @@ pub(crate) fn read(
         match sig {
             b"PKDT" => {
                 p.flags = bits(v.get("general_flags"));
-                let code = v.get("type").and_then(|t| (ctx.code)(sig, "type", t)).unwrap_or(-1);
-                p.ty = PackageType::from_code(code.clamp(0, 255) as u8);
+                let code = v
+                    .get("type")
+                    .and_then(|t| (ctx.code)(sig, "type", t).or_else(|| t.as_i64()))
+                    .unwrap_or(-1);
+                p.ty = PackageType::from_code_for_format(code.clamp(0, 255) as u8, ctx.format);
                 p.fallout_flags = bits(v.get("fallout_behavior_flags")) as u16;
                 p.type_flags = int(v, "type_specific_flags_raw") as u16;
             }
@@ -1006,5 +1055,54 @@ mod tests {
         assert!(!Schedule { month: 12, ..Default::default() }.allows(&at(1.0, 0)));
         assert!(Schedule { date: 19, ..Default::default() }.allows(&at(1.0, 0)));
         assert!(!Schedule { date: 20, ..Default::default() }.allows(&at(1.0, 0)));
+    }
+
+    #[test]
+    fn t137a_b295_tes4_zero_duration_schedule_and_fnv_isolation() {
+        for start in [0i8, 6, 12, 23] {
+            let s = Schedule { hour: start, duration: 0, ..Default::default() };
+            assert_eq!(s.effective_duration(true), 1);
+            assert_eq!(s.effective_duration(false), 0);
+            let h = start as f64;
+            let before = (h - 0.01).rem_euclid(24.0);
+            let after = (h + 1.0).rem_euclid(24.0);
+            // TES4 Oblivion: explicit hour with duration 0 selects across [start, start + 1).
+            assert!(!s.in_window_for(before, true), "before start={start}");
+            assert!(s.in_window_for(h, true), "at start={start}");
+            assert!(s.in_window_for(h + 0.5, true), "mid start={start}");
+            assert!(s.in_window_for(h + 0.99, true), "end start={start}");
+            assert!(!s.in_window_for(after, true), "after start={start}");
+            assert!(s.allows_for(&at(h + 0.2, 2), true));
+            assert!(!s.allows_for(&at(before, 2), true));
+            assert!(!s.allows_for(&at(after, 2), true));
+            // Fallout/TTW isolation: explicit hour with duration 0 stays closed.
+            assert!(!s.in_window(h));
+            assert!(!s.in_window_for(h, false));
+            assert!(!s.allows(&at(h + 0.2, 2)));
+        }
+        // Wildcard Any hour with duration 0 remains open at all hours in both games.
+        let any = Schedule::default();
+        assert_eq!(any.effective_duration(true), 0);
+        assert_eq!(any.effective_duration(false), 0);
+        for hour in [0.0, 6.5, 12.0, 23.99] {
+            assert!(any.allows_for(&at(hour, 3), true));
+            assert!(any.allows(&at(hour, 3)));
+        }
+        // Date/day-of-week/month filters still govern explicit-hour duration 0 in TES4.
+        let dated = Schedule { hour: 23, duration: 0, date: 19, day_of_week: 2, month: 9 };
+        assert!(dated.allows_for(&at(23.25, 2), true));
+        assert!(!dated.allows_for(&at(23.25, 3), true));
+        assert!(!dated.allows_for(&at(0.05, 2), true));
+        // Malformed out-of-range hour (e.g. 24) must not be treated as midnight in TES4.
+        let malformed = Schedule { hour: 24, duration: 0, ..Default::default() };
+        assert_eq!(malformed.effective_duration(true), 0);
+        assert!(!malformed.in_window_for(0.5, true));
+        assert!(!malformed.allows_for(&at(0.5, 2), true));
+        // Positive durations (including midnight wrap) are unchanged in both games.
+        let wrap = Schedule { hour: 22, duration: 6, ..Default::default() };
+        assert_eq!(wrap.effective_duration(true), 6);
+        assert!(wrap.allows_for(&at(23.5, 2), true));
+        assert!(wrap.allows_for(&at(3.5, 2), true));
+        assert!(!wrap.allows_for(&at(4.0, 2), true));
     }
 }

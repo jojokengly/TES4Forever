@@ -24,5 +24,5 @@ pub mod text_guess;
 
 pub use loadorder::LoadOrder;
 pub use plugin::{Plugin, PluginHeader};
-pub use raw::{EsmError, Group, GroupHeader, Node, Record, RecordHeader, Subrecord};
-pub use schema::Schema;
+pub use raw::{EsmError, Group, GroupHeader, HeaderFormat, Node, Record, RecordHeader, Subrecord};
+pub use schema::{schema_dir_for, Schema};

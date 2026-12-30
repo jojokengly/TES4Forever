@@ -89,7 +89,10 @@ impl<'a> LoadOrderIndex<'a> {
                                 d.base = formid(data).and_then(|l| lo.to_global(pi, l))
                             }
                             b"TPLT" if actor && d.template.is_none() => d.template = formid(data).and_then(|l| lo.to_global(pi, l)),
-                            b"ACBS" if actor => d.template_script = acbs_template_script(data),
+                            // Oblivion uses 16-byte ACBS with no FNV template flags.
+                            b"ACBS" if actor && lo.plugins[pi].format != fnv_esm::HeaderFormat::Tes4 => {
+                                d.template_script = acbs_template_script(data);
+                            }
                             _ => {}
                         })
                         .ok()?;

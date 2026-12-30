@@ -174,6 +174,7 @@ impl Game<'_> {
         e.critical_stage = 0;
         e.furniture = None;
         e.weapon_out = false;
+        e.bound_gear_armed = false;
         // With 1 "body data will not be updated" [documented: GECK wiki ResurrectActor]: a
         // severed limb stays gone; with 0 the actor comes back whole [hypothesis: read
         // from that note].
@@ -206,6 +207,7 @@ impl Game<'_> {
         }
         let mut restocked = 0;
         if was_dead {
+            self.strip_conjured_bound_items(r);
             if regenerate {
                 restocked = self.roll_again(r, rolls, reset);
             }

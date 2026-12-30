@@ -12,6 +12,9 @@
 //! 4. The weapon an actor holds: among the same carried items, the drawable weapon with
 //!    the highest damage, a gun's explosion counted (§9; `crate::weapon::choose_weapon`).
 
+#[path = "oblivion_biped.rs"]
+pub mod oblivion_biped;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fnv_sim::forms::{BaseData, ItemKind};
@@ -90,6 +93,10 @@ pub struct Appearance {
     pub hat: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hair_color: Option<[u8; 3]>,
+    /// TES4 `NPC_.LNAM` hair length factor (`0.0..=1.0+`) driving sibling `.tri` `HairMorph`
+    /// differential morphs on hair NIFs.
+    #[serde(skip)]
+    pub hair_length: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub facegen: Option<FaceGen>,
     /// Race FaceGen data for the actor's sex.
@@ -108,6 +115,14 @@ pub struct Appearance {
     /// (engine use, as `body_texture`).
     #[serde(skip)]
     pub hand_texture: Option<String>,
+    /// TES4 Oblivion race lower-body / leg skin texture (body index 1 ICON, falling back
+    /// to `body_texture` when absent); always `None` for Fallout: New Vegas (B30).
+    #[serde(skip)]
+    pub leg_texture: Option<String>,
+    /// TES4 Oblivion race foot skin texture (body index 3 ICON, falling back to
+    /// `leg_texture` or `body_texture` when absent); always `None` for Fallout: New Vegas (B30).
+    #[serde(skip)]
+    pub foot_texture: Option<String>,
     /// The weapon the actor draws (part H, §9). Not part of `fnv.actor.appearance/1`.
     #[serde(skip)]
     pub weapon: Option<FormId>,
@@ -131,6 +146,8 @@ impl Appearance {
         match worn_skin(shape_texture)? {
             WornSkin::Body => self.body_texture.as_deref(),
             WornSkin::Hand => self.hand_texture.as_deref(),
+            WornSkin::LowerBody => self.leg_texture.as_deref(),
+            WornSkin::Foot => self.foot_texture.as_deref(),
         }
     }
 }
@@ -311,6 +328,10 @@ pub enum WornSkin {
     Body,
     /// The race's hand texture (body index 1 or 2 ICON).
     Hand,
+    /// TES4 Oblivion lower-body / leg texture (body index 1 ICON).
+    LowerBody,
+    /// TES4 Oblivion foot texture (body index 3 ICON).
+    Foot,
 }
 
 /// The race skin texture that a skin shape (shader type 14) of a worn model takes in
@@ -331,6 +352,10 @@ pub fn worn_skin(texture: Option<&str>) -> Option<WornSkin> {
     }
     if file.starts_with("hand") {
         Some(WornSkin::Hand)
+    } else if file.starts_with("foot") {
+        Some(WornSkin::Foot)
+    } else if file.starts_with("lowerbody") || file.starts_with("leg") {
+        Some(WornSkin::LowerBody)
     } else if file.starts_with("upperbody") || file.starts_with("head") {
         Some(WornSkin::Body)
     } else {
@@ -626,7 +651,7 @@ impl<'a> Resolver<'a> {
             .iter()
             .filter(|(id, owner)| owner.is_some() || own_slots(id) == 0 || own_slots(id) & !(by_others_addons(id) | by_bigger_items(id)) != 0)
             .map(|(id, _)| *id)
-            .filter(|id| self.actors.armors.get(id).is_some_and(|a| !(hide_backpack && a.slots & slot::BACKPACK != 0)))
+            .filter(|id| self.actors.armors.get(id).is_some_and(|a| !(!self.actors.tes4 && hide_backpack && a.slots & slot::BACKPACK != 0)))
             .fold(Vec::new(), |mut v, id: FormId| {
                 if !v.contains(&id) {
                     v.push(id);
@@ -639,25 +664,48 @@ impl<'a> Resolver<'a> {
         let mut body_egt = None;
         let mut body_texture = None;
         let mut hand_texture = None;
+        let mut leg_texture = None;
+        let mut foot_texture = None;
+        let tes4 = self.actors.tes4;
         for p in &race.body[sex] {
             if p.index == 0 {
                 body_texture = p.icon.as_deref().map(texture_path);
             }
-            if matches!(p.index, 1 | 2) && hand_texture.is_none() {
+            if tes4 && p.index == 1 && leg_texture.is_none() {
+                leg_texture = p.icon.as_deref().map(texture_path);
+            }
+            let is_hand = if tes4 { p.index == 2 } else { matches!(p.index, 1 | 2) };
+            if is_hand && hand_texture.is_none() {
                 hand_texture = p.icon.as_deref().map(texture_path);
             }
-            let (role, hidden_by) = match p.index {
-                0 => ("body:upper_body", slot::UPPER_BODY),
-                1 => ("body:left_hand", slot::LEFT_HAND),
-                2 => ("body:right_hand", slot::RIGHT_HAND),
-                3 => {
-                    body_egt = p.model.as_deref().map(mesh_path);
-                    continue;
+            if tes4 && p.index == 3 && foot_texture.is_none() {
+                foot_texture = p.icon.as_deref().map(texture_path);
+            }
+            let (role, hidden_by) = if tes4 {
+                oblivion_biped::push_body(&mut parts, race_id, p, covered);
+                continue;
+            } else {
+                match p.index {
+                    0 => ("body:upper_body", slot::UPPER_BODY),
+                    1 => ("body:left_hand", slot::LEFT_HAND),
+                    2 => ("body:right_hand", slot::RIGHT_HAND),
+                    3 => {
+                        body_egt = p.model.as_deref().map(mesh_path);
+                        continue;
+                    }
+                    _ => continue,
                 }
-                _ => continue,
             };
             if covered & hidden_by == 0 {
                 push_race_part(&mut parts, role.to_string(), race_id, p, None);
+            }
+        }
+        if tes4 {
+            if leg_texture.is_none() {
+                leg_texture = body_texture.clone();
+            }
+            if foot_texture.is_none() {
+                foot_texture = leg_texture.clone().or_else(|| body_texture.clone());
             }
         }
         let head_covered = covered & slot::HEAD != 0;
@@ -665,15 +713,20 @@ impl<'a> Resolver<'a> {
         if !head_covered {
             let eye_override = model.eyes.and_then(|e| eye_meshes.and_then(|m| m.get(&e)));
             for p in &race.head[sex] {
-                let role = format!("head:{}", head_part_name(p.index));
+                let role = format!("head:{}", head_part_name_for(p.index, tes4));
                 // The eye texture comes from the actor's EYES (the race's eye parts have
                 // no ICON [observed]). ITR `SetEyeMesh` overrides the left/right eye NIF
                 // paths for that EYES form while preserving its texture [design].
-                let texture = if matches!(p.index, 6 | 7) { eye_texture.clone() } else { None };
-                let custom = match (p.index, eye_override) {
-                    (6, Some((left, _))) if !left.trim().is_empty() => Some(left.as_str()),
-                    (7, Some((_, right))) if !right.trim().is_empty() => Some(right.as_str()),
-                    _ => None,
+                let is_eye = if tes4 { matches!(p.index, 7 | 8) } else { matches!(p.index, 6 | 7) };
+                let texture = if is_eye { eye_texture.clone() } else { None };
+                let custom = if tes4 {
+                    None
+                } else {
+                    match (p.index, eye_override) {
+                        (6, Some((left, _))) if !left.trim().is_empty() => Some(left.as_str()),
+                        (7, Some((_, right))) if !right.trim().is_empty() => Some(right.as_str()),
+                        _ => None,
+                    }
                 };
                 if let Some(path) = custom {
                     parts.push(Part {
@@ -703,7 +756,7 @@ impl<'a> Resolver<'a> {
         } else {
             model.hair.or(race.default_hair[sex])
         };
-        let hat = covered & slot::HAT != 0;
+        let hat = !tes4 && covered & slot::HAT != 0;
         if !head_covered && (hat || covered & slot::HAIR == 0) {
             if let Some((id, h)) = hair.and_then(|id| Some((id, self.actors.hairs.get(&id)?))) {
                 if let Some(m) = &h.model {
@@ -712,6 +765,18 @@ impl<'a> Resolver<'a> {
             }
         }
         for &w in &drawn {
+            // Oblivion shields (TES4 BMDT bit 13 = 0x2000) are rigid NIFs attached onto the
+            // dedicated `Shield` / `Bip01 L Forearm` bone by `weapons::attach_oblivion_shield`,
+            // never skinned body armor parts on the actor skeleton.
+            if tes4
+                && self
+                    .actors
+                    .armors
+                    .get(&w)
+                    .is_some_and(|a| a.slots & (1 << 13) != 0 && a.slots & !(1 << 13) == 0)
+            {
+                continue;
+            }
             if let Some(m) = armor_model(&w) {
                 parts.push(Part { role: "armor".into(), form: w, model: mesh_path(m), texture: None });
             }
@@ -729,11 +794,14 @@ impl<'a> Resolver<'a> {
             worn,
             hat,
             hair_color: model.hair_color,
+            hair_length: model.hair_length.map(|v| v as f32),
             facegen: model.facegen.clone(),
             race_facegen: race.facegen[sex].clone(),
             body_egt,
             body_texture,
             hand_texture,
+            leg_texture,
+            foot_texture,
             weapon,
             weapon_mods: 0,
             random: ch.random,
@@ -1116,22 +1184,56 @@ fn push_race_part(parts: &mut Vec<Part>, role: String, race: FormId, p: &RacePar
 
 /// [documented: xEdit wbHeadPartIndexEnum]
 pub fn head_part_name(index: u32) -> &'static str {
-    match index {
-        0 => "head",
-        1 => "ears",
-        2 => "mouth",
-        3 => "teeth_lower",
-        4 => "teeth_upper",
-        5 => "tongue",
-        6 => "left_eye",
-        7 => "right_eye",
-        _ => "unknown",
+    head_part_name_for(index, false)
+}
+
+/// Head part role name for FNV (`tes4 == false`) or Oblivion (`tes4 == true`, which splits
+/// ears into indices 1 male and 2 female, shifting mouth through eyes up by 1).
+pub fn head_part_name_for(index: u32, tes4: bool) -> &'static str {
+    if tes4 {
+        match index {
+            0 => "head",
+            1 | 2 => "ears",
+            3 => "mouth",
+            4 => "teeth_lower",
+            5 => "teeth_upper",
+            6 => "tongue",
+            7 => "left_eye",
+            8 => "right_eye",
+            _ => "unknown",
+        }
+    } else {
+        match index {
+            0 => "head",
+            1 => "ears",
+            2 => "mouth",
+            3 => "teeth_lower",
+            4 => "teeth_upper",
+            5 => "tongue",
+            6 => "left_eye",
+            7 => "right_eye",
+            _ => "unknown",
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tes4_head_part_names_split_ears_and_shift_eyes() {
+        assert_eq!(head_part_name(1), "ears");
+        assert_eq!(head_part_name(2), "mouth");
+        assert_eq!(head_part_name(6), "left_eye");
+        assert_eq!(head_part_name(7), "right_eye");
+        assert_eq!(head_part_name_for(0, true), "head");
+        assert_eq!(head_part_name_for(1, true), "ears");
+        assert_eq!(head_part_name_for(2, true), "ears");
+        assert_eq!(head_part_name_for(3, true), "mouth");
+        assert_eq!(head_part_name_for(7, true), "left_eye");
+        assert_eq!(head_part_name_for(8, true), "right_eye");
+    }
 
     /// A creature's kind (Creature Type) comes from its "Use Traits" source, its skeleton
     /// from its "Use Model/Animation" one (#7380).

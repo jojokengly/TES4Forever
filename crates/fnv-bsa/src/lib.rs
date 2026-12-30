@@ -1979,4 +1979,80 @@ mod tests {
         // An embedded name longer than the block.
         assert!(decode_block_checked(&[200, b'a'], false, true, "x").is_err());
     }
+
+    #[test]
+    fn real_oblivion_bsa_v103_sweep() {
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let data = {
+            let p = Path::new(&root);
+            let sub = p.join("Data");
+            if sub.is_dir() { sub } else { p.to_path_buf() }
+        };
+        let bsas = [
+            "Oblivion - Meshes.bsa",
+            "Oblivion - Misc.bsa",
+            "Oblivion - Sounds.bsa",
+            "Oblivion - Textures - Compressed.bsa",
+            "Oblivion - Voices1.bsa",
+            "Oblivion - Voices2.bsa",
+            "DLCShiveringIsles - Meshes.bsa",
+            "DLCShiveringIsles - Sounds.bsa",
+            "DLCShiveringIsles - Textures.bsa",
+            "DLCShiveringIsles - Voices.bsa",
+            "Knights.bsa",
+            "DLCBattlehornCastle.bsa",
+            "DLCFrostcrag.bsa",
+            "DLCHorseArmor.bsa",
+            "DLCOrrery.bsa",
+            "DLCThievesDen.bsa",
+            "DLCVileLair.bsa",
+        ];
+        let mut total_files = 0usize;
+        for name in bsas {
+            let path = data.join(name);
+            let mut archive = Archive::open(&path).unwrap_or_else(|e| panic!("open {name}: {e}"));
+            assert_eq!(archive.header.version, VERSION_103, "{name}");
+            assert!(!archive.embeds_names(), "{name} must not treat v103 0x100 as embedded names");
+            assert!(archive.hash_only.is_empty(), "{name} hash_only: {}", archive.hash_only.len());
+            archive.check_tables().unwrap_or_else(|e| panic!("check_tables {name}: {e}"));
+            let mut samples = 0usize;
+            let sample_recs: Vec<(String, FileRecord)> = {
+                let mut picked = Vec::new();
+                for ext in [".nif", ".dds", ".wav", ".mp3", ".xml", ".lip", ".kf"] {
+                    if let Some(e) = archive.entries().find(|e| e.record.decoded_name().to_ascii_lowercase().ends_with(ext)) {
+                        picked.push((e.path(), e.record.clone()));
+                    }
+                }
+                if picked.is_empty() {
+                    if let Some(e) = archive.entries().next() {
+                        picked.push((e.path(), e.record.clone()));
+                    }
+                }
+                picked
+            };
+            for (epath, rec) in sample_recs {
+                let (bytes, _trailer) = archive.extract_checked(&rec).unwrap_or_else(|e| panic!("extract {name} :: {epath}: {e}"));
+                let lower = epath.to_ascii_lowercase();
+                if lower.ends_with(".nif") {
+                    assert!(bytes.starts_with(b"Gamebryo File Format"), "{name} :: {epath} bad NIF header");
+                } else if lower.ends_with(".dds") {
+                    assert!(bytes.starts_with(b"DDS "), "{name} :: {epath} bad DDS header");
+                } else if lower.ends_with(".wav") {
+                    assert!(bytes.starts_with(b"RIFF"), "{name} :: {epath} bad WAV header");
+                } else if lower.ends_with(".kf") {
+                    assert!(bytes.starts_with(b"Gamebryo File Format"), "{name} :: {epath} bad KF header");
+                }
+                samples += 1;
+            }
+            let warn_codes: Vec<&str> = archive.warnings.iter().map(|w| w.code).collect();
+            eprintln!(
+                "BSA v103 OK: {name:36} flags=0x{:04x} folders={:4} files={:6} samples={samples} warnings={warn_codes:?}",
+                archive.header.archive_flags, archive.header.folder_count, archive.header.file_count
+            );
+            total_files += archive.header.file_count as usize;
+        }
+        eprintln!("BSA v103 TOTAL: {} archives, {} files", bsas.len(), total_files);
+        assert_eq!(bsas.len(), 17);
+        assert!(total_files > 200_000, "unexpected total_files={total_files}");
+    }
 }

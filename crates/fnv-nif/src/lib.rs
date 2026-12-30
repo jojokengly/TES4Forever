@@ -11,6 +11,7 @@ pub mod anim;
 pub mod codec;
 pub mod expr;
 pub mod file;
+pub mod flip;
 pub mod header;
 pub mod scene;
 pub mod schema;

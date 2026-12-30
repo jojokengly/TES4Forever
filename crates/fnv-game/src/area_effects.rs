@@ -53,15 +53,34 @@ impl Game<'_> {
     /// unless the spell ignores sight; `center` itself left out. With each, the effect
     /// indices whose own radius reaches it.
     pub fn area_targets(&self, center: FormId, item: FormId) -> Vec<(FormId, Vec<usize>)> {
+        self.recipients(center, item, false)
+    }
+
+    /// Resolve scripted TES4 impacts before the direct hit can move the caster or center.
+    pub(crate) fn cast_recipients(&self, center: FormId, item: FormId) -> Vec<(FormId, Vec<usize>)> {
+        if !self.is_oblivion() || self.data.sig(self.unclone(item)) != Some(*b"SPEL") {
+            return Vec::new();
+        }
+        self.recipients(center, item, true)
+    }
+
+    fn recipients(&self, center: FormId, item: FormId, scripted: bool) -> Vec<(FormId, Vec<usize>)> {
         let items = self.applied_effects(item);
-        let radii: Vec<(usize, f32)> = items.iter().enumerate().filter(|(i, e)| e.area > 0 && !self.effect_removed(item, *i)).map(|(i, e)| (i, area_radius(e.area))).collect();
+        let radii: Vec<(usize, f32)> = items.iter().enumerate().filter(|(i, e)| {
+            e.area > 0 && !self.effect_removed(item, *i) && (!scripted || self.data.magic_effects.get(&e.effect)
+                .is_some_and(|m| m.flags & crate::oblivion_magic::MGEF_FLAG_NO_AREA == 0))
+        }).map(|(i, e)| (i, area_radius(e.area))).collect();
         if radii.is_empty() {
             return Vec::new();
         }
         let Some((cell, at)) = self.area_place(center) else { return Vec::new() };
         let placed = self.world.placed;
         let space = |c: FormId| placed.world_of(c).unwrap_or(c);
-        let ignores_los = self.spell_ignores_los(item);
+        let ignores_los = if scripted {
+            self.spell_flags(item) & crate::oblivion_magic::SPEL_FLAG_IGNORE_LOS != 0
+        } else {
+            self.spell_ignores_los(item)
+        };
         let mut actors = self.package_actors();
         actors.insert(FormId::PLAYER_REF);
         let mut out = Vec::new();
@@ -78,7 +97,7 @@ impl Game<'_> {
             if reached.is_empty() {
                 continue;
             }
-            if !ignores_los && !self.area_in_sight(center, a) {
+            if !ignores_los && !self.area_in_sight(center, a, scripted) {
                 continue;
             }
             out.push((a, reached));
@@ -86,10 +105,14 @@ impl Game<'_> {
         out
     }
 
-    /// Whether `target` is in sight of `center` for an area effect: false only when the
-    /// engine's detection measured the pair and found no clear line (either way round).
-    fn area_in_sight(&self, center: FormId, target: FormId) -> bool {
+    /// Scripted TES4 area casts require measured clearance. Other callers
+    /// retain the original permissive policy for unmeasured pairs.
+    fn area_in_sight(&self, center: FormId, target: FormId, require_measurement: bool) -> bool {
         let clear = |a: FormId, b: FormId| self.detection.get(a, b).map(|d| d.clear);
+        if require_measurement {
+            return matches!((clear(center, target), clear(target, center)),
+                (Some(true), None | Some(true)) | (None, Some(true)));
+        }
         !matches!((clear(center, target), clear(target, center)), (Some(false), None) | (None, Some(false)) | (Some(false), Some(false)))
     }
 
@@ -97,13 +120,24 @@ impl Game<'_> {
     /// ([`Game::area_targets`]); `hit`: applied as a hit's effects (a weapon's), else as a
     /// spell's. Returns the actors reached and the effects started on each.
     pub fn spread_area(&mut self, center: FormId, item: FormId, caster: Option<FormId>, hit: bool) -> Vec<(FormId, Vec<u32>)> {
+        let recipients = self.area_targets(center, item);
+        self.deliver_area(recipients, center, item, caster, hit)
+    }
+
+    pub(crate) fn deliver_area(
+        &mut self, recipients: Vec<(FormId, Vec<usize>)>, center: FormId, item: FormId,
+        caster: Option<FormId>, hit: bool,
+    ) -> Vec<(FormId, Vec<u32>)> {
         let mut out = Vec::new();
-        for (target, indices) in self.area_targets(center, item) {
+        for (target, indices) in recipients {
             if hit && (self.coop_blocks_hit(caster, target) || self.is_immune(target)) {
                 continue;
             }
             let mut ids = Vec::new();
             for index in indices {
+                if self.is_oblivion() && (!self.effects_loaded(target) || self.is_dead(target)) {
+                    break;
+                }
                 let mods = crate::aid::Mods { hit, only: Some(index), ..crate::aid::Mods::default() };
                 ids.extend(self.apply_magic_item_with(target, item, caster, false, &mods).into_iter().filter(|a| !a.extended && !a.inactive).map(|a| a.id));
             }

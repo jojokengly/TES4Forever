@@ -329,7 +329,7 @@ mod tests {
     fn range_time_by_unrelated_entries() {
         for other in [0, 100, 1_000, 10_000, 100_000] {
             let c = filled(64, other);
-            let runs = 2_000;
+            let runs: u32 = 2_000;
             let t0 = std::time::Instant::now();
             let mut n = 0;
             for _ in 0..runs {

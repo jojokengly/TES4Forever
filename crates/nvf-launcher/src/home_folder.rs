@@ -21,7 +21,7 @@ pub fn source_line(c: &HomeChoice) -> String {
     match c.source {
         HomeSource::Default => format!("{at} (the default)"),
         HomeSource::Chosen => format!("{at} (chosen here)"),
-        HomeSource::Env => format!("{at} (set by the NVFOREVER_HOME environment variable, which this page cannot change)"),
+        HomeSource::Env => format!("{at} (set by the TES4FOREVER_HOME environment variable, which this page cannot change)"),
     }
 }
 
@@ -47,7 +47,7 @@ pub struct Pending {
 /// `running` is whether the game, a benchmark or an install is running.
 pub fn refusal(to: &Path, current: &HomeChoice, game: Option<&GameInstall>, running: bool) -> Option<String> {
     if current.source == HomeSource::Env {
-        return Some("NVFOREVER_HOME is set, so the home cannot be changed here: change or remove the variable.".into());
+        return Some("TES4FOREVER_HOME is set, so the home cannot be changed here: change or remove the variable.".into());
     }
     if running {
         return Some("Close the game (and wait for any benchmark or install) before moving the home folder.".into());
@@ -118,7 +118,7 @@ mod tests {
         let r = Path::new("/h");
         assert!(source_line(&choice(r, HomeSource::Default)).contains("the default"));
         assert!(source_line(&choice(r, HomeSource::Chosen)).contains("chosen here"));
-        assert!(source_line(&choice(r, HomeSource::Env)).contains("NVFOREVER_HOME"));
+        assert!(source_line(&choice(r, HomeSource::Env)).contains("TES4FOREVER_HOME"));
         let mut c = choice(r, HomeSource::Default);
         assert!(missing_line(&c).is_none());
         c.missing = Some(PathBuf::from("/gone"));
@@ -138,7 +138,7 @@ mod tests {
         let cur = choice(&home, HomeSource::Default);
         assert_eq!(refusal(&ok, &cur, Some(&game), false), None);
         assert!(refusal(&ok, &cur, Some(&game), true).unwrap().contains("Close the game"));
-        assert!(refusal(&ok, &choice(&home, HomeSource::Env), Some(&game), false).unwrap().contains("NVFOREVER_HOME"));
+        assert!(refusal(&ok, &choice(&home, HomeSource::Env), Some(&game), false).unwrap().contains("TES4FOREVER_HOME"));
         assert!(refusal(&game_root.join("NVF"), &cur, Some(&game), false).unwrap().contains("game install"));
     }
 
@@ -149,7 +149,7 @@ mod tests {
         let from = d.join("old");
         std::fs::create_dir_all(from.join("saves")).unwrap();
         std::fs::write(from.join("saves").join("a.fos"), b"a").unwrap();
-        std::fs::write(from.join("NVForever.ini"), b"[Game]\n").unwrap();
+        std::fs::write(from.join("TES4Forever.ini"), b"[Game]\n").unwrap();
         let file = d.join("local").join(home_location::LOCATION_FILE);
         let to = d.join("new");
         let r = apply(&from, &Pending { to: to.clone(), copy: true }, &file, None, None).unwrap();
@@ -162,7 +162,7 @@ mod tests {
         let empty = d.join("empty");
         let r = apply(&from, &Pending { to: empty.clone(), copy: false }, &file, None, None).unwrap();
         assert_eq!(r, CopyReport::default());
-        assert!(empty.is_dir() && !empty.join("NVForever.ini").exists());
+        assert!(empty.is_dir() && !empty.join("TES4Forever.ini").exists());
 
         // A copy that fails (the target is a file) keeps the earlier choice.
         let blocked = d.join("blocked");

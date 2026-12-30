@@ -24,6 +24,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use crate::facegen::FaceGenCache;
+mod oblivion_skin;
 use crate::limbs::ActorRig;
 use crate::locomotion::{simulate, walk_test_at, walk_test_period, ClipSet, Locomotion, WalkTest};
 use crate::weapons::{Stance, WeaponHold, WeaponMode};

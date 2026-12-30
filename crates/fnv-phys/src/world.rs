@@ -514,6 +514,10 @@ pub struct PhysWorld {
     stepped_secs: f64,
     /// Water: cell surfaces by area and placed volumes (`crate::water`).
     pub(crate) water: crate::water::Waters,
+    /// When true, Oblivion's rules: buoyancy selects Oblivion's `OblivionHavokMaterial`
+    /// floating codes, and placed objects' ragdolls take contacts from characters
+    /// (`crate::ragdoll`, TES4Forever #14).
+    pub oblivion_materials: bool,
     /// The body held by the player's grab (`crate::grab`), driven before every step.
     pub(crate) grip: Option<crate::grab::Grip>,
     /// New actors' hit volumes get colliders of no body (`crate::actors`; on by default).
@@ -620,6 +624,7 @@ impl PhysWorld {
             steps: 0,
             stepped_secs: 0.0,
             water: Default::default(),
+            oblivion_materials: false,
             grip: None,
             standalone_hit_volumes: true,
             hitvol_colliders_changed: false,
@@ -1150,7 +1155,10 @@ impl PhysWorld {
     /// swings, so its moving leaf cannot hit or push an actor (`fnv_collide::anim`).
     /// Returns how many colliders changed.
     pub fn set_ref_keyframed_solid(&mut self, form_id: u32, solid: bool) -> usize {
-        let Some(bodies) = self.keyframed.get(&form_id) else { return 0 };
+        self.set_ref_solid(form_id, solid, true)
+    }
+    pub fn set_ref_solid(&mut self, form_id: u32, solid: bool, keyframed_only: bool) -> usize {
+        let Some(bodies) = (if keyframed_only { &self.keyframed } else { &self.refs }).get(&form_id) else { return 0 };
         let mut n = 0;
         for &b in bodies {
             let body = &self.w.bodies[b];
@@ -1314,6 +1322,29 @@ impl PhysWorld {
         // A query before the next step must not lose the wake-up (`update_queries`).
         self.struck.push(b);
         Some(dv.length() / k)
+    }
+
+    /// Release all `Keyframed` bodies with positive mass on `form_id` into awake `Dynamic`
+    /// bodies (used by Oblivion traps such as falling log piles `CTrapLogs01`, cave-ins,
+    /// and swinging maces when triggered). Returns the number of released bodies.
+    pub fn release_keyframed_bodies(&mut self, form_id: u32) -> usize {
+        let Some(bodies) = self.keyframed.remove(&form_id) else {
+            return 0;
+        };
+        let mut released = 0usize;
+        for h in bodies {
+            let Some(body) = self.w.bodies.get_mut(h) else {
+                continue;
+            };
+            body.set_body_type(RigidBodyType::Dynamic, true);
+            body.wake_up(true);
+            self.struck.push(h);
+            released += 1;
+        }
+        if released > 0 {
+            self.dirty = true;
+        }
+        released
     }
 
     /// Set one axis (0 x, 1 y, 2 z) of the velocity of every dynamic body of a reference
@@ -1671,6 +1702,89 @@ impl PhysWorld {
         });
         let (lo, hi) = (lo?, hi?);
         Some((lo.map(|v| v / k), hi.map(|v| v / k)))
+    }
+
+    /// Per-collider world-space AABB `[level, centre, near]` aim points (game units)
+    /// for multi-collider / hollow references (`colliders.len() > 1`), ordered
+    /// deterministically by squared distance from `eye` (`f32::total_cmp`) with
+    /// bit-ordered geometric tie-breaking and capped at `max_colliders` (`#140`).
+    /// Returns an empty list for zero- or single-collider references or non-finite `eye`.
+    pub fn ref_collider_aim_points(
+        &self,
+        form_id: u32,
+        eye: [f32; 3],
+        max_colliders: usize,
+    ) -> Vec<[f32; 3]> {
+        if !eye.iter().all(|v| v.is_finite()) || max_colliders == 0 {
+            return Vec::new();
+        }
+        let Some(bodies) = self.refs.get(&form_id) else {
+            return Vec::new();
+        };
+        let k = self.k;
+        let mut items: Vec<(f32, [u32; 9], [f32; 3], [f32; 3], [f32; 3])> = Vec::new();
+        let mut total = 0usize;
+        for &b in bodies {
+            let Some(body) = self.w.bodies.get(b) else {
+                continue;
+            };
+            for &ch in body.colliders() {
+                total += 1;
+                let Some(col) = self.w.colliders.get(ch) else {
+                    continue;
+                };
+                let a = col.compute_aabb();
+                let lo = [a.mins.x / k, a.mins.y / k, a.mins.z / k];
+                let hi = [a.maxs.x / k, a.maxs.y / k, a.maxs.z / k];
+                if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+                    continue;
+                }
+                let mid = [
+                    (lo[0] + hi[0]) * 0.5,
+                    (lo[1] + hi[1]) * 0.5,
+                    (lo[2] + hi[2]) * 0.5,
+                ];
+                if !mid.iter().all(|v| v.is_finite()) {
+                    continue;
+                }
+                let d2 = (mid[0] - eye[0]).powi(2)
+                    + (mid[1] - eye[1]).powi(2)
+                    + (mid[2] - eye[2]).powi(2);
+                if !d2.is_finite() {
+                    continue;
+                }
+                let tie = [
+                    mid[0].to_bits(),
+                    mid[1].to_bits(),
+                    mid[2].to_bits(),
+                    lo[0].to_bits(),
+                    lo[1].to_bits(),
+                    lo[2].to_bits(),
+                    hi[0].to_bits(),
+                    hi[1].to_bits(),
+                    hi[2].to_bits(),
+                ];
+                items.push((d2, tie, lo, hi, mid));
+            }
+        }
+        if total <= 1 || items.is_empty() {
+            return Vec::new();
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        items.truncate(max_colliders);
+        let mut out = Vec::with_capacity(items.len() * 3);
+        for (_, _, lo, hi, mid) in items {
+            let near = [
+                eye[0].clamp(lo[0], hi[0]),
+                eye[1].clamp(lo[1], hi[1]),
+                eye[2].clamp(lo[2], hi[2]),
+            ];
+            let level = [mid[0], mid[1], near[2]];
+            out.push(level);
+            out.push(mid);
+            out.push(near);
+        }
+        out
     }
 
     /// The Havok material code of a reference's first collider that has one (a convex
@@ -2214,6 +2328,7 @@ impl PhysWorld {
             steps: self.steps,
             stepped_secs: self.stepped_secs,
             water: self.water.clone(),
+            oblivion_materials: self.oblivion_materials,
             grip: self.grip.clone(),
             standalone_hit_volumes: self.standalone_hit_volumes,
             hitvol_colliders_changed: self.hitvol_colliders_changed,
@@ -2723,6 +2838,12 @@ pub(crate) fn probe(shape: &Shape, at: &Iso, k: f32) -> Result<(Pose, SharedShap
         _ => Err(ConvertError::NotSingleShape),
     }
 }
+
+#[path = "settlement.rs"]
+pub mod settlement;
+
+#[path = "strict_toi.rs"]
+pub mod strict_toi;
 
 #[cfg(test)]
 #[path = "world_query_refresh_tests.rs"]

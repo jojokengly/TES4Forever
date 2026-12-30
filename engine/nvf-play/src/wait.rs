@@ -913,7 +913,7 @@ fn report(mut exit: MessageReader<AppExit>, stats: Res<WaitStats>) {
 // item 51: the menu looked faded beside the HUD].
 
 #[derive(Component)]
-struct WaitRoot;
+pub struct WaitRoot;
 
 #[derive(Component)]
 struct TitleText;
@@ -930,10 +930,10 @@ struct Marker;
 
 /// The slider's clickable length: from its first end mark to its last.
 #[derive(Component)]
-struct SliderTrack;
+pub struct SliderTrack;
 
 #[derive(Component, Clone, Copy)]
-struct WaitButton(Command);
+pub struct WaitButton(pub Command);
 
 /// The HUD's colour (`crate::interface::AMBER`) [documented: `&hudmain;`]. The first
 /// colour, the slider's line in the screenshot (179, 140, 65), was the HUD colour dimmed

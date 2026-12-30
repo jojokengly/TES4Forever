@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 pub(crate) fn home_from(args: &HomeArg) -> anyhow::Result<EngineHome> {
     match &args.home {
         Some(h) => Ok(EngineHome::new(h)),
-        None => EngineHome::user().context("cannot determine a home directory; pass --home or set NVFOREVER_HOME"),
+        None => EngineHome::user().context("cannot determine a home directory; pass --home or set TES4FOREVER_HOME"),
     }
 }
 

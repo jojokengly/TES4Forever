@@ -549,7 +549,7 @@ fn nanos(span: Duration) -> u64 {
     u64::try_from(span.as_nanos()).unwrap_or(u64::MAX)
 }
 
-fn pose(t: &mut Transform, cam: &mut crate::fly::FlyCam, p: Waypoint) {
+pub(super) fn pose(t: &mut Transform, cam: &mut crate::fly::FlyCam, p: Waypoint) {
     t.translation = crate::world::game_to_bevy().transform_point(Vec3::new(p.x, p.y, p.z));
     cam.yaw = -p.yaw.to_radians();
     cam.pitch = p.pitch.to_radians();
@@ -865,7 +865,7 @@ pub(super) fn enter_scene(
 /// benchmark's weather seed, so the weather rolls are the ones a fresh process makes.
 /// The look the start took from the command line and the plugin INIs is kept; the
 /// previous scene's clock and weather are not (`worldspace::carry_sky` would carry both).
-fn scene_sky(
+pub(super) fn scene_sky(
     world: &WorldData,
     old: &SkyState,
     scene: &Scene,

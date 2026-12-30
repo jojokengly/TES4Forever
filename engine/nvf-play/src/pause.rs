@@ -281,12 +281,28 @@
 //! `release` (the left mouse button) [design: #1953].
 
 mod codemod_settings;
+/// Thin gate: pages owned by `nvf_oblivion::oblivion_pause` / `oblivion_options`.
+pub fn oblivion_owns_page(page: Page) -> bool {
+    nvf_assets::data::oblivion_game()
+        && matches!(page, Page::Main | Page::Load { .. } | Page::Settings { .. })
+}
+
+/// Thin gate: pages handled by shared `nvf_play::pause` in Oblivion mode.
+pub fn oblivion_shared_page(page: Res<Page>, request: Res<PageRequest>) -> bool {
+    !nvf_assets::data::oblivion_game()
+        || (!matches!(*page, Page::Main | Page::Load { .. } | Page::Settings { .. })
+            && !matches!(request.0, Some(Page::Load { .. } | Page::Settings { .. })))
+        || matches!(request.0, Some(Page::Save { .. } | Page::Mods))
+}
 pub mod mods_native;
 mod save_rename;
 mod touch;
 pub use touch::SettingsTouch;
 
 use crate::interface::{bc_supported, u, Face};
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PauseChooseSet;
 use crate::menu_shapes::{Dir, Kind};
 use crate::save_words;
 use crate::settings::{add_choice_list, add_setting, Setting, Settings};
@@ -1028,9 +1044,9 @@ impl LoadList {
 
 /// The line under the main page's buttons: how the save asked from this menu went.
 #[derive(Resource, Default)]
-struct PauseStatus {
+pub struct PauseStatus {
     waiting_for: Option<PathBuf>,
-    line: String,
+    pub line: String,
 }
 
 #[derive(Component)]
@@ -1069,12 +1085,12 @@ fn resume_line_now(world: &World) -> Option<ResumeLine> {
 
 /// What the Save button and the load page use.
 #[derive(SystemParam)]
-struct SaveMenu<'w> {
+pub struct SaveMenu<'w> {
     list: ResMut<'w, LoadList>,
     images: ResMut<'w, Assets<Image>>,
-    cfg: Res<'w, crate::save::SaveConfig>,
+    pub cfg: Res<'w, crate::save::SaveConfig>,
     saves: MessageWriter<'w, crate::save::SaveRequest>,
-    loads: MessageWriter<'w, crate::save::LoadRequest>,
+    pub loads: MessageWriter<'w, crate::save::LoadRequest>,
     script: Option<Res<'w, crate::script::ScriptState>>,
     code_mods: Option<Res<'w, crate::codemods::Launch>>,
     status: ResMut<'w, PauseStatus>,
@@ -4196,7 +4212,7 @@ fn save_page(root: &mut ChildSpawnerCommands, d: &Drawn, look: &PauseLook, list:
 
 /// Queue a manual save through the regular save writer safeguards (`fnv_save::check_manual_name`,
 /// `SaveConfig::path_of`, and `SaveRequest` with `SaveKind::Manual`).
-fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
+pub fn queue_manual_save(menu: &mut SaveMenu, name: String, overwrite: bool) {
     if let Err(e) = fnv_save::check_manual_name(&name) {
         menu.status.line = trf("Cannot save: {e}", &[("e", &e)]);
         return;
@@ -7837,7 +7853,7 @@ pub(crate) fn resume_game(world: &mut World) {
 
 /// Both Continue/Esc and the timed aid request the same release [design: this file].
 /// A request while a wait runs keeps that wait and its cap; the status line acknowledges it.
-fn request_resume(world: &mut World) {
+pub fn request_resume(world: &mut World) {
     let now = world.resource::<Time<Real>>().elapsed_secs_f64();
     if world.resource_mut::<crate::graphics_resume::GraphicsResume>().nudge(now) {
         info!("pause menu: resume asked again, still waiting for graphics");

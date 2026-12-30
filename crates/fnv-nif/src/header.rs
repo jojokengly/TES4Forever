@@ -1,15 +1,22 @@
 //! NIF container: header, block table and footer (docs/spec-notes/nif.md §1–§3).
 //!
-//! Only the versions present in the FNV corpus are accepted: 20.0.0.4 and 20.2.0.7,
-//! both with a Bethesda stream header. Every byte read is kept so that `write` can
-//! reproduce the original header exactly.
+//! Only the versions present in the FNV and Oblivion corpora are accepted: 10.0.1.0,
+//! 10.0.1.2, 10.1.0.101, 10.1.0.106, 10.2.0.0, and 20.0.0.4–20.2.0.7. Every byte read
+//! is kept so that `write` can reproduce the original header exactly.
 
 use fnv_util::{Cursor, OutOfBounds};
 
 /// Packed file version, e.g. `0x14020007` for 20.2.0.7.
 pub type Version = u32;
 
+pub const V10_0_1_0: Version = 0x0A00_0100;
+pub const V10_0_1_2: Version = 0x0A00_0102;
+pub const V10_1_0_0: Version = 0x0A01_0000;
+pub const V10_1_0_101: Version = 0x0A01_0065;
+pub const V10_1_0_106: Version = 0x0A01_006A;
+pub const V10_2_0_0: Version = 0x0A02_0000;
 pub const V20_0_0_4: Version = 0x1400_0004;
+pub const V20_0_0_5: Version = 0x1400_0005;
 pub const V20_1_0_1: Version = 0x1401_0001;
 pub const V20_1_0_3: Version = 0x1401_0003;
 pub const V20_2_0_5: Version = 0x1402_0005;
@@ -130,18 +137,29 @@ impl Header {
         }
         c.pos += nl + 1;
         let version = c.u32()?;
-        if !(V20_0_0_4..=V20_2_0_7).contains(&version) {
+        if !matches!(version, V10_0_1_0 | V10_0_1_2 | V10_1_0_101 | V10_1_0_106 | V10_2_0_0 | V20_0_0_4..=V20_2_0_7) {
             return Err(NifError::Unsupported(version_string(version)));
         }
-        let endian = c.u8()?;
-        if endian != 1 {
-            return Err(NifError::Unsupported(format!("big-endian file (endian byte {endian})")));
-        }
-        let user_version = c.u32()?;
+        // Endian byte was introduced in 20.0.0.4; older files are little-endian.
+        let endian = if version >= V20_0_0_4 {
+            let e = c.u8()?;
+            if e != 1 {
+                return Err(NifError::Unsupported(format!("big-endian file (endian byte {e})")));
+            }
+            e
+        } else {
+            1
+        };
+        // user_version is absent in 10.0.1.0 and 10.0.1.2 (observed across all Oblivion
+        // 10.0.1.x meshes); it precedes num_blocks starting in 10.1.0.x.
+        let user_version = if version >= V10_1_0_0 { c.u32()? } else { 0 };
         let num_blocks = c.u32()?;
-        // nif.xml #BSSTREAMHEADER#, restricted to the versions accepted above.
-        let has_bs = user_version >= 3
-            && (version == V20_2_0_7 || version == 0x1400_0005 || (version == V20_0_0_4 && user_version <= 11));
+        // nif.xml #BSSTREAMHEADER#, plus 10.0.1.2 (which carries bs_version 1 or 3 without
+        // user_version) and 10.1.0.101/10.1.0.106/10.2.0.0 (user_version 10, bs_version 4–11).
+        let has_bs = version == V10_0_1_2
+            || (user_version >= 3
+                && (matches!(version, V10_1_0_101 | V10_1_0_106 | V10_2_0_0 | V20_0_0_5 | V20_2_0_7)
+                    || (version == V20_0_0_4 && user_version <= 11)));
         let bs = if has_bs {
             let bs_version = c.u32()?;
             let author = export_string(c)?;
@@ -221,8 +239,12 @@ impl Header {
         out.extend_from_slice(&self.header_string);
         out.push(0x0A);
         out.extend_from_slice(&self.version.to_le_bytes());
-        out.push(self.endian);
-        out.extend_from_slice(&self.user_version.to_le_bytes());
+        if self.version >= V20_0_0_4 {
+            out.push(self.endian);
+        }
+        if self.version >= V10_1_0_0 {
+            out.extend_from_slice(&self.user_version.to_le_bytes());
+        }
         out.extend_from_slice(&self.num_blocks.to_le_bytes());
         if let Some(bs) = &self.bs {
             out.extend_from_slice(&bs.bs_version.to_le_bytes());
@@ -317,6 +339,12 @@ mod tests {
     fn versions() {
         assert_eq!(parse_version("20.2.0.7"), Some(V20_2_0_7));
         assert_eq!(parse_version("20.0.0.4"), Some(V20_0_0_4));
+        assert_eq!(parse_version("20.0.0.5"), Some(V20_0_0_5));
+        assert_eq!(parse_version("10.2.0.0"), Some(V10_2_0_0));
+        assert_eq!(parse_version("10.1.0.106"), Some(V10_1_0_106));
+        assert_eq!(parse_version("10.1.0.101"), Some(V10_1_0_101));
+        assert_eq!(parse_version("10.0.1.2"), Some(V10_0_1_2));
+        assert_eq!(parse_version("10.0.1.0"), Some(V10_0_1_0));
         assert_eq!(parse_version("20.2.0"), None);
         assert_eq!(version_string(V20_2_0_7), "20.2.0.7");
     }

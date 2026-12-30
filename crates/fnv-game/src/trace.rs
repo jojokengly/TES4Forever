@@ -37,6 +37,8 @@ pub enum EventKind {
     /// hide flag); kept out of the trace, which records what happened, not how it showed.
     ItemAdded { to: FormId, item: FormId, count: i32, #[serde(skip)] silent: bool },
     ItemRemoved { from: FormId, item: FormId, count: i32, #[serde(skip)] silent: bool },
+    /// A newly worn item observed in the TES4 player's inventory.
+    ItemEquipped { actor: FormId, item: FormId },
     /// `hidden`: the indices (in `buttons`) of the buttons whose conditions failed, not shown.
     MessageShown {
         message: FormId,

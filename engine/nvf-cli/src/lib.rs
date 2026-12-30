@@ -636,6 +636,12 @@ pub struct Args {
     /// Draw at most 15 frames per second between loading covers. Simulation stays active.
     #[arg(long, requires = "pilot_mode", conflicts_with_all = ["screenshot", "timelapse", "frame_json"])]
     pub pilot_low_render: bool,
+    /// Use discovered Tamriel settlements on long pilot walks.
+    #[arg(long, requires = "pilot_mode")]
+    pub pilot_fast_travel: bool,
+    /// Oblivion navigation backend override (`classic`, `hybrid`, or `navmesh`; Oblivion only).
+    #[arg(long, value_name = "MODE", value_parser = nvf_oblivion::nav::parse_cli_nav_mode)]
+    pub oblivion_nav_mode: Option<nvf_oblivion::nav::OblivionNavMode>,
     /// Run bounded 60 Hz simulation ticks at the requested pilot speed (1 to 12).
     #[arg(long, requires = "pilot_mode", value_parser = parse_speed)]
     pub pilot_speed: Option<f64>,
@@ -809,6 +815,9 @@ pub struct Args {
     /// docs/design/dialogue.md, Pausing.
     #[arg(long, alias = "dialogue-pause", default_value = "living", value_parser = ["living", "original"], requires = "play")]
     pub menu_pause: String,
+    /// Optional opt-in read-only JSONL telemetry output path (`NVF_OBL_TELEMETRY_LOG` / `NVF_TELEMETRY_JSONL`).
+    #[arg(long)]
+    pub telemetry_jsonl: Option<PathBuf>,
     /// In first person draw the player's own body too (seen looking down), not the arms
     /// alone as the original does; a switch of the settings page (player_body.rs).
     #[arg(long, requires = "play")]

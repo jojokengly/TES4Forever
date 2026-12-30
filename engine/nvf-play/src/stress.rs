@@ -664,7 +664,12 @@ pub struct Staged {
 /// group as staged (one entry a group, in order) and how many fighters were set on an
 /// enemy; with `how.strict`, an error naming the group before anything is placed.
 pub fn stage_battle(rt: &mut crate::script::Runtime, sim: &mut SimState, phys: &PhysState, groups: &[Group], how: Staging) -> Result<(Vec<Staged>, usize), String> {
-    let refs = sim.refs;
+    with_world(rt, sim, |rt| stage_in_game(&mut rt.game, phys, groups, how))
+}
+
+/// Inner battle staging helper operating directly on `&mut Game`.
+pub fn stage_in_game(g: &mut fnv_game::Game<'_>, phys: &PhysState, groups: &[Group], how: Staging) -> Result<(Vec<Staged>, usize), String> {
+    let refs = g.world.placed;
     let world = phys.worldspace;
     let feet_z = phys.player.as_ref().map_or(0.0, |c| c.feet[2]);
     let centre = |skip: usize| {
@@ -674,85 +679,80 @@ pub fn stage_battle(rt: &mut crate::script::Runtime, sim: &mut SimState, phys: &
     };
     let label = how.label;
     let word = how.group;
-    with_world(rt, sim, |rt| {
-        let g = &mut rt.game;
-        let bases: Vec<Result<FormId, String>> = groups
-            .iter()
-            .map(|grp| {
-                let base = fnv_game::runner::resolve(g, &grp.base)?;
-                if how.strict {
-                    fighter_base(g.data, base, &grp.base)?;
-                }
-                Ok(base)
-            })
-            .collect();
-        if how.strict {
-            if let Some((i, Err(e))) = bases.iter().enumerate().find(|(_, b)| b.is_err()) {
-                return Err(format!("{word} {}: {e}", i + 1));
+    let bases: Vec<Result<FormId, String>> = groups
+        .iter()
+        .map(|grp| {
+            let base = fnv_game::runner::resolve(g, &grp.base)?;
+            if how.strict {
+                fighter_base(g.data, base, &grp.base)?;
             }
-            // Every fighter on loaded ground, not at the player's height where it is not.
-            for (i, grp) in groups.iter().enumerate() {
-                if let Some(p) = block(grp.at, centre(i), grp.count).into_iter().find(|p| phys.terrain_z(p[0], p[1]).is_none()) {
-                    return Err(format!("{word} {}: no loaded ground at ({:.0}, {:.0}); put the side within the cells loaded around the player's spot", i + 1, p[0], p[1]));
-                }
+            Ok(base)
+        })
+        .collect();
+    if how.strict {
+        if let Some((i, Err(e))) = bases.iter().enumerate().find(|(_, b)| b.is_err()) {
+            return Err(format!("{word} {}: {e}", i + 1));
+        }
+        for (i, grp) in groups.iter().enumerate() {
+            if let Some(p) = block(grp.at, centre(i), grp.count).into_iter().find(|p| phys.terrain_z(p[0], p[1]).is_none()) {
+                return Err(format!("{word} {}: no loaded ground at ({:.0}, {:.0}); put the side within the cells loaded around the player's spot", i + 1, p[0], p[1]));
             }
         }
-        let sides: Vec<Staged> = groups
-            .iter()
-            .zip(&bases)
-            .enumerate()
-            .map(|(i, (grp, base))| {
-                let base = match base {
-                    Ok(b) => *b,
-                    Err(e) => {
-                        warn!("{label}: {word} {} {}: {e}", i + 1, grp.base);
-                        return Staged { base: FormId(0), made: Vec::new() };
-                    }
-                };
-                let towards = centre(i);
-                let heading = (towards[0] - grp.at[0]).atan2(towards[1] - grp.at[1]);
-                let made: Vec<FormId> = block(grp.at, towards, grp.count)
-                    .into_iter()
-                    .filter_map(|p| {
-                        let z = phys.terrain_z(p[0], p[1]).map_or(feet_z, |z| z + 10.0);
-                        let (cx, cy) = ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32);
-                        let cell = refs.world_grid.get(&FormId(world)).and_then(|w| w.get(&(cx, cy))).copied();
-                        g.create_at(base, cell, [p[0], p[1], z], [0.0, 0.0, heading]).map_err(|e| warn!("{label}: {word} {} {}: {e}", i + 1, grp.base)).ok()
-                    })
-                    .collect();
-                let ids = match (made.first(), made.last()) {
-                    (Some(a), Some(b)) => format!(": {a}..{b}"),
-                    _ => String::new(),
-                };
-                info!("{label}: {word} {} {} ({}): {} of {} placed around ({:.0}, {:.0}){ids}", i + 1, grp.base, base, made.len(), grp.count, grp.at[0], grp.at[1]);
-                Staged { base, made }
-            })
-            .collect();
-        // Each fighter on the nearest fighter of another side.
-        let pos = |r: FormId| g.world.peek(r).map(|s| s.pos);
-        let mut pairs = Vec::new();
-        for (i, side) in sides.iter().enumerate() {
-            for &a in &side.made {
-                let Some(pa) = pos(a) else { continue };
-                let nearest = sides
-                    .iter()
-                    .enumerate()
-                    .filter(|(j, _)| *j != i)
-                    .flat_map(|(_, s)| s.made.iter().copied())
-                    .filter_map(|b| pos(b).map(|pb| (b, (pb[0] - pa[0]).hypot(pb[1] - pa[1]))))
-                    .min_by(|x, y| x.1.total_cmp(&y.1));
-                if let Some((b, _)) = nearest {
-                    pairs.push((a, b));
+    }
+    let sides: Vec<Staged> = groups
+        .iter()
+        .zip(&bases)
+        .enumerate()
+        .map(|(i, (grp, base))| {
+            let base = match base {
+                Ok(b) => *b,
+                Err(e) => {
+                    warn!("{label}: {word} {} {}: {e}", i + 1, grp.base);
+                    return Staged { base: FormId(0), made: Vec::new() };
                 }
+            };
+            let towards = centre(i);
+            let heading = (towards[0] - grp.at[0]).atan2(towards[1] - grp.at[1]);
+            let made: Vec<FormId> = block(grp.at, towards, grp.count)
+                .into_iter()
+                .filter_map(|p| {
+                    let z = phys.terrain_z(p[0], p[1]).map_or(feet_z, |z| z + 10.0);
+                    let (cx, cy) = ((p[0] / CELL).floor() as i32, (p[1] / CELL).floor() as i32);
+                    let cell = refs.world_grid.get(&FormId(world)).and_then(|w| w.get(&(cx, cy))).copied();
+                    g.create_at(base, cell, [p[0], p[1], z], [0.0, 0.0, heading]).map_err(|e| warn!("{label}: {word} {} {}: {e}", i + 1, grp.base)).ok()
+                })
+                .collect();
+            let ids = match (made.first(), made.last()) {
+                (Some(a), Some(b)) => format!(": {a}..{b}"),
+                _ => String::new(),
+            };
+            info!("{label}: {word} {} {} ({}): {} of {} placed around ({:.0}, {:.0}){ids}", i + 1, grp.base, base, made.len(), grp.count, grp.at[0], grp.at[1]);
+            Staged { base, made }
+        })
+        .collect();
+    let pos = |r: FormId| g.world.peek(r).map(|s| s.pos);
+    let mut pairs = Vec::new();
+    for (i, side) in sides.iter().enumerate() {
+        for &a in &side.made {
+            let Some(pa) = pos(a) else { continue };
+            let nearest = sides
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, s)| s.made.iter().copied())
+                .filter_map(|b| pos(b).map(|pb| (b, (pb[0] - pa[0]).hypot(pb[1] - pa[1]))))
+                .min_by(|x, y| x.1.total_cmp(&y.1));
+            if let Some((b, _)) = nearest {
+                pairs.push((a, b));
             }
         }
-        for &(a, b) in &pairs {
-            g.start_combat(a, b);
-        }
-        let set = pairs.len();
-        info!("{label}: {} {word}s, {} fighters, {set} set on the nearest enemy", sides.len(), sides.iter().map(|s| s.made.len()).sum::<usize>());
-        Ok((sides, set))
-    })
+    }
+    for &(a, b) in &pairs {
+        g.start_combat(a, b);
+    }
+    let set = pairs.len();
+    info!("{label}: {} {word}s, {} fighters, {set} set on the nearest enemy", sides.len(), sides.iter().map(|s| s.made.len()).sum::<usize>());
+    Ok((sides, set))
 }
 
 /// A form as the actor records see it, for [`leveled_via`].

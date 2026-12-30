@@ -42,13 +42,13 @@
 //! mods listed later still win; in a new list they follow the masters in the masters'
 //! order [design].
 
-use crate::{child_ci, guard_write, write_whole, EngineHome, GameInstall, InstallError, ADDON_MASTERS};
+use crate::{child_ci, guard_write, write_whole, EngineHome, GameInstall, GameKind, InstallError};
 use std::path::{Path, PathBuf};
 
 /// The list's file in the home.
 pub const PLUGINS_FILE: &str = "plugins.txt";
 
-const HEADER: &str = "; NVForever's plugins, in load order (top loads first). A * in front of a plugin turns\n\
+const HEADER: &str = "; TES4Forever's plugins, in load order (top loads first). A * in front of a plugin turns\n\
 ; it on; take the * away to turn it off, or move a line to change the order. A plugin is\n\
 ; read from the mod folders that are on (the highest in the launcher's list first, a\n\
 ; nested folder too), then from the top of the mods folder, then from Data. A mod that\n\
@@ -129,12 +129,21 @@ pub enum Masters {
 }
 
 /// The masters a plugin's header record lists (`MAST` subrecords, one per master, in order
-/// [documented: docs/spec-notes/esm.md, "TES4"]), reading only the header. The record
-/// header is 24 bytes [documented: docs/spec-notes/esm.md, "Record header, 24 bytes"].
+/// [documented: docs/spec-notes/esm.md, "TES4"]), reading only the header. Auto-detects
+/// both 20-byte TES4 headers (Oblivion) and 24-byte headers (Fallout 3 / New Vegas)
+/// [documented: docs/spec-notes/esm.md, "Record header, 24 bytes"].
 pub fn read_masters(path: &Path) -> Masters {
     let Ok(mut file) = std::fs::File::open(path) else { return Masters::Unreadable };
-    let mut head = [0u8; 24];
-    if std::io::Read::read_exact(&mut file, &mut head).is_err() || &head[0..4] != b"TES4" {
+    let mut head = [0u8; 28];
+    let mut head_len = 0usize;
+    while head_len < head.len() {
+        match std::io::Read::read(&mut file, &mut head[head_len..]) {
+            Ok(0) => break,
+            Ok(n) => head_len += n,
+            Err(_) => return Masters::Unreadable,
+        }
+    }
+    if head_len < 20 || &head[0..4] != b"TES4" {
         return Masters::Unreadable;
     }
     let size = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
@@ -142,8 +151,22 @@ pub fn read_masters(path: &Path) -> Masters {
     if flags & 0x0004_0000 != 0 {
         return Masters::Compressed;
     }
-    let mut data = vec![0u8; size.min(1_048_576)];
-    if std::io::Read::read_exact(&mut file, &mut data).is_err() {
+    // Oblivion's TES4 header is 20 bytes (HEDR immediately at byte 20); FO3/FNV's is 24 bytes
+    // (HEDR at byte 24).
+    let header_len = if head_len >= 24 && &head[20..24] == b"HEDR" {
+        20usize
+    } else if head_len >= 28 && &head[24..28] == b"HEDR" {
+        24usize
+    } else if head_len < 24 {
+        return Masters::Unreadable;
+    } else {
+        24usize
+    };
+    let read_size = size.min(1_048_576);
+    let mut data = vec![0u8; read_size];
+    let prefetched = head_len.saturating_sub(header_len).min(read_size);
+    data[..prefetched].copy_from_slice(&head[header_len..header_len + prefetched]);
+    if prefetched < read_size && std::io::Read::read_exact(&mut file, &mut data[prefetched..]).is_err() {
         return Masters::Unreadable;
     }
     let mut i = 0;
@@ -173,50 +196,75 @@ fn is_esm(name: &str) -> bool {
     name.to_ascii_lowercase().ends_with(".esm")
 }
 
-/// The game's own masters, which a new line turns on.
+/// The game's own official plugins for `kind` (base master + official DLCs), which a new
+/// list turns on. For Oblivion, third-party mods and `Altar*` plugins are never matched.
+pub fn is_game_master_for(name: &str, kind: GameKind) -> bool {
+    kind.is_official_plugin(name)
+}
+
+/// The game's own masters (Fallout: New Vegas), which a new line turns on.
+#[allow(dead_code)]
 fn is_game_master(name: &str) -> bool {
-    name.eq_ignore_ascii_case("FalloutNV.esm") || ADDON_MASTERS.iter().any(|m| m.eq_ignore_ascii_case(name))
+    is_game_master_for(name, GameKind::FalloutNV)
+}
+
+/// A file the base game ships in `Data` for `kind`: an official plugin or a master's
+/// language plugin.
+pub fn is_base_game_plugin_for(name: &str, kind: GameKind) -> bool {
+    is_game_master_for(name, kind) || language_master_rank_for(name, kind).is_some()
 }
 
 /// A file the base game ships in `Data`: a master, an add-on master, or that master's
 /// language plugin. Any other plugin is a mod. A mod plugin is opened from the enabled
 /// mod layers, then the top of the mods folder, then `Data` ([`layered_plugin_files`]).
 pub fn is_base_game_plugin(name: &str) -> bool {
-    is_game_master(name) || is_language_plugin(name)
+    is_base_game_plugin_for(name, GameKind::FalloutNV)
 }
 
 /// The language plugin of one of the game's masters: `<master>_lang.esp`, e.g.
 /// `FalloutNV_lang.esp`, `DeadMoney_lang.esp` (module notes).
 pub fn is_language_plugin(name: &str) -> bool {
-    language_master_rank(name).is_some()
+    language_master_rank_for(name, GameKind::FalloutNV).is_some()
 }
 
-/// The rank ([`master_rank`]) of the master a language plugin belongs to.
-fn language_master_rank(name: &str) -> Option<usize> {
+/// The rank ([`master_rank_for`]) of the master a language plugin belongs to.
+fn language_master_rank_for(name: &str, kind: GameKind) -> Option<usize> {
     let l = name.to_ascii_lowercase();
     let stem = l.strip_suffix("_lang.esp")?;
-    let rank = master_rank(&format!("{stem}.esm"));
+    let rank = master_rank_for(&format!("{stem}.esm"), kind);
     (rank != usize::MAX).then_some(rank)
 }
 
-/// Where a plugin sorts in a new list: the game's masters in their order, the other
-/// `.esm` files, the language plugins in their masters' order, the other `.esp` files.
-fn sort_key(name: &str) -> (u8, usize, String) {
+/// Where a plugin sorts in a new list for `kind`: base master, other `.esm` files (or
+/// official DLC `.esp`s right after the base master for Oblivion), language plugins in
+/// their masters' order, then all other `.esp` files (including `Altar*` and user mods).
+fn sort_key_for(name: &str, kind: GameKind) -> (u8, usize, String) {
     let lower = name.to_ascii_lowercase();
-    match (master_rank(name), language_master_rank(name)) {
-        (r, _) if r != usize::MAX => (0, r, lower),
-        (_, Some(r)) => (2, r, lower),
+    match (master_rank_for(name, kind), language_master_rank_for(name, kind)) {
+        (0, _) => (0, 0, lower),
+        (r, _) if r != usize::MAX && is_esm(name) => (0, r, lower),
+        (r, _) if r != usize::MAX => (2, r, lower),
+        (_, Some(r)) => (2, 100 + r, lower),
         _ if is_esm(name) => (1, 0, lower),
         _ => (3, 0, lower),
     }
 }
 
-/// Where a game master sorts among the others: `FalloutNV.esm`, then [`ADDON_MASTERS`].
-fn master_rank(name: &str) -> usize {
-    if name.eq_ignore_ascii_case("FalloutNV.esm") {
+/// Where a plugin sorts in a new Fallout: New Vegas list.
+#[cfg(test)]
+fn sort_key(name: &str) -> (u8, usize, String) {
+    sort_key_for(name, GameKind::FalloutNV)
+}
+
+/// Where a game master or official DLC plugin sorts among the others for `kind`.
+fn master_rank_for(name: &str, kind: GameKind) -> usize {
+    if name.eq_ignore_ascii_case(kind.master_esm()) {
         return 0;
     }
-    ADDON_MASTERS.iter().position(|m| m.eq_ignore_ascii_case(name)).map_or(usize::MAX, |i| i + 1)
+    kind.official_dlc_plugins()
+        .iter()
+        .position(|m| m.eq_ignore_ascii_case(name))
+        .map_or(usize::MAX, |i| i + 1)
 }
 
 /// The `.esm` and `.esp` files in `dir`, as named there.
@@ -229,16 +277,24 @@ fn plugins_in(dir: &Path) -> std::io::Result<Vec<String>> {
         .collect())
 }
 
-/// The game's masters in their order, then the other `.esm` files, then the language
-/// plugins in their masters' order, then the other `.esp` files by name.
-fn sort_plugins(names: &mut [String]) {
-    names.sort_by_key(|n| sort_key(n));
+/// Sort plugins for `kind`.
+fn sort_plugins_for(names: &mut [String], kind: GameKind) {
+    names.sort_by_key(|n| sort_key_for(n, kind));
 }
 
-/// The `.esm` and `.esp` files in the game's `Data`, as named there, in [`sort_plugins`]' order.
+/// The official vanilla plugins present in `game.data` (`Oblivion.esm` + official DLCs
+/// for Oblivion, `FalloutNV.esm` + `ADDON_MASTERS` for FNV). Excludes `Altar*` and all
+/// third-party user `.esp`/`.esm` mods.
+pub fn vanilla_load_order(game: &GameInstall) -> Vec<String> {
+    let mut names = game.official_plugins_present();
+    sort_plugins_for(&mut names, game.kind());
+    names
+}
+
+/// The `.esm` and `.esp` files in the game's `Data`, as named there, in sort order.
 pub fn data_plugins(game: &GameInstall) -> Result<Vec<String>, InstallError> {
     let mut names = plugins_in(&game.data).map_err(|e| InstallError::Io(game.data.clone(), e))?;
-    sort_plugins(&mut names);
+    sort_plugins_for(&mut names, game.kind());
     Ok(names)
 }
 
@@ -444,7 +500,7 @@ fn mod_plugin_map(root: &Path) -> std::sync::Arc<std::collections::HashMap<Strin
 }
 
 fn skip_outside_dir(name: &str) -> bool {
-    skip_plugin_dir(name) || matches!(name, "steamapps" | "NVForever")
+    skip_plugin_dir(name) || matches!(name, "steamapps" | "NVForever" | "TES4Forever")
 }
 
 /// A search outside the mods folder. Links are not followed, so it cannot wander off through a link.
@@ -477,7 +533,7 @@ fn link_refused(mods: &Path, data: &Path, dest: &Path) -> bool {
     [mods, dest].iter().any(|p| p.starts_with(data) || p.starts_with(game)) || crate::guard_write(mods, None).is_err() || crate::guard_write(dest, None).is_err()
 }
 
-/// The folders `NVFOREVER_PLUGIN_SEARCH` names, split as the system splits `PATH` (`;` on
+/// The folders `TES4FOREVER_PLUGIN_SEARCH` names, split as the system splits `PATH` (`;` on
 /// Windows, so `C:\Mods` stays whole; `:` elsewhere).
 fn search_roots(value: &std::ffi::OsStr) -> Vec<PathBuf> {
     std::env::split_paths(value).filter(|p| !p.as_os_str().is_empty()).collect()
@@ -486,11 +542,11 @@ fn search_roots(value: &std::ffi::OsStr) -> Vec<PathBuf> {
 fn outside_plugins() -> &'static [(String, PathBuf)] {
     static FOUND: std::sync::OnceLock<Vec<(String, PathBuf)>> = std::sync::OnceLock::new();
     FOUND.get_or_init(|| {
-        if std::env::var_os("NVFOREVER_NO_PLUGIN_SEARCH").is_some() {
+        if std::env::var_os("TES4FOREVER_NO_PLUGIN_SEARCH").is_some() {
             return Vec::new();
         }
         let mut roots = Vec::new();
-        if let Some(extra) = std::env::var_os("NVFOREVER_PLUGIN_SEARCH") {
+        if let Some(extra) = std::env::var_os("TES4FOREVER_PLUGIN_SEARCH") {
             roots.extend(search_roots(&extra).into_iter().filter(|p| p.is_dir()));
         }
         if roots.is_empty() {
@@ -523,9 +579,9 @@ fn symlink_file(src: &Path, dest: &Path) -> std::io::Result<()> {
     }
 }
 
-/// The plugin `src`, found outside the mods folder and Data by `NVFOREVER_PLUGIN_SEARCH`,
+/// The plugin `src`, found outside the mods folder and Data by `TES4FOREVER_PLUGIN_SEARCH`,
 /// made available as `mods/name`: a hard link, else a file symlink, else (only with
-/// `NVFOREVER_PLUGIN_COPY` set) a copy. Refused, and `src` opened where it is, when `mods`
+/// `TES4FOREVER_PLUGIN_COPY` set) a copy. Refused, and `src` opened where it is, when `mods`
 /// or the target is inside the game folder or where `guard_write` refuses ([`link_refused`]).
 /// Only the launcher path calls this ([`plugin_path_layered`]); `--mo2` never does.
 fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<PathBuf> {
@@ -552,7 +608,7 @@ fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<Pa
                 eprintln!("warning: plugin {name} symlinked into {} from {} because a hard link cannot cross disks. The game Data folder was not written.", mods.display(), src.display());
                 Some(dest)
             }
-            Err(link_err) if std::env::var_os("NVFOREVER_PLUGIN_COPY").is_some() => match std::fs::copy(src, &dest) {
+            Err(link_err) if std::env::var_os("TES4FOREVER_PLUGIN_COPY").is_some() => match std::fs::copy(src, &dest) {
                 Ok(_) => {
                     eprintln!("warning: plugin {name} copied into {} because the link failed ({link_err}). The game Data folder was still not written.", mods.display());
                     Some(dest)
@@ -563,7 +619,7 @@ fn link_into_mods(mods: &Path, data: &Path, src: &Path, name: &str) -> Option<Pa
                 }
             },
             Err(link_err) => {
-                eprintln!("warning: plugin {name} found at {} but could not be linked ({link_err}). Set NVFOREVER_PLUGIN_COPY=1 to copy it into the mods folder.", src.display());
+                eprintln!("warning: plugin {name} found at {} but could not be linked ({link_err}). Set TES4FOREVER_PLUGIN_COPY=1 to copy it into the mods folder.", src.display());
                 Some(src.to_path_buf())
             }
         },
@@ -592,7 +648,7 @@ fn present_plugins_in(game: &GameInstall, found: &std::collections::HashMap<Stri
             names.push(d);
         }
     }
-    sort_plugins(&mut names);
+    sort_plugins_for(&mut names, game.kind());
     Ok(names)
 }
 
@@ -678,7 +734,7 @@ pub fn layered_plugin_files(layers: &[PathBuf], mods_top: Option<&Path>) -> std:
 }
 
 /// The file of plugin `name` for a start through the launcher: from the enabled layers
-/// ([`layered_plugin_files`]), else Data. If neither has it and `NVFOREVER_PLUGIN_SEARCH`
+/// ([`layered_plugin_files`]), else Data. If neither has it and `TES4FOREVER_PLUGIN_SEARCH`
 /// found it outside, it may be linked into `mods`, the launcher's mods folder (never a mod's
 /// own folder, never Data). Otherwise `data/name`.
 pub fn plugin_path_layered(data: &Path, layered: &std::collections::HashMap<String, PathBuf>, mods: Option<&Path>, name: &str) -> PathBuf {
@@ -732,23 +788,27 @@ impl PluginList {
         self.entries.iter().any(|e| e.name.eq_ignore_ascii_case(name))
     }
 
-    /// Gives each of `present` (in [`data_plugins`]' order) without a line one: a game
-    /// master or a language plugin on, anything else off; an `.esm` after the last `.esm`
-    /// line, a language plugin after the last `.esm` or language plugin line, another
-    /// `.esp` at the end. Returns the names added.
-    pub fn add_new(&mut self, present: &[String]) -> Vec<String> {
+    /// Gives each of `present` without a line one, using `kind`'s official plugin rules.
+    /// Official game masters/DLCs and language plugins default on; third-party mods and
+    /// Oblivion Remastered `Altar*` plugins default off.
+    pub fn add_new_for(&mut self, present: &[String], kind: GameKind) -> Vec<String> {
         let mut added = Vec::new();
         for name in present {
             if self.contains(name) {
                 continue;
             }
-            let language = is_language_plugin(name);
-            let entry = PluginEntry { name: name.clone(), active: is_game_master(name) || language };
+            let official = is_game_master_for(name, kind);
+            let language = language_master_rank_for(name, kind).is_some();
+            let entry = PluginEntry { name: name.clone(), active: official || language };
             if is_esm(name) {
                 let at = self.entries.iter().rposition(|e| is_esm(&e.name)).map_or(0, |i| i + 1);
                 self.entries.insert(at, entry);
-            } else if language {
-                let at = self.entries.iter().rposition(|e| is_esm(&e.name) || is_language_plugin(&e.name)).map_or(0, |i| i + 1);
+            } else if language || official {
+                let at = self
+                    .entries
+                    .iter()
+                    .rposition(|e| is_esm(&e.name) || is_base_game_plugin_for(&e.name, kind))
+                    .map_or(0, |i| i + 1);
                 self.entries.insert(at, entry);
             } else {
                 self.entries.push(entry);
@@ -758,10 +818,17 @@ impl PluginList {
         added
     }
 
-    /// The active plugins of `present`, in the list's order, named as in `Data`;
-    /// `FalloutNV.esm` first whatever the list says. Also the active names not present, and
-    /// whether `FalloutNV.esm` had to be put first.
-    pub fn load_order(&self, present: &[String]) -> (Vec<String>, Vec<String>, bool) {
+    /// Gives each of `present` (in [`data_plugins`]' order) without a line one: a game
+    /// master or a language plugin on, anything else off; an `.esm` after the last `.esm`
+    /// line, a language plugin after the last `.esm` or language plugin line, another
+    /// `.esp` at the end. Returns the names added.
+    pub fn add_new(&mut self, present: &[String]) -> Vec<String> {
+        self.add_new_for(present, GameKind::FalloutNV)
+    }
+
+    /// The active plugins of `present`, in the list's order, with `kind`'s base master
+    /// (`FalloutNV.esm` or `Oblivion.esm`) forced first.
+    pub fn load_order_for(&self, present: &[String], kind: GameKind) -> (Vec<String>, Vec<String>, bool) {
         let mut load = Vec::new();
         let mut missing = Vec::new();
         for e in self.entries.iter().filter(|e| e.active) {
@@ -770,13 +837,21 @@ impl PluginList {
                 None => missing.push(e.name.clone()),
             }
         }
-        let base = present.iter().find(|p| p.eq_ignore_ascii_case("FalloutNV.esm")).cloned().unwrap_or_else(|| "FalloutNV.esm".into());
+        let master = kind.master_esm();
+        let base = present.iter().find(|p| p.eq_ignore_ascii_case(master)).cloned().unwrap_or_else(|| master.into());
         let forced = load.first() != Some(&base);
         if forced {
             load.retain(|p| p != &base);
             load.insert(0, base);
         }
         (load, missing, forced)
+    }
+
+    /// The active plugins of `present`, in the list's order, named as in `Data`;
+    /// `FalloutNV.esm` first whatever the list says. Also the active names not present, and
+    /// whether `FalloutNV.esm` had to be put first.
+    pub fn load_order(&self, present: &[String]) -> (Vec<String>, Vec<String>, bool) {
+        self.load_order_for(present, GameKind::FalloutNV)
     }
 }
 
@@ -817,17 +892,18 @@ pub fn sync(home: &EngineHome, game: &GameInstall) -> Result<PluginSync, Install
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => PluginList::default(),
         Err(e) => return Err(InstallError::Io(path, e)),
     };
+    let kind = game.kind();
     let mods = home.mods();
     let found = mod_plugin_map(&mods);
     let present = present_plugins_in(game, &found)?;
-    let added = list.add_new(&present);
+    let added = list.add_new_for(&present, kind);
     let written = !added.is_empty() || !path.exists();
     if written {
         guard_write(&path, Some(game))?;
         std::fs::create_dir_all(&home.root).map_err(|e| InstallError::Io(home.root.clone(), e))?;
         crate::write_whole(&path, list.to_text().as_bytes())?;
     }
-    let (load, missing, base_forced) = list.load_order(&present);
+    let (load, missing, base_forced) = list.load_order_for(&present, kind);
     let from_mods = load.iter().filter(|n| found.contains_key(&n.to_ascii_lowercase())).cloned().collect();
     Ok(PluginSync { load, from_mods, added, missing, base_forced, written, present })
 }
@@ -1323,5 +1399,97 @@ mod layer_tests {
         let found: Vec<String> = super::plugins_in_tree(&t).into_iter().map(|(n, _)| n).collect();
         assert_eq!(found, ["Visible.esp"]);
         let _ = std::fs::remove_dir_all(&t);
+    }
+
+    #[test]
+    fn read_masters_supports_20_byte_tes4_headers() {
+        use super::{read_masters, Masters};
+        let dir = std::env::temp_dir().join(format!("nvf-obl-masters-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make_tes4 = |flags: u32, masters: &[&[u8]]| -> Vec<u8> {
+            let mut body = Vec::new();
+            body.extend_from_slice(b"HEDR");
+            body.extend_from_slice(&12u16.to_le_bytes());
+            body.extend_from_slice(&1.0f32.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            body.extend_from_slice(&0u32.to_le_bytes());
+            for m in masters {
+                body.extend_from_slice(b"MAST");
+                body.extend_from_slice(&(m.len() as u16).to_le_bytes());
+                body.extend_from_slice(m);
+            }
+            let mut out = Vec::new();
+            out.extend_from_slice(b"TES4");
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes()); // formid
+            out.extend_from_slice(&0u32.to_le_bytes()); // vc (20-byte header ends here!)
+            out.extend_from_slice(&body);
+            out
+        };
+        let esm = dir.join("Oblivion.esm");
+        std::fs::write(&esm, make_tes4(0x1, &[])).unwrap();
+        assert_eq!(read_masters(&esm), Masters::Listed(vec![]));
+        let dlc = dir.join("DLCShiveringIsles.esp");
+        std::fs::write(&dlc, make_tes4(0x0, &[b"Oblivion.esm\0"])).unwrap();
+        assert_eq!(read_masters(&dlc), Masters::Listed(vec!["Oblivion.esm".into()]));
+        let compressed = dir.join("Packed.esp");
+        std::fs::write(&compressed, make_tes4(0x0004_0000, &[b"Oblivion.esm\0"])).unwrap();
+        assert_eq!(read_masters(&compressed), Masters::Compressed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn oblivion_plugin_list_excludes_altar_and_user_mods_by_default() {
+        use super::{sort_plugins_for, GameKind, PluginList};
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let mut present = names(&[
+            "UserMod.esp",
+            "AltarESPMain.esp",
+            "AltarDeluxe.esp",
+            "Knights.esp",
+            "DLCShiveringIsles.esp",
+            "Oblivion.esm",
+        ]);
+        sort_plugins_for(&mut present, GameKind::Oblivion);
+        assert_eq!(
+            present,
+            names(&[
+                "Oblivion.esm",
+                "DLCShiveringIsles.esp",
+                "Knights.esp",
+                "AltarDeluxe.esp",
+                "AltarESPMain.esp",
+                "UserMod.esp",
+            ])
+        );
+        let mut list = PluginList::default();
+        list.add_new_for(&present, GameKind::Oblivion);
+        let (load, missing, forced) = list.load_order_for(&present, GameKind::Oblivion);
+        assert!(missing.is_empty());
+        assert!(!forced);
+        assert_eq!(load, names(&["Oblivion.esm", "DLCShiveringIsles.esp", "Knights.esp"]));
+        // Forcing Oblivion.esm first when it was omitted/reordered.
+        let reordered = PluginList::parse("*Knights.esp\n*DLCShiveringIsles.esp\n");
+        let (load2, _, forced2) = reordered.load_order_for(&present, GameKind::Oblivion);
+        assert!(forced2);
+        assert_eq!(load2, names(&["Oblivion.esm", "Knights.esp", "DLCShiveringIsles.esp"]));
+    }
+
+    #[test]
+    fn real_oblivion_plugins_read_masters_and_vanilla_order() {
+        use super::{read_masters, vanilla_load_order, GameInstall, Masters};
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let game = GameInstall::open(&root).expect("open NVF_OBLIVION_DATA");
+        let vanilla = vanilla_load_order(&game);
+        assert_eq!(vanilla.len(), 11, "{vanilla:?}");
+        assert_eq!(vanilla[0], "Oblivion.esm");
+        assert!(!vanilla.iter().any(|n| n.to_ascii_lowercase().starts_with("altar")), "{vanilla:?}");
+        assert_eq!(read_masters(&game.data.join("Oblivion.esm")), Masters::Listed(vec![]));
+        for dlc in crate::OBLIVION_OFFICIAL_DLC_PLUGINS {
+            let masters = read_masters(&game.data.join(dlc));
+            assert_eq!(masters, Masters::Listed(vec!["Oblivion.esm".into()]), "{dlc}");
+        }
     }
 }

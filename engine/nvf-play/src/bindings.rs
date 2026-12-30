@@ -626,6 +626,8 @@ impl Binding {
 pub struct Bindings {
     map: Vec<(Control, Binding)>,
     pad: Vec<(Control, Option<PadBinding>)>,
+    /// Display label supplied by ports with a separate spell-cast binding.
+    pub cast_label: Option<String>,
     /// The Controls tab's Hold time, Double-tap window and Combo window, seconds
     /// (`crate::pad::resolver`).
     pub hold_time: f32,
@@ -710,6 +712,7 @@ impl Bindings {
         Bindings {
             map: GAME_CONTROLS.iter().map(|&(c, _, v)| (c, Binding::from_ini(v))).collect(),
             pad: game_pad_defaults(),
+            cast_label: None,
             hold_time: crate::pad::resolver::HOLD_TIME,
             double_tap: crate::pad::resolver::DOUBLE_TAP_WINDOW,
             combo_window: crate::pad::resolver::COMBO_WINDOW,
@@ -2306,7 +2309,7 @@ pub fn mode_key(c: Control) -> String {
     }
 }
 
-fn shown_name(b: &Bindings, c: Control) -> String {
+pub fn shown_name(b: &Bindings, c: Control) -> String {
     match (b.device, b.pad(c)) {
         (InputDevice::Controller, Some(p)) => crate::pad::pad_shown(p).to_string(),
         _ => {

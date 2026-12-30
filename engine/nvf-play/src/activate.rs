@@ -33,6 +33,131 @@ pub mod touch;
 pub(crate) mod tests;
 
 use fnv_extender::traits::*;
+
+pub mod aim;
+
+/// Oblivion-only world interactable category dispatched from [`activate`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OblivionActivateKind {
+    Flora,
+    Bed,
+    Horse,
+    WelkyndStone,
+    VarlaStone,
+    Pickpocket,
+}
+
+/// Bevy message emitted by [`activate`] when the player activates an Oblivion interactable.
+#[derive(Message, Debug, Clone, PartialEq, Eq)]
+pub struct OblivionActivateEvent {
+    pub reference: u32,
+    pub base: u32,
+    pub kind: OblivionActivateKind,
+    pub name: String,
+}
+
+/// Effective ownership classification for mounting a TES4 horse reference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HorseAccess {
+    Public,
+    PlayerOwned,
+    FactionAuthorized(FormId),
+    ForeignOwned(FormId),
+}
+
+/// Resolves effective horse ownership access using `Game::ownership_in` and
+/// `Game::counts_as_owner`.
+pub fn resolve_oblivion_horse_access(
+    game: &fnv_game::Game<'_>,
+    world: &fnv_sim::world::World<'_>,
+    horse_ref: FormId,
+) -> HorseAccess {
+    let live_extra_owner = world.peek(horse_ref).and_then(|s| s.extra.owner);
+    if live_extra_owner.is_none() && game.oblivion_scripts.owned_horses.contains(&horse_ref) {
+        return HorseAccess::PlayerOwned;
+    }
+    let Some(ownership) = game.ownership_in(world, horse_ref) else {
+        return HorseAccess::Public;
+    };
+    if game.counts_as_owner(FormId::PLAYER_REF, &ownership) {
+        if ownership.owner == FormId::PLAYER_REF || ownership.owner == FormId::PLAYER_BASE {
+            HorseAccess::PlayerOwned
+        } else {
+            HorseAccess::FactionAuthorized(ownership.owner)
+        }
+    } else {
+        HorseAccess::ForeignOwned(ownership.owner)
+    }
+}
+
+/// Returns the FormID of the horse the player is currently riding in Oblivion.
+pub fn is_oblivion_horse_base(sim: &SimState, base_id: FormId) -> bool {
+    nvf_assets::data::oblivion_game()
+        && sim.forms.tes4_creature_type(base_id)
+            == Some(fnv_sim::forms::TES4_CREATURE_TYPE_HORSE)
+}
+
+pub fn classify_oblivion_target(
+    sim: &SimState,
+    game: Option<&fnv_game::Game>,
+    form_id: u32,
+    action: &Action,
+) -> Option<OblivionActivateKind> {
+    if !nvf_assets::data::oblivion_game() {
+        return None;
+    }
+    if *action == Action::Steal {
+        return Some(OblivionActivateKind::Pickpocket);
+    }
+    let base_id = sim.base_of(form_id)?;
+    let sig = sim.forms.sig(base_id);
+    if sig == Some(*b"FLOR") {
+        return Some(OblivionActivateKind::Flora);
+    }
+    if base_id == fnv_game::oblivion_living_world::FORM_WELKYND_STONE {
+        return Some(OblivionActivateKind::WelkyndStone);
+    }
+    if base_id == fnv_game::oblivion_living_world::FORM_VARLA_STONE {
+        return Some(OblivionActivateKind::VarlaStone);
+    }
+    if sig == Some(*b"FURN")
+        && game.is_some_and(|g| {
+            g.data
+                .furniture
+                .get(&base_id)
+                .is_some_and(|f| f & fnv_game::package::furniture::SLEEP != 0)
+        })
+    {
+        return Some(OblivionActivateKind::Bed);
+    }
+    if sig == Some(*b"CREA")
+        && *action != Action::Search
+        && !game.is_some_and(|g| g.is_dead(FormId(form_id)))
+        && is_oblivion_horse_base(sim, base_id)
+    {
+        return Some(OblivionActivateKind::Horse);
+    }
+    None
+}
+
+/// HUD-only. Never put the ridden body into normal activation or combat picks.
+#[derive(Resource, Default)]
+pub struct MountUnderReticle(pub Option<u32>);
+
+pub fn mounted_oblivion_horse_id(game: &fnv_game::Game<'_>) -> Option<u32> {
+    if !nvf_assets::data::oblivion_game()
+        || !game.oblivion_scripts.riding_horse
+        || game.is_dead(FormId::PLAYER_REF)
+    {
+        return None;
+    }
+    game.other
+        .drivables
+        .horses
+        .mounted
+        .or(game.oblivion_scripts.last_ridden_horse)
+        .map(|f| f.0)
+}
 use fnv_util::words::{tr, trf};
 use crate::phys::PhysState;
 use crate::player::Player;
@@ -45,7 +170,8 @@ use fnv_phys::{layers, Filter, Owner};
 use fnv_sim::forms::{BaseData, ItemKind};
 use fnv_sim::world::Outcome;
 use fnv_sim::FormId;
-use outcome::{Action, Effect};
+use outcome::Effect;
+pub use outcome::Action;
 use pick::{Pick, RayHit, Source, REACH};
 use std::collections::HashMap;
 

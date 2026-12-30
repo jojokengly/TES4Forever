@@ -1011,3 +1011,121 @@ fn must_return_a_file_decides_an_empty_pick() {
     let f = build(false, fails("Branch\\Kid.kf"), true);
     assert_eq!(pick(&f, &none), None);
 }
+
+mod receivers {
+    use super::*;
+    use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+    use fnv_game::package::{Target, TargetKind};
+
+    fn query(function: u16, rhs: f64) -> Condition {
+        let params = if function == 67 { vec![ArgValue::Value(Value::Ref(CELL))] } else { vec![] };
+        Condition { cmp: Cmp::Eq, or: false, run_on: RunOn::Target, function, params, rhs: Operand::Value(rhs) }
+    }
+
+    fn skipped<'a>(g: &'a Game<'_>) -> Vec<&'a str> {
+        g.events.iter().filter_map(|e| match &e.kind {
+            EventKind::Skipped { what, .. } => Some(what.as_str()),
+            _ => None,
+        }).collect()
+    }
+
+    fn failed(g: &Game) -> usize {
+        g.events.iter().filter(|e| matches!(e.kind, EventKind::CallFailed { .. })).count()
+    }
+
+    #[test]
+    fn receiver_ambient_never_matches_missing_as_zero() {
+        let mut f = fixture();
+        let id = FormId(IDLE_WAKE);
+        let raw = serde_json::json!({"type": 2, "function": 353, "comparison_value_raw": 0,
+            "parameter1_raw": 0, "parameter2_raw": 0, "run_on": 0});
+        let c = fnv_game::cond::parse(&raw, &f.data.param_types, &Some).unwrap();
+        assert_eq!(c.run_on, RunOn::Target);
+        f.data.idles.get_mut(&id).unwrap().conditions = Some(vec![c]);
+        let independent = FormId(IDLE_SIT);
+        // GetRandomPercent does not require a reference, even with the target flag.
+        f.data.idles.get_mut(&independent).unwrap().conditions = Some(vec![Condition { cmp: Cmp::Ge, ..query(77, 0.0) }]);
+        let actor = FormId(ACTOR);
+        let mut sibling = game(&f);
+        assert!(sibling.idle_allowed(actor, id));
+        assert_eq!(failed(&sibling), 1);
+        drop(sibling);
+        f.data.header_format = fnv_esm::raw::HeaderFormat::Tes4;
+        let mut g = game(&f);
+        assert!(!g.idle_allowed(actor, id));
+        assert!(g.idle_allowed(actor, independent));
+        assert_eq!(failed(&g), 0);
+        assert_eq!(skipped(&g), ["CTDA 0x1161: absent target"]);
+        g.eval_conditions(&[query(353, 0.0)], Some(actor), None, "ordinary");
+        assert_eq!(failed(&g), 1);
+        let ctx = Ctx { unit: "caller".into(), opcode: 0x1161, on: None, self_ref: None, action_ref: None, quest: None, inst: None, in_condition: false };
+        g.call_function(&ctx, &[]);
+        assert_eq!(failed(&g), 2);
+    }
+
+    #[test]
+    fn receiver_package_groups_and_broken_binding() {
+        let mut f = fixture();
+        f.data.header_format = fnv_esm::raw::HeaderFormat::Tes4;
+        let pack = FormId(P_FIRST);
+        let actor = FormId(ACTOR);
+        let def = f.data.package_defs.get_mut(&pack).unwrap();
+        def.target = None;
+        def.conditions = vec![query(67, 1.0), query(300, 1.0)];
+        def.conditions[0].or = true;
+        def.conditions[1].cmp = Cmp::Ne;
+        let mut g = game(&f);
+        assert_eq!(g.check_package(actor, pack), fnv_game::package::PackageCheck::ConditionsFail);
+        g.events.clear();
+        assert!(!g.package_conditions_pass(actor, pack));
+        assert_eq!(failed(&g), 0);
+        assert_eq!(skipped(&g), ["CTDA 0x1043: absent target", "CTDA 0x112c: absent target"]);
+        let def = f.data.package_defs.get_mut(&pack).unwrap();
+        def.target = Some(Target { kind: TargetKind::Reference(Some(actor)), count_distance: 0 });
+        def.conditions = vec![query(353, 1.0)];
+        let mut g = game(&f);
+        assert!(g.package_conditions_pass(FormId::PLAYER_REF, pack));
+        assert!(skipped(&g).is_empty());
+        let def = f.data.package_defs.get_mut(&pack).unwrap();
+        def.target = None;
+        def.conditions = vec![query(67, 1.0), query(300, 1.0)];
+        def.conditions[0].or = true;
+        def.conditions[1].or = true;
+        def.conditions.push(Condition { run_on: RunOn::Subject, ..query(353, 1.0) });
+        let mut g = game(&f);
+        assert!(g.package_conditions_pass(actor, pack));
+        assert_eq!(failed(&g), 0);
+        f.data.package_defs.get_mut(&pack).unwrap().target = Some(Target { kind: TargetKind::Reference(None), count_distance: 0 });
+        let mut g = game(&f);
+        g.package_conditions_pass(actor, pack);
+        assert_eq!(failed(&g), 2);
+    }
+
+    #[test]
+    fn receiver_activation_scopes_the_object_to_root_and_descendants() {
+        let mut f = fixture();
+        f.data.header_format = fnv_esm::raw::HeaderFormat::Tes4;
+        f.data.idles.get_mut(&FormId(IDLE_ACTIVATE)).unwrap().conditions.as_mut().unwrap().push(query(353, 1.0));
+        let child = FormId(IDLE_ACT_WATER);
+        f.data.idles.get_mut(&child).unwrap().conditions = Some(vec![query(353, 1.0)]);
+        let mut g = game(&f);
+        let p = FormId::PLAYER_REF;
+        let folder = r"characters\_male";
+        g.note_activating(p, FormId(ACTOR));
+        g.condition_target = Some(FormId(CRATE_REF));
+        assert!(g.activate_idle(p, folder, &|_| false).is_some());
+        assert_eq!(g.condition_target, Some(FormId(CRATE_REF)));
+        assert!(skipped(&g).is_empty());
+        assert!(!g.idle_allowed(p, child));
+        let save = g.snapshot();
+        let world = World::restore(g.world.forms, g.world.placed, &save.sim).unwrap();
+        let mut cold = Game::restore(g.data, world, GameConfig::default(), &save).unwrap();
+        assert!(!cold.idle_allowed(p, child));
+        g.time += 3.0;
+        assert!(g.activate_idle(p, folder, &|_| false).is_none());
+        g.default_activation_by_hand(FormId(CRATE_REF)).unwrap().unwrap();
+        assert!(g.activate_idle(p, folder, &|_| false).is_none());
+        assert_eq!(skipped(&g), ["CTDA 0x1161: absent target", "CTDA 0x1161: absent target"]);
+        assert_eq!(failed(&g), 0);
+    }
+}

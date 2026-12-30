@@ -469,6 +469,28 @@ impl Animator {
         Animator { skel, nodes, layers: Vec::new(), phase: 0.0, locals, extra: Vec::new(), runtime_extra: Vec::new(), runtime_prev_driven: Vec::new(), runtime_write: Vec::new(), held, rest: Vec::new(), extra_rest: None, scratch: Vec::new(), seams: None, wrapped: false, jumped: false, jump_seam: false, last_dt: 0.0, seamed: false, last_rotations: Vec::new() }
     }
 
+    /// Updates the accumulation root node held at identity (e.g. `None` while mounted on an
+    /// Oblivion horse so dual-skeleton `horse/*.kf` `Bip01` saddle height tracks animate the
+    /// rider cleanly onto the saddle, restored to `Some("Bip01")` upon dismount). Re-binds
+    /// active layers only when the held set changes.
+    pub fn set_accum_root_held(&mut self, accum_root: Option<&str>) {
+        let next: Vec<usize> = accum_root
+            .and_then(|r| clip_target(&self.skel, r))
+            .into_iter()
+            .collect();
+        if self.held == next {
+            return;
+        }
+        self.held = next;
+        for i in 0..self.layers.len() {
+            let bound = self.bind(&self.layers[i].clip);
+            if self.layers[i].bound != bound {
+                self.layers[i].aligned.clear();
+            }
+            self.layers[i].bound = bound;
+        }
+    }
+
     /// Smooth the seams of looping clips: at a wrap the pose carries on and eases onto the
     /// clips' over about `seconds` (95%); `None` leaves the pose as the clips give it.
     pub fn smooth_seams(&mut self, seconds: Option<f32>) {

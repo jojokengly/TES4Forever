@@ -308,6 +308,58 @@ fn holstered_off(clip: &nvf_assets::anim_play::Clip) -> Vec<String> {
 }
 
 /// `clip` with only the track of the `Weapon` node (index `weapon_node`).
+const SHIELD_BLOCK_TRANSLATION: Vec3 = Vec3::new(0.0, -0.6, 0.0);
+const SHIELD_BLOCK_EULER_XYZ: (f32, f32, f32) = (0.0, 0.11, 0.0);
+
+/// Attached shield model state on an actor (`oblivion_combat_render.rs`).
+#[derive(Component, Clone, Debug)]
+pub struct ShieldHold {
+    pub shield: fnv_sim::FormId,
+    pub bone_index: usize,
+    pub heavy: bool,
+    pub blocking: bool,
+    pub is_first_person: bool,
+    pub shapes: Vec<Entity>,
+    pub base_transforms: Vec<Transform>,
+}
+
+pub fn oblivion_shield_transform(base: Transform, blocking: bool) -> Transform {
+    if !blocking {
+        return base;
+    }
+    let guard_rot = Quat::from_euler(
+        EulerRot::XYZ,
+        SHIELD_BLOCK_EULER_XYZ.0,
+        SHIELD_BLOCK_EULER_XYZ.1,
+        SHIELD_BLOCK_EULER_XYZ.2,
+    );
+    Transform {
+        translation: base.translation + SHIELD_BLOCK_TRANSLATION,
+        rotation: base.rotation * guard_rot,
+        scale: base.scale,
+    }
+}
+
+pub fn set_oblivion_shield_blocking(
+    hold: &mut ShieldHold,
+    blocking: bool,
+    transforms: &mut Query<&mut Transform>,
+) {
+    if hold.blocking == blocking {
+        return;
+    }
+    hold.blocking = blocking;
+    for (&entity, &base) in hold.shapes.iter().zip(hold.base_transforms.iter()) {
+        if let Ok(mut tr) = transforms.get_mut(entity) {
+            *tr = if hold.is_first_person {
+                nvf_oblivion::combat_render::oblivion_1p_shield_transform(base, blocking)
+            } else {
+                oblivion_shield_transform(base, blocking)
+            };
+        }
+    }
+}
+
 pub fn weapon_track_only(clip: &BoundClip, weapon_node: usize) -> BoundClip {
     BoundClip { clip: clip.clip.clone(), tracks: clip.tracks.iter().filter(|(i, ..)| *i == weapon_node).cloned().collect(), root: None, root_track: None, carried: None, hold_xy: None, drifts: None, unbound: Default::default() }
 }

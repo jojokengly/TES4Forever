@@ -2002,6 +2002,11 @@ pub struct Combat {
 }
 
 impl Combat {
+    /// Scripted actor shots queued since the last call (TES4 `Fire`/`Cast` bridges).
+    pub fn take_script_shots(&mut self) -> Vec<ActorFire> {
+        std::mem::take(&mut self.script_shots)
+    }
+
     /// The shots that left since the last call, for co-op to send on (nothing without it).
     pub fn take_launched(&mut self) -> Vec<Launch> {
         std::mem::take(&mut self.launched)
@@ -7048,7 +7053,7 @@ fn forget_hit_point(script: Option<&mut ScriptState>, target: FormId) {
 /// critical hit then gives the weapon's critical effect (`crit`: the actor effect and
 /// its On Death flag; `fnv_game::Game::apply_crit_effect`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn apply_hit(
+pub fn apply_hit(
     script: Option<&mut ScriptState>,
     sim: &mut SimState,
     target: FormId,
@@ -7667,7 +7672,7 @@ fn strikes_one_target(automatic: bool, special: bool, vats_mark: bool, vats_spec
 
 /// Melee and unarmed attacks (see the module notes).
 #[allow(clippy::too_many_arguments)]
-fn melee(
+pub fn melee(
     time: Res<Time>,
     mut c: ResMut<Combat>,
     mut sim: ResMut<SimState>,

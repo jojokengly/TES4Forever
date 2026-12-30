@@ -35,6 +35,19 @@
 //! A `ui sounds summary` line at the end.
 
 use crate::menu::model::{Applied, Category, Command, MenuModel, Mode, Row, Side};
+
+/// Explicit Oblivion UI SFX trigger message routing OblivionUiSfx cues.
+#[derive(Message, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlayOblivionUiSfx {
+    pub cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx,
+    pub variant: Option<usize>,
+}
+
+impl PlayOblivionUiSfx {
+    pub const fn cue(cue: fnv_voice::oblivion_sound_catalog::OblivionUiSfx) -> Self {
+        Self { cue, variant: None }
+    }
+}
 use crate::menu::ActiveMenu;
 use crate::sfx::{PlaySound, Sfx};
 use crate::world_sounds::WorldSounds;

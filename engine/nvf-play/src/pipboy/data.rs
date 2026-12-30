@@ -64,7 +64,7 @@
 pub mod marker;
 pub mod touch_map;
 pub mod model;
-pub(crate) mod outline;
+pub mod outline;
 pub mod read;
 
 /// The name of the place at `loc` with the feet at `feet`, as the DATA tab names it
@@ -77,6 +77,49 @@ pub mod travel;
 pub mod view;
 
 use crate::sim::RefNames as _;
+
+/// Shared marker visibility + fast-travel evaluation for map markers.
+pub fn eval_marker_visibility(
+    rt: Option<&crate::script::Runtime>,
+    present: bool,
+    discovered: bool,
+    m: &read::Marker,
+) -> Option<bool> {
+    use fnv_game::ext_state::nvse_lu2::{MARKER_HIDDEN, MARKER_TRAVEL, MARKER_VISIBLE};
+    let id = FormId(m.form);
+    let flags = rt.and_then(|rt| rt.game.marker_flags(id)).unwrap_or(m.flags);
+    let hidden = flags & MARKER_HIDDEN != 0;
+    let visible_flag = flags & MARKER_VISIBLE != 0;
+    let script_visible = rt.and_then(|rt| rt.game.marker_flag_override(id, MARKER_VISIBLE));
+    let script_travel = rt.and_then(|rt| rt.game.marker_flag_override(id, MARKER_TRAVEL));
+    let shown = rt.is_some_and(|rt| rt.game.map_marker_shown(id, hidden));
+    let is_cm = is_codemod_marker(m.form);
+    let visible = match script_visible {
+        Some(false) => shown,
+        _ => discovered || shown || visible_flag,
+    };
+    if !(present && visible) {
+        return None;
+    }
+    let travel = if is_cm {
+        discovered && (m.flags & MARKER_TRAVEL != 0)
+    } else if let Some(rt) = rt.filter(|rt| rt.game.marker_flags(id).is_some()) {
+        if script_travel == Some(false) {
+            false
+        } else {
+            discovered || rt.game.marker_travel(id)
+        }
+    } else {
+        let by_script = shown
+            && script_travel != Some(false)
+            && rt.is_some_and(|rt| {
+                let p = &rt.game.player;
+                p.travel_markers.contains(&id) || p.all_markers.is_some_and(|a| a.shown && a.travel)
+            });
+        discovered || by_script || (m.flags & 3 == 3)
+    };
+    Some(travel)
+}
 use fnv_extender::traits::*;
 use super::frame::{Align, Ctx, Hint, Kit, FADE, FILL, LINE, MAIN, THICK};
 use super::{Page, PageBody, PipBoy, PipBoyAid, PipBoyInput, PipBoyScreen};
@@ -593,7 +636,7 @@ pub struct DataState {
     /// or not.
     mark_click: Option<usize>,
     /// The question box over the map: fast travel's (`travel`) or Place Marker's.
-    popup: Option<Popup>,
+    pub popup: Option<Popup>,
     /// The pointer on the page this frame, whatever the input device (the question box's
     /// answers take the pointer's hover with either).
     pointer_now: Option<Vec2>,
@@ -1551,7 +1594,13 @@ impl DataState {
 
     /// The active quest's targets marked now (shown objectives, not done, whose target
     /// conditions pass; `refresh_quest_targets`), for the compass (`crate::compass`).
-    pub(crate) fn marked_targets(&self) -> Vec<fnv_game::quest_targets::TargetCheck> {
+    /// Updates the player's selected active quest so UI panels, compass, and map agree.
+    pub fn set_active_quest(&mut self, q: Option<u32>) {
+        self.active_quest = q;
+        self.target_poll = 0.0;
+    }
+
+    pub fn marked_targets(&self) -> Vec<fnv_game::quest_targets::TargetCheck> {
         self.target_checks.iter().filter(|c| c.shown && Some(c.quest) == self.target_quest).copied().collect()
     }
 
@@ -3992,7 +4041,7 @@ fn advance_outline(st: &mut DataState, game: &mut Game, images: &mut Assets<Imag
     }
 }
 
-pub(crate) fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Filter {
+pub fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Filter {
     let mut filter = fnv_phys::Filter {
         exclude_layers: fnv_phys::layers::object_ignores().union(fnv_phys::layers::actor_volumes()),
         no_dynamic: true,
@@ -4004,7 +4053,7 @@ pub(crate) fn outline_filter(player_key: Option<fnv_phys::Key>) -> fnv_phys::Fil
 
 /// Cast independent rays in parallel when there is enough work, then resolve terrain
 /// misses on the calling thread in the outline's row order [design].
-pub(crate) fn advance_outline_batch(
+pub fn advance_outline_batch(
     outline: &mut Outline,
     count: usize,
     queries: &fnv_phys::world::Queries<'_>,

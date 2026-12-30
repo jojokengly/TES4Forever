@@ -20,6 +20,7 @@
 //! The body is JSON for now (inspectable, what the snapshots' tests already use); the
 //! container version is bumped if it changes encoding.
 
+pub mod ess;
 pub mod fos;
 pub mod nvse;
 
@@ -49,9 +50,9 @@ pub const SYSTEM_NAME: &str = "systemsave";
 pub enum SaveError {
     #[error("{0}: {1}")]
     Io(PathBuf, std::io::Error),
-    #[error("{0}: not an NVForever save")]
+    #[error("{0}: not an TES4Forever save")]
     NotASave(PathBuf),
-    #[error("{0}: container version {1}, this NVForever reads {CONTAINER_VERSION}")]
+    #[error("{0}: container version {1}, this TES4Forever reads {CONTAINER_VERSION}")]
     Version(PathBuf, u32),
     #[error("{0}: {1}")]
     Json(PathBuf, serde_json::Error),
@@ -67,6 +68,54 @@ pub enum SaveError {
     SlotName(String),
     #[error("a save named {0:?} is already there")]
     Taken(String),
+    #[error("{0}: belongs to {1:?}, cannot overwrite or load as {2:?}")]
+    WrongGameKind(PathBuf, SaveGameKind, SaveGameKind),
+    #[error("{0}: classic TES4 .ess saves are read-only and cannot be overwritten")]
+    RefusedOverwriteEss(PathBuf),
+}
+
+/// Which game an NVForever native save file belongs to.
+///
+/// Defaults to [`SaveGameKind::Fnv`] and is omitted from serialized JSON when it is
+/// FNV so existing FNV saves remain byte-for-byte identical.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveGameKind {
+    #[default]
+    Fnv,
+    Oblivion,
+}
+
+impl SaveGameKind {
+    pub const fn is_fnv(self) -> bool {
+        matches!(self, SaveGameKind::Fnv)
+    }
+
+    pub const fn is_oblivion(self) -> bool {
+        matches!(self, SaveGameKind::Oblivion)
+    }
+
+    fn is_default_ref(&self) -> bool {
+        self.is_fnv()
+    }
+}
+
+impl From<fnv_install::GameKind> for SaveGameKind {
+    fn from(kind: fnv_install::GameKind) -> Self {
+        match kind {
+            fnv_install::GameKind::FalloutNV => SaveGameKind::Fnv,
+            fnv_install::GameKind::Oblivion => SaveGameKind::Oblivion,
+        }
+    }
+}
+
+impl From<SaveGameKind> for fnv_install::GameKind {
+    fn from(kind: SaveGameKind) -> Self {
+        match kind {
+            SaveGameKind::Fnv => fnv_install::GameKind::FalloutNV,
+            SaveGameKind::Oblivion => fnv_install::GameKind::Oblivion,
+        }
+    }
 }
 
 /// How a save was made.
@@ -153,6 +202,10 @@ pub struct SaveHeader {
     /// Players 2–4 of a co-op save; empty (and not written) for one player.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub coop: Vec<CoopEntry>,
+    /// Which game this save belongs to. Absent (and not written) for Fallout: New Vegas
+    /// so existing FNV save headers remain byte-for-byte identical.
+    #[serde(default, skip_serializing_if = "SaveGameKind::is_default_ref")]
+    pub game_kind: SaveGameKind,
 }
 
 impl SaveHeader {
@@ -177,7 +230,14 @@ impl SaveHeader {
             plugins: Vec::new(),
             codemods: Vec::new(),
             coop: Vec::new(),
+            game_kind: SaveGameKind::Fnv,
         }
+    }
+
+    /// Sets [`SaveHeader::game_kind`] and returns `self`.
+    pub fn with_game_kind(mut self, game_kind: SaveGameKind) -> Self {
+        self.game_kind = game_kind;
+        self
     }
 
     /// The build that made the save: its `build` field read back, or, from a stable build
@@ -325,6 +385,10 @@ pub struct CodeModSaveState {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SaveBody<G> {
     pub format: String,
+    /// Which game this save body belongs to. Absent (and not written) for
+    /// Fallout: New Vegas so existing FNV saves remain byte-for-byte identical.
+    #[serde(default, skip_serializing_if = "SaveGameKind::is_default_ref")]
+    pub game_kind: SaveGameKind,
     pub game: G,
     pub engine: EngineSnapshot,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "codemod_limits::records")]
@@ -341,6 +405,7 @@ impl<G> SaveBody<G> {
     pub fn new(game: G, engine: EngineSnapshot) -> Self {
         Self {
             format: BODY_FORMAT.into(),
+            game_kind: SaveGameKind::Fnv,
             game,
             engine,
             codemods: BTreeMap::new(),
@@ -348,6 +413,12 @@ impl<G> SaveBody<G> {
             codemod_world_v1: None,
             codemod_vehicles_v1: None,
         }
+    }
+
+    /// Sets [`SaveBody::game_kind`] and returns `self`.
+    pub fn with_game_kind(mut self, game_kind: SaveGameKind) -> Self {
+        self.game_kind = game_kind;
+        self
     }
 }
 
@@ -358,6 +429,8 @@ impl<G> SaveBody<G> {
 #[derive(Debug, Deserialize)]
 pub struct RemappableSaveBody<G = serde_json::Value> {
     pub format: String,
+    #[serde(default)]
+    pub game_kind: SaveGameKind,
     pub game: G,
     pub engine: serde_json::Value,
     #[serde(default, deserialize_with = "codemod_limits::records")]
@@ -1178,12 +1251,33 @@ pub fn encode(header: &SaveHeader, shot: &[u8], body: &[u8]) -> Vec<u8> {
 /// its `.tmp` and rename each other's half-written file into place (#1982).
 static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+/// Validate that writing or loading `path` as `expected` will not collide with a save
+/// owned by a different title (or attempt to overwrite a classic read-only `.ess` file).
+pub fn check_destination_game(path: &Path, expected: SaveGameKind) -> Result<(), SaveError> {
+    if is_ess_path(path) {
+        return Err(SaveError::RefusedOverwriteEss(path.to_path_buf()));
+    }
+    if path.exists() {
+        if let Ok(existing) = read_header(path) {
+            if existing.header.game_kind != expected {
+                return Err(SaveError::WrongGameKind(
+                    path.to_path_buf(),
+                    existing.header.game_kind,
+                    expected,
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Write a save atomically; `keep_backup` keeps the file it replaces as `.bak`. The save
 /// never leaves its name: the backup is a second name for the old file (a hard link, or
 /// a copy where the file system has none), and the new file is renamed over the old, so
 /// a crash at any step leaves a whole save under the save's name.
 pub fn write(path: &Path, header: &SaveHeader, shot: &[u8], body: &[u8], keep_backup: bool) -> Result<(), SaveError> {
     fnv_install::guard_write(path, None)?;
+    check_destination_game(path, header.game_kind)?;
     let head = serde_json::to_vec(header).map_err(|e| SaveError::Json(path.to_path_buf(), e))?;
     check_size(path, "save header", head.len() as u64, MAX_HEADER_BYTES)?;
     check_size(path, "save thumbnail", shot.len() as u64, MAX_THUMBNAIL_BYTES)?;
@@ -1380,8 +1474,12 @@ fn read_file(path: &Path, with_body: bool) -> Result<SaveFile, SaveError> {
     read_container(path, file, len, with_body)
 }
 
-/// Read a whole save.
+/// Read a whole native save file. Classic TES4 Oblivion `.ess` files must be
+/// parsed via [`ess::load_ess`] rather than fed to the native JSON decoder.
 pub fn read(path: &Path) -> Result<SaveFile, SaveError> {
+    if is_ess_path(path) {
+        return Err(SaveError::NotASave(path.to_path_buf()));
+    }
     read_file(path, true)
 }
 
@@ -1392,19 +1490,62 @@ pub fn read_body<T: serde::de::DeserializeOwned>(path: &Path) -> Result<(SaveHea
     Ok((f.header, f.shot, body))
 }
 
+/// Returns `true` when `path` ends with the classic TES4 Oblivion `.ess` extension.
+pub fn is_ess_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|x| x.to_str())
+        .is_some_and(|x| x.eq_ignore_ascii_case(ess::ESS_EXTENSION))
+}
+
 /// Read only the header and thumbnail (the body is not read from disk).
+/// Supports both native `.nvfsave` containers and classic TES4 Oblivion `.ess` saves.
 pub fn read_header(path: &Path) -> Result<SaveFile, SaveError> {
+    if is_ess_path(path) {
+        let (header, shot) = ess::read_ess_save_header(path).map_err(|e| match e {
+            ess::EssError::Io(io_err) => SaveError::Io(path.to_path_buf(), io_err),
+            _ => SaveError::NotASave(path.to_path_buf()),
+        })?;
+        return Ok(SaveFile {
+            header,
+            shot,
+            body: Vec::new(),
+        });
+    }
     read_file(path, false)
 }
 
-/// The saves in `dir`, newest first (files that are not saves are left out).
+/// The saves in `dir`, newest first (includes native `.nvfsave` and classic Oblivion `.ess`
+/// files; other files are left out).
 pub fn list(dir: &Path) -> Vec<(PathBuf, SaveHeader)> {
     let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
     let mut v: Vec<(PathBuf, SaveHeader)> = rd
         .flatten()
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION))
+        .filter(|p| p.extension().is_some_and(|x| x == EXTENSION) || is_ess_path(p))
         .filter_map(|p| read_header(&p).ok().map(|s| (p, s.header)))
+        .collect();
+    v.sort_by(|a, b| b.1.saved_unix.cmp(&a.1.saved_unix).then_with(|| a.0.cmp(&b.0)));
+    v
+}
+
+/// The saves in `dir` that belong to `game_kind`, newest first.
+///
+/// Classic TES4 `.ess` saves are only listed for [`SaveGameKind::Oblivion`]; native
+/// `.nvfsave` files must match `header.game_kind == game_kind` so FNV/TTW and Oblivion
+/// saves never leak across titles in a shared directory.
+pub fn list_for_game(dir: &Path, game_kind: SaveGameKind) -> Vec<(PathBuf, SaveHeader)> {
+    let Ok(rd) = fs::read_dir(dir) else { return Vec::new() };
+    let mut v: Vec<(PathBuf, SaveHeader)> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.extension().is_some_and(|x| x == EXTENSION)
+                || (game_kind.is_oblivion() && is_ess_path(p))
+        })
+        .filter_map(|p| {
+            let s = read_header(&p).ok()?;
+            (s.header.game_kind == game_kind).then_some((p, s.header))
+        })
         .collect();
     v.sort_by(|a, b| b.1.saved_unix.cmp(&a.1.saved_unix).then_with(|| a.0.cmp(&b.0)));
     v
@@ -2294,6 +2435,18 @@ mod tests {
     }
 
     #[test]
+    fn wave_h_legacy_engine_and_opaque_payloads() {
+        let mut engine: EngineSnapshot = serde_json::from_value(serde_json::json!({"format": ENGINE_FORMAT})).unwrap();
+        assert!(engine.extra.is_empty());
+        assert!(!serde_json::to_string(&engine).unwrap().contains("oblivion_"));
+        for key in ["oblivion_magic_v1", "oblivion_combat_v1", "oblivion_world_v1", "oblivion_ai_v1"] {
+            engine.extra.insert(key.into(), serde_json::json!({"id": "0x01000005"}));
+        }
+        let bytes = serde_json::to_vec(&engine).unwrap();
+        assert_eq!(serde_json::from_slice::<EngineSnapshot>(&bytes).unwrap(), engine);
+    }
+
+    #[test]
     fn typed_save_body_and_read_body_round_trip() {
         let d = dir("typed-body");
         let p = path_of(&d, "TypedBody").unwrap();
@@ -2830,6 +2983,37 @@ mod tests {
 
         let bad_syntax = br#"{"format":"nvf.save.body/1","game":{},"engine":{"format":"nvf.engine.state/1"},"codemod_world_v1":{"version":1"#;
         assert!(serde_json::from_slice::<SaveBody<serde_json::Value>>(bad_syntax).is_err());
+
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn write_refuses_foreign_title_overwrite_and_ess_files() {
+        let d = dir("title-overwrite-guard");
+        let p = path_of(&d, QUICK_NAME).unwrap();
+        let fnv_hdr = SaveHeader::new(SaveKind::Quick).with_game_kind(SaveGameKind::Fnv);
+        let obl_hdr = SaveHeader::new(SaveKind::Quick).with_game_kind(SaveGameKind::Oblivion);
+
+        write(&p, &fnv_hdr, b"fnv", b"{}", false).unwrap();
+        let original = fs::read(&p).unwrap();
+
+        // Oblivion must refuse to overwrite FNV's quicksave and must not create `.bak` or `.tmp`.
+        let err = write(&p, &obl_hdr, b"obl", b"{}", true).unwrap_err();
+        assert!(matches!(err, SaveError::WrongGameKind(_, SaveGameKind::Fnv, SaveGameKind::Oblivion)), "{err:?}");
+        assert_eq!(fs::read(&p).unwrap(), original);
+        assert!(!p.with_extension(format!("{EXTENSION}.bak")).exists());
+        assert!(!p.with_extension(format!("{EXTENSION}.tmp")).exists());
+
+        // Same title overwrite succeeds and keeps `.bak`.
+        write(&p, &fnv_hdr, b"fnv2", b"{}", true).unwrap();
+        assert!(p.with_extension(format!("{EXTENSION}.bak")).exists());
+
+        // Classic .ess path must never be overwritten by native write().
+        let ess_path = d.join("Save 1.ess");
+        fs::write(&ess_path, b"TES4SAVEGAME").unwrap();
+        let err = write(&ess_path, &obl_hdr, b"", b"{}", false).unwrap_err();
+        assert!(matches!(err, SaveError::RefusedOverwriteEss(_)), "{err:?}");
+        assert_eq!(fs::read(&ess_path).unwrap(), b"TES4SAVEGAME");
 
         let _ = fs::remove_dir_all(&d);
     }

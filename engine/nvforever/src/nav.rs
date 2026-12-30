@@ -66,6 +66,7 @@ pub struct Lead {
 
 #[derive(Resource)]
 pub struct NavState {
+    pub pathgrids: Option<fnv_nav::pathgrid::PathGrids>,
     pub graph: std::sync::Arc<NavGraph>,
     pub travellers: Vec<Traveller>,
     pub show: bool,
@@ -83,6 +84,7 @@ impl NavState {
     /// Construct a lightweight `NavState` wrapper sharing `graph` via `Arc` (zero-copy).
     pub(crate) fn from_graph(graph: std::sync::Arc<NavGraph>) -> Self {
         Self {
+            pathgrids: None,
             graph,
             travellers: Vec::new(),
             show: false,
@@ -352,7 +354,7 @@ impl NavState {
                 });
             }
         }
-        Ok(NavState { graph: std::sync::Arc::new(graph), travellers, show, follow, lead: None, cam: None, travel_asked: false, startup })
+        Ok(NavState { pathgrids: None, graph: std::sync::Arc::new(graph), travellers, show, follow, lead: None, cam: None, travel_asked: false, startup })
     }
 
     /// No nav graph: split screen's player 2's game is a
@@ -364,7 +366,7 @@ impl NavState {
     /// navmesh view is asked for there (main.rs).
     pub fn without_graph() -> NavState {
         let startup = vec![(true, "nav: no graph in player 2's game of split screen (a co-op guest: the host's AI walks the actors)".to_string())];
-        NavState { graph: std::sync::Arc::new(NavGraph::default()), travellers: Vec::new(), show: false, follow: false, lead: None, cam: None, travel_asked: false, startup }
+        NavState { pathgrids: None, graph: std::sync::Arc::new(NavGraph::default()), travellers: Vec::new(), show: false, follow: false, lead: None, cam: None, travel_asked: false, startup }
     }
 }
 

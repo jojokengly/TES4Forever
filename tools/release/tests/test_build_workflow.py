@@ -122,7 +122,7 @@ class SharedBuild(unittest.TestCase):
             for var, inp in (("NVF_CHANNEL", "channel"), ("NVF_BUILD_ID", "build_id"), ("NVF_GIT_COMMIT", "git_commit")):
                 self.assertIn(f"{var}: ${{{{ inputs.{inp} }}}}", job, name)
         engine = jobs(self.BUILD)["engine"]
-        self.assertIn('NVF_OFFICIAL_BUILD: "1"', engine)
+        self.assertNotIn("NVF_OFFICIAL_BUILD", engine)
 
     def test_every_job_checks_out_the_asked_commit(self):
         for name, job in jobs(self.BUILD).items():
@@ -167,7 +167,7 @@ class SharedBuild(unittest.TestCase):
 
     def test_the_archive_names_keep_their_forms(self):
         # The launcher finds a release's archive by name (docs/design/launcher.md).
-        self.assertIn("      archive_name: NVForever-${{ inputs.tag || github.ref_name }}\n", read("release.yml"))
+        self.assertIn("      archive_name: TES4Forever-${{ inputs.tag || github.ref_name }}\n", read("release.yml"))
         self.assertIn("      archive_name: NVForever-nightly-${{ needs.gate.outputs.build_id }}\n", read("nightly.yml"))
         self.assertIn("      archive_name: NVForever-profiler-${{ needs.gate.outputs.build_id }}\n", read("profiler.yml"))
         self.assertIn('name="${ARCHIVE_NAME}-${{ matrix.target }}"', self.BUILD)
@@ -190,7 +190,8 @@ class SharedBuild(unittest.TestCase):
         self.assertEqual(re.findall(r"cargo build .*-p nvforever .*-p nvf-viewer", step), [], "never in one invocation")
         self.assertIn('*tracy*) export TRACY_CLIENT_SYS_CXXFLAGS="-DTRACY_NO_CRASH_HANDLER"', step)
         self.assertEqual(engine.count("TRACY_CLIENT_SYS_CXXFLAGS"), 2, "only in that step (and its comment)")
-        for var in ("NVF_OFFICIAL_BUILD", "NVF_CHANNEL", "NVF_BUILD_ID", "NVF_GIT_COMMIT"):
+        self.assertNotIn("NVF_OFFICIAL_BUILD", step)
+        for var in ("NVF_CHANNEL", "NVF_BUILD_ID", "NVF_GIT_COMMIT"):
             self.assertIn(var, step)
         # The plain step runs only when there are no features.
         self.assertIn("if: inputs.engine_features == ''\n        run: cargo build --release --locked -p nvforever -p nvf-viewer", engine)

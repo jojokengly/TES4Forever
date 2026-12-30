@@ -34,6 +34,9 @@ const DRAWN: [&[u8; 4]; 25] = [
     b"WEAP", b"AMMO", b"ARMO", b"ALCH", b"BOOK", b"NOTE", b"KEYM", b"PWAT", b"IMOD", b"CHIP", b"CCRD", b"CMNY", b"PROJ",
 ];
 
+#[derive(Component)]
+pub(crate) struct FloraVisual(pub u32);
+
 #[derive(Resource)]
 pub struct WorldData {
     /// Leaked (they live for the whole run) so `nvf-play` can share them.

@@ -2728,6 +2728,51 @@ impl PlayerBody {
         }
     }
 
+    pub(crate) fn pose_torch(
+        &mut self, first: bool, clip: &nvf_assets::anim_play::Clip, seconds: f32,
+        transforms: &mut Query<&mut Transform>,
+    ) -> Option<Entity> {
+        let body = self.body.as_mut()?;
+        let rig = if first { body.first.as_mut()? } else { &mut body.third };
+        let socket = nvf_oblivion::torch::pose(&mut rig.animator, clip, seconds)?;
+        rig.animator.apply(transforms);
+        Some(socket)
+    }
+
+    pub(crate) fn oblivion_attach_bone(&self, bone_names: &[&str], prefer_first_person: bool) -> Option<Entity> {
+        if !nvf_assets::data::oblivion_game() {
+            return None;
+        }
+        let body = self.body.as_ref()?;
+        let rig = if prefer_first_person {
+            body.first.as_ref().unwrap_or(&body.third)
+        } else {
+            &body.third
+        };
+        for &name in bone_names {
+            if let Some(&idx) = rig.animator.skel.by_name.get(name) {
+                if let Some(&ent) = rig.animator.nodes.get(idx) {
+                    return Some(ent);
+                }
+            }
+        }
+        None
+    }
+
+    pub(crate) fn oblivion_rig_roots(&self) -> Vec<Entity> {
+        if !nvf_assets::data::oblivion_game() {
+            return Vec::new();
+        }
+        let Some(body) = self.body.as_ref() else {
+            return Vec::new();
+        };
+        let mut out = vec![body.third.root];
+        if let Some(first) = body.first.as_ref() {
+            out.push(first.root);
+        }
+        out
+    }
+
     /// Whether the first-person rig is drawn (`pipboy_arm.rs`).
     pub fn first_person_drawn(&self) -> bool {
         self.body.as_ref().and_then(|b| b.first.as_ref()).is_some_and(|f| f.shown == Some(true))

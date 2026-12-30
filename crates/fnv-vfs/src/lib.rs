@@ -111,6 +111,58 @@ pub const DEFAULT_PLUGINS: [&str; 10] = [
     "CaravanPack.esm",
 ];
 
+/// Base archives shipped with classic The Elder Scrolls IV: Oblivion (`Oblivion_default.ini`
+/// `[Archive]` `SMaster*ArchiveFileName*`, lowest precedence first).
+pub const OBLIVION_DEFAULT_ARCHIVE_LIST: [&str; 6] = [
+    "Oblivion - Textures - Compressed.bsa",
+    "Oblivion - Meshes.bsa",
+    "Oblivion - Voices1.bsa",
+    "Oblivion - Voices2.bsa",
+    "Oblivion - Sounds.bsa",
+    "Oblivion - Misc.bsa",
+];
+
+/// Oblivion's base master and 10 official DLC plugins in default load order.
+pub const OBLIVION_DEFAULT_PLUGINS: [&str; 11] = [
+    "Oblivion.esm",
+    "DLCBattlehornCastle.esp",
+    "DLCFrostcrag.esp",
+    "DLCHorseArmor.esp",
+    "DLCMehrunesRazor.esp",
+    "DLCOrrery.esp",
+    "DLCShiveringIsles.esp",
+    "DLCSpellTomes.esp",
+    "DLCThievesDen.esp",
+    "DLCVileLair.esp",
+    "Knights.esp",
+];
+
+/// Whether `data_dir` holds an Oblivion install without a `FalloutNV.esm` (TTW-safe).
+fn is_oblivion_data(data_dir: &Path) -> bool {
+    let has_ci = |name: &str| {
+        if data_dir.join(name).is_file() {
+            return true;
+        }
+        std::fs::read_dir(data_dir)
+            .ok()
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(name) && e.path().is_file())
+    };
+    !has_ci("FalloutNV.esm") && has_ci("Oblivion.esm")
+}
+
+/// Default base archive list for Oblivion or Fallout: New Vegas (lowest precedence first).
+pub const fn default_archive_list_for(oblivion: bool) -> &'static [&'static str] {
+    if oblivion { &OBLIVION_DEFAULT_ARCHIVE_LIST } else { &DEFAULT_ARCHIVE_LIST }
+}
+
+/// Default official plugin list for Oblivion or Fallout: New Vegas.
+pub const fn default_plugins_for(oblivion: bool) -> &'static [&'static str] {
+    if oblivion { &OBLIVION_DEFAULT_PLUGINS } else { &DEFAULT_PLUGINS }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum VfsError {
     #[error("{0}: {1}")]
@@ -151,6 +203,29 @@ pub fn archive_list_overridden() -> bool {
     ARCHIVE_LIST.get().is_some()
 }
 
+/// The run's base archive list for `data_dir`: an explicit [`set_archive_list`] override
+/// if set, else the default base archive list for the game detected in `data_dir`
+/// (`OBLIVION_DEFAULT_ARCHIVE_LIST` for Oblivion, `DEFAULT_ARCHIVE_LIST` for FNV).
+pub fn archive_list_for(data_dir: &Path) -> Vec<String> {
+    if let Some(l) = ARCHIVE_LIST.get() {
+        return l.clone();
+    }
+    default_archive_list_for(is_oblivion_data(data_dir)).iter().map(|s| s.to_string()).collect()
+}
+
+/// Whether the archive `name` is one the selected game itself ships (base archives,
+/// `Update.bsa` for FNV, or an archive owned by one of that game's official plugins).
+pub fn is_game_archive_for(name: &str, oblivion: bool) -> bool {
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if !oblivion && file.eq_ignore_ascii_case("Update.bsa") {
+        return true;
+    }
+    if default_archive_list_for(oblivion).iter().any(|a| a.eq_ignore_ascii_case(file)) {
+        return true;
+    }
+    plugin_stems(default_plugins_for(oblivion)).iter().any(|stem| plugin_archive_piece(stem, file).is_some())
+}
+
 /// Whether the archive `name` (a file name, or a path whose last part is one) is one the game
 /// itself ships: an archive of [`DEFAULT_ARCHIVE_LIST`], `Update.bsa`, or one a master of
 /// [`DEFAULT_PLUGINS`] owns by the plugin-archive naming rule (`DeadMoney - Main.bsa`). Any other
@@ -159,11 +234,7 @@ pub fn archive_list_overridden() -> bool {
 /// (`FalloutNV - MyHud.bsa`) counts as the game's [design, #7903: the masters' own stems are
 /// all that is known without the run's load order].
 pub fn is_game_archive(name: &str) -> bool {
-    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    if file.eq_ignore_ascii_case("Update.bsa") || DEFAULT_ARCHIVE_LIST.iter().any(|a| a.eq_ignore_ascii_case(file)) {
-        return true;
-    }
-    plugin_stems(&DEFAULT_PLUGINS).iter().any(|stem| plugin_archive_piece(stem, file).is_some())
+    is_game_archive_for(name, false)
 }
 
 /// Archive names of a comma-separated list (`SArchiveList` style), trimmed, empty items
@@ -537,7 +608,7 @@ impl Vfs {
     /// Base-game archives for repeatable stock-data runs. No loose files, mod archives
     /// or archive-order overrides are mounted.
     pub fn open_base_archives(data_dir: &Path) -> Vfs {
-        let archives = Self::archive_order(data_dir, &DEFAULT_ARCHIVE_LIST, &[])
+        let archives = Self::archive_order(data_dir, default_archive_list_for(is_oblivion_data(data_dir)), &[])
             .into_iter()
             .map(|name| (name.clone(), data_dir.join(name)))
             .collect::<Vec<_>>();
@@ -789,7 +860,7 @@ impl Vfs {
             Ok(list) if !list.trim().is_empty() => (parse_archive_list(&list), true),
             _ => {
                 let plugins: Vec<&str> = plugins.iter().map(AsRef::as_ref).collect();
-                let list = archive_list();
+                let list = archive_list_for(data_dir);
                 let list: Vec<&str> = list.iter().map(String::as_str).collect();
                 (Vfs::archive_order_in(data_dir, mods, &list, &plugins), false)
             }
@@ -813,7 +884,7 @@ impl Vfs {
             }
             _ => {
                 let plugins: Vec<&str> = plugins.iter().map(AsRef::as_ref).collect();
-                let list = archive_list();
+                let list = archive_list_for(data_dir);
                 let list: Vec<&str> = list.iter().map(String::as_str).collect();
                 (Vfs::archive_files_layered(data_dir, roots, &list, &plugins), false)
             }
@@ -838,7 +909,7 @@ impl Vfs {
             }
             _ => {
                 let plugins: Vec<&str> = plugins.iter().map(AsRef::as_ref).collect();
-                let list = archive_list();
+                let list = archive_list_for(data_dir);
                 let list: Vec<&str> = list.iter().map(String::as_str).collect();
                 (Vfs::archive_files_nested(data_dir, top_only, roots, &list, &plugins), false)
             }
@@ -2403,6 +2474,49 @@ mod tests {
             assert!(vfs.skipped().is_empty(), "broken .mohidden link should not be reported: {:?}", vfs.skipped_lines());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn install_check_covers_oblivion_default_archives() {
+        for a in OBLIVION_DEFAULT_ARCHIVE_LIST {
+            assert!(fnv_install::OBLIVION_REQUIRED_DATA_FILES.contains(&a), "{a}");
+        }
+        assert_eq!(fnv_install::OBLIVION_REQUIRED_DATA_FILES[0], OBLIVION_DEFAULT_PLUGINS[0]);
+        assert_eq!(fnv_install::OBLIVION_OFFICIAL_DLC_PLUGINS[..], OBLIVION_DEFAULT_PLUGINS[1..]);
+        for name in [
+            "Oblivion - Textures - Compressed.bsa",
+            "Oblivion - Meshes.bsa",
+            "DLCShiveringIsles - Voices.bsa",
+            "Knights.bsa",
+            "DLCBattlehornCastle.bsa",
+        ] {
+            assert!(is_game_archive_for(name, true), "{name}");
+        }
+        for name in ["AltarESPMain.bsa", "AltarDeluxe.bsa", "UserMod.bsa", "Update.bsa"] {
+            assert!(!is_game_archive_for(name, true), "{name}");
+        }
+    }
+
+    #[test]
+    fn real_oblivion_vfs_mounts_all_official_bsas_and_excludes_altar() {
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let game = fnv_install::GameInstall::open(&root).expect("open NVF_OBLIVION_DATA");
+        let plugins = fnv_install::plugins::vanilla_load_order(&game);
+        let (order, _) = Vfs::order_for_plugins(&game.data, &plugins);
+        assert_eq!(order.len(), 17, "expected 17 official Oblivion BSAs, got {}: {order:?}", order.len());
+        assert!(order.iter().any(|n| n.eq_ignore_ascii_case("Oblivion - Textures - Compressed.bsa")), "{order:?}");
+        assert!(order.iter().any(|n| n.eq_ignore_ascii_case("DLCShiveringIsles - Meshes.bsa")), "{order:?}");
+        assert!(order.iter().any(|n| n.eq_ignore_ascii_case("Knights.bsa")), "{order:?}");
+        assert!(!order.iter().any(|n| n.to_ascii_lowercase().starts_with("altar")), "Altar BSA leaked: {order:?}");
+        let vfs = Vfs::open_for_plugins(&game.data, &plugins).expect("open Oblivion VFS");
+        assert!(vfs.broken.is_empty(), "broken BSAs: {:?}", vfs.broken);
+        // Sample read check for a NIF and DDS from the mounted Oblivion BSAs.
+        let nif_path = vfs.paths(|p| p.ends_with(".nif")).into_iter().next().expect("at least one NIF");
+        let nif = vfs.read(&nif_path).expect("NIF present").expect("read sample NIF");
+        assert!(nif.starts_with(b"Gamebryo File Format"), "{nif_path}");
+        let dds_path = vfs.paths(|p| p.ends_with(".dds")).into_iter().next().expect("at least one DDS");
+        let dds = vfs.read(&dds_path).expect("DDS present").expect("read sample DDS");
+        assert!(dds.starts_with(b"DDS "), "{dds_path}");
     }
 }
 

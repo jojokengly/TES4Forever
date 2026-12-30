@@ -251,6 +251,8 @@ pub struct ModelEmitter {
     /// holder's clips say, by system name: on, and the clip's birth rate where it keys
     /// one. A system not named does not emit.
     pub driven: Option<HashMap<String, Option<f32>>>,
+    pub sequences: Vec<String>,
+    pub prewarm_secs: f32,
     /// A factor on the size of the particles it gives birth to from now on (1: as the
     /// file says), on top of the holder's scale where `scale_radius_with_holder`.
     pub size: f32,
@@ -295,14 +297,14 @@ fn radius_takes_reference_scale(path: &str) -> bool {
 
 impl ModelEmitter {
     pub fn new(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: None, sequences: Vec::new(), prewarm_secs: 0.0, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
     }
 
     /// The model of placed reference `r` (a dust cloud, a sconce's flame, a smoke column).
     pub fn placed(path: impl Into<String>, r: u32) -> ModelEmitter {
         let path = path.into();
         let scale_radius_with_holder = radius_takes_reference_scale(&path);
-        ModelEmitter { path, age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder, attached: false, layer: None, space_root: None }
+        ModelEmitter { path, age: 0.0, placed: Some(r), clock: None, driven: None, sequences: Vec::new(), prewarm_secs: 0.0, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder, attached: false, layer: None, space_root: None }
     }
 
     /// The model of placed reference `r` whose drawn rig starts its Idle `start` seconds
@@ -318,7 +320,7 @@ impl ModelEmitter {
     /// clips switch them on (the dynamite's fuse sparks while the throw clip lights it,
     /// particles.md §7.6); `driven` is set each frame by whoever plays the clips.
     pub fn held(path: impl Into<String>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
+        ModelEmitter { path: path.into(), age: 0.0, placed: None, clock: None, driven: Some(HashMap::new()), sequences: Vec::new(), prewarm_secs: 0.0, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: false, layer: None, space_root: None }
     }
 
     /// An attached NIF model's own particle emitter (`AttachModel` or a camera overlay):
@@ -326,7 +328,17 @@ impl ModelEmitter {
     /// reference's placed particle systems, optionally drawn on `layer` and simulated
     /// under `space_root` instead of `WorldRoot` [design].
     pub fn attached(path: impl Into<String>, r: u32, layer: Option<RenderLayers>, space_root: Option<Entity>) -> ModelEmitter {
-        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: true, layer, space_root }
+        ModelEmitter { path: path.into(), age: 0.0, placed: Some(r), clock: None, driven: None, sequences: Vec::new(), prewarm_secs: 0.0, size: 1.0, effect: 1.0, once: false, scale_radius_with_holder: false, attached: true, layer, space_root }
+    }
+
+    pub fn with_sequences(mut self, seqs: &[&str]) -> ModelEmitter {
+        self.sequences = seqs.iter().map(|s| (*s).to_string()).collect();
+        self
+    }
+
+    pub fn with_prewarm(mut self, secs: f32) -> ModelEmitter {
+        self.prewarm_secs = if secs.is_finite() { secs.max(0.0) } else { 0.0 };
+        self
     }
 }
 

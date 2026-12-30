@@ -167,11 +167,29 @@ pub fn get_quest_variable(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, St
 }
 
 /// Conditions only: a reference's script variable by index.
+/// In TES4 `CTDA` conditions, an existing non-deleted reference (live or disabled)
+/// whose winning record carries no attached script evaluates to `0.0` without
+/// emitting `CallFailed`; absent FormIDs, deleted refs, non-CTDA script VM calls,
+/// and non-TES4 games fail closed as before.
 pub fn get_script_variable(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let r = a.opt_form(0).map(Ok).unwrap_or_else(|| ctx.subject())?;
     let i = a.int(1)? as u16;
-    let (key, _) = g.instance_of(r).ok_or_else(|| format!("{} runs no script", g.data.name(r)))?;
-    Ok(g.var(key, i))
+    if let Some((key, _)) = g.instance_of(r) {
+        return Ok(g.var(key, i));
+    }
+    if g.is_oblivion() && ctx.in_condition && existing_non_deleted_ref(g, r) {
+        return Ok(Value::ZERO);
+    }
+    Err(format!("{} runs no script", g.data.name(r)))
+}
+
+/// True when `r` is an existing non-deleted runtime or placed reference (live or disabled).
+/// Excludes absent FormIDs, runtime-deleted refs, and winning `DELETED` records.
+fn existing_non_deleted_ref(g: &Game, r: FormId) -> bool {
+    if let Some(state) = g.world.peek(r) {
+        return !state.deleted();
+    }
+    g.world.placed.get(r).is_some_and(|p| p.flags & fnv_esm::raw::record_flags::DELETED == 0)
 }
 
 pub fn set_quest_delay(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {

@@ -42,7 +42,7 @@ fn a_deferred_teleport_leaves_the_actor_where_it_was() {
     }
     let pose = |w: &World<'_>| w.peek(p).map(|s| (s.cell, s.pos, s.rot)).unwrap();
     let through = Outcome::Teleported { to_door: b, cell: Some(cell_b), pos: [100.0, 0.0, 0.0], rot: [0.0, 0.0, 1.5] };
-    let deferred = w.activate_with(p, a, ActivateOpts { scripted: false, defer_teleport: true }).unwrap();
+    let deferred = w.activate_with(p, a, ActivateOpts { scripted: false, defer_teleport: true, ..ActivateOpts::default() }).unwrap();
     assert_eq!(deferred.outcome, through);
     assert_eq!(pose(&w), here, "deferred: the actor stays where it was");
     assert_eq!(w.activate(p, a).unwrap().outcome, through);

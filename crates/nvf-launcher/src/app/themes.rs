@@ -144,7 +144,7 @@ impl App {
         self.themes.scanned = true;
     }
 
-    /// Uses the theme `NVForever.ini` names: a built-in, a custom theme, or Classic with a
+    /// Uses the theme `TES4Forever.ini` names: a built-in, a custom theme, or Classic with a
     /// lasting note when the named custom theme is not there (the INI is left as it is).
     pub(super) fn resolve_theme(&mut self) {
         if !self.themes.scanned {
@@ -156,7 +156,7 @@ impl App {
             custom::Lookup::Custom(c) => (c.id(), c.palette),
             custom::Lookup::Builtin(t) => (t.id.to_string(), t.palette),
             custom::Lookup::Missing(folder) => {
-                self.themes.note = Some(format!("The theme \"{folder}\" named in NVForever.ini was not found, so Classic is shown."));
+                self.themes.note = Some(format!("The theme \"{folder}\" named in TES4Forever.ini was not found, so Classic is shown."));
                 ("classic".to_string(), THEMES[0].palette)
             }
         };
@@ -419,7 +419,7 @@ impl App {
 
     /// [`Self::save_draft`]'s work, or the line why not (none when it asks the player first).
     fn try_save(&mut self, anyway: bool) -> Result<(), Option<String>> {
-        let dir = self.themes_dir().ok_or("There is no NVForever folder to save the theme in.".to_string())?;
+        let dir = self.themes_dir().ok_or("There is no TES4Forever folder to save the theme in.".to_string())?;
         let game = self.game();
         let Some(ed) = self.themes.editor.as_mut() else { return Err(None) };
         let old = ed.saved.clone();
@@ -467,7 +467,7 @@ impl App {
         };
         custom::save_with(&dir, &mut t, picture, parts).map_err(|e| undo(format!("The theme was not saved: {e}")))?;
         let id = t.id();
-        self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)).map_err(|e| undo(format!("The theme was saved, but NVForever.ini could not be written: {e}")))?;
+        self.write_ini(|s| ini_set(&s, LAUNCHER, "Theme", &id)).map_err(|e| undo(format!("The theme was saved, but TES4Forever.ini could not be written: {e}")))?;
         self.ini_text = ini_set(&self.ini_text, LAUNCHER, "Theme", &id);
         let home = dir.join(&folder);
         // The pictures the theme had, if the launcher copied them and no slot still names them,

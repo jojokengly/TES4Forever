@@ -58,6 +58,7 @@ impl Game<'_> {
             entries: l.entries.iter().map(|e| (e.0, e.1)).collect(),
             counts: l.entries.iter().map(|e| e.2).collect(),
             flags: l.flags,
+            template: None,
         })
     }
 }

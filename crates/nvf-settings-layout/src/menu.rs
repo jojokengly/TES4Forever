@@ -1,4 +1,4 @@
-//! The settings page as the game lays it out in a run, written beside `NVForever.ini`
+//! The settings page as the game lays it out in a run, written beside `TES4Forever.ini`
 //! ([`MENU_FILE`]) once every row is registered, for the launcher [design: owner
 //! 2026-11-16: the launcher's settings must always be the game's, so it never names a menu
 //! the game does not have]. The game writes it from its own registry and the table in this
@@ -13,7 +13,7 @@
 
 use serde::{Deserialize, Serialize};
 
-/// The file's name, beside `NVForever.ini`.
+/// The file's name, beside `TES4Forever.ini`.
 pub const MENU_FILE: &str = "settings-menu.json";
 
 /// The page: its tabs in order.

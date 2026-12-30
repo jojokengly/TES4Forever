@@ -85,6 +85,85 @@ impl Game<'_> {
     }
 }
 
+impl Game<'_> {
+    /// Read an owned TES4 book without consuming it or equipping a weapon.
+    /// The menu supplies the default action. A TES4 skill book grants its `+1`
+    /// skill increase once per canonical `BOOK` form (persisted across save/load)
+    /// without removing the book [documented: UESP Oblivion:Skill Books].
+    /// OnEquip sees the holder's real inventory instance and can close the menu
+    /// or replace it with a prompt.
+    pub fn read_inventory_book(&mut self, book: FormId) -> Result<(), String> {
+        self.inventory_reader(book, false)?;
+        self.equip_events(FormId::PLAYER_REF, book, false);
+        Ok(())
+    }
+
+    pub(crate) fn readable_copy(&mut self, book: FormId, slot: i32) -> bool {
+        let base = self.unclone(book);
+        self.is_oblivion()
+            && !self.is_dead(FormId::PLAYER_REF)
+            && slot >= 0
+            && !self.data.book_enchantments.contains_key(&base)
+            && !self.data.form_flags.get(&base).is_some_and(|flags| flags & fnv_esm::raw::record_flags::DELETED != 0)
+            && self.data.book_def(base).is_some()
+            && self.world.item_count(FormId::PLAYER_REF, book).unwrap_or(0) > slot
+    }
+
+    /// A message queued *after* the OnAdd request stays underneath the
+    /// reader. The item's default action does not equip it a second time.
+    pub(crate) fn inventory_reader(&mut self, book: FormId, from_add: bool) -> Result<(), String> {
+        if !self.readable_copy(book, 0) {
+            return Err("reading requires an owned, non-enchanted TES4 book".into());
+        }
+        if self.open_book.is_some() || (!from_add && self.front_box().is_some())
+            || !self.show_book_menu(book, None, false)
+        {
+            return Err("book reader unavailable".into());
+        }
+        self.apply_oblivion_skill_book_once(self.unclone(book));
+        Ok(())
+    }
+
+    fn apply_oblivion_skill_book_once(&mut self, book: FormId) {
+        use crate::oblivion_rpg::{OblivionCharacterState, OblivionSkill, BASE_SKILL_MAX};
+        let Some(skill_code) = self.book_skill(book) else {
+            return;
+        };
+        let Some(offset) = skill_code.checked_sub(OblivionSkill::FIRST_AV) else {
+            return;
+        };
+        let Some(&skill) = OblivionSkill::ALL.get(usize::from(offset)) else {
+            return;
+        };
+        let canonical = self.unclone(book);
+        if !self.oblivion_scripts.read_skill_books.insert(canonical) {
+            return;
+        }
+        let obl = self.player.oblivion.get_or_insert_with(OblivionCharacterState::default);
+        let idx = skill.index();
+        let before = obl.skills[idx];
+        let after = before.saturating_add(1).min(BASE_SKILL_MAX);
+        let gained = f64::from(after.saturating_sub(before));
+        obl.skills[idx] = after;
+        if gained > 0.0 {
+            let gov = skill.governing_attribute().index();
+            obl.level_attr_skill_ups[gov] = obl.level_attr_skill_ups[gov].saturating_add(1);
+            if obl.is_major_skill(skill) {
+                obl.major_skill_ups_since_level = obl.major_skill_ups_since_level.saturating_add(1);
+            }
+        }
+        self.count_stat(crate::misc_stats::BOOKS_READ, 1.0);
+        self.emit(EventKind::BookRead {
+            actor: FormId::PLAYER_REF,
+            book: canonical,
+            skill: skill_code,
+            points: gained,
+            value: f64::from(after),
+            perks: Vec::new(),
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

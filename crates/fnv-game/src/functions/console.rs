@@ -213,6 +213,13 @@ pub fn lookup(name: &str) -> Option<ConsoleImpl> {
     registry().iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|r| r.1)
 }
 
+/// Oblivion console-command parity hook (`crate::oblivion_chargen`).
+/// Returns `None` immediately when `!g.is_oblivion()` or the command is not
+/// handled by the Oblivion parity layer, leaving FNV/TTW console dispatch unchanged.
+pub fn oblivion_console(g: &mut Game, line: &str) -> Option<Result<Vec<String>, String>> {
+    crate::oblivion_chargen::execute_oblivion_console_command(g, line)
+}
+
 /// A word as a form: `player`, an Editor ID, a FormID with or without `0x`.
 pub fn form(g: &Game, s: &str) -> Result<FormId, String> {
     let s = s.trim_matches('"');

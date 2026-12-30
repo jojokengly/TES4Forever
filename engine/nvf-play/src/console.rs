@@ -1346,7 +1346,18 @@ impl Console {
 
 /// `NVF_PLAY_TEST_CONSOLE`: (seconds, line), soonest first.
 #[derive(Resource, Default)]
-struct ConsoleAid(Vec<(f32, String)>);
+pub struct ConsoleAid(Vec<(f32, String)>);
+
+impl ConsoleAid {
+    pub fn capture_line(&mut self, line: String) {
+        let at = self.0.partition_point(|(t, _)| *t <= 0.0);
+        self.0.splice(at..at, [(0.0, line), (0.0, "close".into())]);
+    }
+
+    pub fn capture_pending(&self) -> bool {
+        self.0.first().is_some_and(|(t, _)| *t <= 0.0)
+    }
+}
 
 /// The console lines an observer job asked for (`crate::observe_job`, test aid
 /// `NVF_PLAY_TEST_OBSERVE`) become lines of the console aid, due now and in the job's

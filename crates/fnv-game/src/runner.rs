@@ -18,6 +18,17 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value as Json};
 use std::collections::BTreeMap;
 
+mod self_cast;
+mod scroll;
+mod targeted;
+mod rest;
+mod picking;
+mod deposit;
+mod sale;
+mod equipment;
+mod pocket;
+mod weapon;
+
 pub const ACTIONS_FORMAT: &str = "fnv.script.actions/1";
 pub const TRACE_FORMAT: &str = "fnv.script.trace/1";
 /// `fnvtool dialogue talk`: the same input document under its own name, and the trace
@@ -39,14 +50,18 @@ fn talk_frames() -> u64 {
     7200
 }
 
-/// Decode an [`Input`] here so callers need not instantiate its serde visitors.
+/// Deserialize a [`Input`] document from an already-parsed [`serde_json::Value`]
+/// via compact JSON bytes inside `fnv-game` so downstream crates (`nvforever`) do not
+/// monomorphize ~80k+ LLVM IR lines of `Action` / `Given` serde visitors.
 pub fn parse_input_value(raw: &Json) -> Result<Input, serde_json::Error> {
-    serde_json::from_value(raw.clone())
+    let bytes = serde_json::to_vec(raw)?;
+    serde_json::from_slice(&bytes)
 }
 
-/// Decode a single [`Action`] using the same value deserializer as the pilot.
+/// Deserialize a single [`Action`] from a [`serde_json::Value`] inside `fnv-game`.
 pub fn parse_action_value(raw: &Json) -> Result<Action, serde_json::Error> {
-    serde_json::from_value(raw.clone())
+    let bytes = serde_json::to_vec(raw)?;
+    serde_json::from_slice(&bytes)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -110,6 +125,18 @@ pub enum Given {
     },
     Global { name: String, value: f32 },
     ItemCount { of: String, item: String, count: i32 },
+    /// Saved TES4 reference override. Rank -1 removes membership.
+    Faction {
+        #[serde(default)]
+        of: Option<String>,
+        faction: String,
+        rank: i8,
+        /// Player only. Omission preserves both saved expulsion sets.
+        #[serde(default)]
+        expelled: Option<bool>,
+    },
+    /// Saved TES4 counter, by wire index or script table enum name.
+    MiscStat { stat: Json, value: f64 },
     /// Items added (or, negative, removed) on top of what the start gives.
     ItemChange { of: String, item: String, change: i32 },
     Disabled { of: String, disabled: bool },
@@ -174,6 +201,19 @@ pub enum Given {
     PlayerSex { female: bool },
     /// Skill points the player has spent on a skill.
     SkillPoints { skill: String, value: f64 },
+    /// Pre-quest fixture helper: sets the player's character level (`>= 1`), updating both
+    /// core level/XP state and Oblivion character-sheet level cleanly.
+    Level { level: i32 },
+    /// Pre-quest fixture helper: clears player crime gold/bounty, active guard pursuit/jail
+    /// flags, and crime-induced hostility (preserving script-owned `enemy_of_script`).
+    ClearBounty {},
+    /// Pre-quest fixture helper (TES4 only): sets Oblivion player Fame and/or Infamy (`>= 0`).
+    FameInfamy {
+        #[serde(default)]
+        fame: Option<i32>,
+        #[serde(default)]
+        infamy: Option<i32>,
+    },
 }
 
 /// One read of `use_item` (round 3): an actor value of the user (`av.<name>`) or the
@@ -185,6 +225,21 @@ pub struct UseRead {
     pub av: Option<String>,
     #[serde(default)]
     pub item: Option<String>,
+}
+
+/// The original array asks for observations after use. A boolean
+/// requests the inventory reader instead of equipping an aid item.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum UseItemRead {
+    Book(bool),
+    Observations(Vec<UseRead>),
+}
+
+impl Default for UseItemRead {
+    fn default() -> Self {
+        Self::Observations(Vec::new())
+    }
 }
 
 /// One series of `sample_jumps` (round 3): a global, an object-script variable of a
@@ -227,6 +282,75 @@ pub struct GivenObjective {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Standalone TES4 hand interaction, followed immediately by one selection.
+    SneakActivate { target: String },
+    PickpocketItem { item: String, count: u16 },
+    /// Live menu input, or immediately after a TES4 headless player activation.
+    TakeAll {},
+    /// TES4 headless only. Destination is the adjacent open container.
+    PutItem { item: String, #[serde(default = "one")] count: u16 },
+    /// Live pilot inputs.
+    ArrestChoice { choice: String },
+    EquipItem { item: String },
+    /// TES4 headless only. Request removal, never toggle.
+    UnequipItem { item: String },
+    DropItem {
+        item: String,
+        #[serde(default = "one")]
+        count: u16,
+    },
+    CastSpell {
+        spell: String,
+        #[serde(default)]
+        target: Option<String>,
+    },
+    CastScroll {
+        item: String,
+        #[serde(default)]
+        target: Option<String>,
+    },
+    Persuade {
+        #[serde(default)]
+        target_disposition: Option<i32>,
+        #[serde(default)]
+        max_rounds: Option<u32>,
+        #[serde(default)]
+        allow_bribe: bool,
+    },
+    PickLock {
+        #[serde(default)]
+        max_attempts: Option<u32>,
+    },
+    ConfirmSleep { #[serde(default)] hours: Option<u32> },
+    /// Confirm a TES4 headless calendar wait, in game hours (1 through 24).
+    WaitHours { hours: u32 },
+    BuySpell {
+        #[serde(default, alias = "editor_id", alias = "edid", alias = "form_id")]
+        spell: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+    },
+    BuyItem {
+        #[serde(default, alias = "editor_id", alias = "edid")]
+        item: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        index: Option<usize>,
+    },
+    SellItem {
+        #[serde(default, alias = "editor_id", alias = "edid")]
+        item: Option<String>,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        index: Option<usize>,
+        #[serde(default)]
+        count: Option<u16>,
+    },
+    Attack { target: String },
+    /// Request a manual checkpoint through the active player save system.
+    SaveGame { #[serde(default)] name: Option<String> },
     // ---- the 5C contract ----
     SetStage { quest: String, stage: i32 },
     SetStageRead { quest: String, stage: i32, field: String, label: String },
@@ -285,7 +409,7 @@ pub enum Action {
         actor: Option<String>,
         item: String,
         #[serde(default)]
-        read: Vec<UseRead>,
+        read: UseItemRead,
         #[serde(default)]
         label: Option<String>,
         #[serde(default)]
@@ -394,6 +518,20 @@ pub enum Action {
     Menu { menu: Option<u16> },
     /// The player moves to a reference (and its cells load).
     MovePlayer { to: String },
+    /// Walk the player step-by-step inside the current loaded cell along an
+    /// unobstructed, grounded path toward `point` (`[x, y, z]`), stopping at
+    /// `stop_distance` or on the first obstacle, actor, locked door, water,
+    /// steep slope, or missing navigation coverage. Never teleports through
+    /// barriers or across cell loads.
+    ApproachPoint {
+        point: [f32; 3],
+        #[serde(default)]
+        stop_distance: Option<f32>,
+        #[serde(default)]
+        max_steps: Option<usize>,
+        #[serde(default)]
+        label: Option<String>,
+    },
     LoadCell { cell: String },
     /// A script variable of a quest or reference, by name.
     GetVar { of: String, var: String, #[serde(default)] label: Option<String> },
@@ -528,13 +666,13 @@ fn close_container(g: &mut Game) {
 }
 
 /// [`Action::SaveLoad`]: the save's size in bytes.
-fn save_and_load(g: &mut Game) -> Result<usize, String> {
+fn save_and_load(g: &mut Game, standalone: bool) -> Result<usize, String> {
     g.code_mod_before_save();
     let snap = g.checked_snapshot()?;
-    let body = serde_json::to_vec(&snap).map_err(|e| e.to_string())?;
+    let body = crate::snapshot_serde::snapshot_to_vec(&snap).map_err(|e| e.to_string())?;
     let bytes = fnv_save::encode(&fnv_save::SaveHeader::new(fnv_save::SaveKind::Quick), &[], &body);
     let file = fnv_save::decode(std::path::Path::new("runner save"), &bytes, true).map_err(|e| e.to_string())?;
-    let mut back: crate::game::GameSnapshot = serde_json::from_slice(&file.body).map_err(|e| e.to_string())?;
+    let mut back: crate::game::GameSnapshot = crate::snapshot_serde::snapshot_from_slice(&file.body).map_err(|e| e.to_string())?;
     back.drop_explosions(g.world.forms);
     let world = World::restore(g.world.forms, g.world.placed, &back.sim)?;
     let mut n = Game::restore(g.data, world, g.cfg, &back)?;
@@ -548,6 +686,15 @@ fn save_and_load(g: &mut Game) -> Result<usize, String> {
     n.unhandled = std::mem::take(&mut g.unhandled);
     n.unhandled_by = std::mem::take(&mut g.unhandled_by);
     n.stubbed = std::mem::take(&mut g.stubbed);
+    // A previous OnAlarm may have produced work for this turn. Preserve
+    // its queue across the runner's in-session round trip without serializing it.
+    if standalone && g.is_oblivion() {
+        n.crimes.notes = g.crimes.take_notes();
+        n.resume_low_travel(g);
+        if let Some(provider) = n.data.headless_navigation.as_deref().and_then(|nav| nav.drop_geometry()) {
+            provider.invalidate();
+        }
+    }
     n.code_mod_game_loaded();
     *g = n;
     Ok(bytes.len())
@@ -737,19 +884,24 @@ fn ref_field(g: &mut Game, r: FormId, f: &str) -> Result<Json, String> {
     })
 }
 
+/// Serde result tag of fnv_sim::world::Outcome::OpenedContainer.
+const OPENED_CONTAINER: &str = "opened_container";
+
 /// Whether an activation since event `since` opened a container (its menu).
 fn opened_since(g: &Game, since: usize) -> bool {
     g.events[since..]
         .iter()
-        .any(|e| matches!(&e.kind, EventKind::Activated { outcome: Some(v), .. } if v["result"] == "opened_container"))
+        .any(|e| matches!(&e.kind, EventKind::Activated { outcome: Some(v), .. } if v["result"] == OPENED_CONTAINER))
 }
 
-/// The containers the player's activations since event `since` opened (their menus).
-fn containers_opened_since(g: &Game, since: usize) -> Vec<FormId> {
+/// Player openings since `since`, paired as (activated reference, inventory holder).
+fn containers_opened_since(g: &Game, since: usize) -> Vec<(FormId, FormId)> {
     g.events[since..]
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::Activated { by, outcome: Some(v), .. } if *by == FormId::PLAYER_REF && v["result"] == "opened_container" => serde_json::from_value(v["container"].clone()).ok(),
+            EventKind::Activated { reference, by, outcome: Some(v) } if *by == FormId::PLAYER_REF && v["result"] == OPENED_CONTAINER => {
+                Some((*reference, serde_json::from_value(v["container"].clone()).ok()?))
+            }
             _ => None,
         })
         .collect()
@@ -1081,6 +1233,45 @@ fn apply_given(g: &mut Game, gv: &Given) -> Result<(), String> {
             let id = resolve(g, name)?;
             g.world.set_global(id, *value).map_err(|e| e.to_string())?;
         }
+        Given::Faction { of, faction, rank, expelled } => {
+            if !g.is_oblivion() || *rank < -1 {
+                return Err("given faction requires TES4 and rank -1 or higher".into());
+            }
+            let id = resolve(g, faction)?;
+            if g.data.sig(id) != Some(*b"FACT")
+                || g.data.form_flags.get(&id).copied().unwrap_or_default() & fnv_esm::raw::record_flags::DELETED != 0
+            {
+                return Err(format!("{faction:?} is not an available faction"));
+            }
+            let actor = of.as_deref().map(|name| resolve(g, name)).transpose()?.unwrap_or(FormId::PLAYER_REF);
+            let state = g.world.get(actor).map_err(|e| e.to_string())?;
+            if state.deleted() || !matches!(g.data.sig(state.base).as_ref(), Some(b"NPC_" | b"CREA")) {
+                return Err(format!("{actor} is not an available actor"));
+            }
+            if let Some(flag) = expelled {
+                if actor != FormId::PLAYER_REF {
+                    return Err("expelled applies only to the player".into());
+                }
+                if *flag {
+                    g.oblivion_scripts.expelled_factions.insert(id);
+                    g.player.expelled_from.insert(id);
+                } else {
+                    g.oblivion_scripts.expelled_factions.remove(&id);
+                    g.player.expelled_from.remove(&id);
+                }
+            }
+            g.extra.entry(actor).or_default().factions.insert(id, *rank);
+        }
+        Given::MiscStat { stat, value } => {
+            if !g.is_oblivion() || !value.is_finite() || *value < 0.0 {
+                return Err("given misc_stat requires TES4 and a finite nonnegative value".into());
+            }
+            let code = match stat {
+                Json::String(name) => name.parse::<u16>().ok().or_else(|| g.data.table.enum_code("misc_stat", name)),
+                _ => stat.as_u64().and_then(|n| u16::try_from(n).ok()),
+            }.ok_or_else(|| format!("invalid misc_stat code or name {stat}"))?;
+            g.player.misc_stats.insert(code, *value);
+        }
         Given::ItemCount { of, item, count } => {
             let (of, item) = (resolve(g, of)?, resolve(g, item)?);
             let have = g.world.item_count(of, item).map_err(|e| e.to_string())?;
@@ -1183,6 +1374,9 @@ fn apply_given(g: &mut Game, gv: &Given) -> Result<(), String> {
             if r == FormId::PLAYER_REF {
                 g.player_entered(Some(c));
                 g.settle_start_weather();
+            } else if g.is_oblivion() {
+                // active_refs merges authored cell lists with moved references.
+                g.moved.insert(r);
             }
         }
         Given::TagSkills { skills } => {
@@ -1202,6 +1396,117 @@ fn apply_given(g: &mut Game, gv: &Given) -> Result<(), String> {
                 g.open_menu(*menu);
             } else if g.menu == Some(*menu) {
                 g.close_menu();
+            }
+        }
+        Given::Level { level } => {
+            if *level < 1 {
+                return Err(format!("given level must be >= 1, got {level}"));
+            }
+            if let Some(sheet) = g.player.oblivion.as_mut() {
+                sheet.level = *level as u32;
+            }
+            g.player.level = Some(*level);
+            g.player.xp = crate::experience::xp_for_level(g, *level);
+            g.sync_player_level();
+        }
+        Given::ClearBounty {} => {
+            let mut clear_actors: Vec<FormId> = g.player.crime_enemies.iter().copied().collect();
+            if g.is_oblivion() {
+                for &guard in &g.oblivion_scripts.hostile_guards {
+                    if !clear_actors.contains(&guard) {
+                        clear_actors.push(guard);
+                    }
+                }
+            }
+            // Clear active crime/arrest-related combat targeting the player before discarding
+            // crime_enemies and hostile_guards, while strictly preserving unrelated combat
+            // (other actors or other targets) and script-owned faction hostility.
+            for actor in clear_actors {
+                g.awareness.forced.remove(&(actor, FormId::PLAYER_REF));
+                g.awareness.unreachable_noticed.remove(&(actor, FormId::PLAYER_REF));
+                g.provocations.grudges.remove(&(actor, FormId::PLAYER_REF));
+                if let Some(a) = g.awareness.actors.get_mut(&actor) {
+                    a.forget(FormId::PLAYER_REF);
+                    if a.fighting == Some(FormId::PLAYER_REF) {
+                        a.fighting = None;
+                    }
+                    let has_other_forced = g.awareness.forced.iter().any(|&(x, _)| x == actor);
+                    if a.targets.is_empty() && a.alarms.is_empty() && !has_other_forced {
+                        let prev = a.state;
+                        g.awareness.actors.remove(&actor);
+                        g.awareness.tactics.calm(actor);
+                        if prev != crate::awareness::State::Normal {
+                            g.awareness.changes.push(crate::awareness::Change {
+                                actor,
+                                from: prev,
+                                to: crate::awareness::State::Normal,
+                                time: g.time,
+                                about: None,
+                                cause: None,
+                                at: None,
+                                value: None,
+                            });
+                        }
+                    }
+                }
+            }
+
+            let crime_factions: Vec<FormId> = g.player.enemy_of_crimes.keys().copied().collect();
+            g.player.enemy_of_crimes.clear();
+            let mut cleared_faction_enemy = false;
+            for fac in crime_factions {
+                if !g.player.enemy_of_script.contains(&fac) && g.player.enemy_of.remove(&fac) {
+                    cleared_faction_enemy = true;
+                }
+            }
+            if cleared_faction_enemy {
+                crate::functions::actor::forget_relations(g);
+            }
+            g.player.crime_enemies.clear();
+            g.player.crime_enemy_since.clear();
+            g.player.take_backs.clear();
+            g.player.crime_counts.clear();
+            g.player.murderer = false;
+            if g.is_oblivion() {
+                g.oblivion_scripts.crime_gold = 0;
+                g.oblivion_scripts.hostile_guards.clear();
+                g.oblivion_scripts.turn_arrest = false;
+                g.oblivion_scripts.player_in_jail = false;
+                g.oblivion_scripts.pending_jail_days = 0;
+                g.oblivion_scripts.jail_cell_override = None;
+                g.set_actor_yielding(FormId::PLAYER_REF, false);
+                // Tuple layout is `(crime_type, criminal, witness)`: preserve non-player crimes.
+                g.oblivion_scripts
+                    .known_crimes
+                    .retain(|&(_, criminal, _)| criminal != FormId::PLAYER_REF);
+                // Player-only `GetPCFactionMurder`/`GetPCFactionAttack`/`GetPCFactionSteal` counters.
+                g.oblivion_scripts.faction_murder.clear();
+                g.oblivion_scripts.faction_attack.clear();
+                g.oblivion_scripts.faction_steal.clear();
+            }
+        }
+        Given::FameInfamy { fame, infamy } => {
+            if !g.is_oblivion() {
+                return Err("given fame_infamy is only supported on Oblivion (TES4) load orders".into());
+            }
+            if fame.is_none() && infamy.is_none() {
+                return Err("given fame_infamy requires at least one of fame or infamy".into());
+            }
+            if let Some(v) = fame {
+                if *v < 0 {
+                    return Err(format!("given fame must be >= 0, got {v}"));
+                }
+            }
+            if let Some(v) = infamy {
+                if *v < 0 {
+                    return Err(format!("given infamy must be >= 0, got {v}"));
+                }
+            }
+            if let Some(v) = fame {
+                g.oblivion_scripts.fame = *v;
+            }
+            if let Some(v) = infamy {
+                g.oblivion_scripts.infamy = *v;
             }
         }
     }
@@ -1247,7 +1552,7 @@ fn rep_field(g: &mut Game, r: FormId, f: &str) -> Result<Json, String> {
     Ok(if opcode == 0x123F { json!(v as i64) } else { json!(v) })
 }
 
-fn rep_fields(g: &mut Game, r: FormId, fields: &[String], obs: &mut Map<String, Json>, tick_each: bool) {
+fn rep_fields(g: &mut Game, r: FormId, fields: &[String], obs: &mut Map<String, Json>, tick_each: Option<fn(&mut Game)>) {
     let mut errors = Map::new();
     for f in fields {
         match rep_field(g, r, f) {
@@ -1258,8 +1563,8 @@ fn rep_fields(g: &mut Game, r: FormId, fields: &[String], obs: &mut Map<String, 
                 errors.insert(f.clone(), json!(e));
             }
         }
-        if tick_each {
-            frame(g);
+        if let Some(tick) = tick_each {
+            tick(g);
         }
     }
     if !errors.is_empty() {
@@ -1338,11 +1643,34 @@ fn same_value(got: &Json, want: &Json) -> bool {
 /// detected by a hit or StartCombat starts the fight (OnStartCombat). Not while a menu
 /// or a conversation holds the game [hypothesis: the detection pass runs in game time,
 /// as the AI does].
-fn frame(g: &mut Game) {
+fn advance_frame(g: &mut Game) {
     if !g.in_menu() {
         g.settle_awareness();
     }
     g.tick();
+}
+
+// The standalone runner owns this handoff instead of the live crime UI.
+// Take one snapshot only. OnAlarm can produce more notes for the next turn.
+fn settle_crime_notes(g: &mut Game) {
+    if g.is_oblivion() && !g.crimes.notes.is_empty() {
+        for note in g.crimes.take_notes() {
+            crate::oblivion_systems::report_crime_note(g, &note);
+        }
+    }
+}
+
+fn frame(g: &mut Game) {
+    advance_frame(g);
+    settle_crime_notes(g);
+}
+
+// Menu holds use raw ticks without a new awareness pass.
+fn menu_frames(g: &mut Game, frames: u64) {
+    for _ in 0..frames {
+        g.tick();
+        settle_crime_notes(g);
+    }
 }
 
 /// Run frames until `holds`, checked before each frame, at most `max` frames.
@@ -1463,10 +1791,387 @@ fn pick_choice(g: &Game, topic: &Option<String>, prompt: &Option<String>, index:
 /// The runner's own state across actions.
 #[derive(Default)]
 struct RunState {
+    pocket: Option<pocket::Opening>,
+    /// False for apply_now, whose host owns the crime log.
+    standalone: bool,
+    thefts: sale::Receipts,
+    /// Only the headless run loop opts into holding the next activation open.
+    hold_container: bool,
+    expect_deposit: bool,
+    deposit: Option<deposit::Deposit>,
+    confirm_bed: bool,
+    expect_pick: bool,
+    pending_lock: Option<picking::Pending>,
+    bed: Option<rest::Bed>,
+    /// Inventory holder and whether the player opened that container directly.
+    container: Option<(FormId, bool)>,
     /// Game time ([`Game::time`], the script time GetSecondsPassed counts) at the last
     /// `use_item` with `stopwatch` (layer5-captures.md §9.2, "The stopwatch"), the last
     /// `start_stopwatch` or `set_quest_var` with `stopwatch` (§10.4).
     stopwatch: Option<f64>,
+}
+
+/// The headless equivalent of the TES4 player's inventory Drop command.
+/// Only the simulation chooses the ring slot and creates the world reference.
+fn drop_player_row(g: &mut Game, name: &str, count: i32, standalone: bool, obs: &mut Map<String, Json>) -> Result<(FormId, Vec<FormId>), String> {
+    let player = FormId::PLAYER_REF;
+    if g.loading || g.in_menu() || g.controls_locked()[1] || g.is_dead(player) || g.is_out_cold(player)
+        || g.player.oblivion.as_ref().is_none_or(|pc| !pc.health.is_finite() || pc.health <= 0.)
+    {
+        return Err("player cannot use inventory now".into());
+    }
+    let holder = g.world.peek(player).ok_or("missing player")?;
+    if !g.present(player) || holder.cell.is_none_or(|cell| !g.loaded_cells.contains(&cell))
+        || !holder.pos.iter().chain(&holder.rot).all(|v| v.is_finite())
+    {
+        return Err("invalid player drop location".into());
+    }
+    // player_row checks the full quantity against one group. No script runs
+    // between that check and take_at. drop_groups reuses the materialized
+    // holder and emits one reference per group with its original metadata.
+    let (item, pick) = deposit::player_row(g, name, count)?;
+    let made = g.world.player_drop_item_at(item, count, pick).map_err(|e| e.to_string())?;
+    let total = made.iter().try_fold(0i32, |n, &id| n.checked_add(g.world.peek(id)?.count));
+    if total != Some(count) {
+        return Err("inconsistent drop quantity".into());
+    }
+    let provider = g.data.headless_navigation.as_deref()
+        .filter(|_| standalone && g.is_oblivion())
+        .and_then(|nav| nav.drop_geometry());
+    let released = match made.as_slice() {
+        [id] if provider.is_some() => g.world.peek(*id).cloned().map(|state| (*id, state)),
+        _ => None,
+    };
+    g.dropped_item_events(player, item, &made, count);
+    if let Some(provider) = provider {
+        use crate::ai::headless::DropRefusal::Changed;
+        let result = released.ok_or(Changed).and_then(|(id, expected)| {
+            if expected.base != item || expected.count != count || !expected.player_drop
+                || !g.present(id) || g.culled(id) || g.world.peek(id) != Some(&expected)
+            {
+                return Err(Changed);
+            }
+            let epoch = g.world.presence_epoch();
+            let proof = provider.settle(g, id)?;
+            if !proof.position.iter().chain(&proof.rotation).all(|n| n.is_finite())
+                || epoch != g.world.presence_epoch() || g.world.peek(id) != Some(&expected)
+            {
+                return Err(Changed);
+            }
+            let state = g.world.get(id).map_err(|_| Changed)?;
+            state.pos = proof.position;
+            state.rot = proof.rotation;
+            Ok(proof)
+        });
+        let status = match result {
+            Ok(p) => json!({"position":p.position,"rotation":p.rotation}),
+            Err(reason) => json!({"refused":format!("{reason:?}")}),
+        };
+        obs.insert("settlement".into(), status);
+    }
+    Ok((item, made))
+}
+
+/// TES4 inventory part of nvf-play's container TakeAll. Match model::shown,
+/// Listing rows and Row::pick, then ScriptRuntime::container_transferred.
+/// Transfer the full selection before any result script can change inventory.
+fn take_container_contents(g: &mut Game, container: FormId, direct: bool, thefts: &mut sale::Receipts) -> Result<(), String> {
+    use fnv_sim::forms::ItemKind;
+    let forms = g.world.forms;
+    let state = g.world.get(container).map_err(|e| e.to_string())?;
+    if state.deleted() || container == FormId::PLAYER_REF {
+        return Err("invalid open container".into());
+    }
+    let inv = state.inventory.as_ref().ok_or("open container has no inventory")?;
+    let mut rows = Vec::new();
+    for (item, extra, count) in inv.groups() {
+        let def = forms.item(item);
+        if extra.live || forms.get(item).is_some_and(|b| {
+            b.name.as_deref().is_none_or(|name| name.trim().is_empty()) || def.as_ref().is_some_and(|i| !i.listed(false))
+        }) {
+            continue;
+        }
+        let condition = matches!(def.as_ref().map(|i| i.kind), Some(ItemKind::Weapon | ItemKind::Armor))
+            .then(|| extra.condition_or_whole());
+        rows.push((item, count, fnv_sim::Pick::row(condition, extra.mods)));
+    }
+    let report = direct && g.is_oblivion() && g.present(container)
+        && crate::functions::base_of(g, container).and_then(|base| g.data.sig(base)) == Some(*b"CONT")
+        && g.owned_by_other(container).is_some();
+    let mut moved = BTreeMap::new();
+    for (item, count, pick) in rows {
+        let n = g.world.transfer_at(container, FormId::PLAYER_REF, item, count, pick).map_err(|e| e.to_string())?;
+        if n > 0 {
+            *moved.entry(item).or_insert(0) += n;
+        }
+    }
+    for (item, count) in moved {
+        if report {
+            thefts.record(g, None, Some(container), item, count);
+        }
+        g.transferred_item_events(container, FormId::PLAYER_REF, item, count);
+    }
+    Ok(())
+}
+
+// TES4 pilot barter (nvf-oblivion, barter_model::stock_sources). A linked
+// shop includes explicitly owned stock in the chest's current cell. Without
+// a link, only a vendor's home cell and dedicated stock containers qualify.
+fn shop_containers(g: &Game, merchant: FormId) -> Vec<FormId> {
+    let world = &g.world;
+    let present = |id| world.present(id) && crate::functions::base_of(g, id).and_then(|b| world.forms.sig(b)) == Some(*b"CONT");
+    let extra = g.extra.get(&merchant);
+    if extra.is_some_and(|e| e.merchant_container_cleared) {
+        return vec![];
+    }
+    if let Some(id) = extra.and_then(|e| e.merchant_container) {
+        return present(id).then_some(id).into_iter().collect();
+    }
+    let linked = g.merchant_container(merchant);
+    let mut out = Vec::new();
+    let cell = if let Some(id) = linked {
+        if !present(id) {
+            return out;
+        }
+        out.push(id);
+        g.cell_of(id)
+    } else {
+        world
+            .placed
+            .get(merchant)
+            .and_then(|r| r.cell)
+            .filter(|&home| g.cell_of(merchant) == Some(home))
+    };
+    let Some(cell) = cell else { return out };
+    let mut ids = world.placed.by_cell.get(&cell).cloned().unwrap_or_default();
+    world.changed_in_cell(cell, &mut ids);
+    out.extend(ids.into_iter().filter(|&id| {
+        if !present(id)
+            || g.cell_of(id) != Some(cell)
+            || !g.ownership(id).is_some_and(|o| !o.from_cell && g.counts_as_owner(merchant, &o))
+        {
+            return false;
+        }
+        linked.is_some()
+            || crate::functions::base_of(g, id)
+                .and_then(|b| world.forms.get(b))
+                .is_some_and(|b| matches!(&b.data,fnv_sim::forms::BaseData::Container(c) if c.respawns))
+            || world
+                .placed
+                .get(id)
+                .and_then(|r| r.lock)
+                .is_some_and(|l| l.key.is_none() && l.level >= 100)
+    }));
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+struct StockRow {
+    source: FormId,
+    item: FormId,
+    extra: fnv_sim::inventory::Extra,
+    name: String,
+    section: u8,
+    value: i32,
+}
+
+fn merchandise(g: &Game, source: FormId, item: FormId, extra: fnv_sim::inventory::Extra, services: u32) -> Option<StockRow> {
+    use fnv_sim::forms::{BaseData, ItemKind};
+    let forms = g.world.forms;
+    let base = forms.get(item)?;
+    let BaseData::Item(it) = &base.data else { return None };
+    // TES4 AIDT goods classes differ from Fallout's item_service.
+    let category = match forms.sig(item).as_ref() {
+        Some(b"WEAP" | b"AMMO") => 1,
+        Some(b"ARMO") => 1 << 1,
+        Some(b"CLOT") => 1 << 2,
+        Some(b"BOOK") => 1 << 3,
+        Some(b"INGR") => 1 << 4,
+        Some(b"LIGH") => 1 << 7,
+        Some(b"APPA") => 1 << 8,
+        Some(b"MISC") => 1 << 10,
+        Some(b"SLGM") => 1 << 12,
+        Some(b"ALCH") => 1 << 13,
+        _ => return None,
+    };
+    if services & category == 0 {
+        return None;
+    }
+    let section = match it.kind {
+        ItemKind::Weapon | ItemKind::Ammo => 0,
+        ItemKind::Armor => 1,
+        ItemKind::Aid | ItemKind::Ingredient | ItemKind::Apparatus => 2,
+        _ => 3,
+    };
+    let name = base.name.clone().or_else(|| base.edid.clone()).unwrap_or_else(|| item.to_string());
+    Some(StockRow {
+        source,
+        item,
+        extra,
+        name,
+        section,
+        value: g.forms.item_values.get(&item).copied().or(it.value).unwrap_or(1).max(1),
+    })
+}
+
+fn sort_stock(rows: &mut [StockRow]) {
+    rows.sort_by(|a, b| {
+        a.section
+            .cmp(&b.section)
+            .then_with(|| a.name.cmp(&b.name))
+            .then_with(|| a.item.cmp(&b.item))
+            .then_with(|| {
+                a.extra
+                    .condition
+                    .map_or(u32::MAX, f32::to_bits)
+                    .cmp(&b.extra.condition.map_or(u32::MAX, f32::to_bits))
+            })
+            .then_with(|| a.source.cmp(&b.source))
+    });
+}
+
+fn stock_rows(g: &mut Game, merchant: FormId) -> Result<Vec<StockRow>, String> {
+    let services = g.services(merchant);
+    if services & crate::services::TES4_GOODS == 0 {
+        return Err("speaker does not offer barter".into());
+    }
+    let mut rows = Vec::new();
+    for source in std::iter::once(merchant).chain(shop_containers(g, merchant)) {
+        g.world.get(source).map_err(|e| e.to_string())?;
+        let Some(inv) = g.world.peek(source).and_then(|state| state.inventory.as_ref()) else { continue };
+        for (item, extra, _) in inv.groups() {
+            if item == crate::oblivion_scripts::GOLD_001 || extra.equipped || extra.live {
+                continue;
+            }
+            if let Some(row) = merchandise(g, source, item, extra, services) {
+                rows.push(row);
+            }
+        }
+    }
+    sort_stock(&mut rows);
+    Ok(rows)
+}
+
+fn select_stock<'a>(
+    g: &Game,
+    rows: &'a [StockRow],
+    item: Option<&str>,
+    name: Option<&str>,
+    index: Option<usize>,
+) -> Result<&'a StockRow, String> {
+    let (text, id) = match (item, name, index) {
+        (None, None, Some(i)) => return rows.get(i).ok_or_else(|| "barter row index out of range".into()),
+        (Some(s), None, None) => (
+            s,
+            g.world
+                .forms
+                .by_edid(s)
+                .or_else(|| s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")).and_then(|_| s.parse().ok())),
+        ),
+        (None, Some(s), None) => (s, None),
+        _ => return Err("specify exactly one barter item, name or index".into()),
+    };
+    let fold = |s: &str| s.split_whitespace().collect::<String>().to_lowercase();
+    let wanted = fold(text);
+    if wanted.is_empty() {
+        return Err("empty barter name".into());
+    }
+    let exact = rows.iter().any(|r| r.name.eq_ignore_ascii_case(text));
+    let mut hits = rows.iter().filter(|r| match id {
+        Some(id) => r.item == id,
+        None if exact => r.name.eq_ignore_ascii_case(text),
+        None => fold(&r.name) == wanted,
+    });
+    let row = hits.next().ok_or("item absent from eligible barter stock")?;
+    if hits.next().is_some() {
+        return Err("ambiguous barter row, select a visible index".into());
+    }
+    Ok(row)
+}
+
+fn merchant_stats(g: &Game, merchant: FormId) -> (u8, u8) {
+    let stats = crate::functions::base_of(g, merchant)
+        .and_then(|b| g.data.actors.get(&b))
+        .and_then(|a| a.tes4_stats.as_ref());
+    // Use the decoded TES4 skill and attribute arrays. The health word
+    // following the skills is not a merchant skill.
+    let mercantile = stats
+        .map(|s| s.skills[17])
+        .filter(|&n| n > 0)
+        .unwrap_or_else(|| (15.0 + 3.0 * g.actor_level(merchant)).min(95.0) as u8);
+    let luck = stats.map(|s| s.attributes[7]).filter(|&n| n > 0).unwrap_or(50);
+    (mercantile, luck)
+}
+
+impl StockRow {
+    fn quote(&self, skill: u8, merchant: u8, luck: u8, disposition: u8, settings: &crate::oblivion_gmst::OblivionGmstTable, buying: bool) -> i32 {
+        if skill >= 100 {
+            return self.value;
+        }
+        let (buy, sell) = crate::oblivion_economy_social::oblivion_barter_price_multipliers(
+            skill, merchant, f32::from(luck), disposition, 0.,
+            self.extra.condition.unwrap_or(1.).clamp(0., 1.), settings,
+        );
+        let value = self.value as f32;
+        if buying { (value * buy).ceil().max(1.) as i32 } else { (value * sell).round().max(1.) as i32 }
+    }
+}
+
+fn buy_stock(g: &mut Game, item: Option<&str>, name: Option<&str>, index: Option<usize>) -> Result<(), String> {
+    use crate::oblivion_gmst::{OblivionGmstGameExt, OblivionGmstTable};
+    use crate::oblivion_rpg::OblivionSkill;
+    use crate::oblivion_scripts::{GOLD_001, base_disposition, effective_disposition};
+    let player = FormId::PLAYER_REF;
+    let merchant = if g.menu == Some(menus::BARTER) {
+        g.barter_requests.last().filter(|r| r.opened_in_game).map(|r| r.merchant)
+    } else {
+        g.dialogue_actor()
+    }
+    .ok_or("buy_item requires a merchant conversation or active barter menu")?;
+    if merchant == player || !g.world.present(merchant) || g.is_dead(merchant) {
+        return Err("merchant is unavailable".into());
+    }
+    let rows = stock_rows(g, merchant)?;
+    let row = select_stock(g, &rows, item, name, index)?;
+    let skill = g.player.oblivion.as_ref().map_or(25, |p| p.skill(OblivionSkill::Mercantile));
+    let (mercantile, luck) = merchant_stats(g, merchant);
+    let disposition = effective_disposition(g, merchant, player).round().clamp(0., 100.) as u8;
+    let settings = OblivionGmstTable::from_game(g).ok_or("TES4 pricing unavailable")?;
+    let price = row.quote(skill, mercantile, luck, disposition, &settings, true);
+    let have = g.world.item_count(player, GOLD_001).map_err(|e| e.to_string())?;
+    if have < price {
+        g.oblivion_scripts.service_refusal_reason = 1;
+        return Err(format!("insufficient gold: need {price}, have {have}"));
+    }
+    let paid = g.world.remove_item(player, GOLD_001, price).map_err(|e| e.to_string())?;
+    if paid != price || g.world.transfer_exact(row.source, player, row.item, 1, row.extra).ok() != Some(1) {
+        if paid > 0 {
+            g.world.add_item(player, GOLD_001, paid).map_err(|e| e.to_string())?;
+        }
+        return Err("barter transfer failed".into());
+    }
+    if row.extra.owner.is_some() {
+        let inv = g.world.inventory_mut(player).map_err(|e| e.to_string())?;
+        for (mut unit, count) in inv.take_exact(row.item, 1, row.extra) {
+            unit.owner = None;
+            inv.add_extra(row.item, count, unit);
+        }
+    }
+    let shown = disposition.saturating_add((price / 100).min(100) as u8).min(100);
+    let base = base_disposition(g, merchant, player);
+    let delta = f64::from(shown) - effective_disposition(g, merchant, player);
+    g.extra
+        .entry(merchant)
+        .or_default()
+        .dispositions
+        .insert(player, (base + delta).clamp(0., 100.));
+    g.oblivion_scripts.service_refusal_reason = 0;
+    if let Some(pc) = g.player.oblivion.as_mut() {
+        pc.add_skill_xp(OblivionSkill::Mercantile, 1.5);
+    }
+    g.transferred_item_events(row.source, player, row.item, 1);
+    Ok(())
 }
 
 /// Run one action; returns its observation fields (for labelled actions).
@@ -1476,7 +2181,123 @@ pub type Observed = Option<(String, Map<String, Json>)>;
 fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String> {
     let mut obs = Map::new();
     let mut lab: Option<String> = None;
+    let pending_lock = st.pending_lock.take();
     match a {
+        Action::SneakActivate { target } if st.standalone && g.is_oblivion() => {
+            let victim = resolve(g, target)?;
+            st.pocket = Some(pocket::crouched(g, |g| pocket::open(g, victim))?);
+            obs.insert("victim".into(), json!(victim));
+            lab = Some("sneak_activate".into());
+        }
+        Action::PickpocketItem { item, count } if st.standalone && g.is_oblivion() => {
+            let opening = st.pocket.take().ok_or("no adjacent pocket opening")?;
+            if *count != 1 {
+                return Err("select exactly one unit".into());
+            }
+            let item = resolve(g, item)?;
+            pocket::crouched(g, |g| opening.take(g, item, &mut obs))?;
+            lab = Some("pickpocket_item".into());
+        }
+        Action::SneakActivate { .. } | Action::PickpocketItem { .. } => {
+            return Err("pickpocket input requires standalone TES4".into());
+        }
+        Action::ArrestChoice { .. } => return Err("arrest_choice requires live arrest menu input".into()),
+        Action::Persuade { .. } => return Err("persuade requires live persuasion menu input".into()),
+        Action::DropItem { item, count } if g.is_oblivion() => {
+            let (base, made) = drop_player_row(g, item, i32::from(*count), st.standalone, &mut obs)?;
+            obs.insert("item".into(), json!(base));
+            obs.insert("count".into(), json!(count));
+            obs.insert("created".into(), json!(made));
+            lab = Some("drop_item".into());
+        }
+        Action::DropItem { .. } => return Err("drop_item requires live inventory input".into()),
+        Action::EquipItem { item } | Action::UnequipItem { item } if g.is_oblivion() => {
+            let wear = matches!(a, Action::EquipItem { .. });
+            equipment::request(g, item, wear, &mut obs)?;
+            lab = Some(if wear { "equip_item" } else { "unequip_item" }.into());
+        }
+        Action::EquipItem { .. } => return Err("equip_item requires live inventory input".into()),
+        Action::UnequipItem { .. } => return Err("unequip_item requires TES4 headless inventory input".into()),
+        Action::BuySpell { spell, name } if g.is_oblivion() && g.data.headless_magic.is_some() => {
+            use crate::oblivion_magic::purchase::{self, Quote};
+            let magic = g.data.headless_magic.as_deref().ok_or("missing spell catalog")?;
+            let seller = g.dialogue_actor().ok_or("no spell merchant conversation")?;
+            let rows = purchase::offers(g, &g.world, seller, magic);
+            let index = purchase::select(&rows, magic, spell.as_deref(), name.as_deref())
+                .ok_or("buy_spell requires exactly one matching merchant spell")?;
+            let (spell, _, cost) = rows[index];
+            let quote = Quote { seller, serial: g.dialogue_serial, spell, cost };
+            let receipt = purchase::purchase(g, None, magic, quote).map_err(|e| format!("spell purchase refused: {e:?}"))?;
+            obs.insert("seller".into(), json!(seller.to_string()));
+            obs.insert("spell".into(), json!(spell.to_string()));
+            obs.insert("cost".into(), json!(cost));
+            obs.insert("gold_before".into(), json!(receipt.before));
+            obs.insert("gold_after".into(), json!(receipt.after));
+            obs.insert("applies_now".into(), json!(false));
+            lab = Some("buy_spell".into());
+        }
+        Action::BuySpell { .. } => return Err("buy_spell requires live spell merchant input".into()),
+        Action::CastSpell { spell, target } if g.is_oblivion() => {
+            if let Some(target) = target {
+                targeted::cast(g, spell, target, &mut obs)?;
+            } else {
+                self_cast::cast(g, spell, None, &mut obs)?;
+            }
+            lab = Some("cast_spell".into());
+        }
+        Action::CastSpell { .. } => return Err("spells require live cast_spell input".into()),
+        Action::CastScroll { item, target } if g.is_oblivion() && g.data.headless_magic.is_some() => {
+            if let Some(target) = target {
+                targeted::cast_scroll(g, item, target, &mut obs)?;
+            } else {
+                scroll::cast(g, item, &mut obs)?;
+            }
+            lab = Some("cast_scroll".into());
+        }
+        Action::CastScroll { .. } => return Err("enchanted scrolls require live cast_scroll input".into()),
+        Action::SellItem { item, name, index, count } if st.standalone && g.is_oblivion() => {
+            sale::sell(g, &mut st.thefts, item.as_deref(), name.as_deref(), *index, count.unwrap_or(1), &mut obs)?;
+            lab = Some("sell_item".into());
+        }
+        Action::BuyItem { item, name, index } if g.is_oblivion() => {
+            buy_stock(g, item.as_deref(), name.as_deref(), *index)?;
+        }
+        Action::PutItem { item, count } => {
+            let deposit = st.deposit.take().ok_or("no container open for storage")?;
+            let moved = deposit.finish(g, item, i32::from(*count))?;
+            obs.insert("item".into(), json!(moved.to_string()));
+            obs.insert("count".into(), json!(count));
+            lab = Some("put_item".into());
+        }
+        Action::TakeAll {} if g.is_oblivion() => {
+            let (container, direct) = st.container.take().ok_or("no container open")?;
+            let result = if g.menu == Some(CONTAINER_MENU) {
+                take_container_contents(g, container, direct, &mut st.thefts)
+            } else {
+                Err("no container open".into())
+            };
+            g.engine_menu_closed(CONTAINER_MENU);
+            g.queue_ref_event(container, event::ON_CLOSE, Some(FormId::PLAYER_REF));
+            result?;
+        }
+        Action::ConfirmSleep { hours } if g.is_oblivion() => {
+            let bed = st.bed.take().ok_or("no bed awaiting confirmation")?;
+            rest::accept(g, Some(bed), hours.unwrap_or(1), &mut obs)?;
+            lab = Some("confirm_sleep".into());
+        }
+        Action::WaitHours { hours } if g.is_oblivion() => {
+            rest::accept(g, None, *hours, &mut obs)?;
+            lab = Some("wait_hours".into());
+        }
+        Action::WaitHours { .. } => return Err("wait_hours requires TES4 headless play".into()),
+        Action::PickLock { max_attempts } if g.is_oblivion() => {
+            let pending = pending_lock.ok_or("pick_lock requires a preceding eligible locked activation")?;
+            pending.attempt(g, max_attempts.unwrap_or(1), &mut obs)?;
+            lab = Some("pick_lock".into());
+        }
+        Action::PickLock { .. } | Action::TakeAll {} | Action::ConfirmSleep { .. } | Action::BuyItem { .. } | Action::SellItem { .. } | Action::Attack { .. } | Action::SaveGame { .. } => {
+            return Err("this action requires live pilot input".into());
+        }
         Action::SetStage { quest: q, stage } => {
             let q = quest(g, q)?;
             g.set_stage(q, *stage);
@@ -1570,6 +2391,11 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
         Action::SetGlobal { name, value } => {
             let id = resolve(g, name)?;
             g.world.set_global(id, *value).map_err(|e| e.to_string())?;
+            if g.is_oblivion()
+                && g.world.forms.global_by_edid("PCVampire").map(|(v, _)| v) == Some(id)
+            {
+                crate::oblivion_living_world::sync_pc_vampire_from_global(g, *value);
+            }
             g.emit(crate::trace::EventKind::GlobalSet { global: id, value: *value });
         }
         Action::Activate { actor, target, run_on_activate, label: l } => {
@@ -1713,7 +2539,24 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             };
             let t = resolve(g, target)?;
             let from = g.events.len();
-            g.activate(actor, t, ActMode::Hand)?;
+            let deposit = st.expect_deposit && actor == FormId::PLAYER_REF && !g.in_menu();
+            let receipt = if st.standalone && g.is_oblivion() && actor == FormId::PLAYER_REF {
+                sale::Pickup::hand(g, t)
+            } else {
+                None
+            };
+            let jail_cell = (st.standalone && g.is_oblivion() && actor == FormId::PLAYER_REF
+                && g.oblivion_scripts.player_in_jail && !g.in_menu())
+                .then(|| g.cell_of(actor)).flatten();
+            let activation = g.activate(actor, t, ActMode::Hand)?;
+            if let Some(receipt) = receipt {
+                receipt.finish(g, &activation, &mut st.thefts);
+            }
+            // Only the outer hand result qualifies. Nested script activations
+            // can emit Locked events even when OnActivate took ownership.
+            if st.expect_pick && actor == FormId::PLAYER_REF && activation["result"] == "locked" {
+                st.pending_lock = picking::Pending::capture(g, t);
+            }
             // The player's activation whose default action is to talk (an actor, or a
             // talking activator whose OnActivate ends with `Activate`) opens the
             // conversation, as the play loop's does (nvf-play `talk_after`); an actor
@@ -1725,15 +2568,34 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                     }
                 }
             }
-            // A container the player's activation opened: its menu opens and closes with
-            // nothing taken (`remove_all_items` stands in for taking), so its OnOpen and
-            // then OnClose run at the start of the next frame, as the play loop queues
-            // them from the container menu (nvf-play `engine_menu_opened` / `_closed`)
-            // [hypothesis: the menu's moments, game.rs `event::ON_OPEN`]. The Fort's
-            // player storage turns the Legion hostile this way (VMQ02 110).
-            for c in containers_opened_since(g, from) {
-                g.queue_ref_event(c, crate::game::event::ON_OPEN, Some(FormId::PLAYER_REF));
-                g.queue_ref_event(c, crate::game::event::ON_CLOSE, Some(FormId::PLAYER_REF));
+            if let Some(cell) = jail_cell {
+                // Only the outer hand result qualifies, never a nested script Activate.
+                st.bed = None;
+                if activation["result"] == "activated" && rest::is_bed(g, t) {
+                    rest::open_bed(g, t, from, Some(cell))?;
+                }
+            } else if st.confirm_bed && actor == FormId::PLAYER_REF && !g.oblivion_scripts.player_in_jail {
+                st.bed = rest::open_bed(g, t, from, None)?;
+            }
+            // Legacy captures auto-close in the same step. Only the last
+            // menu opened by this activation can receive the next input.
+            let opened = containers_opened_since(g, from);
+            for (i, &(reference, c)) in opened.iter().enumerate() {
+                let last = i + 1 == opened.len();
+                if deposit && last {
+                    st.deposit = deposit::Deposit::open(g, t, reference, c);
+                }
+                let hold = last && (st.hold_container || st.deposit.is_some());
+                if last && st.hold_container {
+                    g.open_menu(CONTAINER_MENU);
+                    let direct = st.standalone && actor == FormId::PLAYER_REF && t == reference && t == c
+                        && activation["result"] == OPENED_CONTAINER;
+                    st.container = Some((c, direct));
+                }
+                g.queue_ref_event(c, event::ON_OPEN, Some(FormId::PLAYER_REF));
+                if !hold {
+                    g.queue_ref_event(c, event::ON_CLOSE, Some(FormId::PLAYER_REF));
+                }
                 obs.insert("opened".into(), json!(c.to_string()));
             }
         }
@@ -1954,7 +2816,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                     closed += 1;
                 }
                 g.close_menu();
-                g.frames(3);
+                menu_frames(g, 3);
             }
             if l.is_some() {
                 obs.insert("closed".into(), json!(closed));
@@ -1996,7 +2858,31 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
         }
         Action::MovePlayer { to } => {
             let t = resolve(g, to)?;
-            call(g, 0x109E, Some(FormId::PLAYER_REF), vec![form_arg(t)]);
+            if let Some((cell, pos, rot)) = reciprocal_door_floor_pose(g, t) {
+                let from = g.world.peek(FormId::PLAYER_REF).map(|p| (p.cell, p.pos));
+                {
+                    let s = g.world.get(FormId::PLAYER_REF).map_err(|e| e.to_string())?;
+                    s.cell = Some(cell);
+                    s.pos = pos;
+                    s.rot[2] = rot[2];
+                    s.rot[0] = rot[0];
+                }
+                g.note_relocated(FormId::PLAYER_REF, Some(cell), pos);
+                g.player_entered(Some(cell));
+                g.bring_teammates(from);
+                if let Some(out) = g.coop_effects.as_mut().filter(|o| o.len() < crate::sound::MAX_PENDING) {
+                    out.push(crate::sound::CoopEffect::PlayerMoved);
+                }
+            } else {
+                call(g, 0x109E, Some(FormId::PLAYER_REF), vec![form_arg(t)]);
+            }
+        }
+        Action::ApproachPoint { point, stop_distance, max_steps, label: l } => {
+            let res = approach_point(g, *point, *stop_distance, *max_steps)?;
+            if let Some(m) = res.as_object() {
+                obs.extend(m.clone());
+            }
+            lab = l.clone().or_else(|| Some("approach_point".into()));
         }
         Action::LoadCell { cell } => {
             let c = resolve(g, cell)?;
@@ -2047,9 +2933,24 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 None => None,
             };
             let info = crate::combat::HitInfo { attacker: Some(attacker), weapon, location: -1, ..Default::default() };
-            let actor = matches!(crate::functions::base_of(g, t).and_then(|b| g.data.sig(b)).as_ref(), Some(b"NPC_") | Some(b"CREA"));
+            let actor = crate::functions::base_of(g, t).is_some_and(|base| match g.data.sig(base).as_ref() {
+                Some(b"NPC_" | b"CREA") => true,
+                Some(b"LVLC" | b"LVLN") if g.is_oblivion() && g.present(t) => {
+                    // An empty roll can have a list script but no actor to damage.
+                    g.leveled_spawn(base, g.pick_seed(t), g.leveled_at(t)).is_some()
+                }
+                _ => false,
+            });
             if actor {
+                let strike = weapon
+                    .filter(|_| st.standalone && g.is_oblivion() && attacker == FormId::PLAYER_REF)
+                    .and_then(|w| weapon::Strike::equipped(g, w, t));
                 let r = g.hit(t, damage.unwrap_or(0.0), info);
+                if let Some(strike) = strike.filter(|_| !r.immune && !r.died && !r.knocked_out && r.dealt > 0.0 && r.health > 0.0) {
+                    if let Err(reason) = strike.deliver(g) {
+                        obs.insert("enchantment_refused".into(), json!(reason));
+                    }
+                }
                 if !r.died && !g.is_dead(t) {
                     provoked(g, t, attacker);
                 }
@@ -2058,7 +2959,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             } else {
                 obs.insert("ran".into(), json!(g.hit_object(t, info)));
             }
-            lab = l.clone();
+            lab = l.clone().or_else(|| obs.contains_key("enchantment_refused").then(|| "hit".into()));
         }
         Action::Kill { target, actor, killer } => {
             let a = resolve(g, target.as_ref().or(actor.as_ref()).ok_or("kill needs 'target'")?)?;
@@ -2081,14 +2982,14 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
         Action::GetReputation { rep: name, fields, label: l } => {
             // One frame per field, as get_quest.
             let r = rep(g, name)?;
-            rep_fields(g, r, fields, &mut obs, true);
+            rep_fields(g, r, fields, &mut obs, Some(if st.standalone { frame } else { advance_frame }));
             lab = l.clone();
         }
         Action::SetReputationRead { rep: name, fame, infamy, fields, label: l } => {
             let r = rep(g, name)?;
             call(g, 0x1238, None, vec![form_arg(r), num_arg(1.0), num_arg(*fame)]);
             call(g, 0x1238, None, vec![form_arg(r), num_arg(0.0), num_arg(*infamy)]);
-            rep_fields(g, r, fields, &mut obs, false);
+            rep_fields(g, r, fields, &mut obs, None);
             lab = l.clone();
         }
         Action::UseItem { actor, item, read, label: l, stopwatch } => {
@@ -2097,10 +2998,31 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             if g.world.item_count(who, it).map_err(|e| e.to_string())? < 1 {
                 return Err(format!("{} carries no {}", g.data.name(who), g.data.name(it)));
             }
-            // `EquipItem item 0 1`: an ingestible is consumed and its effects start
-            // inside the call (Game::apply_magic_item).
-            call(g, 0x10EE, Some(who), vec![form_arg(it), num_arg(0.0), num_arg(1.0)]);
-            for r in read {
+            if g.is_oblivion() && g.data.book_enchantments.contains_key(&it) {
+                return Err("enchanted scrolls require live cast_scroll input".into());
+            }
+            let reads = match read {
+                UseItemRead::Book(true) => {
+                    if who != FormId::PLAYER_REF {
+                        return Err("only the player can read an inventory book".into());
+                    }
+                    g.read_inventory_book(it)?;
+                    &[][..]
+                }
+                other => {
+                    let reads = match other {
+                        UseItemRead::Observations(list) => list.as_slice(),
+                        _ => &[],
+                    };
+                    if reads.iter().any(|r| r.av.is_some() == r.item.is_some()) {
+                        return Err("each use_item read needs exactly one of av or item".into());
+                    }
+                    // Preserve the original aid-item and observation path.
+                    call(g, 0x10EE, Some(who), vec![form_arg(it), num_arg(0.0), num_arg(1.0)]);
+                    reads
+                }
+            };
+            for r in reads {
                 match (&r.av, &r.item) {
                     (Some(av), None) => {
                         let code = av_code(g, av)?;
@@ -2146,7 +3068,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
                 return Err(format!("activating {} opened no container menu", g.data.name(via)));
             }
             g.open_menu(CONTAINER_MENU);
-            g.frames(*frames);
+            menu_frames(g, *frames);
             close_container(g);
         }
         Action::DamageAv { of, av, value } | Action::RestoreAv { of, av, value } => {
@@ -2306,7 +3228,7 @@ fn step(g: &mut Game, st: &mut RunState, a: &Action) -> Result<Observed, String>
             lab = l.clone();
         }
         Action::SaveLoad { label: l } => {
-            let bytes = save_and_load(g)?;
+            let bytes = save_and_load(g, st.standalone)?;
             obs.insert("bytes".into(), json!(bytes));
             lab = l.clone();
         }
@@ -2518,7 +3440,14 @@ fn run_as(
     // add-ons' "loaded" messages), so there message boxes are only traced
     // (docs/spec-notes/scripts.md §8; owner review).
     let modal = input.given.iter().any(|g| matches!(g, Given::Menu { .. }));
+    // Only opt in when this host can prove support and clearance. The ordinary
+    // script runner has no physical scene and retains its input-driven scheduler.
+    let headless_packages = data.is_oblivion() && data.headless_navigation.is_some();
     let cfg = GameConfig {
+        headless_packages,
+        headless_departures: data.is_oblivion(),
+        headless_random_doors: data.is_oblivion(),
+        package_interval: headless_packages.then_some(10.0),
         frame_seconds: input.frame_seconds,
         trace_locals: input.trace_locals,
         seed: input.seed,
@@ -2534,17 +3463,39 @@ fn run_as(
     if input.new_game {
         g.new_game();
         new_game_start(&mut g);
+        settle_crime_notes(&mut g);
     }
     let mut given_errors = Vec::new();
     for (i, gv) in input.given.iter().enumerate() {
         if let Err(e) = apply_given(&mut g, gv) {
             given_errors.push(json!({"given": i, "error": e}));
         }
+        if g.is_oblivion() && matches!(gv, Given::ClearBounty {}) {
+            // Clearing the starting state also cancels pending player incidents.
+            g.crimes.take_notes();
+        } else {
+            settle_crime_notes(&mut g);
+        }
     }
     let mut observations = Vec::new();
     let mut steps = Vec::new();
-    let mut st = RunState::default();
+    let mut st = RunState { standalone: true, ..Default::default() };
     for (i, a) in input.actions.iter().enumerate() {
+        if !matches!(a, Action::PickpocketItem { .. }) {
+            st.pocket = None;
+        }
+        // Some actions (including quest reads) bypass step entirely.
+        if !matches!(a, Action::PickLock { .. }) {
+            st.pending_lock = None;
+        }
+        st.expect_pick = matches!(a, Action::PlayerActivate { .. })
+            && matches!(input.actions.get(i + 1), Some(Action::PickLock { .. })) && g.is_oblivion();
+        st.confirm_bed = matches!(a, Action::PlayerActivate { .. })
+            && matches!(input.actions.get(i + 1), Some(Action::ConfirmSleep { .. })) && g.is_oblivion();
+        st.expect_deposit = matches!(a, Action::PlayerActivate { .. })
+            && matches!(input.actions.get(i + 1), Some(Action::PutItem { .. })) && g.is_oblivion();
+        st.hold_container = matches!(a, Action::PlayerActivate { .. })
+            && matches!(input.actions.get(i + 1), Some(Action::TakeAll {})) && g.is_oblivion();
         let start_frame = g.frame;
         let events_from = g.events.len();
         let res = match a {
@@ -2633,11 +3584,26 @@ fn run_as(
         if opens {
             scripted_talk(&mut g, events_from);
         }
+        // A pure wait has no action turn of its own. The frames below
+        // service deferred alarms once each, even across long waits.
+        if !matches!(a, Action::WaitFrames { .. } | Action::AdvanceSeconds { .. }) {
+            settle_crime_notes(&mut g);
+        }
         for _ in 0..wait {
             let from = g.events.len();
-            frame(&mut g);
+            advance_frame(&mut g);
             scripted_talk(&mut g, from);
+            settle_crime_notes(&mut g);
         }
+        // A menu opened and closed during the intervening frame still
+        // displaced the pending lock interaction.
+        if st.pending_lock.is_some() && g.events[events_from..].iter().any(|e| matches!(e.kind, EventKind::MenuOpened { .. })) {
+            st.pending_lock = None;
+        }
+        if st.pocket.is_some() && g.events[events_from..].iter().any(|e| matches!(e.kind, EventKind::MenuOpened { .. })) {
+            st.pocket = None;
+        }
+        st.thefts.reconcile(&g);
         let mut s = json!({"step": i, "frame": start_frame});
         if let Err(e) = res {
             s["error"] = json!(e);
@@ -2650,7 +3616,7 @@ fn run_as(
         let st = g.world.get(r).map_err(|e| e.to_string())?.clone();
         let mut v = serde_json::to_value(&st).map_err(|e| e.to_string())?;
         if let Some(x) = g.extra.get(&r) {
-            v["layer5"] = serde_json::to_value(x).map_err(|e| e.to_string())?;
+            v["layer5"] = crate::snapshot_serde::ref_extra_to_value(x).map_err(|e| e.to_string())?;
         }
         report.insert(r.to_string(), v);
     }
@@ -2694,7 +3660,24 @@ pub struct Applier(RunState);
 pub fn applies_now(a: &Action) -> bool {
     !matches!(
         a,
-        Action::CallUntil { .. }
+        Action::SneakActivate { .. }
+            | Action::PickpocketItem { .. }
+            | Action::TakeAll {}
+            | Action::PutItem { .. }
+            | Action::EquipItem { .. }
+            | Action::UnequipItem { .. }
+            | Action::DropItem { .. }
+            | Action::CastSpell { .. }
+            | Action::CastScroll { .. }
+            | Action::PickLock { .. }
+            | Action::ArrestChoice { .. }
+            | Action::Persuade { .. }
+            | Action::ConfirmSleep { .. }
+            | Action::WaitHours { .. }
+            | Action::BuySpell { .. } | Action::BuyItem { .. } | Action::SellItem { .. }
+            | Action::Attack { .. }
+            | Action::SaveGame { .. }
+            | Action::CallUntil { .. }
             | Action::SampleItems { .. }
             | Action::MenuGap { .. }
             | Action::TriggerEnter { .. }
@@ -2819,11 +3802,124 @@ fn action_label(a: &Action) -> Option<String> {
 }
 
 #[cfg(test)]
+#[test]
+fn t149b_buy_spell_action() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for arg in [r#"{"op":"buy_spell","spell":"0x00001111"}"#, r#"{"op":"buy_spell","editor_id":"MyMagic"}"#, r#"{"op":"buy_spell","name":"Brume"}"#] {
+        let action: Action = serde_json::from_str(arg).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+            Err(e) if e.contains("requires live spell merchant")));
+    }
+}
+
+#[test]
+fn t141b_cast_spell_requires_live_input() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for json in [r#"{"op":"cast_spell","spell":"Breeze"}"#, r#"{"op":"cast_spell","spell":"Breeze","target":"Dial"}"#] {
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+            Err(e) if e == "spells require live cast_spell input"));
+    }
+}
+
+#[test]
+fn t32_targeted_scroll_is_live_only() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for json in [r#"{"op":"cast_scroll","item":"Leaf"}"#, r#"{"op":"cast_scroll","item":"Leaf","target":"Guest"}"#] {
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+            Err(e) if e == "enchanted scrolls require live cast_scroll input"));
+    }
+}
+
+#[test]
+fn t87_drop_item_requires_live_inventory() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    let action = Action::DropItem { item: String::new(), count: 1 };
+    assert!(!applies_now(&action));
+    assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+        Err(e) if e == "drop_item requires live inventory input"));
+}
+
+#[test]
+fn t38_equip_item_requires_live_inventory() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    let action: Action = serde_json::from_str(r#"{"op":"equip_item","item":"PracticeVest"}"#).unwrap();
+    assert!(!applies_now(&action));
+    assert!(matches!(step(&mut g, &mut RunState::default(), &action), Err(e) if e == "equip_item requires live inventory input"));
+}
+
+#[test]
+fn t55_arrest_choice_requires_live_input() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for choice in ["pay_fine", "go_to_jail", "resist"] {
+        let action = parse_action_value(&serde_json::json!({"op":"arrest_choice","choice":choice})).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+            Err(e) if e == "arrest_choice requires live arrest menu input"));
+    }
+}
+
+#[test]
+fn t39_persuasion_requires_live_input() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for json in [r#"{"op":"persuade"}"#, r#"{"op":"persuade","target_disposition":70,"max_rounds":4,"allow_bribe":true}"#] {
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action),
+            Err(e) if e == "persuade requires live persuasion menu input"));
+    }
+    assert!(serde_json::from_str::<Action>(r#"{"op":"persuade","gold":1}"#).is_err());
+}
+
+#[test]
+fn t30_pick_lock() {
+    use crate::combat_style_session_tests::{fixture, game};
+    let fixture = fixture();
+    let mut g = game(&fixture);
+    for json in [r#"{"op":"pick_lock"}"#, r#"{"op":"pick_lock","max_attempts":10}"#] {
+        let action: Action = serde_json::from_str(json).unwrap();
+        assert!(!applies_now(&action));
+        assert!(matches!(step(&mut g, &mut RunState::default(), &action), Err(e) if e.contains("live pilot input")));
+    }
+    assert!(serde_json::from_str::<Action>(r#"{"op":"pick_lock","roll":0}"#).is_err());
+}
+
+#[cfg(test)]
 mod combat_style_save_tests {
     use super::save_and_load;
     use crate::combat_style_session_tests::{fixture, game};
     use fnv_script::vm::XVal;
     use fnv_sim::FormId;
+
+    #[test]
+    fn t14_checkpoint_is_live_only() {
+        let f = fixture();
+        let mut g = game(&f);
+        for raw in [r#"{"op":"save_game"}"#, r#"{"op":"save_game","name":"Checkpoint"}"#] {
+            let a = serde_json::from_str::<super::Action>(raw).unwrap();
+            assert!(!super::applies_now(&a));
+            assert!(matches!(super::step(&mut g, &mut Default::default(), &a),
+                Err(e) if e.contains("live pilot input")));
+        }
+    }
 
     #[test]
     fn headless_save_load_allows_a_temporary_style_and_resets_its_session_copy() {
@@ -2832,7 +3928,7 @@ mod combat_style_save_tests {
         let XVal::Ref(alias) = value else { panic!("the source must create a real alias") };
         g.extra.entry(FormId::PLAYER_REF).or_default().combat_style = Some(FormId(alias));
         assert!(g.combat_style_form(FormId(alias)).is_some());
-        assert!(save_and_load(&mut g).unwrap() > 0);
+        assert!(save_and_load(&mut g, true).unwrap() > 0);
         assert_eq!(g.extra[&FormId::PLAYER_REF].combat_style, Some(FormId(alias)), "the serialized carrier is preserved");
         assert!(g.combat_style_form(FormId(alias)).is_none());
         assert_eq!(g.combat_style_id(FormId::PLAYER_REF), None);
@@ -2907,7 +4003,7 @@ mod combat_style_save_tests {
         let reference = g.world.place(FormId(0xD10), None, [0.0; 3], [0.0; 3], 1).unwrap();
         g.run_query("Begin Function { }\nSetCombatStyleTraitNumeric OwnedStyle 42 7\nEnd\n", Default::default()).unwrap();
         assert_eq!(g.combat_style_form(FormId(0xA10)).unwrap().rushing_attack_distance_mult, 7.0);
-        assert!(save_and_load(&mut g).unwrap() > 0);
+        assert!(save_and_load(&mut g, true).unwrap() > 0);
         assert_eq!(g.world.peek(reference).unwrap().base, FormId(0xD10));
         assert_eq!(g.combat_style_form(FormId(0xA10)).unwrap().rushing_attack_distance_mult, 0.0);
         assert_eq!(g.run_query("Begin Function { }\nSetFunctionValue (GetCombatStyleTraitNumeric OwnedStyle 42)\nEnd\n", Default::default()).unwrap(), XVal::Num(0.0));
@@ -3301,8 +4397,8 @@ fn snapshot_restore_reconstructs_story_locked_and_reconciles_control_holds() {
         assert_eq!(g.player.controls_disabled, [true, true, true, false, false, false, false]);
         assert_eq!(g.story_locked, [true, false, false, false, false, false, false]);
 
-        let raw = serde_json::to_string(&g.snapshot()).unwrap();
-        let snap: crate::game::GameSnapshot = serde_json::from_str(&raw).unwrap();
+        let raw = crate::snapshot_serde::snapshot_to_vec(&g.snapshot()).unwrap();
+        let snap = crate::snapshot_serde::snapshot_from_slice(&raw).unwrap();
         let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
         let mut restored = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
 
@@ -3403,3 +4499,1128 @@ mod value_tests {
         );
     }
 }
+
+#[test]
+fn t124_read_shapes_and_bad_chains() {
+    for raw in [
+        r#"true"#,
+        r#"false"#,
+        r#"[]"#,
+        r#"[{"item":"other"},{"av":"Health"}]"#,
+    ] {
+        let read: Json = serde_json::from_str(raw).unwrap();
+        let action = serde_json::json!({"op":"use_item","item":"Manual","read":read});
+        assert!(parse_action_value(&action).is_ok());
+    }
+    for read in [
+        serde_json::json!(1),
+        serde_json::json!("true"),
+        serde_json::json!({"item":"x"}),
+        serde_json::json!([{"other":1}]),
+    ] {
+        let raw = serde_json::json!({"format":ACTIONS_FORMAT,"actions":[{"op":"use_item","item":"Manual","read":read}]});
+        assert!(parse_input_value(&raw).is_err());
+    }
+    assert!(parse_action_value(&serde_json::json!({"op":"unspecified"})).is_err());
+}
+
+#[cfg(test)]
+mod t141s_fixture_given_tests {
+    use super::apply_given_entries;
+    use crate::common::{le16, script, st, z};
+    use crate::game::{event, Game, GameConfig};
+    use crate::oblivion_systems::{resolve_arrest, ArrestChoice, ArrestOutcome};
+    use crate::GameData;
+    use fnv_esm::{LoadOrder, Plugin, Schema};
+    use fnv_script::FunctionTable;
+    use fnv_sim::world::SimConfig;
+    use fnv_sim::{FormId, FormStore, RefTable, World};
+    use serde_json::{json, Value as Json};
+
+    const SCRIPT_FAC_ID: u32 = 0x0002_0002;
+    const SCRIPT_ENEMY_SCPT_ID: u32 = 0x0002_0010;
+    const GUARD_BASE_ID: u32 = 0x0002_0020;
+
+    pub(super) fn sub(tag: &[u8; 4], data: Vec<u8>) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + data.len());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        out.extend_from_slice(&data);
+        out
+    }
+
+    pub(super) fn tes4_rec(tag: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    pub(super) fn tes4_top(tag: &[u8; 4], body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + body.len());
+        out.extend_from_slice(b"GRUP");
+        out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    fn fnv_rec(tag: &[u8; 4], id: u32, body: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(24 + body.len());
+        out.extend_from_slice(tag);
+        out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&id.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(body);
+        out
+    }
+
+    struct Fixture {
+        data: GameData,
+        forms: FormStore,
+        refs: RefTable,
+    }
+
+    fn make_fixture(tes4: bool) -> Fixture {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join(if tes4 { "oblivion" } else { "fnv" })).unwrap();
+        let path = root.join("script/functions.json");
+        let catalogue: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = FunctionTable::load(&path).unwrap();
+
+        let mut hedr = Vec::with_capacity(12);
+        hedr.extend_from_slice(&(if tes4 { 0.8f32 } else { 1.34f32 }).to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut raw = if tes4 {
+            tes4_rec(b"TES4", 0, &sub(b"HEDR", hedr))
+        } else {
+            fnv_rec(b"TES4", 0, &sub(b"HEDR", hedr))
+        };
+        if tes4 {
+            // Author a script that calls `SetPCEnemyOfFaction SCRIPT_FAC_ID 1` so
+            // `script_flaggable_factions()` recognizes `SCRIPT_FAC_ID` and cold
+            // `Game::restore` (`date_crimes`) genuinely preserves script-owned hostility.
+            let set_enemy_op = table.by_name("setpcenemyoffaction").unwrap();
+            let params = [
+                [vec![b'r'], le16(1)].concat(),
+                [vec![b'n'], 1i32.to_le_bytes().to_vec()].concat(),
+            ];
+            let call = st(set_enemy_op, &[le16(params.len() as u16), params.concat()].concat());
+            let scpt_bytes = script(&[(event::GAME_MODE, None, call)]);
+            let mut schr = Vec::with_capacity(20);
+            schr.extend_from_slice(&0u32.to_le_bytes()); // unused
+            schr.extend_from_slice(&1u32.to_le_bytes()); // ref_count
+            schr.extend_from_slice(&(scpt_bytes.len() as u32).to_le_bytes()); // compiled_size
+            schr.extend_from_slice(&0u32.to_le_bytes()); // variable_count
+            schr.extend_from_slice(&0u32.to_le_bytes()); // script_type (Object)
+            let scpt_body = [
+                sub(b"EDID", z("T141SScriptEnemy")),
+                sub(b"SCHR", schr),
+                sub(b"SCDA", scpt_bytes),
+                sub(b"SCRO", SCRIPT_FAC_ID.to_le_bytes().to_vec()),
+            ]
+            .concat();
+            let scpt = tes4_rec(b"SCPT", SCRIPT_ENEMY_SCPT_ID, &scpt_body);
+            raw.extend_from_slice(&tes4_top(b"SCPT", &scpt));
+            let npc = tes4_rec(b"NPC_", GUARD_BASE_ID, &sub(b"EDID", z("T141SGuardBase")));
+            raw.extend_from_slice(&tes4_top(b"NPC_", &npc));
+        }
+
+        let plugins = [Plugin::parse(&raw, if tes4 { "FixtureTes4.esm" } else { "FixtureFnv.esm" }.into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, table, &catalogue, &refs);
+        Fixture { data, forms, refs }
+    }
+
+    #[test]
+    fn crime_106a_frame_settles_once_without_owning_live_or_fallout() {
+        for tes4 in [false, true] {
+            let f = make_fixture(tes4);
+            let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+            let actor = if tes4 {
+                g.world.place(FormId(GUARD_BASE_ID), Some(FormId(0x911)), [0.; 3], [0.; 3], 1).unwrap()
+            } else {
+                FormId(0x301)
+            };
+            g.player_assaulted(actor);
+            g.tick();
+            assert_eq!(g.oblivion_scripts.crime_gold, 0);
+            let n = g.crimes.notes.len();
+            assert!(n > 0);
+            let action = super::Action::Note { text: "host tick".into() };
+            super::apply_now(&mut g, &mut super::Applier::default(), &action).unwrap();
+            assert_eq!(g.crimes.notes.len(), n);
+            super::frame(&mut g);
+            if !tes4 {
+                assert_eq!(g.crimes.notes.len(), n);
+                assert_eq!(g.oblivion_scripts.crime_gold, 0);
+                continue;
+            }
+            assert!(g.crimes.notes.is_empty());
+            let bounty = g.oblivion_scripts.crime_gold;
+            assert!(bounty > 0);
+            assert_eq!(g.oblivion_scripts.known_crimes.len(), 1);
+            super::frame(&mut g);
+            assert_eq!(g.oblivion_scripts.crime_gold, bounty);
+            super::save_and_load(&mut g, true).unwrap();
+            super::frame(&mut g);
+            assert_eq!(g.oblivion_scripts.crime_gold, bounty);
+            assert!(apply_given_entries(&mut g, &[json!({"kind":"clear_bounty"})]).is_empty());
+            super::frame(&mut g);
+            assert_eq!(g.oblivion_scripts.crime_gold, 0);
+        }
+    }
+
+    #[test]
+    fn crime_106a_shared_memberships_charge_once_and_ignore_unwitnessed_or_prepaid_notes() {
+        use crate::crime::{Kind, Note};
+        use fnv_oblivion::systems::CrimeKind;
+
+        let mut f = make_fixture(true);
+        let shared = [FormId(0x310), FormId(0x311)];
+        let outsider = FormId(0x312);
+        let missing = FormId(0x313);
+        for id in [shared[0], shared[1], outsider] {
+            f.data.sigs.insert(id, *b"FACT");
+        }
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        let witness = g.world.place(FormId(GUARD_BASE_ID), Some(FormId(0x911)), [0.; 3], [0.; 3], 1).unwrap();
+        for id in [shared[0], shared[1], outsider, missing] {
+            g.extra.entry(witness).or_default().factions.insert(id, 1);
+            if id != outsider {
+                g.extra.entry(FormId::PLAYER_REF).or_default().factions.insert(id, 0);
+            }
+        }
+        g.player_assaulted(witness);
+        super::menu_frames(&mut g, 2);
+        let charge = CrimeKind::Assault.bounty(0);
+        assert_eq!(g.oblivion_scripts.crime_gold, charge);
+        assert_eq!(g.oblivion_scripts.faction_attack.len(), 2);
+        for id in shared {
+            assert_eq!(g.oblivion_scripts.faction_attack.get(&id), Some(&1));
+            assert!(!g.is_pc_expelled(id));
+        }
+        let note = |kind, seen_by| Note::Crime {
+            kind, theft_value: 200, victim: Some(shared[0]), seen_by, hostile: vec![],
+        };
+        g.crimes.notes.push(note(Kind::Pickpocket, vec![witness]));
+        g.crimes.notes.push(note(Kind::Murder, vec![]));
+        super::frame(&mut g);
+        assert_eq!(g.oblivion_scripts.crime_gold, charge);
+        assert!(g.oblivion_scripts.faction_murder.is_empty());
+        assert!(g.oblivion_scripts.faction_steal.is_empty());
+        g.crimes.notes.push(note(Kind::Theft, vec![witness]));
+        super::frame(&mut g);
+        assert_eq!(g.oblivion_scripts.crime_gold, charge + CrimeKind::Theft.bounty(200));
+        assert_eq!(g.oblivion_scripts.faction_steal.get(&shared[0]), Some(&1));
+        g.extra.entry(witness).or_default().ignore_crime = true;
+        g.crimes.notes.push(note(Kind::Murder, vec![witness]));
+        super::frame(&mut g);
+        g.extra.entry(witness).or_default().ignore_crime = false;
+        g.extra.entry(witness).or_default().dead = true;
+        g.crimes.notes.push(note(Kind::Murder, vec![witness]));
+        super::frame(&mut g);
+        assert!(g.oblivion_scripts.faction_murder.is_empty());
+    }
+
+    #[test]
+    fn corpse_101a_pushed_living_inventory_does_not_grant_deposit() {
+        let f = make_fixture(true);
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        let cell = FormId(0x911);
+        let body = g.world.place(FormId(GUARD_BASE_ID), Some(cell), [0.; 3], [0.; 3], 1).unwrap();
+        g.world.get(FormId::PLAYER_REF).unwrap().cell = Some(cell);
+        g.set_loaded([cell].into_iter().collect());
+        // The TES4 console opcode displaces the ref only. Exercise the actual
+        // lying-body state consumed by Game::run_default_activation.
+        assert!(g.push_actor_away(None, body, 1.));
+        let mut st = super::RunState { expect_deposit: true, ..Default::default() };
+        let hand = super::Action::PlayerActivate { target: body.to_string(), actor: None, label: None };
+        super::step(&mut g, &mut st, &hand).unwrap();
+        assert_eq!(super::containers_opened_since(&g, 0), [(body, body)]);
+        assert!(st.deposit.is_none());
+        g.extra.entry(body).or_default().dead = true;
+        super::step(&mut g, &mut st, &hand).unwrap();
+        assert!(st.deposit.is_some());
+    }
+
+    #[test]
+    fn t141s_tes4_level_clear_bounty_fame_infamy_persist_and_reject_invalid() {
+        let f = make_fixture(true);
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        assert!(g.is_oblivion());
+
+        // Seed dirty crime/bounty/hostility, an actual resisted arrest (with active forced combat),
+        // an unrelated hostile NPC in combat with the player, mixed-criminal known_crimes,
+        // and a script-owned faction enemy before applying helpers.
+        let guard = FormId(0x0001_0001);
+        let backup_guard = FormId(0x0001_0002);
+        let unrelated_bandit = FormId(0x0001_0005);
+        let other_criminal = FormId(0x0001_0006);
+        let witness_npc = FormId(0x0001_0007);
+        let crime_fac = FormId(0x0002_0001);
+        let script_fac = FormId(SCRIPT_FAC_ID);
+
+        g.oblivion_scripts.crime_gold = 1250;
+        let arrest = resolve_arrest(
+            &mut g,
+            guard,
+            ArrestChoice::ResistArrest,
+            50,
+            &[backup_guard],
+            42,
+        );
+        assert!(matches!(arrest, ArrestOutcome::ResistedArrest { .. }));
+        assert!(g.oblivion_scripts.hostile_guards.contains(&guard));
+        assert!(g.oblivion_scripts.hostile_guards.contains(&backup_guard));
+        assert!(g.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(g.awareness.forced.contains(&(backup_guard, FormId::PLAYER_REF)));
+        assert!(g.awareness.state(guard).in_combat());
+        assert!(g.awareness.state(backup_guard).in_combat());
+
+        // Unrelated NPC in forced combat with the player must survive ClearBounty.
+        assert!(g.start_combat(unrelated_bandit, FormId::PLAYER_REF));
+        assert!(g.awareness.forced.contains(&(unrelated_bandit, FormId::PLAYER_REF)));
+
+        g.oblivion_scripts.turn_arrest = true;
+        g.oblivion_scripts.player_in_jail = true;
+        g.oblivion_scripts.pending_jail_days = 12;
+        g.oblivion_scripts.jail_cell_override = Some(FormId(0x0003_0001));
+        g.set_actor_yielding(FormId::PLAYER_REF, true);
+        g.oblivion_scripts.known_crimes.insert((1, FormId::PLAYER_REF, guard));
+        g.oblivion_scripts.known_crimes.insert((2, other_criminal, witness_npc));
+        g.oblivion_scripts.faction_murder.insert(crime_fac, 1);
+        g.oblivion_scripts.faction_attack.insert(crime_fac, 2);
+        g.oblivion_scripts.faction_steal.insert(crime_fac, 3);
+        g.player.crime_enemies.insert(guard);
+        g.player.crime_enemy_since.insert(guard, 4.0);
+        g.player.crime_counts.insert(guard, [1, 2]);
+        g.player.murderer = true;
+        g.player.enemy_of.insert(crime_fac);
+        g.player.enemy_of_crimes.insert(crime_fac, 4.0);
+        g.script_enemy_of(script_fac, true);
+
+        let expected_xp = crate::experience::xp_for_level(&g, 20);
+        let errors = apply_given_entries(
+            &mut g,
+            &[
+                json!({"kind": "level", "level": 20}),
+                json!({"kind": "clear_bounty"}),
+                json!({"kind": "fame_infamy", "fame": 15, "infamy": 3}),
+            ],
+        );
+        assert!(errors.is_empty(), "unexpected given errors: {errors:?}");
+
+        assert_eq!(g.player_level(), 20.0);
+        assert_eq!(g.player.level, Some(20));
+        assert_eq!(g.player.xp, expected_xp);
+        assert_eq!(g.player.oblivion.as_ref().unwrap().level, 20);
+        assert_eq!(g.world.roll_level(), 20);
+
+        // Arrest guards have active forced combat & awareness cleared.
+        assert!(!g.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(!g.awareness.forced.contains(&(backup_guard, FormId::PLAYER_REF)));
+        assert!(!g.awareness.state(guard).in_combat());
+        assert!(!g.awareness.state(backup_guard).in_combat());
+        // Unrelated NPC combat survives ClearBounty.
+        assert!(g.awareness.forced.contains(&(unrelated_bandit, FormId::PLAYER_REF)));
+        assert!(g.awareness.state(unrelated_bandit).in_combat());
+
+        assert_eq!(g.oblivion_scripts.crime_gold, 0);
+        assert!(g.oblivion_scripts.hostile_guards.is_empty());
+        assert!(!g.oblivion_scripts.turn_arrest);
+        assert!(!g.oblivion_scripts.player_in_jail);
+        assert_eq!(g.oblivion_scripts.pending_jail_days, 0);
+        assert!(g.oblivion_scripts.jail_cell_override.is_none());
+        assert!(!g.oblivion_scripts.yielding_actors.contains(&FormId::PLAYER_REF));
+        // Player known_crimes removed; unrelated NPC known_crimes preserved.
+        assert!(!g.oblivion_scripts.known_crimes.contains(&(1, FormId::PLAYER_REF, guard)));
+        assert!(g.oblivion_scripts.known_crimes.contains(&(2, other_criminal, witness_npc)));
+        assert!(g.oblivion_scripts.faction_murder.is_empty());
+        assert!(g.oblivion_scripts.faction_attack.is_empty());
+        assert!(g.oblivion_scripts.faction_steal.is_empty());
+        assert!(g.player.crime_enemies.is_empty());
+        assert!(g.player.crime_enemy_since.is_empty());
+        assert!(g.player.crime_counts.is_empty());
+        assert!(!g.player.murderer);
+        assert!(!g.player.enemy_of.contains(&crime_fac));
+        assert!(g.player.enemy_of_crimes.is_empty());
+        // Script-owned enemy faction remains untouched.
+        assert!(g.player.enemy_of.contains(&script_fac));
+        assert!(g.player.enemy_of_script.contains(&script_fac));
+
+        assert_eq!(g.oblivion_scripts.fame, 15);
+        assert_eq!(g.oblivion_scripts.infamy, 3);
+
+        // Partial update preserves untouched nonzero axis (infamy stays 3 while fame becomes 18).
+        let errors = apply_given_entries(&mut g, &[json!({"kind": "fame_infamy", "fame": 18})]);
+        assert!(errors.is_empty(), "unexpected partial fame_infamy errors: {errors:?}");
+        assert_eq!(g.oblivion_scripts.fame, 18);
+        assert_eq!(g.oblivion_scripts.infamy, 3);
+
+        // Cold snapshot/restore persistence check covering all fields & preservation invariants.
+        let bytes = crate::snapshot_serde::snapshot_to_vec(&g.snapshot()).unwrap();
+        let snap = crate::snapshot_serde::snapshot_from_slice(&bytes).unwrap();
+        let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+        let restored = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+
+        assert_eq!(restored.player_level(), 20.0);
+        assert_eq!(restored.player.xp, expected_xp);
+        assert_eq!(restored.player.oblivion.as_ref().unwrap().level, 20);
+        assert_eq!(restored.world.roll_level(), 20);
+        assert_eq!(restored.oblivion_scripts.fame, 18);
+        assert_eq!(restored.oblivion_scripts.infamy, 3);
+
+        assert_eq!(restored.oblivion_scripts.crime_gold, 0);
+        assert!(restored.oblivion_scripts.hostile_guards.is_empty());
+        assert!(!restored.oblivion_scripts.turn_arrest);
+        assert!(!restored.oblivion_scripts.player_in_jail);
+        assert_eq!(restored.oblivion_scripts.pending_jail_days, 0);
+        assert!(restored.oblivion_scripts.jail_cell_override.is_none());
+        assert!(!restored.oblivion_scripts.yielding_actors.contains(&FormId::PLAYER_REF));
+        assert!(!restored.oblivion_scripts.known_crimes.contains(&(1, FormId::PLAYER_REF, guard)));
+        assert!(restored.oblivion_scripts.known_crimes.contains(&(2, other_criminal, witness_npc)));
+        assert!(restored.oblivion_scripts.faction_murder.is_empty());
+        assert!(restored.oblivion_scripts.faction_attack.is_empty());
+        assert!(restored.oblivion_scripts.faction_steal.is_empty());
+
+        assert!(restored.player.crime_enemies.is_empty());
+        assert!(restored.player.crime_enemy_since.is_empty());
+        assert!(restored.player.crime_counts.is_empty());
+        assert!(!restored.player.murderer);
+        assert!(!restored.player.enemy_of.contains(&crime_fac));
+        assert!(restored.player.enemy_of_crimes.is_empty());
+        assert!(restored.player.enemy_of.contains(&script_fac));
+        assert!(restored.player.enemy_of_script.contains(&script_fac));
+
+        assert!(!restored.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(!restored.awareness.forced.contains(&(backup_guard, FormId::PLAYER_REF)));
+        assert!(!restored.awareness.state(guard).in_combat());
+        assert!(!restored.awareness.state(backup_guard).in_combat());
+        assert!(restored.awareness.forced.contains(&(unrelated_bandit, FormId::PLAYER_REF)));
+        assert!(restored.awareness.state(unrelated_bandit).in_combat());
+
+        // Partial update to zero infamy also works while preserving fame.
+        let errors = apply_given_entries(&mut g, &[json!({"kind": "fame_infamy", "infamy": 0})]);
+        assert!(errors.is_empty(), "unexpected zero-infamy errors: {errors:?}");
+        assert_eq!(g.oblivion_scripts.fame, 18);
+        assert_eq!(g.oblivion_scripts.infamy, 0);
+
+        // Invalid / negative inputs are rejected cleanly and atomically.
+        let bad = apply_given_entries(
+            &mut g,
+            &[
+                json!({"kind": "level", "level": 0}),
+                json!({"kind": "level", "level": -5}),
+                json!({"kind": "fame_infamy"}),
+                json!({"kind": "fame_infamy", "fame": -1}),
+                json!({"kind": "fame_infamy", "fame": 99, "infamy": -2}),
+                json!({"kind": "clear_bounty", "unexpected": 1}),
+            ],
+        );
+        assert_eq!(bad.len(), 6, "expected all 6 invalid inputs rejected: {bad:?}");
+        assert_eq!(g.player_level(), 20.0);
+        assert_eq!(g.oblivion_scripts.fame, 18, "atomic rejection must not mutate fame");
+        assert_eq!(g.oblivion_scripts.infamy, 0);
+    }
+
+    #[test]
+    fn t141s_fallout_isolation_for_fixture_given_helpers() {
+        let f = make_fixture(false);
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        assert!(!g.is_oblivion());
+        assert!(g.player.oblivion.is_none());
+
+        let witness = FormId(0x0001_0009);
+        g.player.crime_enemies.insert(witness);
+        g.player.murderer = true;
+
+        let ok = apply_given_entries(
+            &mut g,
+            &[
+                json!({"kind": "level", "level": 12}),
+                json!({"kind": "clear_bounty"}),
+            ],
+        );
+        assert!(ok.is_empty(), "unexpected FNV errors: {ok:?}");
+        assert_eq!(g.player_level(), 12.0);
+        assert_eq!(g.world.roll_level(), 12);
+        assert!(g.player.crime_enemies.is_empty());
+        assert!(!g.player.murderer);
+        assert!(g.player.oblivion.is_none());
+        assert!(g.oblivion_scripts.is_empty());
+
+        // TES4-only FameInfamy is cleanly rejected on Fallout/TTW without touching oblivion_scripts.
+        let err = apply_given_entries(&mut g, &[json!({"kind": "fame_infamy", "fame": 5})]);
+        assert_eq!(err.len(), 1);
+        assert!(g.oblivion_scripts.is_empty());
+    }
+
+    #[test]
+    fn t141s_clear_bounty_preserves_fighting_until_combat_blocks_ends_fight() {
+        let f = make_fixture(true);
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        g.code_mod_events = Some(Default::default());
+
+        let guard = g
+            .world
+            .place(FormId(GUARD_BASE_ID), None, [0.0; 3], [0.0; 3], 1)
+            .unwrap();
+        g.oblivion_scripts.crime_gold = 500;
+        let arrest = resolve_arrest(&mut g, guard, ArrestChoice::ResistArrest, 50, &[], 7);
+        assert!(matches!(arrest, ArrestOutcome::ResistedArrest { .. }));
+
+        // Process combat awareness so the fight is established in `g.fighting`.
+        g.combat_blocks();
+        assert!(g.fighting.contains(&guard));
+        assert!(matches!(
+            g.next_code_mod_event(),
+            Some(crate::code_mod::Event::Combat {
+                actor,
+                target: Some(FormId::PLAYER_REF),
+                started: true,
+            }) if actor == guard
+        ));
+
+        // Apply ClearBounty: awareness returns to Normal, while `g.fighting` stays tracked
+        // until the normal `combat_blocks()` tick delivers the combat-end lifecycle event.
+        let errs = apply_given_entries(&mut g, &[json!({"kind": "clear_bounty"})]);
+        assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+        assert!(!g.awareness.state(guard).in_combat());
+        assert!(g.fighting.contains(&guard), "fighting bookkeeping must survive until combat_blocks");
+
+        g.combat_blocks();
+        assert!(!g.fighting.contains(&guard));
+        assert!(matches!(
+            g.next_code_mod_event(),
+            Some(crate::code_mod::Event::Combat {
+                actor,
+                target: None,
+                started: false,
+            }) if actor == guard
+        ));
+
+        // Guard remains non-hostile and out of combat across cold snapshot/restore.
+        let bytes = crate::snapshot_serde::snapshot_to_vec(&g.snapshot()).unwrap();
+        let snap = crate::snapshot_serde::snapshot_from_slice(&bytes).unwrap();
+        let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+        let restored = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+        assert!(!restored.fighting.contains(&guard));
+        assert!(!restored.awareness.state(guard).in_combat());
+        assert!(!restored.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(!restored.oblivion_scripts.hostile_guards.contains(&guard));
+    }
+
+    #[test]
+    fn t141s_clear_bounty_same_guard_mixed_targets_clears_player_and_keeps_npc() {
+        let f = make_fixture(true);
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+
+        let guard = FormId(0x0001_0031);
+        let other_npc = FormId(0x0001_0032);
+        g.oblivion_scripts.crime_gold = 250;
+        let arrest = resolve_arrest(&mut g, guard, ArrestChoice::ResistArrest, 50, &[], 9);
+        assert!(matches!(arrest, ArrestOutcome::ResistedArrest { .. }));
+        // The same arrest guard is also legitimately fighting another NPC, and its cached
+        // `fighting` target currently points at the player.
+        assert!(g.start_combat(guard, other_npc));
+        g.awareness.actors.get_mut(&guard).unwrap().fighting = Some(FormId::PLAYER_REF);
+
+        let errs = apply_given_entries(&mut g, &[json!({"kind": "clear_bounty"})]);
+        assert!(errs.is_empty(), "unexpected errors: {errs:?}");
+
+        assert!(!g.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(g.awareness.forced.contains(&(guard, other_npc)));
+        let aware = g.awareness.actors.get(&guard).expect("guard keeps non-player awareness");
+        assert_ne!(aware.fighting, Some(FormId::PLAYER_REF));
+        assert!(!aware.targets.contains_key(&FormId::PLAYER_REF));
+        assert!(aware.targets.contains_key(&other_npc));
+
+        // Verify the same invariants survive cold snapshot/restore.
+        let bytes = crate::snapshot_serde::snapshot_to_vec(&g.snapshot()).unwrap();
+        let snap = crate::snapshot_serde::snapshot_from_slice(&bytes).unwrap();
+        let world = World::restore(&f.forms, &f.refs, &snap.sim).unwrap();
+        let restored = Game::restore(&f.data, world, GameConfig::default(), &snap).unwrap();
+        assert!(!restored.awareness.forced.contains(&(guard, FormId::PLAYER_REF)));
+        assert!(restored.awareness.forced.contains(&(guard, other_npc)));
+        let restored_aware = restored.awareness.actors.get(&guard).expect("guard keeps non-player awareness after restore");
+        assert_ne!(restored_aware.fighting, Some(FormId::PLAYER_REF));
+        assert!(!restored_aware.targets.contains_key(&FormId::PLAYER_REF));
+        assert!(restored_aware.targets.contains_key(&other_npc));
+    }
+
+    struct ApproachNav {
+        speed: f32,
+        wall_x: Option<f32>,
+        actor_block_x: Option<f32>,
+        uncovered_x: Option<f32>,
+        seen_prev: std::sync::Mutex<Vec<[f32; 3]>>,
+    }
+
+    impl ApproachNav {
+        fn clear(speed: f32) -> Self {
+            Self {
+                speed,
+                wall_x: None,
+                actor_block_x: None,
+                uncovered_x: None,
+                seen_prev: std::sync::Mutex::new(Vec::new()),
+            }
+        }
+    }
+
+    impl crate::ai::headless::Navigation for ApproachNav {
+        fn grid(&self, _: FormId) -> Option<&fnv_world::pathgrid::PathGrid> {
+            None
+        }
+        fn speed(&self, _: &Game<'_>, _: FormId) -> f32 {
+            self.speed
+        }
+        fn walkable(&self, g: &Game<'_>, actor: FormId, from: [f32; 3], to: [f32; 3]) -> bool {
+            assert_eq!(actor, FormId::PLAYER_REF);
+            assert_eq!(g.world.peek(actor).map(|s| s.pos), Some(from));
+            self.seen_prev.lock().unwrap().push(from);
+            if let Some(wx) = self.wall_x {
+                if to[0] >= wx {
+                    return false;
+                }
+            }
+            if let Some(ux) = self.uncovered_x {
+                if to[0] >= ux {
+                    return false;
+                }
+            }
+            true
+        }
+        fn landing_clear(&self, g: &Game<'_>, actor: FormId, _: FormId, feet: [f32; 3]) -> bool {
+            assert_eq!(actor, FormId::PLAYER_REF);
+            if let Some(ax) = self.actor_block_x {
+                if feet[0] >= ax {
+                    return false;
+                }
+            }
+            let _ = g;
+            true
+        }
+        fn contact(&self, _: &Game<'_>, _: FormId, _: FormId) -> bool {
+            false
+        }
+    }
+
+    fn run_approach(f: &Fixture, actions: Json) -> Result<Json, String> {
+        let cell = FormId(0x0001_0001);
+        let input = crate::runner::parse_input_value(&json!({
+            "format": crate::runner::ACTIONS_FORMAT,
+            "given": [{"kind": "place", "ref": "player", "cell": cell.to_string(), "pos": [0.0, 0.0, 0.0]}],
+            "actions": actions,
+        }))
+        .map_err(|e| e.to_string())?;
+        crate::runner::run(&f.data, &f.forms, &f.refs, &input)
+    }
+
+    fn make_approach_fixture(cell_id: u32, cell_edid: &str) -> Fixture {
+        make_approach_fixture_inner(cell_id, cell_edid, None)
+    }
+
+    fn make_approach_fixture_inner(
+        cell_id: u32,
+        cell_edid: &str,
+        midwalk_teleport: Option<(u32, [f32; 3])>,
+    ) -> Fixture {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("oblivion")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalogue: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let table = FunctionTable::load(&path).unwrap();
+        let mut hedr = Vec::with_capacity(12);
+        hedr.extend_from_slice(&0.8f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut raw = tes4_rec(b"TES4", 0, &sub(b"HEDR", hedr));
+        let player = tes4_rec(b"NPC_", 7, &sub(b"EDID", z("Player")));
+        raw.extend_from_slice(&tes4_top(b"NPC_", &player));
+
+        let cell_children = |cid: u32, refs: Vec<u8>| {
+            let mut persist = Vec::with_capacity(20 + refs.len());
+            persist.extend_from_slice(b"GRUP");
+            persist.extend_from_slice(&((20 + refs.len()) as u32).to_le_bytes());
+            persist.extend_from_slice(&cid.to_le_bytes());
+            persist.extend_from_slice(&8u32.to_le_bytes());
+            persist.extend_from_slice(&0u32.to_le_bytes());
+            persist.extend_from_slice(&refs);
+            let mut children = Vec::with_capacity(20 + persist.len());
+            children.extend_from_slice(b"GRUP");
+            children.extend_from_slice(&((20 + persist.len()) as u32).to_le_bytes());
+            children.extend_from_slice(&cid.to_le_bytes());
+            children.extend_from_slice(&6u32.to_le_bytes());
+            children.extend_from_slice(&0u32.to_le_bytes());
+            children.extend_from_slice(&persist);
+            children
+        };
+        let pos_data = |p: [f32; 3]| {
+            let mut d = vec![0u8; 24];
+            for (i, v) in p.iter().enumerate() {
+                d[i * 4..(i + 1) * 4].copy_from_slice(&v.to_le_bytes());
+            }
+            d
+        };
+
+        let mut main_refs = tes4_rec(
+            b"ACHR",
+            FormId::PLAYER_REF.0,
+            &[sub(b"NAME", 7u32.to_le_bytes().to_vec()), sub(b"DATA", pos_data([0.0, 0.0, 0.0]))].concat(),
+        );
+        let mut cells_blob = Vec::new();
+        if let Some((dest_cell_id, dest_pos)) = midwalk_teleport {
+            let scpt_id = 0x0003_1001u32;
+            let acti_base = 0x0003_1002u32;
+            let acti_ref = 0x0003_1003u32;
+            let marker_base = 0x0003_1004u32;
+            let marker_ref = 0x0003_1005u32;
+            // `player.MoveTo marker_ref` inside `Begin GameMode ... End`
+            let call = vec![0x1Cu8, 0x00, 1, 0, 0x9E, 0x10, 5, 0, 1, 0, b'r', 2, 0];
+            let scpt_bytes = script(&[(event::GAME_MODE, None, call)]);
+            let mut schr = Vec::with_capacity(20);
+            schr.extend_from_slice(&0u32.to_le_bytes());
+            schr.extend_from_slice(&2u32.to_le_bytes()); // ref_count = 2
+            schr.extend_from_slice(&(scpt_bytes.len() as u32).to_le_bytes());
+            schr.extend_from_slice(&0u32.to_le_bytes());
+            schr.extend_from_slice(&0u32.to_le_bytes());
+            let scpt_body = [
+                sub(b"EDID", z("MidWalkTeleportScpt")),
+                sub(b"SCHR", schr),
+                sub(b"SCDA", scpt_bytes),
+                sub(b"SCRO", FormId::PLAYER_REF.0.to_le_bytes().to_vec()),
+                sub(b"SCRO", marker_ref.to_le_bytes().to_vec()),
+            ]
+            .concat();
+            raw.extend_from_slice(&tes4_top(b"SCPT", &tes4_rec(b"SCPT", scpt_id, &scpt_body)));
+            raw.extend_from_slice(&tes4_top(
+                b"ACTI",
+                &tes4_rec(
+                    b"ACTI",
+                    acti_base,
+                    &[sub(b"EDID", z("MidWalkTrig")), sub(b"SCRI", scpt_id.to_le_bytes().to_vec())].concat(),
+                ),
+            ));
+            raw.extend_from_slice(&tes4_top(
+                b"STAT",
+                &tes4_rec(b"STAT", marker_base, &sub(b"EDID", z("DestMarker"))),
+            ));
+            main_refs.extend_from_slice(&tes4_rec(
+                b"REFR",
+                acti_ref,
+                &[sub(b"NAME", acti_base.to_le_bytes().to_vec()), sub(b"DATA", pos_data([0.0, 0.0, 0.0]))].concat(),
+            ));
+            let dest_cell = tes4_rec(
+                b"CELL",
+                dest_cell_id,
+                &[sub(b"EDID", z("DestChamber")), sub(b"DATA", vec![1])].concat(),
+            );
+            let marker = tes4_rec(
+                b"REFR",
+                marker_ref,
+                &[sub(b"NAME", marker_base.to_le_bytes().to_vec()), sub(b"DATA", pos_data(dest_pos))].concat(),
+            );
+            cells_blob.extend_from_slice(&dest_cell);
+            cells_blob.extend_from_slice(&cell_children(dest_cell_id, marker));
+        }
+
+        let cell = tes4_rec(
+            b"CELL",
+            cell_id,
+            &[sub(b"EDID", z(cell_edid)), sub(b"DATA", vec![1])].concat(),
+        );
+        let mut all_cells = vec![cell, cell_children(cell_id, main_refs)].concat();
+        all_cells.extend_from_slice(&cells_blob);
+        raw.extend_from_slice(&tes4_top(b"CELL", &all_cells));
+        let plugins = [Plugin::parse(&raw, "Approach143.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, table, &catalogue, &refs);
+        Fixture { data, forms, refs }
+    }
+
+    #[test]
+    fn t143_approach_point_c1_to_c7_controls() {
+        use crate::runner::approach_point;
+        // C1: clear interior walk to stop_distance, frames==steps
+        let cell_id = 0x0001_0001u32;
+        let cell = FormId(cell_id);
+        let mut f = make_approach_fixture(cell_id, "ApproachHall");
+        f.data.headless_navigation = Some(std::sync::Arc::new(ApproachNav::clear(180.0)));
+        let t = run_approach(
+            &f,
+            json!([{"op": "approach_point", "point": [300.0, 0.0, 0.0], "stop_distance": 40.0, "label": "walk1"}]),
+        )
+        .expect("approach_point should parse and run");
+        assert!(t["steps"][0].get("error").is_none(), "{}", t["steps"]);
+        let o = &t["observations"][0];
+        assert_eq!(o["arrived"], true, "{o}");
+        assert_eq!(o["reason"], "arrived", "{o}");
+        let fp = o["final_pos"].as_array().unwrap();
+        assert!((fp[0].as_f64().unwrap() - 260.0).abs() < 1e-3, "{o}");
+        assert_eq!(o["steps_taken"], o["frames_advanced"], "{o}");
+        assert!(o["steps_taken"].as_u64().unwrap() > 0, "{o}");
+        // Zero fake MoveTo events during approach_point (frame 0 is `given: place`)
+        assert!(
+            !t["events"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["kind"] == "moved" && e["frame"].as_u64().unwrap_or(0) > 0),
+            "{}",
+            t["events"]
+        );
+
+        // C2 (renamed/translated EDID) + C3 (remapped cell FormID) + diagonal heading dx.atan2(dy)
+        for (cid, edid) in [(cell_id, "SalleApproche_Trad"), (0x0002_7742u32, "RemappedHall")] {
+            let mut fc = make_approach_fixture(cid, edid);
+            fc.data.headless_navigation = Some(std::sync::Arc::new(ApproachNav::clear(180.0)));
+            let mut gc = Game::new(&fc.data, World::new(&fc.forms, &fc.refs, SimConfig::default()), GameConfig::default());
+            gc.new_game();
+            let cform = FormId(cid);
+            gc.set_loaded([cform].into_iter().collect());
+            gc.set_actor_place(FormId::PLAYER_REF, Some(cform), [0.0, 0.0, 0.0], 0.0).unwrap();
+            let res = approach_point(&mut gc, [300.0, 120.0, 0.0], Some(20.0), Some(256)).unwrap();
+            assert_eq!(res["arrived"], true, "{cid:#x}/{edid}: {res}");
+            assert_eq!(res["cell"], json!(cform), "{cid:#x}/{edid}: {res}");
+            let expected_heading = 300.0f32.atan2(120.0);
+            let wrong_heading = 120.0f32.atan2(300.0);
+            let got_heading = gc.world.peek(FormId::PLAYER_REF).unwrap().rot[2];
+            assert!(
+                (got_heading - expected_heading).abs() < 1e-4,
+                "expected dx.atan2(dy)={expected_heading}, got {got_heading} (dy.atan2(dx)={wrong_heading})"
+            );
+            assert!((got_heading - wrong_heading).abs() > 0.5);
+        }
+
+        // C4: wall blocks midway -> stops at prev; disabling wall allows arrival
+        let mut f_wall = make_approach_fixture(cell_id, "ApproachHall");
+        let mut nav_w = ApproachNav::clear(180.0);
+        nav_w.wall_x = Some(100.0);
+        f_wall.data.headless_navigation = Some(std::sync::Arc::new(nav_w));
+        let tw = run_approach(&f_wall, json!([{"op": "approach_point", "point": [300.0, 0.0, 0.0]}])).unwrap();
+        let ow = &tw["observations"][0];
+        assert_eq!(ow["arrived"], false, "{ow}");
+        assert_eq!(ow["reason"], "blocked", "{ow}");
+        assert!(ow["final_pos"][0].as_f64().unwrap() < 100.0, "{ow}");
+
+        // C5: missing nav, non-finite point, negative stop_distance, bad max_steps, speed<=0 fail closed
+        let mut f_no_nav = make_approach_fixture(cell_id, "ApproachHall");
+        f_no_nav.data.headless_navigation = None;
+        let tn = run_approach(&f_no_nav, json!([{"op": "approach_point", "point": [10.0, 0.0, 0.0]}])).unwrap();
+        assert!(tn["steps"][0]["error"].is_string(), "{tn}");
+
+        let mut f_spd0 = make_approach_fixture(cell_id, "ApproachHall");
+        f_spd0.data.headless_navigation = Some(std::sync::Arc::new(ApproachNav::clear(0.0)));
+        let ts = run_approach(&f_spd0, json!([{"op": "approach_point", "point": [10.0, 0.0, 0.0]}])).unwrap();
+        assert!(ts["steps"][0]["error"].is_string(), "{ts}");
+
+        let t_bad = run_approach(&f, json!([{"op": "approach_point", "point": [10.0, 0.0, 0.0], "stop_distance": -1.0}])).unwrap();
+        assert!(t_bad["steps"][0]["error"].is_string(), "{t_bad}");
+        let t_ms0 = run_approach(&f, json!([{"op": "approach_point", "point": [10.0, 0.0, 0.0], "max_steps": 0}])).unwrap();
+        assert!(t_ms0["steps"][0]["error"].is_string(), "{t_ms0}");
+        let t_msbig = run_approach(&f, json!([{"op": "approach_point", "point": [10.0, 0.0, 0.0], "max_steps": 2000}])).unwrap();
+        assert!(t_msbig["steps"][0]["error"].is_string(), "{t_msbig}");
+
+        // C5: uncovered nav stops at prev
+        let mut f_unc = make_approach_fixture(cell_id, "ApproachHall");
+        let mut nav_u = ApproachNav::clear(180.0);
+        nav_u.uncovered_x = Some(50.0);
+        f_unc.data.headless_navigation = Some(std::sync::Arc::new(nav_u));
+        let tu = run_approach(&f_unc, json!([{"op": "approach_point", "point": [200.0, 0.0, 0.0]}])).unwrap();
+        assert_eq!(tu["observations"][0]["reason"], "blocked", "{}", tu["observations"][0]);
+        assert!(tu["observations"][0]["final_pos"][0].as_f64().unwrap() < 50.0);
+
+        // C6: actor blocker checked via landing_clear
+        let mut f_act = make_approach_fixture(cell_id, "ApproachHall");
+        let mut nav_a = ApproachNav::clear(180.0);
+        nav_a.actor_block_x = Some(80.0);
+        f_act.data.headless_navigation = Some(std::sync::Arc::new(nav_a));
+        let ta = run_approach(&f_act, json!([{"op": "approach_point", "point": [200.0, 0.0, 0.0]}])).unwrap();
+        assert_eq!(ta["observations"][0]["reason"], "blocked", "{}", ta["observations"][0]);
+        assert!(ta["observations"][0]["final_pos"][0].as_f64().unwrap() < 80.0);
+
+        // C6: paused player fails closed before stepping
+        let mut g = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        g.new_game();
+        g.set_loaded([cell].into_iter().collect());
+        g.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0, 0.0, 0.0], 0.0).unwrap();
+        g.menu = Some(1001); // paused
+        assert!(approach_point(&mut g, [50.0, 0.0, 0.0], None, None).is_err());
+
+        // C7: repeat walk + cold save_load continues cleanly with zero drift
+        let tr = run_approach(
+            &f,
+            json!([
+                {"op": "approach_point", "point": [60.0, 0.0, 0.0]},
+                {"op": "save_load"},
+                {"op": "approach_point", "point": [120.0, 0.0, 0.0]},
+            ]),
+        )
+        .unwrap();
+        let obs: Vec<_> = tr["observations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x.get("arrived").is_some())
+            .collect();
+        assert_eq!(obs.len(), 2, "{tr}");
+        assert_eq!(obs[0]["arrived"], true);
+        assert!((obs[0]["final_pos"][0].as_f64().unwrap() - 60.0).abs() < 1e-3);
+        assert_eq!(obs[1]["arrived"], true);
+        assert!((obs[1]["final_pos"][0].as_f64().unwrap() - 120.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn t143_approach_point_post_frame_relocation_interrupts() {
+        use crate::runner::approach_point;
+        let start_cell = 0x0001_0001u32;
+        let dest_cell = 0x0001_0099u32;
+        let dest_pos = [555.0f32, -333.0, 12.0];
+        // Real mid-walk GameMode script relocates player to dest_cell/dest_pos on step 1's frame(g).
+        let mut f_int = make_approach_fixture_inner(start_cell, "ApproachHall", Some((dest_cell, dest_pos)));
+        f_int.data.headless_navigation = Some(std::sync::Arc::new(ApproachNav::clear(180.0)));
+        let mut gi = Game::new(&f_int.data, World::new(&f_int.forms, &f_int.refs, SimConfig::default()), GameConfig::default());
+        gi.new_game();
+        gi.set_loaded([FormId(start_cell), FormId(dest_cell)].into_iter().collect());
+        gi.set_actor_place(FormId::PLAYER_REF, Some(FormId(start_cell)), [0.0, 0.0, 0.0], 0.0).unwrap();
+        let obs = approach_point(&mut gi, [300.0, 0.0, 0.0], Some(0.0), Some(10)).unwrap();
+        assert_eq!(obs["arrived"], false, "{obs}");
+        assert_eq!(obs["reason"], "interrupted", "{obs}");
+        assert_eq!(obs["steps_taken"], 1, "{obs}");
+        assert_eq!(obs["frames_advanced"], 1, "{obs}");
+        assert_eq!(gi.cell_of(FormId::PLAYER_REF), Some(FormId(dest_cell)));
+        assert_eq!(gi.world.peek(FormId::PLAYER_REF).unwrap().pos, dest_pos);
+        assert_eq!(obs["final_pos"], json!(dest_pos), "{obs}");
+        // Must report the live authoritative post-interruption cell, NOT start_cell.
+        assert_eq!(obs["cell"], json!(FormId(dest_cell)), "{obs}");
+
+        let mut f = make_approach_fixture(start_cell, "ApproachHall");
+        let cell = FormId(start_cell);
+        // Verify zero-displacement convergence guard returns arrived in 0 steps
+        f.data.headless_navigation = Some(std::sync::Arc::new(ApproachNav::clear(180.0)));
+        let mut g2 = Game::new(&f.data, World::new(&f.forms, &f.refs, SimConfig::default()), GameConfig::default());
+        g2.new_game();
+        g2.set_loaded([cell].into_iter().collect());
+        g2.set_actor_place(FormId::PLAYER_REF, Some(cell), [10.0, 0.0, 0.0], 0.0).unwrap();
+        let res = approach_point(&mut g2, [10.0, 0.0, 0.0], Some(0.0), Some(10)).unwrap();
+        assert_eq!(res["arrived"], true);
+        assert_eq!(res["steps_taken"], 0);
+        // Verify non-finite point fails closed
+        assert!(approach_point(&mut g2, [f32::NAN, 0.0, 0.0], None, None).is_err());
+        // Verify dead player fails closed
+        g2.extra.entry(FormId::PLAYER_REF).or_default().dead = true;
+        assert!(approach_point(&mut g2, [50.0, 0.0, 0.0], None, None).is_err());
+        // Verify unloaded cell fails closed
+        g2.extra.entry(FormId::PLAYER_REF).or_default().dead = false;
+        g2.set_loaded(std::collections::BTreeSet::new());
+        assert!(approach_point(&mut g2, [50.0, 0.0, 0.0], None, None).is_err());
+        // Verify max_steps cutoff returns honest reason
+        g2.set_loaded([cell].into_iter().collect());
+        let cut = approach_point(&mut g2, [500.0, 0.0, 0.0], Some(0.0), Some(2)).unwrap();
+        assert_eq!(cut["arrived"], false);
+        assert_eq!(cut["reason"], "max_steps");
+        assert_eq!(cut["steps_taken"], 2);
+    }
+}
+
+/// [`Action::ApproachPoint`]: walk the player incrementally inside the current
+/// loaded cell using `Navigation::{speed, walkable, landing_clear}` and `frame(g)`.
+fn approach_point(
+    g: &mut Game,
+    point: [f32; 3],
+    stop_distance: Option<f32>,
+    max_steps: Option<usize>,
+) -> Result<Json, String> {
+    const PLAYER: FormId = FormId::PLAYER_REF;
+    const DEFAULT_MAX_STEPS: usize = 256;
+    const HARD_MAX_STEPS: usize = 1024;
+    const CONVERGE_EPS: f32 = 1e-4;
+    if !g.is_oblivion() {
+        return Err("approach_point is only supported in Oblivion mode".into());
+    }
+    let nav = g
+        .data
+        .headless_navigation
+        .clone()
+        .ok_or("approach_point requires headless navigation")?;
+    let cell = g.cell_of(PLAYER).ok_or("player has no cell")?;
+    if !g.loaded_cells.contains(&cell) {
+        return Err("player cell is not loaded".into());
+    }
+    if !g.present(PLAYER) || g.is_dead(PLAYER) || g.paused() {
+        return Err("player cannot walk right now".into());
+    }
+    if !point.into_iter().all(f32::is_finite) {
+        return Err("non-finite approach point".into());
+    }
+    let stop_distance = stop_distance.unwrap_or(0.0);
+    if !stop_distance.is_finite() || stop_distance < 0.0 {
+        return Err("invalid stop_distance".into());
+    }
+    let max_steps = max_steps.unwrap_or(DEFAULT_MAX_STEPS);
+    if max_steps == 0 || max_steps > HARD_MAX_STEPS {
+        return Err("max_steps must be in 1..=1024".into());
+    }
+    let speed = nav.speed(g, PLAYER);
+    if !speed.is_finite() || speed <= 0.0 {
+        return Err("invalid player movement speed".into());
+    }
+    let dt = g.cfg.frame_seconds as f32;
+    if !dt.is_finite() || dt <= 0.0 {
+        return Err("invalid frame duration".into());
+    }
+    // [design] Cap single sub-step at 32u so each segment stays inside
+    // headless_nav::clear's step limit and downward ground-ray band.
+    let stride = (speed * dt).clamp(1.0, 32.0);
+    let start = g
+        .world
+        .peek(PLAYER)
+        .map(|s| s.pos)
+        .ok_or("missing player position")?;
+    if !start.into_iter().all(f32::is_finite) {
+        return Err("non-finite player position".into());
+    }
+
+    let mut steps_taken = 0usize;
+    let mut frames_advanced = 0usize;
+    let mut arrived = false;
+    let mut reason = "max_steps";
+
+    for _ in 0..max_steps {
+        let Some(state) = g.world.peek(PLAYER) else {
+            reason = "interrupted";
+            break;
+        };
+        let prev = state.pos;
+        let prev_heading = state.rot[2];
+        if !prev.into_iter().all(f32::is_finite) {
+            return Err("non-finite player position".into());
+        }
+        let dx = point[0] - prev[0];
+        let dy = point[1] - prev[1];
+        let dz = point[2] - prev[2];
+        let remaining = dx.hypot(dy).hypot(dz);
+        if !remaining.is_finite() {
+            return Err("non-finite approach distance".into());
+        }
+        if remaining <= stop_distance + CONVERGE_EPS {
+            arrived = true;
+            reason = "arrived";
+            break;
+        }
+        let step_len = (remaining - stop_distance).min(stride);
+        if step_len <= CONVERGE_EPS {
+            arrived = true;
+            reason = "arrived";
+            break;
+        }
+        let inv = step_len / remaining;
+        let next = [prev[0] + dx * inv, prev[1] + dy * inv, prev[2] + dz * inv];
+        if !next.into_iter().all(f32::is_finite) || next == prev {
+            reason = "blocked";
+            break;
+        }
+        // Strictly validate static/door/water/slope AND actor-volume clearance
+        // before mutating the player's position.
+        if !nav.walkable(g, PLAYER, prev, next) || !nav.landing_clear(g, PLAYER, cell, next) {
+            reason = "blocked";
+            break;
+        }
+        let heading = if dx == 0.0 && dy == 0.0 {
+            prev_heading
+        } else {
+            dx.atan2(dy)
+        };
+        g.set_actor_place(PLAYER, Some(cell), next, heading)?;
+        steps_taken += 1;
+        frame(g);
+        frames_advanced += 1;
+        // Preserve any authoritative script/trigger interruption or relocation.
+        if g.paused()
+            || g.is_dead(PLAYER)
+            || !g.present(PLAYER)
+            || g.cell_of(PLAYER) != Some(cell)
+            || g.world.peek(PLAYER).map(|s| s.pos) != Some(next)
+        {
+            reason = "interrupted";
+            break;
+        }
+    }
+
+    let final_pos = g.world.peek(PLAYER).map_or(start, |s| s.pos);
+    let distance_remaining = (point[0] - final_pos[0])
+        .hypot(point[1] - final_pos[1])
+        .hypot(point[2] - final_pos[2]);
+    if !arrived && reason == "max_steps" && distance_remaining <= stop_distance + CONVERGE_EPS {
+        arrived = true;
+        reason = "arrived";
+    }
+    Ok(json!({
+        "arrived": arrived,
+        "reason": reason,
+        "start": start,
+        "final_pos": final_pos,
+        "cell": g.cell_of(PLAYER).unwrap_or(cell),
+        "distance_remaining": distance_remaining,
+        "steps_taken": steps_taken,
+        "frames_advanced": frames_advanced,
+    }))
+}
+
+/// Return the reciprocal peer's authored floor-level `XTEL` pose when `door` is
+/// an unmoved TES4 load door whose peer links back to `door` in the same physical
+/// cell (#161). Never returns the `DOOR.DATA` mid-height mesh pivot.
+fn reciprocal_door_floor_pose(g: &Game<'_>, door: FormId) -> Option<(FormId, [f32; 3], [f32; 3])> {
+    if !g.is_oblivion() {
+        return None;
+    }
+    let placed_door = g.world.placed.get(door)?;
+    if &placed_door.sig != b"REFR" || g.world.forms.sig(placed_door.base) != Some(*b"DOOR") {
+        return None;
+    }
+    if let Some(live) = g.world.peek(door) {
+        if live.cell != placed_door.cell || live.pos != placed_door.pos {
+            return None;
+        }
+    }
+    let raw_door_cell = placed_door.cell?;
+    let door_cell = g
+        .world
+        .placed
+        .exterior_cell_at(raw_door_cell, placed_door.pos)
+        .unwrap_or(raw_door_cell);
+    let door_tp = placed_door.teleport?;
+    let peer = door_tp.door;
+    let peer_tp = g.world.placed.get(peer)?.teleport?;
+    if peer_tp.door != door
+        || !peer_tp.pos.iter().chain(&peer_tp.rot).all(|v| v.is_finite())
+    {
+        return None;
+    }
+    let raw_landing = g.world.placed.teleport_cell(&peer_tp)?;
+    let landing_cell = g
+        .world
+        .placed
+        .exterior_cell_at(raw_landing, peer_tp.pos)
+        .unwrap_or(raw_landing);
+    (landing_cell == door_cell).then_some((landing_cell, peer_tp.pos, [0.0, 0.0, peer_tp.rot[2]]))
+}
+
+#[cfg(test)]
+#[path = "door_floor_161_tests.rs"]
+mod door_floor_161_tests;

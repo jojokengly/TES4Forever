@@ -23,7 +23,7 @@ use nvf_play::sim::SimState;
 use nvf_play::stress::{Group, Staging};
 
 /// The staging the benchmark asks of `stage_battle`.
-const STAGING: Staging = Staging {
+pub(super) const STAGING: Staging = Staging {
     label: "benchmark battle",
     group: "side",
     strict: true,
@@ -132,7 +132,7 @@ impl Tally {
 }
 
 /// The stress aid's groups for a scene's battle.
-fn groups(scene: &Scene) -> Vec<Group> {
+pub(super) fn groups(scene: &Scene) -> Vec<Group> {
     scene
         .battle
         .iter()

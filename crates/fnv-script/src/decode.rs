@@ -228,8 +228,19 @@ impl LoopFrame {
     }
 }
 
+/// Bytecode dialect for decoding compiled script streams.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScriptDialect {
+    /// Fallout 3 / Fallout: New Vegas (default; enables xNVSE `Begin Function` `0x000D`).
+    #[default]
+    Fallout,
+    /// The Elder Scrolls IV: Oblivion (TES4; keeps `0x000D` as vanilla `Begin OnAlarm`).
+    Oblivion,
+}
+
 struct Ctx<'t> {
     table: &'t FunctionTable,
+    dialect: ScriptDialect,
     from_source: bool,
     declared_vars: Option<&'t [crate::unit::VarDecl]>,
     report: Report,
@@ -337,6 +348,18 @@ fn trailer_items(r: &mut Rd<'_>, trailer: &[TrailerEnc], out: &mut Vec<Arg>) -> 
                     }
                 }
                 out.push(Arg::FormatVars(vars));
+            }
+            TrailerEnc::MessageBoxButtons => {
+                let Some(n) = r.u16() else { return false };
+                for _ in 0..n {
+                    let Some(tag) = r.u16() else { return false };
+                    if !matches!(tag, 0 | 1) {
+                        return false;
+                    }
+                    let Some(len) = r.u16() else { return false };
+                    let Some(bytes) = r.take(len as usize) else { return false };
+                    out.push(Arg::String(fnv_util::text::decode(bytes)));
+                }
             }
         }
     }
@@ -674,7 +697,7 @@ fn piece(c: &mut Ctx<'_>, f: &Flat<'_>) -> Piece {
         op::BEGIN => {
             let (Some(event), Some(len)) = (r.u16(), r.u32()) else { return raw(c, "short Begin") };
             let rest = r.rest();
-            if event == op::X_FUNCTION_BLOCK && !c.from_source {
+            if event == op::X_FUNCTION_BLOCK && !c.from_source && c.dialect != ScriptDialect::Oblivion {
                 if let Some(params) = x_function_params(rest, c.declared_vars) {
                     return Piece::Begin { event: crate::ir::FUNCTION_BLOCK, len, params: Some(params) };
                 }
@@ -766,28 +789,39 @@ impl Frame {
 /// Decode compiled script bytes. The extender's variable tokens carry no letter: with
 /// no variable list they read as float; [`decode_unit`] gives them the unit's.
 pub fn decode(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, false, None, &[], &mut 0, (0, &mut 0))
+    decode_bytes(bytes, table, ScriptDialect::Fallout, false, None, &[], &mut 0, (0, &mut 0))
+}
+
+/// Decode compiled script bytes using an explicit [`ScriptDialect`].
+pub fn decode_with_dialect(bytes: &[u8], table: &FunctionTable, dialect: ScriptDialect) -> Decoded {
+    decode_bytes(bytes, table, dialect, false, None, &[], &mut 0, (0, &mut 0))
 }
 
 /// Decode a script unit, validating shipped `Begin Function` (`0x000D`) parameter and
 /// trailing local indices against the unit's `SLSD` declarations and resolving extender
 /// variable tokens using the unit's variable list.
 pub fn decode_unit(unit: &crate::unit::ScriptUnit, table: &FunctionTable) -> Decoded {
-    decode_bytes(&unit.bytes, table, false, Some(&unit.variables), &unit.variables, &mut 0, (0, &mut 0))
+    decode_bytes(&unit.bytes, table, ScriptDialect::Fallout, false, Some(&unit.variables), &unit.variables, &mut 0, (0, &mut 0))
+}
+
+/// Decode a script unit using an explicit [`ScriptDialect`].
+pub fn decode_unit_with_dialect(unit: &crate::unit::ScriptUnit, table: &FunctionTable, dialect: ScriptDialect) -> Decoded {
+    decode_bytes(&unit.bytes, table, dialect, false, Some(&unit.variables), &unit.variables, &mut 0, (0, &mut 0))
 }
 
 pub(crate) fn decode_source(bytes: &[u8], table: &FunctionTable) -> Decoded {
-    decode_bytes(bytes, table, true, None, &[], &mut 0, (0, &mut 0))
+    decode_bytes(bytes, table, ScriptDialect::Fallout, true, None, &[], &mut 0, (0, &mut 0))
 }
 
 /// A lambda's embedded script, numbering its lambdas after the enclosing unit's.
 fn decode_in(bytes: &[u8], c: &mut Ctx<'_>) -> Decoded {
-    decode_bytes(bytes, c.table, false, c.declared_vars, c.vars, &mut c.lambdas, (c.depth, &mut c.peak))
+    decode_bytes(bytes, c.table, c.dialect, false, c.declared_vars, c.vars, &mut c.lambdas, (c.depth, &mut c.peak))
 }
 
 fn decode_bytes(
     bytes: &[u8],
     table: &FunctionTable,
+    dialect: ScriptDialect,
     from_source: bool,
     declared_vars: Option<&[crate::unit::VarDecl]>,
     vars: &[crate::unit::VarDecl],
@@ -795,7 +829,7 @@ fn decode_bytes(
     (depth, peak): (usize, &mut usize),
 ) -> Decoded {
     let flats = split(bytes);
-    let mut c = Ctx { table, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas, depth, peak: depth };
+    let mut c = Ctx { table, dialect, from_source, declared_vars, report: Report::default(), stmt: 0, vars, lambdas: *lambdas, depth, peak: depth };
     let mut prog = Program::default();
     let mut block: Option<(Block, usize, u32, usize)> = None; // block, start stmt, stored len, byte offset after Begin
     let mut stack: Vec<Frame> = Vec::new();

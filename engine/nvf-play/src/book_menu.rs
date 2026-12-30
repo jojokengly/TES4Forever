@@ -318,7 +318,7 @@ pub fn paginate_lines<T: Clone>(
 }
 
 #[derive(Component)]
-struct BookMenuRoot;
+pub struct BookMenuRoot;
 
 #[derive(Default, PartialEq)]
 struct Shown {

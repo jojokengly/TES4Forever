@@ -613,6 +613,7 @@ pub fn resolve(game: &Game, nav: &NavGraph, actor: FormId, def: &PackageDef) -> 
         PackageType::UseItemAt => return use_at(game, nav, actor, def),
         PackageType::Ambush => return ambush(game, nav, actor, def),
         PackageType::FleeNotCombat => return flee(game, nav, actor, def),
+        PackageType::CastMagic => return Goal::NotCarriedOut("CastMagic package"),
         PackageType::Other(_) => return Goal::NotCarriedOut("an unknown package type"),
     }
     // Guard with Remain Near Reference to Guard: it stays near the guarded reference (the

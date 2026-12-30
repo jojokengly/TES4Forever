@@ -24,6 +24,20 @@ macro_rules! eprintln {
     };
 }
 
+macro_rules! __nvf_fast_log_info {
+    ($($arg:tt)+) => { ::bevy::log::info!($($arg)+) };
+}
+macro_rules! __nvf_fast_log_warn {
+    ($($arg:tt)+) => { ::bevy::log::warn!($($arg)+) };
+}
+macro_rules! __nvf_fast_log_debug {
+    ($($arg:tt)+) => { ::bevy::log::debug!($($arg)+) };
+}
+macro_rules! __nvf_fast_log_error {
+    ($($arg:tt)+) => { ::bevy::log::error!($($arg)+) };
+}
+pub(crate) use {__nvf_fast_log_info, __nvf_fast_log_warn, __nvf_fast_log_debug, __nvf_fast_log_error};
+
 mod platform_bridge;
 #[cfg(test)]
 mod platform_host_tests;
@@ -287,6 +301,10 @@ mod provoked;
 mod weapons;
 mod lodgen;
 mod nav;
+mod oblivion_ai;
+mod oblivion_combat_render;
+mod oblivion_magic_render;
+mod oblivion_world;
 mod object_anims;
 mod outfits;
 mod own_sounds;
@@ -805,9 +823,21 @@ fn door_prewarm_enabled(apple_metal: bool, value: Option<&str>) -> bool {
     !apple_metal && value != Some("0")
 }
 
+fn resolve_oblivion_esm_schema(current: &std::path::Path, explicit_esm_schema: bool) -> Option<std::path::PathBuf> {
+    if explicit_esm_schema {
+        return None;
+    }
+    let schemas_root = current.parent()?;
+    let obl_schema = fnv_esm::schema_dir_for(schemas_root, fnv_esm::raw::HeaderFormat::Tes4);
+    obl_schema.exists().then_some(obl_schema)
+}
+
 fn run_with_args(line: Vec<String>) -> AppExit {
     let launched = std::time::Instant::now();
     let mut line = with_default_mode(line);
+    let explicit_esm_schema = line.iter().any(|a| a == "--esm-schema" || a.starts_with("--esm-schema="));
+    let explicit_world = line.iter().any(|a| a == "--world" || a.starts_with("--world="));
+    let explicit_cell = line.iter().any(|a| a == "--cell" || a.starts_with("--cell="));
     if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(std::path::Path::to_path_buf)) {
         // The function catalogue is built into the program (fnv_script::table::FUNCTIONS_JSON):
         // a `schemas/script/functions.json` beside it is not taken, as it may be another
@@ -916,6 +946,25 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
     };
     args.data = Some(install.data.clone());
+    let is_oblivion = install.is_oblivion();
+    nvf_assets::data::set_oblivion_game(is_oblivion);
+    if is_oblivion {
+        if let Some(obl_schema) = resolve_oblivion_esm_schema(&args.esm_schema, explicit_esm_schema) {
+            args.esm_schema = obl_schema;
+        }
+        if !explicit_world && !benchmarking {
+            args.world = "Tamriel".into();
+        }
+        if !explicit_cell && !benchmarking {
+            args.cell = nvf_play::game_start::OBLIVION_NEW_GAME_CELL.into();
+        }
+        eprintln!(
+            "setup: detected The Elder Scrolls IV: Oblivion (schema: {}, world: {}, cell: {})",
+            args.esm_schema.display(),
+            args.world,
+            args.cell,
+        );
+    }
     setup::install_fonts(&install, cjk_font_path);
     // Every `fnv_install::guard_write` from here on refuses writes into this install,
     // also where the writer has none at hand (saves, test aids; #994).
@@ -1000,11 +1049,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             }
         }
     } else if default_plugins {
-        // Without --plugins: the DLC masters that are there (all of them are optional).
-        let addons = install.addon_masters();
-        args.plugins.retain(|p| p == MASTERS[0] || addons.contains(&p.as_str()));
-        if addons.len() < MASTERS.len() - 1 {
-            eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
+        if is_oblivion {
+            args.plugins = install.official_plugins_present();
+            eprintln!("setup: Oblivion vanilla plugins: {}", args.plugins.join(", "));
+        } else {
+            // Without --plugins: the DLC masters that are there (all of them are optional).
+            let addons = install.addon_masters();
+            args.plugins.retain(|p| p == MASTERS[0] || addons.contains(&p.as_str()));
+            if addons.len() < MASTERS.len() - 1 {
+                eprintln!("setup: playing without the add-ons not installed; masters: {}", args.plugins.join(", "));
+            }
         }
     }
     if let Some(exit) = benchmark.as_ref().and_then(|job| job.skip_if_missing_ttw(&args.plugins)) {
@@ -1195,6 +1249,15 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 }
             }
         }
+    }
+    if is_oblivion && mo2.is_none() && !fnv_vfs::archive_list_overridden() {
+        let obl_archives: Vec<String> = fnv_vfs::default_archive_list_for(true).iter().map(|s| s.to_string()).collect();
+        if fnv_vfs::set_archive_list(obl_archives.clone()).is_ok() {
+            eprintln!("vfs: Oblivion base archives: {}", obl_archives.join(", "));
+        }
+    }
+    if is_oblivion {
+        nvf_oblivion::oblivion_telemetry::init(args.telemetry_jsonl.as_deref());
     }
     // `--mo2`: the profile's own archive list (archives.txt, or its fallout.ini's
     // SArchiveList) takes NVForever.ini's place, as MO2's Archives tab sets the game's list
@@ -1684,6 +1747,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         cap: args.frame_cap.unwrap_or(if pace_pilot { pilot_frame::FRAME_CAP } else { 0 }),
     };
     let mut app = App::new();
+    if is_oblivion && args.play && !benchmarking {
+        benchmark::live::install(&mut app);
+    }
+    nvf_play::oblivion_session::install_capture_guard(&mut app);
     if reuse_pilot {
         app.insert_resource(pilot::batch::StartSky::new(sky_state.clone()));
     }
@@ -1941,7 +2008,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             // Desktop screenshots use exact pixels; Android and iPad UI follow the display
             // density (iPad: its native Retina scale for the full drawable).
             primary_window: Some(Window {
-                title: "NVForever".into(),
+                title: "TES4Forever".into(),
                 mode: if cfg!(uikit) {
                     bevy::window::WindowMode::BorderlessFullscreen(bevy::window::MonitorSelection::Primary)
                 } else {
@@ -1993,6 +2060,13 @@ fn run_with_args(line: Vec<String>) -> AppExit {
     .add_plugins((window_icon::WindowIconPlugin, window_mode::WindowModePlugin, keep_awake::KeepAwakePlugin, hdr::HdrPlugin, photo_lights::PhotoLightsPlugin))
     .add_plugins(nvf_play::audio_out::AudioOutPlugin)
     .add_plugins((ArchivePlugin(game), lights::LightsPlugin, fog::FogPlugin, haze::HazePlugin, aerial::AerialPlugin, eye_adapt::EyeAdaptPlugin, emittance::EmittancePlugin, water::WaterPlugin, underwater_caustics::UnderwaterCausticsPlugin, tree::TreePlugin, terrain::TerrainPlugin, reflection::ReflectionPlugin, ripples::RipplesPlugin))
+    .add_plugins((
+        oblivion_ai::OblivionAiPlugin,
+        nvf_oblivion::ai_save_plugin::AiSavePlugin,
+        oblivion_combat_render::OblivionCombatRenderPlugin,
+        oblivion_magic_render::OblivionMagicRenderPlugin,
+        oblivion_world::OblivionWorldPlugin,
+    ))
     .add_plugins(night_sky::NightSkyPlugin)
     .add_plugins((imagespace::ImageSpacePlugin, sky::SkyPlugin, atmo_luts::AtmoLutsPlugin, cloud_archetypes::CloudArchetypesPlugin, physical_aerial::PhysicalAerialPlugin, cloud_shadows::CloudShadowsPlugin, volumetric_clouds::VolumetricCloudsPlugin, graphics::GraphicsPlugin(graphics, msaa, frame_times), minimap_render::MinimapRenderPlugin))
     // The volumetric medium's light in the air (#3032 stage 3; off unless its row or its debug aid asks).
@@ -2103,7 +2177,7 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .flat_map(|n| n.travellers.iter().map(|t| t.reference))
             .chain(residents.iter().flat_map(|r| r.references()))
             .collect(),
-        manage_actors: residents.as_ref().is_some_and(|r| r.all),
+        manage_actors: nvf_play::oblivion_session::resident_owns_actors(is_oblivion, residents.as_ref().is_some_and(|r| r.all)),
         stats: Default::default(),
         buffer: Default::default(),
         centre: None,
@@ -2356,10 +2430,16 @@ fn run_with_args(line: Vec<String>) -> AppExit {
                 cosave_ignored: save.report.cosave_ignored,
             })
         }));
+        nvf_oblivion::oblivion_functional_probe::install_materials::<water::WaterMaterial, tree::LeafMaterial, grass::GrassMaterial, grass::GrassInstancedMaterial, sky::SkyDome, sky::MoonDisc, terrain::TerrainMaterial, lod::LodState, sky::SkyState, anim_sounds::PlayerFootstep>(
+            &mut app, |m|m.extension.count, |l|(l.chunks,l.gen_pending()), |p|usize::from(wind_dust::precipitation_falls(p)));
+        if is_oblivion {
+            nvf_oblivion::nav::apply_startup_nav_mode(args.oblivion_nav_mode);
+        }
         app.add_plugins(nvf_play::PlayPlugin(data))
             .add_plugins(nvf_minigames::MinigamesPlugin)
             .add_plugins(nvf_play_photo::PlayPhotoPlugin)
             .add_plugins(nvf_coop_voice::CoopVoicePlugin)
+            .add_plugins(nvf_oblivion::OblivionPlayPlugin)
             .init_resource::<world::ZeroEspClimateBackup>()
             .add_systems(Update, (worldspace::switch, world::travel, world::cell_image_space, world::cell_lighting).chain().after(nvf_play::PlaySet::Input).before(world::stream).before(sky::weather_region))
             // Seamless doors' render side: the staged place, its swap (#5771).
@@ -2645,6 +2725,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, minutes: args.pilot_minutes, from: args.pilot_from });
     }
     if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
+        if args.pilot_fast_travel && is_oblivion {
+            app.init_resource::<nvf_oblivion::pilot::FastTravel>()
+                .init_resource::<nvf_play::pipboy::data::DataState>();
+        }
         if args.pilot_low_render {
             pilot_frame::install_low_render(&mut app);
         }

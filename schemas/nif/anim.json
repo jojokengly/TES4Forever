@@ -87,21 +87,29 @@
       "fields": [
         {"name": "translation", "type": "vec3"},
         {"name": "rotation", "type": "quat"},
-        {"name": "scale", "type": "f32"}
+        {"name": "scale", "type": "f32"},
+        {"name": "trs_valid", "type": "bool", "length": 3, "until": "10.1.0.109"}
       ]
     },
     "ControlledBlock": {
-      "note": "nif.xml <struct name=\"ControlledBlock\">. 20.0.0.4 names targets through offsets into a NiStringPalette; 20.1.0.1+ uses strings. The priority byte is Bethesda-only (bs_version > 0, true for every file in this corpus).",
+      "note": "nif.xml <struct name=\"ControlledBlock\">. Up to 10.1.0.109 uses blend_interpolator/blend_index and inline strings; 10.1.0.110..=20.1.0.0 names targets through offsets into a NiStringPalette; 20.1.0.1+ uses strings.",
       "fields": [
         {"name": "interpolator", "type": "ref"},
         {"name": "controller", "type": "ref"},
+        {"name": "blend_interpolator", "type": "ref", "until": "10.1.0.109"},
+        {"name": "blend_index", "type": "u16", "until": "10.1.0.109"},
         {"name": "priority", "type": "u8"},
-        {"name": "string_palette", "type": "ref", "until": "20.1.0.0"},
-        {"name": "node_name_offset", "type": "u32", "until": "20.1.0.0"},
-        {"name": "property_type_offset", "type": "u32", "until": "20.1.0.0"},
-        {"name": "controller_type_offset", "type": "u32", "until": "20.1.0.0"},
-        {"name": "controller_id_offset", "type": "u32", "until": "20.1.0.0"},
-        {"name": "interpolator_id_offset", "type": "u32", "until": "20.1.0.0"},
+        {"name": "string_palette", "type": "ref", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "node_name_offset", "type": "u32", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "property_type_offset", "type": "u32", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "controller_type_offset", "type": "u32", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "controller_id_offset", "type": "u32", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "interpolator_id_offset", "type": "u32", "since": "10.1.0.110", "until": "20.1.0.0"},
+        {"name": "node_name", "type": "string", "until": "10.1.0.109"},
+        {"name": "property_type", "type": "string", "until": "10.1.0.109"},
+        {"name": "controller_type", "type": "string", "until": "10.1.0.109"},
+        {"name": "controller_id", "type": "string", "until": "10.1.0.109"},
+        {"name": "interpolator_id", "type": "string", "until": "10.1.0.109"},
         {"name": "node_name", "type": "string", "since": "20.1.0.1"},
         {"name": "property_type", "type": "string", "since": "20.1.0.1"},
         {"name": "controller_type", "type": "string", "since": "20.1.0.1"},
@@ -115,7 +123,8 @@
         {"name": "interpolator", "type": "ref"},
         {"name": "weight", "type": "f32"},
         {"name": "normalized_weight", "type": "f32"},
-        {"name": "priority", "type": "u8"},
+        {"name": "priority", "type": "i32", "until": "10.1.0.109"},
+        {"name": "priority", "type": "u8", "since": "10.1.0.110"},
         {"name": "ease_spinner", "type": "f32"}
       ]
     },
@@ -335,20 +344,30 @@
     "NiBlendInterpolator": {
       "abstract": true,
       "inherit": "NiInterpolator",
-      "note": "nif.xml <niobject name=\"NiBlendInterpolator\">, 10.1.0.112+ layout: the blend state is stored only when the manager-controlled flag (bit 0) is clear.",
+      "note": "nif.xml <niobject name=\"NiBlendInterpolator\">: <= 10.1.0.109 stores u16 array_size/grow_by, items, manager_controlled, weight_threshold, only_use_highest_weight, u16 interp_count/single_index and weight sums; 10.1.0.112+ uses the flag-gated compact layout.",
       "fields": [
-        {"name": "flags", "type": "InterpBlendFlags"},
-        {"name": "array_size", "type": "u8"},
-        {"name": "weight_threshold", "type": "f32"},
-        {"name": "interp_count", "type": "u8", "cond": "(flags & 1) == 0"},
-        {"name": "single_index", "type": "u8", "cond": "(flags & 1) == 0"},
-        {"name": "high_priority", "type": "i8", "cond": "(flags & 1) == 0"},
-        {"name": "next_high_priority", "type": "i8", "cond": "(flags & 1) == 0"},
-        {"name": "single_time", "type": "f32", "cond": "(flags & 1) == 0"},
-        {"name": "high_weights_sum", "type": "f32", "cond": "(flags & 1) == 0"},
-        {"name": "next_high_weights_sum", "type": "f32", "cond": "(flags & 1) == 0"},
-        {"name": "high_ease_spinner", "type": "f32", "cond": "(flags & 1) == 0"},
-        {"name": "interp_array_items", "type": "InterpBlendItem", "length": "array_size", "cond": "(flags & 1) == 0"}
+        {"name": "array_size", "type": "u16", "until": "10.1.0.109"},
+        {"name": "array_grow_by", "type": "u16", "until": "10.1.0.109"},
+        {"name": "interp_array_items", "type": "InterpBlendItem", "length": "array_size", "until": "10.1.0.109"},
+        {"name": "manager_controlled", "type": "bool", "until": "10.1.0.109"},
+        {"name": "weight_threshold", "type": "f32", "until": "10.1.0.109"},
+        {"name": "only_use_highest_weight", "type": "bool", "until": "10.1.0.109"},
+        {"name": "interp_count", "type": "u16", "until": "10.1.0.109"},
+        {"name": "single_index", "type": "u16", "until": "10.1.0.109"},
+        {"name": "high_weights_sum", "type": "f32", "until": "10.1.0.109"},
+        {"name": "next_high_weights_sum", "type": "f32", "until": "10.1.0.109"},
+        {"name": "flags", "type": "InterpBlendFlags", "since": "10.1.0.112"},
+        {"name": "array_size", "type": "u8", "since": "10.1.0.112"},
+        {"name": "weight_threshold", "type": "f32", "since": "10.1.0.112"},
+        {"name": "interp_count", "type": "u8", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "single_index", "type": "u8", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "high_priority", "type": "i8", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "next_high_priority", "type": "i8", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "single_time", "type": "f32", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "high_weights_sum", "type": "f32", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "next_high_weights_sum", "type": "f32", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "high_ease_spinner", "type": "f32", "since": "10.1.0.112", "cond": "(flags & 1) == 0"},
+        {"name": "interp_array_items", "type": "InterpBlendItem", "length": "array_size", "since": "10.1.0.112", "cond": "(flags & 1) == 0"}
       ]
     },
     "NiBlendBoolInterpolator": {
@@ -370,6 +389,13 @@
       "note": "nif.xml <niobject name=\"NiBlendPoint3Interpolator\">.",
       "fields": [
         {"name": "value", "type": "vec3"}
+      ]
+    },
+    "NiBlendTransformInterpolator": {
+      "inherit": "NiBlendInterpolator",
+      "note": "nif.xml <niobject name=\"NiBlendTransformInterpolator\">; stores value only up to 10.1.0.109.",
+      "fields": [
+        {"name": "value", "type": "NiQuatTransform", "until": "10.1.0.109"}
       ]
     },
 
@@ -459,6 +485,17 @@
         {"name": "shader_map", "type": "bool"},
         {"name": "texture_slot", "type": "TexType"},
         {"name": "operation", "type": "TransformMember"}
+      ]
+    },
+    "NiFlipController": {
+      "inherit": "NiFloatInterpController",
+      "note": "nif.xml <niobject name=\"NiFlipController\">; accum_time/delta exist only up to 10.1.0.103.",
+      "fields": [
+        {"name": "texture_slot", "type": "TexType"},
+        {"name": "accum_time", "type": "f32", "until": "10.1.0.103"},
+        {"name": "delta", "type": "f32", "until": "10.1.0.103"},
+        {"name": "num_sources", "type": "u32"},
+        {"name": "sources", "type": "ref", "length": "num_sources"}
       ]
     },
     "NiMaterialColorController": {
@@ -562,11 +599,13 @@
         {"name": "text_keys", "type": "ref"},
         {"name": "cycle_type", "type": "CycleType"},
         {"name": "frequency", "type": "f32"},
+        {"name": "phase", "type": "f32", "since": "10.1.0.106", "until": "10.2.0.0"},
         {"name": "start_time", "type": "f32"},
         {"name": "stop_time", "type": "f32"},
+        {"name": "play_backwards", "type": "bool", "until": "10.1.0.109"},
         {"name": "manager", "type": "ptr"},
         {"name": "accum_root_name", "type": "string"},
-        {"name": "string_palette", "type": "ref", "until": "20.1.0.0"},
+        {"name": "string_palette", "type": "ref", "since": "10.1.0.110", "until": "20.1.0.0"},
         {"name": "anim_notes", "type": "ref", "since": "20.2.0.7", "cond": "bs_version >= 24 && bs_version <= 28"},
         {"name": "num_anim_note_arrays", "type": "u16", "since": "20.2.0.7", "cond": "bs_version > 28"},
         {"name": "anim_note_arrays", "type": "ref", "length": "num_anim_note_arrays", "since": "20.2.0.7", "cond": "bs_version > 28"}

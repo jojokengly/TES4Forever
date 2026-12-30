@@ -34,6 +34,7 @@ pub mod dismember;
 pub mod fx;
 pub mod melee;
 pub mod mine;
+pub mod oblivion;
 pub mod projectile;
 pub mod projectile_overrides;
 pub mod rng;

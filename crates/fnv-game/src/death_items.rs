@@ -56,6 +56,7 @@ impl<'a> Game<'a> {
             return false;
         }
         self.extra.entry(r).or_default().dead = true;
+        self.strip_conjured_bound_items(r);
         self.give_death_items(r, None);
         true
     }

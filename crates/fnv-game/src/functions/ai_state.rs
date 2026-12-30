@@ -42,6 +42,7 @@ pub fn reset_ai(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, String> {
     let finished = e.current_package.filter(|_| e.package_goal_met && !e.package_invalidated);
     e.script_package = None;
     e.package_goal_met = false;
+    e.package_activation_gen = e.package_activation_gen.wrapping_add(1);
     e.package_reached = false;
     e.package_blocked.clear();
     // A Dialogue package whose conversation is over may be taken up again: REPCONN's
@@ -90,6 +91,7 @@ pub fn package_code(t: PackageType) -> i32 {
         PackageType::UseItemAt => 16,
         PackageType::Ambush => 17,
         PackageType::FleeNotCombat => 18,
+        PackageType::CastMagic => 11,
         PackageType::UseWeapon => 33,
         PackageType::Dialogue => 34,
         PackageType::Guard => 35,
@@ -191,8 +193,8 @@ pub fn get_current_ai_package(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Valu
         Doing::Fighting | Doing::Fleeing => 5,
         Doing::FleeingByPackage => 10,
         Doing::Warning => 35,
-        Doing::TakingBack => package_type(g, r).map_or(0, package_code),
-        Doing::ObservingCombat(t) | Doing::Package(t) => t.map_or(0, package_code),
+        Doing::TakingBack => package_type(g, r).map_or(0, |t| if g.is_oblivion() { i32::from(t.code()) } else { package_code(t) }),
+        Doing::ObservingCombat(t) | Doing::Package(t) => t.map_or(0, |t| if g.is_oblivion() { i32::from(t.code()) } else { package_code(t) }),
     };
     Ok(Value::Num(code as f64))
 }
@@ -343,6 +345,7 @@ pub fn procedure_code(t: PackageType) -> i32 {
         PackageType::UseWeapon => 42,
         PackageType::Guard => 44,
         PackageType::Sandbox => 45,
+        PackageType::CastMagic => -1,
         PackageType::Other(_) => -1,
     }
 }

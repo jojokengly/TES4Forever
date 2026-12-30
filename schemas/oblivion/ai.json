@@ -1,0 +1,686 @@
+{
+  "format": "fnv.schema/1",
+  "types": {
+    "PackageLocation": {
+      "struct": [
+        {
+          "name": "type",
+          "type": {
+            "enum": "i32",
+            "values": {
+              "0": "Near reference",
+              "1": "In cell",
+              "2": "Near current location",
+              "3": "Near editor location",
+              "4": "Object ID",
+              "5": "Object Type",
+              "6": "Near linked reference",
+              "7": "At package location"
+            }
+          }
+        },
+        {
+          "name": "location_raw",
+          "type": "u32"
+        },
+        {
+          "name": "radius",
+          "type": "i32"
+        }
+      ]
+    },
+    "PackageTarget": {
+      "struct": [
+        {
+          "name": "type",
+          "type": {
+            "enum": "i32",
+            "values": {
+              "0": "Specific Reference",
+              "1": "Object ID",
+              "2": "Object Type",
+              "3": "Linked Reference"
+            }
+          }
+        },
+        {
+          "name": "target_raw",
+          "type": "u32"
+        },
+        {
+          "name": "count_distance",
+          "type": "i32"
+        },
+        {
+          "name": "unknown",
+          "type": "f32",
+          "optional": true
+        }
+      ]
+    },
+    "IdleCount": {
+      "struct": [
+        {
+          "name": "animation_count",
+          "type": "u8"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 3
+          },
+          "optional": true
+        }
+      ]
+    }
+  },
+  "records": {
+    "PACK": {
+      "name": "Package",
+      "header_flags": {
+        "bits": {
+          "27": "Unknown 27"
+        },
+        "confidence": "documented",
+        "note": "TES4 PACK header metadata (inherited from base schema; re-verify flag bits against TES4 if changing)"
+      },
+      "subrecords": {
+        "PKDT": {
+          "name": "Package General",
+          "type": {
+            "union": [
+              {
+                "size": 4,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "general_flags",
+                      "type": {
+                        "flags": "u16",
+                        "bits": {}
+                      }
+                    },
+                    {
+                      "name": "type",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": "u8"
+                    }
+                  ]
+                }
+              },
+              {
+                "size": 8,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "general_flags",
+                      "type": {
+                        "flags": "u32",
+                        "bits": {}
+                      }
+                    },
+                    {
+                      "name": "type",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "confidence": "observed"
+        },
+        "PLDT": {
+          "name": "Location 1",
+          "type": "PackageLocation",
+          "confidence": "observed",
+          "note": "TES4 PACK.PLDT (7040 occurrences across official Oblivion plugins, 12 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "PLD2": {
+          "name": "Location 2",
+          "type": "PackageLocation",
+          "confidence": "documented",
+          "note": "xEdit PACK PLD2 (it appears twice in xEdit's list, the second as 'Location 2 (again??)'), same layout as PLDT"
+        },
+        "PSDT": {
+          "name": "Schedule",
+          "type": {
+            "struct": [
+              {
+                "name": "month",
+                "type": "i8"
+              },
+              {
+                "name": "day_of_week",
+                "type": {
+                  "enum": "i8",
+                  "values": {
+                    "-1": "Any",
+                    "0": "Sunday",
+                    "1": "Monday",
+                    "2": "Tuesday",
+                    "3": "Wednesday",
+                    "4": "Thursday",
+                    "5": "Friday",
+                    "6": "Saturday",
+                    "7": "Weekdays (MTWTF)",
+                    "8": "Weekends (SS)",
+                    "9": "Monday, Wednesday, Friday",
+                    "10": "Tuesday, Thursday"
+                  }
+                }
+              },
+              {
+                "name": "date",
+                "type": "i8"
+              },
+              {
+                "name": "time",
+                "type": "i8"
+              },
+              {
+                "name": "duration_hours",
+                "type": "u32"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 PACK.PSDT (7716 occurrences across official Oblivion plugins, 8 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "PTDT": {
+          "name": "Target 1",
+          "type": "PackageTarget",
+          "confidence": "documented",
+          "note": "xEdit PACK PTDT, SetOptionalFrom(3); the target field is a union decided by the type: 0 reference FormID, 1 base object FormID, 2 object type (wbObjectTypeEnum), 3 unused (linked reference)"
+        },
+        "PTD2": {
+          "name": "Target 2",
+          "type": "PackageTarget",
+          "confidence": "documented",
+          "note": "xEdit PACK PTD2, same layout as PTDT"
+        },
+        "IDLF": {
+          "name": "Idle Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Run In Sequence",
+              "2": "Do Once"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 PACK.IDLF (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "IDLC": {
+          "name": "Idle Count",
+          "type": "IdleCount",
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation; 3 unused bytes only below form version 14"
+        },
+        "IDLT": {
+          "name": "Idle Timer Setting",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation"
+        },
+        "IDLA": {
+          "name": "Animations",
+          "type": {
+            "array": "formid"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation: IDLE FormIDs"
+        },
+        "CNAM": {
+          "name": "Combat Style",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "xEdit PACK CNAM (CSTY)"
+        },
+        "PKED": {
+          "name": "Eat Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK PKED"
+        },
+        "PKE2": {
+          "name": "Escort Distance",
+          "type": "u32",
+          "confidence": "documented",
+          "note": "xEdit PACK PKE2"
+        },
+        "PKFD": {
+          "name": "Follow - Start Location - Trigger Radius",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "xEdit PACK PKFD"
+        },
+        "PKPT": {
+          "name": "Patrol Flags",
+          "type": {
+            "struct": [
+              {
+                "name": "repeatable",
+                "type": "BoolU8"
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 1
+                },
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit PACK PKPT, SetOptionalFrom(1)"
+        },
+        "PKW3": {
+          "name": "Use Weapon Data",
+          "type": {
+            "struct": [
+              {
+                "name": "flags",
+                "type": {
+                  "flags": "u32",
+                  "bits": {
+                    "0": "Always Hit",
+                    "8": "Do No Damage",
+                    "16": "Crouch To Reload",
+                    "24": "Hold Fire When Blocked"
+                  }
+                }
+              },
+              {
+                "name": "fire_rate",
+                "type": {
+                  "enum": "u8",
+                  "values": {
+                    "0": "Auto Fire",
+                    "1": "Volley Fire"
+                  }
+                }
+              },
+              {
+                "name": "fire_count",
+                "type": {
+                  "enum": "u8",
+                  "values": {
+                    "0": "Number of Bursts",
+                    "1": "Repeat Fire"
+                  }
+                }
+              },
+              {
+                "name": "number_of_bursts",
+                "type": "u16"
+              },
+              {
+                "name": "shots_per_volley_min",
+                "type": "u16"
+              },
+              {
+                "name": "shots_per_volley_max",
+                "type": "u16"
+              },
+              {
+                "name": "pause_between_volleys_min",
+                "type": "f32"
+              },
+              {
+                "name": "pause_between_volleys_max",
+                "type": "f32"
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 4
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit PACK PKW3"
+        },
+        "PUID": {
+          "name": "Use Item Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK PUID"
+        },
+        "PKAM": {
+          "name": "Ambush Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK PKAM"
+        },
+        "PKDD": {
+          "name": "Dialogue Data",
+          "type": {
+            "struct": [
+              {
+                "name": "fov",
+                "type": "f32"
+              },
+              {
+                "name": "topic",
+                "type": "formid"
+              },
+              {
+                "name": "flags",
+                "type": {
+                  "flags": "u32",
+                  "bits": {
+                    "0": "No Headtracking",
+                    "8": "Don't Control Target Movement"
+                  }
+                }
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 4
+                },
+                "optional": true
+              },
+              {
+                "name": "dialogue_type",
+                "type": {
+                  "enum": "u32",
+                  "values": {
+                    "0": "Conversation",
+                    "1": "Say To"
+                  }
+                },
+                "optional": true
+              },
+              {
+                "name": "unknown",
+                "type": {
+                  "array": "u8",
+                  "count": 4
+                },
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit PACK PKDD, SetOptionalFrom(3)"
+        },
+        "POBA": {
+          "name": "OnBegin Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK OnBegin group: POBA, then INAM idle, an embedded script, TNAM topic"
+        },
+        "POEA": {
+          "name": "OnEnd Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK OnEnd group, as OnBegin"
+        },
+        "POCA": {
+          "name": "OnChange Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "xEdit PACK OnChange group, as OnBegin"
+        },
+        "INAM": {
+          "name": "Idle",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "xEdit PACK OnBegin/OnEnd/OnChange INAM (IDLE or null)"
+        },
+        "TNAM": {
+          "name": "Topic",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "xEdit PACK OnBegin/OnEnd/OnChange TNAM (DIAL or null)"
+        },
+        "CTDT": {
+          "name": "Condition (Legacy)",
+          "type": "Condition",
+          "confidence": "observed"
+        }
+      }
+    },
+    "IDLM": {
+      "name": "Idle Marker",
+      "subrecords": {
+        "IDLF": {
+          "name": "Idle Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Run In Sequence",
+              "2": "Do Once"
+            }
+          },
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation"
+        },
+        "IDLC": {
+          "name": "Idle Count",
+          "type": "IdleCount",
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation"
+        },
+        "IDLT": {
+          "name": "Idle Timer Setting",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation"
+        },
+        "IDLA": {
+          "name": "Animations",
+          "type": {
+            "array": "formid"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbIdleAnimation: IDLE FormIDs"
+        }
+      }
+    },
+    "CSTY": {
+      "name": "Combat Style",
+      "subrecords": {
+        "CSTD": {
+          "name": "Combat Style Standard",
+          "type": "bytes",
+          "confidence": "observed",
+          "note": "Variable TES4 CSTY CSTD (84..124 bytes observed across Oblivion.esm)."
+        },
+        "CSAD": {
+          "name": "Advanced - Advanced",
+          "type": {
+            "struct": [
+              {
+                "name": "dodge_fatigue_mod_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_fatigue_mod_base",
+                "type": "f32"
+              },
+              {
+                "name": "encumbered_speed_mod_base",
+                "type": "f32"
+              },
+              {
+                "name": "encumbered_speed_mod_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_while_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_not_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_back_while_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_back_not_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_forward_while_attacking_mult",
+                "type": "f32"
+              },
+              {
+                "name": "dodge_forward_not_attacking_mult",
+                "type": "f32"
+              },
+              {
+                "name": "block_skill_modifier_mult",
+                "type": "f32"
+              },
+              {
+                "name": "block_skill_modifier_base",
+                "type": "f32"
+              },
+              {
+                "name": "block_while_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "block_not_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "attack_skill_modifier_mult",
+                "type": "f32"
+              },
+              {
+                "name": "attack_skill_modifier_base",
+                "type": "f32"
+              },
+              {
+                "name": "attack_while_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "attack_not_under_attack_mult",
+                "type": "f32"
+              },
+              {
+                "name": "attack_during_block_mult",
+                "type": "f32"
+              },
+              {
+                "name": "power_attack_fatigue_mod_base",
+                "type": "f32"
+              },
+              {
+                "name": "power_attack_fatigue_mod_mult",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 CSTY.CSAD (71 occurrences across official Oblivion plugins, 84 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "CSSD": {
+          "name": "Simple",
+          "type": {
+            "struct": [
+              {
+                "name": "cover_search_radius",
+                "type": "f32"
+              },
+              {
+                "name": "take_cover_chance",
+                "type": "f32"
+              },
+              {
+                "name": "wait_timer_min",
+                "type": "f32"
+              },
+              {
+                "name": "wait_timer_max",
+                "type": "f32"
+              },
+              {
+                "name": "wait_to_fire_timer_min",
+                "type": "f32"
+              },
+              {
+                "name": "wait_to_fire_timer_max",
+                "type": "f32"
+              },
+              {
+                "name": "fire_timer_min",
+                "type": "f32"
+              },
+              {
+                "name": "fire_timer_max",
+                "type": "f32"
+              },
+              {
+                "name": "ranged_weapon_range_mult_min",
+                "type": "f32"
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 4
+                }
+              },
+              {
+                "name": "weapon_restrictions",
+                "type": {
+                  "enum": "u32",
+                  "values": {
+                    "0": "None",
+                    "1": "Melee Only",
+                    "2": "Ranged Only"
+                  }
+                }
+              },
+              {
+                "name": "ranged_weapon_range_mult_max",
+                "type": "f32"
+              },
+              {
+                "name": "max_targeting_fov",
+                "type": "f32"
+              },
+              {
+                "name": "combat_radius",
+                "type": "f32"
+              },
+              {
+                "name": "semi_auto_firing_delay_mult_min",
+                "type": "f32"
+              },
+              {
+                "name": "semi_auto_firing_delay_mult_max",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 CSTY.CSSD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        }
+      }
+    }
+  }
+}

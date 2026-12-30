@@ -529,6 +529,25 @@ impl WaterCtx<'_> {
 /// amount (`above_fog.w` = 1); cell and distant water stay opaque beyond the far plane,
 /// as the cap left the lake bed showing far out in Lake Mead [design, until a far-out
 /// Lake Mead comparison is made, world.md §6].
+pub fn is_oblivion_lava(w: &Water) -> bool {
+    if !nvf_assets::data::oblivion_game() {
+        return false;
+    }
+    if w.edid
+        .as_deref()
+        .is_some_and(|e| e.to_ascii_lowercase().contains("lava"))
+    {
+        return true;
+    }
+    if w.noise_texture
+        .as_deref()
+        .is_some_and(|t| t.to_ascii_lowercase().contains("lava"))
+    {
+        return true;
+    }
+    w.shallow[0] >= 120 && w.shallow[0] > w.shallow[2].saturating_mul(2) && w.shallow[2] < 45
+}
+
 pub fn water_material(world: &WorldData, wid: u32, reflects: bool, placed: bool, exterior_position: Option<Vec3>, models: &mut ModelCtx, water: &mut WaterCtx) -> Option<Handle<WaterMaterial>> {
     let wid = water.remaps.as_ref().map_or(wid, |r| r.resolve(wid));
     // A worldspace missing from the index (not expected) flows as one without a name.

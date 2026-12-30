@@ -61,10 +61,10 @@ pub enum Cmd {
         /// Also refuse any file in the folder that is one of the game's own.
         #[arg(long)]
         game_files: bool,
-        /// The game to compare with (default: NVFOREVER_DATA, then NVForever.ini).
+        /// The game to compare with (default: TES4FOREVER_DATA, then TES4Forever.ini).
         #[arg(long, requires = "game_files")]
         data: Option<PathBuf>,
-        /// NVForever home directory whose NVForever.ini gives the game (default: NVFOREVER_HOME, else the platform data dir).
+        /// NVForever home directory whose TES4Forever.ini gives the game (default: TES4FOREVER_HOME, else the platform data dir).
         #[arg(long, requires = "game_files")]
         home: Option<PathBuf>,
     },
@@ -109,7 +109,7 @@ pub enum Cmd {
         folder: PathBuf,
         #[arg(long)]
         out: Option<PathBuf>,
-        /// The game to compare with (default: NVFOREVER_DATA, then NVForever.ini).
+        /// The game to compare with (default: TES4FOREVER_DATA, then TES4Forever.ini).
         #[arg(long)]
         data: Option<PathBuf>,
         #[command(flatten)]
@@ -188,7 +188,7 @@ pub fn run(cmd: Cmd) -> Result<Value> {
 fn find_game(data: Option<&Path>, home: &HomeArg) -> Result<Option<game_files::Game>> {
     game_files::find(
         data,
-        std::env::var_os("NVFOREVER_DATA").as_deref(),
+        std::env::var_os("TES4FOREVER_DATA").as_deref(),
         home_from(home).ok().as_ref(),
     )
 }
@@ -516,7 +516,7 @@ fn scaffold_in(
     let readme = format!(
         "# {id}\n\nTarget API: `{api_str}`.\n\nRun `fnvtool codemod doctor --install`, then `fnvtool codemod build .`.\n\n\
          Enable the mod and run `{prefix}Add 2 3` in the console. Use `fnvtool codemod package .` to create a Mod Organizer 2 ZIP.\n\n\
-         See the [Rust SDK guide](https://github.com/LootJunkieAzza/NVForever/blob/main/docs/codemods/rust-sdk.md).\n",
+         See the [Rust SDK guide](https://github.com/LootJunkieAzza/TES4Forever/blob/main/docs/codemods/rust-sdk.md).\n",
     );
     let files: &[(&str, &str)] = &[
         ("Cargo.toml", &cargo),

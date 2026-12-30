@@ -213,6 +213,44 @@ pub fn clip_path(folder: &str, prefix: &str, clip: EquipClip) -> String {
     format!("{folder}\\{prefix}{}.kf", clip.stem())
 }
 
+/// Maps an NVF stance prefix to its Oblivion `_male` `.kf` filename prefix [observed:
+/// `Oblivion - Meshes.bsa`, 2026-12-19].
+pub fn oblivion_stance_prefix(prefix: &str) -> Option<&'static str> {
+    match prefix {
+        "h2h" => Some("handtohand"),
+        "1hm" => Some("onehand"),
+        "2hm" => Some("twohand"),
+        "2hr" | "bow" => Some("bow"),
+        "staff" => Some("staff"),
+        _ => None,
+    }
+}
+
+/// Oblivion stance clip path: `<folder>\<obl_prefix>{idle,equip,unequip}.kf`. Oblivion
+/// ships no separate holster `.kf` file (`EquipClip::Holster` returns `None`).
+pub fn clip_path_oblivion(folder: &str, prefix: &str, clip: EquipClip) -> Option<String> {
+    let obl = oblivion_stance_prefix(prefix)?;
+    let stem = match clip {
+        EquipClip::Holster => return None,
+        EquipClip::Equip => "equip",
+        EquipClip::Aim => "idle",
+        EquipClip::Unequip => "unequip",
+    };
+    Some(format!("{folder}\\{obl}{stem}.kf"))
+}
+
+/// Crouched Oblivion stance clip path: `<folder>\sneak<obl_prefix>{idle,equip,unequip}.kf`.
+pub fn sneak_clip_path_oblivion(folder: &str, prefix: &str, clip: EquipClip) -> Option<String> {
+    let obl = oblivion_stance_prefix(prefix)?;
+    let stem = match clip {
+        EquipClip::Holster => return None,
+        EquipClip::Equip => "equip",
+        EquipClip::Aim => "idle",
+        EquipClip::Unequip => "unequip",
+    };
+    Some(format!("{folder}\\sneak{obl}{stem}.kf"))
+}
+
 /// The crouched form of a stance clip, played while the actor sneaks:
 /// `<folder>\sneak<prefix><stem>.kf` for the equip, aim and unequip clips, which every
 /// stance has (`sneak1hpaim.kf`, `sneak2hrequip.kf`, `sneakh2hunequip.kf` …), and none
@@ -705,5 +743,18 @@ mod tests {
         // Without a fade time the form swaps at once.
         w.fade_from_current(0.0);
         assert_eq!(w.prev, None);
+    }
+
+    #[test]
+    fn oblivion_stance_clip_paths() {
+        let f = r"meshes\characters\_male";
+        assert_eq!(clip_path_oblivion(f, "h2h", EquipClip::Holster), None);
+        assert_eq!(clip_path_oblivion(f, "h2h", EquipClip::Aim).as_deref(), Some(r"meshes\characters\_male\handtohandidle.kf"));
+        assert_eq!(clip_path_oblivion(f, "h2h", EquipClip::Equip).as_deref(), Some(r"meshes\characters\_male\handtohandequip.kf"));
+        assert_eq!(clip_path_oblivion(f, "h2h", EquipClip::Unequip).as_deref(), Some(r"meshes\characters\_male\handtohandunequip.kf"));
+        assert_eq!(clip_path_oblivion(f, "1hm", EquipClip::Aim).as_deref(), Some(r"meshes\characters\_male\onehandidle.kf"));
+        assert_eq!(clip_path_oblivion(f, "2hm", EquipClip::Aim).as_deref(), Some(r"meshes\characters\_male\twohandidle.kf"));
+        assert_eq!(sneak_clip_path_oblivion(f, "h2h", EquipClip::Aim).as_deref(), Some(r"meshes\characters\_male\sneakhandtohandidle.kf"));
+        assert_eq!(sneak_clip_path_oblivion(f, "1hp", EquipClip::Aim), None);
     }
 }

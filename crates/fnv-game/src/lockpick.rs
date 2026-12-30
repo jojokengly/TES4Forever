@@ -73,6 +73,25 @@ impl Level {
         }
     }
 
+    /// Game-aware lock difficulty tier: in TES4 Oblivion (`is_oblivion == true`),
+    /// lock level 100 is Impossible / Needs a Key (`iLockLevelMaxVeryEasy = 7`,
+    /// `Easy = 20`, `Average = 40`, `Hard = 80`, `VeryHard = 99`, `100 = Needs a key`
+    /// [documented: CS Wiki Lock / iLockLevelMax* & Oblivion.esm `sLockLevelNameImpossible`]).
+    /// FNV retains [`Level::of`] unchanged (`100 = VeryHard`, `255 = RequiresKey`).
+    pub fn of_for_game(level: u8, is_oblivion: bool) -> Level {
+        if !is_oblivion {
+            return Self::of(level);
+        }
+        match level {
+            0..=7 => Level::VeryEasy,
+            8..=20 => Level::Easy,
+            21..=40 => Level::Average,
+            41..=80 => Level::Hard,
+            81..=99 => Level::VeryHard,
+            _ => Level::RequiresKey,
+        }
+    }
+
     /// 0 Very Easy … 4 Very Hard, 5 Requires Key (the terminal numbering, GECK wiki
     /// GetLockLevel; also the XP classes' `iXPLevelPickLock…` defaults 0 to 4,
     /// GECK wiki Experience Settings).
@@ -528,9 +547,23 @@ pub fn pins(g: &mut Game) -> i32 {
 /// is not looked for: activation opens a lock whose key the player carries before this
 /// is asked (`fnv_sim::World::activate`, simulation.md §5).
 pub fn opening(g: &mut Game, reference: FormId, skill: f32) -> Opening {
+    attempt_opening(g, reference, skill, true)
+}
+
+/// TES4 engine tool identity shared with the live tumbler session.
+pub(crate) fn skeleton_key(g: &mut Game) -> bool {
+    use crate::oblivion_chargen::MISC_SKELETON_KEY;
+    g.is_oblivion() && g.world.item_count(FormId::PLAYER_REF, MISC_SKELETON_KEY).unwrap_or(0) > 0
+}
+
+/// Explicit auto-attempt input never uses the live easy-lock shortcut.
+pub(crate) fn attempt_opening(g: &mut Game, reference: FormId, skill: f32, allow_skip: bool) -> Opening {
     let Some(lock) = g.world.lock_of(reference).filter(|l| l.locked) else { return Opening::NotLocked };
+    if g.faction_door_authorized(FormId::PLAYER_REF, reference) {
+        return Opening::NotLocked;
+    }
     let reference = g.world.lock_source(reference);
-    let level = Level::of(lock.level);
+    let level = Level::of_for_game(lock.level, g.is_oblivion());
     let n = pins(g);
     // Infiltrator's Ignore Broken Lock: one more try at a broken lock [documented: GECK
     // wiki Entry Point, "if the value is modified to be non-zero, another chance will be
@@ -542,14 +575,18 @@ pub fn opening(g: &mut Game, reference: FormId, skill: f32) -> Opening {
     }
     // The player's tweak: a lock well under the skill opens at once [design: docs/design/tweaks.md]; the door or
     // container is then used with the next press.
-    if g.tweaks.skip_easy_locks && !broken && level.required_skill().is_some_and(|n| skill >= n + g.tweaks.skip_lock_margin) {
+    if allow_skip && g.tweaks.skip_easy_locks && !broken && level.required_skill().is_some_and(|n| skill >= n + g.tweaks.skip_lock_margin) {
         tracing::info!("lockpick: {reference} opened without the game (Lockpick {skill}, tweak)");
         opened(g, reference, level, true);
         return Opening::NotLocked;
     }
     // The player's tweak: the skill is not asked for (the lock itself plays as before) [design: docs/design/tweaks.md].
-    let asked = if g.tweaks.pick_locks_without_skill { skill.max(100.0) } else { skill };
-    match may_pick(level, asked, n, broken && !again) {
+    // In Oblivion (`g.is_oblivion()`), any lock tier (Very Easy..Very Hard) may be attempted at
+    // any Security skill [documented: UESP Oblivion:Security].
+    let asked = if g.tweaks.pick_locks_without_skill || g.is_oblivion() { skill.max(100.0) } else { skill };
+    // A reusable tool grants admission without inventing a consumable pin.
+    let tools = if n == 0 && skeleton_key(g) { 1 } else { n };
+    match may_pick(level, asked, tools, broken && !again) {
         Ok(()) => Opening::Pick { level, skill, pins: n },
         Err(r) => Opening::Refused(r),
     }
@@ -588,7 +625,12 @@ pub fn xp(g: &Game, level: Level) -> f64 {
 /// [observed: observer check 9045] Both manual and forced opens send the
 /// unlocked reference. XP ordering and pick-only rewards remain hypotheses.
 pub fn opened(g: &mut Game, reference: FormId, level: Level, picked: bool) -> Option<FormId> {
+    let source = g.world.lock_source(reference);
     let _ = g.world.unlock(reference);
+    if g.is_oblivion() {
+        g.oblivion_scripts.script_locked_refs.remove(&reference);
+        g.oblivion_scripts.script_locked_refs.remove(&source);
+    }
     if picked {
         g.count_stat(crate::misc_stats::LOCKS_PICKED, 1.0);
         let x = xp(g, level);

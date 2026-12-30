@@ -180,6 +180,15 @@ pub struct SaveHook {
 pub struct SaveHooks(pub Vec<SaveHook>);
 
 /// Register a [`SaveHook`].
+#[derive(Resource, Default)]
+pub struct ResetHooks(pub Vec<fn(&mut World)>);
+
+/// Register a callback invoked during `save::reset_world`.
+pub fn add_reset_hook(app: &mut App, f: fn(&mut World)) {
+    app.init_resource::<ResetHooks>();
+    app.world_mut().resource_mut::<ResetHooks>().0.push(f);
+}
+
 pub fn add_save_hook(app: &mut App, h: SaveHook) {
     app.init_resource::<SaveHooks>();
     app.world_mut().resource_mut::<SaveHooks>().0.push(h);

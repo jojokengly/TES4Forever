@@ -1,0 +1,1650 @@
+{
+  "format": "fnv.schema/1",
+  "types": {
+    "LandQuadrant": {
+      "enum": "u8",
+      "values": {
+        "0": "Bottom Left",
+        "1": "Bottom Right",
+        "2": "Top Left",
+        "3": "Top Right"
+      }
+    },
+    "LandLayerHeader": {
+      "struct": [
+        {
+          "name": "texture",
+          "type": "formid"
+        },
+        {
+          "name": "quadrant",
+          "type": "LandQuadrant"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 1
+          }
+        },
+        {
+          "name": "layer",
+          "type": "i16"
+        }
+      ]
+    },
+    "LandAlphaCell": {
+      "struct": [
+        {
+          "name": "position",
+          "type": "u16"
+        },
+        {
+          "name": "unused",
+          "type": {
+            "array": "u8",
+            "count": 2
+          }
+        },
+        {
+          "name": "opacity",
+          "type": "f32"
+        }
+      ]
+    },
+    "RGB8": {
+      "struct": [
+        {
+          "name": "red",
+          "type": "u8"
+        },
+        {
+          "name": "green",
+          "type": "u8"
+        },
+        {
+          "name": "blue",
+          "type": "u8"
+        }
+      ]
+    },
+    "LandNormal": {
+      "struct": [
+        {
+          "name": "x",
+          "type": "u8"
+        },
+        {
+          "name": "y",
+          "type": "u8"
+        },
+        {
+          "name": "z",
+          "type": "u8"
+        }
+      ]
+    },
+    "WorldImpactMaterial": {
+      "enum": "u32",
+      "values": {
+        "0": "ConcSolid",
+        "1": "ConcBroken",
+        "2": "MetalSolid",
+        "3": "MetalHollow",
+        "4": "MetalSheet",
+        "5": "Wood",
+        "6": "Sand",
+        "7": "Dirt",
+        "8": "Grass",
+        "9": "Water"
+      }
+    },
+    "FootstepMaterials": {
+      "struct": [
+        {
+          "name": "conc_solid",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "conc_broken",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "metal_solid",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "metal_hollow",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "metal_sheet",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "wood",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "sand",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "dirt",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "grass",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        },
+        {
+          "name": "water",
+          "type": {
+            "array": "u8",
+            "count": 30
+          }
+        }
+      ]
+    }
+  },
+  "records": {
+    "CELL": {
+      "name": "Cell",
+      "confidence": "documented",
+      "subrecords": {
+        "DATA": {
+          "name": "Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Is Interior Cell",
+              "1": "Has water",
+              "2": "Can't Travel From Here",
+              "3": "No LOD Water",
+              "5": "Public place",
+              "6": "Hand changed",
+              "7": "Behave like exterior"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 CELL.DATA (35787 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XCLC": {
+          "name": "Grid",
+          "type": {
+            "struct": [
+              {
+                "name": "x",
+                "type": "i32"
+              },
+              {
+                "name": "y",
+                "type": "i32"
+              },
+              {
+                "name": "land_flags",
+                "type": {
+                  "flags": "u8",
+                  "bits": {
+                    "0": "Hide - Quad 1",
+                    "1": "Hide - Quad 2",
+                    "2": "Hide - Quad 3",
+                    "3": "Hide - Quad 4"
+                  }
+                },
+                "optional": true
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 3
+                },
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbCellGrid; SetOptionalFrom(2); land flag names from wbLandFlags (non-FO4 bits)"
+        },
+        "XCLL": {
+          "name": "Lighting",
+          "type": {
+            "struct": [
+              {
+                "name": "ambient_color",
+                "type": "ByteColor"
+              },
+              {
+                "name": "directional_color",
+                "type": "ByteColor"
+              },
+              {
+                "name": "fog_color",
+                "type": "ByteColor"
+              },
+              {
+                "name": "fog_near",
+                "type": "f32"
+              },
+              {
+                "name": "fog_far",
+                "type": "f32"
+              },
+              {
+                "name": "directional_rotation_xy",
+                "type": "i32"
+              },
+              {
+                "name": "directional_rotation_z",
+                "type": "i32"
+              },
+              {
+                "name": "directional_fade",
+                "type": "f32",
+                "optional": true
+              },
+              {
+                "name": "fog_clip_dist",
+                "type": "f32",
+                "optional": true
+              },
+              {
+                "name": "fog_power",
+                "type": "f32",
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 CELL.XCLL (1898 occurrences across official Oblivion plugins, 36 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "IMPF": {
+          "name": "Footstep Materials",
+          "type": "FootstepMaterials",
+          "confidence": "documented",
+          "note": "TES4 CELL.IMPF (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "LTMP": {
+          "name": "Light Template",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 CELL.LTMP (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "LNAM": {
+          "name": "Light Template Inherit Flags",
+          "type": {
+            "flags": "u32",
+            "bits": {
+              "0": "Ambient Color",
+              "1": "Directional Color",
+              "2": "Fog Color",
+              "3": "Fog Near",
+              "4": "Fog Far",
+              "5": "Directional Rotation",
+              "6": "Directional Fade",
+              "7": "Clip Distance",
+              "8": "Fog Power"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 CELL.LNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCLW": {
+          "name": "Water Height",
+          "type": "f32",
+          "confidence": "observed",
+          "note": "TES4 CELL.XCLW (765 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XNAM": {
+          "name": "Water Noise Texture",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 CELL.XNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCLR": {
+          "name": "Regions",
+          "type": {
+            "array": "formid"
+          },
+          "confidence": "observed",
+          "note": "TES4 CELL.XCLR (25823 occurrences across official Oblivion plugins, 4..=28 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XCIM": {
+          "name": "Image Space",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 CELL.XCIM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCET": {
+          "name": "Unused",
+          "type": {
+            "array": "u8",
+            "count": 1
+          },
+          "confidence": "documented",
+          "note": "TES4 CELL.XCET (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCCM": {
+          "name": "Climate",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 CELL.XCCM (57 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XCWT": {
+          "name": "Water",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 CELL.XCWT (178 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XCAS": {
+          "name": "Acoustic Space",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 CELL.XCAS (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCMT": {
+          "name": "Unused",
+          "type": {
+            "array": "u8",
+            "count": 1
+          },
+          "confidence": "observed",
+          "note": "TES4 CELL.XCMT (1972 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XCMO": {
+          "name": "Music Type",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 CELL.XCMO (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XGLB": {
+          "name": "Global",
+          "type": "formid",
+          "confidence": "observed"
+        }
+      }
+    },
+    "WRLD": {
+      "name": "Worldspace",
+      "confidence": "documented",
+      "subrecords": {
+        "WNAM": {
+          "name": "Parent World",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 WRLD.WNAM (35 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "PNAM": {
+          "name": "Parent Use Flags",
+          "type": {
+            "flags": "u16",
+            "bits": {
+              "0": "Use Land Data",
+              "1": "Use LOD Data",
+              "2": "Use Map Data",
+              "3": "Use Water Data",
+              "4": "Use Climate Data",
+              "5": "Use Image Space Data"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 WRLD.PNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "CNAM": {
+          "name": "Climate",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 WRLD.CNAM (28 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "NAM2": {
+          "name": "Water",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 WRLD.NAM2 (68 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "NAM3": {
+          "name": "LOD Water",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldLODData"
+        },
+        "NAM4": {
+          "name": "LOD Water Height",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldLODData"
+        },
+        "DNAM": {
+          "name": "Land Data",
+          "type": {
+            "struct": [
+              {
+                "name": "default_land_height",
+                "type": "f32"
+              },
+              {
+                "name": "default_water_height",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldLandData"
+        },
+        "MNAM": {
+          "name": "World Map Data",
+          "type": {
+            "struct": [
+              {
+                "name": "usable_x",
+                "type": "i32"
+              },
+              {
+                "name": "usable_y",
+                "type": "i32"
+              },
+              {
+                "name": "nw_cell_x",
+                "type": "i16"
+              },
+              {
+                "name": "nw_cell_y",
+                "type": "i16"
+              },
+              {
+                "name": "se_cell_x",
+                "type": "i16"
+              },
+              {
+                "name": "se_cell_y",
+                "type": "i16"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldMapData; camera data is TES5-only"
+        },
+        "ONAM": {
+          "name": "World Map Offset Data",
+          "type": {
+            "struct": [
+              {
+                "name": "world_map_scale",
+                "type": "f32"
+              },
+              {
+                "name": "cell_x_offset",
+                "type": "f32"
+              },
+              {
+                "name": "cell_y_offset",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 WRLD.ONAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "INAM": {
+          "name": "Image Space",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WRLD.INAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Small World",
+              "1": "Can't Fast Travel",
+              "4": "No LOD Water",
+              "5": "No LOD Noise",
+              "6": "Don't Allow NPC Fall Damage",
+              "7": "Needs Water Adjustment"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 WRLD.DATA (103 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "NAM0": {
+          "name": "Worldspace Bounds Min",
+          "type": {
+            "struct": [
+              {
+                "name": "x",
+                "type": "f32"
+              },
+              {
+                "name": "y",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldObjectBounds"
+        },
+        "NAM9": {
+          "name": "Worldspace Bounds Max",
+          "type": {
+            "struct": [
+              {
+                "name": "x",
+                "type": "f32"
+              },
+              {
+                "name": "y",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldObjectBounds"
+        },
+        "ZNAM": {
+          "name": "Music",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 WRLD.ZNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "NNAM": {
+          "name": "Canopy Shadow",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 WRLD.NNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XNAM": {
+          "name": "Water Noise Texture",
+          "type": "zstring",
+          "confidence": "documented",
+          "note": "TES4 WRLD.XNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "IMPS": {
+          "name": "Impact Swap Data",
+          "type": {
+            "struct": [
+              {
+                "name": "material_type",
+                "type": "WorldImpactMaterial"
+              },
+              {
+                "name": "original_data",
+                "type": "formid"
+              },
+              {
+                "name": "new_data",
+                "type": "formid"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldSwapsImpactData"
+        },
+        "IMPF": {
+          "name": "Footstep Materials",
+          "type": "FootstepMaterials",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldSwapsImpactData; 10 fixed-length 30-byte strings; raw bytes in schema v1"
+        },
+        "OFST": {
+          "name": "Offsets",
+          "type": {
+            "array": "u32"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbWorldOffsetData; rows of u32 cell offsets, flattened (row width is derived from bounds)"
+        },
+        "SNAM": {
+          "name": "Sound/Music",
+          "type": "u32",
+          "confidence": "observed"
+        }
+      }
+    },
+    "LAND": {
+      "name": "Landscape",
+      "confidence": "documented",
+      "subrecords": {
+        "DATA": {
+          "name": "Flags",
+          "type": {
+            "flags": "u32",
+            "bits": {
+              "0": "Has Vertex Normals/Height Map",
+              "1": "Has Vertex Colours",
+              "2": "Has Layers",
+              "3": "Unknown 4",
+              "4": "Auto-Calc Normals",
+              "10": "Ignored"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 LAND.DATA (31927 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "VNML": {
+          "name": "Vertex Normals",
+          "type": {
+            "array": {
+              "array": "LandNormal",
+              "count": 33
+            },
+            "count": 33
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandNormals"
+        },
+        "VHGT": {
+          "name": "Vertex Height Map",
+          "type": {
+            "struct": [
+              {
+                "name": "offset",
+                "type": "f32"
+              },
+              {
+                "name": "height_data",
+                "type": {
+                  "array": {
+                    "array": "i8",
+                    "count": 33
+                  },
+                  "count": 33
+                }
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 3
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandHeights"
+        },
+        "VCLR": {
+          "name": "Vertex Colors",
+          "type": {
+            "array": {
+              "array": "RGB8",
+              "count": 33
+            },
+            "count": 33
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandColors"
+        },
+        "BTXT": {
+          "name": "Base Layer",
+          "type": "LandLayerHeader",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandLayers"
+        },
+        "ATXT": {
+          "name": "Alpha Layer Header",
+          "type": "LandLayerHeader",
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandLayers"
+        },
+        "VTXT": {
+          "name": "Alpha Layer Data",
+          "type": {
+            "array": "LandAlphaCell"
+          },
+          "confidence": "documented",
+          "note": "xEdit wbDefinitionsCommon.pas wbLandLayers"
+        },
+        "VTEX": {
+          "name": "Vertex Textures",
+          "type": {
+            "array": "formid",
+            "count": 64
+          },
+          "confidence": "observed"
+        }
+      }
+    },
+    "LTEX": {
+      "name": "Landscape Texture",
+      "confidence": "documented",
+      "subrecords": {
+        "ICON": {
+          "name": "Texture",
+          "type": "zstring",
+          "confidence": "observed",
+          "note": "TES4 LTEX texture path relative to textures\\landscape\\ (229/229 in Oblivion.esm)"
+        },
+        "HNAM": {
+          "name": "Havok Data",
+          "type": {
+            "struct": [
+              {
+                "name": "material_type",
+                "type": {
+                  "enum": "u8",
+                  "values": {
+                    "0": "STONE",
+                    "1": "CLOTH",
+                    "2": "DIRT",
+                    "3": "GLASS",
+                    "4": "GRASS",
+                    "5": "METAL",
+                    "6": "ORGANIC",
+                    "7": "SKIN",
+                    "8": "WATER",
+                    "9": "WOOD",
+                    "10": "HEAVY STONE",
+                    "11": "HEAVY METAL",
+                    "12": "HEAVY WOOD",
+                    "13": "CHAIN",
+                    "14": "SNOW"
+                  }
+                }
+              },
+              {
+                "name": "friction",
+                "type": "u8"
+              },
+              {
+                "name": "restitution",
+                "type": "u8"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 LTEX Havok data (3 bytes: material_type, friction, restitution; 218/229 in Oblivion.esm)"
+        },
+        "SNAM": {
+          "name": "Texture Specular Exponent",
+          "type": "u8",
+          "confidence": "observed",
+          "note": "TES4 LTEX texture specular exponent (1 byte; 218/229 in Oblivion.esm)"
+        },
+        "GNAM": {
+          "name": "Grass",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 LTEX potential grass FormID (166/229 in Oblivion.esm)"
+        }
+      }
+    },
+    "ACHR": {
+      "name": "Placed NPC",
+      "confidence": "documented",
+      "subrecords": {
+        "NAME": {
+          "name": "Base",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 ACHR.NAME (2344 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "INAM": {
+          "name": "Patrol Idle",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 ACHR.INAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "TNAM": {
+          "name": "Patrol Topic",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 ACHR.TNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Position/Rotation",
+          "type": "PosRot",
+          "confidence": "observed",
+          "note": "TES4 ACHR.DATA (2344 occurrences across official Oblivion plugins, 24 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XHRS": {
+          "name": "Horse",
+          "type": "formid",
+          "confidence": "observed"
+        },
+        "XPCI": {
+          "name": "Unknown XPCI",
+          "type": "formid",
+          "confidence": "observed"
+        }
+      }
+    },
+    "ACRE": {
+      "name": "Placed Creature",
+      "confidence": "documented",
+      "subrecords": {
+        "NAME": {
+          "name": "Base",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 ACRE.NAME (1585 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "INAM": {
+          "name": "Patrol Idle",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 ACRE.INAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "TNAM": {
+          "name": "Patrol Topic",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 ACRE.TNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Position/Rotation",
+          "type": "PosRot",
+          "confidence": "observed",
+          "note": "TES4 ACRE.DATA (1585 occurrences across official Oblivion plugins, 24 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        }
+      }
+    },
+    "REFR": {
+      "name": "Placed Object",
+      "confidence": "documented",
+      "header_flags": {
+        "bits": {
+          "6": "Hidden From Local Map",
+          "10": "Persistent",
+          "11": "Initially Disabled"
+        },
+        "confidence": "documented",
+        "note": "TES4 REFR header metadata (inherited from base schema; re-verify flag bits against TES4 if changing)"
+      },
+      "subrecords": {
+        "RCLR": {
+          "name": "Unused",
+          "type": "bytes",
+          "confidence": "documented",
+          "note": "TES4 REFR.RCLR (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "NAME": {
+          "name": "Base",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 REFR.NAME (1043537 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XPRM": {
+          "name": "Primitive",
+          "type": {
+            "struct": [
+              {
+                "name": "bounds",
+                "type": "Vec3f"
+              },
+              {
+                "name": "color",
+                "type": "FloatRGBA"
+              },
+              {
+                "name": "type",
+                "type": {
+                  "enum": "u32",
+                  "values": {
+                    "0": "None",
+                    "1": "Box",
+                    "2": "Sphere",
+                    "3": "Portal Box"
+                  }
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XPRM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XTRI": {
+          "name": "Collision Layer",
+          "type": {
+            "enum": "u32",
+            "values": {
+              "0": "Unidentified",
+              "1": "Static",
+              "2": "AnimStatic",
+              "3": "Transparent",
+              "4": "Clutter",
+              "5": "Weapon",
+              "6": "Projectile",
+              "7": "Spell",
+              "8": "Biped",
+              "9": "Trees",
+              "10": "Props",
+              "11": "Water",
+              "12": "Trigger",
+              "13": "Terrain",
+              "14": "Trap",
+              "15": "Non Collidable",
+              "16": "Cloud Trap",
+              "17": "Ground",
+              "18": "Portal",
+              "19": "Debris Small",
+              "20": "Debris Large",
+              "21": "Acoustic Space",
+              "22": "Actor Zone",
+              "23": "Projectile Zone",
+              "24": "Gas Trap",
+              "25": "Shell Casing",
+              "26": "Transparent Small",
+              "27": "Invisible Wall",
+              "28": "Transparent Small Anim",
+              "29": "Dead Bip",
+              "30": "Char Controller",
+              "31": "Avoid Box",
+              "32": "Collision Box",
+              "33": "Camera Sphere",
+              "34": "Door Detection",
+              "35": "Camera Pick",
+              "36": "Item Pick",
+              "37": "Line Of Sight",
+              "38": "Path Pick",
+              "39": "Custom Pick 1",
+              "40": "Custom Pick 2",
+              "41": "Spell Explosion",
+              "42": "Dropping Pick"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XTRI (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XMBP": {
+          "name": "MultiBound Primitive Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "TES4 REFR.XMBP (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XMBO": {
+          "name": "Bound Half Extents",
+          "type": "Vec3f",
+          "confidence": "documented",
+          "note": "TES4 REFR.XMBO (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XTEL": {
+          "name": "Teleport Destination",
+          "type": {
+            "struct": [
+              {
+                "name": "door",
+                "type": "formid"
+              },
+              {
+                "name": "pos_rot",
+                "type": "PosRot"
+              }
+            ]
+          },
+          "confidence": "observed"
+        },
+        "XMRK": {
+          "name": "Map Marker Data",
+          "type": "Empty",
+          "confidence": "observed",
+          "note": "TES4 REFR.XMRK (527 occurrences across official Oblivion plugins, 0 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "FNAM": {
+          "name": "Map Marker Flags",
+          "type": {
+            "flags": "u8",
+            "bits": {
+              "0": "Visible",
+              "1": "Can Travel To",
+              "2": "\"Show All\" Hidden"
+            }
+          },
+          "confidence": "observed",
+          "note": "TES4 REFR.FNAM (527 occurrences across official Oblivion plugins, 1 byte; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "WMI1": {
+          "name": "Map Marker Reputation",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.WMI1 (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "MMRK": {
+          "name": "Audio Marker",
+          "type": "Empty",
+          "confidence": "documented",
+          "note": "TES4 REFR.MMRK (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "CNAM": {
+          "name": "Audio Location",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.CNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "BNAM": {
+          "name": "Audio Flags",
+          "type": {
+            "flags": "u32",
+            "bits": {
+              "0": "Use Controller Values"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.BNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "MNAM": {
+          "name": "Layer 2 Trigger %",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "TES4 REFR.MNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "NNAM": {
+          "name": "Layer 3 Trigger %",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "TES4 REFR.NNAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XSRF": {
+          "name": "Special Rendering Flags",
+          "type": {
+            "flags": "u32",
+            "bits": {
+              "1": "Imposter",
+              "2": "Use Full Shader in LOD"
+            }
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XSRF (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XSRD": {
+          "name": "Special Rendering Data",
+          "type": {
+            "array": "u8",
+            "count": 4
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XSRD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XTRG": {
+          "name": "Target",
+          "type": "formid",
+          "confidence": "observed",
+          "note": "TES4 REFR.XTRG (99 occurrences across official Oblivion plugins, 4 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "INAM": {
+          "name": "Patrol Idle",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.INAM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "TNAM": {
+          "name": "Map Marker Type / Patrol Topic",
+          "type": {
+            "union": [
+              {
+                "size": 2,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "marker_type",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": "u8"
+                    }
+                  ]
+                }
+              },
+              {
+                "size": 4,
+                "type": "formid"
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 REFR.TNAM (527 occurrences across official Oblivion plugins, 2 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XRDO": {
+          "name": "Radio Data",
+          "type": {
+            "struct": [
+              {
+                "name": "range_radius",
+                "type": "f32"
+              },
+              {
+                "name": "broadcast_range_type",
+                "type": {
+                  "enum": "u32",
+                  "values": {
+                    "0": "Radius",
+                    "1": "Everywhere",
+                    "2": "Worldspace and Linked Interiors",
+                    "3": "Linked Interiors",
+                    "4": "Current Cell Only"
+                  }
+                }
+              },
+              {
+                "name": "static_percentage",
+                "type": "f32"
+              },
+              {
+                "name": "position_reference",
+                "type": "formid"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XRDO (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XLOC": {
+          "name": "Lock Data",
+          "type": {
+            "union": [
+              {
+                "size": 12,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "level",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    },
+                    {
+                      "name": "key",
+                      "type": "formid"
+                    },
+                    {
+                      "name": "flags",
+                      "type": {
+                        "flags": "u8",
+                        "bits": {
+                          "2": "Leveled Lock"
+                        }
+                      }
+                    },
+                    {
+                      "name": "unused2",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "size": 16,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "level",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    },
+                    {
+                      "name": "key",
+                      "type": "formid"
+                    },
+                    {
+                      "name": "flags",
+                      "type": {
+                        "flags": "u8",
+                        "bits": {
+                          "2": "Leveled Lock"
+                        }
+                      }
+                    },
+                    {
+                      "name": "unused2",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    },
+                    {
+                      "name": "unknown",
+                      "type": {
+                        "array": "u8",
+                        "count": 4
+                      }
+                    }
+                  ]
+                }
+              },
+              {
+                "size": 20,
+                "type": {
+                  "struct": [
+                    {
+                      "name": "level",
+                      "type": "u8"
+                    },
+                    {
+                      "name": "unused",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    },
+                    {
+                      "name": "key",
+                      "type": "formid"
+                    },
+                    {
+                      "name": "flags",
+                      "type": {
+                        "flags": "u8",
+                        "bits": {
+                          "2": "Leveled Lock"
+                        }
+                      }
+                    },
+                    {
+                      "name": "unused2",
+                      "type": {
+                        "array": "u8",
+                        "count": 3
+                      }
+                    },
+                    {
+                      "name": "unknown",
+                      "type": {
+                        "array": "u8",
+                        "count": 8
+                      }
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          "confidence": "observed",
+          "note": "TES4 REFR XLOC: 12-byte standard lock or 16-byte legacy lock with 4 trailing bytes."
+        },
+        "XRAD": {
+          "name": "Radiation",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "TES4 REFR.XRAD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XCHG": {
+          "name": "Charge",
+          "type": "f32",
+          "confidence": "documented",
+          "note": "TES4 REFR.XCHG (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XAMT": {
+          "name": "Ammo Type",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.XAMT (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XAMC": {
+          "name": "Ammo Count",
+          "type": "i32",
+          "confidence": "documented",
+          "note": "TES4 REFR.XAMC (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XLTW": {
+          "name": "Lit Water",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.XLTW (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "ONAM": {
+          "name": "Open by Default",
+          "type": "Empty",
+          "confidence": "observed",
+          "note": "TES4 REFR.ONAM (111 occurrences across official Oblivion plugins, 0 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XNDP": {
+          "name": "Navmesh Door Link",
+          "type": {
+            "struct": [
+              {
+                "name": "navmesh",
+                "type": "formid"
+              },
+              {
+                "name": "triangle",
+                "type": "i16"
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 2
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XNDP (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XPOD": {
+          "name": "Portal Data (Rooms)",
+          "type": {
+            "array": "formid",
+            "count": 2
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XPOD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XPTL": {
+          "name": "Portal Data",
+          "type": "SizePosRot",
+          "confidence": "documented",
+          "note": "TES4 REFR.XPTL (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XSED": {
+          "name": "SpeedTree Seed",
+          "type": {
+            "union": [
+              {
+                "size": 1,
+                "type": "u8"
+              },
+              {
+                "size": 4,
+                "type": "u32"
+              }
+            ]
+          },
+          "confidence": "observed"
+        },
+        "XRMR": {
+          "name": "Room Data Header",
+          "type": {
+            "struct": [
+              {
+                "name": "linked_rooms_count",
+                "type": "u16"
+              },
+              {
+                "name": "unknown",
+                "type": {
+                  "array": "u8",
+                  "count": 2
+                }
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XRMR (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XLRM": {
+          "name": "Linked Room",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "TES4 REFR.XLRM (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XOCP": {
+          "name": "Occlusion Plane Data",
+          "type": "SizePosRot",
+          "confidence": "documented",
+          "note": "TES4 REFR.XOCP (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "XORD": {
+          "name": "Linked Occlusion Planes",
+          "type": {
+            "struct": [
+              {
+                "name": "right",
+                "type": "formid"
+              },
+              {
+                "name": "left",
+                "type": "formid"
+              },
+              {
+                "name": "bottom",
+                "type": "formid"
+              },
+              {
+                "name": "top",
+                "type": "formid"
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "TES4 REFR.XORD (0 occurrences in official Oblivion plugins; inherited from base schema, re-verify against TES4 if changing)"
+        },
+        "DATA": {
+          "name": "Position/Rotation",
+          "type": "PosRot",
+          "confidence": "observed",
+          "note": "TES4 REFR.DATA (1043537 occurrences across official Oblivion plugins, 24 bytes; layout inherited from shared Gamebryo schema and size-matched)"
+        },
+        "XGLB": {
+          "name": "Global",
+          "type": "formid",
+          "confidence": "observed"
+        },
+        "XPCI": {
+          "name": "Unknown XPCI",
+          "type": "formid",
+          "confidence": "observed"
+        },
+        "XRTM": {
+          "name": "Teleport Marker",
+          "type": "formid",
+          "confidence": "observed"
+        }
+      }
+    },
+    "PGRE": {
+      "name": "Placed Grenade",
+      "confidence": "documented",
+      "subrecords": {
+        "NAME": {
+          "name": "Base",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of PGRE across official Oblivion plugins; retained from shared base schema)"
+        },
+        "INAM": {
+          "name": "Patrol Idle",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of PGRE across official Oblivion plugins; retained from shared base schema)"
+        },
+        "TNAM": {
+          "name": "Patrol Topic",
+          "type": "formid",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of PGRE across official Oblivion plugins; retained from shared base schema)"
+        },
+        "DATA": {
+          "name": "Position/Rotation",
+          "type": "PosRot",
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of PGRE across official Oblivion plugins; retained from shared base schema)"
+        }
+      }
+    },
+    "ECZN": {
+      "name": "Encounter Zone",
+      "confidence": "documented",
+      "subrecords": {
+        "DATA": {
+          "name": "Data",
+          "type": {
+            "struct": [
+              {
+                "name": "owner",
+                "type": "formid"
+              },
+              {
+                "name": "rank",
+                "type": "i8"
+              },
+              {
+                "name": "minimum_level",
+                "type": "i8"
+              },
+              {
+                "name": "flags",
+                "type": {
+                  "flags": "u8",
+                  "bits": {
+                    "0": "Never Resets",
+                    "1": "Match PC Below Minimum Level"
+                  }
+                }
+              },
+              {
+                "name": "unused",
+                "type": {
+                  "array": "u8",
+                  "count": 1
+                },
+                "optional": true
+              }
+            ]
+          },
+          "confidence": "documented",
+          "note": "Unused in TES4 Oblivion (0 occurrences of ECZN across official Oblivion plugins; retained from shared base schema)"
+        }
+      }
+    },
+    "PGRD": {
+      "name": "Path Grid",
+      "confidence": "observed",
+      "subrecords": {
+        "DATA": {
+          "name": "Point Count",
+          "type": "u16",
+          "confidence": "observed"
+        },
+        "PGRP": {
+          "name": "Points",
+          "type": {
+            "array": {
+              "struct": [
+                {
+                  "name": "x",
+                  "type": "f32"
+                },
+                {
+                  "name": "y",
+                  "type": "f32"
+                },
+                {
+                  "name": "z",
+                  "type": "f32"
+                },
+                {
+                  "name": "connections",
+                  "type": "u8"
+                },
+                {
+                  "name": "unused",
+                  "type": {
+                    "array": "u8",
+                    "count": 3
+                  }
+                }
+              ]
+            }
+          },
+          "confidence": "observed"
+        },
+        "PGAG": {
+          "name": "Point Flags",
+          "type": "bytes",
+          "confidence": "observed"
+        },
+        "PGRR": {
+          "name": "Connections",
+          "type": "bytes",
+          "confidence": "observed"
+        },
+        "PGRI": {
+          "name": "Inter-Cell Connections",
+          "type": "bytes",
+          "confidence": "observed"
+        },
+        "PGRL": {
+          "name": "Reference Links",
+          "type": "bytes",
+          "confidence": "observed"
+        }
+      }
+    },
+    "ROAD": {
+      "name": "Road",
+      "confidence": "observed",
+      "subrecords": {
+        "PGRP": {
+          "name": "Points",
+          "type": "bytes",
+          "confidence": "observed"
+        },
+        "PGRR": {
+          "name": "Connections",
+          "type": "bytes",
+          "confidence": "observed"
+        }
+      }
+    },
+    "SBSP": {
+      "name": "Subspace",
+      "confidence": "observed",
+      "subrecords": {
+        "DNAM": {
+          "name": "Dimensions",
+          "type": {
+            "struct": [
+              {
+                "name": "x",
+                "type": "f32"
+              },
+              {
+                "name": "y",
+                "type": "f32"
+              },
+              {
+                "name": "z",
+                "type": "f32"
+              }
+            ]
+          },
+          "confidence": "observed"
+        }
+      }
+    }
+  }
+}

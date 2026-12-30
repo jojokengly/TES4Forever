@@ -254,24 +254,35 @@ impl BaseObject {
     }
 }
 
-/// OBND as (min, max) corners from a record's fields.
-fn object_bounds(f: &Fields) -> Option<([f32; 3], [f32; 3])> {
+/// OBND as (min, max) corners from a record's fields, falling back to TES4 4-byte `f32 MODB`
+/// bounding sphere radius (`([-r,-r,-r], [r,r,r])`) when `OBND` is absent and the load
+/// order is Oblivion's (New Vegas's MODB is not read as a radius, TES4Forever #14).
+fn object_bounds(f: &Fields, lo: &LoadOrder) -> Option<([f32; 3], [f32; 3])> {
     let corner = |v: &serde_json::Value, k: &str| -> Option<[f32; 3]> {
         let c = v.get(k)?;
         Some([num(c, "x")? as f32, num(c, "y")? as f32, num(c, "z")? as f32])
     };
-    f.get(b"OBND").and_then(|b| Some((corner(&b, "min")?, corner(&b, "max")?)))
+    if let Some(b) = f.get(b"OBND").and_then(|b| Some((corner(&b, "min")?, corner(&b, "max")?))) {
+        return Some(b);
+    }
+    if !lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+        return None;
+    }
+    let modb = f.subs.iter().find(|s| &s.sig == b"MODB").filter(|s| s.data.len() >= 4)?;
+    let r = f32::from_le_bytes([modb.data[0], modb.data[1], modb.data[2], modb.data[3]]);
+    (r.is_finite() && r > 0.0).then_some(([-r, -r, -r], [r, r, r]))
 }
 
 pub fn base_object(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<BaseObject> {
     let (pi, r) = winner(lo, fid)?;
     let f = Fields::new(r, pi, schema).ok()?;
-    let world_sub = world_model_sub(&r.header.sig).filter(|s| f.string(s).as_deref().and_then(archive_path).is_some());
+    let clothing = &r.header.sig == b"CLOT" && lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4);
+    let world_sub = oblivion_placed::model_sub(&r.header.sig, clothing).filter(|s| f.string(s).as_deref().and_then(archive_path).is_some());
     let world_model = world_sub.and_then(|s| f.string(s));
     let world_alt_textures = crate::alt_textures::alt_textures(lo, schema, &f, world_sub.unwrap_or(b"MODL"));
     let general_flags = f.get(b"BMDT").and_then(|b| b.get("general_flags").and_then(|g| crate::fields::num(g, "value"))).map(|v| v as u64);
-    let worn_only = worn_only(&r.header.sig, world_model.is_some(), general_flags);
-    let bounds = object_bounds(&f);
+    let worn_only = (clothing && world_model.is_none()) || worn_only(&r.header.sig, world_model.is_some(), general_flags);
+    let bounds = object_bounds(&f, lo);
     Some(BaseObject { form_id: fid, sig: r.header.sig, edid: f.string(b"EDID"), model: f.string(b"MODL"), world_model, world_alt_textures, worn_only, flags: r.header.flags, bounds })
 }
 
@@ -304,6 +315,13 @@ pub struct TreeRecord {
     /// CNAM leaf and branch dimming [documented: xEdit field names; meaning
     /// speedtree.md §6, hypothesis].
     pub leaf_dimming: Option<f32>,
+    /// Optional TREE controls. Missing differs from an explicit zero.
+    pub leaf_curvature: Option<f32>,
+    pub min_leaf_angle: Option<f32>,
+    pub max_leaf_angle: Option<f32>,
+    pub shadow_radius: Option<i32>,
+    /// The winning record's SNAM, in authored order (including repeats).
+    pub seeds: Vec<u32>,
     pub branch_dimming: Option<f32>,
     /// CNAM rock and rustle speeds [documented: xEdit field names; use: tree.rs, by eye].
     pub rock_speed: Option<f32>,
@@ -320,13 +338,25 @@ pub fn tree_record(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<TreeReco
     let bnam = f.get(b"BNAM").and_then(|b| Some(num(&b, "width")?.max(num(&b, "height")?) as f32)).filter(|&s| s > 0.0);
     let cnam = f.get(b"CNAM");
     let dim = |k: &str| cnam.as_ref().and_then(|c| num(c, k)).map(|v| v as f32);
-    Some(TreeRecord { model, leaf_texture, size: bnam.or(obnd), leaf_dimming: dim("leaf_dimming"), branch_dimming: dim("branch_dimming"),
-        rock_speed: dim("rock_speed"), rustle_speed: dim("rustle_speed") })
+    let seeds = f.get(b"SNAM")
+        .and_then(|v| v.as_array()?.iter().map(|n| u32::try_from(n.as_u64()?).ok()).collect())
+        .unwrap_or_default();
+    Some(TreeRecord {
+        model, leaf_texture, size: bnam.or(obnd), seeds,
+        leaf_curvature: dim("leaf_curvature"),
+        min_leaf_angle: dim("min_leaf_angle"),
+        max_leaf_angle: dim("max_leaf_angle"),
+        shadow_radius: cnam.as_ref().and_then(|c| i32::try_from(c.get("shadow_radius")?.as_i64()?).ok()),
+        leaf_dimming: dim("leaf_dimming"), branch_dimming: dim("branch_dimming"),
+        rock_speed: dim("rock_speed"), rustle_speed: dim("rustle_speed"),
+    })
 }
 
 /// DOOR FNAM flag bits [documented: xEdit wbDefinitionsFNV.pas DOOR; schemas/fnv
 /// objects.json numbers them from bit 0].
 pub mod door_flags {
+    /// TES4 Oblivion DOOR FNAM bit 0 (`Oblivion Gate`).
+    pub const OBLIVION_GATE: u8 = 0x01;
     pub const AUTOMATIC: u8 = 0x02;
     pub const HIDDEN: u8 = 0x04;
     pub const MINIMAL_USE: u8 = 0x08;
@@ -356,7 +386,7 @@ pub fn door_record(lo: &LoadOrder, schema: &Schema, fid: u32) -> Option<DoorReco
     let model = f.string(b"MODL").as_deref().and_then(archive_path);
     let sound = |s: &[u8; 4]| f.formid(s, lo).filter(|&v| v != 0);
     let flags = f.get(b"FNAM").and_then(|v| num(&v, "value")).map_or(0, |v| v as u8);
-    let bounds = object_bounds(&f);
+    let bounds = object_bounds(&f, lo);
     Some(DoorRecord { model, open_sound: sound(b"SNAM"), close_sound: sound(b"ANAM"), loop_sound: sound(b"BNAM"), flags, bounds })
 }
 
@@ -438,3 +468,6 @@ mod tests {
         assert_eq!((world_model_sub(b"ARMO"), world_model_sub(b"WEAP"), world_model_sub(b"MISC")), (Some(b"MOD2"), Some(b"MOD4"), None));
     }
 }
+
+#[path = "oblivion_placed.rs"]
+pub mod oblivion_placed;

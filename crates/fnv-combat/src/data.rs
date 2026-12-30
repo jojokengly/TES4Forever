@@ -1327,6 +1327,19 @@ fn weapon(cx: &mut Ctx, d: &[Decoded]) -> WeaponStats {
             mods.push(WeaponMod { slot, item, effect, value_a, value_b });
         }
     }
+    let tes4_type = if dn.is_none() {
+        label(data.and_then(|v| v.get("type")))
+    } else {
+        None
+    };
+    let (tes4_anim, tes4_skill, tes4_bow) = match tes4_type.as_deref() {
+        Some("Blade One Hand") => (Some("Melee (1 Hand)"), Some("Blade"), false),
+        Some("Blade Two Hand") => (Some("Melee (2 Hand)"), Some("Blade"), false),
+        Some("Blunt One Hand") => (Some("Melee (1 Hand)"), Some("Blunt"), false),
+        Some("Blunt Two Hand") | Some("Staff") => (Some("Melee (2 Hand)"), Some("Blunt"), false),
+        Some("Bow") => (Some("Rifle - Ballistic (2 Hand)"), Some("Marksman"), true),
+        _ => (None, None, false),
+    };
     WeaponStats {
         edid: first(d, b"EDID").and_then(text),
         name: first(d, b"FULL").and_then(text),
@@ -1334,23 +1347,24 @@ fn weapon(cx: &mut Ctx, d: &[Decoded]) -> WeaponStats {
         health: data.and_then(|v| int(v, "health")).unwrap_or(0) as i32,
         weight: f(data, "weight"),
         base_damage: data.and_then(|v| int(v, "base_damage")).unwrap_or(0) as i32,
-        clip_size: u(data, "clip_size"),
-        anim_type: label(dn.and_then(|v| v.get("animation_type"))),
+        clip_size: if tes4_bow { u(data, "clip_size").max(1) } else { u(data, "clip_size") },
+        anim_type: label(dn.and_then(|v| v.get("animation_type")))
+            .or_else(|| tes4_anim.map(str::to_string)),
         anim_mult: f(dn, "animation_multiplier"),
         attack_mult: f(dn, "animation_attack_multiplier"),
-        reach: f(dn, "reach"),
+        reach: if tes4_type.is_some() { f(data, "reach").max(0.5) } else { f(dn, "reach") },
         automatic: flags1.is_some_and(|x| has_flag(x, "Is Automatic")),
         flags,
-        ammo_use: u(dn, "ammo_use"),
+        ammo_use: if tes4_bow { u(dn, "ammo_use").max(1) } else { u(dn, "ammo_use") },
         min_spread: f(dn, "min_spread"),
         spread: f(dn, "spread"),
         sight_fov: f(dn, "sight_fov"),
         projectile: cx.field("DNAM projectile", dn, "projectile"),
-        projectile_count: u(dn, "projectile_count"),
+        projectile_count: if tes4_bow { u(dn, "projectile_count").max(1) } else { u(dn, "projectile_count") },
         min_range: f(dn, "min_range"),
         max_range: f(dn, "max_range"),
         on_hit: label(dn.and_then(|v| v.get("on_hit"))),
-        fire_rate: f(dn, "fire_rate"),
+        fire_rate: if tes4_type.is_some() { f(data, "speed").max(0.5) } else { f(dn, "fire_rate") },
         reload_time: f(dn, "reload_time"),
         jam_time: f(dn, "jam_time"),
         rumble: Some((f(dn, "rumble_left_motor_strength"), f(dn, "rumble_right_motor_strength"), f(dn, "rumble_duration"))).filter(|r| r.0 > 0.0 || r.1 > 0.0 || r.2 > 0.0),
@@ -1358,7 +1372,8 @@ fn weapon(cx: &mut Ctx, d: &[Decoded]) -> WeaponStats {
         action_points: f2("Override - Action Points").then(|| f(dn, "override_action_points")),
         damage_to_weapon_mult: f2("Override - Damage to Weapon Mult").then(|| f(dn, "override_damage_to_weapon_mult")),
         aim_arc: f(dn, "aim_arc"),
-        skill: label(dn.and_then(|v| v.get("skill"))),
+        skill: label(dn.and_then(|v| v.get("skill")))
+            .or_else(|| tes4_skill.map(str::to_string)),
         resist: label(dn.and_then(|v| v.get("resist_type"))),
         limb_dmg_mult: f(dn, "limb_dmg_mult"),
         sight_usage: f(dn, "sight_usage"),

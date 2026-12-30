@@ -325,17 +325,37 @@ impl<'a> Game<'a> {
     /// and he does not smoke; idles.md §5]. An idle with a condition that could not be
     /// read is not allowed [design: what cannot be judged is not chosen].
     pub fn idle_allowed(&mut self, actor: FormId, idle: FormId) -> bool {
-        self.idle_allowed_with(actor, None, idle)
+        self.idle_request_scope("idle_allowed", |g| g.idle_candidate(actor, idle))
+    }
+
+    fn idle_candidate(&mut self, actor: FormId, idle: FormId) -> bool {
+        // Use the same scoped walk as GetUsedItemActivate. The recent
+        // activation window alone would also bind an unrelated fidget.
+        let target = if self.activate_walk == Some(actor) && self.is_oblivion() {
+            self.activating(actor)
+        } else {
+            None
+        };
+        self.idle_allowed_with(actor, target, idle)
     }
 
     /// As [`Game::idle_allowed`], with `target` as the conditions' target (Run On
     /// Target): the one the actor talks with, for the talking gestures.
     fn idle_allowed_with(&mut self, actor: FormId, target: Option<FormId>, idle: FormId) -> bool {
         match self.idle_def(idle).map(|d| d.conditions.as_deref()) {
+            Some(Some([])) => true,
             Some(Some(c)) => {
                 // A list a script changed (One111's SetConditionFormOne…, `crate::nvse_one111`).
                 let c = self.condition_list(crate::ext_state::nvse_one111::ListKey::One(idle), c);
-                c.is_empty() || self.conditions_pass(&c, Some(actor), target, &format!("IDLE {idle}"))
+                if c.is_empty() {
+                    true
+                } else if self.idle_trace.is_some() {
+                    self.traced_idle_pass(&c, actor, target, idle)
+                } else if target.is_none() {
+                    self.optional_target_conditions_pass(&c, actor, &format!("IDLE {idle}"))
+                } else {
+                    self.conditions_pass(&c, Some(actor), target, &format!("IDLE {idle}"))
+                }
             }
             _ => false,
         }
@@ -454,6 +474,10 @@ impl<'a> Game<'a> {
     /// talking gestures do, so they do not move the scripts' random numbers [engineering
     /// choice, #2026]. The other kinds still draw from the scripts' generator.
     pub fn fidget(&mut self, actor: FormId, folder: &str, kind: FidgetKind, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
+        self.idle_request_scope("fidget", |g| g.fidget_inner(actor, folder, kind, held_back))
+    }
+
+    fn fidget_inner(&mut self, actor: FormId, folder: &str, kind: FidgetKind, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
         if kind != FidgetKind::WeaponAway {
             return self.fidget_walk(actor, folder, kind, held_back);
         }
@@ -486,7 +510,7 @@ impl<'a> Game<'a> {
         let roots: Vec<FormId> = data.idle_children.get(&None).into_iter().flatten().copied().filter(|r| own(r) && data.idle_children.contains_key(&Some(*r))).collect();
         if actor != FormId::PLAYER_REF || kind == FidgetKind::OnFurniture {
             for root in roots {
-                if !self.idle_allowed(actor, root) {
+                if !self.idle_candidate(actor, root) {
                     continue;
                 }
                 match self.walk_from(actor, root, Some(kind), kind.gates(data, root), held_back) {
@@ -508,7 +532,7 @@ impl<'a> Game<'a> {
             }
         }
         for s in starts {
-            if !self.idle_allowed(actor, s) {
+            if !self.idle_candidate(actor, s) {
                 continue;
             }
             match self.walk_from(actor, s, Some(kind), true, held_back) {
@@ -530,6 +554,10 @@ impl<'a> Game<'a> {
     /// original's idle manager plays such a root by its conditions, as the roots of
     /// the fidget branches]. `folder` and `held_back` as for [`Game::fidget`].
     pub fn flee_idle(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
+        self.idle_request_scope("flee_idle", |g| g.flee_idle_inner(actor, folder, held_back))
+    }
+
+    fn flee_idle_inner(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
         let data = self.data;
         let folder = folder.to_ascii_lowercase();
         let roots: Vec<FormId> = data
@@ -547,7 +575,7 @@ impl<'a> Game<'a> {
                 })
             })
             .collect();
-        roots.into_iter().find(|r| !held_back(*r) && self.idle_allowed(actor, *r))
+        roots.into_iter().find(|r| !held_back(*r) && self.idle_candidate(actor, *r))
     }
 
     /// The panic idle of `actor`, with a live explosive in its pocket, from the idle tree,
@@ -561,6 +589,10 @@ impl<'a> Game<'a> {
     /// has one, so a creature plays none and only stands; hypothesis: the original's idle
     /// manager plays it by its conditions while GetPlantedExplosive holds].
     pub fn panic_idle(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
+        self.idle_request_scope("panic_idle", |g| g.panic_idle_inner(actor, folder, held_back))
+    }
+
+    fn panic_idle_inner(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
         let data = self.data;
         let folder = folder.to_ascii_lowercase();
         let roots: Vec<FormId> = data
@@ -574,7 +606,7 @@ impl<'a> Game<'a> {
             })
             .collect();
         for root in roots {
-            if !self.idle_allowed(actor, root) {
+            if !self.idle_candidate(actor, root) {
                 continue;
             }
             if !data.idle_children.contains_key(&Some(root)) {
@@ -609,6 +641,10 @@ impl<'a> Game<'a> {
     /// answers for what it activates; the tree's own conditions choose. `held_back` as for
     /// [`Game::fidget`].
     pub fn activate_idle(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<(FormId, Vec<FormId>)> {
+        self.idle_request_scope("activate_idle", |g| g.activate_idle_inner(actor, folder, held_back))
+    }
+
+    fn activate_idle_inner(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<(FormId, Vec<FormId>)> {
         let before = self.activate_walk.replace(actor);
         // Put back even when the walk panics (a caller's `held_back`), so a caller that
         // catches it does not leave GetUsedItemActivate answering for the activation;
@@ -634,7 +670,7 @@ impl<'a> Game<'a> {
             })
             .collect();
         for root in roots {
-            if !self.idle_allowed(actor, root) {
+            if !self.idle_candidate(actor, root) {
                 continue;
             }
             let leaf = match self.walk_from(actor, root, None, true, held_back) {
@@ -666,12 +702,16 @@ impl<'a> Game<'a> {
     /// matching conditions"; hypothesis: the walk is the fidgets' (animation.md §2.2),
     /// on the player too]. `held_back` as for [`Game::fidget`].
     pub fn pick_idle(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
+        self.idle_request_scope("pick_idle", |g| g.pick_idle_inner(actor, folder, held_back))
+    }
+
+    fn pick_idle_inner(&mut self, actor: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<FormId> {
         let data = self.data;
         let folder = folder.to_ascii_lowercase();
         let own = |id: &FormId| data.idles.get(id).and_then(|d| d.model.as_deref()).is_some_and(|m| m.to_ascii_lowercase().starts_with(&folder));
         let roots: Vec<FormId> = data.idle_children.get(&None).into_iter().flatten().copied().filter(|r| own(r) && data.idle_children.contains_key(&Some(*r))).collect();
         for root in roots {
-            if !self.idle_allowed(actor, root) {
+            if !self.idle_candidate(actor, root) {
                 continue;
             }
             match self.walk_from(actor, root, None, true, held_back) {
@@ -696,6 +736,10 @@ impl<'a> Game<'a> {
     /// wiki SetUnconscious, unconscious actors "will not use AI behavior"]. Played as the
     /// standing look ([`Game::standing_idle`]), looping until SetUnconscious 0 ends it.
     pub fn unconscious_idle(&mut self, actor: FormId, folder: &str) -> Option<FormId> {
+        self.idle_request_scope("unconscious_idle", |g| g.unconscious_idle_inner(actor, folder))
+    }
+
+    fn unconscious_idle_inner(&mut self, actor: FormId, folder: &str) -> Option<FormId> {
         if !self.extra.get(&actor).is_some_and(|e| e.set_unconscious() && e.knocked_out.is_none() && !e.dead) {
             return None;
         }
@@ -706,7 +750,7 @@ impl<'a> Game<'a> {
         let roots: Vec<FormId> = data.idle_children.get(&None).into_iter().flatten().copied().filter(own).collect();
         for root in roots {
             let branch = data.idle_children.contains_key(&Some(root));
-            if (!branch && !off(root)) || !self.idle_allowed(actor, root) {
+            if (!branch && !off(root)) || !self.idle_candidate(actor, root) {
                 continue;
             }
             if !branch {
@@ -740,6 +784,10 @@ impl<'a> Game<'a> {
     /// engine plays the pick looping and asks again now and then, so a change of state
     /// changes the look (#1542).
     pub fn standing_idle(&mut self, actor: FormId, folder: &str) -> Option<FormId> {
+        self.idle_request_scope("standing_idle", |g| g.standing_idle_inner(actor, folder))
+    }
+
+    fn standing_idle_inner(&mut self, actor: FormId, folder: &str) -> Option<FormId> {
         if let Some(off) = self.unconscious_idle(actor, folder) {
             return Some(off);
         }
@@ -753,7 +801,7 @@ impl<'a> Game<'a> {
             if !branch && !look(root) {
                 continue;
             }
-            if !self.idle_allowed(actor, root) {
+            if !self.idle_candidate(actor, root) {
                 continue;
             }
             if !branch {
@@ -773,6 +821,10 @@ impl<'a> Game<'a> {
     /// PlayIdleEx's pick under a parent idle (`crate::nvse_jip14`): its first leaf whose
     /// conditions, and its branches', pass.
     pub fn first_idle_leaf(&mut self, actor: FormId, parent: FormId) -> Option<FormId> {
+        self.idle_request_scope("first_idle_leaf", |g| g.first_idle_leaf_inner(actor, parent))
+    }
+
+    fn first_idle_leaf_inner(&mut self, actor: FormId, parent: FormId) -> Option<FormId> {
         self.first_leaf(actor, parent, None, true, &|_| false).found().map(|(leaf, _)| leaf)
     }
 
@@ -806,7 +858,7 @@ impl<'a> Game<'a> {
                 held = true;
                 continue;
             }
-            if (leaf && !picked_empty_stops(def) && !def.has_file()) || !self.idle_allowed(actor, child) {
+            if (leaf && !picked_empty_stops(def) && !def.has_file()) || !self.idle_candidate(actor, child) {
                 continue;
             }
             let gated = gated || kind.is_some_and(|k| k.gates(data, child));
@@ -865,6 +917,10 @@ impl<'a> Game<'a> {
     /// - `GetRandomPercent` in these conditions draws from its own generator, so the
     ///   picks do not move the scripts' random numbers [engineering choice].
     pub fn talk_gesture(&mut self, actor: FormId, partner: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<(FormId, Vec<FormId>)> {
+        self.idle_request_scope("talk_gesture", |g| g.talk_gesture_inner(actor, partner, folder, held_back))
+    }
+
+    fn talk_gesture_inner(&mut self, actor: FormId, partner: FormId, folder: &str, held_back: &dyn Fn(FormId) -> bool) -> Option<(FormId, Vec<FormId>)> {
         let data = self.data;
         let folder = folder.to_ascii_lowercase();
         let own = |id: &FormId| data.idles.get(id).and_then(|d| d.model.as_deref()).is_some_and(|m| m.to_ascii_lowercase().starts_with(&folder));

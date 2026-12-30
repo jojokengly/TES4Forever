@@ -47,6 +47,9 @@ use fnv_sim::FormId;
 use fnv_world::cell_of;
 use nvf_assets::GameData;
 
+mod water;
+pub use water::WaterPolicy;
+
 /// The level (rads a second) from which the counter plays its `B` and `C` bursts.
 pub const BAND_B: f64 = 5.0;
 pub const BAND_C: f64 = 10.0;

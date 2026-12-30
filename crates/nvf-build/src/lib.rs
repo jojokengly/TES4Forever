@@ -258,7 +258,7 @@ pub const ORIGIN: &str = match option_env!("NVF_BUILD_ORIGIN") {
 
 /// The project's own repository, as [`ORIGIN`] names it lowercased (the co-op service's
 /// `nvf_signal::wire::OFFICIAL_ORIGIN` is the same; a test in nvf-coop keeps them equal).
-pub const MAIN_ORIGIN: &str = "lootjunkieazza/nvforever";
+pub const MAIN_ORIGIN: &str = "lootjunkieazza/tes4forever";
 
 /// The same repository once it has moved to its organisation (#9647;
 /// `nvf_signal::wire::MOVED_ORIGIN` is the same).
@@ -318,12 +318,12 @@ impl Provenance {
     }
 }
 
-/// The overlays' build tag of `build` made as `provenance` from `commit`: `NVForever 0.9.2
-/// (official release)`, `NVForever 0.9.2+nightly.20261210.1 (official nightly, 3aa1dff)`,
-/// `NVForever 0.9.2 (fork build: someone/nvforever)`, `NVForever 0.9.2 (local build)`. The
+/// The overlays' build tag of `build` made as `provenance` from `commit`: `TES4Forever 0.9.2
+/// (official release)`, `TES4Forever 0.9.2+nightly.20261210.1 (official nightly, 3aa1dff)`,
+/// `TES4Forever 0.9.2 (fork build: someone/nvforever)`, `TES4Forever 0.9.2 (local build)`. The
 /// commit, when the build says it, as its first 7 digits [design: #5092].
 pub fn tag_of(build: &Build, provenance: &Provenance, commit: Option<&str>) -> String {
-    let mut s = format!("NVForever {} ({}", build.describe(), provenance.label());
+    let mut s = format!("TES4Forever {} ({}", build.describe(), provenance.label());
     if let Provenance::Fork(o) = provenance {
         if !o.is_empty() {
             s += &format!(": {o}");
@@ -342,7 +342,7 @@ pub fn provenance() -> &'static Provenance {
     P.get_or_init(|| Provenance::of(OFFICIAL, option_env!("NVF_BUILD_ORIGIN"), channel()))
 }
 
-/// [`tag_of`] this build: `NVForever 0.9.2 (local build)` for a build made here.
+/// [`tag_of`] this build: `TES4Forever 0.9.2 (local build)` for a build made here.
 pub fn tag() -> &'static str {
     static S: OnceLock<String> = OnceLock::new();
     S.get_or_init(|| tag_of(this(), provenance(), commit()))
@@ -439,8 +439,8 @@ mod tests {
         use Provenance::*;
         assert_eq!(Provenance::of(false, None, Channel::Stable), Local);
         assert_eq!(Provenance::of(false, Some(MAIN_ORIGIN), Channel::Nightly), Local, "the origin alone makes nothing official");
-        assert_eq!(Provenance::of(true, Some("LootJunkieAzza/NVForever"), Channel::Stable), Release);
-        assert_eq!(Provenance::of(true, Some("Forever-Engine/NVForever"), Channel::Stable), Release, "after the move (#9647)");
+        assert_eq!(Provenance::of(true, Some("LootJunkieAzza/TES4Forever"), Channel::Stable), Release);
+        assert_eq!(Provenance::of(true, Some("Forever-Engine/TES4Forever"), Channel::Stable), Release, "after the move (#9647)");
         assert_eq!(Provenance::of(true, Some(MOVED_ORIGIN), Channel::Nightly), Nightly);
         assert_eq!(Provenance::of(true, None, Channel::Stable), Release, "from before NVF_BUILD_ORIGIN");
         assert_eq!(Provenance::of(true, Some(MAIN_ORIGIN), Channel::Nightly), Nightly);
@@ -459,12 +459,12 @@ mod tests {
         let stable = Build::from_vars("0.9.2", None, None);
         let nightly = Build::from_vars("0.9.2", Some("nightly"), Some("20261210.1"));
         let profiler = Build::from_vars("0.9.2", Some("profiler"), Some("20261210.1"));
-        assert_eq!(tag_of(&profiler, &Provenance::Profiler, Some("3aa1dff56abcdef")), "NVForever 0.9.2+profiler.20261210.1 (official profiler, 3aa1dff)");
-        assert_eq!(tag_of(&stable, &Provenance::Release, None), "NVForever 0.9.2 (official release)");
-        assert_eq!(tag_of(&stable, &Provenance::Local, None), "NVForever 0.9.2 (local build)");
-        assert_eq!(tag_of(&nightly, &Provenance::Nightly, Some("3aa1dff56abcdef")), "NVForever 0.9.2+nightly.20261210.1 (official nightly, 3aa1dff)");
-        assert_eq!(tag_of(&stable, &Provenance::Fork("someone/nvforever".into()), Some("abc")), "NVForever 0.9.2 (fork build: someone/nvforever, abc)");
-        assert_eq!(tag_of(&stable, &Provenance::Fork(String::new()), None), "NVForever 0.9.2 (fork build)");
+        assert_eq!(tag_of(&profiler, &Provenance::Profiler, Some("3aa1dff56abcdef")), "TES4Forever 0.9.2+profiler.20261210.1 (official profiler, 3aa1dff)");
+        assert_eq!(tag_of(&stable, &Provenance::Release, None), "TES4Forever 0.9.2 (official release)");
+        assert_eq!(tag_of(&stable, &Provenance::Local, None), "TES4Forever 0.9.2 (local build)");
+        assert_eq!(tag_of(&nightly, &Provenance::Nightly, Some("3aa1dff56abcdef")), "TES4Forever 0.9.2+nightly.20261210.1 (official nightly, 3aa1dff)");
+        assert_eq!(tag_of(&stable, &Provenance::Fork("someone/nvforever".into()), Some("abc")), "TES4Forever 0.9.2 (fork build: someone/nvforever, abc)");
+        assert_eq!(tag_of(&stable, &Provenance::Fork(String::new()), None), "TES4Forever 0.9.2 (fork build)");
     }
 
     #[test]
@@ -508,7 +508,7 @@ mod tests {
         }
         if option_env!("NVF_OFFICIAL_BUILD").is_none() {
             assert_eq!((provenance(), ORIGIN), (&Provenance::Local, "source"));
-            assert!(tag().starts_with(&format!("NVForever {} (local build", describe())), "{}", tag());
+            assert!(tag().starts_with(&format!("TES4Forever {} (local build", describe())), "{}", tag());
         }
     }
 }

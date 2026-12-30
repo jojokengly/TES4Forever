@@ -419,7 +419,7 @@ impl Plugin for MessageMenuPlugin {
 pub struct DrawBox;
 
 #[derive(Component)]
-struct BoxRoot;
+pub struct BoxRoot;
 
 /// The frame of a button (0-based), shown while the button is the chosen one.
 #[derive(Component)]

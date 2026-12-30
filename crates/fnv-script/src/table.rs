@@ -109,6 +109,9 @@ pub enum TrailerEnc {
     FormatVars,
     /// An untagged i32.
     Int32,
+    /// Oblivion `MessageBox` (`0x1000`): u16 button count + `count` button strings,
+    /// each encoded as `u16 tag(0|1) + u16 len + bytes`.
+    MessageBoxButtons,
 }
 
 /// Where a function's parameter encodings come from.
@@ -249,6 +252,7 @@ fn parse_trailer(s: &str) -> Result<TrailerEnc, TableError> {
     match s {
         "format_vars" => Ok(TrailerEnc::FormatVars),
         "int32" => Ok(TrailerEnc::Int32),
+        "message_box_buttons" => Ok(TrailerEnc::MessageBoxButtons),
         _ => Err(TableError::Format(format!("unknown trailer encoding {s:?}"))),
     }
 }
@@ -273,6 +277,35 @@ impl FunctionTable {
     /// The table of the catalogue compiled in ([`FUNCTIONS_JSON`]).
     pub fn builtin() -> Result<FunctionTable, TableError> {
         Self::from_json(FUNCTIONS_JSON, ENCODINGS_JSON)
+    }
+
+    /// The built-in table with Oblivion (TES4) overrides applied.
+    pub fn oblivion_builtin() -> Result<FunctionTable, TableError> {
+        Self::builtin()?.with_oblivion_overrides()
+    }
+
+    /// Applies Oblivion (TES4) overrides (`schemas/script/oblivion_overrides.json`)
+    /// onto this table without touching `FUNCTIONS_JSON`.
+    pub fn with_oblivion_overrides(mut self) -> Result<FunctionTable, TableError> {
+        crate::oblivion::apply_overrides(&mut self)?;
+        Ok(self)
+    }
+
+    /// Inserts or replaces a function override (used by [`crate::oblivion::apply_overrides`]).
+    pub(crate) fn register_override(&mut self, fun: Function) {
+        let op = fun.opcode;
+        let low = fun.name.to_ascii_lowercase();
+        // Clear any FNV/xNVSE classic extender layout occupying this TES4 opcode so
+        // `classic_param_enc` uses the Oblivion override instead of FNV's signature.
+        self.classic_ext_params.remove(&op);
+        self.ext_names.remove(&op);
+        if let Some(prev) = self.functions.insert(op, fun) {
+            let prev_low = prev.name.to_ascii_lowercase();
+            if prev_low != low && self.by_name.get(&prev_low) == Some(&op) {
+                self.by_name.remove(&prev_low);
+            }
+        }
+        self.by_name.insert(low, op);
     }
 
     /// Build the table from the text of both files.

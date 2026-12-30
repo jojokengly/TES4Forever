@@ -54,7 +54,8 @@ use fnv_actor::creator::Creator;
 use fnv_actor::records::FaceGen;
 use fnv_game::chargen as rules;
 use fnv_game::game::menus;
-use model::{Action, Model, Row, RowView, Tab, ACTIONS, TABS};
+use model::{Action, Model, Row, Tab, ACTIONS, TABS};
+pub use model::RowView;
 use nvf_assets::GameData;
 use std::sync::Arc;
 use view::{Hit, HitWhat};
@@ -109,9 +110,9 @@ pub fn draws(code: u16, data: bool) -> bool {
 
 #[derive(Resource, Default)]
 pub struct CreatorMenu {
-    model: Option<Model>,
-    dirty: bool,
-    answered: bool,
+    pub model: Option<Model>,
+    pub dirty: bool,
+    pub answered: bool,
     hits: Vec<Hit>,
     /// The slider row being dragged.
     drag: Option<usize>,
@@ -152,6 +153,10 @@ impl CreatorMenu {
         self.model.as_ref().is_some_and(|m| m.name_focused)
     }
 
+    pub fn clear_hits(&mut self) {
+        self.hits.clear();
+    }
+
     /// Open and drawn in a studio instead of the room (docs/spec-notes/
     /// character-creator.md §5, "The studio").
     pub fn in_studio(&self) -> bool {
@@ -160,7 +165,7 @@ impl CreatorMenu {
 }
 
 #[derive(Component)]
-struct CreatorRoot;
+pub struct CreatorRoot;
 
 /// What a drag on the picture does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

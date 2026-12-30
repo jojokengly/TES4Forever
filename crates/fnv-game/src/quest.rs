@@ -66,6 +66,10 @@ pub struct QuestDef {
     pub objectives: BTreeMap<i32, Objective>,
     /// The objective indexes in record order (GetNthQuestObjective).
     pub objective_order: Vec<i32>,
+    /// Top-level quest targets (`QSTA` without a parent `QOBJ`): TES4 Oblivion quests
+    /// store all targets directly on `QUST` with optional following `CTDA`/`CTDT`
+    /// conditions [observed: `Oblivion.esm` 1,228 `QSTA` subrecords].
+    pub targets: Vec<Target>,
     pub next_quest: Option<FormId>,
 }
 
@@ -83,6 +87,7 @@ impl Default for QuestDef {
             stages: BTreeMap::new(),
             objectives: BTreeMap::new(),
             objective_order: Vec::new(),
+            targets: Vec::new(),
             next_quest: None,
         }
     }

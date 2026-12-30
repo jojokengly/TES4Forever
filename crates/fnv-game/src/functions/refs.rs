@@ -6,6 +6,24 @@ use crate::trace::EventKind;
 use fnv_script::vm::{ArgValue, Value, XVal};
 use fnv_sim::FormId;
 
+/// [design] A carried item has no independent world pose. Borrow the
+/// carrier's pose for these two spatial reads only, never the item's identity.
+pub(crate) fn bind_item_spatial_origin(g: &mut Game, ctx: &mut Ctx, event: u16) {
+    use crate::game::{event, InstKey};
+
+    if !matches!(ctx.opcode, 0x1043 | 0x1001) || ctx.subject().is_ok()
+        || ctx.in_condition || !g.is_oblivion() || !matches!(event, event::ON_ADD | event::GAME_MODE)
+    {
+        return;
+    }
+    let Some(InstKey::Item { holder, item }) = ctx.inst else { return };
+    if holder.0 != 0 && ctx.action_ref == Some(holder) && g.present(holder)
+        && g.cell_of(holder).is_some() && g.world.item_count(holder, item).is_ok_and(|count| count > 0)
+    {
+        ctx.on = Some(holder);
+    }
+}
+
 /// `ref.Enable [FadeIn]`: the reference is drawn and its actor's AI runs again; it fades
 /// in unless FadeIn is 0 [documented: GECK wiki Enable, "Default = 1"]. The fade is the
 /// engine's (`nvf_play::fade`); GetDisabled reads 0 at once [observed: capture
@@ -44,11 +62,13 @@ pub fn enable_ref(g: &mut Game, r: FormId, fade: bool) -> Result<Value, String> 
     }
     let still_disabled = !g.world.get(r).map_err(|e| e.to_string())?.enabled();
     let descendants = g.enable_descendants(r);
+    let newly_enabled = if still_disabled { g.snapshot_disabled_enable_targets(r) } else { Vec::new() };
     g.world.set_enabled(r, true).map_err(|e| e.to_string())?;
     if still_disabled {
         g.emit(EventKind::RefEnabled { reference: r, fade });
         g.note_enabled(r);
         g.note_newly_enabled(&descendants);
+        g.evaluate_newly_enabled_packages(&newly_enabled);
     }
     none()
 }
@@ -304,6 +324,7 @@ pub(crate) fn move_ref(g: &mut Game, r: FormId, marker: FormId, offset: [f64; 3]
         rot = [0.0, 0.0, rot[2]];
     }
     let cell = cell.map(|c| g.world.placed.exterior_cell_at(c, pos).unwrap_or(c));
+    let was_loaded = g.cell_of(r).is_some_and(|c| g.loaded_cells.contains(&c));
     {
         let s = g.world.get(r).map_err(|e| e.to_string())?;
         s.cell = cell;
@@ -332,6 +353,23 @@ pub(crate) fn move_ref(g: &mut Game, r: FormId, marker: FormId, offset: [f64; 3]
         }
     }
     g.note_relocated(r, cell, pos);
+    // [hypothesis] TES4 MoveTo/MoveToMarkerWithFade from an unloaded cell into a
+    // currently loaded cell queues OnLoad for the next frame via pending_onload
+    // (matching Game::note_enabled; zero save-schema change, cleared by ref_event).
+    if g.is_oblivion()
+        && r != FormId::PLAYER_REF
+        && !was_loaded
+        && cell.is_some_and(|c| g.loaded_cells.contains(&c))
+        && g.present(r)
+        && (g
+            .ref_script(r)
+            .and_then(|s| g.data.enabled_script(s))
+            .is_some_and(|u| u.has_block(crate::game::event::ON_LOAD))
+            || g.handled("onload"))
+        && !g.pending_onload.contains(&r)
+    {
+        g.pending_onload.push(r);
+    }
     if r == FormId::PLAYER_REF {
         g.player_entered(cell);
         g.bring_teammates(from);
@@ -606,7 +644,10 @@ pub fn mark_for_delete(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
     if ctx.subject().is_ok_and(|r| g.spend_perk_trigger(r)) {
         return none();
     }
-    let r = ctx.subject()?;
+    retire_reference(g, ctx.subject()?)
+}
+
+pub(crate) fn retire_reference(g: &mut Game, r: FormId) -> Result<Value, String> {
     // Claim the deletion before running scripts: a handler can call MarkForDelete again.
     let extra = g.extra.entry(r).or_default();
     let marked = extra.marked_for_delete;
@@ -616,6 +657,9 @@ pub fn mark_for_delete(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, Stri
         (crate::ext_calls::EXTENDER.showoff_projectile_destroy)(g, r);
     }
     g.world.set_deleted(r, true).map_err(|e| e.to_string())?;
+    g.dispel_headless_charm(r, None);
+    g.dispel_command(r, None);
+    g.extra.entry(r).or_default().marked_for_delete = true;
     // Gone for good: what scripts had it do ends, as on Disable (#7043).
     drop_orders(g, r);
     none()
@@ -652,7 +696,18 @@ pub fn lock(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     // 0, the default, locks without changing the level [documented: GECK wiki Lock,
     // "Lock 0 (default) will lock it but NOT change the lock level"].
     let level = a.num(0).ok().filter(|&l| l != 0.0).map(|l| l.clamp(0.0, 255.0) as u8);
-    g.world.lock(r, level).map_err(|e| e.to_string())?;
+    // [observed, P4v2+P4v3] GOG 1.2.0416: dual-locked XTEL pairs are non-reciprocal
+    // (lock_source returns self), while an asymmetric pair where one leaf has no XLOC
+    // shares the partner's single lock object (preserving its key on Lock).
+    let id = if g.is_oblivion() { g.world.lock_source(r) } else { r };
+    g.world.lock(id, level).map_err(|e| e.to_string())?;
+    // [design] A scripted TES4 lock shuts a local door. Unlock alone leaves
+    // it shut, so a subsequent Activate opens it on every cycle.
+    if g.is_oblivion() && base_sig(g, r).as_ref() == Some(b"DOOR")
+        && g.world.placed.get(r).is_some_and(|p| p.teleport.is_none())
+    {
+        g.set_ref_open(r, false)?;
+    }
     none()
 }
 
@@ -711,6 +766,14 @@ pub fn get_is_lock_broken(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
 /// message box closes, to talk to the player who activated them [observed: `fnvtool
 /// script decompile`]; talking-activators.md §2].
 pub fn activate(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
+    // A bare default Activate in an inventory book's OnEquip has no
+    // placed reference. The reader already owns this exact instance.
+    if g.is_oblivion() && ctx.on.is_none() && ctx.self_ref.is_none() && a.opt_form(0).is_none()
+        && matches!(ctx.inst, Some(crate::game::InstKey::Item { holder, item })
+            if holder == FormId::PLAYER_REF && g.open_book.as_ref().is_some_and(|b| b.book == item && b.reference.is_none()))
+    {
+        return none();
+    }
     let target = ctx.subject()?;
     let kept = || g.action_refs.get(&target).copied();
     let Some(actor) = a.opt_form(0).or(ctx.action_ref).or_else(kept) else {

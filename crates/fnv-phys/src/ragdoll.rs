@@ -271,6 +271,9 @@ pub(crate) struct RagdollHooks<'a> {
     pub of_body: &'a HashMap<RigidBodyHandle, (u32, u16)>,
     /// References that pass through one actor's ragdoll ([`PhysWorld::set_ref_passes_ragdoll`]).
     pub passes: &'a HashMap<u32, u32>,
+    /// Oblivion's rules ([`PhysWorld::oblivion_materials`]): placed objects' ragdolls meet
+    /// characters and actor hit volumes.
+    pub oblivion: bool,
 }
 
 impl PhysicsHooks for RagdollHooks<'_> {
@@ -310,8 +313,11 @@ impl RagdollHooks<'_> {
     /// the parts].
     fn meets(&self, (rag, i): (u32, u16), other: Option<Owner>) -> bool {
         match other {
+            // Object ragdolls use explicit bounded bump impulses and TrapHit capsule checks
+            // in `swing_traps.rs` rather than raw kinematic-controller contacts, and must
+            // never collide with their own reference's original static colliders.
             Some(Owner::Character { .. } | Owner::Actor { .. }) => false,
-            Some(Owner::Ref { form_id, .. }) if form_id == rag && self.ragdolls.get(&rag).is_some_and(|r| r.object) => false,
+            Some(Owner::Ref { form_id, .. }) if form_id == rag && (self.oblivion || self.ragdolls.get(&rag).is_some_and(|r| r.object)) => false,
             Some(Owner::Ref { form_id, .. }) => self.passes.get(&form_id) != Some(&rag) && !self.ragdolls.get(&rag).is_some_and(|r| r.through.contains(&(i, form_id))),
             _ => true,
         }
@@ -1341,7 +1347,7 @@ impl PhysWorld {
         if self.ragdolls.is_empty() && self.gore.is_empty() {
             self.w.step();
         } else {
-            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll };
+            let hooks = RagdollHooks { ragdolls: &self.ragdolls, of_body: &self.ragdoll_of, passes: &self.passes_ragdoll, oblivion: self.oblivion_materials };
             self.w.step_with_events(&hooks, &());
         }
     }

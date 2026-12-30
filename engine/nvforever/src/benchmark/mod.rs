@@ -3,6 +3,7 @@
 
 mod battle;
 mod folder;
+pub(crate) mod live;
 mod path;
 mod report;
 mod runtime;

@@ -59,6 +59,10 @@
 //!   every `seamless::fade::WATCH_SECS` says what it still waits for [design, #5771].
 
 use crate::interface::bc_supported;
+
+/// Oblivion loading-screen tip consumed by `nvf_oblivion::oblivion_title`.
+#[derive(Component, Clone, Debug)]
+pub struct OblivionLoadingHint(pub String);
 use crate::loading_look::{self as look, Look};
 use crate::phys::PhysState;
 use crate::seamless::fade::{black_after, WATCH_SECS};

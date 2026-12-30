@@ -24,6 +24,8 @@ use fnv_nif::{NifFile, Struct, Value};
 use std::collections::HashMap;
 use std::f32::consts::FRAC_PI_2;
 
+pub mod oblivion_nif;
+
 /// Marks the root of a spawned NIF.
 #[derive(Component)]
 pub struct NifRoot;
@@ -121,6 +123,8 @@ impl Props {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Props {
     pub(crate) textures: Vec<String>,
+    tes4: Option<Box<oblivion_nif::Surface>>,
+    oblivion_texturing: bool,
     alpha: Option<(i64, i64)>,
     pub(crate) material_alpha: Option<f32>,
     pub(crate) material_block: Option<i32>,

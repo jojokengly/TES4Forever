@@ -182,6 +182,8 @@ pub struct ChoiceRow {
     pub votes: Vec<Vote>,
     /// Explicit ITR `SetDialogueTopicEntryAlpha` override (0-255), when set [design].
     pub alpha: Option<u8>,
+    /// Original conversation choice index before display filtering/reordering.
+    pub source_index: Option<usize>,
 }
 
 /// A listener's vote on a choice: their name and the head drawn over it, an icon's path under

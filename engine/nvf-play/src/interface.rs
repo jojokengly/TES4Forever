@@ -1377,7 +1377,7 @@ pub(crate) fn redraw_cjk_lines(world: &mut World) {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn set_scaled_bitmap_line(
+pub fn set_scaled_bitmap_line(
     p: &mut ChildSpawnerCommands,
     face: &Face,
     line: &Line,

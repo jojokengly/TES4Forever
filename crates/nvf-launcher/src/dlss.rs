@@ -126,7 +126,7 @@ mod tests {
             return;
         }
         let release = Path::new("C:/").join("nvf").join("engine").join("target").join("release");
-        assert_eq!(folder_for(Some(&release.join("nvforever.exe"))).unwrap(), release.join("dlss"));
+        assert_eq!(folder_for(Some(&release.join("tes4forever.exe"))).unwrap(), release.join("dlss"));
         assert_eq!(folder_for(None), nvf_dlss_files::download::target_folder());
     }
 

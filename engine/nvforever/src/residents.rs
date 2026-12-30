@@ -1642,6 +1642,7 @@ pub struct Standing {
 /// Everything but the game state the choice runs in.
 struct Core {
     ai: Ai,
+    oblivion_pushes: Vec<(FormId, [f32; 3])>,
     /// Opt-in phase-gated #1497 regression aid; absent in ordinary runs.
     sandbox_interrupt: Option<sandbox_interrupt::Probe>,
     /// Opt-in #2027 guard wander measurement; absent in ordinary runs.
@@ -2113,6 +2114,16 @@ impl Residents {
     }
     /// A game places actor `id` itself from now on, here: its AI does not walk it until
     /// [`Residents::release_pose`] (a darts opponent, `darts_world.rs`) [design].
+    pub(crate) fn take_oblivion_pushes(&mut self) -> Vec<(FormId, [f32; 3])> {
+        std::mem::take(&mut self.core.oblivion_pushes)
+    }
+
+    pub(crate) fn benchmark(world: &WorldData, sim: &nvf_play::sim::SimState, data: &'static GameData, clock: Clock, walk_speed: f32) -> Result<Self, String> {
+        let mut residents = Self::build_with_refs(world, &["all".into()], clock, walk_speed, true, sim.refs)?;
+        residents.own = Some(Box::new(nvf_play::live_benchmark::disposable_game(sim, data)));
+        Ok(residents)
+    }
+
     pub fn hold_pose(&mut self, id: u32, pose: RemotePose) {
         self.core.scripted.insert(id, pose);
     }
@@ -2420,6 +2431,7 @@ impl Residents {
         let t0 = std::time::Instant::now();
         let mut all = false;
         let mut core = Core {
+            oblivion_pushes: Vec::new(),
             // Test aid: conversations between NPCs anywhere in the loaded area.
             ai: Ai::new(AiConfig { walk_speed, chats_anywhere: std::env::var("NVF_PLAY_TEST_CHATS_ANYWHERE").is_ok_and(|v| v == "1"), find_buying: std::env::var("NVF_PLAY_TEST_FIND_BUYING").is_ok_and(|v| v == "1"), ..AiConfig::default() }),
             sandbox_interrupt: sandbox_interrupt::Probe::from_env(refs),

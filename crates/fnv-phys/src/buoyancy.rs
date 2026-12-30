@@ -49,6 +49,10 @@ pub const WATER_SPIN_DRAG: f32 = 2.0;
 /// [hypothesis: not captured; light materials by their names].
 pub const FLOATING_MATERIALS: [u32; 9] = [CLOTH, DIRT, GRASS, ORGANIC, WOOD, BOTTLE, SODA_CAN, BABY_RATTLE, RUBBER_BALL];
 
+/// TES IV: Oblivion `OblivionHavokMaterial` codes that float in water
+/// (`CLOTH=1`, `GLASS=3` empty bottles, `GRASS=4`, `ORGANIC=6`, `WOOD=9`, `RUBBER/LIGHT=31`).
+pub const OBLIVION_FLOATING_MATERIALS: [u32; 6] = [1, 3, 4, 6, 9, 31];
+
 const CLOTH: u32 = 1;
 const DIRT: u32 = 2;
 const GRASS: u32 = 4;
@@ -97,7 +101,16 @@ impl PhysWorld {
     fn lift_of(&self, b: &RigidBody) -> Option<f32> {
         match Owner::decode(b.user_data)? {
             Owner::Actor { layer: layers::DEAD_BIP, .. } => Some(FLOAT_RATIO),
-            Owner::Ref { .. } => Some(if self.body_material(b).is_some_and(|m| FLOATING_MATERIALS.contains(&m)) { FLOAT_RATIO } else { SINK_LIFT }),
+            Owner::Ref { .. } => {
+                let floats = self.body_material(b).is_some_and(|m| {
+                    if self.oblivion_materials {
+                        OBLIVION_FLOATING_MATERIALS.contains(&m)
+                    } else {
+                        FLOATING_MATERIALS.contains(&m)
+                    }
+                });
+                Some(if floats { FLOAT_RATIO } else { SINK_LIFT })
+            }
             _ => None,
         }
     }

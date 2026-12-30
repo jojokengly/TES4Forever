@@ -8,10 +8,10 @@
 //!   never writes the original plugin list
 //!   (`%LOCALAPPDATA%\FalloutNV\plugins.txt`).
 //! - Everything NVForever writes (settings, saves, logs, its own mods) lives under its own
-//!   **home** directory, chosen by `NVFOREVER_HOME`, the launcher's Home folder setting
-//!   ([`home_location`]) or a platform default (Windows: `Documents\My Games\NVForever`);
+//!   **home** directory, chosen by `TES4FOREVER_HOME`, the launcher's Home folder setting
+//!   ([`home_location`]) or a platform default (Windows: `Documents\My Games\TES4Forever`);
 //!   caches go to the local data folder.
-//! - The game's location is kept in the home's `NVForever.ini`; before a run,
+//! - The game's location is kept in the home's `TES4Forever.ini`; before a run,
 //!   [`GameInstall::missing_files`] names any base game file NVForever needs that is absent.
 //! - Which plugins load, and in what order, is NVForever's own `plugins.txt` in the home
 //!   ([`plugins`]), never the original game's list; a start from Mod Organizer 2 takes the
@@ -42,17 +42,175 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
 /// The settings file in the home: the game's location (owner request 2026-10-16: an INI in
-/// `My Games\NVForever`).
-pub const CONFIG_FILE: &str = "NVForever.ini";
+/// `My Games\TES4Forever`).
+pub const CONFIG_FILE: &str = "TES4Forever.ini";
 /// The settings file of earlier builds (home `%LOCALAPPDATA%\NVForever`), read when there
 /// is no INI yet.
 pub const LEGACY_CONFIG_FILE: &str = "nvforever.json";
-pub const HOME_ENV: &str = "NVFOREVER_HOME";
+pub const HOME_ENV: &str = "TES4FOREVER_HOME";
 /// Set by the launcher on the game it starts: that run's stderr is the launcher's pipe,
 /// which the launcher reads only until that run's own process ends
 /// (`crates/nvf-launcher/src/watch.rs`, `DRAIN_GRACE`). A load handoff's new run must not
 /// inherit it, or its stderr is a pipe nobody reads (#8657); the run log has its lines.
 pub const LAUNCHER_STDERR_ENV: &str = "NVF_LAUNCHER_STDERR";
+
+/// Which Bethesda game an install directory holds.
+///
+/// Auto-detection prefers `FalloutNV.esm` over `Oblivion.esm` so TTW or hybrid installs
+/// always stay on [`GameKind::FalloutNV`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum GameKind {
+    #[default]
+    FalloutNV,
+    Oblivion,
+}
+
+impl GameKind {
+    pub const fn is_fnv(self) -> bool {
+        matches!(self, GameKind::FalloutNV)
+    }
+
+    pub const fn is_oblivion(self) -> bool {
+        matches!(self, GameKind::Oblivion)
+    }
+
+    /// Primary master plugin filename (`FalloutNV.esm` or `Oblivion.esm`).
+    pub const fn master_esm(self) -> &'static str {
+        match self {
+            GameKind::FalloutNV => "FalloutNV.esm",
+            GameKind::Oblivion => "Oblivion.esm",
+        }
+    }
+
+    /// Human-readable game title.
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            GameKind::FalloutNV => "Fallout: New Vegas",
+            GameKind::Oblivion => "The Elder Scrolls IV: Oblivion",
+        }
+    }
+
+    /// Original game's main INI filename in its per-user folder.
+    pub const fn ini_filename(self) -> &'static str {
+        match self {
+            GameKind::FalloutNV => "Fallout.ini",
+            GameKind::Oblivion => "Oblivion.ini",
+        }
+    }
+
+    /// Original game's folder name under `Documents\My Games\` and `%LOCALAPPDATA%\`.
+    pub const fn user_folder_name(self) -> &'static str {
+        match self {
+            GameKind::FalloutNV => "FalloutNV",
+            GameKind::Oblivion => "Oblivion",
+        }
+    }
+
+    /// Steam AppID for the classic release.
+    pub const fn steam_app_id(self) -> u32 {
+        match self {
+            GameKind::FalloutNV => steam::APP_ID,
+            GameKind::Oblivion => steam::OBLIVION_APP_ID,
+        }
+    }
+
+    /// Base BSA archives shipped with the game (lowest precedence first).
+    pub const fn default_bsas(self) -> &'static [&'static str] {
+        match self {
+            GameKind::FalloutNV => &DEFAULT_BSAS,
+            GameKind::Oblivion => &OBLIVION_DEFAULT_BSAS,
+        }
+    }
+
+    /// Required files in `Data` for a complete base install.
+    pub const fn required_data_files(self) -> &'static [&'static str] {
+        match self {
+            GameKind::FalloutNV => &REQUIRED_DATA_FILES,
+            GameKind::Oblivion => &OBLIVION_REQUIRED_DATA_FILES,
+        }
+    }
+
+    /// Official DLC / add-on plugins shipped for the game (excluding the base master).
+    pub const fn official_dlc_plugins(self) -> &'static [&'static str] {
+        match self {
+            GameKind::FalloutNV => &ADDON_MASTERS,
+            GameKind::Oblivion => &OBLIVION_OFFICIAL_DLC_PLUGINS,
+        }
+    }
+
+    /// Whether `name` is the game's base master or one of its official DLC plugins.
+    pub fn is_official_plugin(self, name: &str) -> bool {
+        name.eq_ignore_ascii_case(self.master_esm())
+            || self.official_dlc_plugins().iter().any(|p| p.eq_ignore_ascii_case(name))
+    }
+
+    /// Detect which supported game's master resides in `data`.
+    /// `FalloutNV.esm` takes precedence over `Oblivion.esm` so TTW installs stay FNV.
+    pub fn detect_in_data(data: &Path) -> Option<GameKind> {
+        let has_file = |name: &str| {
+            let exact = data.join(name);
+            if exact.is_file() {
+                return true;
+            }
+            child_ci(data, name).is_some_and(|f| f.is_file())
+        };
+        if has_file("FalloutNV.esm") {
+            Some(GameKind::FalloutNV)
+        } else if has_file("Oblivion.esm") {
+            Some(GameKind::Oblivion)
+        } else {
+            None
+        }
+    }
+}
+
+/// Base archives of Fallout: New Vegas (`SArchiveList`, lowest precedence first).
+pub const DEFAULT_BSAS: [&str; 6] = [
+    "Fallout - Textures.bsa",
+    "Fallout - Textures2.bsa",
+    "Fallout - Meshes.bsa",
+    "Fallout - Voices1.bsa",
+    "Fallout - Sound.bsa",
+    "Fallout - Misc.bsa",
+];
+
+/// Base archives of classic The Elder Scrolls IV: Oblivion (`Oblivion_default.ini`
+/// `[Archive]` `SMaster*ArchiveFileName*`, lowest precedence first).
+pub const OBLIVION_DEFAULT_BSAS: [&str; 6] = [
+    "Oblivion - Textures - Compressed.bsa",
+    "Oblivion - Meshes.bsa",
+    "Oblivion - Voices1.bsa",
+    "Oblivion - Voices2.bsa",
+    "Oblivion - Sounds.bsa",
+    "Oblivion - Misc.bsa",
+];
+
+/// Files in an Oblivion `Data` folder NVForever cannot run without: the base master and
+/// all 6 base BSA v103 archives (`Oblivion_default.ini` `[Archive]`).
+pub const OBLIVION_REQUIRED_DATA_FILES: [&str; 7] = [
+    "Oblivion.esm",
+    "Oblivion - Textures - Compressed.bsa",
+    "Oblivion - Meshes.bsa",
+    "Oblivion - Voices1.bsa",
+    "Oblivion - Voices2.bsa",
+    "Oblivion - Sounds.bsa",
+    "Oblivion - Misc.bsa",
+];
+
+/// The 10 official Oblivion DLC plugins (all `.esp`; `DLCShiveringIsles.esp` is an 85-byte
+/// dummy loader that triggers the 4 Shivering Isles BSAs in `ObvData\Data\`).
+pub const OBLIVION_OFFICIAL_DLC_PLUGINS: [&str; 10] = [
+    "DLCBattlehornCastle.esp",
+    "DLCFrostcrag.esp",
+    "DLCHorseArmor.esp",
+    "DLCMehrunesRazor.esp",
+    "DLCOrrery.esp",
+    "DLCShiveringIsles.esp",
+    "DLCSpellTomes.esp",
+    "DLCThievesDen.esp",
+    "DLCVileLair.esp",
+    "Knights.esp",
+];
 
 /// Files in the game's `Data` folder NVForever cannot run without: the base master, the
 /// archives of the game's `SArchiveList` (`fnv_vfs::DEFAULT_ARCHIVE_LIST`, [observed]
@@ -89,15 +247,15 @@ pub enum InstallError {
     /// The message embeds the io::Error, so it is not declared as #[source].
     #[error("{}: {}", .0.display(), .1)]
     Io(PathBuf, std::io::Error),
-    #[error("{} is not a Fallout: New Vegas install (expected Data\\FalloutNV.esm inside it)", .0.display())]
+    #[error("{} is not a supported game install (expected Data\\Oblivion.esm or Data\\FalloutNV.esm inside it)", .0.display())]
     NotAGameInstall(PathBuf),
-    #[error("NVForever and the original game overlap:{}", .0.iter().map(|x| format!("\n  - {x}")).collect::<String>())]
+    #[error("TES4Forever and the original game overlap:{}", .0.iter().map(|x| format!("\n  - {x}")).collect::<String>())]
     Overlap(Vec<Violation>),
     #[error("refusing to write {}: {reason}", path.display())]
     WriteDenied { path: PathBuf, reason: String },
     #[error("config error: {0}")]
     Config(String),
-    #[error("{} is missing game files NVForever needs:{}", .0.display(), .1.iter().map(|x| format!("\n  - Data\\{x}")).collect::<String>())]
+    #[error("{} is missing game files TES4Forever needs:{}", .0.display(), .1.iter().map(|x| format!("\n  - Data\\{x}")).collect::<String>())]
     MissingFiles(PathBuf, Vec<String>),
 }
 
@@ -109,18 +267,37 @@ pub struct GameInstall {
 }
 
 impl GameInstall {
-    /// Accepts either the install root or its `Data` folder.
-    /// `Data` and `FalloutNV.esm` are found whatever their case, as a copy on a
-    /// case-sensitive file system may name them (`data/falloutnv.esm`; #995).
+    /// Accepts either the install root (classic Steam/GOG/retail or Oblivion Remastered
+    /// `ObvData`) or its `Data` folder. `Data`, `FalloutNV.esm`, and `Oblivion.esm` are
+    /// found whatever their case, as a copy on a case-sensitive file system may name them
+    /// (`data/falloutnv.esm`; #995). `FalloutNV.esm` takes precedence over `Oblivion.esm`.
     pub fn open(path: impl AsRef<Path>) -> Result<GameInstall, InstallError> {
         let p = canonical(path.as_ref())?;
-        let has_master = |d: &Path| child_ci(d, "FalloutNV.esm").is_some_and(|f| f.is_file());
+        let has_master = |d: &Path| GameKind::detect_in_data(d).is_some();
         let (root, data) = match child_ci(&p, "Data").filter(|d| d.is_dir() && has_master(d)) {
             Some(d) => (p.clone(), d),
             None if has_master(&p) => (p.parent().map(Path::to_path_buf).unwrap_or_else(|| p.clone()), p.clone()),
             None => return Err(InstallError::NotAGameInstall(p)),
         };
         Ok(GameInstall { root, data })
+    }
+
+    /// Which supported game this install holds (`FalloutNV.esm` takes precedence).
+    pub fn kind(&self) -> GameKind {
+        GameKind::detect_in_data(&self.data).unwrap_or(GameKind::FalloutNV)
+    }
+
+    pub fn is_fnv(&self) -> bool {
+        self.kind().is_fnv()
+    }
+
+    pub fn is_oblivion(&self) -> bool {
+        self.kind().is_oblivion()
+    }
+
+    /// Primary master plugin name (`FalloutNV.esm` or `Oblivion.esm`).
+    pub fn master_esm(&self) -> &'static str {
+        self.kind().master_esm()
     }
 
     pub fn contains(&self, path: &Path) -> bool {
@@ -133,9 +310,11 @@ impl GameInstall {
         child_ci(&self.data, name).filter(|p| p.is_file())
     }
 
-    /// The [`REQUIRED_DATA_FILES`] that are absent or empty, in that list's order.
+    /// The required base files for this game ([`GameKind::required_data_files`]) that are
+    /// absent or empty, in that list's order.
     pub fn missing_files(&self) -> Vec<String> {
-        REQUIRED_DATA_FILES
+        self.kind()
+            .required_data_files()
             .iter()
             .filter(|n| self.data_file(n).and_then(|p| p.metadata().ok()).is_none_or(|m| m.len() == 0))
             .map(|n| n.to_string())
@@ -152,9 +331,28 @@ impl GameInstall {
         }
     }
 
-    /// The [`ADDON_MASTERS`] present in `Data`.
+    /// The official DLC / add-on plugins present in `Data` for this game.
     pub fn addon_masters(&self) -> Vec<&'static str> {
-        ADDON_MASTERS.into_iter().filter(|n| self.data_file(n).is_some()).collect()
+        self.kind()
+            .official_dlc_plugins()
+            .iter()
+            .copied()
+            .filter(|n| self.data_file(n).is_some())
+            .collect()
+    }
+
+    /// Official plugins present in `Data` (base master followed by official DLC plugins),
+    /// preserving the filenames as found in `Data`. Excludes third-party mods and Oblivion
+    /// Remastered `Altar*` plugins.
+    pub fn official_plugins_present(&self) -> Vec<String> {
+        let kind = self.kind();
+        std::iter::once(kind.master_esm())
+            .chain(kind.official_dlc_plugins().iter().copied())
+            .filter_map(|name| {
+                self.data_file(name)
+                    .and_then(|p| p.file_name().map(|f| f.to_string_lossy().into_owned()))
+            })
+            .collect()
     }
 }
 
@@ -186,20 +384,26 @@ pub const PROFILER_SAVES: &str = "Profiler";
 /// The profiler channel's folder in the cache [design: #8602].
 pub const PROFILER_CACHE: &str = "profiler";
 
+/// The name of TES4Forever's own folders (the default home, the local data folder): never
+/// NVForever's, so the two programs installed side by side keep their settings, saves and
+/// choices apart (TES4Forever #3).
+pub const PRODUCT_DIR: &str = "TES4Forever";
+
 /// The per-user local data directory (`directories` crate): Windows
-/// `%LOCALAPPDATA%\NVForever` (the Local AppData known folder), macOS
-/// `~/Library/Application Support/NVForever`, other Unix `$XDG_DATA_HOME/nvforever` or
-/// `~/.local/share/nvforever`. The home of earlier builds on Windows.
+/// `%LOCALAPPDATA%\TES4Forever` (the Local AppData known folder), macOS
+/// `~/Library/Application Support/TES4Forever`, other Unix `$XDG_DATA_HOME/tes4forever` or
+/// `~/.local/share/tes4forever` ([`PRODUCT_DIR`]).
 pub(crate) fn local_data_dir() -> Option<PathBuf> {
-    let name = if cfg!(any(windows, target_os = "macos")) { "NVForever" } else { "nvforever" };
+    let lower = PRODUCT_DIR.to_ascii_lowercase();
+    let name = if cfg!(any(windows, target_os = "macos")) { PRODUCT_DIR } else { lower.as_str() };
     directories::BaseDirs::new().map(|d| d.data_local_dir().join(name))
 }
 
 impl EngineHome {
-    /// The home's folder, in order ([`home_location::resolve`]): `NVFOREVER_HOME` if set;
+    /// The home's folder, in order ([`home_location::resolve`]): `TES4FOREVER_HOME` if set;
     /// else the folder the launcher's Home folder setting chose, when it exists
     /// ([`home_location::LOCATION_FILE`], #6080); else on Windows
-    /// `Documents\My Games\NVForever` (the Documents known folder, so a redirected Documents
+    /// `Documents\My Games\TES4Forever` (the Documents known folder, so a redirected Documents
     /// is followed; beside the original game's `My Games\FalloutNV`, never inside it),
     /// elsewhere the local data directory.
     pub fn default_root() -> Option<PathBuf> {
@@ -208,7 +412,7 @@ impl EngineHome {
 
     /// The home this user runs with: [`EngineHome::default_root`], with the cache in the
     /// local data folder on Windows when the home is the default one (a chosen home or
-    /// `NVFOREVER_HOME` keeps it in `<home>\cache`).
+    /// `TES4FOREVER_HOME` keeps it in `<home>\cache`).
     pub fn user() -> Option<EngineHome> {
         let choice = home_location::current()?;
         let cache_root = match local_data_dir() {
@@ -230,7 +434,7 @@ impl EngineHome {
         local_data_dir().map(|d| EngineHome::new(d).for_channel(nvf_build::Channel::Stable))
     }
 
-    /// A home with everything under `root` (tests, `--home`, `NVFOREVER_HOME`).
+    /// A home with everything under `root` (tests, `--home`, `TES4FOREVER_HOME`).
     pub fn new(root: impl Into<PathBuf>) -> EngineHome {
         let root = root.into();
         EngineHome { cache_root: root.join("cache"), root, channel: nvf_build::channel() }
@@ -252,8 +456,8 @@ impl EngineHome {
         self.channel == nvf_build::Channel::Nightly
     }
 
-    /// `NVForever.ini` in the home. When there is no file of exactly that name but one
-    /// whose name differs only in case (`nvforever.ini`, made by hand on a case-sensitive
+    /// `TES4Forever.ini` in the home. When there is no file of exactly that name but one
+    /// whose name differs only in case (`tes4forever.ini`, made by hand on a case-sensitive
     /// file system), that file is the one read and written, as the game's own files are
     /// found ([`child_ci`], #995). Every reader and writer of the INI goes through here.
     pub fn config_file(&self) -> PathBuf {
@@ -377,13 +581,18 @@ impl EngineHome {
 /// written (owner decision 2026-12-01, #4984). Windows: `Documents\My Games\FalloutNV` [documented: community/xEdit
 /// docs; verify on the user's PC], where Documents is the Documents known folder, so a
 /// Documents folder redirected (e.g. to OneDrive or another drive) is followed.
-pub fn original_user_dir() -> Option<PathBuf> {
+/// The original game's per-user folder for `kind` (Windows: `Documents\My Games\<game>`).
+pub fn original_user_dir_for(kind: GameKind) -> Option<PathBuf> {
     if cfg!(windows) {
         directories::UserDirs::new()
-            .and_then(|u| u.document_dir().map(|d| d.join("My Games").join("FalloutNV")))
+            .and_then(|u| u.document_dir().map(|d| d.join("My Games").join(kind.user_folder_name())))
     } else {
         None
     }
+}
+
+pub fn original_user_dir() -> Option<PathBuf> {
+    original_user_dir_for(GameKind::FalloutNV)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -399,17 +608,30 @@ impl fmt::Display for Violation {
 /// [observed]). NVForever's own list has the same file name, so a home pointed here
 /// would write over the original's [#1987]. NVForever reads MO2's copy there
 /// (`mo2::plugins_file`) and never writes it.
-pub fn original_load_order_dir() -> Option<PathBuf> {
+/// The original game's load-order folder for `kind` (Windows: `%LOCALAPPDATA%\<game>`).
+pub fn original_load_order_dir_for(kind: GameKind) -> Option<PathBuf> {
     if cfg!(windows) {
-        directories::BaseDirs::new().map(|d| d.data_local_dir().join("FalloutNV"))
+        directories::BaseDirs::new().map(|d| d.data_local_dir().join(kind.user_folder_name()))
     } else {
         None
     }
 }
 
-/// The original game's folders outside its install: its user folder and its load order's.
+pub fn original_load_order_dir() -> Option<PathBuf> {
+    original_load_order_dir_for(GameKind::FalloutNV)
+}
+
+/// The original games' folders outside their installs: user folders and load-order folders
+/// for both Fallout: New Vegas and Oblivion.
 pub(crate) fn original_dirs() -> impl Iterator<Item = PathBuf> {
-    [original_user_dir(), original_load_order_dir()].into_iter().flatten()
+    [
+        original_user_dir_for(GameKind::FalloutNV),
+        original_load_order_dir_for(GameKind::FalloutNV),
+        original_user_dir_for(GameKind::Oblivion),
+        original_load_order_dir_for(GameKind::Oblivion),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// The first `<dir>\<stem>NNN.<ext>` (from 001) that does not exist yet: a screenshot that
@@ -460,14 +682,14 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exes: &[PathBuf])
     let mut v = Vec::new();
     if is_within(&home.root, &game.root) {
         v.push(Violation(format!(
-            "NVForever home {} is inside the game install {}",
+            "TES4Forever home {} is inside the game install {}",
             home.root.display(),
             game.root.display()
         )));
     }
     if is_within(&game.root, &home.root) {
         v.push(Violation(format!(
-            "the game install {} is inside the NVForever home {}",
+            "the game install {} is inside the TES4Forever home {}",
             game.root.display(),
             home.root.display()
         )));
@@ -475,7 +697,7 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exes: &[PathBuf])
     for e in exes {
         if is_within(e, &game.root) {
             v.push(Violation(format!(
-                "the NVForever executable {} is inside the game install; install it in its own folder",
+                "the TES4Forever executable {} is inside the game install; install it in its own folder",
                 e.display()
             )));
         }
@@ -488,7 +710,7 @@ pub fn check_separation(home: &EngineHome, game: &GameInstall, exes: &[PathBuf])
 pub(crate) fn original_overlaps(home: &Path) -> Vec<Violation> {
     original_dirs()
         .filter(|u| is_within(home, u) || is_within(u, home))
-        .map(|u| Violation(format!("NVForever home {} overlaps the original game's user folder {}", home.display(), u.display())))
+        .map(|u| Violation(format!("TES4Forever home {} overlaps the original game's user folder {}", home.display(), u.display())))
         .collect()
 }
 
@@ -553,7 +775,7 @@ pub fn guard_write(path: &Path, game: Option<&GameInstall>) -> Result<(), Instal
     Ok(())
 }
 
-/// The home's settings, `NVForever.ini`:
+/// The home's settings, `TES4Forever.ini`:
 ///
 /// ```ini
 /// [Game]
@@ -586,7 +808,7 @@ struct LegacyConfig {
     game_dir: Option<PathBuf>,
 }
 
-const INI_HEADER: &str = "; NVForever settings. Path is your Fallout: New Vegas folder (the one holding Data);\n; change it here, or delete this file to be asked again at the next start.\n; [design, #2215] Pip-Boy pages use their menu files by default.\n; To use hand-built Pip-Boy pages, add a [UI] section with an empty TileMenus= line.\n";
+const INI_HEADER: &str = "; TES4Forever settings. Path is your Oblivion folder (the one holding Data);\n; change it here, or delete this file to be asked again at the next start.\n; [design, #2215] Pip-Boy pages use their menu files by default.\n; To use hand-built Pip-Boy pages, add a [UI] section with an empty TileMenus= line.\n";
 
 impl Config {
     /// The INI, else the `nvforever.json` of an earlier build in the same folder, else
@@ -1024,9 +1246,9 @@ mod tests {
         let root = tmp("loadorder");
         let g = fake_game(&root.join("game"));
         assert_eq!(check_separation(&EngineHome::new(lo.clone()), &g, &[]).len(), 1);
-        assert_eq!(check_separation(&EngineHome::new(lo.join("NVForever")), &g, &[]).len(), 1);
+        assert_eq!(check_separation(&EngineHome::new(lo.join("TES4Forever")), &g, &[]).len(), 1);
         // NVForever's own folder beside it is fine.
-        let own = lo.parent().unwrap().join("NVForever-guard-test");
+        let own = lo.parent().unwrap().join("TES4Forever-guard-test");
         assert!(guard_write(&own.join("plugins.txt"), None).is_ok());
     }
 
@@ -1107,17 +1329,15 @@ mod tests {
     fn separation_rules() {
         let t = tmp("sep");
         let g = fake_game(&t.join("FNV"));
-        let ok = EngineHome::new(t.join("NVForever"));
-        assert!(check_separation(&ok, &g, &[t.join("NVForever-bin/nvforever.exe")]).is_empty());
-        let inside = EngineHome::new(t.join("FNV").join("NVForever"));
+        let ok = EngineHome::new(t.join("TES4Forever"));
+        assert!(check_separation(&ok, &g, &[t.join("TES4Forever-bin/tes4forever.exe")]).is_empty());
+        let inside = EngineHome::new(t.join("FNV").join("TES4Forever"));
         assert_eq!(check_separation(&inside, &g, &[]).len(), 1);
         let around = EngineHome::new(t.clone());
         assert_eq!(check_separation(&around, &g, &[]).len(), 1);
-        assert_eq!(check_separation(&ok, &g, &[t.join("FNV/nvforever.exe")]).len(), 1);
-        // The program outside, the AppImage file it came from inside: one violation, and the
-        // home's own checks are not listed twice (#6630).
-        assert_eq!(check_separation(&ok, &g, &[t.join("NVForever-bin/nvforever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 1);
-        assert_eq!(check_separation(&inside, &g, &[t.join("NVForever-bin/nvforever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 2);
+        assert_eq!(check_separation(&ok, &g, &[t.join("FNV/tes4forever.exe")]).len(), 1);
+        assert_eq!(check_separation(&ok, &g, &[t.join("TES4Forever-bin/tes4forever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 1);
+        assert_eq!(check_separation(&inside, &g, &[t.join("TES4Forever-bin/tes4forever"), t.join("FNV/NVForever-x86_64.AppImage")]).len(), 2);
         std::fs::remove_dir_all(&t).ok();
     }
 
@@ -1141,7 +1361,7 @@ mod tests {
         c.save(&home, None).unwrap();
         assert_eq!(Config::load(&home).unwrap(), c);
         let text = std::fs::read_to_string(home.config_file()).unwrap();
-        assert!(text.starts_with("; NVForever settings") && text.contains("\n[Game]\nPath="), "{text}");
+        assert!(text.starts_with("; TES4Forever settings") && text.contains("\n[Game]\nPath="), "{text}");
         // #3909: a new INI is marked as not started with yet; a save keeps the mark's value.
         assert!(first_start_pending(&text), "{text}");
         let again = Config { game_dir: Some(t.join("Other")), ..Config::default() }.to_ini(&after_first_start(&text));
@@ -1150,15 +1370,15 @@ mod tests {
         std::fs::remove_dir_all(&t).ok();
     }
 
-    /// A hand-made `nvforever.ini` on a case-sensitive file system is the INI read and
-    /// written: a save does not put a second `NVForever.ini` beside it. With both names
+    /// A hand-made `tes4forever.ini` on a case-sensitive file system is the INI read and
+    /// written: a save does not put a second `TES4Forever.ini` beside it. With both names
     /// present the exact one wins, as `child_ci` finds it (#995).
     #[test]
     fn an_existing_ini_is_used_whatever_its_case() {
         let t = tmp("cfg-case");
         let home = EngineHome::new(t.join("home"));
         home.create().unwrap();
-        let lower = home.root.join("nvforever.ini");
+        let lower = home.root.join("tes4forever.ini");
         std::fs::write(&lower, "[Game]\nPath=F:\\FNV\n").unwrap();
         let exact = home.root.join(CONFIG_FILE);
         if exact.exists() {
@@ -1373,6 +1593,54 @@ c=2
     }
 
     #[test]
+    fn oblivion_detection_and_fnv_precedence() {
+        let t = tmp("obl-detect");
+        // Pure Oblivion classic install layout.
+        let classic = t.join("Oblivion");
+        std::fs::create_dir_all(classic.join("Data")).unwrap();
+        std::fs::write(classic.join("Data").join("Oblivion.esm"), b"TES4").unwrap();
+        let g = GameInstall::open(&classic).unwrap();
+        assert_eq!(g.kind(), GameKind::Oblivion);
+        assert!(g.is_oblivion());
+        assert!(!g.is_fnv());
+        assert_eq!(g.master_esm(), "Oblivion.esm");
+        assert_eq!(g.missing_files(), OBLIVION_REQUIRED_DATA_FILES[1..].to_vec());
+        // Opening via Data directory works identically.
+        let g_data = GameInstall::open(classic.join("Data")).unwrap();
+        assert_eq!(g_data.kind(), GameKind::Oblivion);
+        assert_eq!(g_data.root, g.root);
+        // Fill required BSAs + official DLC + Altar* + user mod.
+        for n in &OBLIVION_REQUIRED_DATA_FILES[1..] {
+            std::fs::write(classic.join("Data").join(n), b"BSA").unwrap();
+        }
+        assert!(g.missing_files().is_empty());
+        assert!(g.check_files().is_ok());
+        std::fs::write(classic.join("Data").join("DLCShiveringIsles.esp"), b"TES4").unwrap();
+        std::fs::write(classic.join("Data").join("Knights.esp"), b"TES4").unwrap();
+        std::fs::write(classic.join("Data").join("AltarESPMain.esp"), b"TES4").unwrap();
+        std::fs::write(classic.join("Data").join("UserMod.esp"), b"TES4").unwrap();
+        assert_eq!(g.addon_masters(), ["DLCShiveringIsles.esp", "Knights.esp"]);
+        assert_eq!(g.official_plugins_present(), ["Oblivion.esm", "DLCShiveringIsles.esp", "Knights.esp"]);
+        // Oblivion Remastered ObvData layout.
+        let obv = t.join("Content").join("Dev").join("ObvData");
+        std::fs::create_dir_all(obv.join("Data")).unwrap();
+        std::fs::write(obv.join("Data").join("Oblivion.esm"), b"TES4").unwrap();
+        let g_obv = GameInstall::open(&obv).unwrap();
+        assert_eq!(g_obv.kind(), GameKind::Oblivion);
+        assert_eq!(g_obv.root, canonical(&obv).unwrap());
+        // Precedence: FalloutNV.esm wins when both exist (TTW-safe).
+        let hybrid = t.join("Hybrid");
+        std::fs::create_dir_all(hybrid.join("Data")).unwrap();
+        std::fs::write(hybrid.join("Data").join("FalloutNV.esm"), b"TES4").unwrap();
+        std::fs::write(hybrid.join("Data").join("Oblivion.esm"), b"TES4").unwrap();
+        let g_hybrid = GameInstall::open(&hybrid).unwrap();
+        assert_eq!(g_hybrid.kind(), GameKind::FalloutNV);
+        assert!(g_hybrid.is_fnv());
+        assert!(!g_hybrid.is_oblivion());
+        std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
     fn read_launcher_profile_archives_preserves_order_and_dedups_ci() {
         let t = tmp("profile-archives");
         std::fs::create_dir_all(&t).unwrap();
@@ -1402,5 +1670,17 @@ c=2
             std::fs::remove_dir_all(&outside_dir).ok();
         }
         std::fs::remove_dir_all(&t).ok();
+    }
+
+    #[test]
+    fn real_oblivion_install_opens_read_only() {
+        let Ok(root) = std::env::var("NVF_OBLIVION_DATA") else { return };
+        let g = GameInstall::open(&root).expect("open NVF_OBLIVION_DATA");
+        assert_eq!(g.kind(), GameKind::Oblivion);
+        assert!(g.missing_files().is_empty(), "missing: {:?}", g.missing_files());
+        assert_eq!(g.addon_masters().len(), OBLIVION_OFFICIAL_DLC_PLUGINS.len(), "{:?}", g.addon_masters());
+        let official = g.official_plugins_present();
+        assert_eq!(official.len(), 1 + OBLIVION_OFFICIAL_DLC_PLUGINS.len(), "{official:?}");
+        assert!(!official.iter().any(|p| p.to_ascii_lowercase().starts_with("altar")), "{official:?}");
     }
 }

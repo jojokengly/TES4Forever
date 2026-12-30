@@ -266,6 +266,18 @@ pub fn hidden_arm_partitions(name: &str, by_partition: bool, parts: &[(u16, bool
 /// person the body's head and what it wears there are hidden (player-body.md §1.5).
 pub const HEAD_SLOTS: u32 = 1 | 1 << 1 | 0x7E << 8 | 1 << 16;
 
+/// TES4 BMDT has only Head and Hair here. Bits 9..=14 carry equipment.
+pub const OBLIVION_HEAD_SLOTS: u32 = slot::HEAD | slot::HAIR;
+
+/// Select by the loaded actor forms' header format.
+pub const fn head_slots(tes4: bool) -> u32 {
+    if tes4 {
+        OBLIVION_HEAD_SLOTS
+    } else {
+        HEAD_SLOTS
+    }
+}
+
 /// Whether a worn piece covering biped slots `slots` is hidden by its shapes rather than
 /// whole when the body's head is hidden: it covers the upper body as well as a head slot
 /// ([`HEAD_SLOTS`]). The Radiation Suit and the Advanced Radiation Suit (Upper Body,
@@ -448,11 +460,13 @@ pub fn classify_upper_body_arms(shapes: &[UpperBodyShape<'_>]) -> ArmsSource {
 pub fn show(actors: &ActorForms, p: &Part) -> Option<Show> {
     match p.role.as_str() {
         "body:upper_body" => Some(Show::Arms),
-        "body:left_hand" | "body:right_hand" => Some(Show::Whole),
+        "body:left_hand" | "body:right_hand" | "body:hand" => Some(Show::Whole),
         "armor" => {
             let slots = actors.armors.get(&p.form)?.slots;
             if slots & slot::UPPER_BODY != 0 {
                 Some(Show::Arms)
+            } else if actors.tes4 {
+                (slots & (1 << 4) != 0).then_some(Show::Whole)
             } else if slots & (slot::LEFT_HAND | slot::RIGHT_HAND | slot::PIPBOY) != 0 {
                 Some(Show::Whole)
             } else {
@@ -723,6 +737,22 @@ mod tests {
         ];
         let shows: Vec<_> = parts.iter().map(|p| show(&actors, p)).collect();
         assert_eq!(shows, [Some(Show::Arms), Some(Show::Whole), None, None, Some(Show::Arms), Some(Show::Whole), None, Some(Show::Whole)]);
+
+        // TES4 bare hands (`body:hand`) must still show in first person when gloves/Wrist Irons
+        // are unequipped, while TES4 lower-body (1<<3) and foot (1<<5) armor stay out of 1P.
+        let mut tes4 = ActorForms { tes4: true, ..ActorForms::default() };
+        tes4.armors.insert(FormId(0x20), armor(1 << 4)); // TES4 Hand (Wrist Irons / gauntlets)
+        tes4.armors.insert(FormId(0x21), armor(1 << 3)); // TES4 Lower Body (pants)
+        tes4.armors.insert(FormId(0x22), armor(1 << 5)); // TES4 Foot (shoes)
+        let tes4_parts = [
+            part("body:upper_body", 1, r"meshes\characters\_male\upperbody.nif"),
+            part("body:hand", 1, r"meshes\characters\_male\hand.nif"),
+            part("armor", 0x20, r"meshes\clothes\lowerclass\wristirons\m\hand.nif"),
+            part("armor", 0x21, r"meshes\clothes\lowerclass\01\m\pants.nif"),
+            part("armor", 0x22, r"meshes\clothes\lowerclass\01\m\shoes.nif"),
+        ];
+        let tes4_shows: Vec<_> = tes4_parts.iter().map(|p| show(&tes4, p)).collect();
+        assert_eq!(tes4_shows, [Some(Show::Arms), Some(Show::Whole), Some(Show::Whole), None, None]);
     }
 
     #[test]

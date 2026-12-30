@@ -1,0 +1,961 @@
+use super::*;
+
+pub fn seat_target(
+    mode: crate::nav::OblivionNavMode,
+    sim: &nvf_play::sim::SimState,
+    game: &Game<'_>,
+    id: FormId,
+) -> bool {
+    use fnv_game::package::furniture::{SIT, SLEEP};
+    mode == crate::nav::OblivionNavMode::Hybrid
+        && sim.forms.is_tes4
+        && game.is_oblivion()
+        && sim.base_of(id.0).is_some_and(|base| {
+            sim.forms.sig(base) == Some(*b"FURN")
+                && game
+                    .data
+                    .furniture
+                    .get(&base)
+                    .is_some_and(|flags| flags & (SIT | SLEEP) == SIT)
+        })
+}
+
+fn loaded_space(phys: &nvf_play::phys::PhysState, space: Space) -> bool {
+    use nvf_play::phys::cells::Space as Loaded;
+    match space {
+        Space::World(id) => phys.space == Loaded::Exterior && phys.worldspace == id,
+        Space::Interior(id) => phys.space == Loaded::Interior(id),
+    }
+}
+
+/// Only a raised exterior leaf with a reciprocal landing needs a separate
+/// terminal stance. A one-way door keeps its ordinary activation contract.
+pub fn door_hint(
+    mode: crate::nav::OblivionNavMode,
+    world: &fnv_sim::World<'_>,
+    space: Space,
+    id: FormId,
+) -> Result<Option<[f32; 3]>, &'static str> {
+    if mode != crate::nav::OblivionNavMode::Hybrid || !world.forms.is_tes4 {
+        return Ok(None);
+    }
+    let Space::World(w) = space else {
+        return Ok(None);
+    };
+    let Some(r) = world.placed.get(id) else {
+        return Ok(None);
+    };
+    let Some(exit) = r.teleport else {
+        return Ok(None);
+    };
+    if world.forms.sig(r.base) != Some(*b"DOOR")
+        || r.cell.and_then(|c| world.placed.world_of(c)) != Some(FormId(w))
+    {
+        return Ok(None);
+    }
+    let peer = world
+        .placed
+        .get(exit.door)
+        .ok_or("missing load door peer")?;
+    let Some(back) = peer.teleport.filter(|t| t.door == id) else {
+        return Ok(None);
+    };
+    if r.pos[2] - back.pos[2] <= fnv_phys::CharacterParams::default().stair_step_height {
+        return Ok(None);
+    }
+    if world.forms.sig(peer.base) != Some(*b"DOOR")
+        || !world.present(id)
+        || !world.present(exit.door)
+        || world
+            .peek(id)
+            .is_some_and(|s| s.cell != r.cell || s.pos != r.pos)
+        || world
+            .peek(exit.door)
+            .is_some_and(|s| s.cell != peer.cell || s.pos != peer.pos)
+    {
+        return Err("unavailable or relocated load door");
+    }
+    Ok(Some(back.pos))
+}
+
+/// Final surface use must not consume a queued transfer, a dive or a link.
+/// A surface prefix is eligible only on the tick that the follower
+/// acknowledges it, with a separate live interaction proof.
+pub fn surface_handoff(queue: &PlannedPortalQueue, acknowledged: bool, visible: bool) -> bool {
+    visible
+        && queue.next_step().is_none()
+        && queue.waiting_link().is_none()
+        && queue.pending_dive().is_none()
+        && (acknowledged || queue.surface_frontier().is_none())
+}
+
+/// A fresh interaction witness, including immediately after a road stop.
+/// The final input still needs the live picker.
+#[allow(clippy::too_many_arguments)]
+pub fn surface_stance(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::PathGrids,
+    here: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    door: bool,
+) -> bool {
+    if here.space != goal.space
+        || !loaded_space(phys, here.space)
+        || !phys.ready_at(here.pos)
+        || !phys.ready_at(goal.pos)
+        || !grid.same_subspace_places(here, goal)
+        || !grid.segment_respects_subspaces_places(here, goal)
+    {
+        return false;
+    }
+    let Some(body) = phys
+        .player
+        .as_ref()
+        .filter(|c| c.grounded)
+        .map(|c| c.params)
+    else {
+        return false;
+    };
+    // On a tread edge the capsule rests on the next riser while the
+    // centre ray still sees the lower tread. Only accept that split
+    // contact if the swept capsule independently agrees with live feet.
+    let (floor, down) = match supported(phys, here.pos, 12., 12.) {
+        Some(floor) => (floor, 12.),
+        None if door && matches!(here.space, Space::World(_)) => {
+            let Some(tread) = supported(phys, here.pos, 12., body.step_height) else {
+                return false;
+            };
+            if (tread[2] - here.pos[2]).abs() > body.skin + 1. {
+                return false;
+            }
+            (tread, body.step_height)
+        }
+        None => return false,
+    };
+    // The rounded foot may rest on the next riser. For a doorway,
+    // verify the center tread and step-lifted headroom as portals do.
+    let clear = if door {
+        let filter = player_filter(phys);
+        phys.ray(
+            [here.pos[0], here.pos[1], here.pos[2] + 12.],
+            [0., 0., -1.],
+            12. + down,
+            filter,
+        )
+        .is_some_and(|hit| {
+            crate::steering::portal_landing_clear(
+                phys,
+                hit.point,
+                body.radius,
+                body.height,
+                body.stair_step_height,
+                &[],
+            )
+        })
+    } else {
+        crate::steering::landing_clear(phys, floor, body.radius, body.height, &[])
+    };
+    clear && has_surface(phys, id, eye, cross)
+}
+
+/// The reference transform is a scripting origin. Find feet on the loaded
+/// floor beside its actual collision and keep the pick separate from the walk.
+#[allow(clippy::too_many_arguments)]
+pub fn activator_path(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    from: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    cache: &mut crate::navmesh::OblivionRuntimeNavCache,
+) -> Option<fnv_nav::Path> {
+    physical_path(
+        phys, grid, nav, params, from, goal, id, eye, cross, cache, false, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn seat_path(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    from: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    cache: &mut crate::navmesh::OblivionRuntimeNavCache,
+) -> Option<fnv_nav::Path> {
+    physical_path(
+        phys, grid, nav, params, from, goal, id, eye, cross, cache, true, None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn physical_path(
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    from: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    cache: &mut crate::navmesh::OblivionRuntimeNavCache,
+    strict: bool,
+    landing: Option<[f32; 3]>,
+) -> Option<fnv_nav::Path> {
+    face_step(
+        &mut Faces::default(),
+        false,
+        phys,
+        grid,
+        nav,
+        params,
+        from,
+        goal,
+        id,
+        eye,
+        cross,
+        cache,
+        strict,
+        landing,
+    )
+    .ok()
+    .flatten()
+}
+
+#[derive(Default)]
+struct Faces {
+    turn: usize,
+    stands: Vec<Place>,
+    next: usize,
+    attempts: usize,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn face_step(
+    cursor: &mut Faces,
+    bounded: bool,
+    phys: &mut nvf_play::phys::PhysState,
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    params: &fnv_nav::PathParams,
+    from: Place,
+    goal: Place,
+    id: FormId,
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+    cache: &mut crate::navmesh::OblivionRuntimeNavCache,
+    strict: bool,
+    landing: Option<[f32; 3]>,
+) -> Result<Option<fnv_nav::Path>, RouteFailure> {
+    use nvf_play::activate::pick::REACH;
+    if from.space != goal.space
+        || (!strict && !matches!(from.space, Space::World(_)))
+        || !loaded_space(phys, from.space)
+        || separation(from, goal) > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE
+        || !phys.ready_at(from.pos)
+        || !phys.ready_at(goal.pos)
+        || !grid.same_subspace_places(from, goal)
+    {
+        return Ok(None);
+    }
+    let Some(body) = phys.player.as_ref().map(|c| c.params) else {
+        return Ok(None);
+    };
+    let Some((lo, hi)) = phys.world.ref_collision_box(id.0) else {
+        return Ok(None);
+    };
+    let (lo, hi) = (Vec3::from(lo), Vec3::from(hi));
+    let center = (lo + hi) * 0.5;
+    let half = (hi - lo).truncate() * 0.5;
+    let towards = (Vec3::from(from.pos) - center)
+        .truncate()
+        .normalize_or(Vec2::X);
+    let stands = &mut cursor.stands;
+    if cursor.turn == 0 {
+        if let Some(pos) = landing
+            .filter(|&at| phys.ready_at(at))
+            .and_then(|at| supported(phys, at, body.stair_step_height, body.stair_step_height))
+        {
+            let stand = Place { pos, ..from };
+            if grid.segment_respects_subspaces_places(stand, goal)
+                && crate::steering::landing_clear(phys, pos, body.radius, body.height, &[])
+            {
+                stands.push(stand);
+            }
+        }
+    }
+    let stop = if bounded {
+        (cursor.turn + 4).min(24)
+    } else {
+        24
+    };
+    for turn in cursor.turn..stop {
+        let normal = Vec2::from_angle(turn as f32 * std::f32::consts::TAU / 24.).rotate(towards);
+        let extent = (half / normal.abs().max(Vec2::splat(0.001))).min_element();
+        for gap in [
+            REACH * 0.65,
+            body.radius * 2.,
+            body.radius,
+            0.,
+            -extent * 0.25,
+        ] {
+            let xy = center.truncate() + normal * (extent + gap);
+            let top = xy.extend(hi.z + body.height).to_array();
+            if !phys.ready_at(top) {
+                continue;
+            }
+            let Some(floor) = crate::locomotion::ground_feet(
+                phys,
+                top,
+                0.,
+                hi.z - lo.z + body.height * 2. + REACH,
+                [0.; 2],
+                &[],
+            ) else {
+                continue;
+            };
+            if matches!(floor.owner,fnv_phys::Owner::Ref{form_id,..} if form_id==id.0)
+                || floor.normal[2] < body.max_slope_deg.to_radians().cos()
+            {
+                continue;
+            }
+            let Some(pos) = supported(phys, floor.point, body.stair_step_height, body.skin + 2.)
+            else {
+                continue;
+            };
+            let stand = Place { pos, ..from };
+            if !grid.segment_respects_subspaces_places(stand, goal)
+                || !crate::steering::landing_clear(phys, pos, body.radius, body.height, &[])
+            {
+                continue;
+            }
+            stands.push(stand);
+        }
+    }
+    if cursor.turn < 24 {
+        cursor.turn = stop;
+        if stop < 24 {
+            return Err(RouteFailure::Pending("door footprint"));
+        }
+        stands.sort_by(|a, b| separation(from, *a).total_cmp(&separation(from, *b)));
+        if bounded {
+            let mut seen = std::collections::HashSet::new();
+            stands.retain(|at| seen.insert(at.pos.map(f32::to_bits)));
+            return Err(RouteFailure::Pending("door faces"));
+        }
+    }
+    let mut probes = 0;
+    let mut routes = 0;
+    while cursor.next < stands.len() && cursor.attempts < 12 {
+        if bounded && (probes == 6 || routes != 0) {
+            return Err(RouteFailure::Pending("door face budget"));
+        }
+        let stand = stands[cursor.next];
+        cursor.next += 1;
+        probes += 1;
+        let shift = Vec3::from(stand.pos) - Vec3::from(from.pos);
+        let view = cross.copied().map(|mut c| {
+            c.pivot = (Vec3::from(c.pivot) + shift).into();
+            c
+        });
+        let proposed = (Vec3::from(eye) + shift + Vec3::Z * body.skin).to_array();
+        if !has_surface(phys, id, proposed, view.as_ref()) {
+            continue;
+        }
+        // Reserve stopping tolerance by checking a second eye position
+        // slightly before the endpoint. This does not increase pick range.
+        let back = -shift.truncate().normalize_or_zero().extend(0.) * 8.;
+        let early = view.map(|mut v| {
+            v.pivot = (Vec3::from(v.pivot) + back).into();
+            v
+        });
+        if !has_surface(
+            phys,
+            id,
+            (Vec3::from(proposed) + back).into(),
+            early.as_ref(),
+        ) {
+            continue;
+        }
+
+        routes += 1;
+        cursor.attempts += 1;
+        if !strict {
+            if let Some(path) = crate::navmesh::bridge::approach_descent(phys, grid, from, stand) {
+                if !crosses_refusal(phys, &path.legs[0].points, &params.refused_doors) {
+                    return Ok(Some(path));
+                }
+            }
+        }
+        // Stay below the portal/frontier planner. Reborrow the same
+        // cache for every face, including refusal and obstacle retries.
+        let queries = cache.total_queries;
+        let path = match route_for_mode(
+            crate::nav::OblivionNavMode::Hybrid,
+            grid,
+            from,
+            stand,
+            params,
+            nav,
+            phys,
+            Some(&mut *cache),
+            &[],
+        ) {
+            Ok((path, _)) => path,
+            Err(err @ RouteFailure::Pending(_)) => {
+                cursor.next -= 1;
+                cursor.attempts -= 1;
+                return Err(err);
+            }
+            // A blocked graph connector may never have reached the tiled
+            // solver. Use its live layer instead of a cold one-off mesh.
+            Err(e) if bounded && e.walk_miss() && cache.total_queries == queries => {
+                use crate::navmesh::terrain::{probe_at, Probe};
+                match probe_at(cache, phys, grid, from, stand.pos, params, body) {
+                    Probe::Walk(path) => path,
+                    Probe::Pending => {
+                        cursor.next -= 1;
+                        cursor.attempts -= 1;
+                        return Err(RouteFailure::Pending("door tile"));
+                    }
+                    _ => continue,
+                }
+            }
+            Err(_) => continue,
+        };
+        // Graph shortcuts can omit a sweep for short, nearly level links.
+        // A projected stand has no authored connector. Verify it independently.
+        if strict
+            && (!routing::admitted(phys, &path, params)
+                || !path.legs.iter().all(|leg| {
+                    leg.space == from.space
+                        && leg.door.is_none()
+                        && leg.points.windows(2).all(|w| {
+                            grid.segment_respects_subspaces_places(
+                                Place { pos: w[0], ..from },
+                                Place { pos: w[1], ..from },
+                            ) && (crate::steering::los_walkable_clear(phys, w[0], w[1], &[])
+                                || walk_clearance(phys, w[0], w[1], &[]))
+                        })
+                }))
+        {
+            continue;
+        }
+        if path.legs.len() == 1
+            && path.end() == Some(stand.pos)
+            && path.legs[0]
+                .points
+                .windows(2)
+                .next_back()
+                .is_some_and(|pair| {
+                    let (a, b) = (pair[0], pair[1]);
+                    let subs = grid.subspaces_in(from.space);
+                    fnv_nav::pathgrid::PathGrids::segment_respects_subspaces(subs, a, b)
+                        && (crate::steering::capsule_corridor_clear(
+                            phys,
+                            a,
+                            b,
+                            body.radius,
+                            body.height,
+                            &[],
+                        ) || crate::navmesh::ramp_profile(
+                            phys,
+                            a,
+                            b,
+                            (body.radius, body.height),
+                            &[],
+                            subs,
+                            64,
+                        )
+                        .is_some())
+                })
+        {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// A visual bounds hit can precede a wall. Re-pick the actual surface on
+/// the live crosshair and check the distance to that surface from the eye.
+pub fn activator_pick(
+    phys: &mut nvf_play::phys::PhysState,
+    id: FormId,
+    eye: [f32; 3],
+    look: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+) -> bool {
+    use nvf_play::activate::pick::{choose, REACH};
+    let owner = |o| match o {
+        fnv_phys::Owner::Ref { form_id, .. } => Some(form_id),
+        _ => None,
+    };
+    let (origin, dir) = nvf_play::control::Crosshair::ray(cross, eye, look);
+    let mut filter = fnv_phys::Filter::default();
+    filter.exclude_layers.insert(fnv_phys::layers::TRIGGER);
+    filter
+        .exclude_layers
+        .insert(fnv_phys::layers::INVISIBLE_WALL);
+    let Some(hit) = phys.ray(origin, dir, REACH, filter.clone()) else {
+        return false;
+    };
+    let delta = Vec3::from(hit.point) - Vec3::from(eye);
+    if delta.length() > REACH
+        || choose(
+            Some(nvf_play::activate::pick::RayHit {
+                form_id: owner(hit.owner),
+                distance: hit.distance,
+            }),
+            [],
+            REACH,
+            |r| r == id.0,
+        )
+        .is_none()
+    {
+        return false;
+    }
+    cross.is_none()
+        || phys
+            .ray(
+                eye,
+                delta.normalize_or_zero().into(),
+                (delta.length() + 1.).min(REACH),
+                filter,
+            )
+            .is_some_and(|h| owner(h.owner) == Some(id.0))
+}
+
+pub fn has_surface(
+    phys: &mut nvf_play::phys::PhysState,
+    id: FormId,
+    eye: [f32; 3],
+    view: Option<&nvf_play::control::Crosshair>,
+) -> bool {
+    use nvf_play::control::Crosshair;
+    nvf_play::activate::aim::samples(phys, None, id.0, eye, view)
+        .into_iter()
+        .any(|at| {
+            let look = (Vec3::from(at) - Vec3::from(eye)).normalize().to_array();
+            let proposed = view.map(|v| {
+                let (yaw, pitch) = Crosshair::aim_at(view, eye, at);
+                let (_, cam) =
+                    nvf_play::control::third_person_spot(v.pivot, yaw, pitch, v.shoulder, 150.);
+                Crosshair::placed(cam, yaw, pitch, v.pivot)
+            });
+            activator_pick(phys, id, eye, look, proposed.as_ref())
+        })
+}
+
+/// Reach the reciprocal side of an exterior door without treating the
+/// transform as feet or the approach as permission to activate. The caller
+/// has already attempted the full physical stance and validated the link.
+#[allow(clippy::too_many_arguments)]
+pub fn door_prefix(
+    queue: &mut PlannedPortalQueue,
+    index: &fnv_world::WorldIndex,
+    grid: &fnv_nav::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    phys: &mut nvf_play::phys::PhysState,
+    params: &fnv_nav::PathParams,
+    from: Place,
+    goal: Place,
+    id: FormId,
+    landing: [f32; 3],
+    eye: [f32; 3],
+    cross: Option<&nvf_play::control::Crosshair>,
+) -> Option<Result<RouteProgress, RouteFailure>> {
+    use crate::nav::OblivionNavMode::Hybrid;
+    if !matches!(from.space, Space::World(_))
+        || from.space != goal.space
+        || !loaded_space(phys, from.space)
+        || !phys.ready_at(from.pos)
+        || params.open_locked
+        || params.through_disabled
+        || params.refused_doors.contains(&id.0)
+        || nav.disabled_doors.contains(&id.0)
+        || queue.next_step().is_some()
+        || queue.waiting_link().is_some()
+        || queue.pending_dive().is_some()
+        || !grid.same_subspace_places(from, goal)
+    {
+        return None;
+    }
+    let body = phys.player.as_ref()?.params;
+    let loaded = phys.ready_at(landing) && phys.ready_at(goal.pos);
+    let mut anchor = Place {
+        pos: landing,
+        ..goal
+    };
+    if loaded {
+        // Height search only. A landing marker may span two treads;
+        // execution still has to walk every rise at the normal step limit.
+        let step = body.step_height * 2.;
+        anchor.pos = supported(phys, landing, step, step)?;
+        let shift = Vec3::from(anchor.pos) - Vec3::from(from.pos);
+        let view = cross.copied().map(|mut c| {
+            c.pivot = (Vec3::from(c.pivot) + shift).into();
+            c
+        });
+        if !has_surface(phys, id, (Vec3::from(eye) + shift).into(), view.as_ref()) {
+            return None;
+        }
+    }
+    if !grid.segment_respects_subspaces_places(anchor, goal)
+        || !grid.same_subspace_places(from, anchor)
+        || separation(from, anchor) <= 16.
+        || crate::navmesh::bridge::submerged(phys, from, anchor)
+    {
+        return None;
+    }
+
+    // The same Hybrid admission as a normal walk verifies every loaded
+    // segment, retains real hinge stops and splits at streaming boundaries.
+    let mut trial = queue.clone();
+    let mut local = params.clone();
+    local.doors = false;
+    let result = route_with_portal_queue(
+        &mut trial,
+        Hybrid,
+        index,
+        grid,
+        from,
+        anchor,
+        &local,
+        nav,
+        phys,
+        None,
+        &[],
+        &mut None,
+    );
+    let progress = match result {
+        Ok((progress, _)) => progress,
+        Err(RouteFailure::Pending(reason)) => {
+            queue.pending_frames = trial.pending_frames;
+            return Some(Err(RouteFailure::Pending(reason)));
+        }
+        Err(_) => return None,
+    };
+    if trial.next_step().is_some()
+        || trial.pending_dive().is_some()
+        || trial.waiting_link().is_some()
+    {
+        return None;
+    }
+    let path = progress.path();
+    let [leg] = path.legs.as_slice() else {
+        return None;
+    };
+    let objective = Place {
+        pos: path.end()?,
+        ..from
+    };
+    if leg.door.is_some()
+        || leg.space != from.space
+        || !phys.ready_at(objective.pos)
+        || separation(from, objective) <= 16.
+        || queue
+            .surface_frontier()
+            .is_some_and(|last| separation(last, objective) <= 16.)
+        || (loaded && objective != anchor)
+        || (!loaded && matches!(progress, RouteProgress::Complete(_)))
+    {
+        return None;
+    }
+    trial.terrain_prefix(objective);
+    *queue = trial;
+    Some(Ok(RouteProgress::Frontier {
+        path: progress.into_path(),
+        objective,
+        destination: goal,
+    }))
+}
+
+// A single player request, never shared with other walkers. Only Pending
+// retains the cursor. Completed paths are always checked by the live caller.
+#[derive(Default)]
+pub struct DoorSearch(Option<Box<DoorRequest>>);
+
+#[derive(PartialEq)]
+struct DoorKey {
+    from: Place,
+    goal: Place,
+    route_goal: Place,
+    id: FormId,
+    landing: [f32; 3],
+    bounds: Option<([f32; 3], [f32; 3])>,
+    body: fnv_phys::CharacterParams,
+    eye: [f32; 3],
+    shoulder: Option<([f32; 3], [f32; 2])>,
+    collision: (u64, u64),
+    refs: (u64, u64),
+    cells: Vec<nvf_play::phys::cells::PhysCell>,
+    water: Option<nvf_play::radiation::WaterPolicy>,
+    levels: Vec<(fnv_phys::WaterArea, f32)>,
+    volumes: Vec<fnv_phys::PlacedWater>,
+    policy: regional::Policy,
+    params: fnv_nav::PathParams,
+    open: Vec<u32>,
+    owner: Option<u32>,
+    passable: Vec<(u32, bool)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Phase {
+    Faces,
+    Prefix,
+    Exterior,
+}
+
+struct DoorRequest {
+    key: DoorKey,
+    faces: Faces,
+    bakes: crate::navmesh::bridge::DoorBakes,
+    retry: Option<RouteFailure>,
+    phase: Phase,
+    frames: u16,
+}
+
+impl DoorSearch {
+    pub fn reset(&mut self) {
+        self.0 = None;
+    }
+
+    pub fn cancel(&mut self, travel: &mut ExteriorTravel) {
+        if self.0.take().is_some() {
+            travel.clear();
+        }
+    }
+
+    pub fn locked_retry(
+        &mut self,
+        f: impl FnOnce() -> Result<RouteProgress, RouteFailure>,
+    ) -> Result<RouteProgress, RouteFailure> {
+        let Some(req) = self.0.as_mut() else {
+            return f();
+        };
+        crate::navmesh::door_frame(|| crate::navmesh::bridge::with_bakes(&mut req.bakes, f))
+    }
+
+    pub fn retry_pending(&mut self, original: RouteFailure) {
+        if let Some(req) = &mut self.0 {
+            req.retry = Some(original);
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cursor(&self) -> Option<(usize, usize, usize, u16)> {
+        self.0
+            .as_ref()
+            .map(|r| (r.faces.turn, r.faces.next, r.faces.attempts, r.frames))
+    }
+
+    /// Resume the ordinary exterior planner after all local alternatives. A pending
+    /// face keeps its position, and each phase ends the current frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn advance(
+        &mut self,
+        travel: &mut ExteriorTravel,
+        queue: &mut PlannedPortalQueue,
+        index: &fnv_world::WorldIndex,
+        grid: &fnv_nav::PathGrids,
+        nav: &fnv_nav::NavGraph,
+        phys: &mut nvf_play::phys::PhysState,
+        params: &fnv_nav::PathParams,
+        from: Place,
+        goal: Place,
+        route_goal: Place,
+        id: FormId,
+        landing: [f32; 3],
+        eye: [f32; 3],
+        cross: Option<&nvf_play::control::Crosshair>,
+        open: &[u32],
+        fallback: impl FnOnce(
+            &mut ExteriorTravel,
+            &mut PlannedPortalQueue,
+            &mut nvf_play::phys::PhysState,
+        ) -> Result<RouteProgress, RouteFailure>,
+    ) -> (Result<RouteProgress, RouteFailure>, bool) {
+        use bevy::log::tracing;
+        let Some(body) = phys.player.as_ref().map(|p| p.params) else {
+            self.cancel(travel);
+            return (
+                Err(RouteFailure::NoValidApproach {
+                    which: "missing player",
+                    at: from.pos,
+                }),
+                false,
+            );
+        };
+        let key = DoorKey {
+            from,
+            goal,
+            route_goal,
+            id,
+            landing,
+            body,
+            eye,
+            shoulder: cross.map(|c| (c.pivot, c.shoulder)),
+            bounds: phys.world.ref_collision_box(id.0),
+            collision: phys.collision_rev(),
+            refs: (phys.refs_built, phys.ref_cell_or_created_rev()),
+            cells: phys.cells.keys().copied().collect(),
+            passable: phys
+                .doors
+                .iter()
+                .map(|(&id, d)| (id, crate::navmesh::posed_door_is_passable(d)))
+                .collect(),
+            water: phys.route_water,
+            levels: phys.world.water().collect(),
+            volumes: phys.world.placed_water().copied().collect(),
+            policy: regional::Policy::new(grid, nav, params, phys.travel_serial, &[], body),
+            params: params.clone(),
+            open: open.to_vec(),
+            owner: grid.subspace_at(from),
+        };
+        if self.0.as_ref().is_none_or(|r| r.key != key) {
+            if self.0.is_some() {
+                travel.clear();
+            }
+            self.0 = Some(Box::new(DoorRequest {
+                key,
+                faces: Faces::default(),
+                bakes: default(),
+                retry: None,
+                phase: Phase::Faces,
+                frames: 0,
+            }));
+        }
+        let req = self.0.as_mut().expect("initialized door request");
+        req.frames = req.frames.saturating_add(1);
+        if req.frames > 1800 {
+            return (
+                Err(RouteFailure::NoValidApproach {
+                    which: "door planning budget",
+                    at: goal.pos,
+                }),
+                false,
+            );
+        }
+        if let Some(original) = req.retry.take() {
+            return (Err(original), false);
+        }
+        if queue.next_step().is_some()
+            || queue.waiting_link().is_some()
+            || queue.pending_dive().is_some()
+            || params.refused_doors.contains(&id.0)
+            || nav.disabled_doors.contains(&id.0)
+        {
+            req.phase = Phase::Exterior;
+        }
+        let phase = req.phase;
+        let started = tracing::enabled!(tracing::Level::DEBUG).then(std::time::Instant::now);
+        let before = req.faces.next;
+        let start_turn = req.faces.turn;
+        let result = crate::navmesh::door_frame(|| {
+            let result = match phase {
+                Phase::Exterior => crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
+                    fallback(travel, queue, phys)
+                }),
+                Phase::Faces => {
+                    let result = crate::navmesh::with_shared_nav_cache(|cache| {
+                        face_step(
+                            &mut req.faces,
+                            true,
+                            phys,
+                            grid,
+                            nav,
+                            params,
+                            from,
+                            goal,
+                            id,
+                            eye,
+                            cross,
+                            cache,
+                            true,
+                            Some(landing),
+                        )
+                    });
+                    match result {
+                        Ok(Some(path)) => {
+                            queue.clear();
+                            Ok(RouteProgress::Complete(path))
+                        }
+                        Ok(None) => {
+                            req.phase = Phase::Prefix;
+                            Err(RouteFailure::Pending("door landing"))
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                Phase::Prefix => match crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
+                    door_prefix(
+                        queue, index, grid, nav, phys, params, from, goal, id, landing, eye, cross,
+                    )
+                }) {
+                    Some(result) => result,
+                    None => {
+                        req.phase = Phase::Exterior;
+                        Err(RouteFailure::Pending("door exterior"))
+                    }
+                },
+            };
+            if let Some(start) = started {
+                let (columns, climbs, tiles) = crate::navmesh::door_work();
+                let source = match &result {
+                    Err(RouteFailure::Pending(reason)) => *reason,
+                    Ok(RouteProgress::Frontier { .. }) => "frontier",
+                    Ok(RouteProgress::Complete(_)) => "complete",
+                    Err(_) => "failed",
+                };
+                let budget_used = columns
+                    + climbs
+                    + tiles
+                    + (req.faces.next - before)
+                    + (req.faces.turn - start_turn) * 5;
+                tracing::debug!(
+                    ?phase,
+                    source,
+                    attempt = req.frames,
+                    budget_used,
+                    columns,
+                    climbs,
+                    tiles,
+                    turns = req.faces.turn,
+                    routes = req.faces.attempts,
+                    pending = matches!(result, Err(RouteFailure::Pending(_))),
+                    elapsed_ms = start.elapsed().as_secs_f64() * 1000.,
+                    "exterior door planning"
+                );
+            }
+            result
+        });
+        // A diagnostic locked retry is another full route. Hand the
+        // original failure back next frame, under the same identity check.
+        if phase == Phase::Exterior
+            && matches!(
+                result,
+                Err(RouteFailure::Blocked { .. } | RouteFailure::NoTransition { .. })
+            )
+        {
+            req.retry = result.err();
+            req.bakes = default();
+            return (Err(RouteFailure::Pending("door access retry")), false);
+        }
+        if !matches!(&result, Err(RouteFailure::Pending(_))) {
+            self.reset();
+        }
+        (result, phase != Phase::Exterior)
+    }
+}

@@ -41,6 +41,9 @@
 //!   "<name>" … font Original|Sharp …: no overlaps` (or what overlaps, [`overlaps`]).
 
 use crate::activate::outcome::Action;
+
+#[derive(Component)]
+pub struct OblivionQuickLootRoot;
 use crate::activate::Target;
 use crate::bindings::Control;
 use crate::interface::{amber, at, bc_supported, set_line, Face};

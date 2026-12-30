@@ -180,7 +180,7 @@ pub struct Open {
     /// The list's first row shown: moved only to keep the choice in view, so the pointer
     /// never scrolls the list.
     first: usize,
-    drawn: Option<View>,
+    pub drawn: Option<View>,
     /// The selection was last moved by the pointer on the tiles: their list stays where it is.
     pointer_pick: bool,
     /// A count of the keys' and the wheel's moves: the tiles' list brings their row into view
@@ -285,10 +285,10 @@ pub(crate) fn with_total(words: &str, total: u32) -> String {
 pub(crate) const BEYOND_WORDS: &str = "The vendor's skill is too low to repair this.";
 
 #[derive(Component)]
-struct RepairRoot;
+pub struct RepairRoot;
 
 #[derive(Component, Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum RepairButton {
+pub enum RepairButton {
     Row(usize),
     All,
     Done,
@@ -296,14 +296,14 @@ pub(crate) enum RepairButton {
 
 /// One unit group of the player's inventory the vendor lists.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct RowView {
+pub struct RowView {
     pub(crate) item: FormId,
     pub(crate) extra: Extra,
     pub(crate) count: i32,
     /// The item's name, without the count.
-    pub(crate) name: String,
+    pub name: String,
     pub(crate) label: String,
-    pub(crate) condition: f32,
+    pub condition: f32,
     pub(crate) quote: Quote,
     /// Repairable now: within the vendor's skill and affordable.
     pub(crate) ready: bool,
@@ -316,15 +316,15 @@ pub(crate) struct RowView {
 
 /// Everything the menu shows: drawn again when it changes.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct View {
-    pub(crate) rows: Vec<RowView>,
-    pub(crate) selected: usize,
+pub struct View {
+    pub rows: Vec<RowView>,
+    pub selected: usize,
     /// The first row shown ([`window`]).
-    pub(crate) first: usize,
-    pub(crate) skill: i32,
-    pub(crate) caps: i32,
+    pub first: usize,
+    pub skill: i32,
+    pub caps: i32,
     /// What Repair All costs, and whether the player can pay it.
-    pub(crate) total: u32,
+    pub total: u32,
     pub(crate) all_ready: bool,
     /// Repair All asks to be pressed again (the player's Repair All Confirmation tweak).
     pub(crate) confirming: bool,
@@ -341,7 +341,7 @@ impl View {
 }
 
 /// What `open` lists now (with the world in the runtime).
-fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, combat: Option<&crate::combat::Combat>, open: &Open) -> View {
+pub fn view(rt: &mut crate::script::Runtime, sim: &mut SimState, combat: Option<&crate::combat::Combat>, open: &Open) -> View {
     let forms = sim.forms;
     let mut settings = RepairSettings::from_settings(|n| sim.world.setting_f32(n));
     crate::script::with_world(rt, sim, |rt| {

@@ -1,8 +1,8 @@
 //! What the records say about each dialogue line's sound: the names its path is built
 //! from (docs/spec-notes/voice.md §2) and who speaks with which voice type.
 
-use crate::path::{voice_path, voice_stem, SOUND_EXTENSIONS};
-use fnv_esm::raw::{group_type, record_flags, visit_records, Subrecord};
+use crate::path::{oblivion_voice_path, voice_path, voice_stem, OBLIVION_SOUND_EXTENSIONS, SOUND_EXTENSIONS};
+use fnv_esm::raw::{group_type, record_flags, visit_records, HeaderFormat, Subrecord};
 use fnv_esm::LoadOrder;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -58,6 +58,10 @@ pub struct VoiceIndex {
     pub trait_templates: HashMap<u32, u32>,
     /// Every NPC_, CREA and TACT seen.
     pub speaker_forms: HashSet<u32>,
+    /// True when built from a TES4 (Oblivion) load order (`sound\voice\<plugin>\<race>\<gender>\`).
+    pub is_oblivion: bool,
+    /// Oblivion synthetic voice-type FormID -> `(own_race_lower, Option<vnam_fallback_race_lower>, gender_folder)`.
+    pub oblivion_voices: HashMap<u32, (String, Option<String>, String)>,
 }
 
 fn formid(lo: &LoadOrder, pi: usize, s: &Subrecord) -> Option<u32> {
@@ -75,12 +79,20 @@ fn zstring_len(data: &[u8]) -> usize {
 impl VoiceIndex {
     /// Read a load order: later plugins replace earlier definitions of the same record.
     pub fn build(lo: &LoadOrder) -> VoiceIndex {
-        let mut ix = VoiceIndex { plugins: lo.plugins.iter().map(|p| p.name.clone()).collect(), ..VoiceIndex::default() };
+        let is_oblivion = lo.plugins.first().is_some_and(|p| p.format == HeaderFormat::Tes4);
+        let mut ix = VoiceIndex {
+            plugins: lo.plugins.iter().map(|p| p.name.clone()).collect(),
+            is_oblivion,
+            ..VoiceIndex::default()
+        };
         let mut deleted_topics = HashSet::new();
+        let mut races: HashMap<u32, String> = HashMap::new();
+        let mut race_voice_overrides: HashMap<u32, (Option<u32>, Option<u32>)> = HashMap::new();
+        let mut npc_race_gender: HashMap<u32, (u32, bool)> = HashMap::new();
         for (pi, p) in lo.plugins.iter().enumerate() {
             visit_records(p.nodes.get(1..).unwrap_or_default(), &mut |r, groups| {
                 let sig = &r.header.sig;
-                if !matches!(sig, b"INFO" | b"QUST" | b"DIAL" | b"VTYP" | b"NPC_" | b"CREA" | b"TACT") {
+                if !matches!(sig, b"INFO" | b"QUST" | b"DIAL" | b"VTYP" | b"NPC_" | b"CREA" | b"TACT" | b"RACE") {
                     return;
                 }
                 let Some(id) = lo.to_global(pi, r.header.form_id) else { return };
@@ -99,6 +111,9 @@ impl VoiceIndex {
                     ix.speaker_forms.remove(&id);
                     ix.edids.remove(&id);
                     ix.voice_types.remove(&id);
+                    npc_race_gender.remove(&id);
+                    races.remove(&id);
+                    race_voice_overrides.remove(&id);
                     return;
                 }
                 let Ok(subs) = r.subrecords() else { return };
@@ -148,6 +163,25 @@ impl VoiceIndex {
                             ix.voice_types.insert(id, e);
                         }
                     }
+                    b"RACE" => {
+                        if is_oblivion {
+                            let full = subs
+                                .iter()
+                                .find(|s| &s.sig == b"FULL")
+                                .map(|s| fnv_util::text::decode(&s.data[..zstring_len(&s.data)]))
+                                .filter(|s| !s.trim().is_empty());
+                            if let Some(name) = full.or_else(edid) {
+                                races.insert(id, name.trim().to_ascii_lowercase());
+                            }
+                            if let Some(vnam) = subs.iter().find(|s| &s.sig == b"VNAM").filter(|s| s.data.len() >= 8) {
+                                let m = u32::from_le_bytes([vnam.data[0], vnam.data[1], vnam.data[2], vnam.data[3]]);
+                                let f = u32::from_le_bytes([vnam.data[4], vnam.data[5], vnam.data[6], vnam.data[7]]);
+                                let mg = (m != 0).then(|| lo.to_global(pi, m)).flatten();
+                                let fg = (f != 0).then(|| lo.to_global(pi, f)).flatten();
+                                race_voice_overrides.insert(id, (mg, fg));
+                            }
+                        }
+                    }
                     _ => {
                         let voice_sig: &[u8; 4] = if sig == b"TACT" { b"VNAM" } else { b"VTCK" };
                         match subs.iter().find(|s| &s.sig == voice_sig).and_then(|s| formid(lo, pi, s)) {
@@ -155,20 +189,67 @@ impl VoiceIndex {
                             None => ix.speakers.remove(&id),
                         };
                         ix.speaker_forms.insert(id);
-                        // ACBS template flags: u16 at byte 22, bit 0 Traits [documented:
-                        // xEdit NPC_/CREA ACBS, schema `gameplay.json`].
-                        let traits = sig != b"TACT"
-                            && subs.iter().find(|s| &s.sig == b"ACBS").and_then(|s| s.data.get(22)).is_some_and(|b| b & 1 != 0);
-                        match subs.iter().find(|s| &s.sig == b"TPLT" && traits).and_then(|s| formid(lo, pi, s)) {
-                            Some(t) => ix.trait_templates.insert(id, t),
-                            None => ix.trait_templates.remove(&id),
-                        };
+                        if is_oblivion && sig == b"NPC_" {
+                            if let Some(race) = subs.iter().find(|s| &s.sig == b"RNAM").and_then(|s| formid(lo, pi, s)) {
+                                // Oblivion ACBS is 16 bytes; flags u32 bit 0 is Female.
+                                let female = subs
+                                    .iter()
+                                    .find(|s| &s.sig == b"ACBS")
+                                    .and_then(|s| s.data.first())
+                                    .is_some_and(|b| b & 1 != 0);
+                                npc_race_gender.insert(id, (race, female));
+                            }
+                        } else if !is_oblivion {
+                            // ACBS template flags: u16 at byte 22, bit 0 Traits [documented:
+                            // xEdit NPC_/CREA ACBS, schema `gameplay.json`].
+                            let traits = sig != b"TACT"
+                                && subs.iter().find(|s| &s.sig == b"ACBS").and_then(|s| s.data.get(22)).is_some_and(|b| b & 1 != 0);
+                            match subs.iter().find(|s| &s.sig == b"TPLT" && traits).and_then(|s| formid(lo, pi, s)) {
+                                Some(t) => ix.trait_templates.insert(id, t),
+                                None => ix.trait_templates.remove(&id),
+                            };
+                        }
                     }
                 }
             });
         }
         // A deleted topic takes its lines with it, as in the game's data (#10470).
         ix.lines.retain(|_, l| !l.topic.is_some_and(|t| deleted_topics.contains(&t)));
+        if is_oblivion && ix.voice_types.is_empty() && !npc_race_gender.is_empty() {
+            let mut key_to_id: BTreeMap<(String, Option<String>, String), u32> = BTreeMap::new();
+            let mut next_id: u32 = 0xF000_0001;
+            let mut npc_ids: Vec<u32> = npc_race_gender.keys().copied().collect();
+            npc_ids.sort_unstable();
+            for npc_id in npc_ids {
+                if ix.speakers.contains_key(&npc_id) {
+                    continue;
+                }
+                let (race_id, female) = npc_race_gender[&npc_id];
+                let override_race = race_voice_overrides
+                    .get(&race_id)
+                    .and_then(|&(m, f)| if female { f } else { m });
+                let own_name = races.get(&race_id).cloned();
+                let fallback_name = override_race
+                    .filter(|&ov| ov != race_id)
+                    .and_then(|ov| races.get(&ov).cloned());
+                let (primary_race, secondary_race) = match (own_name, fallback_name) {
+                    (Some(own), Some(fb)) if own != fb => (own, Some(fb)),
+                    (Some(own), _) => (own, None),
+                    (None, Some(fb)) => (fb, None),
+                    (None, None) => continue,
+                };
+                let gender = if female { "f" } else { "m" }.to_string();
+                let key = (primary_race.clone(), secondary_race.clone(), gender.clone());
+                let vt_id = *key_to_id.entry(key.clone()).or_insert_with(|| {
+                    let id = next_id;
+                    next_id = next_id.saturating_add(1);
+                    ix.voice_types.insert(id, format!("{primary_race}\\{gender}"));
+                    ix.oblivion_voices.insert(id, key.clone());
+                    id
+                });
+                ix.speakers.insert(npc_id, vt_id);
+            }
+        }
         ix
     }
 
@@ -208,7 +289,7 @@ impl VoiceIndex {
     /// sounds of base-game lines that a DLC plugin overrides are in the base game's
     /// folder; hypothesis: the game never looks in the overriding plugin's, voice.md §3].
     pub fn paths(&self, info: u32, response: usize, voice_type: u32) -> Vec<String> {
-        let (Some(line), Some(plugin), Some(voice)) = (self.lines.get(&info), self.plugin_of(info), self.voice_types.get(&voice_type)) else {
+        let (Some(line), Some(plugin)) = (self.lines.get(&info), self.plugin_of(info)) else {
             return Vec::new();
         };
         let (Some(r), Some(quest), Some(topic)) =
@@ -216,6 +297,76 @@ impl VoiceIndex {
         else {
             return Vec::new();
         };
+        if self.is_oblivion {
+            let entry = self
+                .oblivion_voices
+                .get(&voice_type)
+                .map(|(own, fb, g)| (own.as_str(), fb.as_deref(), g.as_str()))
+                .or_else(|| {
+                    self.voice_types
+                        .get(&voice_type)
+                        .and_then(|v| v.split_once('\\'))
+                        .map(|(r, g)| (r, None, g))
+                });
+            let Some((own_race, fallback_race, gender)) = entry else {
+                return Vec::new();
+            };
+            // Always probe the speaker's OWN race folder (root, altvoice, beggar) BEFORE the
+            // `RACE.VNAM` fallback race (unlocks 60,121 Dark Elf / Wood Elf / Khajiit / Orc /
+            // Breton female MP3s in Oblivion - Voices*.bsa).
+            let mut out = Vec::with_capacity(OBLIVION_SOUND_EXTENSIONS.len() * 6);
+            for race in std::iter::once(own_race).chain(fallback_race.filter(|&fb| fb != own_race)) {
+                for alt in [None, Some("altvoice"), Some("beggar")] {
+                    for ext in OBLIVION_SOUND_EXTENSIONS {
+                        out.push(oblivion_voice_path(plugin, race, gender, alt, quest, topic, info, r.number, ext));
+                    }
+                }
+            }
+            return out;
+        }
+        let Some(voice) = self.voice_types.get(&voice_type) else {
+            return Vec::new();
+        };
         SOUND_EXTENSIONS.iter().map(|ext| voice_path(plugin, voice, quest, topic, info, r.number, ext)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oblivion_paths_use_race_gender_and_alt_fallbacks() {
+        let mut ix = VoiceIndex {
+            plugins: vec!["Oblivion.esm".into()],
+            is_oblivion: true,
+            ..Default::default()
+        };
+        ix.edids.insert(1, "MS14LongQuestNameExceedingFNV".into());
+        ix.edids.insert(2, "ReturnHomeWithLongTopic".into());
+        ix.lines.insert(
+            0x0001_C1CD,
+            Line {
+                quest: Some(1),
+                topic: Some(2),
+                speaker: None,
+                responses: vec![Response { number: 1, sound: None, chars: 5, letters: 0 }],
+            },
+        );
+        let vt = 0xF000_0001;
+        ix.voice_types.insert(vt, "dark elf\\f".into());
+        ix.oblivion_voices.insert(vt, ("dark elf".into(), Some("high elf".into()), "f".into()));
+        let paths = ix.paths(0x0001_C1CD, 0, vt);
+        assert_eq!(
+            paths,
+            vec![
+                "sound\\voice\\oblivion.esm\\dark elf\\f\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+                "sound\\voice\\oblivion.esm\\dark elf\\f\\altvoice\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+                "sound\\voice\\oblivion.esm\\dark elf\\f\\beggar\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+                "sound\\voice\\oblivion.esm\\high elf\\f\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+                "sound\\voice\\oblivion.esm\\high elf\\f\\altvoice\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+                "sound\\voice\\oblivion.esm\\high elf\\f\\beggar\\ms14longquestnameexceedingfnv_returnhomewithlongtopic_0001c1cd_1.mp3",
+            ]
+        );
     }
 }

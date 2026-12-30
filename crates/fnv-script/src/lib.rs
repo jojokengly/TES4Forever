@@ -22,6 +22,7 @@ pub mod float_json;
 pub mod ir;
 pub mod keys;
 pub mod lineup;
+pub mod oblivion;
 pub mod resolve;
 pub mod table;
 pub mod unit;
@@ -40,7 +41,7 @@ pub mod vm;
 /// not], so a deeper one never decoded anyway.
 pub const MAX_NESTING: usize = 128;
 
-pub use decode::{decode, decode_unit, Decoded, Issue, Report};
+pub use decode::{decode, decode_unit, decode_unit_with_dialect, decode_with_dialect, Decoded, Issue, Report, ScriptDialect};
 pub use ir::{Arg, Arm, Block, Call, Expr, Marker, Op, Program, RefIndex, Stmt, Token, VarLetter, VarRef, VarSlot};
 pub use table::{FunctionTable, ParamEnc};
 pub use unit::{ScriptKind, ScriptUnit, UnitOwner, VarDecl, VarType};

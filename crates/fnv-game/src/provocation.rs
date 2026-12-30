@@ -532,9 +532,15 @@ impl Game<'_> {
                 1
             }
         };
+        // In Oblivion, hitting an active hostile aggressor (e.g. Mythic Dawn assassins
+        // fighting the Blades in MQ01) turns them on the player without attributing an
+        // assault crime or crime-enemy flag (`B52`).
+        let obl_aggressor = self.is_oblivion_combat_aggressor(actor);
         self.provocations.grudges.insert((actor, by), Grudge { why: Why::Assault, since: now });
         self.provocations.notes.push(Note::Assaulted { actor, by, relation, hits });
-        self.player_assaulted(actor);
+        if !obl_aggressor {
+            self.player_assaulted(actor);
+        }
         self.detection_bark(actor, Some(by), "Assault");
         true
     }
@@ -752,7 +758,7 @@ impl Game<'_> {
             }
             let watchers = watching.get(&victim).cloned().unwrap_or_default();
             for helper in watchers {
-                if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.combat_disabled(helper) {
+                if helper == FormId::PLAYER_REF || helper == victim || self.is_dead(helper) || !self.present(helper) || self.combat_disabled(helper) {
                     continue;
                 }
                 // The player's teammates take up its fights by their own rule
@@ -967,7 +973,7 @@ impl Game<'_> {
                 if victim != FormId::PLAYER_REF && helper != victim {
                     continue;
                 }
-                if helper == FormId::PLAYER_REF || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
+                if helper == FormId::PLAYER_REF || helper == attacker || self.is_dead(helper) || !self.present(helper) || self.awareness.state(helper) == State::Combat || self.combat_disabled(helper) {
                     continue;
                 }
                 if !self.present_in_loaded_space(attacker, self.space_of(helper)) || self.provocations.holds(helper, attacker) || self.would_attack(helper, attacker) || !self.would_attack(attacker, helper) {
@@ -985,7 +991,9 @@ impl Game<'_> {
                 // Gone for itself: as if attacked; else as helping the one attacked.
                 let why = if victim == helper { Why::Assault } else { Why::Assist { victim } };
                 self.provocations.grudges.insert((helper, attacker), Grudge { why, since: now });
-                self.provocations.notes.push(Note::Assists { helper, victim, attacker });
+                if helper != victim && helper != attacker {
+                    self.provocations.notes.push(Note::Assists { helper, victim, attacker });
+                }
                 // It noticed the danger itself, so it alarms its own allies in turn
                 // (`crate::combat_group`, which passes on no alarm from an ally).
                 let t = self.awareness.timers.unwrap_or_default();

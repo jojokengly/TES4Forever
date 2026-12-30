@@ -2,11 +2,11 @@
 # compile Bevy (docs/adr/0001-bevy-viewer.md, docs/design/layer3.md §2.2).
 [workspace]
 resolver = "2"
-members = ["nvf-assets", "nvf-base", "nvf-cli", "nvf-shader-types", "nvf-ui", "nvf-play", "nvf-minigames", "nvf-play-photo", "nvf-tool-kit", "nvf-coop-voice", "nvf-touch", "nvf-rtgi", "nvf-rtgi-live", "nvf-viewer", "nvf-platform", "nvforever", "nvf-coop", "nvf-shader-tests", "nvf-android"]
+members = ["nvf-assets", "nvf-base", "nvf-cli", "nvf-shader-types", "nvf-ui", "nvf-play", "nvf-minigames", "nvf-play-photo", "nvf-tool-kit", "nvf-coop-voice", "nvf-touch", "nvf-rtgi", "nvf-rtgi-live", "nvf-viewer", "nvf-platform", "nvf-oblivion", "nvforever", "nvf-coop", "nvf-shader-tests", "nvf-android"]
 exclude = ["vendor/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx", "vendor/wgpu-ffx/wgpu-ffx-shaders-spv", "vendor/opus-rs"]
 
 [workspace.package]
-version = "0.10.1"
+version = "0.1.0-unofficial"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -26,6 +26,7 @@ fnv-esm = { path = "../crates/fnv-esm" }
 fnv-world = { path = "../crates/fnv-world" }
 fnv-sim = { path = "../crates/fnv-sim" }
 fnv-script = { path = "../crates/fnv-script" }
+fnv-oblivion = { path = "../crates/fnv-oblivion" }
 fnv-game = { path = "../crates/fnv-game" }
 fnv-extender = { path = "../crates/fnv-extender" }
 fnv-ui = { path = "../crates/fnv-ui" }
@@ -57,6 +58,7 @@ nvf-play-photo = { path = "nvf-play-photo" }
 nvf-tool-kit = { path = "nvf-tool-kit" }
 nvf-coop-voice = { path = "nvf-coop-voice" }
 nvf-touch = { path = "nvf-touch" }
+nvf-oblivion = { path = "nvf-oblivion" }
 # The bounce-light solver (#3009): on the CPU, and the same on the GPU.
 nvf-rtgi = { path = "nvf-rtgi" }
 nvf-rtgi-live = { path = "nvf-rtgi-live" }

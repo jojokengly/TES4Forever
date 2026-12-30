@@ -18,6 +18,32 @@ use std::collections::HashMap;
 /// Template chains and nested lists longer than this are cut off (a cycle).
 const MAX_DEPTH: usize = 16;
 
+/// Whether `from_template` queries one of the four actor data groups supplied by TES4
+/// Oblivion `LVLC.TNAM`: Script (`SCRI`), Factions (`SNAM`), AI Data (`AIDT`), and AI
+/// Packages (`PKID`) [documented: UESP TES4 Mod Format LVLC TNAM; observed: 2006 GOG
+/// GOTY Oblivion.esm v1.2.0416, 176/682 LVLC carry TNAM]. Model, name, stats, spells,
+/// traits, and inventory continue to resolve from the picked `LVLO` actor.
+fn uses_tes4_lvlc_template(from_template: fn(&ActorDef) -> bool) -> bool {
+    static PROBE: std::sync::OnceLock<ActorDef> = std::sync::OnceLock::new();
+    let probe = PROBE.get_or_init(|| ActorDef {
+        template_script: true,
+        template_factions: true,
+        template_ai: true,
+        template_packages: true,
+        ..ActorDef::default()
+    });
+    from_template(probe)
+}
+
+fn is_script_template_group(from_template: fn(&ActorDef) -> bool) -> bool {
+    static PROBE: std::sync::OnceLock<ActorDef> = std::sync::OnceLock::new();
+    let probe = PROBE.get_or_init(|| ActorDef {
+        template_script: true,
+        ..ActorDef::default()
+    });
+    from_template(probe)
+}
+
 /// The level leveled actor lists are read at where no reference level is given (tools,
 /// a base alone): a level-1 player, as the static display's
 /// (`fnv_actor::resolve::DISPLAY_LEVEL`; docs/spec-notes/actors.md §2.1). In a game each
@@ -243,17 +269,84 @@ impl GameData {
             .or_else(|| self.actors.get(&id).map(std::borrow::Cow::Borrowed))
     }
 
+    /// Resolve TES4 Oblivion `LVLC.TNAM` along a leveled-creature chain (supporting
+    /// nested `LVLC -> LVLC(TNAM)` with cycle protection and outermost-winning `TNAM`).
+    /// Returns `(resolved_actor, saw_tname)`:
+    /// - `resolved_actor`: the first defined `CREA`/`NPC_` reached through `TNAM`, if any.
+    /// - `saw_tname`: whether any visited `LVLC` declared a non-zero `TNAM` (even if its
+    ///   target record is missing/undefined or cyclic).
+    pub(crate) fn tes4_lvlc_template_with(
+        &self,
+        mut id: FormId,
+        picks: &mut Picks,
+        lists: &impl Fn(FormId) -> Option<LeveledActorDef>,
+    ) -> (Option<FormId>, bool) {
+        if !self.is_oblivion() {
+            return (None, false);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut saw_tname = false;
+        for _ in 0..MAX_DEPTH {
+            if !seen.insert(id) {
+                break;
+            }
+            let edited = lists(id);
+            let Some(base_list) = edited.as_ref().or_else(|| self.leveled_actors.get(&id)) else {
+                break;
+            };
+            if let Some(t) = base_list.template {
+                saw_tname = true;
+                if self.is_defined_actor(t) {
+                    return (Some(t), true);
+                }
+                if lists(t).is_some() || self.leveled_actors.contains_key(&t) {
+                    id = t;
+                    continue;
+                }
+                return (None, true);
+            }
+            let runtime_entries = self.runtime_leveled_actor_entries(id);
+            let next = if runtime_entries.is_empty() {
+                picks.pick(id, base_list)
+            } else {
+                let mut merged = base_list.clone();
+                for (actor_base, level, count) in runtime_entries {
+                    merged.entries.push((level, actor_base));
+                    merged.counts.push(count);
+                }
+                picks.pick(id, &merged)
+            };
+            let Some(next) = next else { break };
+            if self.is_defined_actor(next) {
+                break;
+            }
+            id = next;
+        }
+        (None, saw_tname)
+    }
+
     fn walk_template_chain<'a>(
         &'a self,
         base: FormId,
         reference: FormId,
         at: LevelAt,
         step: impl Fn(&ActorDef) -> Option<FormId>,
+        use_tes4_lvlc_template: bool,
         lists: &impl Fn(FormId) -> Option<LeveledActorDef>,
         pinned: Option<&ActorPicks>,
     ) -> Option<TemplateWalk<'a>> {
         let mut picks = Picks::at(reference, at);
-        let mut id = self.actor_base_with_pinned(base, &mut picks, lists, pinned)?;
+        // Resolve the actual seeded actor selection FIRST so an LVLC that spawns no
+        // actor (chance-none, empty/ineligible pool, or cyclic LVLO) never invents
+        // TNAM actor factions, AI, packages, or scripts.
+        let picked = self.actor_base_with_pinned(base, &mut picks, lists, pinned)?;
+        let mut id = if use_tes4_lvlc_template {
+            self.tes4_lvlc_template_with(base, &mut picks, lists)
+                .0
+                .unwrap_or(picked)
+        } else {
+            picked
+        };
         let mut def = self.actor_def_cow(id)?;
         let mut last_static = self.actors.get(&id).map(|d| (id, d));
         for _ in 0..MAX_DEPTH {
@@ -299,6 +392,7 @@ impl GameData {
             reference,
             at,
             |d| d.template.filter(|_| from_template(d)),
+            self.is_oblivion() && uses_tes4_lvlc_template(from_template),
             lists,
             pinned,
         )
@@ -353,6 +447,7 @@ impl GameData {
             reference,
             at,
             |d| d.template.filter(|_| from_template(d)),
+            self.is_oblivion() && uses_tes4_lvlc_template(from_template),
             lists,
             pinned,
         )
@@ -384,6 +479,7 @@ impl GameData {
             reference,
             at,
             |d| d.template.filter(|t| d.template_base && !self.is_defined_actor(*t)),
+            false,
             lists,
             pinned,
         )
@@ -472,6 +568,14 @@ impl GameData {
             .unwrap_or(base)
     }
 
+    /// [observed] TES4 also places leveled actors as REFR. Their selected
+    /// actor supplies the inventory just as for an ACRE or ACHR. A plain
+    /// container or non-actor reference must not enter template selection.
+    pub fn inventory_actor(&self, placed: &fnv_sim::refs::PlacedRef) -> bool {
+        matches!(&placed.sig, b"ACHR" | b"ACRE")
+            || (self.is_oblivion() && placed.sig == *b"REFR" && self.leveled_actors.contains_key(&placed.base))
+    }
+
     /// The placed actors whose carried items are another actor base's than their own:
     /// the "Inventory" source of the template chain, or the entry a placed leveled list
     /// stands for ([`GameData::template_source`]), for `fnv_sim::World::set_inventory_sources`.
@@ -485,7 +589,7 @@ impl GameData {
     pub fn inventory_sources_at(&self, placed: &fnv_sim::RefTable, pick: impl Fn(FormId) -> (FormId, LevelAt)) -> std::collections::BTreeMap<FormId, FormId> {
         let mut out = std::collections::BTreeMap::new();
         for (&r, p) in &placed.refs {
-            if !matches!(&p.sig, b"ACHR" | b"ACRE") {
+            if !self.inventory_actor(p) {
                 continue;
             }
             let (seed, at) = pick(r);
@@ -509,13 +613,75 @@ impl GameData {
         out
     }
 
+    /// Whether `id` can pick at least one defined actor along its `LVLO` entries
+    /// (excluding guaranteed `LVLD >= 100` chance-none and cyclic/empty lists).
+    fn lvlc_has_any_pickable_actor(&self, id: FormId, seen: &mut std::collections::HashSet<FormId>, depth: usize) -> bool {
+        if depth > 2 * MAX_DEPTH || !seen.insert(id) {
+            return false;
+        }
+        if self.actors.contains_key(&id) {
+            return true;
+        }
+        let Some(list) = self.leveled_actors.get(&id) else {
+            return false;
+        };
+        if list.chance_none >= 100 {
+            return false;
+        }
+        list.entries.iter().any(|&(_, e)| self.lvlc_has_any_pickable_actor(e, seen, depth + 1))
+    }
+
+    /// Collect every defined actor reachable via TES4 `LVLC.TNAM` starting from a list's
+    /// `TNAM` target `t`, matching [`GameData::tes4_lvlc_template_with`] (follow
+    /// `TNAM -> defined actor` or `TNAM -> nested LVLC`'s `TNAM`, never returning a bare
+    /// `LVLO` leaf actor of a malformed `TNAM` list target). When `respect_chance_none`
+    /// is true (static survey), do not traverse `LVLO` of an intermediate list whose
+    /// `chance_none >= 100` since runtime `Picks::pick` cannot reach it.
+    fn collect_tes4_lvlc_tname_actors(
+        &self,
+        t: FormId,
+        respect_chance_none: bool,
+        seen: &mut std::collections::HashSet<FormId>,
+        depth: usize,
+        out: &mut Vec<FormId>,
+    ) {
+        if depth > MAX_DEPTH || !seen.insert(t) {
+            return;
+        }
+        if self.actors.contains_key(&t) {
+            out.push(t);
+            return;
+        }
+        let Some(list) = self.leveled_actors.get(&t) else {
+            return;
+        };
+        if let Some(next_t) = list.template {
+            self.collect_tes4_lvlc_tname_actors(next_t, respect_chance_none, seen, depth + 1, out);
+            return;
+        }
+        if respect_chance_none && list.chance_none >= 100 {
+            return;
+        }
+        for &(_, e) in &list.entries {
+            if self.leveled_actors.contains_key(&e) {
+                self.collect_tes4_lvlc_tname_actors(e, respect_chance_none, seen, depth + 1, out);
+            }
+        }
+    }
+
     /// Every actor base `id` can reach along its template chain while the group's flag
     /// (`from_template`) is set, through every entry of every list on the way, whatever
     /// the picks: the ends ([`GameData::template_sources_any_pick`]) and also the actors
     /// on the way, each of which is kept when its template's list yields no entry at the
     /// reference's level ([`GameData::template_source_at_with`]). For indexes that must
     /// not miss a group the runtime can resolve to (scripts, `GameData::build`).
+    ///
+    /// Stays conservative for initially empty or `LVLD >= 100` TES4 `LVLC`s carrying a
+    /// `TNAM`, because runtime leveled-list edits (`AddCreatureToLeveledList`,
+    /// `SetChanceNone`) can later make stationary placed references pickable while
+    /// runtime `Game::ref_script` still returns `None` until an actor is selected.
     pub fn template_chain_any_pick(&self, id: FormId, from_template: fn(&ActorDef) -> bool) -> Vec<FormId> {
+        let follow_lvlc_template = self.is_oblivion() && uses_tes4_lvlc_template(from_template);
         let mut out = Vec::new();
         let mut seen = std::collections::HashSet::new();
         let mut todo = vec![(id, 0usize)];
@@ -529,11 +695,61 @@ impl GameData {
                     todo.push((t, depth + 1));
                 }
             } else if let Some(list) = self.leveled_actors.get(&id) {
+                if follow_lvlc_template {
+                    if let Some(t) = list.template {
+                        let mut tname_seen = std::collections::HashSet::from([id]);
+                        let mut tname_actors = Vec::new();
+                        self.collect_tes4_lvlc_tname_actors(t, false, &mut tname_seen, 1, &mut tname_actors);
+                        for actor in tname_actors {
+                            todo.push((actor, depth + 1));
+                        }
+                    }
+                }
                 todo.extend(list.entries.iter().map(|&(_, e)| (e, depth + 1)));
             }
         }
         out.sort();
         out
+    }
+
+    /// Traverse strictly through pick-only `LVLO` edges (ignoring inner `LVLC.TNAM`,
+    /// respecting `chance_none < 100` and cycle guards) until reaching concrete actors,
+    /// then follow each actor's flagged `TPLT` chain. Matches runtime fallback when an
+    /// outer `LVLC.TNAM` lacks a script and `Game::ref_script` falls back to the picked
+    /// actor's script.
+    fn sources_into_pick_only(
+        &self,
+        id: FormId,
+        from_template: fn(&ActorDef) -> bool,
+        depth: usize,
+        seen: &mut std::collections::HashSet<FormId>,
+        out: &mut Vec<FormId>,
+    ) {
+        if depth > 2 * MAX_DEPTH || !seen.insert(id) {
+            return;
+        }
+        if let Some(def) = self.actors.get(&id) {
+            match def.template.filter(|t| from_template(def) && (self.actors.contains_key(t) || self.leveled_actors.contains_key(t))) {
+                Some(t) => self.sources_into_pick_only(t, from_template, depth + 1, seen, out),
+                None => out.push(id),
+            }
+        } else if let Some(list) = self.leveled_actors.get(&id) {
+            if list.chance_none >= 100 {
+                return;
+            }
+            for &(_, e) in &list.entries {
+                self.sources_into_pick_only(e, from_template, depth + 1, seen, out);
+            }
+        }
+    }
+
+    /// Pure check independent of global `seen`/`out` deduplication: whether resolving
+    /// `actor`'s flagged script `TPLT` chain can yield an endpoint with no script.
+    fn actor_script_chain_may_lack_script(&self, actor: FormId) -> bool {
+        let mut local_seen = std::collections::HashSet::new();
+        let mut ends = Vec::new();
+        self.sources_into_pick_only(actor, |d| d.template_script, 0, &mut local_seen, &mut ends);
+        ends.is_empty() || ends.iter().any(|&src| self.script_of_base(src).is_none())
     }
 
     /// Each id is followed once (`seen`): a list naming itself, or lists naming each
@@ -548,6 +764,33 @@ impl GameData {
                 None => out.push(id),
             }
         } else if let Some(list) = self.leveled_actors.get(&id) {
+            if self.is_oblivion() && uses_tes4_lvlc_template(from_template) {
+                if !self.lvlc_has_any_pickable_actor(id, &mut std::collections::HashSet::new(), 0) {
+                    return;
+                }
+                if let Some(t) = list.template {
+                    let mut tname_seen = std::collections::HashSet::from([id]);
+                    let mut tname_actors = Vec::new();
+                    self.collect_tes4_lvlc_tname_actors(t, true, &mut tname_seen, 1, &mut tname_actors);
+                    if !tname_actors.is_empty() {
+                        let needs_script_fallback = is_script_template_group(from_template)
+                            && tname_actors.iter().any(|&actor| self.actor_script_chain_may_lack_script(actor));
+                        for actor in tname_actors {
+                            self.sources_into(actor, from_template, depth + 1, seen, out);
+                        }
+                        // For `SCRI`, runtime `Game::ref_script` falls back to the picked
+                        // `LVLO` actor's flagged script source (ignoring inner `LVLC.TNAM`)
+                        // when the outer `TNAM` actor carries no script.
+                        if needs_script_fallback {
+                            let mut fallback_seen = std::collections::HashSet::from([id]);
+                            for &(_, e) in &list.entries {
+                                self.sources_into_pick_only(e, from_template, depth + 1, &mut fallback_seen, out);
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
             for &(_, e) in &list.entries {
                 self.sources_into(e, from_template, depth + 1, seen, out);
             }

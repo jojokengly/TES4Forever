@@ -19,13 +19,20 @@ use std::path::Path;
 
 /// Fallout: New Vegas's Steam app id [observed].
 pub const APP_ID: u32 = 22380;
+/// Classic The Elder Scrolls IV: Oblivion's Steam app id.
+pub const OBLIVION_APP_ID: u32 = 22330;
 
 /// The language in the Steam manifest of the install at `game_root` (the folder holding
 /// `Data`), lower case; `None` when the install is not in a Steam library or the manifest
 /// names none.
 pub fn manifest_language(game_root: &Path) -> Option<String> {
+    manifest_language_for(game_root, APP_ID)
+}
+
+/// The language in the Steam manifest for `app_id` beside `game_root`.
+pub fn manifest_language_for(game_root: &Path, app_id: u32) -> Option<String> {
     let steamapps = game_root.parent()?.parent()?;
-    let manifest = crate::child_ci(steamapps, &format!("appmanifest_{APP_ID}.acf"))?;
+    let manifest = crate::child_ci(steamapps, &format!("appmanifest_{app_id}.acf"))?;
     user_language(&String::from_utf8_lossy(&std::fs::read(manifest).ok()?))
 }
 
@@ -130,6 +137,10 @@ mod tests {
         std::fs::write(dir.join("steamapps").join("appmanifest_22380.acf"), MANIFEST).unwrap();
         assert_eq!(manifest_language(&root).as_deref(), Some("german"));
         assert_eq!(manifest_language(&dir), None);
+        let obl_root = dir.join("steamapps").join("common").join("Oblivion");
+        std::fs::create_dir_all(&obl_root).unwrap();
+        std::fs::write(dir.join("steamapps").join("appmanifest_22330.acf"), MANIFEST).unwrap();
+        assert_eq!(manifest_language_for(&obl_root, OBLIVION_APP_ID).as_deref(), Some("german"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

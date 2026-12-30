@@ -31,6 +31,13 @@
 //! new reference in the next free place of a ring around the player.
 
 use crate::phys::cells::{PhysCell, Space};
+
+/// Hide quiver geometry on dropped projectile ammunition references.
+pub fn visible_ammo_shape(projectile: bool, name: Option<&str>, ancestors: &[String]) -> bool {
+    const QUIVER: &[u8] = b"Quiver";
+    !projectile || !name.into_iter().chain(ancestors.iter().map(String::as_str))
+        .any(|node| node.as_bytes().windows(QUIVER.len()).any(|w| w.eq_ignore_ascii_case(QUIVER)))
+}
 use crate::sim::SimState;
 use crate::{PlaySet, PlayWorld, RefVisual, RenderCell};
 use bevy::math::Affine3A;

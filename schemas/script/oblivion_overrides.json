@@ -1,0 +1,689 @@
+{
+  "schema": "fnv.script.oblivion_overrides/1",
+  "note": "Oblivion (TES4) OBScript opcode, Begin-block, and CTDA overlays kept separate from schemas/script/functions.json so FNV/TTW slots remain unchanged.",
+  "begin_blocks": [
+    { "code": "0x001A", "block": "OnTriggerActor" },
+    { "code": "0x001B", "block": "OnTriggerMob" },
+    { "code": "0x000D", "block": "OnAlarm", "note": "34 vanilla blocks; collides with xNVSE Begin Function" }
+  ],
+  "functions": [
+    {
+      "opcode": "0x1000",
+      "name": "MessageBox",
+      "params": ["string"],
+      "trailer": ["format_vars", "message_box_buttons"],
+      "note": "1,241 calls across official plugins (1,241/1,241 verified); absent in FNV"
+    },
+    {
+      "opcode": "0x101E",
+      "name": "Cast",
+      "params": ["value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1027",
+      "name": "GetDisease",
+      "condition_index": 39,
+      "params": [],
+      "trailer": [],
+      "note": "5x HELLO INFO CTDAs in Oblivion.esm; absent in FNV"
+    },
+    {
+      "opcode": "0x1028",
+      "name": "GetVampire",
+      "condition_index": 40,
+      "params": [],
+      "trailer": [],
+      "note": "23x Vampire/DarkVamp/HouseServant INFO CTDAs in Oblivion.esm; FNV 0x1028 is NoOp"
+    },
+    {
+      "opcode": "0x1029",
+      "name": "GetClothingValue",
+      "condition_index": 41,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x102B",
+      "name": "SameRace",
+      "condition_index": 43,
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1030",
+      "name": "GetGold",
+      "condition_index": 48,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1059",
+      "name": "Message",
+      "params": ["string"],
+      "trailer": ["format_vars", "int32"],
+      "note": "492 calls across official plugins (492/492 verified); collides with FNV ShowMessage"
+    },
+    {
+      "opcode": "0x1066",
+      "name": "IsTorchOut",
+      "condition_index": 102,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1067",
+      "name": "IsShieldOut",
+      "condition_index": 103,
+      "params": [],
+      "trailer": [],
+      "note": "13x IDLE CTDAs in Oblivion.esm; checks equipped shield slot (BMDT bit 13); absent in FNV"
+    },
+    {
+      "opcode": "0x1068",
+      "name": "IsYielding",
+      "condition_index": 104,
+      "params": [],
+      "trailer": [],
+      "note": "[hypothesis] 1x IDLE MinotaurYieldAnims CTDA; collides with FNV CreateDetectionEvent"
+    },
+    {
+      "opcode": "0x106D",
+      "name": "GetWeaponAnimType",
+      "condition_index": 109,
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV IsWeaponSkillType; 4x creature IDLE CTDAs + AndragilScript/HelviusCeciaScript (0=H2H/Staff, 1=1H, 2=2H, 3=Bow)"
+    },
+    {
+      "opcode": "0x1074",
+      "name": "GetCrimeGold",
+      "condition_index": 116,
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV GetMinorCrimeCount; 48 script calls + 49 dialogue/quest CTDAs across Oblivion.esm and DLCs"
+    },
+    {
+      "opcode": "0x1075",
+      "name": "SetCrimeGold",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetMajorCrimeCount; used by CGSewerExitScript, MQ05/14/16, SE13, SECrime, DLCThievesDen, TGInfo"
+    },
+    {
+      "opcode": "0x1076",
+      "name": "ModCrimeGold",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetActorAggroRadiusViolated; used by TG06/11, SI"
+    },
+    {
+      "opcode": "0x1077",
+      "name": "GetCrimeKnown",
+      "params": ["value", "value", "value"],
+      "trailer": [],
+      "note": "(crimeType, criminalRef, victimRef) bool; verified in DAMephalaDalviluFactionScript; absent in FNV"
+    },
+    {
+      "opcode": "0x1078",
+      "name": "PosWorld",
+      "params": ["value", "value", "value", "value", "value"],
+      "trailer": [],
+      "note": "Collides with FNV SetEnemy; used by DLCOrreryQuestScript (x y z angle worldspace)"
+    },
+    {
+      "opcode": "0x107A",
+      "name": "GetCrime",
+      "condition_index": 122,
+      "params": ["value", "value"],
+      "trailer": [],
+      "note": "(criminalRef, crimeType) bool; verified in INFO 0006267C GREETING trespass check; absent in FNV"
+    },
+    {
+      "opcode": "0x107B",
+      "name": "PayFine",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x107C",
+      "name": "PayFineThief",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV StartMisterSandman"
+    },
+    {
+      "opcode": "0x107D",
+      "name": "IsGuard",
+      "condition_index": 125,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x107E",
+      "name": "GotoJail",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV StartCannibal; used by SECrime"
+    },
+    {
+      "opcode": "0x107F",
+      "name": "CanPayCrimeGold",
+      "condition_index": 127,
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV HasBeenEaten; 23x guard arrest CTDAs in Oblivion.esm (SECrime/Crime)"
+    },
+    {
+      "opcode": "0x1081",
+      "name": "GetPCIsClass",
+      "condition_index": 129,
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1086",
+      "name": "SameRaceAsPC",
+      "condition_index": 134,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10A9",
+      "name": "ModFactionReaction",
+      "params": ["value", "value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10AB",
+      "name": "IsPlayerInJail",
+      "condition_index": 171,
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV IgnoreCrime; 86x INFO/PACK CTDAs + TutorialScript/LeyawiinJailorScript"
+    },
+    {
+      "opcode": "0x10B5",
+      "name": "IsActorDetected",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10BE",
+      "name": "GetAmountSoldStolen",
+      "condition_index": 190,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10BF",
+      "name": "ModAmountSoldStolen",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10C0",
+      "name": "CloseCurrentOblivionGate",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetIgnoreCrime; nargs=0 or 1 in ALL Sigil Stone scripts (Kvatch MQ04, MQ10)"
+    },
+    {
+      "opcode": "0x10C2",
+      "name": "SetPCExpelled",
+      "params": ["value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10C3",
+      "name": "GetPCFactionMurder",
+      "condition_index": 195,
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10C4",
+      "name": "SetPCFactionMurder",
+      "params": ["value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10C5",
+      "name": "GetPCFactionSteal",
+      "condition_index": 197,
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetPCEnemyOfFaction; companion to 0x10C6 SetPCFactionSteal (FGExpulsionScript, DarkExiledScript, TGCastOut)"
+    },
+    {
+      "opcode": "0x10C6",
+      "name": "SetPCFactionSteal",
+      "params": ["value", "value"],
+      "trailer": [],
+      "note": "Collides with FNV SetPCEnemyOfFaction"
+    },
+    {
+      "opcode": "0x10C7",
+      "name": "GetPCFactionAttack",
+      "condition_index": 199,
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10C8",
+      "name": "SetPCFactionAttack",
+      "params": ["value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10D1",
+      "name": "SetForceRun",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10D8",
+      "name": "SetDoorDefaultOpen",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10D9",
+      "name": "ShowClassMenu",
+      "params": [],
+      "trailer": [],
+      "note": "CharacterGen stage 87 and CGSewerExitScript; absent in FNV"
+    },
+    {
+      "opcode": "0x10DB",
+      "name": "ShowBirthsignMenu",
+      "params": [],
+      "trailer": [],
+      "note": "CharGenQuest line 155 and CGSewerExitScript; collides with FNV GetAnimAction"
+    },
+    {
+      "opcode": "0x10DE",
+      "name": "CloseOblivionGate",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10E0",
+      "name": "GetIsBirthsign",
+      "condition_index": 224,
+      "params": ["value"],
+      "trailer": [],
+      "note": "13x in CharacterGen INFO CTDAs; collides with FNV GetVATSMode"
+    },
+    {
+      "opcode": "0x10E1",
+      "name": "GetBribeAmount",
+      "condition_index": 225,
+      "params": [],
+      "trailer": [],
+      "note": "[hypothesis] 30x BRIBE/PERSUASIONEXIT INFO CTDAs (<=5/10/15); absent in FNV"
+    },
+    {
+      "opcode": "0x10E2",
+      "name": "VampireFeed",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetSandman"
+    },
+    {
+      "opcode": "0x10E3",
+      "name": "HasVampireFed",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV GetCannibal; used by Oblivion.esm VampireScript (returns 1 and clears fed flag for player)"
+    },
+    {
+      "opcode": "0x10E4",
+      "name": "GetIsClass",
+      "condition_index": 228,
+      "params": ["value"],
+      "trailer": [],
+      "note": "20x in CharacterGen INFO CTDAs; absent in FNV"
+    },
+    {
+      "opcode": "0x10E5",
+      "name": "GetPCIsClassSpecialization",
+      "condition_index": 229,
+      "params": [],
+      "trailer": [],
+      "note": "3x in CharacterGen INFO CTDAs (0=Combat, 1=Magic, 2=Stealth); absent in FNV"
+    },
+    {
+      "opcode": "0x10EA",
+      "name": "ShowSpellmaking",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10EB",
+      "name": "ShowEnchantment",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV GetVATSTargetHeight"
+    },
+    {
+      "opcode": "0x10F0",
+      "name": "SetClass",
+      "params": ["value"],
+      "trailer": [],
+      "note": "(classForm) void; verified in SE09AltarScript and MS26; absent in FNV"
+    },
+    {
+      "opcode": "0x10F8",
+      "name": "ModPCFame",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10F9",
+      "name": "GetPCFame",
+      "condition_index": 249,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10FA",
+      "name": "ModPCInfamy",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10FB",
+      "name": "GetPCInfamy",
+      "condition_index": 251,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10FC",
+      "name": "SetPCFame",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x10FD",
+      "name": "SetPCInfamy",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x110F",
+      "name": "ModPCSkill",
+      "params": ["enum:actor_value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x111B",
+      "name": "SetCellFullName",
+      "params": ["value", "string"],
+      "trailer": [],
+      "note": "TES4 SCDA encodes (cellRef, inline ASCII string) instead of FNV (cellRef, MESG)"
+    },
+    {
+      "opcode": "0x111C",
+      "name": "SetActorFullName",
+      "params": ["string"],
+      "trailer": [],
+      "note": "TES4 SCDA encodes (inline ASCII string) instead of FNV (MESG)"
+    },
+    {
+      "opcode": "0x1124",
+      "name": "PlayMagicEffectVisuals",
+      "params": ["value", "value"],
+      "trailer": [],
+      "note": "TES4 pme: nargs=1 (MGEF 4-char code) or nargs=2 (MGEF, duration); 0x1123 is PlayMagicShaderVisuals"
+    },
+    {
+      "opcode": "0x1126",
+      "name": "StopMagicEffectVisuals",
+      "params": ["value"],
+      "trailer": [],
+      "note": "TES4 sme: 4-char MGEF code; 0x1125 is StopMagicShaderVisuals"
+    },
+    {
+      "opcode": "0x112A",
+      "name": "EnableLinkedPathPoints",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x112B",
+      "name": "DisableLinkedPathPoints",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1130",
+      "name": "SetInvestmentGold",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV IsWaterObject"
+    },
+    {
+      "opcode": "0x1131",
+      "name": "GetInvestmentGold",
+      "condition_index": 305,
+      "params": [],
+      "trailer": [],
+      "note": "1x Invest INFO 000AA28C CTDA (companion to 0x1130 SetInvestmentGold); absent in FNV"
+    },
+    {
+      "opcode": "0x1132",
+      "name": "IsActorUsingATorch",
+      "params": [],
+      "trailer": [],
+      "note": "bool; verified in DANamiraForgottenScript1-4; absent in FNV"
+    },
+    {
+      "opcode": "0x1134",
+      "name": "ResetFallDamageTimer",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1137",
+      "name": "ModPCMiscStat",
+      "params": ["value", "value"],
+      "trailer": [],
+      "note": "TES4 SCDA encodes (statIndex, delta) instead of FNV (string, int)"
+    },
+    {
+      "opcode": "0x1138",
+      "name": "GetPCMiscStat",
+      "condition_index": 312,
+      "params": ["value"],
+      "trailer": [],
+      "note": "TES4 SCDA encodes (statIndex) instead of FNV (string)"
+    },
+    {
+      "opcode": "0x113B",
+      "name": "GetLastPersuasion",
+      "condition_index": 315,
+      "params": [],
+      "trailer": [],
+      "note": "[hypothesis] 20x PERSUASIONEXIT INFO CTDAs (<0 / ==0 / >0 / >10); absent in FNV"
+    },
+    {
+      "opcode": "0x113E",
+      "name": "IsContinuingPackagePCNear",
+      "condition_index": 318,
+      "params": [],
+      "trailer": [],
+      "note": "[hypothesis] 3x IDLE salute CTDAs (BaurusCheckEmperor, MQ13BurdSalute, MagesGuildSaluteNPC); absent in FNV"
+    },
+    {
+      "opcode": "0x1141",
+      "name": "SetNoRumors",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1143",
+      "name": "GetServiceRefusal",
+      "condition_index": 323,
+      "params": [],
+      "trailer": [],
+      "note": "[hypothesis] 7x ServiceRefusal INFO CTDAs (==2 / ==0); absent in FNV"
+    },
+    {
+      "opcode": "0x1145",
+      "name": "RefreshTopicList",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1147",
+      "name": "IsRidingHorse",
+      "condition_index": 327,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1149",
+      "name": "IsTurnArrest",
+      "condition_index": 329,
+      "params": [],
+      "trailer": [],
+      "note": "True when the player speaks to / yields to a guard with a bounty (SECrime/Crime INFOs)"
+    },
+    {
+      "opcode": "0x114D",
+      "name": "EssentialDeathReload",
+      "params": ["string"],
+      "trailer": ["format_vars", "int32"]
+    },
+    {
+      "opcode": "0x114E",
+      "name": "SetShowQuestItems",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1153",
+      "name": "IsPlayersLastRiddenHorse",
+      "condition_index": 339,
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1154",
+      "name": "SetActorRefraction",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1156",
+      "name": "SetRigidBodyMass",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1164",
+      "name": "ShowDialogSubtitles",
+      "params": ["value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1165",
+      "name": "ForceCloseOblivionGate",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1167",
+      "name": "CreateFullActorCopy",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x1168",
+      "name": "DeleteFullActorCopy",
+      "params": [],
+      "trailer": []
+    },
+    {
+      "opcode": "0x116B",
+      "name": "PurgeCellBuffers",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV GetLinkedRef; safe NoOp"
+    },
+    {
+      "opcode": "0x116C",
+      "name": "SetPlayerInSEWorld",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV DamageObject"
+    },
+    {
+      "opcode": "0x116D",
+      "name": "GetPlayerInSEWorld",
+      "condition_index": 365,
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV IsChild; companion to 0x116C SetPlayerInSEWorld (SE14WeatherSpellScript, TutorialScript)"
+    },
+    {
+      "opcode": "0x116E",
+      "name": "PushActorAway",
+      "params": ["value", "value"],
+      "trailer": []
+    },
+    {
+      "opcode": "0x116F",
+      "name": "SetActorsAI",
+      "params": ["value"],
+      "trailer": [],
+      "note": "Collides with FNV GetLastPlayerAction; delegates to functions::ai_state::set_actors_ai"
+    },
+    {
+      "opcode": "0x1170",
+      "name": "ClearOwnership",
+      "params": [],
+      "trailer": [],
+      "note": "Collides with FNV IsPlayerActionActive; delegates to functions::objects::clear_ownership"
+    }
+  ],
+  "ctda_param_types": {
+    "39": [],
+    "40": [],
+    "41": [],
+    "43": [],
+    "48": [],
+    "102": [],
+    "103": [],
+    "104": [],
+    "109": [],
+    "116": [],
+    "122": ["ptActor", "ptInteger"],
+    "125": [],
+    "127": [],
+    "129": ["ptClass"],
+    "134": [],
+    "171": [],
+    "190": [],
+    "195": ["ptFaction"],
+    "197": ["ptFaction"],
+    "199": ["ptFaction"],
+    "224": ["ptBirthsign"],
+    "225": [],
+    "228": ["ptClass"],
+    "229": [],
+    "249": [],
+    "251": [],
+    "305": [],
+    "312": ["ptInteger"],
+    "315": [],
+    "318": [],
+    "323": [],
+    "327": [],
+    "329": [],
+    "339": [],
+    "365": []
+  }
+}

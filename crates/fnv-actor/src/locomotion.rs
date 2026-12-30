@@ -144,6 +144,54 @@ pub fn clip_candidates(folder: &str, body: Body, prefix: &str, m: Move) -> Vec<S
     v
 }
 
+/// Where a move's clip is looked for on Oblivion (`HeaderFormat::Tes4`), after the FNV
+/// candidates in [`clip_candidates`]: Oblivion keeps `_male` clips flat in the skeleton
+/// folder under `idle.kf` / `walk<move>.kf` / `sneak<move>.kf` / `handtohand<move>.kf`,
+/// and creature clips flat as `idle.kf` / `<move>.kf` / `runforward.kf` [observed:
+/// `Oblivion - Meshes.bsa` and `DLCShiveringIsles - Meshes.bsa`, 2026-12-19].
+pub fn clip_candidates_for(folder: &str, body: Body, prefix: &str, m: Move, oblivion: bool) -> Vec<String> {
+    let mut v = clip_candidates(folder, body, prefix, m);
+    if !oblivion {
+        return v;
+    }
+    let group_lc = m.group().to_ascii_lowercase();
+    let push_unique = |out: &mut Vec<String>, p: String| {
+        if !out.contains(&p) {
+            out.push(p);
+        }
+    };
+    if prefix == "mt" {
+        if m == Move::Idle {
+            push_unique(&mut v, format!("{folder}\\idle.kf"));
+        } else {
+            // Humanoid `_male` uses `walkforward.kf`, `walkfastforward.kf`, `walkturnleft.kf`, ...
+            push_unique(&mut v, format!("{folder}\\walk{group_lc}.kf"));
+            // Creatures use `forward.kf`, `fastforward.kf`, ... and some use `runforward.kf`.
+            push_unique(&mut v, format!("{folder}\\{group_lc}.kf"));
+            if m == Move::FastForward {
+                push_unique(&mut v, format!("{folder}\\runforward.kf"));
+            }
+        }
+    } else if prefix == "swim" {
+        if m == Move::Idle {
+            push_unique(&mut v, format!("{folder}\\swimidle.kf"));
+            push_unique(&mut v, format!("{folder}\\swimmtidle.kf"));
+        } else {
+            push_unique(&mut v, format!("{folder}\\swim{group_lc}.kf"));
+            if m == Move::FastForward {
+                push_unique(&mut v, format!("{folder}\\swimfastforward.kf"));
+            }
+        }
+    } else if prefix == "sneakmt" {
+        push_unique(&mut v, format!("{folder}\\sneak{group_lc}.kf"));
+    } else if let Some(obl) = crate::weapon::oblivion_stance_prefix(prefix) {
+        push_unique(&mut v, format!("{folder}\\{obl}{group_lc}.kf"));
+    } else if let Some(rest) = prefix.strip_prefix("sneak").and_then(crate::weapon::oblivion_stance_prefix) {
+        push_unique(&mut v, format!("{folder}\\sneak{rest}{group_lc}.kf"));
+    }
+    v
+}
+
 /// The clip of each move found for one skeleton folder, body and stance, by VFS path.
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct LocomotionSet {
@@ -154,9 +202,15 @@ impl LocomotionSet {
     /// Look every move up with [`clip_candidates`]; `exists` says whether a VFS path is
     /// a file (the archive listing or the part F catalogue).
     pub fn find(folder: &str, body: Body, prefix: &str, exists: impl Fn(&str) -> bool) -> LocomotionSet {
+        Self::find_for(folder, body, prefix, false, exists)
+    }
+
+    /// Look every move up with [`clip_candidates_for`], enabling Oblivion naming when
+    /// `oblivion` is true.
+    pub fn find_for(folder: &str, body: Body, prefix: &str, oblivion: bool, exists: impl Fn(&str) -> bool) -> LocomotionSet {
         let mut clips = BTreeMap::new();
         for m in Move::ALL {
-            if let Some(p) = clip_candidates(folder, body, prefix, m).into_iter().find(|p| exists(p)) {
+            if let Some(p) = clip_candidates_for(folder, body, prefix, m, oblivion).into_iter().find(|p| exists(p)) {
                 clips.insert(m, p);
             }
         }
@@ -180,9 +234,22 @@ pub const IDLE_FALLBACK_STANCES: [&str; 4] = ["h2h", "sneakmt", "swimmt", "swim"
 /// hypothesis: that this is what #2980 reports for the lakelurk,
 /// observer check 2980-lakelurk-idle-on-the-shore].
 pub fn idle_fallbacks(folder: &str, body: Body) -> Vec<String> {
+    idle_fallbacks_for(folder, body, false)
+}
+
+/// [`idle_fallbacks`] with Oblivion's flat standing/alert/sneak idle names (`idle.kf`,
+/// `handtohandidle.kf`, `sneakidle.kf`) tried before `swimidle.kf` when `oblivion` is true.
+pub fn idle_fallbacks_for(folder: &str, body: Body, oblivion: bool) -> Vec<String> {
     let mut v: Vec<String> = Vec::new();
+    if oblivion {
+        for p in [format!("{folder}\\idle.kf"), format!("{folder}\\handtohandidle.kf"), format!("{folder}\\sneakidle.kf")] {
+            if !v.contains(&p) {
+                v.push(p);
+            }
+        }
+    }
     for prefix in IDLE_FALLBACK_STANCES {
-        for p in clip_candidates(folder, body, prefix, Move::Idle) {
+        for p in clip_candidates_for(folder, body, prefix, Move::Idle, oblivion) {
             if !v.contains(&p) {
                 v.push(p);
             }
@@ -216,10 +283,15 @@ pub fn idle_fallbacks(folder: &str, body: Body) -> Vec<String> {
 /// owner's video 2026-10-25]. The player's body does the same (`player_clips::move_clips`,
 /// PR #620) [hypothesis: which side-step the game takes].
 pub fn weapon_moves(folder: &str, prefix: &str, exists: impl Fn(&str) -> bool) -> LocomotionSet {
-    let mut set = LocomotionSet::find(folder, Body::Male, prefix, &exists);
+    weapon_moves_for(folder, prefix, false, exists)
+}
+
+/// [`weapon_moves`] with Oblivion flat clip names enabled when `oblivion` is true.
+pub fn weapon_moves_for(folder: &str, prefix: &str, oblivion: bool, exists: impl Fn(&str) -> bool) -> LocomotionSet {
+    let mut set = LocomotionSet::find_for(folder, Body::Male, prefix, oblivion, &exists);
     set.clips.remove(&Move::Idle);
     if !prefix.starts_with("sneak") && prefix != "h2h" {
-        let fists = LocomotionSet::find(folder, Body::Male, "h2h", &exists);
+        let fists = LocomotionSet::find_for(folder, Body::Male, "h2h", oblivion, &exists);
         for m in [Move::Left, Move::FastLeft] {
             if let (false, Some(c)) = (set.clips.contains_key(&m), fists.clips.get(&m)) {
                 set.clips.insert(m, c.clone());
@@ -367,9 +439,19 @@ pub fn foot_phase_of(start: f32, stop: f32, text_keys: &[(f32, String)]) -> Opti
     if len <= 0.0 {
         return None;
     }
-    text_keys
-        .iter()
-        .find(|(_, k)| k.trim().strip_prefix("Enum:").is_some_and(|r| r.trim().eq_ignore_ascii_case("left")))
+    // The first `Enum: Left`; only a clip with none reads Oblivion's `Eum:` spelling or a
+    // quadruped's `BackLeft`, so a clip with a left-foot key keeps its phase (TES4Forever #14).
+    let key = |tes4: bool| {
+        text_keys.iter().find(move |(_, k)| {
+            k.trim().split_once(':').is_some_and(|(head, rest)| {
+                let (head, rest) = (head.trim(), rest.trim());
+                (head.eq_ignore_ascii_case("enum") || (tes4 && head.eq_ignore_ascii_case("eum")))
+                    && (rest.eq_ignore_ascii_case("left") || (tes4 && rest.eq_ignore_ascii_case("backleft")))
+            })
+        })
+    };
+    key(false)
+        .or_else(|| key(true))
         .map(|(t, _)| ((t - start) / len).clamp(0.0, 1.0))
         .filter(|p| p.is_finite())
 }
@@ -1045,5 +1127,69 @@ mod tests {
         b.step(Choice { mv: Move::Idle, rate: 1.0 }, 0.0, info);
         assert_eq!(b.cur.phase, 0.0);
         assert!(b.prev.is_some());
+    }
+
+    #[test]
+    fn oblivion_male_and_creature_locomotion_candidates() {
+        let male = r"meshes\characters\_male";
+        let files: std::collections::HashSet<&str> = [
+            r"meshes\characters\_male\idle.kf",
+            r"meshes\characters\_male\walkforward.kf",
+            r"meshes\characters\_male\walkfastforward.kf",
+            r"meshes\characters\_male\walkturnleft.kf",
+            r"meshes\characters\_male\swimidle.kf",
+            r"meshes\characters\_male\handtohandforward.kf",
+            r"meshes\characters\_male\sneakidle.kf",
+            r"meshes\characters\_male\sneakforward.kf",
+        ]
+        .into_iter()
+        .collect();
+        // FNV lookup must remain unchanged (no Oblivion names).
+        assert!(LocomotionSet::find(male, Body::Male, "mt", |p| files.contains(p)).clips.is_empty());
+        // Oblivion lookup finds standing idle.kf and walk*.kf instead of swimidle.kf.
+        let mt = LocomotionSet::find_for(male, Body::Male, "mt", true, |p| files.contains(p));
+        assert_eq!(mt.clips.get(&Move::Idle).map(String::as_str), Some(r"meshes\characters\_male\idle.kf"));
+        assert_eq!(mt.clips.get(&Move::Forward).map(String::as_str), Some(r"meshes\characters\_male\walkforward.kf"));
+        assert_eq!(mt.clips.get(&Move::FastForward).map(String::as_str), Some(r"meshes\characters\_male\walkfastforward.kf"));
+        assert_eq!(mt.clips.get(&Move::TurnLeft).map(String::as_str), Some(r"meshes\characters\_male\walkturnleft.kf"));
+        let sneak = LocomotionSet::find_for(male, Body::Male, "sneakmt", true, |p| files.contains(p));
+        assert_eq!(sneak.clips.get(&Move::Idle).map(String::as_str), Some(r"meshes\characters\_male\sneakidle.kf"));
+        assert_eq!(sneak.clips.get(&Move::Forward).map(String::as_str), Some(r"meshes\characters\_male\sneakforward.kf"));
+        let h2h = weapon_moves_for(male, "h2h", true, |p| files.contains(p));
+        assert_eq!(h2h.clips.get(&Move::Forward).map(String::as_str), Some(r"meshes\characters\_male\handtohandforward.kf"));
+        let fb = idle_fallbacks_for(male, Body::Male, true);
+        assert_eq!(fb[0], r"meshes\characters\_male\idle.kf");
+        assert!(fb.iter().position(|p| p.ends_with("\\handtohandidle.kf")) < fb.iter().position(|p| p.ends_with("\\swimidle.kf")));
+        // Creature layout: idle.kf, forward.kf, runforward.kf.
+        let dog = r"meshes\creatures\dog";
+        let dog_files: std::collections::HashSet<&str> = [
+            r"meshes\creatures\dog\idle.kf",
+            r"meshes\creatures\dog\forward.kf",
+            r"meshes\creatures\dog\runforward.kf",
+        ]
+        .into_iter()
+        .collect();
+        let dmt = LocomotionSet::find_for(dog, Body::Male, "mt", true, |p| dog_files.contains(p));
+        assert_eq!(dmt.clips.get(&Move::Idle).map(String::as_str), Some(r"meshes\creatures\dog\idle.kf"));
+        assert_eq!(dmt.clips.get(&Move::Forward).map(String::as_str), Some(r"meshes\creatures\dog\forward.kf"));
+        assert_eq!(dmt.clips.get(&Move::FastForward).map(String::as_str), Some(r"meshes\creatures\dog\runforward.kf"));
+    }
+
+    #[test]
+    fn b115_tes4_swim_clips_found_independently_of_land_mt_clips() {
+        let aquatic = |p: &str| {
+            p.eq_ignore_ascii_case("meshes\\creatures\\synthfish\\swimforward.kf")
+                || p.eq_ignore_ascii_case("meshes\\creatures\\synthfish\\swimidle.kf")
+        };
+        let mt = LocomotionSet::find_for("meshes\\creatures\\synthfish", Body::Male, "mt", true, aquatic);
+        assert!(!mt.clips.contains_key(&Move::Forward));
+        assert!(!mt.clips.contains_key(&Move::FastForward));
+        let swim = LocomotionSet::find_for("meshes\\creatures\\synthfish", Body::Male, "swim", true, aquatic);
+        assert!(swim.clips.contains_key(&Move::Forward));
+        assert!(swim.clips.contains_key(&Move::Idle));
+
+        let static_prop = |_: &str| false;
+        let none_swim = LocomotionSet::find_for("meshes\\creatures\\rock", Body::Male, "swim", true, static_prop);
+        assert!(none_swim.clips.is_empty());
     }
 }

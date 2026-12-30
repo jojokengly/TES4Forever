@@ -1,5 +1,5 @@
 //! NVForever's launcher (#2708, docs/design/launcher.md): the project's news, Play/Continue
-//! and the settings of the home's `NVForever.ini` in one window, beside `nvforever.exe`.
+//! and the settings of the home's `TES4Forever.ini` in one window, beside `tes4forever.exe`.
 //! It writes only NVForever's own files (the INI, `plugins.txt`), never the game folder or
 //! the original game's (`fnv_install::guard_write`).
 
@@ -33,11 +33,8 @@ fn main() -> eframe::Result {
         nvf_launcher::protocol::Startup::Forwarded => return Ok(()),
     };
     let mut viewport = eframe::egui::ViewportBuilder::default()
-        .with_title("NVForever Launcher")
-        // The desktop file's name (the AppImage's io.github.lootjunkieazza.NVForever.desktop,
-        // StartupWMClass): Wayland's app id and, with eframe's x11 feature, X11's WM_CLASS
-        // class, so the window groups under the menu entry (docs/design/linux-appimage.md).
-        .with_app_id("io.github.lootjunkieazza.NVForever")
+        .with_title("TES4Forever Unofficial Build")
+        .with_app_id("io.github.jojokengly.TES4Forever")
         .with_inner_size([1180.0, 760.0])
         .with_min_inner_size([900.0, 560.0]);
 
@@ -47,5 +44,5 @@ fn main() -> eframe::Result {
         viewport = viewport.with_icon(icon);
     }
     let options = eframe::NativeOptions { viewport, ..Default::default() };
-    eframe::run_native("NVForever Launcher", options, Box::new(move |cc| Ok(Box::new(App::new(cc).with_inbox(inbox)))))
+    eframe::run_native("TES4Forever Unofficial Build", options, Box::new(move |cc| Ok(Box::new(App::new(cc).with_inbox(inbox)))))
 }

@@ -107,7 +107,7 @@ jobs:
           name: bin-tools-${{ matrix.target }}
           path: |
             target/release/fnvtool${{ matrix.exe }}
-            target/release/nvforever-launcher${{ matrix.exe }}
+            target/release/tes4forever-launcher${{ matrix.exe }}
           if-no-files-found: error
           retention-days: 1
 
@@ -140,10 +140,9 @@ jobs:
         if: inputs.engine_features == ''
         run: cargo build --release --locked -p nvforever -p nvf-viewer
         working-directory: engine
-        # Only builds made here may send player reports to the project's server
-        # (engine/nvforever/src/reports/mod.rs); local builds never do.
+        # Unofficial fork build: official-build flag is intentionally omitted so engine
+        # player reports and telemetry are disabled (engine/nvforever/src/reports/mod.rs).
         env:
-          NVF_OFFICIAL_BUILD: "1"
           # What the build tells the co-op service it came from (#4939): this repository,
           # or a fork's own name when a fork runs this workflow. Self-reported, a label only.
           NVF_BUILD_ORIGIN: ${{ github.repository }}
@@ -161,7 +160,7 @@ jobs:
         working-directory: engine
         env:
           ENGINE_FEATURES: ${{ inputs.engine_features }}
-          NVF_OFFICIAL_BUILD: "1"
+          # Unofficial fork build: official-build flag intentionally omitted.
           NVF_BUILD_ORIGIN: ${{ github.repository }}
           NVF_CHANNEL: ${{ inputs.channel }}
           NVF_BUILD_ID: ${{ inputs.build_id }}
@@ -187,7 +186,7 @@ jobs:
         with:
           name: bin-engine-${{ matrix.target }}
           path: |
-            engine/target/release/nvforever${{ matrix.exe }}
+            engine/target/release/tes4forever${{ matrix.exe }}
             engine/target/release/nvf-viewer${{ matrix.exe }}
             engine/target/release/THIRD-PARTY-LICENSES.txt
           if-no-files-found: error
@@ -259,7 +258,7 @@ jobs:
         run: |
           floor=2.39
           fail=0
-          bins="target/release/fnvtool target/release/nvforever-launcher engine/target/release/nvforever engine/target/release/nvf-viewer"
+          bins="target/release/fnvtool target/release/tes4forever-launcher engine/target/release/tes4forever engine/target/release/nvf-viewer"
           if [ "$BUNDLE_TRACY" = "true" ]; then bins="$bins engine/target/release/tracy-capture"; fi
           for b in $bins; do
             need=$(objdump -T "$b" | grep -o 'GLIBC_[0-9][0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -1)
@@ -312,9 +311,9 @@ jobs:
             exit 0
           }
           $files = @(
-            "target/release/nvforever-launcher.exe",
+            "target/release/tes4forever-launcher.exe",
             "target/release/fnvtool.exe",
-            "engine/target/release/nvforever.exe",
+            "engine/target/release/tes4forever.exe",
             "engine/target/release/nvf-viewer.exe"
           )
           if ($env:BUNDLE_TRACY -eq "true") { $files += "engine/target/release/tracy-capture.exe" }
@@ -349,8 +348,8 @@ jobs:
           name="${ARCHIVE_NAME}-${{ matrix.target }}"
           mkdir -p "dist/$name"
           cp "target/release/fnvtool${{ matrix.exe }}" "dist/$name/"
-          cp "target/release/nvforever-launcher${{ matrix.exe }}" "dist/$name/"
-          cp "engine/target/release/nvforever${{ matrix.exe }}" "dist/$name/"
+          cp "target/release/tes4forever-launcher${{ matrix.exe }}" "dist/$name/"
+          cp "engine/target/release/tes4forever${{ matrix.exe }}" "dist/$name/"
           cp "engine/target/release/nvf-viewer${{ matrix.exe }}" "dist/$name/"
           if [ "$BUNDLE_TRACY" = "true" ]; then
             test -f "engine/target/release/tracy-capture${{ matrix.exe }}" || { echo "::error::tracy-capture${{ matrix.exe }} is missing"; exit 1; }
@@ -362,15 +361,15 @@ jobs:
           # The notices of every third-party package the programs are built from (engine job).
           cp engine/target/release/THIRD-PARTY-LICENSES.txt "dist/$name/"
           if [ "${{ runner.os }}" = "Windows" ]; then
-            cp tools/release/nvforever.cmd tools/release/nvf-viewer.cmd "dist/$name/"
+            cp tools/release/tes4forever.cmd tools/release/nvf-viewer.cmd "dist/$name/"
             # DXC beside the exe, where the game looks for it (#10259), when it was staged.
             if [ -f engine/target/release/dxcompiler.dll ]; then
               cp engine/target/release/dxcompiler.dll engine/target/release/DXC-LICENSE.TXT engine/target/release/DXC-ThirdPartyNotices.txt "dist/$name/"
             fi
             (cd dist && 7z a -tzip "$name.zip" "$name" > /dev/null)
           else
-            cp tools/release/nvforever.sh tools/release/nvf-viewer.sh "dist/$name/"
-            chmod +x "dist/$name/"*.sh "dist/$name/nvforever" "dist/$name/nvf-viewer" "dist/$name/fnvtool" "dist/$name/nvforever-launcher"
+            cp tools/release/tes4forever.sh tools/release/nvf-viewer.sh "dist/$name/"
+            chmod +x "dist/$name/"*.sh "dist/$name/tes4forever" "dist/$name/nvf-viewer" "dist/$name/fnvtool" "dist/$name/tes4forever-launcher"
             if [ "$BUNDLE_TRACY" = "true" ]; then chmod +x "dist/$name/tracy-capture"; fi
             tar -C dist -czf "dist/$name.tar.gz" "$name"
           fi

@@ -105,6 +105,16 @@ pub struct CharacterParams {
     /// speed profile after a landing) [observed, physics.md §6.4.1]; off, the keys'
     /// velocity applies at once everywhere.
     pub air_control: bool,
+    /// Whether releasing movement keys mid-air decays horizontal velocity toward zero
+    /// (`true`, FNV default) or conserves takeoff momentum (`false`, TES4 Oblivion)
+    /// [design; CS Wiki fJumpMoveBase / fJumpMoveMult].
+    pub air_release_decay: bool,
+    /// Mid-air horizontal steering base used when `air_release_decay == false`
+    /// (`fJumpMoveBase`; default `0.0` `[design]`; loaded plugin GMSTs always override).
+    pub air_move_base: f32,
+    /// Mid-air horizontal steering multiplier used when `air_release_decay == false`
+    /// (`fJumpMoveMult`; default `0.3` [documented: CS Wiki FJumpMoveMult]).
+    pub air_move_mult: f32,
 }
 
 /// The player's height, feet to the top of the head [observed: capture pc_head, standing
@@ -171,6 +181,9 @@ impl Default for CharacterParams {
             swim_sink_speed: 12.1,
             swim_jump_mult: 2.0,
             air_control: true,
+            air_release_decay: true,
+            air_move_base: crate::air::DEFAULT_AIR_MOVE_BASE,
+            air_move_mult: crate::air::DEFAULT_AIR_MOVE_MULT,
         }
     }
 }
@@ -1476,7 +1489,15 @@ impl PhysWorld {
                 // Pressed just after leaving the ground: as if held at take-off.
                 c.air_full = true;
             }
-            if has_mods && !c.modifiers.air_control_scale.is_empty() {
+            if !c.params.air_release_decay {
+                air::air_step_preserve(
+                    c.velocity,
+                    key,
+                    dt,
+                    c.params.air_move_base,
+                    c.params.air_move_mult * air_scale.max(0.0),
+                )
+            } else if has_mods && !c.modifiers.air_control_scale.is_empty() {
                 air::air_step_scaled(c.velocity, key, c.air_full, dt, air_scale)
             } else {
                 air::air_step(c.velocity, key, c.air_full, dt)
@@ -1570,7 +1591,10 @@ impl PhysWorld {
                 }
             }
         }
-        let on_walkable = on_walkable && !launched_up && !tether_lifted;
+        // Preserve the existing single-phase takeoff sweep for default callers (Fallout,
+        // `air_release_decay == true`); opt-in momentum preservation (`!air_release_decay`)
+        // forces the clean two-phase airborne sweep on takeoff.
+        let on_walkable = on_walkable && (!jumping || c.params.air_release_decay) && !launched_up && !tether_lifted;
 
         // Up a walkable slope the character keeps its speed along the surface: the game
         // ran up a 32-degree ramp at 288 units/s horizontally, its run speed times the
@@ -2307,6 +2331,50 @@ impl PhysWorld {
         }
         let k = self.k;
         self.w.bodies[c.body].set_next_kinematic_translation(c.center(k));
+    }
+
+    /// Read-only clearance audit using the character's exact collider shape (cone-bottomed
+    /// when `bottom_slope > 0`). Returns `(clear_at_feet, clear_from_prev)` using [`fits`]
+    /// tolerance so solver-rounded surface grazing does not false-positive while walls,
+    /// ceilings, low headroom, and occupant penetrations fail closed.
+    pub fn character_audit(
+        &mut self,
+        c: &Character,
+        prev_feet: [f32; 3],
+        ignore_layers: crate::layers::LayerSet,
+    ) -> (bool, bool) {
+        self.update_queries_for(crate::world::QueryConsumer::Controller);
+        let k = self.k;
+        let solid = solid_for(ignore_layers, c.passes_characters);
+        let filter = QueryFilter::default().exclude_sensors().exclude_rigid_body(c.body).predicate(&solid);
+        let q = self.w.query_pipeline_with_filter(filter);
+        let half_h = c.params.height * 0.5;
+        let at = Pose::from_translation(vec3([c.feet[0], c.feet[1], c.feet[2] + half_h]) * k);
+        let clear_at = fits(&q, c.shape.as_ref(), &at, k);
+        let d = [c.feet[0] - prev_feet[0], c.feet[1] - prev_feet[1], c.feet[2] - prev_feet[2]];
+        let dist = d[0].hypot(d[1]).hypot(d[2]);
+        let clear_sweep = if dist > 1e-4 {
+            let from = Pose::from_translation(vec3([prev_feet[0], prev_feet[1], prev_feet[2] + half_h]) * k);
+            let opts = ShapeCastOptions {
+                max_time_of_impact: 1.0,
+                target_distance: 0.0,
+                // Ignore a surface we are already grazing while moving away from it.
+                stop_at_penetration: false,
+                compute_impact_geometry_on_penetration: false,
+            };
+            q.cast_shape(&from, vec3(d) * k, c.shape.as_ref(), opts)
+                .is_none_or(|(_, hit)| hit.time_of_impact >= 1.0 - 1e-4)
+        } else {
+            true
+        };
+        (clear_at, clear_sweep)
+    }
+}
+
+impl Character {
+    /// Whether the character shape currently does not fit at its standing position.
+    pub fn is_tucked(&self) -> bool {
+        self.tucked
     }
 }
 
@@ -3449,5 +3517,163 @@ mod tests {
         there.move_character(&mut ch, CharacterInput { velocity: [0.0, -150.0], ..Default::default() });
         there.step();
         assert!(ch.feet[1] < feet[1] - 1.0 && (ch.feet[2] - feet[2]).abs() < 5.0, "{:?}", ch.feet);
+    }
+
+    #[test]
+    fn tes4_jump_preserves_momentum_in_four_directions_and_at_walkable_seam() {
+        use crate::world::{PhysParams, PhysWorld, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+
+        let make_floor = |w: &mut PhysWorld, id: u32, center: [f32; 3], half: [f32; 3]| {
+            let object = CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: half }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            };
+            let pose = RefPose {
+                form_id: id,
+                position: center,
+                rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            };
+            w.add_ref(&pose, &[object]);
+            w.step();
+        };
+
+        let d = 300.0 / 2.0_f32.sqrt();
+        for dir in [[0.0, 300.0], [300.0, 0.0], [0.0, -300.0], [d, d]] {
+            let mut w = PhysWorld::new(PhysParams::default());
+            make_floor(&mut w, 1, [0.0, 0.0, -10.0], [2000.0, 2000.0, 10.0]);
+            let params = CharacterParams {
+                air_release_decay: false,
+                air_move_base: 0.0,
+                air_move_mult: 0.3,
+                ..CharacterParams::default()
+            };
+            let mut ch = w.add_character(10, params, [0.0, 0.0, 1.0]);
+            for _ in 0..10 {
+                w.move_character(&mut ch, CharacterInput { velocity: dir, ..Default::default() });
+                w.step();
+            }
+            assert!(ch.grounded);
+            // Jump while running, then release movement keys for 0.25s (15 steps at 60 Hz).
+            w.move_character(&mut ch, CharacterInput { velocity: dir, jump: true, ..Default::default() });
+            w.step();
+            let takeoff_speed = ch.velocity[0].hypot(ch.velocity[1]);
+            assert!(takeoff_speed >= 285.0, "expected full takeoff speed for {dir:?}, got {takeoff_speed}");
+            for _ in 0..15 {
+                w.move_character(&mut ch, CharacterInput { velocity: [0.0, 0.0], ..Default::default() });
+                w.step();
+            }
+            let air_speed = ch.velocity[0].hypot(ch.velocity[1]);
+            assert!(
+                air_speed >= 0.95 * takeoff_speed,
+                "dir {dir:?}: air speed {air_speed} fell below 95% of takeoff {takeoff_speed}"
+            );
+        }
+
+        // Takeoff next to a walkable seam/corner preserves horizontal velocity via two-phase sweep.
+        let mut w = PhysWorld::new(PhysParams::default());
+        make_floor(&mut w, 1, [0.0, 0.0, -10.0], [2000.0, 2000.0, 10.0]);
+        make_floor(&mut w, 2, [0.0, 60.0, 2.0], [100.0, 40.0, 4.0]);
+        let params = CharacterParams { air_release_decay: false, ..CharacterParams::default() };
+        let mut ch = w.add_character(11, params, [0.0, 0.0, 1.0]);
+        for _ in 0..6 {
+            w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], ..Default::default() });
+            w.step();
+        }
+        w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], jump: true, ..Default::default() });
+        w.step();
+        assert!(!ch.grounded, "takeoff must leave ground cleanly");
+        assert!(ch.velocity[1] >= 285.0, "seam takeoff must preserve horizontal velocity: {:?}", ch.velocity);
+    }
+
+    #[test]
+    fn default_fallout_takeoff_preserves_legacy_decay_step_and_ceiling_paths() {
+        use crate::world::{PhysParams, PhysWorld, RefPose};
+        use fnv_collide::{CollisionObject, Iso, Motion, Shape};
+
+        let make_box = |w: &mut PhysWorld, id: u32, center: [f32; 3], half: [f32; 3]| {
+            let object = CollisionObject {
+                node: None,
+                node_block: 0,
+                node_transform: Iso::IDENTITY,
+                body_transform: Iso::IDENTITY,
+                motion: Motion::Static,
+                layer: 1,
+                mass: 0.0,
+                friction: 0.5,
+                restitution: 0.0,
+                shape: Shape::Box { half_extents: half }.into(),
+                shell: 0.0,
+                material: None,
+                wind: false,
+            };
+            let pose = RefPose {
+                form_id: id,
+                position: center,
+                rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
+                scale: 1.0,
+            };
+            w.add_ref(&pose, &[object]);
+            w.step();
+        };
+
+        // 1. Default params keep air_release_decay = true and apply legacy 0.70^(60*dt) air release decay.
+        let def = CharacterParams::default();
+        assert!(def.air_release_decay);
+        let mut w = PhysWorld::new(PhysParams::default());
+        make_box(&mut w, 1, [0.0, 0.0, -10.0], [2000.0, 2000.0, 10.0]);
+        let mut ch = w.add_character(20, def, [0.0, 0.0, 1.0]);
+        for _ in 0..10 {
+            w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], ..Default::default() });
+            w.step();
+        }
+        assert!(ch.grounded);
+        let step_takeoff = w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], jump: true, ..Default::default() });
+        w.step();
+        assert!(!ch.grounded);
+        assert!(step_takeoff.jump_started);
+        let v0 = ch.velocity[1];
+        for _ in 0..15 {
+            w.move_character(&mut ch, CharacterInput { velocity: [0.0, 0.0], ..Default::default() });
+            w.step();
+        }
+        let expected_v = v0 * 0.70_f32.powi(15);
+        assert!((ch.velocity[1] - expected_v).abs() < 1e-2, "got {}, expected {}", ch.velocity[1], expected_v);
+
+        // 2. Step/seam and ceiling overhang takeoff under default params stays bounded and deterministic.
+        let run_scene = |with_ceiling: bool| {
+            let mut w = PhysWorld::new(PhysParams::default());
+            make_box(&mut w, 1, [0.0, 0.0, -10.0], [2000.0, 2000.0, 10.0]);
+            make_box(&mut w, 2, [0.0, 48.0, 2.0], [100.0, 30.0, 4.0]);
+            if with_ceiling {
+                make_box(&mut w, 3, [0.0, 20.0, HEIGHT + 14.0], [200.0, 200.0, 8.0]);
+            }
+            let mut ch = w.add_character(21, CharacterParams::default(), [0.0, 0.0, 1.0]);
+            for _ in 0..6 {
+                w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], ..Default::default() });
+                w.step();
+            }
+            let st = w.move_character(&mut ch, CharacterInput { velocity: [0.0, 300.0], jump: true, ..Default::default() });
+            w.step();
+            (ch.feet, ch.velocity, ch.grounded, st.jump_started)
+        };
+        let (feet_a, vel_a, grounded_a, jumped_a) = run_scene(false);
+        let (feet_b, vel_b, grounded_b, jumped_b) = run_scene(false);
+        assert_eq!((feet_a, vel_a, grounded_a, jumped_a), (feet_b, vel_b, grounded_b, jumped_b));
+        assert!(jumped_a);
+        let (feet_c, _vel_c, _grounded_c, jumped_c) = run_scene(true);
+        assert!(jumped_c && feet_c[2] <= 20.0, "ceiling overhang must bound takeoff height: {:?}", feet_c);
     }
 }

@@ -274,6 +274,12 @@ impl Game<'_> {
             self.coop_rewards.completed(self.frame, quest);
         }
         (crate::ext_calls::EXTENDER.jg_event)(self, crate::ext_state::nvse_jip3::JgEvent::CompleteQuest, Some(quest));
+        if self.is_oblivion() {
+            // Release any DisablePlayerControls hold owned strictly by the completed quest
+            // so quests like SE10 that lock controls in an earlier cutscene stage never
+            // leave the player permanently frozen after completion [design].
+            self.player.release_quest_holds(&mut self.story_locked, quest);
+        }
     }
 
     /// The player killed `victim` (called while it still lives): an NPC is a person, a

@@ -397,7 +397,7 @@ impl Browser {
         }
     }
 
-    /// `ini` is NVForever.ini, for the game's controls.
+    /// `ini` is TES4Forever.ini, for the game's controls.
     fn developer_dialog(&mut self, ctx: &egui::Context, home: &EngineHome, ini: &str) {
         let Some(popup) = &mut self.developer_popup else {
             return;
@@ -533,7 +533,7 @@ impl Browser {
             skin_paint::ornament(ui, row, ui.max_rect().right());
         });
         let Some(home) = home else {
-            ui.label("NVForever needs a home folder before it can manage code mods.");
+            ui.label("TES4Forever needs a home folder before it can manage code mods.");
             return;
         };
         self.pictures.begin_frame();

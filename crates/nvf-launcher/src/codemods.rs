@@ -791,7 +791,7 @@ impl Release {
     fn unsupported(&self) -> Option<String> {
         if !APIS.contains(&self.info.api.as_str()) {
             return Some(format!(
-                "Needs an NVForever with code-mod API {}. This one supports {}.",
+                "Needs an TES4Forever with code-mod API {}. This one supports {}.",
                 self.info.api,
                 APIS.join(", ")
             ));
@@ -815,7 +815,7 @@ impl Release {
         let unknown: Vec<_> = self.unknown_permissions().collect();
         (!unknown.is_empty()).then(|| {
             format!(
-                "Needs a newer NVForever. This one doesn't know the permission {}.",
+                "Needs a newer TES4Forever. This one doesn't know the permission {}.",
                 unknown.join(", ")
             )
         })
@@ -937,9 +937,9 @@ const REQUIREMENT_FIELDS: &[&str] = &["id", "version"];
 const LIMIT_FIELDS: &[&str] = &["memory-mb", "motion-workers"];
 
 /// Shown for an entry this build can't read; it doesn't promise that updating helps.
-const UNREADABLE: &str = "This entry uses something this NVForever doesn't understand.";
+const UNREADABLE: &str = "This entry uses something this TES4Forever doesn't understand.";
 /// Why a single release of an entry can't be used, when it has something this build doesn't know.
-const RELEASE_UNREADABLE: &str = "uses something this NVForever doesn't understand.";
+const RELEASE_UNREADABLE: &str = "uses something this TES4Forever doesn't understand.";
 
 type Fields = serde_json::Map<String, serde_json::Value>;
 
@@ -1207,7 +1207,7 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .timeout_global(Some(std::time::Duration::from_secs(35)))
         .https_only(true)
         .max_redirects(0)
-        .user_agent(concat!("NVForever-Launcher/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("TES4Forever-Launcher/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 });

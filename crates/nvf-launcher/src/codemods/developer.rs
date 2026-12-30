@@ -76,7 +76,7 @@ pub(crate) fn launch_args(home: &EngineHome) -> Vec<String> {
     }
 }
 
-/// The game control that has `key` in NVForever.ini (`ini`), else by default: that control
+/// The game control that has `key` in TES4Forever.ini (`ini`), else by default: that control
 /// wins over the refresh key.
 pub(crate) fn control_using(ini: &str, key: &str) -> Option<&'static str> {
     if key.is_empty() {

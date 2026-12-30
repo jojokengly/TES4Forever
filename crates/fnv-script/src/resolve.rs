@@ -81,6 +81,7 @@ impl ScriptIndex {
                         .map(|d| {
                             let pi = d.plugin as usize;
                             let r = lo.records[pi][d.ordinal as usize];
+                            let is_tes4 = lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4;
                             let mut script = None;
                             let mut base = None;
                             let mut template = None;
@@ -90,11 +91,14 @@ impl ScriptIndex {
                                 let mut ctx = DecodeCtx { schema, on_formid: None };
                                 for s in &subs {
                                     if actor && &s.sig == b"ACBS" {
-                                        template_script = s
-                                            .data
-                                            .get(ACBS_TEMPLATE_FLAGS_OFFSET..ACBS_TEMPLATE_FLAGS_OFFSET + 2)
-                                            .and_then(|b| <[u8; 2]>::try_from(b).ok())
-                                            .is_some_and(|b| u16::from_le_bytes(b) & ACBS_TEMPLATE_SCRIPT_BIT != 0);
+                                        // Oblivion uses 16-byte ACBS with no FNV template flags.
+                                        if !is_tes4 {
+                                            template_script = s
+                                                .data
+                                                .get(ACBS_TEMPLATE_FLAGS_OFFSET..ACBS_TEMPLATE_FLAGS_OFFSET + 2)
+                                                .and_then(|b| <[u8; 2]>::try_from(b).ok())
+                                                .is_some_and(|b| u16::from_le_bytes(b) & ACBS_TEMPLATE_SCRIPT_BIT != 0);
+                                        }
                                         continue;
                                     }
                                     let slot = match &s.sig {

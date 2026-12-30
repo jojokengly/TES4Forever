@@ -37,6 +37,14 @@ pub enum ItemKind {
     CasinoChip,
     CaravanCard,
     CaravanMoney,
+    /// TES4 Oblivion alchemy ingredient (`INGR`).
+    Ingredient,
+    /// TES4 Oblivion Gate Sigil Stone (`SGST`).
+    SigilStone,
+    /// TES4 Oblivion Soul Gem (`SLGM`).
+    SoulGem,
+    /// TES4 Oblivion Alchemy Apparatus (`APPA`).
+    Apparatus,
 }
 
 impl ItemKind {
@@ -46,7 +54,7 @@ impl ItemKind {
     pub fn from_sig(sig: &[u8; 4]) -> Option<ItemKind> {
         Some(match sig {
             b"WEAP" => ItemKind::Weapon,
-            b"ARMO" => ItemKind::Armor,
+            b"ARMO" | b"CLOT" => ItemKind::Armor,
             b"AMMO" => ItemKind::Ammo,
             b"ALCH" => ItemKind::Aid,
             b"BOOK" => ItemKind::Book,
@@ -58,6 +66,10 @@ impl ItemKind {
             b"CHIP" => ItemKind::CasinoChip,
             b"CCRD" => ItemKind::CaravanCard,
             b"CMNY" => ItemKind::CaravanMoney,
+            b"INGR" => ItemKind::Ingredient,
+            b"SGST" => ItemKind::SigilStone,
+            b"SLGM" => ItemKind::SoulGem,
+            b"APPA" => ItemKind::Apparatus,
             _ => return None,
         })
     }
@@ -463,8 +475,9 @@ pub struct ZoneDef {
 
 /// Record types interpreted as base forms.
 pub const BASE_SIGS: &[&[u8; 4]] = &[
-    b"WEAP", b"ARMO", b"AMMO", b"ALCH", b"BOOK", b"KEYM", b"MISC", b"NOTE", b"LIGH", b"IMOD", b"CHIP", b"CCRD",
-    b"CMNY", b"CONT", b"DOOR", b"ACTI", b"TACT", b"FURN", b"NPC_", b"CREA", b"LVLI", b"PROJ", b"TERM", b"MSTT",
+    b"WEAP", b"ARMO", b"CLOT", b"AMMO", b"ALCH", b"BOOK", b"KEYM", b"MISC", b"NOTE", b"LIGH", b"IMOD", b"CHIP", b"CCRD",
+    b"CMNY", b"INGR", b"SGST", b"APPA", b"FLOR", b"CONT", b"DOOR", b"ACTI", b"TACT", b"FURN", b"NPC_", b"CREA", b"LVLI",
+    b"PROJ", b"TERM", b"MSTT", b"SLGM",
 ];
 
 /// Interior-mutable runtime overlay for Code Mods 0.2 `content.define`:
@@ -563,6 +576,36 @@ struct RuntimeFormOverlay {
     leveled_injections: HashMap<FormId, Vec<(u64, LeveledEntry)>>,
 }
 
+/// TES4 `CREA.DATA` byte 0 enum value for Horse (`4`)
+/// [documented: UESP Tes4Mod:Mod File Format/CREA DATA byte 0 = creature type enum;
+/// observed: 2026-12-22, GOG GOTY Deluxe 1.2.0416 Oblivion.esm (51/51) & DLCHorseArmor.esp (20/20)].
+pub const TES4_CREATURE_TYPE_HORSE: u8 = 4;
+
+fn decode_tes4_creature_type_from_record(r: &Record) -> Option<u8> {
+    let mut ctype = None;
+    let _ = r.visit_subrecords(|sig, data| {
+        if sig == b"DATA" && !data.is_empty() {
+            ctype = Some(data[0]);
+        }
+    });
+    ctype
+}
+
+/// Decodes TES4 `CREA.DATA` byte 0 (`0=Creature, 1=Daedra, 2=Undead, 3=Humanoid, 4=Horse,
+/// 5=Giant`) from the winning non-deleted `CREA` record in a `HeaderFormat::Tes4` plugin.
+/// Returns `None` for non-TES4 (FO3/FNV) plugins, non-`CREA` records, deleted (`0x0020`)
+/// records, or `CREA` records without a `DATA` subrecord.
+pub fn decode_tes4_creature_type_in_load_order(lo: &LoadOrder, base_id: FormId) -> Option<u8> {
+    let (plugin, rec) = lo.winner(base_id.0)?;
+    if plugin.format != fnv_esm::raw::HeaderFormat::Tes4
+        || &rec.header.sig != b"CREA"
+        || (rec.header.flags & record_flags::DELETED) != 0
+    {
+        return None;
+    }
+    decode_tes4_creature_type_from_record(rec)
+}
+
 #[derive(Default)]
 pub struct FormStore {
     pub bases: BTreeMap<FormId, BaseForm>,
@@ -582,6 +625,15 @@ pub struct FormStore {
     /// `textures\` as [`Item::icon`] is [documented: xEdit wbDefinitionsFNV.pas ARMO].
     /// Beside the items and not in [`Item`], as few of them have one [design].
     female_icons: HashMap<FormId, String>,
+    /// TES4 Oblivion `NPC_` 8 primary attributes (`[Str, Int, Wil, Agi, Spd, End, Per, Luc]`)
+    /// by base FormID. Empty for FNV/TTW load orders.
+    pub oblivion_attributes: HashMap<FormId, [u8; 8]>,
+    /// TES4 Oblivion `CREA.DATA[0]` creature type enum by base FormID, populated strictly from
+    /// winning non-deleted `CREA` records in `HeaderFormat::Tes4` plugins (empty for FNV/TTW).
+    pub tes4_creature_types: HashMap<FormId, u8>,
+    /// Whether the active load order's primary master uses the TES4 Oblivion plugin header
+    /// format (`HeaderFormat::Tes4`), matching `GameData::is_oblivion()`.
+    pub is_tes4: bool,
     pub issues: Issues,
     /// Fast-path guard: `false` when no Code Mods 0.2 runtime forms/patches/injections exist.
     has_runtime_overlay: AtomicBool,
@@ -590,7 +642,13 @@ pub struct FormStore {
 
 impl FormStore {
     pub fn build(lo: &LoadOrder, schema: &Schema) -> FormStore {
-        let mut store = FormStore::default();
+        let mut store = FormStore {
+            is_tes4: lo
+                .plugins
+                .first()
+                .is_some_and(|p| p.format == fnv_esm::raw::HeaderFormat::Tes4),
+            ..FormStore::default()
+        };
         let mut wanted: Vec<(FormId, usize, &Record)> = Vec::new();
         let mut named: Vec<(FormId, &Record)> = Vec::new();
         for (&g, defs) in &lo.index {
@@ -604,6 +662,13 @@ impl FormStore {
                 continue;
             }
             store.sigs.insert(FormId(g), r.header.sig);
+            if &r.header.sig == b"CREA"
+                && lo.plugins[d.plugin as usize].format == fnv_esm::raw::HeaderFormat::Tes4
+            {
+                if let Some(ctype) = decode_tes4_creature_type_from_record(r) {
+                    store.tes4_creature_types.insert(FormId(g), ctype);
+                }
+            }
             if NAMED_SIGS.contains(&&r.header.sig) {
                 named.push((FormId(g), r));
             } else if BASE_SIGS.contains(&&r.header.sig) || OTHER_SIGS.contains(&&r.header.sig) {
@@ -630,12 +695,15 @@ impl FormStore {
         for (id, l, issues) in loaded {
             store.issues.merge(issues);
             match l {
-                Loaded::Base(b, female_icon) => {
+                Loaded::Base(b, female_icon, obl_attrs) => {
                     if let Some(i) = female_icon {
                         store.female_icons.insert(id, i);
                     }
                     if let Some(e) = &b.edid {
                         store.edids.insert(e.to_ascii_lowercase(), id);
+                    }
+                    if let Some(attrs) = obl_attrs {
+                        store.oblivion_attributes.insert(id, attrs);
                     }
                     store.bases.insert(id, *b);
                 }
@@ -755,6 +823,13 @@ impl FormStore {
                 _ => None,
             },
         }
+    }
+
+    /// Winning TES4 `CREA.DATA[0]` creature type enum (`0=Creature, 1=Daedra, 2=Undead,
+    /// 3=Humanoid, 4=Horse, 5=Giant`), or `None` for non-TES4 records, non-`CREA` records,
+    /// deleted records, or `CREA` records lacking `DATA`.
+    pub fn tes4_creature_type(&self, id: FormId) -> Option<u8> {
+        self.tes4_creature_types.get(&id).copied()
     }
 
     pub fn by_edid(&self, edid: &str) -> Option<FormId> {
@@ -879,6 +954,13 @@ impl FormStore {
         }
     }
 
+    /// Returns the 8 TES4 Oblivion primary attributes
+    /// (`[Strength, Intelligence, Willpower, Agility, Speed, Endurance, Personality, Luck]`)
+    /// for a loaded TES4 `NPC_` base form, or `None` for FNV/creatures.
+    pub fn oblivion_attributes(&self, id: FormId) -> Option<[u8; 8]> {
+        self.oblivion_attributes.get(&id).copied()
+    }
+
     /// Return any active runtime leveled-item injections for `list_id`.
     pub fn runtime_leveled_entries(&self, list_id: FormId) -> Vec<LeveledEntry> {
         if !self.has_runtime_overlay.load(Ordering::Relaxed) {
@@ -919,7 +1001,7 @@ fn link_projectiles(mut loaded: Vec<(FormId, Loaded, Issues)>) -> Vec<(FormId, L
     let mut firing: HashMap<FormId, Vec<FormId>> = HashMap::new();
     let mut weapons: std::collections::HashSet<FormId> = std::collections::HashSet::new();
     for (id, l, _) in &loaded {
-        if let Loaded::Base(b, _) = l {
+        if let Loaded::Base(b, _, _) = l {
             if let BaseData::Item(Item { kind: ItemKind::Weapon, projectile, .. }) = &b.data {
                 weapons.insert(*id);
                 if let Some(p) = projectile {
@@ -929,7 +1011,7 @@ fn link_projectiles(mut loaded: Vec<(FormId, Loaded, Issues)>) -> Vec<(FormId, L
         }
     }
     for (_, l, issues) in &mut loaded {
-        if let Loaded::Base(b, _) = l {
+        if let Loaded::Base(b, _, _) = l {
             if let BaseData::Projectile { item, can_be_disabled } = &mut b.data {
                 let source = item.take().filter(|w| weapons.contains(w));
                 let ws = firing.get(&b.id).map(Vec::as_slice).unwrap_or_default();
@@ -946,8 +1028,8 @@ fn link_projectiles(mut loaded: Vec<(FormId, Loaded, Issues)>) -> Vec<(FormId, L
 }
 
 enum Loaded {
-    /// The form, and an armour's female icon (`FormStore::female_icon`).
-    Base(Box<BaseForm>, Option<String>),
+    /// The form, an armour's female icon (`FormStore::female_icon`), and TES4 attributes.
+    Base(Box<BaseForm>, Option<String>, Option<[u8; 8]>),
     Global(Option<String>, f32),
     Setting(String, Setting),
     Zone(Option<String>, ZoneDef),
@@ -967,6 +1049,7 @@ fn record_edid(r: &Record) -> Option<String> {
 }
 
 fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, issues: &mut Issues) -> Loaded {
+    let is_tes4 = lo.plugins[pi].format == fnv_esm::raw::HeaderFormat::Tes4;
     let sig = r.header.sig;
     let sig_s = String::from_utf8_lossy(&sig).into_owned();
     let d = match extract::decode(r, schema) {
@@ -1002,7 +1085,7 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                         weapon_damage: None,
                         weight_mods: [0.0; 3],
                         drawable: false, not_for_npcs: false, thrown: false,
-                        quest_item: quest_flag(schema, r),
+                        quest_item: quest_flag(schema, r, is_tes4),
                         icon: None,
                         placed_count: None,
                         teaches: None,
@@ -1010,7 +1093,7 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                         modulates_voice: false,
                         weapon_traits: None,
                     }),
-                }), None),
+                }), None, None),
                 None => Loaded::Skip,
             };
         }
@@ -1069,10 +1152,17 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
     };
     let name = first(&d, b"FULL").and_then(text);
     let script = fid(first(&d, b"SCRI"), "SCRI");
+    let mut obl_attrs: Option<[u8; 8]> = None;
     let data = if let Some(kind) = ItemKind::from_sig(&sig) {
-        match item(kind, &d) {
+        let tes4_skill = (is_tes4 && kind == ItemKind::Book).then(|| tes4_book_skill(r)).flatten();
+        match item(kind, &d, is_tes4, tes4_skill) {
             Some(mut i) => {
-                i.quest_item = quest_flag(schema, r);
+                if lo.plugins.first().is_some_and(|p| p.format == fnv_esm::HeaderFormat::Tes4) {
+                    // Oblivion BMDT stores 16 biped body slots (bits 0..=15); higher bits hold
+                    // Hide Rings/Amulets, Non-Playable, Heavy Armor, and uninitialized padding.
+                    i.slots = i.slots.map(|s| s & 0x0000_FFFF);
+                }
+                i.quest_item = quest_flag(schema, r, is_tes4);
                 if (i.value.is_none() || i.weight.is_none()) && kind_has_value_weight(kind) {
                     issues.note(&format!("{sig_s}: value/weight not decoded"), || format!("{id}"));
                 }
@@ -1124,10 +1214,22 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
                 let respawns = first(&d, b"DATA").and_then(|v| v.get("flags")).is_some_and(|f| has_flag(f, "Respawns"));
                 BaseData::Container(Container { respawns, entries: entries(lo, pi, id, &d, issues) })
             }
-            b"NPC_" | b"CREA" => BaseData::Actor(ActorBase {
-                entries: entries(lo, pi, id, &d, issues),
-                attributes: if &sig == b"NPC_" { attributes(&d) } else { None },
-            }),
+            b"NPC_" | b"CREA" => {
+                let attrs = if &sig == b"NPC_" {
+                    if is_tes4 {
+                        obl_attrs = tes4_attributes(&d);
+                        obl_attrs.map(tes4_attrs_to_special_compat)
+                    } else {
+                        attributes(&d)
+                    }
+                } else {
+                    None
+                };
+                BaseData::Actor(ActorBase {
+                    entries: entries(lo, pi, id, &d, issues),
+                    attributes: attrs,
+                })
+            }
             b"DOOR" => {
                 let f = first(&d, b"FNAM");
                 BaseData::Door(Door {
@@ -1137,7 +1239,8 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
             }
             // A terminal activates like an activator; what it shows (its menu, the
             // hacking game) is the engine's (docs/spec-notes/hacking.md §6).
-            b"ACTI" | b"TACT" | b"TERM" => BaseData::Activator,
+            // TES4 Oblivion harvestable flora (`FLOR`) activates in-world the same way.
+            b"ACTI" | b"TACT" | b"TERM" | b"FLOR" => BaseData::Activator,
             b"FURN" => BaseData::Furniture,
             // Only a named moveable static is kept ([`BaseData::Static`]).
             b"MSTT" if name.as_deref().is_some_and(|n| !n.trim().is_empty()) => BaseData::Static,
@@ -1160,12 +1263,17 @@ fn load_one(lo: &LoadOrder, schema: &Schema, id: FormId, pi: usize, r: &Record, 
     let prompt = if &sig == b"ACTI" { first(&d, b"XATO").and_then(text).filter(|t| !t.trim().is_empty()) } else { None };
     let voice_filter = &sig == b"TACT" && r.header.flags & NO_VOICE_FILTER == 0;
     let female_icon = if &sig == b"ARMO" { icon_path(&d, b"ICO2") } else { None };
-    Loaded::Base(Box::new(BaseForm { id, sig, edid, name, script, prompt, voice_filter, data }), female_icon)
+    Loaded::Base(Box::new(BaseForm { id, sig, edid, name, script, prompt, voice_filter, data }), female_icon, obl_attrs)
 }
 
 /// Whether the record's header carries the flag the schema names "Quest Item" for its
 /// type (false when the schema names no such bit for the type).
-fn quest_flag(schema: &Schema, r: &Record) -> bool {
+fn quest_flag(schema: &Schema, r: &Record, is_tes4: bool) -> bool {
+    // TES4 item header bit 10 (observed in 2006 BOOK, CLOT, INGR and
+    // SLGM records). Some item schemas omit the common header metadata.
+    if is_tes4 {
+        return r.header.flags & (1 << 10) != 0;
+    }
     schema.header_flag(&r.header.sig, QUEST_ITEM_FLAG).is_some_and(|m| r.header.flags & m != 0)
 }
 
@@ -1186,7 +1294,13 @@ const AID_NO_AUTO_CALC: &str = "No Auto-Calc (Unused)";
 /// Ingestible has, instead of the Potion Value field"]. `None` for one priced by its Potion
 /// Value. Sunset Sarsaparilla is one: the original gives it 3, its effect count
 /// [observed: o41a_aid_value_5461, #5461].
-fn aid_auto_worth(d: &[Decoded]) -> Option<i32> {
+fn aid_auto_worth(d: &[Decoded], is_tes4: bool) -> Option<i32> {
+    if is_tes4 {
+        // TES4 Oblivion stores the real potion gold value in `ENIT.value` regardless of
+        // whether `"No Auto-Calc"` (bit 0) is set or pre-baked by the Construction Set
+        // [observed: Oblivion.esm `ALCH` records]; never apply FNV's effect-count override.
+        return None;
+    }
     let enit = first(d, b"ENIT")?;
     let auto = enit.get("flags").is_some_and(|f| !has_flag(f, AID_NO_AUTO_CALC));
     auto.then(|| d.iter().filter(|x| &x.sig == b"EFID").count() as i32)
@@ -1197,14 +1311,40 @@ fn icon_path(d: &[Decoded], sub: &[u8; 4]) -> Option<String> {
     first(d, sub).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
+/// Reads a TES4 `BOOK.DATA` raw subrecord's skill byte (offset 1, `i8`):
+/// `-1` = None, `0..=20` = Armorer..Speechcraft -> TES4 ActorValue `12..=32`
+/// [documented: UESP TES4 Mod File Format BOOK; observed: Oblivion.esm `SKLx*` books].
+fn tes4_book_skill(r: &Record) -> Option<u16> {
+    let mut raw_skill: Option<i8> = None;
+    let _ = r.visit_subrecords(|sig, data| {
+        if sig == b"DATA" && data.len() >= 2 && raw_skill.is_none() {
+            raw_skill = Some(data[1] as i8);
+        }
+    });
+    let s = raw_skill?;
+    (0..21).contains(&s).then(|| 12 + s as u16)
+}
+
+fn item(kind: ItemKind, d: &[Decoded], is_tes4: bool, tes4_skill: Option<u16>) -> Option<Item> {
     let data = first(d, b"DATA");
     let (value, weight) = match kind {
-        ItemKind::Weapon | ItemKind::Armor | ItemKind::Book | ItemKind::Key | ItemKind::Misc => {
-            (data.and_then(|v| int(v, "value")), data.and_then(|v| num(v, "weight")))
-        }
-        ItemKind::Ammo => (data.and_then(|v| int(v, "value")), first(d, b"DAT2").and_then(|v| num(v, "weight"))),
-        ItemKind::Aid => (first(d, b"ENIT").and_then(|v| int(v, "value")), data.and_then(Value::as_f64)),
+        ItemKind::Weapon
+        | ItemKind::Armor
+        | ItemKind::Book
+        | ItemKind::Key
+        | ItemKind::Misc
+        | ItemKind::SigilStone
+        | ItemKind::SoulGem
+        | ItemKind::Apparatus => (data.and_then(|v| int(v, "value")), data.and_then(|v| num(v, "weight"))),
+        ItemKind::Ammo => (
+            data.and_then(|v| int(v, "value")),
+            if is_tes4 {
+                data.and_then(|v| num(v, "weight"))
+            } else {
+                first(d, b"DAT2").and_then(|v| num(v, "weight"))
+            },
+        ),
+        ItemKind::Aid | ItemKind::Ingredient => (first(d, b"ENIT").and_then(|v| int(v, "value")), data.and_then(Value::as_f64)),
         ItemKind::Light => {
             let data = data?;
             if !data.get("flags").is_some_and(|f| has_flag(f, "Can be Carried")) {
@@ -1227,22 +1367,36 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
         ItemKind::Weapon => first(d, b"DNAM").and_then(|v| v.get("projectile")).and_then(local_fid),
         _ => None,
     };
+    let bmdt_biped = matches!(kind, ItemKind::Armor).then(|| first(d, b"BMDT").and_then(|v| v.get("biped_flags"))).flatten();
+    let bmdt_biped_bits = bmdt_biped.and_then(|f| int(f, "value")).map(|s| s as u32);
     let slots = match kind {
-        ItemKind::Armor => first(d, b"BMDT").and_then(|v| v.get("biped_flags")).and_then(|f| int(f, "value")),
+        // TES4 `BMDT.biped_flags` packs biped slots in bits `0..=15` and flags
+        // (Hide Rings/Amulets, bit 22 Non-Playable, bit 23 Heavy Armor) in bits `16..=23`
+        // [documented: UESP TES4 Mod File Format ARMO/CLOT; schema `oblivion/objects.json`].
+        ItemKind::Armor if is_tes4 => bmdt_biped_bits.map(|s| s & 0x0000_FFFF),
+        ItemKind::Armor => bmdt_biped_bits,
         _ => None,
     };
     let weapon_flags = matches!(kind, ItemKind::Weapon).then(|| first(d, b"DNAM").and_then(|v| v.get("flags1"))).flatten();
     let non_playable = match kind {
+        ItemKind::Armor if is_tes4 => bmdt_biped.is_some_and(|f| has_flag(f, "Non-Playable"))
+            || bmdt_biped_bits.is_some_and(|bits| bits & (1 << 22) != 0),
         ItemKind::Armor => first(d, b"BMDT").and_then(|v| v.get("general_flags")).is_some_and(|f| has_flag(f, "Non-Playable")),
         ItemKind::Weapon => weapon_flags.is_some_and(|f| has_flag(f, "Non-Playable")),
         ItemKind::Ammo => data.and_then(|v| v.get("flags")).is_some_and(|f| has_flag(f, "Non-Playable")),
         _ => false,
     };
     let general = matches!(kind, ItemKind::Armor).then(|| first(d, b"BMDT").and_then(|v| v.get("general_flags"))).flatten();
-    let armor_class = match general {
-        Some(f) if has_flag(f, "Heavy") => ArmorClass::Heavy,
-        Some(f) if has_flag(f, "Medium") => ArmorClass::Medium,
-        _ => ArmorClass::Light,
+    let armor_class = if is_tes4 && kind == ItemKind::Armor {
+        let heavy = bmdt_biped.is_some_and(|f| has_flag(f, "Heavy Armor"))
+            || bmdt_biped_bits.is_some_and(|bits| bits & (1 << 23) != 0);
+        if heavy { ArmorClass::Heavy } else { ArmorClass::Light }
+    } else {
+        match general {
+            Some(f) if has_flag(f, "Heavy") => ArmorClass::Heavy,
+            Some(f) if has_flag(f, "Medium") => ArmorClass::Medium,
+            _ => ArmorClass::Light,
+        }
     };
     Some(Item {
         kind,
@@ -1251,6 +1405,9 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
         armor_class,
         power_armor: general.is_some_and(|f| has_flag(f, "Power Armor")),
         armor_dr: match kind {
+            // TES4 `ARMO.DATA.armor_rating` is stored × 100 (e.g. 575 = 5.75 AR)
+            // [documented: UESP TES4 Mod File Format ARMO; schema `oblivion/objects.json`].
+            ItemKind::Armor if is_tes4 => data.and_then(|v| int(v, "armor_rating")).map(|ar| ar as f32 / 100.0),
             ItemKind::Armor => first(d, b"DNAM").and_then(|v| int(v, "dr")).map(|dr| dr as f32 / 100.0),
             _ => None,
         },
@@ -1275,10 +1432,16 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
             _ => [0.0; 3],
         },
         drawable: kind == ItemKind::Weapon && {
-            let dnam = first(d, b"DNAM");
-            first(d, b"MODL").and_then(text).is_some_and(|m| !m.trim().is_empty())
-                && !dnam.and_then(|v| v.get("flags1")).is_some_and(|f| has_flag(f, "Embedded Weapon"))
-                && dnam.and_then(|v| v.get("animation_type")).and_then(text).is_some()
+            let has_model = first(d, b"MODL").and_then(text).is_some_and(|m| !m.trim().is_empty());
+            if is_tes4 {
+                // TES4 `WEAP` has no `DNAM`; weapon type lives in `DATA.type`.
+                has_model && data.and_then(|v| v.get("type")).is_some()
+            } else {
+                let dnam = first(d, b"DNAM");
+                has_model
+                    && !dnam.and_then(|v| v.get("flags1")).is_some_and(|f| has_flag(f, "Embedded Weapon"))
+                    && dnam.and_then(|v| v.get("animation_type")).and_then(text).is_some()
+            }
         },
         not_for_npcs: kind == ItemKind::Weapon
             && first(d, b"DNAM").and_then(|v| v.get("flags2")).is_some_and(|f| has_flag(f, "Player Only") || has_flag(f, "Not Used In Normal Combat")),
@@ -1291,11 +1454,11 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
             _ => None,
         },
         auto_worth: match kind {
-            ItemKind::Aid => aid_auto_worth(d),
+            ItemKind::Aid => aid_auto_worth(d, is_tes4),
             _ => None,
         },
         weight: weight.map(|w| w as f32).filter(|w| w.is_finite()),
-        slots: slots.map(|s| s as u32),
+        slots,
         // File-local here; made global by the caller.
         projectile: projectile.map(FormId),
         health,
@@ -1305,6 +1468,7 @@ fn item(kind: ItemKind, d: &[Decoded]) -> Option<Item> {
             _ => None,
         },
         teaches: match kind {
+            ItemKind::Book if is_tes4 => tes4_skill,
             ItemKind::Book => data.and_then(|v| v.get("skill")).and_then(skill_code),
             _ => None,
         },
@@ -1435,6 +1599,19 @@ pub fn projectile_facts(lo: &LoadOrder, schema: &Schema, proj: FormId) -> Projec
 /// S.P.E.C.I.A.L. names in NPC_ DATA order.
 pub const SPECIAL: [&str; 7] = ["strength", "perception", "endurance", "charisma", "intelligence", "agility", "luck"];
 
+/// TES4 Oblivion 8 attribute names in `NPC_.DATA.attributes` (`Tes4Attributes8`) order
+/// [documented: UESP TES4 Mod File Format NPC_; schema `oblivion/common.json`].
+pub const TES4_ATTRIBUTES: [&str; 8] = [
+    "strength",
+    "intelligence",
+    "willpower",
+    "agility",
+    "speed",
+    "endurance",
+    "personality",
+    "luck",
+];
+
 fn attributes(d: &[Decoded]) -> Option<[u8; 7]> {
     let a = first(d, b"DATA")?.get("attributes")?;
     let mut out = [0u8; 7];
@@ -1442,6 +1619,29 @@ fn attributes(d: &[Decoded]) -> Option<[u8; 7]> {
         *o = int(a, name)? as u8;
     }
     Some(out)
+}
+
+fn tes4_attributes(d: &[Decoded]) -> Option<[u8; 8]> {
+    let a = first(d, b"DATA")?.get("attributes")?;
+    let mut out = [0u8; 8];
+    for (o, name) in out.iter_mut().zip(TES4_ATTRIBUTES) {
+        *o = int(a, name)? as u8;
+    }
+    Some(out)
+}
+
+/// Projects TES4 8 attributes `[Str, Int, Wil, Agi, Spd, End, Per, Luc]` onto the 7-slot
+/// `ActorBase::attributes` compatibility array `[Str, Per(=Wil), End, Cha(=Pers), Int, Agi, Luc]`.
+const fn tes4_attrs_to_special_compat(a: [u8; 8]) -> [u8; 7] {
+    [a[0], a[2], a[5], a[6], a[1], a[3], a[7]]
+}
+
+fn inventory_quantity(format: fnv_esm::HeaderFormat, count: i32) -> Option<i32> {
+    if format == fnv_esm::HeaderFormat::Tes4 {
+        count.checked_abs()
+    } else {
+        Some(count)
+    }
 }
 
 fn entries(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Issues) -> Vec<Entry> {
@@ -1466,7 +1666,13 @@ fn entries(lo: &LoadOrder, pi: usize, id: FormId, d: &[Decoded], issues: &mut Is
                 };
                 match global(lo, pi, local) {
                     Ok(Some(item)) => {
-                        out.push(Entry::new(item, count as i32));
+                        // TES4 encodes restocking stock with a signed quantity. Materialize its
+                        // magnitude only at base population, never on a saved inventory delta.
+                        let Some(count) = inventory_quantity(lo.plugins[pi].format, count as i32) else {
+                            issues.note("CNTO quantity outside stack range", || format!("{id}"));
+                            continue;
+                        };
+                        out.push(Entry::new(item, count));
                         last_kept = true;
                     }
                     Ok(None) => issues.note("CNTO with null item", || format!("{id}")),
@@ -1561,6 +1767,15 @@ mod aid_value_tests {
     use fnv_esm::decode::SubStatus;
     use serde_json::json;
 
+    #[test]
+    fn t141b_quantity_is_tes4_only() {
+        use fnv_esm::HeaderFormat::{Fallout, Tes4};
+        for n in [i32::MIN, -3, -1, 0, 2] {
+            assert_eq!(inventory_quantity(Fallout, n), Some(n));
+            assert_eq!(inventory_quantity(Tes4, n), n.checked_abs());
+        }
+    }
+
     fn sub(sig: &[u8; 4], value: Value) -> Decoded {
         Decoded { sig: *sig, status: SubStatus::Ok, value: Some(value) }
     }
@@ -1574,13 +1789,13 @@ mod aid_value_tests {
         // Sunset Sarsaparilla's shape: value 0, "No Auto-Calc" clear, three effects (#5461).
         let effects = || ["0x000F04AB", "0x0000014E", "0x00162BCB"].map(|e| sub(b"EFID", json!(e)));
         let with = |first: Decoded| std::iter::once(first).chain(effects()).collect::<Vec<Decoded>>();
-        let auto = item(ItemKind::Aid, &with(enit(0, &[]))).unwrap();
+        let auto = item(ItemKind::Aid, &with(enit(0, &[])), false, None).unwrap();
         assert_eq!((auto.value, auto.auto_worth, auto.worth()), (Some(0), Some(3), Some(3)), "the record's value is kept as it is");
         // A priced one (a Stimpak's shape): the Potion Value, whatever its effects.
-        let priced = item(ItemKind::Aid, &with(enit(75, &[AID_NO_AUTO_CALC, "Medicine"]))).unwrap();
+        let priced = item(ItemKind::Aid, &with(enit(75, &[AID_NO_AUTO_CALC, "Medicine"])), false, None).unwrap();
         assert_eq!((priced.value, priced.auto_worth, priced.worth()), (Some(75), None, Some(75)));
         // No ENIT: nothing auto-calculated.
-        assert_eq!(aid_auto_worth(&effects()), None);
+        assert_eq!(aid_auto_worth(&effects(), false), None);
     }
 }
 

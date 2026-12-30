@@ -29,7 +29,7 @@ pub fn run(lo: &LoadOrder, schema: &Schema, data: &GameData, refs: &RefTable, ac
     let mut out = json!({
         "schema": "fnv.actor.factions/1",
         "state": "the authored game: no quest started, no script run",
-        "leveled_lists": "one entry stands for a list: uniform among the entries of the highest level at or under 1, seeded by the reference (an NVForever choice, not the game's roll)",
+        "leveled_lists": "one entry stands for a list: uniform among the entries of the highest level at or under 1, seeded by the reference (an TES4Forever choice, not the game's roll)",
     });
     if !actors.is_empty() {
         let list: Vec<Value> = actors.iter().map(|name| actor(&g, refs, name)).collect::<anyhow::Result<_>>()?;

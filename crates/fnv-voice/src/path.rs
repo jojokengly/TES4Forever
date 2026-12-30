@@ -21,6 +21,12 @@ pub const QUEST_CHARS: usize = 10;
 /// one the original takes when both exist is not known, voice.md §4].
 pub const SOUND_EXTENSIONS: [&str; 2] = ["ogg", "wav"];
 
+/// Voice extensions used by Oblivion archives (MP3 only).
+pub const OBLIVION_SOUND_EXTENSIONS: [&str; 1] = ["mp3"];
+
+/// Superset of supported voice extensions across FNV/FO3 and Oblivion.
+pub const ALL_SOUND_EXTENSIONS: [&str; 3] = ["ogg", "wav", "mp3"];
+
 fn head(s: &str, n: usize) -> &str {
     match s.char_indices().nth(n) {
         Some((i, _)) => &s[..i],
@@ -49,6 +55,43 @@ pub fn voice_path(plugin: &str, voice_type: &str, quest: &str, topic: &str, form
     format!("{VOICE_ROOT}\\{plugin}\\{voice_type}\\{}.{ext}", voice_stem(quest, topic, form_id, response)).to_ascii_lowercase()
 }
 
+/// Oblivion file name without extension, lower case: unlike FNV/FO3, Oblivion does
+/// NOT cap `<quest>_<topic>` at 26 characters (empirical corpus reaches 52 characters).
+pub fn oblivion_voice_stem(quest: &str, topic: &str, form_id: u32, response: u8) -> String {
+    format!("{quest}_{topic}_{:08x}_{response}", form_id & 0x00FF_FFFF).to_ascii_lowercase()
+}
+
+/// Oblivion voice path (lower case, backslashes):
+/// - depth 6 (`alt_voice: None`): `sound\voice\<plugin>\<race>\<gender>\<stem>.<ext>`
+/// - depth 7 (`alt_voice: Some(alt)`): `sound\voice\<plugin>\<race>\<gender>\<alt>\<stem>.<ext>`
+#[allow(clippy::too_many_arguments)]
+pub fn oblivion_voice_path(
+    plugin: &str,
+    race: &str,
+    gender: &str,
+    alt_voice: Option<&str>,
+    quest: &str,
+    topic: &str,
+    form_id: u32,
+    response: u8,
+    ext: &str,
+) -> String {
+    let stem = oblivion_voice_stem(quest, topic, form_id, response);
+    match alt_voice.filter(|a| !a.is_empty()) {
+        Some(alt) => format!("{VOICE_ROOT}\\{plugin}\\{race}\\{gender}\\{alt}\\{stem}.{ext}").to_ascii_lowercase(),
+        None => format!("{VOICE_ROOT}\\{plugin}\\{race}\\{gender}\\{stem}.{ext}").to_ascii_lowercase(),
+    }
+}
+
+fn parse_voice_stem(stem: &str) -> Option<(&str, u32, u8)> {
+    let (before, n) = stem.rsplit_once('_')?;
+    let (prefix, id) = before.rsplit_once('_')?;
+    if id.len() != 8 || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((prefix, u32::from_str_radix(id, 16).ok()?, n.parse().ok()?))
+}
+
 /// The parts of a voice file's path, as far as the name follows the rule.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VoiceFileName<'a> {
@@ -72,15 +115,47 @@ pub fn parse_voice_path(path: &str) -> Option<VoiceFileName<'_>> {
         return None;
     }
     let (stem, ext) = file.rsplit_once('.')?;
-    let parsed = (|| {
-        let (before, n) = stem.rsplit_once('_')?;
-        let (prefix, id) = before.rsplit_once('_')?;
-        if id.len() != 8 || n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
-            return None;
-        }
-        Some((prefix, u32::from_str_radix(id, 16).ok()?, n.parse().ok()?))
-    })();
+    let parsed = parse_voice_stem(stem);
     Some(VoiceFileName { plugin, voice_type, stem, ext, parsed })
+}
+
+/// The parts of an Oblivion voice file's path (depth 6 or depth 7).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OblivionVoiceFileName<'a> {
+    pub plugin: &'a str,
+    pub race: &'a str,
+    pub gender: &'a str,
+    pub alt_voice: Option<&'a str>,
+    /// File name without extension.
+    pub stem: &'a str,
+    pub ext: &'a str,
+    /// Quest and topic part (before the FormID), FormID and response number, when the
+    /// stem ends in `_<8 hex digits>_<decimal>`.
+    pub parsed: Option<(&'a str, u32, u8)>,
+}
+
+/// Split a normalised path (`fnv_vfs::normalize`) under [`VOICE_ROOT`] in Oblivion's
+/// depth-6 (`sound\voice\<plugin>\<race>\<gender>\<file>.<ext>`) or depth-7
+/// (`sound\voice\<plugin>\<race>\<gender>\<altvoice>\<file>.<ext>`) layout.
+pub fn parse_oblivion_voice_path(path: &str) -> Option<OblivionVoiceFileName<'_>> {
+    let rest = path.strip_prefix(VOICE_ROOT)?.strip_prefix('\\')?;
+    let mut it = rest.split('\\');
+    let plugin = it.next()?;
+    let race = it.next()?;
+    let gender = it.next()?;
+    let fourth = it.next()?;
+    let (alt_voice, file) = match it.next() {
+        None => (None, fourth),
+        Some(fifth) => {
+            if it.next().is_some() {
+                return None;
+            }
+            (Some(fourth), fifth)
+        }
+    };
+    let (stem, ext) = file.rsplit_once('.')?;
+    let parsed = parse_voice_stem(stem);
+    Some(OblivionVoiceFileName { plugin, race, gender, alt_voice, stem, ext, parsed })
 }
 
 #[cfg(test)]
@@ -139,5 +214,30 @@ mod tests {
         assert_eq!((odd.stem, odd.parsed), ("quest_topic_0000e397_1_alt", None));
         assert!(parse_voice_path("sound\\voice\\empty.txt").is_none());
         assert!(parse_voice_path("sound\\fx\\a\\b\\c.ogg").is_none());
+    }
+
+    #[test]
+    fn oblivion_paths_do_not_truncate_and_support_depth_6_and_7() {
+        let quest = "MS14LongQuestNameExceedingFNV";
+        let topic = "ReturnHomeWithExtremelyLongTopic";
+        let stem = oblivion_voice_stem(quest, topic, 0x0101_C1CD, 1);
+        assert_eq!(stem, "ms14longquestnameexceedingfnv_returnhomewithextremelylongtopic_0001c1cd_1");
+        assert!(stem.len() > QUEST_TOPIC_CHARS + 11);
+
+        let d6 = oblivion_voice_path("Oblivion.esm", "High Elf", "F", None, "MS14", "MS14ReturnHome", 0x0001_C1CD, 1, "mp3");
+        assert_eq!(d6, "sound\\voice\\oblivion.esm\\high elf\\f\\ms14_ms14returnhome_0001c1cd_1.mp3");
+        let p6 = parse_oblivion_voice_path(&d6).unwrap();
+        assert_eq!((p6.plugin, p6.race, p6.gender, p6.alt_voice, p6.ext), ("oblivion.esm", "high elf", "f", None, "mp3"));
+        assert_eq!(p6.parsed, Some(("ms14_ms14returnhome", 0x0001_C1CD, 1)));
+
+        let d7 = oblivion_voice_path("Oblivion.esm", "Breton", "F", Some("AltVoice"), "SENQDMania", "GOODBYE", 0x0004_0BB3, 1, "mp3");
+        assert_eq!(d7, "sound\\voice\\oblivion.esm\\breton\\f\\altvoice\\senqdmania_goodbye_00040bb3_1.mp3");
+        let p7 = parse_oblivion_voice_path(&d7).unwrap();
+        assert_eq!((p7.plugin, p7.race, p7.gender, p7.alt_voice, p7.ext), ("oblivion.esm", "breton", "f", Some("altvoice"), "mp3"));
+        assert_eq!(p7.parsed, Some(("senqdmania_goodbye", 0x0004_0BB3, 1)));
+
+        // Depth 5 (FNV) and depth 8 are rejected by the Oblivion parser.
+        assert!(parse_oblivion_voice_path("sound\\voice\\oblivion.esm\\breton\\a_b_00000001_1.mp3").is_none());
+        assert!(parse_oblivion_voice_path("sound\\voice\\oblivion.esm\\breton\\f\\alt\\extra\\a_b_00000001_1.mp3").is_none());
     }
 }

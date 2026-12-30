@@ -101,6 +101,24 @@ impl Game<'_> {
                 out.push(TargetCheck { quest, objective, index, target, ignores_locks: t.ignores_locks, shown, at: None });
             }
         }
+        // TES4 Oblivion quests carry `QSTA` targets directly on `QUST` without `QOBJ`
+        // objectives. Expose them whenever the quest is active (running, neither completed
+        // nor failed) so compass arrows, map markers, and console `ShowQuestTargets` work.
+        if self.is_oblivion() && !def.targets.is_empty() {
+            let active = if self.coop_guest {
+                self.coop_host_quest.as_ref().is_some_and(|h| h.quest == quest)
+            } else {
+                self.quests.get(&quest).is_some_and(|s| s.running && !s.completed && !s.failed)
+            };
+            if active {
+                for (index, t) in def.targets.iter().enumerate() {
+                    let Some(target) = t.target else { continue };
+                    let label = format!("QUST {quest} target {index}");
+                    let shown = self.conditions_pass(&t.conditions, Some(target), Some(FormId::PLAYER_REF), &label);
+                    out.push(TargetCheck { quest, objective: 0, index, target, ignores_locks: t.ignores_locks, shown, at: None });
+                }
+            }
+        }
         out
     }
 

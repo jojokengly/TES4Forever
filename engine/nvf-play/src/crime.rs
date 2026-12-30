@@ -254,7 +254,7 @@ fn show_notes(
                     None => {}
                 }
             }
-            Note::Crime { kind, victim, seen_by, hostile } => {
+            Note::Crime { kind, victim, seen_by, hostile, .. } => {
                 let e = stats.crimes.entry(kind).or_default();
                 e.0 += 1;
                 e.1 += u32::from(!seen_by.is_empty());

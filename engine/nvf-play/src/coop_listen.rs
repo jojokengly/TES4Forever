@@ -993,7 +993,7 @@ fn row_of(g: &fnv_game::Game, c: &RemoteChoice) -> ChoiceRow {
     let text = crate::dialogue::shown_text(&dumb.unwrap_or_else(|| g.data.choice_text(topic, info).to_string()));
     let text = if text.is_empty() { format!("({})", g.data.name(topic)) } else { text };
     let label = if c.tag.is_empty() { text } else { format!("{}{TAG_GAP}{text}", c.tag) };
-    ChoiceRow { label, darkened: c.flags & flag::DARKENED != 0, short: c.flags & flag::SHORT != 0, votes: Vec::new(), alpha: None }
+    ChoiceRow { label, darkened: c.flags & flag::DARKENED != 0, short: c.flags & flag::SHORT != 0, votes: Vec::new(), alpha: None, source_index: None }
 }
 
 /// The head every voter shows: the plain Vault Boy of the game's message icons [design].

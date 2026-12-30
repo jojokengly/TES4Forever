@@ -856,6 +856,12 @@ impl Game<'_> {
     pub fn detect(&mut self, settings: &Settings, detector: FormId, target: FormId, s: &Situation) -> (Detection, Option<Band>) {
         let p = self.detection_pair(detector, target);
         let mut d = settings.evaluate(&p, s);
+        // [design] TES4 player script sight can also come from the actor's
+        // forward eye ray when the third-person camera misses. Neither the
+        // detection band nor an NPC's reverse sight is evidence of a clear ray.
+        if detector == FormId::PLAYER_REF && self.is_oblivion() && s.in_view && s.line_of_sight {
+            d.seen = true;
+        }
         // ForceActorDetectionValue, and the light GetActorLightAmount reads
         // (`crate::nvse_jip11`).
         self.other.jip11.light.insert(target, s.light);

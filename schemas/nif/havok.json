@@ -77,6 +77,33 @@
         {"name": "process_contact_callback_delay", "type": "u16"}
       ]
     },
+    "bhkRigidBodyCInfo1001": {
+      "note": "Legacy NetImmerse 10.0.1.0 (bs_version == 0) rigid-body info layout verified against 2006 GOG GOTY Oblivion - Meshes.bsa (4 bhkRigidBodyT meshes); omits the 12-byte duplicate pre-translation filter block and 12 bytes (max_linear_velocity, max_angular_velocity, penetration_depth) relative to bhkRigidBodyCInfo550_660. The 10.0.1.0 word between shape and havok_filter lives on bhkWorldObject as legacy_unused.",
+      "fields": [
+        {"name": "property", "type": "bhkWorldObjCInfoProperty"},
+        {"name": "legacy_unused_01", "type": "bytes", "length": 8},
+        {"name": "collision_response", "type": "hkResponseType"},
+        {"name": "unused_03", "type": "u8"},
+        {"name": "process_contact_callback_delay", "type": "u16"},
+        {"name": "unused_04", "type": "bytes", "length": 4},
+        {"name": "translation", "type": "vec4"},
+        {"name": "rotation", "type": "vec4"},
+        {"name": "linear_velocity", "type": "vec4"},
+        {"name": "angular_velocity", "type": "vec4"},
+        {"name": "inertia_tensor", "type": "mat34"},
+        {"name": "center", "type": "vec4"},
+        {"name": "mass", "type": "f32"},
+        {"name": "linear_damping", "type": "f32"},
+        {"name": "angular_damping", "type": "f32"},
+        {"name": "friction", "type": "f32"},
+        {"name": "restitution", "type": "f32"},
+        {"name": "motion_system", "type": "hkMotionType"},
+        {"name": "deactivator_type", "type": "hkDeactivatorType"},
+        {"name": "solver_deactivation", "type": "hkSolverDeactivation"},
+        {"name": "quality_type", "type": "hkQualityType"},
+        {"name": "unused_05", "type": "bytes", "length": 12}
+      ]
+    },
     "bhkRigidBodyCInfo550_660": {
       "note": "nif.xml <struct name=\"bhkRigidBodyCInfo550_660\"> (used for bs_version <= 34). rotation is an hkQuaternion stored x, y, z, w; inertia_tensor is a 3x3 matrix stored as three rows of four floats (fourth column unused).",
       "fields": [
@@ -106,6 +133,14 @@
         {"name": "solver_deactivation", "type": "hkSolverDeactivation"},
         {"name": "quality_type", "type": "hkQualityType"},
         {"name": "unused_05", "type": "bytes", "length": 12}
+      ]
+    },
+    "hkpMoppCode1001": {
+      "note": "Legacy NetImmerse 10.0.1.0 MOPP code layout where data_size includes the 16-byte offset vec4 (observed: 2006 GOG GOTY Oblivion - Meshes.bsa, single ungrdltraphingedoor.nif mesh) [hypothesis].",
+      "fields": [
+        {"name": "data_size", "type": "u32"},
+        {"name": "offset", "type": "vec4"},
+        {"name": "data", "type": "bytes", "length": "data_size - 16"}
       ]
     },
     "hkpMoppCode": {
@@ -319,10 +354,12 @@
     "bhkCollisionObject": {"inherit": "bhkNiCollisionObject", "note": "nif.xml <niobject name=\"bhkCollisionObject\">; no fields of its own."},
     "bhkBlendCollisionObject": {
       "inherit": "bhkCollisionObject",
-      "note": "nif.xml <niobject name=\"bhkBlendCollisionObject\">; its two extra floats exist only for bs_version < 9.",
+      "note": "nif.xml <niobject name=\"bhkBlendCollisionObject\">; bs_version <= 6 carries two additional floats.",
       "fields": [
         {"name": "heir_gain", "type": "f32"},
-        {"name": "vel_gain", "type": "f32"}
+        {"name": "vel_gain", "type": "f32"},
+        {"name": "unknown_float_1", "type": "f32", "cond": "bs_version <= 6"},
+        {"name": "unknown_float_2", "type": "f32", "cond": "bs_version <= 6"}
       ]
     },
     "bhkPCollisionObject": {"inherit": "bhkNiCollisionObject", "note": "nif.xml <niobject name=\"bhkPCollisionObject\">; collision object for phantoms."},
@@ -342,8 +379,9 @@
       "note": "nif.xml <niobject name=\"bhkWorldObject\">.",
       "fields": [
         {"name": "shape", "type": "ref"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
         {"name": "havok_filter", "type": "HavokFilter"},
-        {"name": "world_object_info", "type": "bhkWorldObjectCInfo"}
+        {"name": "world_object_info", "type": "bhkWorldObjectCInfo", "since": "10.0.1.2"}
       ]
     },
     "bhkPhantom": {"abstract": true, "inherit": "bhkWorldObject", "note": "nif.xml <niobject name=\"bhkPhantom\">."},
@@ -361,14 +399,15 @@
       "inherit": "bhkWorldObject",
       "note": "nif.xml <niobject name=\"bhkEntity\">.",
       "fields": [
-        {"name": "entity_info", "type": "bhkEntityCInfo"}
+        {"name": "entity_info", "type": "bhkEntityCInfo", "since": "10.0.1.2"}
       ]
     },
     "bhkRigidBody": {
       "inherit": "bhkEntity",
       "note": "nif.xml <niobject name=\"bhkRigidBody\">; the 550/660 body info applies to every bs_version in this corpus.",
       "fields": [
-        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo550_660"},
+        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo1001", "until": "10.0.1.0"},
+        {"name": "rigid_body_info", "type": "bhkRigidBodyCInfo550_660", "since": "10.0.1.2"},
         {"name": "num_constraints", "type": "u32"},
         {"name": "constraints", "type": "ref", "length": "num_constraints"},
         {"name": "body_flags", "type": "u32"}
@@ -502,6 +541,7 @@
       "note": "nif.xml <niobject name=\"bhkTransformShape\">.",
       "fields": [
         {"name": "shape", "type": "ref"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
         {"name": "material", "type": "HavokMaterial"},
         {"name": "radius", "type": "f32"},
         {"name": "unused_01", "type": "bytes", "length": 8},
@@ -514,6 +554,7 @@
       "inherit": "bhkConvexShapeBase",
       "note": "nif.xml <niobject name=\"bhkSphereRepShape\">.",
       "fields": [
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
         {"name": "material", "type": "HavokMaterial"}
       ]
     },
@@ -569,6 +610,34 @@
         {"name": "transform", "type": "mat44"}
       ]
     },
+    "bhkConvexSweepShape": {
+      "inherit": "bhkShape",
+      "note": "Verified on Oblivion 10.0.1.0 oar01.nif.",
+      "fields": [
+        {"name": "shape", "type": "ref"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
+        {"name": "material", "type": "HavokMaterial"},
+        {"name": "radius", "type": "f32"},
+        {"name": "unknown_int", "type": "u32"},
+        {"name": "unknown_float_1", "type": "f32"},
+        {"name": "unknown_float_2", "type": "f32"}
+      ]
+    },
+    "bhkMeshShape": {
+      "inherit": "bhkShape",
+      "note": "nif.xml <niobject name=\"bhkMeshShape\">; legacy 10.0.1.0 block (single ungrdltraphingedoor.nif mesh, not yet byte-verified).",
+      "fields": [
+        {"name": "unknown", "type": "bytes", "length": 8},
+        {"name": "radius", "type": "f32"},
+        {"name": "unused_01", "type": "bytes", "length": 8},
+        {"name": "scale", "type": "vec4"},
+        {"name": "num_shape_properties", "type": "u32"},
+        {"name": "shape_properties", "type": "bhkWorldObjCInfoProperty", "length": "num_shape_properties"},
+        {"name": "legacy_tail", "type": "bytes", "length": 12, "until": "10.0.1.0", "note": "12 bytes observed between shape_properties and num_strips_data in 10.0.1.0 ungrdltraphingedoor.nif [hypothesis]."},
+        {"name": "num_strips_data", "type": "u32"},
+        {"name": "strips_data", "type": "ref", "length": "num_strips_data"}
+      ]
+    },
     "bhkMultiSphereShape": {
       "inherit": "bhkSphereRepShape",
       "note": "nif.xml <niobject name=\"bhkMultiSphereShape\">.",
@@ -590,9 +659,11 @@
       "inherit": "bhkBvTreeShape",
       "note": "nif.xml <niobject name=\"bhkMoppBvTreeShape\">.",
       "fields": [
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0"},
         {"name": "unused_01", "type": "bytes", "length": 12},
-        {"name": "scale", "type": "f32"},
-        {"name": "mopp_code", "type": "hkpMoppCode"}
+        {"name": "scale", "type": "f32", "since": "10.0.1.2"},
+        {"name": "mopp_code", "type": "hkpMoppCode1001", "until": "10.0.1.0"},
+        {"name": "mopp_code", "type": "hkpMoppCode", "since": "10.0.1.2"}
       ]
     },
     "bhkShapeCollection": {"abstract": true, "inherit": "bhkShape", "note": "nif.xml <niobject name=\"bhkShapeCollection\">."},
@@ -603,6 +674,7 @@
         {"name": "num_sub_shapes", "type": "u32"},
         {"name": "sub_shapes", "type": "ref", "length": "num_sub_shapes"},
         {"name": "material", "type": "HavokMaterial"},
+        {"name": "legacy_unused", "type": "u32", "until": "10.0.1.0", "note": "4 zero bytes observed between material and child_shape_property in both 10.0.1.0 Oblivion bhkListShape meshes (oar01.nif, handscythe01.nif); absent in 10.2.0.0 and 20.0.0.4."},
         {"name": "child_shape_property", "type": "bhkWorldObjCInfoProperty"},
         {"name": "child_filter_property", "type": "bhkWorldObjCInfoProperty"},
         {"name": "num_filters", "type": "u32"},
@@ -647,7 +719,7 @@
         {"name": "radius", "type": "f32"},
         {"name": "unused_01", "type": "bytes", "length": 20},
         {"name": "grow_by", "type": "u32"},
-        {"name": "scale", "type": "vec4"},
+        {"name": "scale", "type": "vec4", "since": "10.1.0.0"},
         {"name": "num_strips_data", "type": "u32"},
         {"name": "strips_data", "type": "ref", "length": "num_strips_data"},
         {"name": "num_filters", "type": "u32"},

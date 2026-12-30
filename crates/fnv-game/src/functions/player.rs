@@ -231,6 +231,11 @@ pub fn disable_player_controls(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Valu
         tracing::info!("co-op: {} would disable this guest's controls {which:?}: not here (only the host's scenes hold a guest)", ctx.unit);
         return none();
     }
+    // An already-completed Oblivion quest whose earlier stage script is evaluated late
+    // must not permanently trap the player's controls [design].
+    if g.is_oblivion() && ctx.quest.is_some_and(|q| g.quest_state(q).completed) {
+        return none();
+    }
     let story = g.is_story_caller(ctx);
     // Who holds the controls, for the players' reports (#3044).
     if which.iter().any(|w| *w) {
@@ -322,6 +327,9 @@ pub fn set_hardcore(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String>
 
 /// `ShowMap marker [canTravel]`: the marker goes on the world map, and with canTravel
 /// becomes a fast-travel target [documented: GECK wiki ShowMap].
+///
+/// Revealing a map marker must NOT release active `DisablePlayerControls` holds owned
+/// by the calling quest (`B133`).
 pub fn show_map(g: &mut Game, _ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let m = a.form(0)?;
     g.player.map_markers.insert(m);

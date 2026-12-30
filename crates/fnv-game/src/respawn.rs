@@ -95,8 +95,10 @@ impl Game<'_> {
             return Some(true);
         }
         let now = self.world.calendar().ok().map(|k| k.days_passed);
-        let away = now.zip(self.world.detached_since(cell)).map(|(n, s)| (f64::from(n) - f64::from(s)) * 24.0);
-        Some(away.is_some_and(|h| h + 1e-3 >= f64::from(self.world.respawn_hours())) && !self.cell_never_resets(cell))
+        let due = now
+            .zip(self.world.detached_since(cell))
+            .is_some_and(|(n, s)| fnv_sim::world::cell_respawn_due(s, n, self.world.respawn_hours(), self.is_oblivion()));
+        Some(due && !self.cell_never_resets(cell))
     }
 
     /// The cells `left` are no longer in the loaded area: their reset clock starts.
@@ -117,14 +119,26 @@ impl Game<'_> {
         let since = self.world.detached_since(cell);
         let now = self.world.calendar().ok().map(|c| c.days_passed);
         let never_resets = self.cell_never_resets(cell);
-        let containers = self.world.attach_cell_with_never_resets(cell, never_resets).unwrap_or_default();
+        let next_whole_hour = self.is_oblivion();
+        let containers = self.world.attach_cell_with_policy(cell, never_resets, next_whole_hour).unwrap_or_default();
         let away = now.zip(since).map(|(n, s)| (n as f64 - s as f64) * 24.0);
-        // The same slack as `World::attach_cell` (GameDaysPassed is an f32). An encounter
-        // zone with "Never Resets" is never reset (docs/spec-notes/encounter-zones.md §4).
-        let timed = away.filter(|h| h + 1e-3 >= self.world.respawn_hours() as f64 && !never_resets);
+        // Share the exact expiration check (and f32 slack) with `World::attach_cell_with_policy`.
+        // An encounter zone with "Never Resets" is never reset (docs/spec-notes/encounter-zones.md §4).
+        let respawn_hours = self.world.respawn_hours();
+        let timed = now
+            .zip(since)
+            .filter(|&(n, s)| !never_resets && fnv_sim::world::cell_respawn_due(s, n, respawn_hours, next_whole_hour))
+            .map(|(n, s)| (f64::from(n) - f64::from(s)) * 24.0);
         // ResetInteriorAlt's reset brings the dead respawning actors back as a timed one
         // [documented: ResetInteriorAlt, "will also let dead actors that were set to
         // respawn be resurrected"].
+        if (timed.is_some() || full || expired) && !self.oblivion_world.flora.is_empty() {
+            if let Some(refs) = self.world.placed.by_cell.get(&cell) {
+                for r in refs {
+                    self.oblivion_world.flora.remove(r);
+                }
+            }
+        }
         let by_time = timed.is_some();
         let timed = timed.or_else(|| full.then(|| away.unwrap_or(0.0)));
         let containers = if by_time || timed.is_none() { containers } else { self.world.reset_containers(cell) };

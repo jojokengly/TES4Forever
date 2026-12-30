@@ -4,6 +4,11 @@ description = "Compiled script reader (Layer 5): script units, bytecode to IR, f
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+autotests = false
+
+[[test]]
+name = "integration"
+path = "tests/main.rs"
 
 [dependencies]
 fnv-esm = { path = "../fnv-esm" }

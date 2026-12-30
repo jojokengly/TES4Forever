@@ -18,7 +18,7 @@ crate-type = ["rlib"]
 test = false
 
 [[bin]]
-name = "nvforever"
+name = "tes4forever"
 path = "src/bin/nvforever.rs"
 
 [dependencies]
@@ -46,6 +46,7 @@ fnv-font.workspace = true
 nvf-play.workspace = true
 nvf-minigames.workspace = true
 nvf-play-photo.workspace = true
+nvf-oblivion.workspace = true
 nvf-tool-kit.workspace = true
 nvf-coop-voice.workspace = true
 nvf-touch.workspace = true

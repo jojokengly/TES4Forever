@@ -9,6 +9,18 @@
     "ConsistencyType": {
       "storage": "u16",
       "values": {"0": "CT_MUTABLE", "16384": "CT_STATIC", "32768": "CT_VOLATILE"}
+    },
+    "VertMode": {
+      "storage": "u32",
+      "values": {"0": "VERT_MODE_SRC_IGNORE", "1": "VERT_MODE_SRC_EMISSIVE", "2": "VERT_MODE_SRC_AMB_DIF"}
+    },
+    "LightMode": {
+      "storage": "u32",
+      "values": {"0": "LIGHT_MODE_EMISSIVE", "1": "LIGHT_MODE_EMI_AMB_DIF"}
+    },
+    "ZCompareMode": {
+      "storage": "u32",
+      "values": {"0": "ZCOMP_ALWAYS", "1": "ZCOMP_LESS", "2": "ZCOMP_EQUAL", "3": "ZCOMP_LESS_EQUAL", "4": "ZCOMP_GREATER", "5": "ZCOMP_NOT_EQUAL", "6": "ZCOMP_GREATER_EQUAL", "7": "ZCOMP_NEVER"}
     }
   },
   "structs": {
@@ -38,7 +50,12 @@
     }
   },
   "blocks": {
-    "NiObject": {"abstract": true},
+    "NiObject": {
+      "abstract": true,
+      "fields": [
+        {"name": "legacy_group", "type": "u32", "until": "10.1.0.106", "exclude": ["bhkRefObject", "bhkCollisionObject"], "note": "Per-block group/tag u32 present before non-Havok blocks in 10.0.1.0-10.1.0.106 Oblivion NIFs; excluded on bhkRefObject/bhkCollisionObject for 10.0.1.0 (observed: 2006 GOG GOTY Oblivion - Meshes.bsa) through 10.1.0.106 ([hypothesis] for 10.0.1.2-10.1.0.106)."}
+      ]
+    },
     "NiObjectNET": {
       "abstract": true,
       "inherit": "NiObject",
@@ -96,6 +113,7 @@
     "NiMaterialProperty": {
       "inherit": "NiProperty",
       "fields": [
+        {"name": "flags", "type": "u16", "until": "10.0.1.2"},
         {"name": "ambient_color", "type": "color3", "cond": "bs_version < 26"},
         {"name": "diffuse_color", "type": "color3", "cond": "bs_version < 26"},
         {"name": "specular_color", "type": "color3"},
@@ -111,6 +129,53 @@
         {"name": "flags", "type": "AlphaFlags"},
         {"name": "threshold", "type": "u8"}
       ]
+    },
+    "NiVertexColorProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"},
+        {"name": "vertex_mode", "type": "VertMode", "until": "20.0.0.5"},
+        {"name": "lighting_mode", "type": "LightMode", "until": "20.0.0.5"}
+      ],
+      "note": "nif.xml <niobject name=\"NiVertexColorProperty\">; vertex_mode and lighting_mode are stored separately up to 20.0.0.5."
+    },
+    "NiSpecularProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"}
+      ],
+      "note": "nif.xml <niobject name=\"NiSpecularProperty\">; bit 0 enables specular lighting."
+    },
+    "NiZBufferProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"},
+        {"name": "function", "type": "ZCompareMode", "until": "20.0.0.5"}
+      ],
+      "note": "nif.xml <niobject name=\"NiZBufferProperty\">; bit 0 enables depth test, bit 1 enables depth write; function is separate up to 20.0.0.5."
+    },
+    "NiDitherProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"}
+      ],
+      "note": "nif.xml <niobject name=\"NiDitherProperty\">."
+    },
+    "NiFogProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"},
+        {"name": "fog_depth", "type": "f32"},
+        {"name": "fog_color", "type": "color3"}
+      ],
+      "note": "nif.xml <niobject name=\"NiFogProperty\">."
+    },
+    "NiWireframeProperty": {
+      "inherit": "NiProperty",
+      "fields": [
+        {"name": "flags", "type": "u16"}
+      ],
+      "note": "nif.xml <niobject name=\"NiWireframeProperty\">."
     },
     "NiGeometry": {
       "abstract": true,
@@ -128,12 +193,12 @@
       "abstract": true,
       "inherit": "NiObject",
       "fields": [
-        {"name": "group_id", "type": "i32"},
+        {"name": "group_id", "type": "i32", "since": "10.2.0.0"},
         {"name": "num_vertices", "type": "u16", "exclude": ["NiPSysData"]},
         {"name": "num_vertices", "type": "u16", "only": ["NiPSysData"], "cond": "bs_version < 34"},
         {"name": "bs_max_vertices", "type": "u16", "only": ["NiPSysData"], "cond": "version == 0x14020007 && bs_version >= 34", "note": "nif.xml: Bethesda 20.2 particle data stores a maximum count here and no per-vertex arrays."},
-        {"name": "keep_flags", "type": "u8"},
-        {"name": "compress_flags", "type": "u8"},
+        {"name": "keep_flags", "type": "u8", "since": "10.1.0.101"},
+        {"name": "compress_flags", "type": "u8", "since": "10.1.0.101"},
         {"name": "has_vertices", "type": "bool"},
         {"name": "vertices", "type": "vec3", "length": "num_vertices", "cond": "has_vertices"},
         {"name": "data_flags", "type": "u16", "note": "nif.xml NiGeometryDataFlags: bits 0-5 UV set count, 12-15 tangent method.", "cond": "!(version == 0x14020007 && bs_version > 0)"},
@@ -147,7 +212,7 @@
         {"name": "vertex_colors", "type": "color4", "length": "num_vertices", "cond": "has_vertex_colors"},
         {"name": "uv_sets", "type": "vec2", "length": "(data_flags & 63) | (bs_data_flags & 1)", "width": "num_vertices"},
         {"name": "consistency_flags", "type": "ConsistencyType"},
-        {"name": "additional_data", "type": "ref"}
+        {"name": "additional_data", "type": "ref", "since": "20.0.0.4"}
       ]
     },
     "NiTriBasedGeomData": {
@@ -161,8 +226,8 @@
       "inherit": "NiTriBasedGeomData",
       "fields": [
         {"name": "num_triangle_points", "type": "u32"},
-        {"name": "has_triangles", "type": "bool"},
-        {"name": "triangles", "type": "triangle", "length": "num_triangles", "cond": "has_triangles"},
+        {"name": "has_triangles", "type": "bool", "since": "10.1.0.0"},
+        {"name": "triangles", "type": "triangle", "length": "num_triangles", "cond": "version < 0x0A010000 || has_triangles"},
         {"name": "num_match_groups", "type": "u16"},
         {"name": "match_groups", "type": "MatchGroup", "length": "num_match_groups"}
       ]
@@ -172,8 +237,8 @@
       "fields": [
         {"name": "num_strips", "type": "u16"},
         {"name": "strip_lengths", "type": "u16", "length": "num_strips"},
-        {"name": "has_points", "type": "bool"},
-        {"name": "points", "type": "u16", "length": "num_strips", "width": "strip_lengths", "cond": "has_points"}
+        {"name": "has_points", "type": "bool", "since": "10.1.0.0"},
+        {"name": "points", "type": "u16", "length": "num_strips", "width": "strip_lengths", "cond": "version < 0x0A010000 || has_points"}
       ]
     },
     "NiTimeController": {
@@ -189,7 +254,14 @@
         {"name": "target", "type": "ptr"}
       ]
     },
-    "NiInterpController": {"abstract": true, "inherit": "NiTimeController", "note": "nif.xml's only own field (manager controlled) exists only in 10.1.0.104-10.1.0.108."},
+    "NiInterpController": {
+      "abstract": true,
+      "inherit": "NiTimeController",
+      "fields": [
+        {"name": "manager_controlled", "type": "bool", "since": "10.1.0.104", "until": "10.1.0.108"}
+      ],
+      "note": "nif.xml's only own field (manager controlled) exists only in 10.1.0.104-10.1.0.108."
+    },
     "NiSingleInterpController": {
       "abstract": true,
       "inherit": "NiInterpController",
@@ -209,9 +281,9 @@
       "abstract": true,
       "inherit": "NiAVObject",
       "fields": [
-        {"name": "switch_state", "type": "bool"},
-        {"name": "num_affected_nodes", "type": "u32"},
-        {"name": "affected_nodes", "type": "ptr", "length": "num_affected_nodes"}
+        {"name": "switch_state", "type": "bool", "since": "10.1.0.0"},
+        {"name": "num_affected_nodes", "type": "u32", "since": "10.1.0.0"},
+        {"name": "affected_nodes", "type": "ptr", "length": "num_affected_nodes", "since": "10.1.0.0"}
       ]
     },
     "NiLight": {

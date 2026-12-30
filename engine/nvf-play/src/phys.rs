@@ -81,6 +81,7 @@ pub const CELLS_BEHIND_LOADING_SCREEN: usize = 8;
 /// keeps the player's capsule out (or `world.queries()` after `world.update_queries()`).
 #[derive(Resource)]
 pub struct PhysState {
+    pub route_water: Option<crate::radiation::WaterPolicy>,
     /// Increments after physics applies a player travel, including within one space.
     pub travel_serial: u64,
     /// The world; its frame's last step may run on a thread of its own, and every way in
@@ -224,7 +225,7 @@ pub struct PhysState {
     under_landscape: HashSet<u32>,
     pub stats: PhysStats,
     /// Feet before the last fixed step (the camera interpolates from it).
-    pub(crate) prev_feet: [f32; 3],
+    pub prev_feet: [f32; 3],
     /// The worldspace's persistent references by the grid square they stand in (shared
     /// with a staged place's state in the same worldspace, [`PhysState::staged_like`]).
     persistent_by_grid: Arc<HashMap<(i32, i32), Vec<u32>>>,
@@ -248,6 +249,8 @@ pub struct PhysState {
     staged_at: Option<[f32; 3]>,
     /// Layered per-ref gravity scale overrides for rigid refs (Code Mods 0.2 Phase 2B).
     ref_gravity_layers: BTreeMap<u32, fnv_phys::ScalarLayers>,
+    /// Exterior cells pinned temporarily for moving actors outside the player ring.
+    actor_cells: BTreeMap<PhysCell, u8>,
     /// Test aid: prepares cells instead of the plugins and archives.
     #[cfg(test)]
     fake: Option<fn(&Job) -> Prepared>,
@@ -300,10 +303,20 @@ impl Default for PhysState {
 }
 
 impl PhysState {
+    /// Revision pair `(bodies, transform)` for cache invalidation across physics refreshes.
+    pub fn collision_rev(&self) -> (u64, u64) {
+        let m = self.world.refresh_stats().marks;
+        (
+            m[fnv_phys::DirtyBy::Bodies as usize],
+            m[fnv_phys::DirtyBy::Transform as usize],
+        )
+    }
+
     /// A state around physics world `world`: nothing loaded, no worldspace set.
     fn with_world(world: PhysWorld) -> PhysState {
         PhysState {
             travel_serial: 0,
+            route_water: None,
             placed_at: None,
             put_there: None,
             typed_move: None,
@@ -357,6 +370,7 @@ impl PhysState {
             loader: loader::Loader::default(),
             staged_at: None,
             ref_gravity_layers: BTreeMap::new(),
+            actor_cells: BTreeMap::new(),
             #[cfg(test)]
             fake: None,
         }
@@ -672,6 +686,28 @@ pub const PILE_GROUND_ABOVE: f32 = 24.0;
 pub const PILE_GROUND_BELOW: f32 = 512.0;
 /// The most an ash or goo pile is tilted to the ground it lies on, radians (40°): a
 /// steeper face under its middle (a kerb, the edge of a step) tilts it no further [design].
+/// [design] A TES4 non-load passage may use a reversible pair instead of
+/// Open/Close. Exact named groups always win. Share the choice with the
+/// renderer so the saved request, visual pose and moving bodies agree.
+pub fn object_group_name<'a>(
+    game: &fnv_game::Game<'_>,
+    id: FormId,
+    name: &'a str,
+    has: impl Fn(&str) -> bool,
+) -> &'a str {
+    if !game.is_oblivion() || !(name.eq_ignore_ascii_case("Open") || name.eq_ignore_ascii_case("Close")) {
+        return name;
+    }
+    let Some(r) = game.world.placed.get(id) else { return name };
+    if r.teleport.is_some()
+        || !matches!(game.world.forms.sig(r.base).as_ref(), Some(b"ACTI" | b"DOOR"))
+        || has("Open") || has("Close") || !has("Forward") || !has("Backward")
+    {
+        return name;
+    }
+    if name.eq_ignore_ascii_case("Open") { "Forward" } else { "Backward" }
+}
+
 pub const PILE_MOST_TILT: f32 = 0.70;
 
 /// The angles of a pile made at angles `rot` that lies on ground whose surface normal is
@@ -3196,12 +3232,71 @@ impl PhysState {
         self.stream_cells(ctx, at, budget, false);
     }
 
+    /// Request the 3x3 exterior neighborhood around `at` without moving the player stream.
+    pub fn request_actor_neighborhood(&mut self, world: u32, at: [f32; 3]) -> bool {
+        if self.space != Space::Exterior || self.worldspace != world
+            || !at.iter().all(|v| v.is_finite() && v.abs() < 1.0e8)
+        {
+            return false;
+        }
+        let ring = cells::wanted(cell_of(at[0], at[1]));
+        let pending: Vec<_> = ring.iter().map(|&(x, y)| PhysCell::Exterior(x, y))
+            .filter(|cell| !self.cells.contains_key(cell)).collect();
+        let new = pending.iter().filter(|cell| !self.actor_cells.contains_key(cell)).count();
+        if !pending.is_empty() && self.actor_cells.len() + new <= ring.len() {
+            for (x, y) in ring {
+                let cell = PhysCell::Exterior(x, y);
+                if !self.cells.contains_key(&cell) || self.actor_cells.contains_key(&cell) {
+                    self.actor_cells.insert(cell, 120);
+                }
+            }
+        }
+        pending.is_empty()
+    }
+
+    /// Request a bounded exterior collision footprint without moving the player stream.
+    pub fn request_actor_collision(&mut self, world: u32, at: [f32; 3], radius: f32) -> bool {
+        if self.space != Space::Exterior || self.worldspace != world || !radius.is_finite()
+            || !(0.0..=fnv_world::CELL_SIZE * 0.5).contains(&radius) || !at.iter().all(|x| x.is_finite())
+        {
+            return false;
+        }
+        let (x0, y0) = cell_of(at[0] - radius, at[1] - radius);
+        let (x1, y1) = cell_of(at[0] + radius, at[1] + radius);
+        let mut ready = true;
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                let cell = PhysCell::Exterior(x, y);
+                let missing = !self.cells.contains_key(&cell);
+                ready &= !missing;
+                if let Some(ttl) = self.actor_cells.get_mut(&cell) {
+                    *ttl = 120;
+                } else if missing && self.actor_cells.len() < 8 {
+                    self.actor_cells.insert(cell, 120);
+                }
+            }
+        }
+        ready
+    }
+
     /// [`PhysState::stream`]; the cell under `feet` is loaded on this thread when it is not
     /// in only with `underfoot_now`.
     fn stream_cells(&mut self, ctx: &LoadCtx, feet: [f32; 3], budget: usize, underfoot_now: bool) {
         let mut known: Vec<PhysCell> = self.cells.keys().copied().collect();
         known.extend(self.loader.pending());
-        let plan = cells::plan(self.space, &known, feet);
+        let mut plan = cells::plan(self.space, &known, feet);
+        if !self.actor_cells.is_empty() {
+            plan.unload.retain(|c| !self.actor_cells.contains_key(c));
+            for &cell in self.actor_cells.keys() {
+                if !self.cells.contains_key(&cell) && !plan.load.contains(&cell) && !self.loader.pending().any(|p| p == cell) {
+                    plan.load.push(cell);
+                }
+            }
+            self.actor_cells.retain(|_, ttl| {
+                *ttl = ttl.saturating_sub(1);
+                *ttl > 0
+            });
+        }
         crate::perf_probe::add(crate::perf_probe::K::PhysPlans, 1);
         crate::perf_probe::add(crate::perf_probe::K::PhysNonEmpty, (!plan.load.is_empty() || !plan.unload.is_empty()) as u64);
         for c in plan.unload {

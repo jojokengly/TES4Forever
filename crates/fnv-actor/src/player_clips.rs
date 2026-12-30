@@ -529,7 +529,7 @@ impl ClipKeys {
                     out.attach.get_or_insert(*t);
                 } else if lower == "detach" {
                     out.detach.get_or_insert(*t);
-                } else if lower == "hit" || lower == "fire" || lower == "release" {
+                } else if matches!(lower.trim_end_matches('.'), "hit" | "fire" | "release") {
                     out.hit.get_or_insert(*t);
                 } else if lower == "loop" {
                     out.loop_end.get_or_insert(*t);

@@ -1,0 +1,21 @@
+[package]
+name = "fnv-game-core"
+description = "Zero-coupling pure rules, minigames, UI state, and platform utilities extracted from fnv-game"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+fnv-script = { path = "../fnv-script" }
+fnv-sim = { path = "../fnv-sim" }
+fnv-ui = { path = "../fnv-ui" }
+jiff = "1"
+png = "0.18"
+qrcodegen = "1.8"
+rand_chacha = "0.9"
+rand_core = "0.9"
+serde = { version = "1", features = ["derive", "rc"] }
+tracing = "0.1"
+
+[dev-dependencies]
+proptest = "1"

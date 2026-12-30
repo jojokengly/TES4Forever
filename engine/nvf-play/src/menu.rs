@@ -72,6 +72,9 @@ pub mod model;
 mod test_aid;
 
 use crate::sim::RefNames as _;
+
+#[derive(Component)]
+pub struct OblivionContainerBarterRoot;
 use fnv_extender::traits::*;
 use crate::sim::SimState;
 use crate::{space, ItemUsed, Location, OpenContainer, PlaySet, PlayState, PlayerCamera, RefChanged};

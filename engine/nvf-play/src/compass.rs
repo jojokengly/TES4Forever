@@ -858,7 +858,7 @@ fn destroyed_stamp(destroyed: &std::collections::HashSet<FormId>) -> u64 {
 /// `None` when no way through doors is known. With the door, or `None` for the target
 /// itself. The door's mark stands where [`door_stand`] says.
 #[allow(clippy::too_many_arguments)]
-fn quest_mark_at(
+pub fn quest_mark_at(
     sim: &SimState,
     bounds: Option<&std::collections::HashMap<FormId, [i16; 6]>>,
     destroyed: &std::collections::HashSet<FormId>,

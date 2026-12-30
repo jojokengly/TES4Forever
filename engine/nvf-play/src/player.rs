@@ -34,6 +34,9 @@ mod rate_feel_tests;
 mod vats_hold_tests;
 
 use crate::bindings::{Bindings, Control, ControlInput};
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct InputReadSet;
 use crate::control::PlayerControl;
 use crate::phys::cells::Space;
 use crate::phys::PhysState;

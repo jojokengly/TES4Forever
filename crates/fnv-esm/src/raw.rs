@@ -10,8 +10,64 @@ use std::borrow::Cow;
 
 pub const RECORD_HEADER_SIZE: usize = 24;
 pub const GROUP_HEADER_SIZE: usize = 24;
+pub const TES4_RECORD_HEADER_SIZE: usize = 20;
+pub const TES4_GROUP_HEADER_SIZE: usize = 20;
 pub const GRUP: [u8; 4] = *b"GRUP";
 pub const XXXX: [u8; 4] = *b"XXXX";
+
+/// Header layout family for TES4-style plugins.
+///
+/// Oblivion (TES4) uses 20-byte record and group headers; Fallout 3 / New Vegas
+/// added 4 bytes (`form_version` + `vc_info2` on records, `version` + `unknown2` on
+/// groups) for 24-byte headers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HeaderFormat {
+    /// 24-byte record and group headers (Fallout 3 / New Vegas).
+    #[default]
+    Fallout,
+    /// 20-byte record and group headers (TES4: Oblivion).
+    Tes4,
+}
+
+impl HeaderFormat {
+    pub const fn record_header_size(self) -> usize {
+        match self {
+            HeaderFormat::Fallout => RECORD_HEADER_SIZE,
+            HeaderFormat::Tes4 => TES4_RECORD_HEADER_SIZE,
+        }
+    }
+
+    pub const fn group_header_size(self) -> usize {
+        match self {
+            HeaderFormat::Fallout => GROUP_HEADER_SIZE,
+            HeaderFormat::Tes4 => TES4_GROUP_HEADER_SIZE,
+        }
+    }
+
+    /// Detect the plugin header layout at file offset 0 by locating the `HEDR`
+    /// subrecord signature directly after the `TES4` header (`+20` for Oblivion,
+    /// `+24` for Fallout 3 / New Vegas). Falls back to [`HeaderFormat::Fallout`]
+    /// so malformed files keep the existing error behaviour.
+    pub fn detect(data: &[u8]) -> HeaderFormat {
+        if data.len() >= 24 && &data[..4] == b"TES4" {
+            if &data[20..24] == b"HEDR" {
+                return HeaderFormat::Tes4;
+            }
+            if data.len() >= 28 && &data[24..28] == b"HEDR" {
+                return HeaderFormat::Fallout;
+            }
+        }
+        HeaderFormat::Fallout
+    }
+
+    /// Subdirectory under `schemas/` holding definitions for this format.
+    pub const fn schema_subdir(self) -> &'static str {
+        match self {
+            HeaderFormat::Fallout => "fnv",
+            HeaderFormat::Tes4 => "oblivion",
+        }
+    }
+}
 /// Largest decompressed size a compressed record may declare. The shipped masters'
 /// largest is 42,112 bytes (a FalloutNV.esm LAND) and their largest uncompressed record
 /// 621,700 bytes (NAVI) [observed]; 64 MiB leaves mods a hundredfold room while a
@@ -82,6 +138,11 @@ impl GroupHeader {
         let y = i16::from_le_bytes([self.label[0], self.label[1]]);
         let x = i16::from_le_bytes([self.label[2], self.label[3]]);
         (x, y)
+    }
+    /// Full 32-bit stamp field stored in 20-byte TES4 group headers (`stamp` low 16,
+    /// `unknown1` high 16).
+    pub fn stamp_u32(&self) -> u32 {
+        u32::from(self.stamp) | (u32::from(self.unknown1) << 16)
     }
 }
 
@@ -298,48 +359,63 @@ fn structure(offset: usize, msg: impl Into<String>) -> EsmError {
     EsmError::Structure { offset: offset as u64, msg: msg.into() }
 }
 
-/// Parse a sequence of nodes occupying `data[start..end]`.
-/// Parse `data[start..end]`. Record payloads are slices sharing `data`'s buffer.
+/// Parse `data[start..end]` using 24-byte Fallout headers. Record payloads are slices
+/// sharing `data`'s buffer.
 pub fn parse_nodes(data: &Bytes, start: usize, end: usize, depth: usize) -> Result<Vec<Node>, EsmError> {
+    parse_nodes_with_format(data, start, end, depth, HeaderFormat::Fallout)
+}
+
+/// Parse `data[start..end]` using the given [`HeaderFormat`] (20-byte TES4 or 24-byte
+/// Fallout). Record payloads are slices sharing `data`'s buffer.
+pub fn parse_nodes_with_format(
+    data: &Bytes,
+    start: usize,
+    end: usize,
+    depth: usize,
+    format: HeaderFormat,
+) -> Result<Vec<Node>, EsmError> {
     if depth > 16 {
         return Err(structure(start, "groups nested deeper than 16 levels"));
     }
+    let rec_hdr = format.record_header_size();
+    let grp_hdr = format.group_header_size();
     let mut out = Vec::new();
     let mut pos = start;
     while pos < end {
-        if end - pos < 24 {
+        if end - pos < rec_hdr {
             return Err(structure(pos, format!("{} trailing bytes, too short for a header", end - pos)));
         }
-        let mut c = Cursor::new(&data[pos..pos + 24]);
+        let mut c = Cursor::new(&data[pos..pos + rec_hdr]);
         let sig = c.tag().unwrap();
         if sig == GRUP {
-            let h = GroupHeader {
-                size: c.u32().unwrap(),
-                label: c.tag().unwrap(),
-                group_type: c.i32().unwrap(),
-                stamp: c.u16().unwrap(),
-                unknown1: c.u16().unwrap(),
-                version: c.u16().unwrap(),
-                unknown2: c.u16().unwrap(),
+            let size = c.u32().unwrap();
+            let label = c.tag().unwrap();
+            let group_type = c.i32().unwrap();
+            let stamp = c.u16().unwrap();
+            let unknown1 = c.u16().unwrap();
+            let (version, unknown2) = match format {
+                HeaderFormat::Fallout => (c.u16().unwrap(), c.u16().unwrap()),
+                HeaderFormat::Tes4 => (0, 0),
             };
+            let h = GroupHeader { size, label, group_type, stamp, unknown1, version, unknown2 };
             let gend = pos
                 .checked_add(h.size as usize)
-                .filter(|&e| e <= end && h.size as usize >= GROUP_HEADER_SIZE)
+                .filter(|&e| e <= end && h.size as usize >= grp_hdr)
                 .ok_or_else(|| structure(pos, format!("group size {} overruns its container", h.size)))?;
-            let children = parse_nodes(data, pos + GROUP_HEADER_SIZE, gend, depth + 1)?;
+            let children = parse_nodes_with_format(data, pos + grp_hdr, gend, depth + 1, format)?;
             out.push(Node::Group(Group { header: h, children, offset: pos as u64 }));
             pos = gend;
         } else {
-            let h = RecordHeader {
-                sig,
-                data_size: c.u32().unwrap(),
-                flags: c.u32().unwrap(),
-                form_id: c.u32().unwrap(),
-                vc_info: c.u32().unwrap(),
-                form_version: c.u16().unwrap(),
-                vc_info2: c.u16().unwrap(),
+            let data_size = c.u32().unwrap();
+            let flags = c.u32().unwrap();
+            let form_id = c.u32().unwrap();
+            let vc_info = c.u32().unwrap();
+            let (form_version, vc_info2) = match format {
+                HeaderFormat::Fallout => (c.u16().unwrap(), c.u16().unwrap()),
+                HeaderFormat::Tes4 => (0, 0),
             };
-            let dstart = pos + RECORD_HEADER_SIZE;
+            let h = RecordHeader { sig, data_size, flags, form_id, vc_info, form_version, vc_info2 };
+            let dstart = pos + rec_hdr;
             let dend = dstart
                 .checked_add(h.data_size as usize)
                 .filter(|&e| e <= end)
@@ -353,7 +429,13 @@ pub fn parse_nodes(data: &Bytes, start: usize, end: usize, depth: usize) -> Resu
     Ok(out)
 }
 
+/// Write nodes using 24-byte Fallout headers.
 pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
+    write_nodes_with_format(nodes, HeaderFormat::Fallout, out);
+}
+
+/// Write nodes using the given [`HeaderFormat`] (20-byte TES4 or 24-byte Fallout).
+pub fn write_nodes_with_format(nodes: &[Node], format: HeaderFormat, out: &mut Vec<u8>) {
     for n in nodes {
         match n {
             Node::Record(r) => {
@@ -363,8 +445,10 @@ pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
                 out.extend_from_slice(&h.flags.to_le_bytes());
                 out.extend_from_slice(&h.form_id.to_le_bytes());
                 out.extend_from_slice(&h.vc_info.to_le_bytes());
-                out.extend_from_slice(&h.form_version.to_le_bytes());
-                out.extend_from_slice(&h.vc_info2.to_le_bytes());
+                if format == HeaderFormat::Fallout {
+                    out.extend_from_slice(&h.form_version.to_le_bytes());
+                    out.extend_from_slice(&h.vc_info2.to_le_bytes());
+                }
                 out.extend_from_slice(&r.raw);
             }
             Node::Group(g) => {
@@ -376,9 +460,11 @@ pub fn write_nodes(nodes: &[Node], out: &mut Vec<u8>) {
                 out.extend_from_slice(&h.group_type.to_le_bytes());
                 out.extend_from_slice(&h.stamp.to_le_bytes());
                 out.extend_from_slice(&h.unknown1.to_le_bytes());
-                out.extend_from_slice(&h.version.to_le_bytes());
-                out.extend_from_slice(&h.unknown2.to_le_bytes());
-                write_nodes(&g.children, out);
+                if format == HeaderFormat::Fallout {
+                    out.extend_from_slice(&h.version.to_le_bytes());
+                    out.extend_from_slice(&h.unknown2.to_le_bytes());
+                }
+                write_nodes_with_format(&g.children, format, out);
                 let size = (out.len() - start) as u32;
                 out[start + 4..start + 8].copy_from_slice(&size.to_le_bytes());
             }
@@ -574,5 +660,83 @@ mod tests {
         let mut p = b"XXXX\x04\x00\x00\x00\x00\x10XXXX\x04\x00\x03\x00\x00\x00".to_vec();
         p.extend_from_slice(b"OFST\x00\x00abc");
         assert_eq!(parse_subrecords(&p).unwrap()[0].data, b"abc");
+    }
+
+    #[test]
+    fn tes4_20_byte_nodes_roundtrip_and_detect() {
+        let rec20 = |sig: &[u8; 4], fid: u32, vc_info: u32, payload: &[u8]| {
+            let mut v = Vec::new();
+            v.extend_from_slice(sig);
+            v.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            v.extend_from_slice(&0u32.to_le_bytes());
+            v.extend_from_slice(&fid.to_le_bytes());
+            v.extend_from_slice(&vc_info.to_le_bytes());
+            v.extend_from_slice(payload);
+            v
+        };
+        let hedr = [0.8f32.to_le_bytes(), 2i32.to_le_bytes(), 0x800u32.to_le_bytes()].concat();
+        let big_ofst = vec![0x55u8; 70_200];
+        let wrld = rec20(
+            b"WRLD",
+            0x3C,
+            0x0102_0304,
+            &write_subrecords(&[
+                sub(b"EDID", b"Tamriel\0"),
+                Subrecord { sig: *b"OFST", data: big_ofst.clone(), extended: true },
+            ]),
+        );
+        let stamp: u32 = 0xDEAD_BEEF;
+        let mut grp = Vec::new();
+        grp.extend_from_slice(b"GRUP");
+        grp.extend_from_slice(&((20 + wrld.len()) as u32).to_le_bytes());
+        grp.extend_from_slice(b"WRLD");
+        grp.extend_from_slice(&group_type::TOP.to_le_bytes());
+        grp.extend_from_slice(&stamp.to_le_bytes());
+        grp.extend_from_slice(&wrld);
+        let mut file = rec20(b"TES4", 0, 0, &write_subrecords(&[sub(b"HEDR", &hedr)]));
+        file.extend_from_slice(&grp);
+
+        assert_eq!(HeaderFormat::detect(&file), HeaderFormat::Tes4);
+        assert_eq!(HeaderFormat::Tes4.schema_subdir(), "oblivion");
+
+        let bytes = Bytes::from(file.clone());
+        let nodes = parse_nodes_with_format(&bytes, 0, bytes.len(), 0, HeaderFormat::Tes4).unwrap();
+        assert_eq!(nodes.len(), 2);
+        match &nodes[1] {
+            Node::Group(g) => {
+                assert_eq!(g.header.stamp_u32(), stamp);
+                assert_eq!(g.header.version, 0);
+                assert_eq!(g.header.unknown2, 0);
+                match &g.children[0] {
+                    Node::Record(r) => {
+                        assert_eq!(r.header.form_version, 0);
+                        assert_eq!(r.header.vc_info, 0x0102_0304);
+                        let subs = r.subrecords().unwrap();
+                        assert_eq!(subs[1].sig, *b"OFST");
+                        assert!(subs[1].extended);
+                        assert_eq!(subs[1].data.len(), 70_200);
+                    }
+                    Node::Group(_) => panic!("expected WRLD record"),
+                }
+            }
+            Node::Record(_) => panic!("expected GRUP"),
+        }
+
+        let mut out = Vec::new();
+        write_nodes_with_format(&nodes, HeaderFormat::Tes4, &mut out);
+        assert_eq!(out, file);
+
+        // Size below 20 bytes must error for TES4.
+        let mut bad_grp = b"GRUP".to_vec();
+        bad_grp.extend_from_slice(&19u32.to_le_bytes());
+        bad_grp.extend_from_slice(&[0; 12]);
+        let bad = Bytes::from(bad_grp);
+        assert!(parse_nodes_with_format(&bad, 0, bad.len(), 0, HeaderFormat::Tes4).is_err());
+
+        // Fallout 24-byte TES4 still detects as Fallout.
+        let mut f24 = b"TES4\x12\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x0f\x00\x00\x00".to_vec();
+        f24.extend_from_slice(&write_subrecords(&[sub(b"HEDR", &hedr)]));
+        assert_eq!(HeaderFormat::detect(&f24), HeaderFormat::Fallout);
+        assert_eq!(HeaderFormat::Fallout.schema_subdir(), "fnv");
     }
 }

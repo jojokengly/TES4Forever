@@ -500,6 +500,16 @@ impl Font {
         page_tex_path(&self.texture)
     }
 
+    /// Oblivion stores font atlases directly under `fonts\` without a `textures\` prefix.
+    pub fn oblivion_tex_path(&self) -> String {
+        format!("fonts\\{}.tex", self.texture.to_ascii_lowercase())
+    }
+
+    /// Candidate `.tex` paths to probe in order (FNV `textures\fonts\` first, then Oblivion `fonts\`).
+    pub fn tex_path_candidates(&self) -> [String; 2] {
+        [self.tex_path(), self.oblivion_tex_path()]
+    }
+
     pub fn glyph(&self, code: u8) -> &Glyph {
         &self.glyphs[code as usize]
     }
@@ -739,6 +749,11 @@ mod tests {
         assert_eq!(f.texture, "Test_Lod");
         assert_eq!(f.texture_path(), "textures\\fonts\\test_lod.dds");
         assert_eq!(f.tex_path(), "textures\\fonts\\test_lod.tex");
+        assert_eq!(f.oblivion_tex_path(), "fonts\\test_lod.tex");
+        assert_eq!(
+            f.tex_path_candidates(),
+            ["textures\\fonts\\test_lod.tex".to_string(), "fonts\\test_lod.tex".to_string()]
+        );
         let a = f.glyph(b'A');
         assert_eq!(a.uv, [0.25, 0.5, 0.3, 0.6]);
         assert_eq!((a.width, a.height, a.after, a.ascent), (10.0, 26.0, 1.0, 24.0));

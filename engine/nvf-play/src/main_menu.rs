@@ -83,6 +83,9 @@ pub const FADE_SECS: f32 = 0.9;
 const SLIDE_BRIGHTNESS: f32 = 0.55;
 
 const LOGO: &str = "textures\\interface\\main\\main_title.dds";
+/// Parchment title layout for TES4.
+pub const OBLIVION_LOGO_SE: &str = "textures\\menus\\loading\\tesoblivionlogofinalse.dds";
+pub const OBLIVION_LOGO: &str = "textures\\menus\\loading\\tes_oblivion_logo_final.dds";
 /// The theme [documented: Fallout_default.ini `SMainMenuMusicTrack`].
 const THEME: &str = "music\\special\\maintitle.mp3";
 /// Seconds the theme takes to fade out after New Game [design].
@@ -201,10 +204,10 @@ impl Phase {
 #[derive(Resource, Default)]
 pub struct MainMenu {
     pub open: bool,
-    selected: usize,
-    saves: usize,
+    pub selected: usize,
+    pub saves: usize,
     /// The Co-op switch as of this frame (`crate::lobby::CoopSwitch`).
-    coop: bool,
+    pub coop: bool,
     /// The Co-op switch the entries were last drawn with (none before they are drawn): they
     /// are drawn again when it differs from [`Self::coop`] (#5136).
     drawn_coop: Option<bool>,
@@ -246,15 +249,15 @@ struct Theme {
 struct MenuAid(Vec<(f32, String)>);
 
 #[derive(Component)]
-struct MenuRoot;
+pub struct MenuRoot;
 #[derive(Component)]
 struct Slide;
 /// The logo, hidden while a page of the pause menu is up [design: it showed through the
 /// settings' list].
 #[derive(Component)]
-struct Logo;
+pub struct Logo;
 #[derive(Component, Clone, Copy)]
-struct EntryNode(usize);
+pub struct EntryNode(pub usize);
 /// The highlight box round an entry's words (as the pause menu's column, `crate::pause`).
 #[derive(Component)]
 struct EntryBox;

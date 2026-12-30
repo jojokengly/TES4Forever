@@ -296,7 +296,7 @@ fn setting_str(sim: &SimState, name: &str) -> Option<String> {
 
 /// Whether the player may travel to `m` by the scripts' and the markers' word: found,
 /// flagged Can Travel To, or made a target by ShowMap or ShowAllMapMarkers.
-fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
+pub fn travel_target(st: &DataState, script: Option<&ScriptState>, m: &read::Marker) -> bool {
     if super::is_codemod_marker(m.form) {
         return st.discovered.contains(&m.form) && (m.flags & fnv_extender::nvse_lu2::MARKER_TRAVEL != 0);
     }

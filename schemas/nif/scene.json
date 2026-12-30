@@ -112,6 +112,8 @@
         {"name": "filter_mode", "type": "TexFilterMode", "until": "20.0.0.5"},
         {"name": "flags", "type": "TexturingMapFlags", "since": "20.1.0.3"},
         {"name": "uv_set", "type": "u32", "until": "20.0.0.5"},
+        {"name": "ps2_l", "type": "i16", "until": "10.4.0.1"},
+        {"name": "ps2_k", "type": "i16", "until": "10.4.0.1"},
         {"name": "has_texture_transform", "type": "bool"},
         {"name": "translation", "type": "vec2", "cond": "has_texture_transform"},
         {"name": "scale", "type": "vec2", "cond": "has_texture_transform"},
@@ -292,6 +294,7 @@
     "NiTexturingProperty": {
       "inherit": "NiProperty",
       "fields": [
+        {"name": "flags", "type": "u16", "until": "10.0.1.2"},
         {"name": "flags", "type": "TexturingFlags", "since": "20.1.0.2"},
         {"name": "apply_mode", "type": "ApplyMode", "until": "20.1.0.1"},
         {"name": "texture_count", "type": "u32"},
@@ -315,7 +318,7 @@
         {"name": "has_parallax_texture", "type": "bool", "cond": "texture_count > 7", "since": "20.2.0.5"},
         {"name": "parallax_texture", "type": "TexDesc", "cond": "has_parallax_texture", "since": "20.2.0.5"},
         {"name": "parallax_offset", "type": "f32", "cond": "has_parallax_texture", "since": "20.2.0.5"},
-        {"name": "has_decal_0_texture", "type": "bool", "cond": "texture_count > 6", "until": "20.2.0.4"},
+        {"name": "has_decal_0_texture", "type": "bool", "cond": "texture_count > 6", "since": "10.1.0.0", "until": "20.2.0.4"},
         {"name": "has_decal_0_texture", "type": "bool", "cond": "texture_count > 8", "since": "20.2.0.5"},
         {"name": "decal_0_texture", "type": "TexDesc", "cond": "has_decal_0_texture"},
         {"name": "has_decal_1_texture", "type": "bool", "cond": "texture_count > 7", "until": "20.2.0.4"},
@@ -339,11 +342,11 @@
         {"name": "use_external", "type": "u8"},
         {"name": "file_name", "type": "string", "cond": "use_external == 1", "note": "nif.xml FilePath: inline sized string before 20.1.0.3, string-table index after, as `string` reads it."},
         {"name": "file_name", "type": "string", "cond": "use_external == 0", "note": "Source file name of embedded pixel data."},
-        {"name": "pixel_data", "type": "ref", "cond": "use_external == 1"},
+        {"name": "pixel_data", "type": "ref", "cond": "use_external == 1", "since": "10.1.0.0"},
         {"name": "pixel_data", "type": "ref", "cond": "use_external == 0"},
         {"name": "format_prefs", "type": "FormatPrefs"},
         {"name": "is_static", "type": "u8"},
-        {"name": "direct_render", "type": "bool"},
+        {"name": "direct_render", "type": "bool", "since": "10.1.0.0"},
         {"name": "persist_render_data", "type": "bool", "since": "20.2.0.4"}
       ],
       "note": "nif.xml <niobject name=\"NiSourceTexture\">."
@@ -351,6 +354,7 @@
     "NiStencilProperty": {
       "inherit": "NiProperty",
       "fields": [
+        {"name": "flags", "type": "u16", "until": "10.0.1.2"},
         {"name": "stencil_enabled", "type": "u8", "until": "20.0.0.5"},
         {"name": "stencil_function", "type": "StencilTestFunc", "until": "20.0.0.5"},
         {"name": "stencil_ref", "type": "u32", "until": "20.0.0.5"},
@@ -518,6 +522,7 @@
       "note": "nif.xml <niobject name=\"NiPointLight\">."
     },
     "NiAmbientLight": {"inherit": "NiLight", "note": "nif.xml <niobject name=\"NiAmbientLight\">; no fields of its own."},
+    "NiDirectionalLight": {"inherit": "NiLight", "note": "nif.xml <niobject name=\"NiDirectionalLight\">; no fields of its own."},
     "BSFurnitureMarker": {
       "inherit": "NiExtraData",
       "fields": [
@@ -532,6 +537,13 @@
         {"name": "float_data", "type": "f32"}
       ],
       "note": "nif.xml <niobject name=\"NiFloatExtraData\">."
+    },
+    "NiBooleanExtraData": {
+      "inherit": "NiExtraData",
+      "fields": [
+        {"name": "boolean_data", "type": "bool"}
+      ],
+      "note": "nif.xml <niobject name=\"NiBooleanExtraData\">."
     },
     "BSDecalPlacementVectorExtraData": {
       "inherit": "NiFloatExtraData",

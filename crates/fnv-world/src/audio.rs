@@ -178,8 +178,10 @@ impl AcousticSpace {
 pub struct RegionMusic {
     pub form_id: u32,
     pub edid: Option<String>,
-    /// MUSC.
+    /// MUSC (FNV/TTW).
     pub music: Option<u32>,
+    /// TES4 Oblivion `REGN.RDMO` music-type enum (`0 = Default, 1 = Public, 2 = Dungeon`).
+    pub tes4_music_type: Option<u32>,
     /// MSET of the incidental kind.
     pub incidental: Option<u32>,
     /// MSET of the battle kind, in stored order.
@@ -295,11 +297,19 @@ impl AudioForms {
                     );
                 }
                 b"REGN" => {
-                    let music = f.formid(b"RDMO", lo);
+                    let is_tes4 = lo.plugins[pi].format == fnv_esm::HeaderFormat::Tes4;
+                    let (music, tes4_music_type) = if is_tes4 {
+                        let mt = f.subs.iter().find(|s| &s.sig == b"RDMO" && s.data.len() >= 4).map(|s| {
+                            u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]])
+                        });
+                        (None, mt)
+                    } else {
+                        (f.formid(b"RDMO", lo), None)
+                    };
                     let incidental = f.formid(b"RDSI", lo);
                     let battle: Vec<u32> = formids(&f, b"RDSB", lo).into_iter().flatten().collect();
-                    if music.is_some() || incidental.is_some() || !battle.is_empty() {
-                        out.regions.insert(g, RegionMusic { form_id: g, edid, music, incidental, battle });
+                    if music.is_some() || tes4_music_type.is_some() || incidental.is_some() || !battle.is_empty() {
+                        out.regions.insert(g, RegionMusic { form_id: g, edid, music, tes4_music_type, incidental, battle });
                     }
                     let mut sounds = Vec::new();
                     for s in f.subs.iter().filter(|s| &s.sig == b"RDSD") {

@@ -291,6 +291,20 @@ pub enum LastCall {
     Function,
 }
 
+/// Position of a classic bytecode call, before expression results are consumed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ClassicSite {
+    Statement,
+    Expression,
+}
+
+/// Host policy for an explicit classic receiver. Only statements can return.
+pub enum ClassicAction {
+    Dispatch,
+    Zero,
+    Return,
+}
+
 /// What the VM needs from the game. Every method may fail with a message; a failure
 /// aborts the running script (the host decides which problems are failures and which
 /// are logged and answered with 0).
@@ -302,6 +316,10 @@ pub trait Host {
     /// The value of a reference list entry: the form of an `SCRO`, the variable of an
     /// `SCRV`.
     fn ref_value(&mut self, r: RefIndex) -> Result<Value, String>;
+    /// Inspect an already resolved dot call without evaluating operands again.
+    fn classic_dot(&self, _site: ClassicSite, _call: &Call, _receiver: Value, _args: &[ArgValue]) -> ClassicAction {
+        ClassicAction::Dispatch
+    }
     /// Run a function. `on` is the explicit calling reference (`Ref.Func`), already
     /// resolved.
     fn call(&mut self, opcode: u16, on: Option<Value>, args: &[ArgValue]) -> Result<Value, String>;
@@ -1018,7 +1036,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                 Token::Num { value, text } => Value::Num(literal(text, *value)),
                 Token::Var { var } => self.host.get_var(var).map_err(VmError::Host)?,
                 Token::Ref { r } => self.host.ref_value(*r).map_err(VmError::Host)?,
-                Token::Call { call } => match self.call(call)?.value() {
+                Token::Call { call } => match self.call(call, ClassicSite::Expression)?.value() {
                     Ok(value) => value,
                     Err(error) if !self.opts.strict => {
                         self.skip(&error);
@@ -1183,7 +1201,7 @@ impl<'t, 'h> Vm<'t, 'h> {
                 }
                 Stmt::Return => return Ok(Flow::Return),
                 Stmt::Call { call } => {
-                    let v = self.line_call(call)?;
+                    let Some(v) = self.line_call(call)? else { return Ok(Flow::Return) };
                     if self.capture_last {
                         self.record_last(v);
                     }
@@ -1408,31 +1426,31 @@ impl<'t, 'h> Vm<'t, 'h> {
 
     /// A call on a line of its own: on an empty reference the kind of script decides
     /// ([`Host::empty_line_call`]).
-    fn line_call(&mut self, c: &Call) -> Result<XVal, VmError> {
+    fn line_call(&mut self, c: &Call) -> Result<Option<XVal>, VmError> {
         self.report_seen(false);
         let Some(r) = c.on else {
-            let v = self.call(c);
+            let Some(v) = self.call_on(c, None, None, ClassicSite::Statement)? else { return Ok(None) };
             self.seen = 0;
             self.host.last_call(LastCall::Without);
-            return v;
+            return Ok(Some(v));
         };
         let on = self.host.ref_value(r).map_err(VmError::Host)?;
         if let Some(form) = on.as_form() {
-            let v = self.call_on(c, Some(on), None);
+            let Some(v) = self.call_on(c, Some(on), None, ClassicSite::Statement)? else { return Ok(None) };
             self.seen = 0;
             self.host.last_call(LastCall::On(form));
-            return v;
+            return Ok(Some(v));
         }
         let (name, opcode) = match self.table.get(c.opcode) {
             Some(f) => (f.name.clone(), Some(c.opcode)),
             None => match self.table.classic_extender(c.opcode) {
                 Some(name) => (name.to_ascii_lowercase(), None),
-                None => return self.call(c),
+                None => return self.call(c, ClassicSite::Statement).map(Some),
             },
         };
         match self.empty_line(&name, opcode) {
-            EmptyLine::Unmeasured => self.call_on(c, Some(on), None),
-            EmptyLine::ActsOn(form) => self.call_on(c, Some(Value::Ref(form)), Some(form)),
+            EmptyLine::Unmeasured => self.call_on(c, Some(on), None, ClassicSite::Statement),
+            EmptyLine::ActsOn(form) => self.call_on(c, Some(Value::Ref(form)), Some(form), ClassicSite::Statement),
             EmptyLine::Stop if opcode.is_some() => Err(VmError::EmptyReference(name)),
             EmptyLine::Stop => {
                 let call = XCall { on: Some(Box::new(XExpr::Ref { r })), func: FuncId::Name(name.clone()), args: vec![] };
@@ -1490,7 +1508,7 @@ impl<'t, 'h> Vm<'t, 'h> {
         self.host.empty_line_call(opcode)
     }
 
-    fn call(&mut self, c: &Call) -> Result<XVal, VmError> {
+    fn call(&mut self, c: &Call, site: ClassicSite) -> Result<XVal, VmError> {
         self.seen |= if c.on.is_none() { 1 } else { 2 };
         let on = match c.on {
             Some(r) if self.table.get(c.opcode).is_some() || self.table.classic_extender(c.opcode).is_some() => {
@@ -1498,23 +1516,24 @@ impl<'t, 'h> Vm<'t, 'h> {
             }
             _ => None,
         };
-        self.call_on(c, on, None)
+        Ok(self.call_on(c, on, None, site)?.unwrap_or(XVal::Num(0.)))
     }
 
     /// [`Vm::call`] with its calling reference already read; `other`: the form it acts on
     /// in place of the empty one it names ([`EmptyLine::ActsOn`]).
-    fn call_on(&mut self, c: &Call, on: Option<Value>, other: Option<u32>) -> Result<XVal, VmError> {
+    /// `None` is the current statement's normal `Return`, never an error or a VM latch.
+    fn call_on(&mut self, c: &Call, on: Option<Value>, other: Option<u32>, site: ClassicSite) -> Result<Option<XVal>, VmError> {
         self.step()?;
         if self.table.get(c.opcode).is_none() {
             if let Some(name) = self.table.classic_extender(c.opcode) {
-                return self.call_classic_extender(name.to_owned(), c, on, other);
+                return self.call_classic_extender(name.to_owned(), c, on, other).map(Some);
             }
             let e = VmError::UnknownOpcode(c.opcode);
             if self.opts.strict {
                 return Err(e);
             }
             self.skip(&e);
-            return Ok(XVal::from_value(Value::ZERO));
+            return Ok(Some(XVal::from_value(Value::ZERO)));
         }
         let mut args = CallArgs::new(c.args.len());
         for a in &c.args {
@@ -1526,11 +1545,18 @@ impl<'t, 'h> Vm<'t, 'h> {
                         return Err(e);
                     }
                     self.skip(&e);
-                    return Ok(XVal::from_value(Value::ZERO));
+                    return Ok(Some(XVal::from_value(Value::ZERO)));
                 }
             }
         }
-        self.host.call(c.opcode, on, args.as_slice()).map(XVal::from_value).map_err(VmError::Host)
+        if let Some(receiver) = on {
+            match self.host.classic_dot(site, c, receiver, args.as_slice()) {
+                ClassicAction::Return if site == ClassicSite::Statement => return Ok(None),
+                ClassicAction::Zero => return Ok(Some(XVal::Num(0.))),
+                ClassicAction::Dispatch | ClassicAction::Return => {}
+            }
+        }
+        self.host.call(c.opcode, on, args.as_slice()).map(|v| Some(XVal::from_value(v))).map_err(VmError::Host)
     }
 
     fn call_classic_extender(&mut self, name: String, c: &Call, on: Option<Value>, other: Option<u32>) -> Result<XVal, VmError> {

@@ -31,6 +31,7 @@
     "NiParticleInfo": {
       "fields": [
         {"name": "velocity", "type": "vec3"},
+        {"name": "rotation_axis", "type": "vec3", "until": "10.4.0.1"},
         {"name": "age", "type": "f32"},
         {"name": "life_span", "type": "f32"},
         {"name": "last_update", "type": "f32"},
@@ -52,10 +53,10 @@
         {"name": "sizes", "type": "f32", "length": "num_vertices", "cond": "has_sizes && version != 0x14020007"},
         {"name": "has_rotations", "type": "bool"},
         {"name": "rotations", "type": "quat", "length": "num_vertices", "cond": "has_rotations && version != 0x14020007"},
-        {"name": "has_rotation_angles", "type": "bool"},
-        {"name": "rotation_angles", "type": "f32", "length": "num_vertices", "cond": "has_rotation_angles && version != 0x14020007"},
-        {"name": "has_rotation_axes", "type": "bool"},
-        {"name": "rotation_axes", "type": "vec3", "length": "num_vertices", "cond": "has_rotation_axes && version != 0x14020007"},
+        {"name": "has_rotation_angles", "type": "bool", "since": "20.0.0.4"},
+        {"name": "rotation_angles", "type": "f32", "length": "num_vertices", "since": "20.0.0.4", "cond": "has_rotation_angles && version != 0x14020007"},
+        {"name": "has_rotation_axes", "type": "bool", "since": "20.0.0.4"},
+        {"name": "rotation_axes", "type": "vec3", "length": "num_vertices", "since": "20.0.0.4", "cond": "has_rotation_axes && version != 0x14020007"},
         {"name": "has_texture_indices", "type": "bool", "cond": "version == 0x14020007"},
         {"name": "num_subtexture_offsets", "type": "u8", "cond": "version == 0x14020007"},
         {"name": "subtexture_offsets", "type": "vec4", "length": "num_subtexture_offsets", "cond": "version == 0x14020007"}
@@ -67,13 +68,25 @@
       "inherit": "NiParticlesData",
       "fields": [
         {"name": "particle_info", "type": "NiParticleInfo", "length": "num_vertices", "cond": "version != 0x14020007"},
-        {"name": "has_rotation_speeds", "type": "bool"},
-        {"name": "rotation_speeds", "type": "f32", "length": "num_vertices", "cond": "has_rotation_speeds && version != 0x14020007"},
+        {"name": "has_rotation_speeds", "type": "bool", "since": "20.0.0.4"},
+        {"name": "rotation_speeds", "type": "f32", "length": "num_vertices", "since": "20.0.0.4", "cond": "has_rotation_speeds && version != 0x14020007"},
         {"name": "num_added_particles", "type": "u16", "cond": "version != 0x14020007"},
         {"name": "added_particles_base", "type": "u16", "cond": "version != 0x14020007"}
       ],
       "confidence": "documented",
       "note": "nif.xml <niobject name=\"NiPSysData\">."
+    },
+    "NiMeshPSysData": {
+      "inherit": "NiPSysData",
+      "fields": [
+        {"name": "default_pool_size", "type": "u32"},
+        {"name": "fill_pools_on_load", "type": "bool"},
+        {"name": "num_generations", "type": "u32"},
+        {"name": "generation_pool_size", "type": "u32", "length": "num_generations"},
+        {"name": "particle_meshes", "type": "ref"}
+      ],
+      "confidence": "documented",
+      "note": "nif.xml <niobject name=\"NiMeshPSysData\">."
     },
     "BSStripPSysData": {
       "inherit": "NiPSysData",
@@ -96,6 +109,7 @@
       "confidence": "documented",
       "note": "nif.xml <niobject name=\"NiParticleSystem\">; its Skyrim/SSE/FO76 members do not occur at bs_version <= 34."
     },
+    "NiMeshParticleSystem": {"inherit": "NiParticleSystem", "confidence": "documented", "note": "nif.xml <niobject name=\"NiMeshParticleSystem\">; no fields of its own."},
     "BSStripParticleSystem": {"inherit": "NiParticleSystem", "confidence": "documented", "note": "nif.xml <niobject name=\"BSStripParticleSystem\">; no fields of its own."},
     "BSMasterParticleSystem": {
       "inherit": "NiNode",
@@ -132,7 +146,7 @@
         {"name": "planar_angle_variation", "type": "f32"},
         {"name": "initial_color", "type": "color4"},
         {"name": "initial_radius", "type": "f32"},
-        {"name": "radius_variation", "type": "f32"},
+        {"name": "radius_variation", "type": "f32", "since": "20.0.0.4"},
         {"name": "life_span", "type": "f32"},
         {"name": "life_span_variation", "type": "f32"}
       ],
@@ -175,6 +189,7 @@
       "confidence": "documented",
       "note": "nif.xml <niobject name=\"NiPSysSphereEmitter\">."
     },
+    "BSPSysArrayEmitter": {"inherit": "NiPSysVolumeEmitter", "confidence": "documented", "note": "nif.xml <niobject name=\"BSPSysArrayEmitter\">; no fields of its own."},
     "NiPSysMeshEmitter": {
       "inherit": "NiPSysEmitter",
       "fields": [
@@ -273,6 +288,15 @@
       "note": "nif.xml <niobject name=\"NiPSysGrowFadeModifier\">."
     },
     "NiPSysPositionModifier": {"inherit": "NiPSysModifier", "confidence": "documented", "note": "nif.xml <niobject name=\"NiPSysPositionModifier\">; no fields of its own."},
+    "NiPSysMeshUpdateModifier": {
+      "inherit": "NiPSysModifier",
+      "fields": [
+        {"name": "num_meshes", "type": "u32"},
+        {"name": "meshes", "type": "ref", "length": "num_meshes"}
+      ],
+      "confidence": "documented",
+      "note": "nif.xml <niobject name=\"NiPSysMeshUpdateModifier\">."
+    },
     "NiPSysRotationModifier": {
       "inherit": "NiPSysModifier",
       "fields": [

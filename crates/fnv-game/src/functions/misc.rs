@@ -157,7 +157,24 @@ pub fn get_random_percent(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, 
     Ok(Value::Num((g.rng.next_u32() % 100) as f64))
 }
 
-/// The game time between the start of this instance's previous per-frame run
+/// Fallout's GetSecondsPassed clock resolution: 1/64 s [observed: every
+/// drop in the delay captures is a multiple of 0.015625 s, layer5-captures.md §5.4;
+/// hypothesis: the clock, not the frame, is quantised].
+pub const CLOCK_TICK: f64 = 1.0 / 64.0;
+
+/// The game clock in 1/64 s steps.
+pub fn clock_now(t: f64) -> f64 {
+    (t / CLOCK_TICK + 1e-9).floor() * CLOCK_TICK
+}
+
+/// Keep instance marks and reads in one clock domain. The 1/64 s
+/// observations are Fallout-specific. For TES4 retain the simulation
+/// timestamp at full precision until the per-instance subtraction.
+pub(crate) fn script_timestamp(g: &Game, time: f64) -> f64 {
+    if g.is_oblivion() { time } else { clock_now(time) }
+}
+
+/// The clock time between the start of this instance's previous per-frame run
 /// (GameMode, ScriptEffectUpdate) and the start of the current one; 0 on the first run.
 /// The time is not rounded to a clock tick: a countdown from 1 by these values does not
 /// land on exactly 0, which is neither `> 0` nor `< 0` and stalled the proximity traps
@@ -175,7 +192,7 @@ pub fn get_seconds_passed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
     let Some(key) = ctx.inst else { return none() };
     // Under a page, its own clock (`Game::page_time`).
     let page = g.in_page();
-    let now = if page { g.page_time } else { g.time };
+    let now = script_timestamp(g, if page { g.page_time } else { g.time });
     let Some(inst) = g.instances.get(&key) else { return none() };
     let (last, prev) = if page { (inst.page_last, inst.page_prev) } else { (inst.run_last, inst.run_prev) };
     let v = match (last, prev) {
@@ -183,6 +200,9 @@ pub fn get_seconds_passed(g: &mut Game, ctx: &Ctx, _a: &Args) -> Result<Value, S
         (Some(last), _) => now - last,
         (None, _) => 0.0,
     };
+    // [design] TES4 exposes a float interval. Keep old saved marks as
+    // the previous sample, never a negative interval on a clock rollback.
+    let v = if g.is_oblivion() { f64::from(v.max(0.0) as f32) } else { v };
     Ok(Value::Num(v))
 }
 
@@ -305,12 +325,21 @@ pub fn say_to(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
         g.coop_replay_say_to(speaker, target, topic);
         return none();
     }
-    if g.say_by_script(speaker, Some(target), topic, true).is_some() {
+    let spoke = g.say_by_script(speaker, Some(target), topic, true).is_some();
+    if spoke {
         if a.num_or(3, 0.0) != 0.0 {
             g.set_line_look(speaker, LineLook::Speaker);
         }
         // forceSubtitleFlag as Say's ForceSubtitles (207 shipped calls pass 1).
         g.set_line_flags(speaker, a.num_or(2, 0.0) != 0.0, false);
+    }
+    if g.is_oblivion() {
+        let secs = if spoke {
+            g.speech.iter().rev().find(|s| s.place() == speaker && s.topic == topic).map_or(0.5, |s| s.remaining.max(0.5))
+        } else {
+            0.0
+        };
+        return Ok(Value::Num(secs));
     }
     none()
 }
@@ -330,10 +359,26 @@ pub fn say(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> {
     let speaker = ctx.subject()?;
     let topic = a.form(0)?;
     // An actor base; a placed actor named in its place speaks by its base [design].
-    let named = a.opt_form(2).map(|f| if matches!(g.data.sig(f).as_ref(), Some(b"NPC_" | b"CREA")) { f } else { crate::functions::base_of(g, f).unwrap_or(f) });
-    let named = named.filter(|&b| matches!(g.data.sig(b).as_ref(), Some(b"NPC_" | b"CREA")));
-    if g.say_by_script_as(speaker, named, None, topic, false).is_some() {
-        g.set_line_flags(speaker, a.num_or(1, 0.0) != 0.0, a.num_or(3, 0.0) != 0.0);
+    // Oblivion `Say topic [forceSub] [speakAsActor] [is2D]` allows a 3rd actor override.
+    let actor = if g.is_oblivion() { a.opt_form(2).unwrap_or(speaker) } else { speaker };
+    let named = if g.is_oblivion() {
+        None
+    } else {
+        a.opt_form(2)
+            .map(|f| if matches!(g.data.sig(f).as_ref(), Some(b"NPC_" | b"CREA")) { f } else { crate::functions::base_of(g, f).unwrap_or(f) })
+            .filter(|&b| matches!(g.data.sig(b).as_ref(), Some(b"NPC_" | b"CREA")))
+    };
+    let spoke = g.say_by_script_as(actor, named, None, topic, false).is_some();
+    if spoke {
+        g.set_line_flags(actor, a.num_or(1, 0.0) != 0.0, a.num_or(3, 0.0) != 0.0);
+    }
+    if g.is_oblivion() {
+        let secs = if spoke {
+            g.speech.iter().rev().find(|s| s.place() == actor && s.topic == topic).map_or(0.5, |s| s.remaining.max(0.5))
+        } else {
+            0.0
+        };
+        return Ok(Value::Num(secs));
     }
     none()
 }
@@ -487,6 +532,10 @@ pub fn get_player_name(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, Str
 
 /// ShowRaceMenu: the race menu.
 pub fn show_race_menu(g: &mut Game, _ctx: &Ctx, _a: &Args) -> Result<Value, String> {
+    if g.is_oblivion() {
+        crate::oblivion_chargen::open_race_creator(g);
+        return none();
+    }
     g.race_menu = crate::game::RaceMenu::Creator;
     g.race_menu_studio = false;
     open(g, menus::RACE)

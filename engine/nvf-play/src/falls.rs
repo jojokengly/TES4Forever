@@ -202,6 +202,15 @@ impl Falls {
         None
     }
 
+    /// Checkpoint the same interval used by the fixed-step landing calculation.
+    pub fn interval(&self, id: u32) -> Option<(f32, f32)> {
+        self.open.get(&id).map(|f| (f.apex, f.seconds))
+    }
+
+    pub fn resume_interval(&mut self, id: u32, last: f32, apex: f32, seconds: f32) {
+        self.open.insert(id, Airborne { apex, last, seconds });
+    }
+
     /// The top of the player's fall now, when the player is in the air.
     pub fn player_top(&self) -> Option<f32> {
         self.player.and_then(|id| self.open.get(&id)).map(|e| e.apex)

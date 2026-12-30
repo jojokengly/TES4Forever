@@ -839,6 +839,9 @@ impl<'a> Gen<'a> {
                     let v = numbers.last().and_then(|t| t.text.parse::<i32>().ok()).unwrap_or(0);
                     b.extend_from_slice(&v.to_le_bytes());
                 }
+                TrailerEnc::MessageBoxButtons => {
+                    put16(&mut b, 0);
+                }
             }
         }
         b

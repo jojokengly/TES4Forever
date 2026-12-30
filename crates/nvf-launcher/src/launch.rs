@@ -30,7 +30,7 @@ pub(crate) fn write_ini(
     let game = game_from_ini(&now);
     fnv_install::guard_write(&path, game.as_ref()).map_err(|e| e.to_string())?;
     if backup && path.is_file() {
-        let bak = path.with_file_name("NVForever.ini.bak");
+        let bak = path.with_file_name("TES4Forever.ini.bak");
         fnv_install::guard_write(&bak, game.as_ref()).map_err(|e| e.to_string())?;
         std::fs::copy(&path, &bak).map_err(|e| format!("{}: {e}", bak.display()))?;
     }
@@ -93,9 +93,9 @@ fn holds_a_game(old: &fnv_install::EngineHome) -> bool {
 }
 
 #[cfg(windows)]
-pub const GAME_EXE: &str = "nvforever.exe";
+pub const GAME_EXE: &str = "tes4forever.exe";
 #[cfg(not(windows))]
-pub const GAME_EXE: &str = "nvforever";
+pub const GAME_EXE: &str = "tes4forever";
 
 /// How the game is started.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -137,7 +137,7 @@ pub fn find_game(configured: Option<&Path>, game: Option<&fnv_install::GameInsta
     if beside.is_file() {
         return Some(beside);
     }
-    // target/release/nvforever-launcher.exe beside engine/target/release/nvforever.exe.
+    // target/release/tes4forever-launcher.exe beside engine/target/release/tes4forever.exe.
     let root = here.ancestors().find(|a| a.join("engine").join("Cargo.toml").is_file())?;
     ["release", "release-quick"].iter().map(|p| root.join("engine").join("target").join(p).join(GAME_EXE)).find(|p| p.is_file())
 }
@@ -213,6 +213,8 @@ pub fn check_command_line(exe: &Path, args: &[String], mod_layers: &[PathBuf], w
 
 /// The game's folder inside a Steam library.
 const STEAM_GAME: [&str; 3] = ["steamapps", "common", "Fallout New Vegas"];
+/// Classic Oblivion's folder inside a Steam library.
+const STEAM_OBLIVION: [&str; 3] = ["steamapps", "common", "Oblivion"];
 
 /// Where the game usually is, most likely first, to fill the Game folder box with when
 /// none is set [our choice, #2938: Steam's default library, and GOG's default folder on
@@ -227,6 +229,26 @@ pub fn usual_game_folders(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
     [".local/share/Steam", ".steam/steam"].iter().map(|s| home.join(s).join(STEAM_GAME.iter().collect::<PathBuf>())).collect()
 }
 
+/// Where classic Oblivion is usually installed (Steam and GOG defaults).
+pub fn usual_oblivion_folders(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
+    if windows {
+        return vec![
+            PathBuf::from(r"C:\Program Files (x86)\Steam").join(STEAM_OBLIVION.iter().collect::<PathBuf>()),
+            PathBuf::from(r"C:\GOG Games\Oblivion"),
+        ];
+    }
+    let Some(home) = home else { return Vec::new() };
+    [".local/share/Steam", ".steam/steam"].iter().map(|s| home.join(s).join(STEAM_OBLIVION.iter().collect::<PathBuf>())).collect()
+}
+
+/// Usual folders for all supported games: Oblivion first, TES4Forever's game (#10), then
+/// Fallout: New Vegas.
+pub fn all_usual_game_folders(home: Option<&Path>, windows: bool) -> Vec<PathBuf> {
+    let mut out = usual_oblivion_folders(home, windows);
+    out.extend(usual_game_folders(home, windows));
+    out
+}
+
 /// The first of `folders` that `usable` accepts (a folder holding the game).
 pub fn first_usable(folders: &[PathBuf], usable: impl Fn(&Path) -> bool) -> Option<PathBuf> {
     folders.iter().find(|f| usable(f)).cloned()
@@ -239,7 +261,7 @@ pub fn user_home() -> Option<PathBuf> {
 
 /// Whether the game would find its folder when started now: the INI names a usable one,
 /// Mod Organizer 2 started the launcher (the game then takes MO2's, `fnv_install::mo2`),
-/// or the development variable `NVFOREVER_DATA` is set (docs/development.md).
+/// or the development variable `TES4FOREVER_DATA` is set (docs/development.md).
 pub fn folder_known(ini_folder_usable: bool, mo2: bool, data_var: Option<&std::ffi::OsStr>) -> bool {
     ini_folder_usable || mo2 || data_var.is_some_and(|v| !v.is_empty())
 }
@@ -430,11 +452,11 @@ mod tests {
 
     #[test]
     fn the_command_line_counts_every_mod_folder() {
-        let exe = Path::new("C:/Games/nvforever.exe");
+        let exe = Path::new("C:/Games/tes4forever.exe");
         let args = vec!["--play".to_string(), "--menu".to_string()];
         let none = command_line_units(exe, &args, &[]);
         // Each part quoted with a space after it, and the closing null.
-        assert_eq!(none, (22 + 3) + (6 + 3) + (6 + 3) + 1);
+        assert_eq!(none, (24 + 3) + (6 + 3) + (6 + 3) + 1);
         let one = vec![PathBuf::from("C:/Mods/A")];
         assert_eq!(command_line_units(exe, &args, &one), none + (11 + 3) + (9 + 3));
         // Non-ASCII names count in UTF-16 units, as Windows counts them.
@@ -443,10 +465,10 @@ mod tests {
 
     #[test]
     fn a_line_windows_would_refuse_is_refused_there_only() {
-        let exe = Path::new("C:/Games/nvforever.exe");
+        let exe = Path::new("C:/Games/tes4forever.exe");
         let args = vec!["--play".to_string(), "--menu".to_string()];
         // 400 mods under a 90-character path: well past Windows' limit.
-        let long: Vec<PathBuf> = (0..400).map(|i| PathBuf::from(format!("C:/Users/Someone/Documents/My Games/NVForever/mods/{i:03} A mod with a fairly long folder name"))).collect();
+        let long: Vec<PathBuf> = (0..400).map(|i| PathBuf::from(format!("C:/Users/Someone/Documents/My Games/TES4Forever/mods/{i:03} A mod with a fairly long folder name"))).collect();
         assert!(command_line_units(exe, &args, &long) > WINDOWS_COMMAND_LINE_MAX);
         let err = check_command_line(exe, &args, &long, true).unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
@@ -483,6 +505,11 @@ mod tests {
         assert_eq!(first_usable(&linux, |p| p.starts_with(home.join(".steam"))), Some(linux[1].clone()));
         assert_eq!(first_usable(&linux, |_| true), Some(linux[0].clone()));
         assert_eq!(first_usable(&linux, |_| false), None);
+        let all_win = all_usual_game_folders(None, true);
+        assert_eq!(all_win.len(), 4);
+        assert_eq!(all_win[0], PathBuf::from(r"C:\Program Files (x86)\Steam").join("steamapps").join("common").join("Oblivion"));
+        assert_eq!(all_win[1], PathBuf::from(r"C:\GOG Games\Oblivion"));
+        assert_eq!(all_win[2], windows[0], "New Vegas's after Oblivion's (#10)");
     }
 
     /// #2938: when the game would find its folder.
@@ -519,7 +546,7 @@ mod tests {
         std::fs::create_dir_all(game_dir.join("Data")).unwrap();
         std::fs::write(game_dir.join("Data").join("FalloutNV.esm"), "TES4").unwrap();
         std::fs::write(game_dir.join("FalloutNV.exe"), "MZ").unwrap();
-        let elsewhere = root.join("NVForever");
+        let elsewhere = root.join("TES4Forever");
         std::fs::create_dir_all(&elsewhere).unwrap();
         std::fs::write(elsewhere.join(GAME_EXE), "MZ").unwrap();
         let game = fnv_install::GameInstall::open(&game_dir).unwrap();

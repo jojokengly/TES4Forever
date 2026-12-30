@@ -233,6 +233,8 @@ pub struct DialogueZoom {
     live: Option<f32>,
     /// The face, game space (held while easing out).
     face: Option<[f32; 3]>,
+    /// Clear camera eye override (game coordinates) when wall avoidance pulled forward.
+    speaker_eye: Option<([f32; 3], f32)>,
     /// The line for the end of the ease in has been said.
     told_in: bool,
     /// The conversation told it gets no zoom.
@@ -298,6 +300,17 @@ impl Held {
 }
 
 impl DialogueZoom {
+    /// World position of the active speaker's face (game coordinates), when zooming.
+    pub fn face_point(&self) -> Option<[f32; 3]> {
+        self.face
+    }
+
+    /// Clear camera eye override (game coordinates) chosen when wall avoidance pulled the
+    /// dialogue camera forward or to a clear corridor angle.
+    pub fn speaker_eye_pos(&self) -> Option<[f32; 3]> {
+        self.speaker_eye.map(|(eye, _)| eye)
+    }
+
     #[cfg(test)]
     pub(crate) fn for_test_conversation() -> Self {
         let mut zoom = Self::default();

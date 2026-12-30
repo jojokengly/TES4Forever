@@ -1015,6 +1015,9 @@ pub struct Awarenesses {
     pub(crate) under_fire: crate::under_fire::UnderFire,
     /// Who waits to join a comrade's fight with whom (`crate::joining`, #9443). Not saved.
     pub(crate) waiting: BTreeMap<(FormId, FormId), crate::joining::Waiting>,
+    /// Oblivion actors under an active Frenzy state (e.g. Illusion `FRNZ`) so they
+    /// bypass kin and Ally/Friend protection until cleared [design; `B105`].
+    pub oblivion_frenzied: BTreeSet<FormId>,
     rng: u64,
 }
 
@@ -1264,6 +1267,10 @@ impl Game<'_> {
     /// [`Game::would_attack`] without the ghost rule; kept for the rest of a detection
     /// round while one runs ([`Game::begin_detection_round`]).
     fn hostile_to(&mut self, actor: FormId, other: FormId) -> bool {
+        // Never reuse or publish a temporary verdict in the round cache.
+        if self.command_pair(actor, other) {
+            return self.hostile_to_now(actor, other, true);
+        }
         if let Some(&h) = self.detection_round.as_ref().and_then(|r| r.hostile.as_ref()?.get(&(actor, other))) {
             return h;
         }
@@ -1548,9 +1555,17 @@ impl Game<'_> {
             if !self.world.is_enabled(other).unwrap_or(false) {
                 return Some(Hostile::No);
             }
-            // A Frenzied actor (Aggression >= 3) attacks members of its own faction too
-            // [observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data Tab].
-            if self.kin_in_round(actor, other) && aggression(actor)? < 3 {
+            // A Frenzied actor attacks members of its own faction too (FNV Aggression >= 3
+            // [observed: npc-behaviour-compare.md §16.7; documented: GECK wiki AI Data
+            // Tab]; Oblivion uses an explicit Frenzy state rather than treating
+            // `AIDT.aggression == 100` as Frenzied [documented: UESP CS Aggression;
+            // design: `B105`]).
+            let actor_frenzied = if self.is_oblivion() {
+                self.oblivion_frenzied(actor)
+            } else {
+                aggression(actor)? >= 3
+            };
+            if self.kin_in_round(actor, other) && !actor_frenzied {
                 return Some(Hostile::No);
             }
             // "Defensive Combat": "The actor will not attack an NPC or creature, unless he
@@ -1572,8 +1587,14 @@ impl Game<'_> {
         };
         // "Cannot be set to be Friend or Ally to anyone" [documented: GECK wiki AI Data
         // Tab]: a Frenzied target loses Ally/Friend protection here as well as in
-        // `Game::reaction_to`.
-        if matches!(relation, 2 | 3) && other != FormId::PLAYER_REF && aggression(other).is_some_and(|a| a >= 3) {
+        // `Game::reaction_to`. Oblivion checks its explicit Frenzy state instead of
+        // `AIDT.aggression` thresholds [design; `B105`].
+        let other_frenzied = if self.is_oblivion() {
+            self.oblivion_frenzied(other)
+        } else {
+            other != FormId::PLAYER_REF && aggression(other).is_some_and(|a| a >= 3)
+        };
+        if matches!(relation, 2 | 3) && other != FormId::PLAYER_REF && other_frenzied {
             relation = 0;
         }
         // A Very Aggressive teammate leaves the player's allies and friends alone, unless its
@@ -1582,11 +1603,39 @@ impl Game<'_> {
             relation = 2;
         }
         let aggression = aggression(actor)?;
-        let hostile = match aggression {
-            a if a >= 3 => true,
-            2 => relation != 2 && relation != 3,
-            1 => relation == 1,
-            _ => false,
+        // [design] Only suppress ordinary initiation against the caster.
+        // Orders, grudges and crime have already taken precedence above.
+        if self.command_pair(actor, other) && !self.awareness.state(actor).in_combat()
+            && !self.fighting.contains(&actor)
+            && !self.oblivion_frenzied(actor)
+        {
+            return Some(Hostile::No);
+        }
+        let hostile = if self.is_oblivion() {
+            // Oblivion AIDT.aggression is 0..=100 [documented: UESP CS Aggression;
+            // hypothesis/design: base neutral disposition threshold 50, `B105`]:
+            // an actively Frenzied actor attacks anyone; <= 5 never initiates unprovoked
+            // combat; enemy faction attacks when > 5; ally/friend stays peaceful
+            // (same-faction handled by `kin_in_round` above); neutral attacks when
+            // aggression > 50.
+            if self.oblivion_frenzied(actor) {
+                true
+            } else if aggression <= 5 {
+                false
+            } else if relation == 1 {
+                true
+            } else if matches!(relation, 2 | 3) {
+                false
+            } else {
+                aggression > 50
+            }
+        } else {
+            match aggression {
+                a if a >= 3 => true,
+                2 => relation != 2 && relation != 3,
+                1 => relation == 1,
+                _ => false,
+            }
         };
         Some(Hostile::of(hostile, Hostile::Aggression { aggression, relation }))
     }
@@ -2168,10 +2217,17 @@ impl Game<'_> {
     pub fn lose_unmeasured(&mut self, loaded: &BTreeSet<FormId>) {
         // Loaded actors can go unmeasured because of distance or knockout. An
         // unmeasured initial order can also wait for its first measurement offscreen.
-        let actors = &self.awareness.actors;
-        self.awareness.forced.retain(|(actor, target)| {
-            (loaded.contains(actor) && loaded.contains(target)) || actors.get(actor).is_some_and(|a| a.scripted.contains(target))
+        // TES4's drawn detector roster can omit a participant for a round
+        // (including during restore). A missed measurement can still hide the
+        // target, but must not cancel an order between present actors.
+        let mut orders = std::mem::take(&mut self.awareness.forced);
+        orders.retain(|&(actor, target)| {
+            (loaded.contains(&actor) && loaded.contains(&target))
+                || self.awareness.get(actor).is_some_and(|a| a.scripted.contains(&target))
+                || (self.is_oblivion() && actor != FormId::PLAYER_REF && target != FormId::PLAYER_REF
+                    && self.present(actor) && self.present(target) && !crosses_spaces(self, actor, target))
         });
+        self.awareness.forced = orders;
         let t = self.awareness_timers();
         let now = self.time;
         let ids: Vec<FormId> = self.awareness.actors.keys().copied().filter(|&id| !self.ai_off(id)).collect();
@@ -2585,10 +2641,39 @@ impl Game<'_> {
         self.fold_codemod_av_layers(actor, code, base + perm + temp - dmg)
     }
 
-    /// Whether `actor` is Frenzied (`Aggression >= 3`): attacks anyone else, cannot be
-    /// Friend or Ally to anyone, and never forms combat groups with other actors
-    /// [documented: GECK wiki AI Data Tab; observed: npc-behaviour-compare.md §16.7].
+    /// Whether `actor` has an active Oblivion Frenzy state (`B105`) [design].
+    fn oblivion_frenzied(&self, actor: FormId) -> bool {
+        actor != FormId::PLAYER_REF && self.awareness.oblivion_frenzied.contains(&actor)
+    }
+
+    /// Sets or clears an Oblivion actor's active Frenzy state, invalidating cached
+    /// detection-round hostility answers so transitions take effect immediately [design;
+    /// `B105`].
+    pub fn set_oblivion_frenzied(&mut self, actor: FormId, active: bool) {
+        if !self.is_oblivion() || actor == FormId::PLAYER_REF {
+            return;
+        }
+        let changed = if active {
+            self.awareness.oblivion_frenzied.insert(actor)
+        } else {
+            self.awareness.oblivion_frenzied.remove(&actor)
+        };
+        if changed {
+            if let Some(answers) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) {
+                answers.clear();
+            }
+        }
+    }
+
+    /// Whether `actor` is Frenzied (`Aggression >= 3` in FNV, or active Frenzy state in
+    /// Oblivion): attacks anyone else, cannot be Friend or Ally to anyone, and never
+    /// forms combat groups with other actors [documented: GECK wiki AI Data Tab;
+    /// observed: npc-behaviour-compare.md §16.7; design for Oblivion's 0..=100
+    /// `AIDT.aggression` scale, `B105`].
     pub fn is_frenzied(&self, actor: FormId) -> bool {
+        if self.is_oblivion() {
+            return self.oblivion_frenzied(actor);
+        }
         actor != FormId::PLAYER_REF && self.aggression_of(actor) >= 3.0
     }
 
@@ -2708,8 +2793,10 @@ impl Game<'_> {
     pub fn round_hostility(&self, actor: FormId, other: FormId) -> Option<bool> {
         let round = self.detection_round.as_ref()?;
         let kept = round.hostile.as_ref()?;
-        if let Some(&h) = kept.get(&(actor, other)) {
-            return Some(h);
+        if !self.command_pair(actor, other) {
+            if let Some(&h) = kept.get(&(actor, other)) {
+                return Some(h);
+            }
         }
         self.hostility(actor, other, &|r| round.aggression.get(&r).copied()).map(Hostile::is)
     }
@@ -2717,7 +2804,10 @@ impl Game<'_> {
     /// Keep answers of [`Game::round_hostility`] for the rest of the round's hostility.
     pub fn keep_round_hostility(&mut self, answers: impl IntoIterator<Item = ((FormId, FormId), bool)>) {
         if let Some(kept) = self.detection_round.as_mut().and_then(|r| r.hostile.as_mut()) {
-            kept.extend(answers);
+            let commands = &self.oblivion_scripts.headless_commands;
+            kept.extend(answers.into_iter().filter(|((actor, other), _)| {
+                commands.get(actor).is_none_or(|row| row.caster != *other)
+            }));
         }
     }
 
@@ -2731,6 +2821,39 @@ impl Game<'_> {
 
     fn faction_names_reactions(&self, f: &FormId) -> bool {
         self.data.faction_reactions.get(f).is_some_and(|v| !v.is_empty())
+            || (self.is_oblivion()
+                && self
+                    .data
+                    .faction_modifiers
+                    .get(f)
+                    .is_some_and(|v| !v.is_empty()))
+    }
+
+    /// Whether any winning directional TES4 `FACT.XNAM` modifier from `from_factions`
+    /// toward `to_factions` is negative (`< 0`), consulting runtime overrides
+    /// (`forms.faction_modifiers`) before winning plugin records
+    /// (`data.faction_modifiers`) [design; `B105`].
+    fn tes4_negative_faction_modifier(&self, from_factions: &[FormId], to_factions: &[FormId]) -> bool {
+        from_factions.iter().any(|&a| {
+            to_factions.iter().any(|&b| {
+                let m = self
+                    .forms
+                    .faction_modifiers
+                    .get(&a)
+                    .and_then(|pairs| pairs.get(&b))
+                    .copied()
+                    .or_else(|| {
+                        self.data
+                            .faction_modifiers
+                            .get(&a)?
+                            .iter()
+                            .find(|(other, _)| *other == b)
+                            .map(|(_, value)| *value)
+                    })
+                    .unwrap_or(0);
+                m < 0
+            })
+        })
     }
 
     /// Whether [`Game::kin`] holds for the two only by factions in common that are no
@@ -2754,7 +2877,20 @@ impl Game<'_> {
     }
 
     fn kin_with(&self, a: FormId, b: FormId, fa: &KinFacts, fb: &KinFacts) -> bool {
-        if self.relation_in_round(a, b) == 1 || self.relation_in_round(b, a) == 1 {
+        let rel_ab = self.relation_in_round(a, b);
+        let rel_ba = self.relation_in_round(b, a);
+        if rel_ab == 1 || rel_ba == 1 {
+            return false;
+        }
+        // In Oblivion, negative winning directional `FACT.XNAM` modifiers denote faction
+        // rivalry and must not be suppressed as kin unless an explicit Ally/Friend combat
+        // override keeps the peace [hypothesis/design; `B105`].
+        if self.is_oblivion()
+            && !matches!(rel_ab, 2 | 3)
+            && !matches!(rel_ba, 2 | 3)
+            && (self.tes4_negative_faction_modifier(&fa.factions, &fb.factions)
+                || self.tes4_negative_faction_modifier(&fb.factions, &fa.factions))
+        {
             return false;
         }
         if fa.base.is_some() && fa.base == fb.base {
@@ -3178,6 +3314,20 @@ impl Game<'_> {
     /// notes, "Ends the calling actor's combat state so it stops fighting"]; what
     /// StartCombat forced on it is undone. It may start again on what it perceives next.
     pub fn stop_combat(&mut self, actor: FormId) {
+        // Withdraw only the reciprocal opponent, not the opponent's other
+        // targets. Otherwise a neutral defender immediately restarts the fight.
+        if self.is_oblivion() && actor != FormId::PLAYER_REF {
+            let orders = &self.awareness.forced;
+            let opponents: Vec<_> = orders.iter().filter_map(|&(a, b)| {
+                (a == actor && b != FormId::PLAYER_REF && orders.contains(&(b, a))).then_some(b)
+            }).collect();
+            for other in opponents {
+                self.awareness.forced.remove(&(other, actor));
+                if let Some(a) = self.awareness.actors.get_mut(&other) {
+                    a.forget(actor);
+                }
+            }
+        }
         self.awareness.forced.retain(|(a, _)| *a != actor);
         self.awareness.unreachable_noticed.retain(|&(a, _), _| a != actor);
         self.provocations.calm(actor);
@@ -3284,7 +3434,7 @@ impl Game<'_> {
 /// `actor.StartCombat target` ([`Game::start_combat`]).
 /// A co-op random encounter's `StartCombat player` is with the player nearest the
 /// attacker (`crate::coop`, the encounter notes).
-/// Ignored when neither actor is Frenzied and the caller is in a faction that makes it
+/// Outside TES4 actor duels, ignored when neither actor is Frenzied and the caller is in a faction that makes it
 /// an Ally or Friend of the target [documented: GECK wiki StartCombat; observed:
 /// npc-behaviour-compare.md §16.4, two allied GoodspringsFaction settlers stayed at
 /// IsInCombat 0]. Kept in the script wrapper so non-script callers (`ForceCombatTarget`,
@@ -3301,15 +3451,22 @@ pub fn start_combat(g: &mut Game, ctx: &Ctx, a: &Args) -> Result<Value, String> 
             target = p;
         }
     }
-    if !g.is_frenzied(r) && !g.is_frenzied(target) && matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
-        return none();
-    }
     if crosses_spaces(g, r, target) {
         return none();
     }
-    let calm = !g.awareness.state(r).in_combat();
-    if g.start_combat(r, target) && calm {
-        g.await_target(r);
+    if g.is_oblivion() && r != FormId::PLAYER_REF && target != FormId::PLAYER_REF {
+        // A TES4 actor script can start a confrontation between otherwise
+        // peaceful actors. This is a direct threat, not faction-wide hostility.
+        let actor = |id| g.present(id) && !g.is_ghost(id)
+            && crate::functions::base_of(g, id).is_some_and(|base| crate::ai::is_actor_base(g.world.forms, base));
+        if actor(r) && actor(target) && g.start_combat(r, target) {
+            g.start_combat(target, r);
+        }
+    } else if g.is_frenzied(r) || g.is_frenzied(target) || !matches!(faction_relation(g, r, g.as_player(target)), 2 | 3) {
+        let calm = !g.awareness.state(r).in_combat();
+        if g.start_combat(r, target) && calm {
+            g.await_target(r);
+        }
     }
     none()
 }

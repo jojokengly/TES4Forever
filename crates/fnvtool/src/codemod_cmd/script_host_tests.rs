@@ -54,8 +54,8 @@ fn script_host_check_list_and_package() {
             .map(|s| s.unwrap().into_owned())
             .collect::<Vec<_>>(),
         [
-            "NVForever/CodeMods/hello-script/codemod.toml",
-            "NVForever/CodeMods/hello-script/main.lua",
+            "TES4Forever/CodeMods/hello-script/codemod.toml",
+            "TES4Forever/CodeMods/hello-script/main.lua",
         ]
     );
 }
@@ -120,8 +120,8 @@ function-prefix = "LuaV02_"
             .map(|s| s.unwrap().into_owned())
             .collect::<Vec<_>>(),
         [
-            "NVForever/CodeMods/lua-v02/codemod.toml",
-            "NVForever/CodeMods/lua-v02/main.lua",
+            "TES4Forever/CodeMods/lua-v02/codemod.toml",
+            "TES4Forever/CodeMods/lua-v02/main.lua",
         ]
     );
 
@@ -190,8 +190,8 @@ function-prefix = "WasmV02_"
             .map(|s| s.unwrap().into_owned())
             .collect::<Vec<_>>(),
         [
-            "NVForever/CodeMods/wasm-v02/codemod.toml",
-            "NVForever/CodeMods/wasm-v02/mod.wasm",
+            "TES4Forever/CodeMods/wasm-v02/codemod.toml",
+            "TES4Forever/CodeMods/wasm-v02/mod.wasm",
         ]
     );
 }
@@ -254,8 +254,8 @@ fn luau_runtime_checks_and_packages_cleanly() {
                 .map(|s| s.unwrap().into_owned())
                 .collect::<Vec<_>>(),
             [
-                format!("NVForever/CodeMods/{id}/codemod.toml"),
-                format!("NVForever/CodeMods/{id}/{file}"),
+                format!("TES4Forever/CodeMods/{id}/codemod.toml"),
+                format!("TES4Forever/CodeMods/{id}/{file}"),
             ]
         );
     }

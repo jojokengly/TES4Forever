@@ -5,7 +5,7 @@
 //!
 //! Each script runs in a game of its own, started the way the runner starts one (no
 //! new-game quests), on the reference it would run on where the data names one: a placed
-//! reference of the line's actor (its own GetIsID actor, else its fixed speaker) for a
+//! reference of the line's actor (TES4 subject gates, otherwise GetIsID or fixed speaker) for a
 //! dialogue line, of the terminal for a terminal entry, of the first placed actor whose AI
 //! package list holds the package for a package script; a stage script on its quest. A
 //! package only scripts give an actor (AddScriptPackage) has none here, so calls on its
@@ -84,11 +84,182 @@ fn first_refs(refs: &RefTable) -> HashMap<FormId, FormId> {
     m
 }
 
+/// Precomputed index of placed actors and their static traits for resolving `INFO`
+/// speakers in `sweep` without fabricating dummy actors when conditions do not match.
+struct SweepActorIndex {
+    /// Placed `ACHR`/`ACRE` references paired with their base form, in deterministic order.
+    actors: Vec<(FormId, FormId)>,
+    /// Base forms whose `RACE` record has playable flag bit `0` set.
+    playable_races: std::collections::HashSet<FormId>,
+}
+
+/// Speaker-binding condition indices evaluated in addition to
+/// [`crate::dialogue::VOICE_GATE_FUNCTIONS`] (`opcode - 0x1000`).
+const CTDA_GET_IS_REFERENCE: u16 = 0x88;
+const CTDA_GET_IS_SEX: u16 = 0x46;
+const CTDA_GET_IS_CREATURE: u16 = 0x40;
+const CTDA_GET_IS_PLAYABLE_RACE: u16 = 0xFE;
+
+fn is_speaker_cond(c: &crate::cond::Condition) -> bool {
+    matches!(c.run_on, crate::cond::RunOn::Subject)
+        && (crate::dialogue::VOICE_GATE_FUNCTIONS.contains(&c.function)
+            || matches!(
+                c.function,
+                CTDA_GET_IS_REFERENCE | CTDA_GET_IS_SEX | CTDA_GET_IS_CREATURE | CTDA_GET_IS_PLAYABLE_RACE
+            ))
+}
+
+fn ref_param(c: &crate::cond::Condition) -> Option<FormId> {
+    match c.params.first() {
+        Some(fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(f))) if *f != 0 => Some(FormId(*f)),
+        _ => None,
+    }
+}
+
+fn num_param(c: &crate::cond::Condition) -> Option<f64> {
+    match c.params.first() {
+        Some(fnv_script::vm::ArgValue::Value(v)) => Some(v.num()),
+        Some(fnv_script::vm::ArgValue::Enum(e)) => Some(f64::from(*e)),
+        _ => None,
+    }
+}
+
+fn cond_rhs_value(c: &crate::cond::Condition) -> Option<f64> {
+    match c.rhs {
+        crate::cond::Operand::Value(v) => Some(v),
+        crate::cond::Operand::Global(_) => None,
+    }
+}
+
+impl SweepActorIndex {
+    fn build(data: &GameData, forms: &FormStore, refs: &RefTable) -> Self {
+        let mut actors: Vec<(FormId, FormId)> = refs
+            .refs
+            .iter()
+            .filter(|(_, p)| matches!(
+                (&p.sig, data.actors.get(&p.base).map(|actor| &actor.sig)),
+                (b"ACHR", Some(b"NPC_")) | (b"ACRE", Some(b"CREA"))
+            ))
+            .map(|(&r, p)| (r, p.base))
+            .collect();
+        actors.sort_by_key(|&(r, _)| r.0);
+
+        let mut playable_races = std::collections::HashSet::new();
+        let probe = Game::new(data, World::new(forms, refs, SimConfig::default()), GameConfig::default());
+        for a in data.actors.values() {
+            if let Some(race) = a.race {
+                if playable_races.contains(&race) {
+                    continue;
+                }
+                let flags = crate::live_reads::record_value(&probe, race, "DATA", "flags")
+                    .and_then(|v| v.num().ok())
+                    .unwrap_or(0.0) as u32;
+                if flags & 1 != 0 {
+                    playable_races.insert(race);
+                }
+            }
+        }
+        Self { actors, playable_races }
+    }
+
+    fn eval_subject_cond(&self, data: &GameData, r: FormId, base: FormId, c: &crate::cond::Condition) -> Option<bool> {
+        let rhs = cond_rhs_value(c)?;
+        let def = data.actors.get(&base);
+        let actual = match c.function {
+            CTDA_GET_IS_REFERENCE => f64::from(u8::from(r == ref_param(c)?)),
+            0x48 => f64::from(u8::from(base == ref_param(c)?)),
+            0x47 => {
+                let fact = ref_param(c)?;
+                let d = def?;
+                // Follow template factions when the actor delegates factions to its template.
+                let src = if d.template_factions {
+                    d.template.and_then(|t| data.actors.get(&t)).unwrap_or(d)
+                } else {
+                    d
+                };
+                f64::from(u8::from(src.factions.iter().any(|&(f, _)| f == fact)))
+            }
+            0x45 => {
+                let race = ref_param(c)?;
+                f64::from(u8::from(def?.race == Some(race)))
+            }
+            0x44 => {
+                let class = ref_param(c)?;
+                f64::from(u8::from(def?.class == Some(class)))
+            }
+            0x1AB => {
+                let vt = ref_param(c)?;
+                f64::from(u8::from(def?.voice == Some(vt)))
+            }
+            0x174 => {
+                let list = ref_param(c)?;
+                // Fresh sweep games have no runtime list edits. IsInList tests the base only.
+                f64::from(u8::from(data.form_lists.get(&list).is_some_and(|entries| entries.contains(&base))))
+            }
+            CTDA_GET_IS_SEX => {
+                let want_female = num_param(c)? != 0.0;
+                f64::from(u8::from(def?.female == want_female))
+            }
+            CTDA_GET_IS_CREATURE => f64::from(u8::from(&def?.sig == b"CREA")),
+            CTDA_GET_IS_PLAYABLE_RACE => {
+                let d = def?;
+                let playable = &d.sig == b"NPC_" && d.race.is_some_and(|race| self.playable_races.contains(&race));
+                f64::from(u8::from(playable))
+            }
+            _ => return None,
+        };
+        Some(c.cmp.test(actual, rhs))
+    }
+
+    fn resolve_info_speaker(
+        &self,
+        data: &GameData,
+        def: &crate::data::InfoDef,
+    ) -> Result<FormId, &'static str> {
+        // Group consecutive OR-chained conditions so standalone AND-terms are distinct.
+        let mut groups: Vec<&[crate::cond::Condition]> = Vec::new();
+        let mut start = 0;
+        for (i, c) in def.conditions.iter().enumerate() {
+            if !c.or {
+                groups.push(&def.conditions[start..=i]);
+                start = i + 1;
+            }
+        }
+        if start < def.conditions.len() {
+            groups.push(&def.conditions[start..]);
+        }
+
+        // Only pure speaker groups can constrain this static probe. A mixed
+        // OR group might succeed through a non-speaker branch at run time.
+        groups.retain(|group| group.iter().all(is_speaker_cond));
+        if groups.is_empty() && def.speaker.is_none() {
+            return Err("no speaker condition or ANAM");
+        }
+
+        // ANAM restricts the pool. Neither it nor a direct identity test can
+        // bypass the other AND terms or produce an unplaced subject.
+        for &(r, base) in &self.actors {
+            if def.speaker.is_some_and(|speaker| speaker != base) {
+                continue;
+            }
+            let matches_all = groups.iter().all(|g| {
+                g.iter().any(|c| self.eval_subject_cond(data, r, base, c) == Some(true))
+            });
+            if matches_all {
+                return Ok(r);
+            }
+        }
+
+        Err("no placed actor matched speaker conditions")
+    }
+}
+
 /// Run the sweep; returns the summary (causes by kind, each with how many scripts met it
 /// and a few of them) and the coverage of the scripts run (result scripts only).
 pub fn sweep(data: &GameData, forms: &FormStore, refs: &RefTable, samples: usize) -> (Json, Coverage) {
     let lo = &data.load_order;
     let placed = first_refs(refs);
+    let actor_idx = data.is_oblivion().then(|| SweepActorIndex::build(data, forms, refs));
     // Package → the first placed actor whose package list holds it.
     let mut carriers: HashMap<FormId, FormId> = HashMap::new();
     for (id, p) in &refs.refs {
@@ -99,10 +270,23 @@ pub fn sweep(data: &GameData, forms: &FormStore, refs: &RefTable, samples: usize
         }
     }
     // INFO → (quest, actor reference); TERM → its reference.
-    let line_ctx = |info: FormId| -> RunCtx {
-        let def = data.infos.get(&info);
-        let actor = def.and_then(|d| crate::coverage::line_actor(data, d));
-        RunCtx { self_ref: actor.and_then(|a| placed.get(&a).copied()), action_ref: None, quest: def.and_then(|d| d.quest) }
+    let line_ctx = |info: FormId| -> (RunCtx, Option<&'static str>) {
+        let Some(index) = &actor_idx else {
+            let def = data.infos.get(&info);
+            let actor = def.and_then(|d| crate::coverage::line_actor(data, d));
+            return (RunCtx {
+                self_ref: actor.and_then(|a| placed.get(&a).copied()),
+                action_ref: None,
+                quest: def.and_then(|d| d.quest),
+            }, None);
+        };
+        let Some(def) = data.infos.get(&info) else {
+            return (RunCtx::default(), Some("missing INFO record"));
+        };
+        match index.resolve_info_speaker(data, def) {
+            Ok(r) => (RunCtx { self_ref: Some(r), action_ref: None, quest: def.quest }, None),
+            Err(why) => (RunCtx { self_ref: None, action_ref: None, quest: def.quest }, Some(why)),
+        }
     };
     let mut causes: BTreeMap<(&'static str, String), (usize, Vec<String>)> = BTreeMap::new();
     let mut by_kind: BTreeMap<&'static str, (usize, usize)> = BTreeMap::new();
@@ -111,14 +295,18 @@ pub fn sweep(data: &GameData, forms: &FormStore, refs: &RefTable, samples: usize
         if u.program.top.is_empty() {
             continue;
         }
-        let (kind, ctx) = match &u.unit.owner {
-            UnitOwner::QuestStage { form, .. } => ("stage", RunCtx { quest: Some(FormId(*form)), ..Default::default() }),
-            UnitOwner::Info { form, .. } => ("info", line_ctx(FormId(*form))),
+        let (kind, ctx, unmatched_why) = match &u.unit.owner {
+            UnitOwner::QuestStage { form, .. } => ("stage", RunCtx { quest: Some(FormId(*form)), ..Default::default() }, None),
+            UnitOwner::Info { form, .. } => {
+                let (c, why) = line_ctx(FormId(*form));
+                ("info", c, why)
+            }
             UnitOwner::Terminal { form, .. } => (
                 "terminal",
                 RunCtx { self_ref: placed.get(&FormId(*form)).copied(), action_ref: Some(FormId::PLAYER_REF), quest: None },
+                None,
             ),
-            UnitOwner::Package { form, .. } => ("package", RunCtx { self_ref: carriers.get(&FormId(*form)).copied(), ..Default::default() }),
+            UnitOwner::Package { form, .. } => ("package", RunCtx { self_ref: carriers.get(&FormId(*form)).copied(), ..Default::default() }, None),
             _ => continue,
         };
         let mut g = Game::new(data, World::new(forms, refs, SimConfig::default()), GameConfig::default());
@@ -126,12 +314,15 @@ pub fn sweep(data: &GameData, forms: &FormStore, refs: &RefTable, samples: usize
         g.run_result(id, ctx);
         let key = unit_name(lo, &u.key());
         let mut met: Vec<(&'static str, String)> = g.events.iter().filter_map(|e| cause(&e.kind)).collect();
+        if let Some(why) = unmatched_why {
+            met.push(("unmatched_speaker", why.to_string()));
+        }
         met.sort();
         met.dedup();
         let e = by_kind.entry(kind).or_default();
         e.0 += 1;
         // An unread argument is reported apart: the script ran, maybe with a wrong value.
-        e.1 += usize::from(met.iter().any(|m| m.0 != "arg_unread"));
+        e.1 += usize::from(met.iter().any(|m| m.0 != "arg_unread" && m.0 != "unmatched_speaker"));
         for m in met {
             let c = causes.entry(m).or_default();
             c.0 += 1;

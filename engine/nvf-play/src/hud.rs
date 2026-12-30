@@ -18,6 +18,9 @@
 //!   view's size (§4).
 
 use crate::sim::RefNames as _;
+
+#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct HudHidePartsSet;
 use crate::combat::{Combat, HudWeapon};
 use crate::compass_strip::{StripNode, StripTexels, StripWindow};
 use crate::control::ControlLocks;
@@ -807,7 +810,7 @@ struct EnemyRoot;
 
 /// The health and compass pieces, bottom left (separately scaled, hidden together).
 #[derive(Component)]
-struct HpPiece;
+pub struct HpPiece;
 
 #[derive(Component)]
 struct CompassPiece;
@@ -916,7 +919,7 @@ fn place_name(
 
 /// The action points, condition and ammo piece, bottom right.
 #[derive(Component)]
-struct ApPiece;
+pub struct ApPiece;
 
 #[derive(Component)]
 struct ApMeter;
@@ -1243,7 +1246,7 @@ struct EnemyStats;
 
 /// Holds the sneak word's letters.
 #[derive(Component)]
-struct SneakText;
+pub struct SneakText;
 
 /// A bar's row of ticks at `x`, `y` (`width` long); the ticks are set in it on whole
 /// pixels by [`pips`].

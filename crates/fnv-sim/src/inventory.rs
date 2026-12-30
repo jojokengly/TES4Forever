@@ -149,14 +149,19 @@ struct Stack {
 
 impl Stack {
     fn total(&self) -> i32 {
-        self.groups.iter().map(|g| g.1).sum()
+        self.groups.iter().fold(0i32, |acc, g| acc.saturating_add(g.1))
     }
 
     fn add(&mut self, extra: Extra, n: i32) {
+        let head = i32::MAX - self.total();
+        let delta = n.min(head);
+        if delta <= 0 {
+            return;
+        }
         match self.groups.iter_mut().find(|g| g.0 == extra) {
-            Some(g) => g.1 = g.1.saturating_add(n),
-            None if extra.is_plain() => self.groups.insert(0, (extra, n)),
-            None => self.groups.push((extra, n)),
+            Some(g) => g.1 = g.1.saturating_add(delta),
+            None if extra.is_plain() => self.groups.insert(0, (extra, delta)),
+            None => self.groups.push((extra, delta)),
         }
     }
 
@@ -440,6 +445,40 @@ impl Inventory {
             };
             (unlike, e.equipped, !e.is_plain())
         });
+        if s.groups.is_empty() {
+            self.items.remove(&item);
+        }
+        out
+    }
+
+    /// Remove up to `n` units matching the exact stack metadata (`condition`, `mods`,
+    /// `owner`, `equipped`, and non-live) so identical-condition stacks with different
+    /// owners never collide (`B138`).
+    pub fn take_exact(&mut self, item: FormId, n: i32, exact: Extra) -> Vec<(Extra, i32)> {
+        let Some(s) = self.items.get_mut(&item) else { return Vec::new() };
+        let mut left = n.max(0);
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < s.groups.len() && left > 0 {
+            let (g_extra, g_count) = s.groups[i];
+            let matches = !g_extra.live
+                && g_extra.condition.map(f32::to_bits) == exact.condition.map(f32::to_bits)
+                && g_extra.mods == exact.mods
+                && g_extra.owner == exact.owner
+                && g_extra.equipped == exact.equipped;
+            if matches {
+                let take = left.min(g_count);
+                out.push((g_extra, take));
+                left -= take;
+                if take == g_count {
+                    s.groups.remove(i);
+                    continue;
+                } else {
+                    s.groups[i].1 -= take;
+                }
+            }
+            i += 1;
+        }
         if s.groups.is_empty() {
             self.items.remove(&item);
         }
