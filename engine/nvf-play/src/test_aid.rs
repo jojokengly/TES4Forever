@@ -810,12 +810,22 @@ pub(crate) fn feed_real_input(
     }
 
     let mut keyboard_frame_done = false;
+    let mut saw_key_down = false;
     let mut actions = actions.into_iter();
     while let Some(action) = actions.next() {
-        if keyboard_frame_done && action.is_keyboard() {
+        // Defer subsequent keyboard actions after a frame-ending key action, AND defer
+        // TypeText after an unpaired KeyDown so e.g. `key-down:tilde` followed immediately
+        // by `type:cow` never drops text in the same frame while preserving held keys and
+        // modifier combos (`key-down:shift` + `key-down:a`).
+        if (keyboard_frame_done && action.is_keyboard())
+            || (saw_key_down && matches!(action, FeedAction::TypeText(_)))
+        {
             feed.deferred.push_back(action);
             feed.deferred.extend(actions.by_ref());
             break;
+        }
+        if matches!(action, FeedAction::KeyDown(_)) {
+            saw_key_down = true;
         }
         keyboard_frame_done |= action.ends_keyboard_frame();
         match action {
@@ -2311,6 +2321,58 @@ mod tests {
         assert!(enter_at.is_some_and(|e| e > typed_at), "Enter follows the text: {frames:?}");
         let closing = frames.iter().rposition(|f| f.iter().any(|k| k.0 == KeyCode::Backquote && k.1)).unwrap();
         assert!(closing > enter_at.unwrap(), "the closing key follows Enter: {frames:?}");
+    }
+
+    /// An unpaired `key-down:tilde` followed immediately by `type:cow` still defers the typed
+    /// text to the next frame while keeping held keys pressed, and modifier key-down combos
+    /// (`key-down:shift` + `key-down:a`) still share frame 0.
+    #[test]
+    fn unpaired_keydown_defers_type_text_while_preserving_modifier_combos() {
+        use bevy::input::keyboard::KeyboardInput;
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_unpaired_{}.txt", std::process::id()));
+        std::fs::write(&tmp, "key-down:tilde\ntype:cow\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        let mut cursor = bevy::ecs::message::MessageCursor::<KeyboardInput>::default();
+        app.update();
+        let f0: Vec<KeyCode> = cursor.read(app.world().resource::<Messages<KeyboardInput>>()).map(|e| e.key_code).collect();
+        assert_eq!(f0, vec![KeyCode::Backquote], "unpaired key-down arrives alone on frame 0");
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Backquote));
+        app.update();
+        let f1: String = cursor
+            .read(app.world().resource::<Messages<KeyboardInput>>())
+            .filter(|e| e.state.is_pressed())
+            .filter_map(|e| e.text.as_deref())
+            .collect();
+        assert_eq!(f1, "cow", "type:cow arrives on frame 1 after unpaired key-down");
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Backquote), "held key stays pressed without key-up");
+        let _ = std::fs::remove_file(&tmp);
+
+        // Modifier combo: two key-downs without TypeText still share frame 0.
+        let tmp2 = std::env::temp_dir().join(format!("nvf_keys_feed_combo_{}.txt", std::process::id()));
+        std::fs::write(&tmp2, "key-down:shift\nkey-down:a\n").unwrap();
+        let mut app2 = App::new();
+        app2.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp2.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        app2.world_mut().spawn((Window::default(), PrimaryWindow));
+        app2.update();
+        let keys2 = app2.world().resource::<ButtonInput<KeyCode>>();
+        assert!(keys2.pressed(KeyCode::ShiftLeft) && keys2.pressed(KeyCode::KeyA), "modifier key-down combo stays on frame 0");
+        let _ = std::fs::remove_file(&tmp2);
     }
 
     /// An unattended run leaves out the desktop's input: a key held down and a mouse button

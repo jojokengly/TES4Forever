@@ -474,6 +474,41 @@ pub fn race_edid_from_load_order(lo: &fnv_esm::LoadOrder<'_>, form_id: u32) -> S
         .unwrap_or_default()
 }
 
+/// Reads the winning non-deleted `NPC_` or `CREA` record's canonical `EDID` subrecord
+/// (`""` when absent, deleted, or unnamed). Never falls back to localized `FULL` text.
+pub fn actor_edid_from_load_order(lo: &fnv_esm::LoadOrder<'_>, form_id: u32) -> String {
+    let Some(def) = lo.index.get(&form_id).and_then(|defs| defs.last()) else {
+        return String::new();
+    };
+    let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+    if (&rec.header.sig != b"NPC_" && &rec.header.sig != b"CREA")
+        || rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0
+    {
+        return String::new();
+    }
+    let Ok(subs) = rec.subrecords() else {
+        return String::new();
+    };
+    subs.into_iter()
+        .find(|s| &s.sig == b"EDID")
+        .map(|s| {
+            let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+            String::from_utf8_lossy(&s.data[..end]).into_owned()
+        })
+        .unwrap_or_default()
+}
+
+/// Pure helper resolving `(dialogue_actor_form_id, dialogue_speaker_edid)` from winning records.
+pub(crate) fn dialogue_speaker_fields(
+    lo: &fnv_esm::LoadOrder<'_>,
+    actor_ref: Option<fnv_sim::FormId>,
+    actor_base: Option<fnv_sim::FormId>,
+) -> (String, String) {
+    let ref_hex = actor_ref.map_or_else(String::new, |id| format!("{:08X}", id.0));
+    let edid = actor_base.map_or_else(String::new, |b| actor_edid_from_load_order(lo, b.0));
+    (ref_hex, edid)
+}
+
 /// Emit Hook #6 (`block_event`) for shield/weapon block & attacker recoil verification.
 pub fn emit_block_event(
     blocked: bool,
@@ -577,13 +612,17 @@ fn observe_screen_and_options(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn observe_racemenu_and_audio(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     chargen: Option<bevy::prelude::Res<nvf_play::chargen::ChargenMenus>>,
     play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
+    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
+    script: Option<bevy::prelude::Res<nvf_play::script::ScriptState>>,
     voice: Option<bevy::prelude::Res<nvf_play::voice::VoiceState>>,
     lip: Option<bevy::prelude::Res<crate::oblivion_lip_sync::OblivionLipSyncState>>,
     mut last_race_key: bevy::prelude::Local<Option<(u32, bool)>>,
+    mut last_speaker: bevy::prelude::Local<Option<(u32, String)>>,
     mut audio_accum: bevy::prelude::Local<f32>,
 ) {
     // Hook #2: RaceMenu race/gender transitions.
@@ -619,6 +658,38 @@ fn observe_racemenu_and_audio(
             }
         }
     }
+    // Track active dialogue speaker identity from winning records (canonical FormID + EDID).
+    let active_speaker = script
+        .as_deref()
+        .and_then(|s| s.rt.as_ref())
+        .and_then(|rt| rt.game.dialogue_actor())
+        .map(|actor_ref| {
+            let base = sim.as_deref().and_then(|s| {
+                s.world
+                    .peek(actor_ref)
+                    .map(|r| r.base)
+                    .or_else(|| s.refs.get(actor_ref).map(|r| r.base))
+            });
+            let (ref_hex, edid) = play_world
+                .as_deref()
+                .map(|pw| dialogue_speaker_fields(pw.0.lo, Some(actor_ref), base))
+                .unwrap_or_else(|| (format!("{:08X}", actor_ref.0), String::new()));
+            (actor_ref.0, ref_hex, edid)
+        });
+    if let Some((ref_id, ref ref_hex, ref edid)) = active_speaker {
+        let key = (ref_id, edid.clone());
+        if *last_speaker != Some(key.clone()) {
+            *last_speaker = Some(key);
+            emit(
+                "dialogue_speaker",
+                serde_json::json!({
+                    "dialogue_actor_form_id": ref_hex,
+                    "dialogue_speaker_edid": edid,
+                }),
+            );
+        }
+    }
+
     // Hook #3: periodic audio_idle_summary (every 2s).
     *audio_accum += time.delta_secs();
     if *audio_accum >= 2.0 {
@@ -626,15 +697,17 @@ fn observe_racemenu_and_audio(
         let spoken_n = voice.as_deref().map_or(0, |v| v.spoken().count());
         let lip_n = lip.as_deref().map_or(0, |l| l.active_poses().count());
         let frac = if spoken_n > 0 { (lip_n as f32 / spoken_n as f32).clamp(0.0, 1.0) } else { 0.0 };
-        emit(
-            "audio_idle_summary",
-            serde_json::json!({
-                "spell_cast_sfx_triggers_per_sec": 0.0,
-                "looping_spell_voices_active": 0,
-                "spoken_lines_active": spoken_n,
-                "lip_sync_active_fraction": frac,
-            }),
-        );
+        let mut payload = serde_json::json!({
+            "spell_cast_sfx_triggers_per_sec": 0.0,
+            "looping_spell_voices_active": 0,
+            "spoken_lines_active": spoken_n,
+            "lip_sync_active_fraction": frac,
+        });
+        if let Some((_, ref ref_hex, ref edid)) = active_speaker {
+            payload["dialogue_actor_form_id"] = serde_json::json!(ref_hex);
+            payload["dialogue_speaker_edid"] = serde_json::json!(edid);
+        }
+        emit("audio_idle_summary", payload);
     }
 }
 
@@ -910,5 +983,68 @@ mod tests {
         assert_eq!(options_transition(true, false, true, false, true), None, "switching to another page is not a return to title");
         assert_eq!(options_transition(false, false, true, true, false), None);
         assert_eq!(options_transition(true, true, true, false, true), None);
+    }
+
+    #[test]
+    fn dialogue_speaker_edid_tracks_winning_npc_and_rejects_deleted() {
+        use fnv_esm::raw::Subrecord;
+        let make_npc = |name: &str, masters: &[&str], form_id: u32, flags: u32, edid: &str, full: &str| {
+            let mut hdr_subs = vec![Subrecord { sig: *b"HEDR", data: vec![0; 12], extended: false }];
+            for m in masters {
+                let mut d = m.as_bytes().to_vec();
+                d.push(0);
+                hdr_subs.push(Subrecord { sig: *b"MAST", data: d, extended: false });
+                hdr_subs.push(Subrecord { sig: *b"DATA", data: vec![0; 8], extended: false });
+            }
+            let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&hdr_payload);
+
+            let mut e = edid.as_bytes().to_vec();
+            e.push(0);
+            let mut f = full.as_bytes().to_vec();
+            f.push(0);
+            let payload = fnv_esm::raw::write_subrecords(&[
+                Subrecord { sig: *b"EDID", data: e, extended: false },
+                Subrecord { sig: *b"FULL", data: f, extended: false },
+            ]);
+            let mut rec = Vec::new();
+            rec.extend_from_slice(b"NPC_");
+            rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&flags.to_le_bytes());
+            rec.extend_from_slice(&form_id.to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&payload);
+
+            let grup_size = (20 + rec.len()) as u32;
+            bytes.extend_from_slice(b"GRUP");
+            bytes.extend_from_slice(&grup_size.to_le_bytes());
+            bytes.extend_from_slice(b"NPC_");
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&rec);
+            fnv_esm::Plugin::parse(&bytes, name.to_string()).expect("synthetic NPC_ plugin parses")
+        };
+
+        let base = make_npc("SynthNpcBase.esm", &[], 0x0000_2200, 0, "SynthSpeaker", "Innkeeper");
+        let trans = make_npc("SynthNpcTrans.esp", &["SynthNpcBase.esm"], 0x0000_2200, 0, "SynthSpeaker", "Aubergiste");
+        let del = make_npc("SynthNpcDel.esp", &["SynthNpcBase.esm"], 0x0000_2201, fnv_esm::raw::record_flags::DELETED, "DeletedSpeaker", "Gone");
+        let plugins = [base, trans, del];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
+        assert_eq!(
+            dialogue_speaker_fields(&lo, Some(fnv_sim::FormId(0x0000_5500)), Some(fnv_sim::FormId(0x0000_2200))),
+            ("00005500".to_string(), "SynthSpeaker".to_string())
+        );
+        assert_eq!(
+            dialogue_speaker_fields(&lo, Some(fnv_sim::FormId(0x0000_5501)), Some(fnv_sim::FormId(0x0000_2201))),
+            ("00005501".to_string(), String::new()),
+            "deleted winning NPC_ must not report a speaker EDID"
+        );
+        assert_eq!(dialogue_speaker_fields(&lo, None, None), (String::new(), String::new()));
     }
 }
