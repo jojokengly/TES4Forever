@@ -316,6 +316,9 @@ pub fn spell_purchase_visible_slice(
 #[derive(Clone, Debug)]
 pub struct SpellPurchaseLive {
     pub actor: FormId,
+    /// Opened from this actor's live dialogue: the card closes when that conversation ends.
+    /// A card opened standalone (capture/test aid) has no conversation to follow.
+    pub dialogue_owned: bool,
     pub merchant_name: String,
     pub selected: usize,
     pub scroll_offset: usize,
@@ -608,6 +611,37 @@ pub fn install(app: &mut App) {
         );
 }
 
+/// A spell-purchase card follows its conversation only when it was opened from one; the
+/// standalone card (capture aid) stays until the player exits it.
+pub(crate) fn spell_purchase_should_close(dialogue_owned: bool, speaker: Option<FormId>, actor: FormId) -> bool {
+    dialogue_owned && speaker != Some(actor)
+}
+
+/// Service cards (Skill Training, Spell Purchase) and NPC overlays float over the live 3D
+/// conversation scene; only standalone modal panels dim the world with the scrim.
+fn overlay_is_transparent(is_npc_overlay: bool, active: &ActiveOblivionSubmenu) -> bool {
+    is_npc_overlay || matches!(active, ActiveOblivionSubmenu::Training(_) | ActiveOblivionSubmenu::SpellPurchase(_))
+}
+
+/// Short, non-wrapping Skill Training text lines: `(skill, progress, cost, gold)`.
+pub(crate) fn training_lines(
+    skill: &str,
+    current: impl std::fmt::Display,
+    trainer_max: impl std::fmt::Display,
+    used: impl std::fmt::Display,
+    max_per_level: impl std::fmt::Display,
+    cost: impl std::fmt::Display,
+    gold: impl std::fmt::Display,
+) -> [String; 5] {
+    [
+        format!("Skill: {skill}"),
+        format!("Current: {current}  Trainer Max: {trainer_max}"),
+        format!("Sessions this level: {used} / {max_per_level}"),
+        format!("Cost: {cost}g"),
+        format!("Your Gold: {gold}g"),
+    ]
+}
+
 /// Synchronizes `PlayState::Menu` cursor capture with interactive Oblivion modal submenus (`B43`)
 /// and prevents duplicate `GuardArrest` overlays while native ESM `PlayState::Dialogue` is open (`B44`).
 #[allow(clippy::too_many_arguments)]
@@ -640,7 +674,7 @@ pub fn sync_submenu_play_state(
     }
     if let Some(ActiveOblivionSubmenu::SpellPurchase(sp)) = &overlay.active {
         let speaker = script.as_deref().and_then(|s| s.rt.as_ref()).and_then(|rt| rt.game.dialogue_actor());
-        if speaker != Some(sp.actor) {
+        if spell_purchase_should_close(sp.dialogue_owned, speaker, sp.actor) {
             overlay.close();
         }
     }
@@ -895,6 +929,8 @@ fn run_obl_ui_test_aid(
     mut options: Option<ResMut<crate::oblivion_options::OblivionOptionsState>>,
     mut page: Option<ResMut<nvf_play::pause::Page>>,
     mut open_container: MessageWriter<nvf_play::OpenContainer>,
+    mut cache: ResMut<OblivionMenuCache>,
+    play_world: Option<Res<nvf_play::PlayWorld>>,
 ) {
     if !aid.loaded {
         aid.loaded = true;
@@ -920,6 +956,8 @@ fn run_obl_ui_test_aid(
         return;
     }
     let Some(now) = time.world_secs() else { return };
+    // Loading tips come from the loaded `LSCR` records.
+    cache.ensure_loaded(play_world.as_deref());
     let g = script.as_deref().and_then(|s| s.rt.as_ref()).map(|rt| &rt.game);
     let active_dlg_actor = dialogue.as_deref().and_then(|d| {
         let v = d.view.as_ref()?;
@@ -1045,7 +1083,7 @@ fn run_obl_ui_test_aid(
             }
             "loading" => {
                 open_sub.write(OpenOblivionSubmenu::Loading(LoadingScreenView {
-                    tip_text: "The Magic Schools allow you to learn better spells as you become Apprentice, Journeyman, Expert, and Master in them.".to_string(),
+                    tip_text: cache.loading_tip_for(Some("textures\\menus\\loading\\load_forest_priory.dds"), 0),
                     progress: 0.62,
                     art_path: Some("textures\\menus\\loading\\load_forest_priory.dds".to_string()),
                 }));
@@ -1137,8 +1175,9 @@ fn run_obl_ui_test_aid(
                     warn!("test aid NVF_PLAY_TEST_OBL_UI: no CONT reference found in current cell");
                 }
             }
-            // Handled by the desktop test aid in test_aid.rs.
+            // Opened by another system's aid or by the desktop aid in `oblivion_test_aid.rs`.
             "race_only" | "birthsign" | "class" | "sewer_review" | "long_toast" => {}
+            other if crate::oblivion_test_aid::delegated_aid_screen(other) => {}
             other => {
                 warn!("test aid NVF_PLAY_TEST_OBL_UI: unknown screen '{other}'");
             }
@@ -1828,6 +1867,8 @@ pub(crate) fn open_submenus(
             cache.ensure_loaded(play_world.as_deref());
             ActiveOblivionSubmenu::SpellPurchase(SpellPurchaseLive {
                 actor,
+                dialogue_owned: g.and_then(|g| g.dialogue_actor()) == Some(actor)
+                    || play_state.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Dialogue),
                 merchant_name: name,
                 selected: 0,
                 scroll_offset: 0,
@@ -3952,7 +3993,7 @@ fn draw_submenu_overlay(
                 row_gap: Val::Px(8.0),
                 ..default()
             },
-            BackgroundColor(if is_npc_overlay {
+            BackgroundColor(if overlay_is_transparent(is_npc_overlay, active) {
                 Color::NONE
             } else {
                 BACKDROP_SCRIM
@@ -4079,22 +4120,18 @@ fn draw_submenu_overlay(
                                 ..default()
                             })
                             .with_children(|meta| {
-                                meta.spawn(body_text(
-                                    format!(
-                                        "Skill: {} (Current: {cur_skill} / Trainer Max: {})",
-                                        tr.skill.name(),
-                                        tr.trainer_max
-                                    ),
-                                    15.5,
-                                    INK_DARK,
-                                ));
-                                meta.spawn(body_text(
-                                    format!(
-                                        "Sessions this level: {used} / {MAX_TRAINING_PER_LEVEL}"
-                                    ),
-                                    14.0,
-                                    INK_MUTED,
-                                ));
+                                let lines = training_lines(
+                                    tr.skill.name(),
+                                    cur_skill,
+                                    tr.trainer_max,
+                                    used,
+                                    MAX_TRAINING_PER_LEVEL,
+                                    cost,
+                                    player_gold,
+                                );
+                                meta.spawn(body_text(lines[0].clone(), 16.0, INK_DARK));
+                                meta.spawn(body_text(lines[1].clone(), 14.5, INK_DARK));
+                                meta.spawn(body_text(lines[2].clone(), 14.0, INK_MUTED));
                             });
                         });
                         body.spawn(Node {
@@ -4102,6 +4139,8 @@ fn draw_submenu_overlay(
                             flex_direction: FlexDirection::Row,
                             align_items: AlignItems::Center,
                             justify_content: JustifyContent::SpaceBetween,
+                            column_gap: Val::Px(12.0),
+                            flex_wrap: FlexWrap::Wrap,
                             padding: UiRect::axes(Val::Px(6.0), Val::Px(4.0)),
                             flex_shrink: 0.0,
                             ..default()
@@ -4124,7 +4163,7 @@ fn draw_submenu_overlay(
                                         Color::WHITE,
                                     );
                                     c.spawn(body_text(
-                                        format!("Cost: {cost}g (10 x Effective Skill)"),
+                                        format!("Cost: {cost}g"),
                                         14.0,
                                         MAGICKA_BLUE,
                                     ));
@@ -5074,4 +5113,54 @@ pub(crate) fn arrest_dialogue_for_test(guard: FormId, bounty: i32) -> OblivionSu
     });
     app.update();
     app.world_mut().remove_resource::<OblivionSubmenuOverlay>().unwrap()
+}
+
+#[cfg(test)]
+mod lane_b1_ui_tests {
+    use super::*;
+
+    #[test]
+    fn standalone_spell_purchase_card_is_not_closed_for_lack_of_a_conversation() {
+        let actor = FormId(0x10);
+        // Opened by the capture aid: no dialogue, no auto-close.
+        assert!(!spell_purchase_should_close(false, None, actor));
+        // Opened from a conversation: closes once that speaker is gone or changed.
+        assert!(spell_purchase_should_close(true, None, actor));
+        assert!(spell_purchase_should_close(true, Some(FormId(0x11)), actor));
+        assert!(!spell_purchase_should_close(true, Some(actor), actor));
+    }
+
+    #[test]
+    fn service_cards_float_over_the_scene_without_a_scrim() {
+        let training = ActiveOblivionSubmenu::Training(TrainingLive {
+            actor: FormId(1),
+            trainer_name: String::new(),
+            skill: OblivionSkill::Blade,
+            trainer_max: 40,
+            offers_training: true,
+            status: None,
+        });
+        assert!(overlay_is_transparent(false, &training));
+        let spells = ActiveOblivionSubmenu::SpellPurchase(SpellPurchaseLive {
+            actor: FormId(1),
+            dialogue_owned: false,
+            merchant_name: String::new(),
+            selected: 0,
+            scroll_offset: 0,
+            status: None,
+        });
+        assert!(overlay_is_transparent(false, &spells));
+        let loading = ActiveOblivionSubmenu::Loading(LoadingScreenView::default());
+        assert!(!overlay_is_transparent(false, &loading));
+        assert!(overlay_is_transparent(true, &loading));
+    }
+
+    #[test]
+    fn training_text_is_split_into_short_lines() {
+        let l = training_lines("Blade", 25, 70, 1, 5, 250, 900);
+        assert_eq!(l[0], "Skill: Blade");
+        assert_eq!(l[1], "Current: 25  Trainer Max: 70");
+        assert_eq!(l[3], "Cost: 250g");
+        assert!(l.iter().all(|s| s.chars().count() < 40), "{l:?}");
+    }
 }

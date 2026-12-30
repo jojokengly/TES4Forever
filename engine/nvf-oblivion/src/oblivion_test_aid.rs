@@ -32,6 +32,34 @@ fn loading_art(key: &str) -> Option<String> {
         .then(|| format!(r"textures\menus\loading\{file}.dds"))
 }
 
+/// Loading view whose tip is the winning loaded `LSCR` text for `art` (generic: matched by the
+/// record's `ICON`, else a stable pick over the loaded tips; empty when the load order has none).
+fn loading_view(
+    world: &mut World,
+    art: Option<String>,
+    progress: f32,
+) -> crate::oblivion_menu::submenus::LoadingScreenView {
+    use crate::oblivion_menu::OblivionMenuCache;
+    if world.contains_resource::<OblivionMenuCache>() {
+        world.resource_scope(|world, mut cache: Mut<OblivionMenuCache>| {
+            cache.ensure_loaded(world.get_resource::<nvf_play::PlayWorld>());
+        });
+    }
+    let tip_text = world
+        .get_resource::<OblivionMenuCache>()
+        .map(|c| c.loading_tip_for(art.as_deref(), 0))
+        .unwrap_or_default();
+    crate::oblivion_menu::submenus::LoadingScreenView { tip_text, progress, art_path: art }
+}
+
+/// Aid screens that `NVF_PLAY_TEST_OBL_UI` names but that another system owns, so the
+/// live-submenu aid must not report them as unknown (`levelup` is opened by
+/// `nvf_play::levelup`; `spell_buy`/`training` and the chargen/loading keys by the desktop aid).
+pub(crate) fn delegated_aid_screen(key: &str) -> bool {
+    matches!(key, "levelup" | "spell_buy" | "training" | "active_effects" | "race_only" | "main_menu")
+        || shared_selector(key)
+}
+
 pub(crate) fn shared_selector(key: &str) -> bool {
     matches!(key, "close" | "local_map" | "map_local" | "class_custom" | "class_spec"
         | "class_attributes" | "class_skills" | "knights") || loading_art(key).is_some()
@@ -42,6 +70,14 @@ fn capture_art_paths() {
     assert_eq!(loading_art("loading:036"), loading_art("loading:textures/menus/loading/load_anvil_street.dds"));
     assert!(loading_art("loading:../unknown").is_none());
     assert!(shared_selector("map_local"));
+}
+
+#[test]
+fn delegated_aid_screens_include_levelup_and_spell_buy_but_not_garbage() {
+    for k in ["levelup", "spell_buy", "training", "loading:036", "class_spec"] {
+        assert!(delegated_aid_screen(k), "{k}");
+    }
+    assert!(!delegated_aid_screen("nonsense"));
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -236,7 +272,7 @@ pub(crate) fn dispatch_capture(world: &mut World, step: Capture) {
                     actor: None,
                     name: "Repair".into(),
                 },
-                "loading" => Open::Loading(default()),
+                "loading" => Open::Loading(loading_view(world, None, 0.62)),
                 "wait" => {
                     world.write_message(nvf_play::wait::OpenWait {
                         sleep: Some(false),
@@ -295,9 +331,7 @@ pub(crate) fn dispatch_capture(world: &mut World, step: Capture) {
                     date_label: String::new(),
                     icon_path: Some(r"textures\menus\icons\ndquest\iconndivines.dds".into()),
                 }),
-                key if loading_art(key).is_some() => Open::Loading(crate::oblivion_menu::submenus::LoadingScreenView {
-                    art_path: loading_art(key), progress: 0.62, ..default()
-                }),
+                key if loading_art(key).is_some() => Open::Loading(loading_view(world, loading_art(key), 0.62)),
                 _ => {
                     warn!("unknown OBL_UI screen {screen}");
                     return;
@@ -380,37 +414,33 @@ fn run_obl_desktop_ui_aid(
     if aid.pending.iter().any(|(at, key)| *at <= now && matches!(key.as_str(), "spell_buy" | "alchemy")) {
         cache.ensure_loaded(play.as_deref());
     }
-    let fallback_actor = |script: Option<&nvf_play::script::ScriptState>, training: bool, sim: Option<&SimState>| -> (FormId, String) {
-        let selected = script.and_then(|s| s.rt.as_ref()).and_then(|rt| {
+    // Generic service-NPC lookup over the loaded plugins' enabled placed `NPC_` actors: a
+    // trainer is one whose winning services mask carries `TRAINING`; a spell merchant is one
+    // that sells spells present in the loaded `SPEL` set (preferring the `SPELLS` service
+    // flag). No FormID, name or cell is named; `None` means the load order has no such NPC.
+    let fallback_actor = |script: Option<&nvf_play::script::ScriptState>, training: bool, sim: Option<&SimState>| -> Option<(FormId, String)> {
+        let (_, _, id, name) = script.and_then(|s| s.rt.as_ref()).and_then(|rt| {
             let g = &rt.game;
             g.data.actors.iter().filter_map(|(&base, def)| {
                 let actor = g.world.placed.first_of_base(base)?;
                 if def.sig != *b"NPC_" || !g.world.is_enabled(actor).unwrap_or(false) {
                     return None;
                 }
-                let score = if training {
-                    usize::from(g.services(actor) & fnv_game::services::TRAINING != 0)
+                let services = g.services(actor);
+                let spell_count = def.spells.iter().filter(|sid| cache.magic.spells.contains_key(sid)).count();
+                let (flagged, score) = if training {
+                    (services & fnv_game::services::TRAINING != 0, 1usize)
                 } else {
-                    def.spells.iter().filter(|sid| cache.magic.spells.contains_key(sid)).count()
+                    (services & fnv_game::services::TES4_SPELLS != 0, spell_count)
                 };
-                if score == 0 {
+                if score == 0 || (training && !flagged) {
                     return None;
                 }
-                // [design] Prefer placed spell merchants from the installed TES4 index.
-                let vendor = matches!(actor.0, 0x1fbac | 0x1d214 | 0x234dc | 0x293e8 | 0x2cb2e | 0x314e5);
                 let name = sim?.ref_name(Some(g), actor.0)?.into_owned();
-                (!name.is_empty()).then_some((vendor, score, actor.0, name))
+                (!name.is_empty()).then_some((flagged, score, actor.0, name))
             }).max()
-        });
-        if let Some((_, _, id, name)) = selected {
-            return (FormId(id), name);
-        }
-        let vid = FormId(0x0001_D15B);
-        let name = sim
-            .and_then(|s| s.name(vid).map(|n| n.into_owned()))
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "Velus Hosidius".to_string());
-        (vid, name)
+        })?;
+        Some((FormId(id), name))
     };
     for (secs, screen) in aid.pending.clone() {
         if now < secs {
@@ -443,7 +473,10 @@ fn run_obl_desktop_ui_aid(
                 }
             }
             "spell_buy" => {
-                let (actor, name) = fallback_actor(script.as_deref(), screen == "training", sim.as_deref());
+                let Some((actor, name)) = fallback_actor(script.as_deref(), false, sim.as_deref()) else {
+                    warn!("test aid NVF_PLAY_TEST_OBL_UI: no enabled spell-selling NPC in the loaded plugins");
+                    continue;
+                };
                 open_sub.write(
                     crate::oblivion_menu::live_submenus::OpenOblivionSubmenu::SpellPurchase {
                         actor,
@@ -452,7 +485,10 @@ fn run_obl_desktop_ui_aid(
                 );
             }
             "training" => {
-                let (actor, name) = fallback_actor(script.as_deref(), screen == "training", sim.as_deref());
+                let Some((actor, name)) = fallback_actor(script.as_deref(), true, sim.as_deref()) else {
+                    warn!("test aid NVF_PLAY_TEST_OBL_UI: no enabled trainer NPC in the loaded plugins");
+                    continue;
+                };
                 open_sub.write(
                     crate::oblivion_menu::live_submenus::OpenOblivionSubmenu::Training {
                         actor,

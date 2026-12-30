@@ -2387,21 +2387,10 @@ fn spawn_persuasion_wheel_inner(
                         ZIndex(5),
                         super::live_submenus::SubmenuAction::PersuadeWedge(action),
                         Pickable::default(),
-                    ))
-                    .with_children(|seg| {
-                        seg.spawn((
-                            outlined_text(
-                                PersuasionWheelView::action_label(action),
-                                15.0,
-                                if is_used {
-                                    Color::srgba(0.75, 0.75, 0.72, 0.55)
-                                } else {
-                                    Color::srgba(0.99, 0.97, 0.90, 0.96)
-                                },
-                            ),
-                            Pickable::IGNORE,
-                        ));
-                    });
+                    ));
+                // The action names are already printed on the `PERS_FRAME` rim; a second
+                // label here would draw every name twice (`ref_20.jpg`).
+                let _ = is_used;
             }
 
             // Ornate compass brass frame drawn OVER the 4 wedges so the diagonal crossbars
@@ -6096,6 +6085,28 @@ pub fn chargen_illustration_node(birthsign: bool) -> Node {
     }
 }
 
+/// Explanatory text under the highlighted Specialization / Major Skill row, read from the
+/// loaded `SKIL` records (see `record_text`). Nothing is drawn when the load order has none.
+fn spawn_class_page_description(
+    detail: &mut ChildSpawnerCommands,
+    kit: &OblivionUiKit,
+    page: usize,
+    row_label: &str,
+) {
+    let text = super::record_text::class_page_description(page, row_label);
+    if text.trim().is_empty() {
+        return;
+    }
+    super::style::spawn_bitmap_multiline(
+        detail,
+        kit.body_face.as_ref().or(kit.subhead_face.as_ref()),
+        &text,
+        18.0,
+        Some(430.0),
+        INK_BODY,
+    );
+}
+
 fn spawn_chargen_inner(
     p: &mut ChildSpawnerCommands,
     kit: &OblivionUiKit,
@@ -6175,6 +6186,7 @@ fn spawn_chargen_inner(
                         });
                     }
                     spawn_title(detail, kit, current, 21.0, INK_DARK);
+                    spawn_class_page_description(detail, kit, draft.page, current);
                     if draft.page != 0 {
                         detail.spawn(body_text(format!("Space to select or remove ({})", selected.len()), 16.0, INK_BODY));
                     }
@@ -6278,6 +6290,12 @@ fn spawn_chargen_inner(
                         detail.spawn(chargen_illustration_node(false)).with_children(|frame| {
                             bg(frame, art_path);
                         });
+                    }
+                    if let Some(&label) = preview_draft.options().get(preview_draft.cursor) {
+                        if page != "class_custom" && page != "class_attributes" {
+                            spawn_title(detail, kit, label, 21.0, INK_DARK);
+                            spawn_class_page_description(detail, kit, preview_draft.page, label);
+                        }
                     }
                 });
             });

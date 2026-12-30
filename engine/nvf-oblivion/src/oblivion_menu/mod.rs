@@ -24,6 +24,7 @@ mod list_scroll;
 mod list_window;
 mod exchange;
 mod map_context;
+pub mod record_text;
 mod retained;
 pub mod magic;
 pub mod remastered;
@@ -223,9 +224,16 @@ pub struct OblivionMenuCache {
     catalog: Option<&'static fnv_esm::LoadOrder<'static>>,
     pub rpg: OblivionRpgData,
     pub magic: OblivionMagicData,
+    /// Winning `LSCR` tips (`DESC`) and art (`ICON`) from the loaded plugins.
+    pub loading_tips: Vec<record_text::LoadingTip>,
 }
 
 impl OblivionMenuCache {
+    /// Tip text for a loading illustration from the loaded `LSCR` records (empty when none).
+    pub fn loading_tip_for(&self, art_path: Option<&str>, seed: u32) -> String {
+        record_text::loading_tip_text(&self.loading_tips, art_path, seed)
+    }
+
     pub fn ensure_loaded(&mut self, play: Option<&nvf_play::PlayWorld>) {
         if self.loaded {
             return;
@@ -236,6 +244,8 @@ impl OblivionMenuCache {
         if let Ok(rpg) = OblivionRpgData::load_from_load_order(pw.0.lo, pw.0.schema) {
             self.rpg = rpg;
         }
+        record_text::publish_skill_text(&self.rpg);
+        self.loading_tips = record_text::read_loading_tips(pw.0.lo);
         if let Ok(magic) = OblivionMagicData::load_from_load_order(pw.0.lo) {
             self.magic = magic;
         }
@@ -261,6 +271,16 @@ pub fn install(app: &mut App) {
     live_submenus::install(app);
     list_window::install(app);
     app.add_systems(PostUpdate, exchange::refresh.before(style::draw_serif_labels).run_if(is_oblivion));
+    // Chargen pages (custom class) read loaded SKIL text before any journal open.
+    app.add_systems(
+        Update,
+        (|mut cache: ResMut<OblivionMenuCache>, play: Option<Res<nvf_play::PlayWorld>>| {
+            cache.ensure_loaded(play.as_deref());
+        })
+        .run_if(is_oblivion)
+        .run_if(|c: Res<OblivionMenuCache>| !c.loaded)
+        .in_set(nvf_play::PlaySet::Ui),
+    );
     app.init_resource::<OblivionMenuState>()
         .init_resource::<OblivionMenuCache>()
         .init_resource::<OblivionUiKit>()
