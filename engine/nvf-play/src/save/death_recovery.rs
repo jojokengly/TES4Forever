@@ -489,13 +489,13 @@ mod tests {
         let app = app(Some(dir.0.clone()), Some(1.0));
         let plugins = crate::save::plugin_list(&app.world().resource::<PlayWorld>().0);
         let mut living_body = body(&app);
-        living_body.game_kind = Some(SaveGameKind::Oblivion);
+        living_body.game_kind = SaveGameKind::Oblivion;
 
         let write_obl = |name: &str, saved_unix: u64, b: &SaveBody| -> PathBuf {
             let path = dir.0.join(format!("{name}.nvfsave"));
             let mut header = SaveHeader::new(SaveKind::Manual);
             header.saved_unix = saved_unix;
-            header.game_kind = Some(SaveGameKind::Oblivion);
+            header.game_kind = SaveGameKind::Oblivion;
             header.plugins = plugins.clone();
             fnv_save::write(&path, &header, &[], &fnv_game::snapshot_serde::save_body_to_vec(b).unwrap(), false).unwrap();
             path
@@ -510,7 +510,7 @@ mod tests {
         // Newer: corrupt Oblivion .nvfsave (t=30)
         let mut corrupt_hdr = SaveHeader::new(SaveKind::Quick);
         corrupt_hdr.saved_unix = 30;
-        corrupt_hdr.game_kind = Some(SaveGameKind::Oblivion);
+        corrupt_hdr.game_kind = SaveGameKind::Oblivion;
         fnv_save::write(&dir.0.join("slot_corrupt.nvfsave"), &corrupt_hdr, &[], b"corrupt", false).unwrap();
         // Newest: classic .ess lacking confirmed living health / corrupt body (t=40)
         std::fs::write(dir.0.join("slot_bad_ess.ess"), b"TES4SAVEGAME\x00\x00").unwrap();
