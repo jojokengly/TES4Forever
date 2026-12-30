@@ -903,7 +903,7 @@ mod levelup_hook {
     use bevy::image::CompressedImageFormatSupport;
     use bevy::prelude::*;
     use nvf_assets::GameData;
-    use nvf_play::levelup::{LevelUpMenu, LevelUpRoot, OblivionLevelUpBtn, OblivionLevelUpState};
+    use nvf_play::levelup::{LevelUpMenu, LevelUpRoot, OblivionLevelUpState};
     use nvf_play::script::ScriptState;
 
 /// Oblivion-mode BSA Level-Up parchment drawer (leaves FNV `draw_menu` untouched).
