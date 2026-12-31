@@ -742,7 +742,12 @@ fn commit_race(
     menu.commit(g)
 }
 
-fn after_capture(world: &mut World, request: &ProofRequest, cursor: usize) -> StepStage {
+fn after_capture(
+    world: &mut World,
+    request: &ProofRequest,
+    cursor: usize,
+    interventions: &mut Vec<String>,
+) -> StepStage {
     use nvf_play::chargen::{ChargenMenus, OpenMenu};
     let step = &request.steps[cursor];
     if step.id.starts_with("opt_") {
@@ -752,7 +757,7 @@ fn after_capture(world: &mut World, request: &ProofRequest, cursor: usize) -> St
         combat::dismiss_summons(world);
     }
     if step.id == "arrest" {
-        stabilize_player_after_combat(world);
+        maybe_diagnostic_repair(world, interventions, &step.id, "post_arrest");
     }
     if request.phase != "story"
         || step.id != "mq01_race"
@@ -796,6 +801,24 @@ fn stamp_probe_interventions(interventions: &[String], fields: &mut Map<String, 
         fields.insert("probe_repaired".into(), json!(true));
         fields.insert("probe_interventions".into(), json!(interventions));
     }
+}
+
+/// Single guarded entry point for every diagnostic-only gameplay repair. Never runs in
+/// default zero-bypass mode; when explicitly opted in via `NVF_PROBE_DIAGNOSTIC_REPAIR=1`,
+/// records the intervention on `ProbeRunner` so all subsequent receipts are marked
+/// `probe_repaired: true`.
+fn maybe_diagnostic_repair(
+    world: &mut World,
+    interventions: &mut Vec<String>,
+    step_id: &str,
+    reason: &str,
+) -> bool {
+    if !diagnostic_repair_enabled() {
+        return false;
+    }
+    interventions.push(format!("{step_id}:{reason}"));
+    stabilize_player_after_combat(world);
+    true
 }
 
 /// Clears residual guard combat/bounty/aggro and revives/restores player health ONLY
@@ -1198,13 +1221,13 @@ fn step_probe_world(world: &mut World) {
                 .items
                 .sample_condition(world, &mut runner.step_fields);
             runner.interaction = Default::default();
-            if diagnostic_repair_enabled()
-                && matches!(step_id.as_str(), "local" | "world" | "journal" | "save")
-            {
-                runner
-                    .interventions
-                    .push(format!("{step_id}:stabilize_player_after_combat"));
-                stabilize_player_after_combat(world);
+            if matches!(step_id.as_str(), "local" | "world" | "journal" | "save") {
+                maybe_diagnostic_repair(
+                    world,
+                    &mut runner.interventions,
+                    &step_id,
+                    "stabilize_player_after_combat",
+                );
             }
             if step_id.starts_with("hotkey")
                 || matches!(
@@ -1302,11 +1325,13 @@ fn step_probe_world(world: &mut World) {
                     if runner.ticks % 10 == 1 {
                         info!("functional probe: waiting to save t141 ({why})");
                     }
-                    if why.contains("dead") && diagnostic_repair_enabled() {
-                        runner
-                            .interventions
-                            .push(format!("{step_id}:revive_blocked_save"));
-                        stabilize_player_after_combat(world);
+                    if why.contains("dead") {
+                        maybe_diagnostic_repair(
+                            world,
+                            &mut runner.interventions,
+                            &step_id,
+                            "revive_blocked_save",
+                        );
                     }
                     close_all_menus(world);
                 } else if ready {
@@ -1615,14 +1640,24 @@ fn step_probe_world(world: &mut World) {
                     &runner.step_fields,
                 );
                 info!("{line}");
-                runner.stage = after_capture(world, &runner.request, runner.cursor);
+                runner.stage = after_capture(
+                    world,
+                    &runner.request,
+                    runner.cursor,
+                    &mut runner.interventions,
+                );
                 runner.cursor += 1;
             } else if runner.screenshot_wait_frames >= 240 {
                 warn!(
                     "oblivion_functional_probe: screenshot timeout for step '{}'",
                     step_id
                 );
-                runner.stage = after_capture(world, &runner.request, runner.cursor);
+                runner.stage = after_capture(
+                    world,
+                    &runner.request,
+                    runner.cursor,
+                    &mut runner.interventions,
+                );
                 runner.cursor += 1;
             }
         }
@@ -1808,6 +1843,71 @@ mod tests {
             fields.get("probe_interventions"),
             Some(&json!(["save:revive_blocked_save"]))
         );
+    }
+
+    #[test]
+    fn default_mode_arrest_after_capture_and_timeout_leave_hostility_bounty_and_health_untouched() {
+        assert!(!diagnostic_repair_enabled());
+        let guard = FormId(0x0001_C346);
+        let req = ProofRequest {
+            version: 1,
+            run: "r".into(),
+            phase: "story".into(),
+            steps: vec![ProofStep {
+                id: "arrest".into(),
+                action: String::new(),
+                after: None,
+            }],
+        };
+
+        for simulate_timeout in [false, true] {
+            let mut world = World::new();
+            let mut ai = crate::ai::OblivionAiSystemState::default();
+            ai.player_bounty = 1000;
+            ai.pending_guard_arrests.push(guard);
+            ai.resisting_guards.insert(guard);
+            ai.guard_arrest_global_cooldown = 12.0;
+            ai.npcs.insert(
+                guard,
+                crate::ai::OblivionNpcAiState {
+                    form_id: guard,
+                    is_guard: true,
+                    combat_target_player: true,
+                    provoked: true,
+                    combat_route_active: true,
+                    guard_arrest_cooldown: 8.0,
+                    ..Default::default()
+                },
+            );
+            world.insert_resource(ai);
+
+            let mut runner = ProbeRunner::new(req.clone());
+            runner.stage = StepStage::AwaitScreenshot;
+            if simulate_timeout {
+                runner.screenshot_wait_frames = 240;
+            } else if let Ok(mut slot) = runner.pending_receipt.lock() {
+                *slot = Some(CapturedPngReceipt {
+                    step_id: "arrest".into(),
+                    file_name: "arrest.png".into(),
+                    sha256: "0".repeat(64),
+                });
+            }
+            world.insert_resource(runner);
+
+            step_probe_world(&mut world);
+
+            let ai = world.resource::<crate::ai::OblivionAiSystemState>();
+            assert_eq!(ai.player_bounty, 1000, "default-mode arrest must not clear bounty");
+            assert_eq!(ai.pending_guard_arrests, vec![guard]);
+            assert!(ai.resisting_guards.contains(&guard));
+            assert_eq!(ai.guard_arrest_global_cooldown, 12.0);
+            let npc = &ai.npcs[&guard];
+            assert!(npc.combat_target_player, "default-mode arrest must not clear guard hostility");
+            assert!(npc.provoked);
+            assert!(npc.combat_route_active);
+            assert_eq!(npc.guard_arrest_cooldown, 8.0);
+            assert!(world.resource::<ProbeRunner>().interventions.is_empty());
+        }
     }
 }
 

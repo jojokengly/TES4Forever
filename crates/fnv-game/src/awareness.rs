@@ -263,13 +263,25 @@ impl Default for Timers {
 }
 
 impl Timers {
+    /// Canonical finite non-negative lost-detection timer policy shared by
+    /// `awareness` and TES4 AI consumers: explicit `0.0` and all finite positive
+    /// overrides are honored verbatim; only non-finite or negative values fall
+    /// back to `Timers::default().lost` (`15.0`).
+    pub fn sanitize_lost(raw: f64) -> f64 {
+        if raw.is_finite() && raw >= 0.0 {
+            raw
+        } else {
+            Self::default().lost
+        }
+    }
+
     /// [design, #2010] Defaults overridden by the load order's game settings.
     pub fn read(g: &Game) -> Timers {
         let d = Timers::default();
         let s = |name: &str, v: f64| crate::combat::setting(g, name, v);
         let idle_bark = (s("fCombatDetectionDialogueIdleMinElapsedTime", d.idle_bark.0), s("fCombatDetectionDialogueIdleMaxElapsedTime", d.idle_bark.1));
         Timers {
-            lost: s("fCombatDetectionLostTime", d.lost),
+            lost: Self::sanitize_lost(s("fCombatDetectionLostTime", d.lost)),
             forget_target: s("fCombatTargetLostRemoveTime", d.forget_target),
             search_hidden_remove: s("fCombatSearchTargetHiddenRemoveTime", d.search_hidden_remove),
             search_hidden_max: s("fCombatSearchTargetHiddenMaxTime", d.search_hidden_max),
@@ -4267,6 +4279,18 @@ mod tests {
         let with_fields = Alarm { quick_drop: true, hidden_since: Some(6.5), ..old };
         let round: Alarm = serde_json::from_str(&serde_json::to_string(&with_fields).unwrap()).unwrap();
         assert_eq!(round, with_fields);
+    }
+
+    #[test]
+    fn timers_sanitize_lost_preserves_zero_and_rejects_invalid_values() {
+        let default_lost = Timers::default().lost;
+        assert_eq!(Timers::sanitize_lost(0.0), 0.0);
+        assert_eq!(Timers::sanitize_lost(0.25), 0.25);
+        assert_eq!(Timers::sanitize_lost(240.0), 240.0);
+        assert_eq!(Timers::sanitize_lost(-1.0), default_lost);
+        assert_eq!(Timers::sanitize_lost(f64::NAN), default_lost);
+        assert_eq!(Timers::sanitize_lost(f64::INFINITY), default_lost);
+        assert_eq!(Timers::sanitize_lost(f64::NEG_INFINITY), default_lost);
     }
 }
 

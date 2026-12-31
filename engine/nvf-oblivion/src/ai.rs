@@ -983,8 +983,9 @@ pub struct OblivionAiSystemState {
     /// Actors whose latest `Game::detection` measurement against `PLAYER_REF` is
     /// `Band::Detected` (rebuilt every tick in `sync_actor_packages`).
     pub detection_player_detected: BTreeSet<FormId>,
-    /// Lost-sight decay duration in seconds (synced from GMST `fCombatDetectionLostTime`).
-    pub combat_detection_lost_secs: f32,
+    /// Lost-sight decay duration in seconds (synced from GMST `fCombatDetectionLostTime`;
+    /// `None` distinguishes an unset value from an explicit `Some(0.0)` override).
+    pub combat_detection_lost_secs: Option<f32>,
     /// Fair-share round-robin cursor for exterior `RuntimeNavMesh` portal & route budgeting.
     pub runtime_nav_rr_cursor: usize,
     /// Fallback frame counter for single-scope navmesh bake budgeting when Bevy `FrameCount`
@@ -8886,14 +8887,13 @@ fn step_route_with_final_arrival(
 }
 
 
-/// Resolves `fCombatDetectionLostTime` without clamping valid positive overrides,
-/// matching `fnv_game::awareness::Timers::read` and falling back to the shared
-/// default (`15.0` s) only when unset or non-positive.
-pub(crate) fn resolve_combat_detection_lost_secs(raw_secs: f32) -> f32 {
-    if raw_secs.is_finite() && raw_secs > 0.0 {
-        raw_secs
-    } else {
-        fnv_game::awareness::Timers::default().lost as f32
+/// Resolves `fCombatDetectionLostTime` through shared `fnv_game::awareness::Timers::sanitize_lost`
+/// so explicit `Some(0.0)` and all finite positive overrides match `awareness` verbatim while
+/// `None` and negative/non-finite inputs fall back to `Timers::default().lost` (`15.0` s).
+pub(crate) fn resolve_combat_detection_lost_secs(configured: Option<f32>) -> f32 {
+    match configured {
+        Some(v) => fnv_game::awareness::Timers::sanitize_lost(f64::from(v)) as f32,
+        None => fnv_game::awareness::Timers::default().lost as f32,
     }
 }
 
@@ -9301,17 +9301,20 @@ fn step_scripted_ai_with_planner(
             }
             if acquired_or_engaged && !lost_sight_expired {
                 npc.combat_target_player = true;
-                let chase_target_pos = if sees_player {
-                    state.player_pos
+                // One visibility-aware target decision for pursuit, facing, and attack initiation:
+                // undetected actors never read live `state.player_pos`, even when `last_known_player_pos`
+                // is absent.
+                let target_pos: Option<[f32; 3]> = if sees_player {
+                    Some(state.player_pos)
                 } else {
-                    npc.last_known_player_pos.unwrap_or(state.player_pos)
+                    npc.last_known_player_pos
                 };
                 // ActorFire / npc_combat owns ranged projectile release. Never independently
                 // wind up a melee strike or trigger vertical drops for ranged combatants.
                 let shot = state.loaded_bows.get(&id);
                 if let Some(&clear) = shot {
                     clear_melee_windup(npc);
-                    if clear && p_dist_sq <= crate::oblivion_actor_fire::TES4_BOW_RANGE.powi(2) {
+                    if sees_player && clear && p_dist_sq <= crate::oblivion_actor_fire::TES4_BOW_RANGE.powi(2) {
                         npc.path_waypoints.clear();
                         npc.waypoint_idx = 0;
                         npc.planned_drops.clear();
@@ -9325,15 +9328,20 @@ fn step_scripted_ai_with_planner(
                 } else if state.ranged_combatants.contains(&id) {
                     clear_melee_windup(npc);
                     clear_grounded_combat_route(npc);
-                    if p_horiz > 0.01 {
-                        npc.heading = step_heading(npc.heading, npc.has_heading, pdx.atan2(pdy), dt);
-                        npc.has_heading = true;
+                    if let Some(look_at) = target_pos {
+                        let (tdx, tdy) = (look_at[0] - npc.pos[0], look_at[1] - npc.pos[1]);
+                        if tdx.hypot(tdy) > 0.01 {
+                            npc.heading = step_heading(npc.heading, npc.has_heading, tdx.atan2(tdy), dt);
+                            npc.has_heading = true;
+                        }
                     }
                     continue;
                 }
                 // [design] Spend the reach budget on the vertical separation too, and require
-                // an unobstructed physical strike line so walls and closed doors block damage.
-                let in_melee_range = !is_ranged_actor
+                // active visibility + an unobstructed physical strike line so walls, closed doors,
+                // and stealth prevent undetected melee strikes.
+                let in_melee_range = sees_player
+                    && !is_ranged_actor
                     && !strike_los_blocked.contains(&id)
                     && p_horiz.hypot(pdz) <= HOSTILE_MELEE_STRIKE_RANGE
                     && pdz.abs() <= WAYPOINT_ARRIVAL_RADIUS;
@@ -9397,7 +9405,7 @@ fn step_scripted_ai_with_planner(
                             is_creature: npc.is_creature,
                         });
                     }
-                } else {
+                } else if let Some(chase_target_pos) = target_pos {
                     if maybe_transition_same_cell_door(
                         npc,
                         id,
@@ -9406,8 +9414,9 @@ fn step_scripted_ai_with_planner(
                     ) {
                         continue;
                     }
+                    let chase_horiz = (chase_target_pos[0] - npc.pos[0]).hypot(chase_target_pos[1] - npc.pos[1]);
                     if npc.combat_repath_cooldown <= 0.0 || npc.path_waypoints.is_empty() {
-                        let (route, src, walk_to, bake_deferred) = if p_horiz > 220.0 || state.pathgrids.contains_key(&npc.cell_id) {
+                        let (route, src, walk_to, bake_deferred) = if chase_horiz > 220.0 || state.pathgrids.contains_key(&npc.cell_id) {
                             plan_route(
                                 &state.pathgrids,
                                 id,
@@ -9442,6 +9451,8 @@ fn step_scripted_ai_with_planner(
                             &mut state.pending_door_transition_refs,
                         );
                     }
+                } else {
+                    clear_grounded_combat_route(npc);
                 }
                 continue;
             }
@@ -11341,7 +11352,7 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
     let previous_player = std::mem::take(&mut state.awareness_player_combat);
     state.use_game_detection = true;
     state.combat_detection_lost_secs =
-        resolve_combat_detection_lost_secs(fnv_game::awareness::Timers::read(game).lost as f32);
+        Some(fnv_game::awareness::Timers::read(game).lost as f32);
     state.detection_player_detected.clear();
     state.ranged_combatants.clear();
     state.tactical_flights.clear();
@@ -17162,7 +17173,7 @@ mod w2_lane_b_tests {
         state.player_cell_id = 0x100;
         state.player_pos = [0.0, 0.0, 0.0];
         state.use_game_detection = true;
-        state.combat_detection_lost_secs = 2.0;
+        state.combat_detection_lost_secs = Some(2.0);
 
         let foe = FormId(0x5001);
         let npc = OblivionNpcAiState {
@@ -17245,7 +17256,7 @@ mod w2_lane_b_tests {
         state.player_cell_id = 0x100;
         state.player_pos = [0.0, 0.0, 0.0];
         state.use_game_detection = true;
-        state.combat_detection_lost_secs = 0.5; // subsecond override respected directly
+        state.combat_detection_lost_secs = Some(0.5); // subsecond override respected directly
 
         let foe = FormId(0x5011);
         state.npcs.insert(
@@ -17290,10 +17301,12 @@ mod w2_lane_b_tests {
         assert_eq!(state.npcs[&foe].last_known_player_pos, Some([0.0, 0.0, 0.0]));
 
         // Step 2: Player moves to [0, 400, 0] and loses Game::detection WITH CLEAR LOS
-        // (empty los_blocked). Actor must NOT track the new live player position and
-        // must advance lost_sight_timer until subsecond lost_limit expires.
+        // (empty los_blocked). Expire repath cooldown so the planner must actually run
+        // during lost-detection pursuit and prove it targets last_known_player_pos rather
+        // than live player_pos.
         state.detection_player_detected.clear();
         state.player_pos = [0.0, 400.0, 0.0];
+        state.npcs.get_mut(&foe).unwrap().combat_repath_cooldown = 0.0;
         recorded_goals.borrow_mut().clear();
         for _ in 0..3 {
             step_scripted_ai_with_planner(
@@ -17313,6 +17326,10 @@ mod w2_lane_b_tests {
         assert!(state.npcs[&foe].combat_target_player);
         assert!(state.npcs[&foe].lost_sight_timer > 0.25);
         assert_eq!(state.npcs[&foe].last_known_player_pos, Some([0.0, 0.0, 0.0]));
+        assert!(
+            !recorded_goals.borrow().is_empty(),
+            "planner must be invoked during lost-detection pursuit so goal assertions are non-vacuous"
+        );
         assert!(
             recorded_goals.borrow().iter().all(|g| (g[1] - 0.0).abs() < 1e-3),
             "undetected clear-LOS actor must pursue last_known_player_pos, not live player_pos: {:?}",
@@ -17339,18 +17356,225 @@ mod w2_lane_b_tests {
     }
 
     #[test]
+    fn w2_bug4_undetected_ranged_nearby_melee_and_missing_last_known_pos_do_not_track_live_player() {
+        let no_controls = |_id: FormId| (false, false);
+        let empty_set = BTreeSet::new();
+        let empty_dz = std::collections::HashMap::new();
+        let empty_stands = BTreeMap::new();
+
+        // 1. Undetected ranged combatant & loaded bow: must NOT turn toward moved live player.
+        let mut ranged_state = OblivionAiSystemState::default();
+        ranged_state.player_cell_id = 0x100;
+        ranged_state.player_pos = [0.0, 500.0, 0.0]; // moved to +Y
+        ranged_state.use_game_detection = true;
+        ranged_state.combat_detection_lost_secs = Some(5.0);
+        let archer = FormId(0x5021);
+        let mage = FormId(0x5022);
+        ranged_state.npcs.insert(
+            archer,
+            OblivionNpcAiState {
+                form_id: archer,
+                cell_id: 0x100,
+                pos: [0.0, 0.0, 0.0],
+                heading: std::f32::consts::FRAC_PI_2, // facing +X
+                has_heading: true,
+                aggression: 100,
+                confidence: 100,
+                combat_target_player: true,
+                last_known_player_pos: Some([500.0, 0.0, 0.0]), // last seen at +X
+                ..Default::default()
+            },
+        );
+        ranged_state.loaded_bows.insert(archer, true);
+        ranged_state.npcs.insert(
+            mage,
+            OblivionNpcAiState {
+                form_id: mage,
+                cell_id: 0x100,
+                pos: [0.0, 0.0, 0.0],
+                heading: std::f32::consts::FRAC_PI_2, // facing +X
+                has_heading: true,
+                aggression: 100,
+                confidence: 100,
+                combat_target_player: true,
+                last_known_player_pos: Some([500.0, 0.0, 0.0]), // last seen at +X
+                ..Default::default()
+            },
+        );
+        ranged_state.ranged_combatants.insert(mage);
+        let ranged_goals = std::cell::RefCell::new(Vec::<[f32; 3]>::new());
+        let mut ranged_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            ranged_goals.borrow_mut().push(to);
+            (None, "classic_pgrd", to, false)
+        };
+        step_scripted_ai_with_planner(
+            &mut ranged_state,
+            0.2,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut ranged_plan,
+        );
+        // Mage stays facing +X (~FRAC_PI_2), never turning toward live +Y (0.0 rad).
+        assert!(
+            (ranged_state.npcs[&mage].heading - std::f32::consts::FRAC_PI_2).abs() < 1e-3,
+            "undetected ranged combatant turned toward live player: {}",
+            ranged_state.npcs[&mage].heading
+        );
+        // Loaded bow does not hold a live-aim lock at +Y; any planned chase targets +X.
+        assert!(
+            !ranged_goals.borrow().is_empty()
+                && ranged_goals.borrow().iter().all(|g| (g[0] - 500.0).abs() < 1e-3 && g[1].abs() < 1e-3),
+            "undetected loaded-bow combatant chased live player instead of last_known_player_pos: {:?}",
+            ranged_goals.borrow()
+        );
+
+        // 2. Undetected nearby melee: must NOT initiate a new melee windup, while an
+        // already-committed windup completes cleanly into recovery without dealing damage.
+        let mut melee_state = OblivionAiSystemState::default();
+        melee_state.player_cell_id = 0x100;
+        melee_state.player_pos = [40.0, 0.0, 0.0]; // well inside HOSTILE_MELEE_STRIKE_RANGE
+        melee_state.use_game_detection = true;
+        melee_state.combat_detection_lost_secs = Some(5.0);
+        let idle_melee = FormId(0x5023);
+        let committed_melee = FormId(0x5024);
+        melee_state.npcs.insert(
+            idle_melee,
+            OblivionNpcAiState {
+                form_id: idle_melee,
+                cell_id: 0x100,
+                pos: [0.0, 0.0, 0.0],
+                aggression: 100,
+                confidence: 100,
+                combat_target_player: true,
+                last_known_player_pos: Some([300.0, 0.0, 0.0]),
+                ..Default::default()
+            },
+        );
+        melee_state.npcs.insert(
+            committed_melee,
+            OblivionNpcAiState {
+                form_id: committed_melee,
+                cell_id: 0x100,
+                pos: [0.0, 0.0, 0.0],
+                aggression: 100,
+                confidence: 100,
+                combat_target_player: true,
+                attack_windup_active: true,
+                attack_windup_remaining: 0.05,
+                burst_swings_left: 2,
+                last_known_player_pos: Some([40.0, 0.0, 0.0]),
+                ..Default::default()
+            },
+        );
+        let mut noop_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            (None, "classic_pgrd", to, false)
+        };
+        step_scripted_ai_with_planner(
+            &mut melee_state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut noop_plan,
+        );
+        assert!(
+            melee_state.pending_melee_windups.is_empty(),
+            "undetected nearby melee actor must not initiate a fresh windup"
+        );
+        assert!(
+            melee_state.pending_melee_attacks.is_empty(),
+            "committed swing completing after losing detection must whiff cleanly"
+        );
+        assert!(!melee_state.npcs[&committed_melee].attack_windup_active);
+        assert!(melee_state.npcs[&committed_melee].combat_attack_cooldown > 0.0);
+
+        // 3. Missing last_known_player_pos while undetected: must NOT chase or face live player.
+        let mut blind_state = OblivionAiSystemState::default();
+        blind_state.player_cell_id = 0x100;
+        blind_state.player_pos = [0.0, 400.0, 0.0];
+        blind_state.use_game_detection = true;
+        blind_state.combat_detection_lost_secs = Some(0.0); // explicit 0.0 override drops immediately
+        let blind = FormId(0x5025);
+        blind_state.npcs.insert(
+            blind,
+            OblivionNpcAiState {
+                form_id: blind,
+                cell_id: 0x100,
+                pos: [0.0, 0.0, 0.0],
+                heading: std::f32::consts::FRAC_PI_2,
+                has_heading: true,
+                aggression: 100,
+                confidence: 100,
+                combat_target_player: true,
+                last_known_player_pos: None,
+                ..Default::default()
+            },
+        );
+        let blind_goals = std::cell::RefCell::new(Vec::<[f32; 3]>::new());
+        let mut blind_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            blind_goals.borrow_mut().push(to);
+            (None, "classic_pgrd", to, false)
+        };
+        // First verify with positive timer: stays at origin, no live-coordinate plan, no turn.
+        blind_state.combat_detection_lost_secs = Some(2.0);
+        step_scripted_ai_with_planner(
+            &mut blind_state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut blind_plan,
+        );
+        assert!(blind_goals.borrow().is_empty(), "missing last_known_player_pos must never plan toward live player");
+        assert_eq!(blind_state.npcs[&blind].pos, [0.0, 0.0, 0.0]);
+        assert!((blind_state.npcs[&blind].heading - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
+
+        // Now verify explicit 0.0 override expires immediately on next tick.
+        blind_state.combat_detection_lost_secs = Some(0.0);
+        step_scripted_ai_with_planner(
+            &mut blind_state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut blind_plan,
+        );
+        assert!(!blind_state.npcs[&blind].combat_target_player);
+    }
+
+    #[test]
     fn w2_bug4_detection_lost_timer_matches_awareness_without_clamping() {
-        // Subsecond override, long override, and absent/default fallback all match awareness.
-        assert_eq!(resolve_combat_detection_lost_secs(0.25), 0.25);
-        assert_eq!(resolve_combat_detection_lost_secs(240.0), 240.0);
-        assert_eq!(
-            resolve_combat_detection_lost_secs(0.0),
-            fnv_game::awareness::Timers::default().lost as f32
-        );
-        assert_eq!(
-            resolve_combat_detection_lost_secs(f32::NAN),
-            fnv_game::awareness::Timers::default().lost as f32
-        );
+        let default_lost = fnv_game::awareness::Timers::default().lost as f32;
+        // Explicit zero, subsecond, and long overrides match shared awareness verbatim.
+        assert_eq!(resolve_combat_detection_lost_secs(Some(0.0)), 0.0);
+        assert_eq!(resolve_combat_detection_lost_secs(Some(0.25)), 0.25);
+        assert_eq!(resolve_combat_detection_lost_secs(Some(240.0)), 240.0);
+        // Absent (None) and invalid (negative/NaN/infinite) fall back to shared default.
+        assert_eq!(resolve_combat_detection_lost_secs(None), default_lost);
+        assert_eq!(resolve_combat_detection_lost_secs(Some(-2.0)), default_lost);
+        assert_eq!(resolve_combat_detection_lost_secs(Some(f32::NAN)), default_lost);
+        assert_eq!(resolve_combat_detection_lost_secs(Some(f32::INFINITY)), default_lost);
     }
 
     #[test]
