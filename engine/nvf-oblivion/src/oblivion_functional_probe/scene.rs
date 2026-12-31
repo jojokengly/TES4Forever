@@ -195,7 +195,7 @@ fn expected_cell_loaded(world: &World, expected_cell: &str) -> bool {
     let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) else {
         return false;
     };
-    exterior_grid_cell_matches(&pw.0.index, loc.world, feet, expected_cell)
+    exterior_grid_cell_matches(pw.0.index, loc.world, feet, expected_cell)
 }
 
 /// Explicit 3-state paired-door lifecycle across `closed -> opened -> door_collision`:
