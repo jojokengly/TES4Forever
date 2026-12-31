@@ -55,9 +55,14 @@ use nvf_play::script::ScriptState;
 use nvf_play::sim::SimState;
 use nvf_play::{PlaySet, PlayState, PlayWorld};
 
-/// Base arrow launch speed in game units/sec at full bow draw tension.
-/// [design: pairs with `ARROW_GRAVITY = 686.7` units/sec^2]
-pub const BASE_ARROW_SPEED: f32 = 2200.0;
+/// Default retail 2006 Oblivion.esm `GMST` `fArrowSpeedMult` fallback (units/sec at full
+/// bow draw tension) when the active load order omits `fArrowSpeedMult`
+/// `[documented: UESP Oblivion:Game Settings; observed: 2006 Oblivion.esm fArrowSpeedMult=1500.0]`.
+pub const BASE_ARROW_SPEED: f32 = 1500.0;
+
+fn default_arrow_speed_mult() -> f32 {
+    BASE_ARROW_SPEED
+}
 
 /// Maximum lifetime (seconds) for an unresolved in-flight arrow before expiry.
 /// `[design]`
@@ -441,6 +446,9 @@ pub struct OblivionCombatState {
     pub max_armor_rating: f32,
     /// Live difficulty multiplier synced from TES4 `fDifficultyDamageMultiplier` (`OblivionGmsts`).
     pub difficulty_damage_mult: f32,
+    /// Live full-draw arrow launch speed synced from TES4 `fArrowSpeedMult` (`OblivionGmsts`).
+    #[serde(default = "default_arrow_speed_mult")]
+    pub arrow_speed_mult: f32,
     pub blocking: bool,
     pub bow_draw_secs: Option<f32>,
     pub attack_hold_secs: Option<f32>,
@@ -482,6 +490,7 @@ impl Default for OblivionCombatState {
             attack_cooldown_secs: 0.0,
             max_armor_rating: MAX_ARMOR_RATING,
             difficulty_damage_mult: 5.0,
+            arrow_speed_mult: BASE_ARROW_SPEED,
             blocking: false,
             bow_draw_secs: None,
             attack_hold_secs: None,
@@ -1282,6 +1291,7 @@ pub(crate) fn sync_oblivion_combat_from_world(
     if let Some(g) = gmsts.as_deref() {
         state.max_armor_rating = g.float_or("fMaxArmorRating", MAX_ARMOR_RATING).max(0.0);
         state.difficulty_damage_mult = g.float_or("fDifficultyDamageMultiplier", 5.0).max(1.0);
+        state.arrow_speed_mult = g.float_or("fArrowSpeedMult", BASE_ARROW_SPEED).max(1.0);
     }
 
     // 1. Sync live RPG skills, attributes, and fatigue pools.
@@ -2927,7 +2937,7 @@ fn step_oblivion_player_combat(
                     let _ = sim_st.world.remove_item(FormId::PLAYER_REF, ammo_id, 1);
                 }
                 let tension = bow_draw_tension(draw_secs, BOW_FULL_DRAW_SECS);
-                let speed = arrow_launch_speed(BASE_ARROW_SPEED, tension);
+                let speed = arrow_launch_speed(state.arrow_speed_mult, tension);
                 let dir = player.look_dir();
                 let origin = player.eye();
                 let vel = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
@@ -4434,5 +4444,100 @@ mod w5_block_idle_tests {
             ),
             r"meshes\characters\_1stperson\handtohandblockidle.kf"
         );
+    }
+
+    #[test]
+    fn w6_arrow_speed_uses_f_arrow_speed_mult_gmst_override_and_1500_fallback() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin};
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let empty_gmsts = crate::oblivion_gmsts::OblivionGmsts::default();
+        // Absent GMST falls back to documented 2006 Oblivion.esm default (1500.0).
+        let default_mult = empty_gmsts.float_or("fArrowSpeedMult", BASE_ARROW_SPEED).max(1.0);
+        assert!((default_mult - 1500.0).abs() < 1e-4);
+        assert!((arrow_launch_speed(default_mult, 1.0) - 1500.0).abs() < 1e-4);
+        assert_eq!(OblivionCombatState::default().arrow_speed_mult, 1500.0);
+
+        // Winning GMST override dynamically changes full-draw launch speed without recompiling.
+        let mut bytes = Vec::new();
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&1i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let hpay = write_subrecords(&[sub(*b"HEDR", &hedr)]);
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hpay);
+
+        let gpay = write_subrecords(&[
+            sub(*b"EDID", b"fArrowSpeedMult\0"),
+            sub(*b"DATA", &1875.0f32.to_le_bytes()),
+        ]);
+        bytes.extend_from_slice(b"GMST");
+        bytes.extend_from_slice(&(gpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0x0000_9911u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&gpay);
+
+        let plugin = Plugin::parse(&bytes, "SynthGmst.esm".to_string()).expect("parse GMST plugin");
+        let plugins = [plugin];
+        let lo = LoadOrder::new(&plugins).expect("load order");
+        let mut gmsts = crate::oblivion_gmsts::OblivionGmsts::default();
+        assert!(gmsts.ensure_loaded_from_load_order(&lo));
+        let override_mult = gmsts.float_or("fArrowSpeedMult", BASE_ARROW_SPEED).max(1.0);
+        assert!((override_mult - 1875.0).abs() < 1e-4);
+        assert!((arrow_launch_speed(override_mult, 1.0) - 1875.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn w6_dagger_weap_record_decodes_as_blade1h() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin};
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let mut bytes = Vec::new();
+        // Minimal TES4 header
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&1i32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let hpay = write_subrecords(&[sub(*b"HEDR", &hedr)]);
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&1u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hpay);
+
+        // Synthetic TES4 WEAP record with type = 0 (Blade1H / Dagger)
+        let mut data = [0u8; 30];
+        data[0..4].copy_from_slice(&0u32.to_le_bytes()); // Blade1H
+        data[4..8].copy_from_slice(&1.4f32.to_le_bytes()); // speed
+        data[8..12].copy_from_slice(&0.6f32.to_le_bytes()); // reach
+        data[20..24].copy_from_slice(&80i32.to_le_bytes()); // max_health
+        data[28..30].copy_from_slice(&4u16.to_le_bytes()); // base_damage
+        let wpay = write_subrecords(&[
+            sub(*b"EDID", b"SynthDagger\0"),
+            sub(*b"DATA", &data),
+        ]);
+        bytes.extend_from_slice(b"WEAP");
+        bytes.extend_from_slice(&(wpay.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0x0000_9910u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&wpay);
+
+        let plugin = Plugin::parse(&bytes, "SynthWeap.esm".to_string()).expect("parse synthetic TES4 plugin");
+        let plugins = [plugin];
+        let lo = LoadOrder::new(&plugins).expect("load order");
+        let decoded = decode_tes4_weapon(&lo, FormId(0x0000_9910)).expect("decode TES4 dagger");
+        assert_eq!(decoded.0, OblivionWeaponKind::Blade1H);
+        assert!((decoded.1 - 1.4).abs() < 1e-4);
+        assert!((decoded.3 - 4.0).abs() < 1e-4);
     }
 }

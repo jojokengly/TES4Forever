@@ -2646,19 +2646,40 @@ pub fn coc(sim: &SimState, d: &PlayData, name: &str) -> Result<(Travel, String),
             })
         })
     };
+    let world_grid_of = |cell: FormId| -> Option<(u32, (i32, i32))> {
+        refs.cell_world
+            .get(&cell)
+            .and_then(|w| {
+                let g = refs.world_grid.get(w)?.iter().find(|(_, &c)| c == cell).map(|(&g, _)| g)?;
+                Some((w.0, g))
+            })
+            .or_else(|| {
+                if !is_oblivion {
+                    return None;
+                }
+                let ci = d.index.cells.get(&cell.0)?;
+                Some((ci.world?, ci.grid?))
+            })
+    };
     let has_arrival = |cell: FormId| -> bool {
         if spot_for(cell).is_some() {
             return true;
         }
-        refs.cell_world.get(&cell).and_then(|w| {
-            let g = refs.world_grid.get(w)?.iter().find(|(_, &c)| c == cell).map(|(&g, _)| g)?;
-            surface_z(d, w.0, g, [CELL_CENTRE; 2])
-        }).is_some()
+        world_grid_of(cell)
+            .and_then(|(w, g)| surface_z(d, w, g, [CELL_CENTRE; 2]))
+            .is_some()
     };
-    let cell = refs
-        .cell_edids
-        .get(&lower)
-        .copied()
+    let exact_edid = refs.cell_edids.get(&lower).copied().or_else(|| {
+        if !is_oblivion {
+            return None;
+        }
+        d.index
+            .cells
+            .iter()
+            .find(|(_, ci)| ci.edid.as_deref().is_some_and(|e| e.eq_ignore_ascii_case(name)))
+            .map(|(&id, _)| FormId(id))
+    });
+    let cell = exact_edid
         .filter(|&c| !is_oblivion || has_arrival(c))
         .or_else(|| parse_form_id(name).filter(|c| refs.by_cell.contains_key(c)))
         .or_else(|| {
@@ -2683,16 +2704,18 @@ pub fn coc(sim: &SimState, d: &PlayData, name: &str) -> Result<(Travel, String),
             matches.sort_by(|a, b| a.0.len().cmp(&b.0.len()).then_with(|| a.0.cmp(b.0)));
             matches.into_iter().find(|(_, c)| has_arrival(*c)).map(|(_, c)| c)
         })
-        .or_else(|| refs.cell_edids.get(&lower).copied())
+        .or(exact_edid)
         .ok_or_else(|| format!("No cell named {name}"))?;
-    let world = refs.cell_world.get(&cell).map(|w| w.0);
+    let world = refs
+        .cell_world
+        .get(&cell)
+        .map(|w| w.0)
+        .or_else(|| is_oblivion.then(|| d.index.cells.get(&cell.0).and_then(|ci| ci.world)).flatten());
     let (feet, heading_deg) = match spot_for(cell) {
         Some(spot) => (world.map_or(spot.feet, |w| on_the_land(d, w, spot.feet, name)), spot.heading.to_degrees()),
         None => {
-            let centre = world.and_then(|w| {
-                let g = refs.world_grid.get(&FormId(w))?.iter().find(|(_, &c)| c == cell).map(|(&g, _)| g)?;
-                Some(grid_centre(g, surface_z(d, w, g, [CELL_CENTRE; 2])?))
-            });
+            let centre = world_grid_of(cell)
+                .and_then(|(w, g)| Some(grid_centre(g, surface_z(d, w, g, [CELL_CENTRE; 2])?)));
             (centre.ok_or_else(|| format!("{name} has no marker or door to arrive at"))?, 0.0)
         }
     };
@@ -4084,6 +4107,80 @@ mod tests {
         assert_eq!(feet("low"), [-69_000.0, 4024.0, -2500.0]);
         assert_eq!(feet("high"), [-65_000.0, 4024.0, 9000.0]);
         assert_eq!(feet("pit"), [1.0, 2.0, -26_000.0]);
+    }
+
+    #[test]
+    fn w6_coc_exact_edid_exterior_cell_beats_exterior_suffix_fallback() {
+        const WORLD: u32 = 0x0000_003C;
+        const EXACT_CELL: u32 = 0x0000_7100;
+        const SUFFIX_CELL: u32 = 0x0000_7101;
+        let lo: &'static fnv_esm::LoadOrder<'static> = Box::leak(Box::new(fnv_esm::LoadOrder::build(Vec::new())));
+        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::from_json("{}").unwrap()));
+        let mut index = fnv_world::WorldIndex::default();
+        let mut grid = std::collections::BTreeMap::new();
+        grid.insert((-2, 3), EXACT_CELL);
+        grid.insert((-3, 3), SUFFIX_CELL);
+        index.worldspaces.insert(
+            WORLD,
+            fnv_world::WorldspaceInfo {
+                edid: Some("SynthWorld".into()),
+                parent: None,
+                persistent_cell: None,
+                grid,
+                default_land_height: Some(128.0),
+                default_water_height: None,
+            },
+        );
+        index.cells.insert(
+            EXACT_CELL,
+            fnv_world::CellInfo {
+                edid: Some("SynthPriory".into()),
+                world: Some(WORLD),
+                grid: Some((-2, 3)),
+                ..Default::default()
+            },
+        );
+        index.cells.insert(
+            SUFFIX_CELL,
+            fnv_world::CellInfo {
+                edid: Some("SynthPrioryExterior".into()),
+                world: Some(WORLD),
+                grid: Some((-3, 3)),
+                ..Default::default()
+            },
+        );
+        let play = PlayData { lo, schema, index };
+
+        // Exact cell has no placed refs in RefTable, while suffix cell has an XMarker.
+        let mut refs = fnv_sim::RefTable::default();
+        refs.cell_edids.insert("synthpriory".into(), FormId(EXACT_CELL));
+        refs.cell_edids.insert("synthprioryexterior".into(), FormId(SUFFIX_CELL));
+        refs.cell_world.insert(FormId(SUFFIX_CELL), FormId(WORLD));
+        refs.world_grid.entry(FormId(WORLD)).or_default().insert((-3, 3), FormId(SUFFIX_CELL));
+        refs.by_cell.insert(FormId(SUFFIX_CELL), vec![FormId(0x0000_9901)]);
+        refs.refs.insert(
+            FormId(0x0000_9901),
+            fnv_sim::refs::PlacedRef {
+                base: FormId(crate::player::safe::X_MARKER),
+                cell: Some(FormId(SUFFIX_CELL)),
+                pos: [-10000.0, 13000.0, 128.0],
+                ..crate::sim::placed_ref(0x0000_9901)
+            },
+        );
+        // Also register exact cell's grid in refs so non-Oblivion and Oblivion both resolve exact cell.
+        refs.cell_world.insert(FormId(EXACT_CELL), FormId(WORLD));
+        refs.world_grid.entry(FormId(WORLD)).or_default().insert((-2, 3), FormId(EXACT_CELL));
+
+        let forms: &'static fnv_sim::FormStore = Box::leak(Box::default());
+        let refs: &'static fnv_sim::RefTable = Box::leak(Box::new(refs));
+        let sim = SimState { forms, refs, world: fnv_sim::World::new(forms, refs, fnv_sim::SimConfig::default()) };
+
+        let (t, resolved_name) = coc(&sim, &play, "SynthPriory").expect("exact EDID cell should resolve");
+        assert_eq!(resolved_name, "SynthPriory");
+        assert_eq!(t.world, Some(WORLD));
+        assert_eq!(t.interior, None);
+        // Must land in EXACT_CELL (-2, 3), NOT SUFFIX_CELL (-3, 3)!
+        assert_eq!(fnv_world::cell_of(t.feet[0], t.feet[1]), (-2, 3));
     }
 
     #[test]

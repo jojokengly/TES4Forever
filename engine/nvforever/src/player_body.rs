@@ -1848,9 +1848,28 @@ struct Drawn {
     head: bool,
     /// Explicit head-slot provenance (skull vs hair vs headgear vs body).
     head_kind: HeadPartKind,
+    /// CPU-retained mesh for skull/hair parts so RaceMenu telemetry reads vertices
+    /// without panicking on `RENDER_WORLD`-only `Assets<Mesh>` handles (`T19`).
+    cpu_mesh: Option<Arc<Mesh>>,
     /// One the first-person rig has its own of (arms, hands, gloves, the Pip-Boy): not
     /// seen while that rig's arms are up in front of the body.
     arm: bool,
+}
+
+/// Safely read vertex positions for a drawn head/hair part, preferring the CPU-retained
+/// `PartShape::cpu` mesh and guarding any `Assets<Mesh>` fallback with `try_attribute_option`
+/// so `RENDER_WORLD`-only (`ExtractedToRenderWorld`) meshes never panic in Bevy 0.20.
+fn extract_mesh_positions<'a>(
+    cpu_mesh: Option<&'a Mesh>,
+    render_mesh: Option<&'a Mesh>,
+) -> Option<&'a [[f32; 3]]> {
+    let from = |m: &'a Mesh| -> Option<&'a [[f32; 3]]> {
+        match m.try_attribute_option(Mesh::ATTRIBUTE_POSITION).ok().flatten()? {
+            VertexAttributeValues::Float32x3(pts) => Some(pts.as_slice()),
+            _ => None,
+        }
+    };
+    cpu_mesh.and_then(from).or_else(|| render_mesh.and_then(from))
 }
 
 /// Where a layer's time is after going round the repeated part of its clip, `start` to
@@ -2937,7 +2956,7 @@ impl PlayerBody {
         let mut state = Self::for_extra_camera_test(third_root, first_root, false);
         if let Some(b) = state.body.as_mut() {
             b.third.seen = Some(Seen { body: true, head: true, arms: true, weapon: true });
-            b.third.drawn = shapes.iter().map(|&entity| Drawn { entity, head: false, head_kind: HeadPartKind::Other, arm: false }).collect();
+            b.third.drawn = shapes.iter().map(|&entity| Drawn { entity, head: false, head_kind: HeadPartKind::Other, cpu_mesh: None, arm: false }).collect();
         }
         state
     }
@@ -3695,7 +3714,7 @@ fn observe_oblivion_weapon_and_head_telemetry(
         .unwrap_or_default();
     let weapon_kind_enum = combat
         .as_deref()
-        .map(|c| c.active_weapon_kind())
+        .and_then(|c| c.weapon.as_ref().map(|w| w.kind))
         .or_else(|| crate::weapons::oblivion_weapon_kind_for_prefix(body.motion.prefix))
         .unwrap_or(fnv_combat::oblivion::OblivionWeaponKind::HandToHand);
     let weapon_kind_str = match weapon_kind_enum {
@@ -3808,8 +3827,7 @@ fn observe_oblivion_weapon_and_head_telemetry(
                 continue;
             }
             let Ok((name_opt, mesh_h)) = head_meshes.get(d.entity) else { continue };
-            let Some(mesh) = meshes.get(&mesh_h.0) else { continue };
-            let Some(VertexAttributeValues::Float32x3(pts)) = mesh.attribute(Mesh::ATTRIBUTE_POSITION) else {
+            let Some(pts) = extract_mesh_positions(d.cpu_mesh.as_deref(), meshes.get(&mesh_h.0)) else {
                 continue;
             };
             let label = name_opt.map_or("", |n| n.as_str());
@@ -6032,10 +6050,14 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let part = &a.parts[part_index[p]];
             let is_hair = world.actors.hairs.contains_key(&part.form);
             let is_head_armor = world.actors.armors.get(&part.form).is_some_and(|ar| ar.slots & head_slots != 0);
+            let head_kind = classify_head_part_kind(is_hair, is_head_armor, hide[p][s]);
+            let cpu_mesh = matches!(head_kind, HeadPartKind::Skull | HeadPartKind::Hair)
+                .then(|| Arc::clone(&uses[p].part.shapes[s].cpu));
             Drawn {
                 entity,
                 head: hide[p][s],
-                head_kind: classify_head_part_kind(is_hair, is_head_armor, hide[p][s]),
+                head_kind,
+                cpu_mesh,
                 arm: extra_arm_part[p] || arm_shapes.contains(&(p, s)) || arms[p][s],
             }
         })
@@ -11373,7 +11395,7 @@ mod tests {
             skeleton: String::new(), skel: Arc::new(PreparedSkeleton::default()), nodes: vec![root], base_scale: 1.0,
         });
         let mut pb = PlayerBody::synthetic_script_models(rig(third), Some(rig(first)));
-        pb.body.as_mut().unwrap().third.drawn.push(Drawn { entity: sleeve, head: false, head_kind: HeadPartKind::Other, arm: true });
+        pb.body.as_mut().unwrap().third.drawn.push(Drawn { entity: sleeve, head: false, head_kind: HeadPartKind::Other, cpu_mesh: None, arm: true });
         world.insert_resource(pb);
         for outside in [true, false] {
             world.run_system_once(move |mut pb: ResMut<PlayerBody>, mut commands: Commands, mut vis: Query<&mut Visibility>| {
@@ -12341,8 +12363,8 @@ mod tests {
 
         // With first-person-body on and weapon up, torso stays visible and third-person arms hide.
         let seen = Seen::upright(true, false, false);
-        let torso_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, arm: false };
-        let arm_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, arm: true };
+        let torso_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, cpu_mesh: None, arm: false };
+        let arm_drawn = Drawn { entity: Entity::PLACEHOLDER, head: false, head_kind: HeadPartKind::Other, cpu_mesh: None, arm: true };
         assert!(seen.part(&torso_drawn), "torso stays visible in first-person-body mode");
         assert!(!seen.part(&arm_drawn), "third-person body arms hide while first-person arms are up");
         assert!(Seen::upright(false, false, false).part(&arm_drawn), "third-person body arms return when holstered");
@@ -13358,6 +13380,37 @@ mod oblivion_player_body_tests {
         assert_eq!(classify_head_part_kind(true, false, true), HeadPartKind::Hair);
         assert_eq!(classify_head_part_kind(false, true, true), HeadPartKind::Headgear);
         assert_eq!(classify_head_part_kind(false, false, false), HeadPartKind::Other);
+    }
+
+    #[test]
+    fn w6_racemenu_render_world_drained_mesh_never_panics_and_cpu_mesh_computes_aabb_and_hash() {
+        use bevy::asset::RenderAssetUsages;
+        use bevy::mesh::PrimitiveTopology;
+
+        let mut drained = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::RENDER_WORLD);
+        drained.insert_attribute(
+            Mesh::ATTRIBUTE_POSITION,
+            vec![[-4.0_f32, -5.0, 0.0], [4.0, 5.0, 12.0], [0.0, 5.0, 6.0]],
+        );
+        drained.take_gpu_data().unwrap();
+        assert!(
+            drained.try_attribute_option(Mesh::ATTRIBUTE_POSITION).is_err(),
+            "drained RENDER_WORLD mesh must report ExtractedToRenderWorld"
+        );
+        // Must NEVER panic on drained RENDER_WORLD mesh when CPU mesh is absent.
+        assert!(extract_mesh_positions(None, Some(&drained)).is_none());
+
+        // CPU-retained mesh in MAIN_WORLD supplies real head vertices for AABB + FNV1a hash.
+        let mut cpu = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
+        let expected_pts = vec![[-4.0_f32, -5.0, 0.0], [4.0, 5.0, 12.0], [0.0, 3.0, 6.0]];
+        cpu.insert_attribute(Mesh::ATTRIBUTE_POSITION, expected_pts.clone());
+        let pts = extract_mesh_positions(Some(&cpu), Some(&drained)).expect("cpu vertices");
+        assert_eq!(pts, expected_pts.as_slice());
+        let hash = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(pts);
+        let (hw, dw) = nvf_oblivion::oblivion_telemetry::compute_head_aabb_ratios(pts);
+        assert_ne!(hash, 0);
+        assert!((hw - 1.5).abs() < 1e-4, "expected height/width 12/8=1.5, got {hw}");
+        assert!((dw - 1.25).abs() < 1e-4, "expected depth/width 10/8=1.25, got {dw}");
     }
 }
 

@@ -1397,14 +1397,16 @@ pub fn emit_options_persisted(
 }
 
 /// Classify the active top-level screen state, prioritizing active loading screens
-/// (`"loading"`) so `"gameplay"` is emitted ONLY when real input is unblocked, and
-/// prioritizing the in-game console overlay (`"console"`) ahead of `"inventory_menu"`.
+/// (`"loading"`) so `"gameplay"` is emitted ONLY when real input is unblocked,
+/// classifying active intro playback (`"intro"`) ahead of `"pause"`, and prioritizing
+/// the in-game console overlay (`"console"`) ahead of `"inventory_menu"`.
 #[allow(clippy::too_many_arguments)]
 pub fn classify_screen_state(
     options_now: bool,
     load_now: bool,
     menu_open: bool,
     chargen_open: bool,
+    intro_playing: bool,
     paused: bool,
     console_open: bool,
     play_is_menu: bool,
@@ -1420,6 +1422,8 @@ pub fn classify_screen_state(
         "title_menu"
     } else if chargen_open {
         "race_menu"
+    } else if intro_playing {
+        "intro"
     } else if paused {
         "pause"
     } else if console_open {
@@ -1518,6 +1522,53 @@ pub fn evaluate_teleport_settle(
     } else {
         TeleportSettleState::Waiting
     }
+}
+
+/// Generically resolve a winning TES4 `LVLC` leveled creature list (including nested `LVLC`
+/// chains up to depth 16) to a concrete winning `CREA` or `NPC_` FormID using `player_level`,
+/// `LVLD` `chance_none`, `LVLF` flags, and a deterministic per-reference seed preserving
+/// placement identity. Returns `None` when the list is absent, deleted, empty, cyclic, or
+/// rolls `chance_none` (no spawn).
+pub fn resolve_oblivion_lvlc_to_crea(
+    lo: &fnv_esm::LoadOrder<'_>,
+    base: fnv_sim::FormId,
+    ref_id: fnv_sim::FormId,
+    player_level: u16,
+) -> Option<fnv_sim::FormId> {
+    let mut current = base;
+    let mut visited = std::collections::HashSet::new();
+    for depth in 0..16u32 {
+        let def_entry = lo.index.get(&current.0)?.last()?;
+        let pi = def_entry.plugin as usize;
+        let rec = lo.records[pi][def_entry.ordinal as usize];
+        if rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0 {
+            return None;
+        }
+        match &rec.header.sig {
+            b"CREA" | b"NPC_" => return Some(current),
+            b"LVLC" => {
+                if !visited.insert(current) {
+                    return None;
+                }
+                let def = fnv_oblivion::living_world::decode_leveled_list_with_plugin_index(
+                    rec,
+                    Some(lo),
+                    Some(pi),
+                )?;
+                let seed = u64::from(ref_id.0)
+                    ^ (u64::from(depth).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                let picks = fnv_oblivion::living_world::resolve_leveled_list(
+                    &def,
+                    player_level.max(1),
+                    seed,
+                );
+                let &(next_id, _) = picks.first()?;
+                current = next_id;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Resolve canonical winning species `EDID` for a creature/LVLC base FormID, preferring
@@ -1947,6 +1998,7 @@ struct ScreenOptionsLocal {
     options_from_title: bool,
     last_persisted_ini: Option<(Option<bool>, Option<&'static str>)>,
     ini_poll_accum: f32,
+    last_obl_options_open: bool,
 }
 
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -1962,18 +2014,23 @@ fn observe_screen_and_options(
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     title_pending: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenuStart>>,
     page: Option<bevy::prelude::Res<nvf_play::pause::Page>>,
-    (loading, start_cover, obl_options, settings_file): (
+    (loading, start_cover, obl_options, settings_file, intro): (
         Option<bevy::prelude::Res<nvf_play::loading::Loading>>,
         Option<bevy::prelude::Res<nvf_play::loading::StartCover>>,
         Option<bevy::prelude::Res<crate::oblivion_options::OblivionOptionsState>>,
         Option<bevy::prelude::Res<nvf_play::settings::SettingsFile>>,
+        Option<bevy::prelude::Res<nvf_play::intro::Intro>>,
     ),
     mut local: bevy::prelude::Local<ScreenOptionsLocal>,
 ) {
     // Emit disk-backed `options_persisted` once on startup (even on the title menu before a
-    // player body spawns) and whenever the persisted INI on disk changes.
+    // player body spawns) and whenever the persisted INI on disk changes (polling immediately
+    // while Oblivion Options is open or just closed).
+    let obl_options_open = obl_options.as_deref().is_some_and(|o| o.open);
+    let options_toggled = obl_options_open || local.last_obl_options_open;
+    local.last_obl_options_open = obl_options_open;
     local.ini_poll_accum += time.delta_secs();
-    if local.last_persisted_ini.is_none() || local.ini_poll_accum >= 0.5 {
+    if local.last_persisted_ini.is_none() || options_toggled || local.ini_poll_accum >= 0.5 {
         local.ini_poll_accum = 0.0;
         if let Some(path) = settings_file.as_deref().and_then(|sf| sf.0.as_deref()) {
             let ini_1p = crate::nav::load_persisted_bool_setting(
@@ -2005,7 +2062,7 @@ fn observe_screen_and_options(
         || loading.as_deref().is_some_and(|l| l.active())
         || start_cover.is_some();
     let menu_open = menu.as_deref().is_some_and(|m| m.open);
-    let obl_options_open = obl_options.as_deref().is_some_and(|o| o.open);
+    let intro_playing = intro.as_deref().is_some_and(|i| i.is_playing() || i.holds_game());
     let options_now = menu_open
         && (page
             .as_deref()
@@ -2018,6 +2075,7 @@ fn observe_screen_and_options(
         load_now,
         menu_open,
         chargen.as_deref().and_then(|c| c.open.as_ref()).is_some(),
+        intro_playing,
         paused.as_deref().is_some_and(|p| p.0),
         console.as_deref().is_some_and(|c| c.open),
         play.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Menu),
@@ -2582,14 +2640,17 @@ fn observe_combat_and_spells(
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
     mut cast_times: bevy::prelude::Local<HashMap<u32, f64>>,
+    mut proj_launch_times: bevy::prelude::Local<HashMap<u32, f64>>,
     mut proj_speeds: bevy::prelude::Local<HashMap<u32, f32>>,
 ) {
     let now = time.elapsed_secs_f64();
 
-    // Capture projectile speeds launched this frame so cast & impact telemetry share exact live speed.
+    // Capture projectile speeds and actual launch timestamps so `t_impact_secs` measures
+    // projectile flight time (`impact_t - launch_t`) without pre-launch cast windup.
     for p in projs.read() {
         let spd = (p.velocity[0].powi(2) + p.velocity[1].powi(2) + p.velocity[2].powi(2)).sqrt();
         proj_speeds.insert(p.spell_id.0, spd);
+        proj_launch_times.insert(p.spell_id.0, now);
     }
 
     // Capture summon spawns this frame with real distance from player when placed in world.
@@ -2663,8 +2724,9 @@ fn observe_combat_and_spells(
 
     // D08: `magic_impact_event` for all spell impacts.
     for imp in &frame_impacts {
-        let t_impact = cast_times
+        let t_impact = proj_launch_times
             .get(&imp.spell_id.0)
+            .or_else(|| cast_times.get(&imp.spell_id.0))
             .map_or(0.0, |&t0| (now - t0).max(0.0) as f32);
         let spd = proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0);
         emit_magic_impact_event(
@@ -3988,20 +4050,20 @@ mod tests {
     fn w4_console_open_classifies_as_console_not_inventory_menu() {
         // Positive: open console must classify as "console" even when PlayState::Menu is active.
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, true, true, false),
+            classify_screen_state(false, false, false, false, false, false, true, true, false),
             "console"
         );
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, true, false, false),
+            classify_screen_state(false, false, false, false, false, false, true, false, false),
             "console"
         );
         // Negative control: closed console in PlayState::Menu still classifies as "inventory_menu".
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, true, false),
+            classify_screen_state(false, false, false, false, false, false, false, true, false),
             "inventory_menu"
         );
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, false, false),
+            classify_screen_state(false, false, false, false, false, false, false, false, false),
             "gameplay"
         );
     }
@@ -4010,21 +4072,35 @@ mod tests {
     fn w5_classify_screen_state_loading_beats_gameplay_and_transitions_cleanly() {
         // While loading screen is active, "loading" must beat "gameplay", "console", and "title_menu".
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, false, true),
+            classify_screen_state(false, false, false, false, false, false, false, false, true),
             "loading"
         );
         assert_eq!(
-            classify_screen_state(false, false, true, false, false, false, false, true),
+            classify_screen_state(false, false, true, false, false, false, false, false, true),
             "loading"
         );
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, true, false, true),
+            classify_screen_state(false, false, false, false, false, false, true, false, true),
             "loading"
         );
         // Once loading clears, transitions cleanly to "gameplay".
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, false, false),
+            classify_screen_state(false, false, false, false, false, false, false, false, false),
             "gameplay"
+        );
+    }
+
+    #[test]
+    fn w6_classify_screen_state_intro_beats_pause_and_pause_preserved_without_intro() {
+        // Active intro playback holds `paused = true` in `intro.rs`, and must classify as `"intro"`.
+        assert_eq!(
+            classify_screen_state(false, false, false, false, true, true, false, false, false),
+            "intro"
+        );
+        // Without intro playback, `paused = true` still classifies as `"pause"`.
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, true, false, false, false),
+            "pause"
         );
     }
 
@@ -4514,5 +4590,144 @@ mod tests {
         tilt_osc.record_sample(3.5, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(12f32.to_radians())));
         let tilt_dur = tilt_osc.oscillation_duration_secs().expect("tilt oscillation span");
         assert!((tilt_dur - 0.4).abs() < 1e-4, "expected 0.4s (3.5 - 3.1), got {tilt_dur}");
+    }
+
+    #[test]
+    fn w6_lvlc_resolves_concrete_crea_with_winning_override_translated_full_and_chance_none() {
+        use fnv_esm::raw::{write_subrecords, Subrecord};
+        use fnv_esm::{LoadOrder, Plugin};
+
+        let sub = |sig: [u8; 4], data: &[u8]| Subrecord { sig, data: data.to_vec(), extended: false };
+        let make_header = |count: i32, masters: &[&str]| -> Vec<u8> {
+            let mut hedr = Vec::new();
+            hedr.extend_from_slice(&1.0f32.to_le_bytes());
+            hedr.extend_from_slice(&count.to_le_bytes());
+            hedr.extend_from_slice(&0x800u32.to_le_bytes());
+            let mut subs = vec![sub(*b"HEDR", &hedr)];
+            for m in masters {
+                let mut z = m.as_bytes().to_vec();
+                z.push(0);
+                subs.push(sub(*b"MAST", &z));
+                subs.push(sub(*b"DATA", &0u64.to_le_bytes()));
+            }
+            let payload = write_subrecords(&subs);
+            let mut out = Vec::new();
+            out.extend_from_slice(b"TES4");
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&1u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&payload);
+            out
+        };
+        let push_rec = |out: &mut Vec<u8>, sig: &[u8; 4], fid: u32, subs: &[Subrecord]| {
+            let payload = write_subrecords(subs);
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&fid.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&payload);
+        };
+        let lvlo_bytes = |level: u16, form_id: u32| -> [u8; 12] {
+            let mut b = [0u8; 12];
+            b[0..2].copy_from_slice(&level.to_le_bytes());
+            b[4..8].copy_from_slice(&form_id.to_le_bytes());
+            b[8..10].copy_from_slice(&1u16.to_le_bytes());
+            b
+        };
+
+        let crea_a = 0x0000_8101u32;
+        let crea_b = 0x0000_8102u32;
+        let lvlc_main = 0x0000_8201u32;
+        let lvlc_none = 0x0000_8202u32;
+
+        // Base plugin: LVLC -> CREA_A ("SynthElk"), plus 100% chance_none LVLC.
+        let mut base_bytes = make_header(4, &[]);
+        push_rec(
+            &mut base_bytes,
+            b"CREA",
+            crea_a,
+            &[sub(*b"EDID", b"SynthCreaA\0"), sub(*b"FULL", b"SynthElk\0")],
+        );
+        push_rec(
+            &mut base_bytes,
+            b"CREA",
+            crea_b,
+            &[sub(*b"EDID", b"SynthCreaB\0"), sub(*b"FULL", b"SynthHound\0")],
+        );
+        let lvlo_a = lvlo_bytes(1, crea_a);
+        push_rec(
+            &mut base_bytes,
+            b"LVLC",
+            lvlc_main,
+            &[
+                sub(*b"EDID", b"SynthListMain\0"),
+                sub(*b"LVLD", &[0u8]),
+                sub(*b"LVLF", &[0u8]),
+                sub(*b"LVLO", &lvlo_a),
+            ],
+        );
+        push_rec(
+            &mut base_bytes,
+            b"LVLC",
+            lvlc_none,
+            &[
+                sub(*b"EDID", b"SynthListNone\0"),
+                sub(*b"LVLD", &[100u8]),
+                sub(*b"LVLF", &[0u8]),
+                sub(*b"LVLO", &lvlo_a),
+            ],
+        );
+
+        let base_plugins = [Plugin::parse(&base_bytes, "SynthBase.esm".to_string()).expect("base plugin")];
+        let base_lo = LoadOrder::new(&base_plugins).expect("base load order");
+        let ref_id = fnv_sim::FormId(0x0000_9001);
+        let picked = resolve_oblivion_lvlc_to_crea(&base_lo, fnv_sim::FormId(lvlc_main), ref_id, 1);
+        assert_eq!(picked, Some(fnv_sim::FormId(crea_a)));
+        assert_eq!(species_display_name(&base_lo, None, picked.unwrap()), "SynthElk");
+
+        // 100% chance_none and absent LVLC return None (never fabricate a creature).
+        assert_eq!(
+            resolve_oblivion_lvlc_to_crea(&base_lo, fnv_sim::FormId(lvlc_none), ref_id, 1),
+            None
+        );
+        assert_eq!(
+            resolve_oblivion_lvlc_to_crea(&base_lo, fnv_sim::FormId(0x0000_DEAD), ref_id, 1),
+            None
+        );
+
+        // Winning override plugin swaps LVLC to CREA_B and translates its FULL name.
+        let mut ovr_bytes = make_header(2, &["SynthBase.esm"]);
+        let lvlo_b = lvlo_bytes(1, crea_b);
+        push_rec(
+            &mut ovr_bytes,
+            b"CREA",
+            crea_b,
+            &[sub(*b"EDID", b"SynthCreaB\0"), sub(*b"FULL", b"Loup Synthetique\0")],
+        );
+        push_rec(
+            &mut ovr_bytes,
+            b"LVLC",
+            lvlc_main,
+            &[
+                sub(*b"EDID", b"SynthListMain\0"),
+                sub(*b"LVLD", &[0u8]),
+                sub(*b"LVLF", &[0u8]),
+                sub(*b"LVLO", &lvlo_b),
+            ],
+        );
+        let ovr_plugins = [
+            Plugin::parse(&base_bytes, "SynthBase.esm".to_string()).expect("base plugin"),
+            Plugin::parse(&ovr_bytes, "SynthOverride.esp".to_string()).expect("override plugin"),
+        ];
+        let ovr_lo = LoadOrder::new(&ovr_plugins).expect("override load order");
+        let picked_ovr =
+            resolve_oblivion_lvlc_to_crea(&ovr_lo, fnv_sim::FormId(lvlc_main), ref_id, 1);
+        assert_eq!(picked_ovr, Some(fnv_sim::FormId(crea_b)));
+        assert_eq!(
+            species_display_name(&ovr_lo, None, picked_ovr.unwrap()),
+            "Loup Synthetique"
+        );
     }
 }

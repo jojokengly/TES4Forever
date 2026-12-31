@@ -1660,6 +1660,9 @@ struct Core {
     guard_wander: Option<guard_wander::Probe>,
     list: Vec<Resident>,
     known: HashSet<u32>,
+    /// Oblivion exterior/interior `LVLC` refs resolved to concrete winning `CREA`/`NPC_`
+    /// bases, queued for one-time `st.base` materialization in `game.world` (`T19`).
+    lvlc_materialized: Vec<(FormId, FormId)>,
     /// `Game::actor_flags_generation` when the residents' Immobile and Flies flags were
     /// last read ([`Core::check_rooted`], #7419).
     flags_gen: u64,
@@ -2543,6 +2546,7 @@ impl Residents {
             arrivals: [0; 3],
             staged_arrival: StagedArrival::default(),
             guest_arrivals: Vec::new(),
+            lvlc_materialized: Vec::new(),
         };
         for name in names.iter().flat_map(|n| n.split(',')).map(str::trim).filter(|n| !n.is_empty()) {
             if name.eq_ignore_ascii_case("all") {
@@ -3133,6 +3137,72 @@ impl Core {
         );
     }
 
+    /// Admit a placed actor or Oblivion `LVLC` reference, resolving any TES4 `LVLC` base
+    /// to its concrete winning `CREA`/`NPC_` FormID via `nvf_oblivion` at `player_level`
+    /// so `Resident.base`, `nav::show_actor`, and `sim.world` share the real creature form.
+    fn add_with_lvlc(
+        &mut self,
+        world: &WorldData,
+        refs: &RefTable,
+        id: FormId,
+        name: Option<&str>,
+        force_creature: bool,
+        player_level: u16,
+    ) {
+        if self.known.contains(&id.0) {
+            return;
+        }
+        let Some(placed) = refs.get(id) else { return };
+        let mut base = placed.base;
+        let mut creature = force_creature || &placed.sig == b"ACRE";
+        if nvf_assets::data::oblivion_game()
+            && world.lo.winner(placed.base.0).is_some_and(|(_, rec)| &rec.header.sig == b"LVLC")
+        {
+            let Some(resolved) = nvf_oblivion::oblivion_telemetry::resolve_oblivion_lvlc_to_crea(
+                world.lo,
+                placed.base,
+                id,
+                player_level,
+            ) else {
+                // Empty / 100% chance_none roll: remember ref ID so cell transitions never re-roll.
+                self.known.insert(id.0);
+                return;
+            };
+            base = resolved;
+            creature = world
+                .lo
+                .winner(resolved.0)
+                .map_or(true, |(_, rec)| &rec.header.sig == b"CREA");
+            self.lvlc_materialized.push((id, resolved));
+        }
+        let label = name
+            .map(str::to_string)
+            .or_else(|| placed.edid.clone())
+            .unwrap_or_else(|| id.to_string());
+        self.add_resident(
+            id,
+            base.0,
+            creature,
+            placed.scale.unwrap_or(1.0),
+            placed.pos,
+            label,
+            name.is_some(),
+        );
+    }
+
+    /// Materialize newly resolved Oblivion `LVLC -> CREA` concrete bases onto `game.world`
+    /// so AI, combat, and telemetry all read the exact spawned creature FormID.
+    fn materialize_oblivion_lvlc_bases(&mut self, game: &mut Game) {
+        if self.lvlc_materialized.is_empty() {
+            return;
+        }
+        for (actor_ref, concrete_base) in self.lvlc_materialized.drain(..) {
+            if let Ok(st) = game.world.get(actor_ref) {
+                st.base = concrete_base;
+            }
+        }
+    }
+
     /// The actors scripts created since the last frame (PlaceAtMe of an NPC_, CREA or
     /// leveled actor list, `fnv_game::Game::created_actors`): residents from where they
     /// were put, so they are drawn, walk, sense and fight as placed actors do [until
@@ -3239,7 +3309,7 @@ impl Core {
     /// The actors of exterior cells, given by worldspace and grid square, that are not the
     /// cells the host draws (`take_cells`): the cell's own references and the worldspace's
     /// persistent ones standing in that square, as for the host's own cells.
-    fn take_far_cells(&mut self, world: &WorldData, refs: &RefTable, now: Vec<(u32, (i32, i32))>) {
+    fn take_far_cells(&mut self, world: &WorldData, refs: &RefTable, now: Vec<(u32, (i32, i32))>, player_level: u16) {
         let now: HashSet<(u32, (i32, i32))> = now.into_iter().collect();
         let new: Vec<(u32, (i32, i32))> = now.difference(&self.far_seen).copied().collect();
         self.far_seen = now;
@@ -3261,7 +3331,7 @@ impl Core {
             for r in cell.into_iter().flat_map(|c| c.refs.iter().copied()).chain(mine) {
                 let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(r));
                 if is_actor(refs, FormId(r)) || lvlc {
-                    self.add_with_creature(refs, FormId(r), None, lvlc);
+                    self.add_with_lvlc(world, refs, FormId(r), None, lvlc, player_level);
                 }
             }
         }
@@ -3273,7 +3343,12 @@ impl Core {
     /// With `all`: hand over the actors of the cells that have loaded since last time, the
     /// staged place's (`staged`, the far side of a seamless door drawn ahead, #5771) with the
     /// current place's.
+    #[cfg(test)]
     fn take_cells(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable) {
+        self.take_cells_at_level(world, streamer, staged, refs, 1);
+    }
+
+    fn take_cells_at_level(&mut self, world: &WorldData, streamer: &Streamer, staged: Option<&Streamer>, refs: &RefTable, player_level: u16) {
         let mut now: HashSet<CellKey> = HashSet::new();
         for s in std::iter::once(streamer).chain(staged) {
             match s.interior {
@@ -3300,7 +3375,7 @@ impl Core {
                 Space::World(w) => far.extend(area.cells.iter().map(|g| (w, *g))),
             }
         }
-        self.take_far_cells(world, refs, far);
+        self.take_far_cells(world, refs, far, player_level);
         let t0 = std::time::Instant::now();
         let new = newly_loaded(&mut self.cells_seen, &mut self.cells_seen_world, world.world, now);
         let (cells, before) = (new.len(), self.list.len());
@@ -3314,7 +3389,7 @@ impl Core {
             for r in cell.into_iter().flat_map(|c| c.refs.iter()).chain(persistent.into_iter().flatten()) {
                 let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
                 if is_actor(refs, FormId(*r)) || lvlc {
-                    self.add_with_creature(refs, FormId(*r), None, lvlc);
+                    self.add_with_lvlc(world, refs, FormId(*r), None, lvlc, player_level);
                 } else if let Some(tp) = refs.get(FormId(*r)).and_then(|d| d.teleport.as_ref()) {
                     if let Some(c) = refs.teleport_cell(tp) {
                         match refs.world_of(c) {
@@ -3350,7 +3425,7 @@ impl Core {
                 let had = self.list.len();
                 for r in c.refs.iter().filter(|r| is_actor(refs, FormId(**r)) || is_oblivion_lvlc_ref(refs, world.lo, FormId(**r))) {
                     let lvlc = is_oblivion_lvlc_ref(refs, world.lo, FormId(*r));
-                    self.add_with_creature(refs, FormId(*r), None, lvlc);
+                    self.add_with_lvlc(world, refs, FormId(*r), None, lvlc, player_level);
                 }
                 if self.list.len() > had {
                     let names: Vec<&str> = self.list[had..].iter().map(|r| r.label.as_str()).collect();
@@ -6095,7 +6170,13 @@ pub fn drive(
         (Some(game), _, _) => {
             if all {
                 let _span = info_span!("ai::take_cells").entered();
-                res.core.take_cells(&world, &streamer, staged, game.world.placed);
+                let player_level = game
+                    .player
+                    .oblivion
+                    .as_ref()
+                    .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
+                res.core.take_cells_at_level(&world, &streamer, staged, game.world.placed, player_level);
+                res.core.materialize_oblivion_lvlc_bases(game);
             }
             res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, &nav.graph, None);
@@ -6121,7 +6202,13 @@ pub fn drive(
             };
             if all {
                 let _span = info_span!("ai::take_cells").entered();
-                res.core.take_cells(&world, &streamer, staged, sim.refs);
+                let player_level = rt
+                    .game
+                    .player
+                    .oblivion
+                    .as_ref()
+                    .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
+                res.core.take_cells_at_level(&world, &streamer, staged, sim.refs, player_level);
             }
             let remote = res.remote.as_ref();
             let (core, ai_seconds) = (&mut res.core, &mut res.ai_seconds);
@@ -6129,6 +6216,7 @@ pub fn drive(
             let (world_ref, streamer_ref) = (&*world, &*streamer);
             let (assets, actors_ref) = (&models.data, actor_world.as_deref());
             nvf_play::script::with_world(rt, sim, |rt| {
+                core.materialize_oblivion_lvlc_bases(&mut rt.game);
                 // In the played world, where the residents' leveled picks are read at their
                 // level (`Game::is_immobile`, `Game::flies`, #7069).
                 core.check_rooted(&rt.game, world_ref, assets, actors_ref);
