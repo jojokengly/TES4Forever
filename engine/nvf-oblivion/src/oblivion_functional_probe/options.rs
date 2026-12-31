@@ -447,12 +447,10 @@ impl Trial {
 
                 // Restore any pre-existing user INI bytes & non-default bindings cleanly so
                 // the probe never leaves the on-disk INI modified from its pre-step state.
-                if let (Some(path), Some(orig_bytes)) =
+                if let (Some(path), Some(Some(bytes))) =
                     (self.bindings_ini_path.take(), self.bindings_ini_bytes.take())
                 {
-                    if let Some(bytes) = orig_bytes {
-                        let _ = std::fs::write(&path, bytes);
-                    }
+                    let _ = std::fs::write(&path, bytes);
                 }
                 if let Some(orig) = self.bindings_orig.take() {
                     if orig.get(Control::Activate) != d.get(Control::Activate) {

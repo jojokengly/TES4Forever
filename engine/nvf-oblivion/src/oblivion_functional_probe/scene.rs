@@ -1772,6 +1772,7 @@ mod tests {
             }),
             pending: Box::new(|_| 0),
             water: |_| 0,
+            water_rect: |_| None,
             trees: |_| 0,
             grass: |_| 0,
         });
