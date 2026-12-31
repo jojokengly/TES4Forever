@@ -1386,40 +1386,18 @@ fn actor_level_for_service(g: &fnv_game::game::Game<'_>, actor: FormId) -> u32 {
     }
 }
 
-/// Decodes real TES4 `NPC_` barter gold (`ACBS`), Mercantile skill (`DATA.skills[17]`),
-/// and Luck (`DATA.attrs[7]`) directly from the loaded ESM/ESP records when available.
-fn decode_tes4_merchant_stats(
-    lo: &fnv_esm::LoadOrder,
-    base_id: FormId,
-) -> Option<(Option<u32>, Option<u8>, Option<u8>)> {
-    let defs = lo.index.get(&base_id.0)?;
-    let last = defs.last()?;
+/// The sale cap lives in ACBS independently of the optional NPC_ DATA stats.
+fn merchant_barter_gold(lo: &fnv_esm::LoadOrder, base_id: FormId) -> Option<u32> {
+    let last = lo.index.get(&base_id.0)?.last()?;
     let rec = lo.records[last.plugin as usize][last.ordinal as usize];
     if &rec.header.sig != b"NPC_" {
         return None;
     }
     let subs = rec.subrecords().ok()?;
-    let mut barter_gold = None;
-    let mut mercantile = None;
-    let mut luck = None;
-    for s in &subs {
-        match &s.sig {
-            b"ACBS" if s.data.len() >= 10 => {
-                let gold = u16::from_le_bytes([s.data[8], s.data[9]]);
-                if gold > 0 {
-                    barter_gold = Some(u32::from(gold));
-                }
-            }
-            b"DATA" if s.data.len() >= 33 => {
-                // TES4 NPC_.DATA: 4 bytes (armorer..), then 21 skill bytes (index 17 = Mercantile),
-                // then 8 attribute bytes (index 7 = Luck).
-                mercantile = Some(s.data[4 + 17]);
-                luck = Some(s.data[25 + 7]);
-            }
-            _ => {}
-        }
-    }
-    Some((barter_gold, mercantile, luck))
+    subs.iter().rev().filter(|s| &s.sig == b"ACBS").find_map(|s| {
+        let gold = u16::from_le_bytes(s.data.get(8..10)?.try_into().ok()?);
+        (gold > 0).then_some(u32::from(gold))
+    })
 }
 
 fn merchant_caps_for_actor(
@@ -1432,9 +1410,11 @@ fn merchant_caps_for_actor(
     let lvl = actor_level_for_service(g, actor);
     let svc = g.services(actor);
     let base_id = actor_base_form(g, actor);
-    let decoded = lo.and_then(|lo| decode_tes4_merchant_stats(lo, base_id));
-    let base_cap = decoded
-        .and_then(|(gold, _, _)| gold)
+    // The winning NPC_ DATA is decoded once by Tes4NpcStats. Its 21 skills
+    // precede health, so a health change cannot affect the barter quote.
+    let stats = g.data.actors.get(&base_id).and_then(|a| a.tes4_stats.as_ref());
+    let base_cap = lo
+        .and_then(|lo| merchant_barter_gold(lo, base_id))
         .unwrap_or_else(|| {
             if svc == 0 {
                 50u32
@@ -1444,12 +1424,12 @@ fn merchant_caps_for_actor(
         });
     let invested = g.oblivion_scripts.investment_gold.max(0) as u32;
     let master_bonus = if player_mercantile >= 100 { extra_barter_gold } else { 0 };
-    let merchant_merc = decoded
-        .and_then(|(_, m, _)| m)
+    let merchant_merc = stats
+        .map(|s| s.skills[OblivionSkill::Mercantile.index()])
         .filter(|&m| m > 0)
         .unwrap_or_else(|| (15u32 + lvl.saturating_mul(3)).min(95) as u8);
-    let merchant_luck = decoded
-        .and_then(|(_, _, l)| l)
+    let merchant_luck = stats
+        .map(|s| s.attributes[OblivionAttribute::Luck.index()])
         .filter(|&l| l > 0)
         .unwrap_or(50);
     (
