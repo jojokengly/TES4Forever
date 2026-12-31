@@ -689,6 +689,7 @@ pub struct DoorSearch {
     req: Option<Box<DoorRequest>>,
     churn_target: Option<(Space, FormId, [u32; 3])>,
     churn_resets: u16,
+    retain_exterior_on_view_change: bool,
 }
 
 #[derive(PartialEq)]
@@ -732,6 +733,11 @@ struct DoorRequest {
 }
 
 impl DoorSearch {
+    /// Keep legacy request identity unless the supervised TES4 pilot opts in.
+    pub fn retain_exterior_on_view_change(&mut self, enabled: bool) {
+        self.retain_exterior_on_view_change = enabled;
+    }
+
     pub fn reset(&mut self) {
         self.req = None;
         self.churn_target = None;
@@ -806,7 +812,7 @@ impl DoorSearch {
                 false,
             );
         };
-        let key = DoorKey {
+        let mut key = DoorKey {
             from,
             goal,
             route_goal,
@@ -832,6 +838,15 @@ impl DoorSearch {
             open: open.to_vec(),
             owner: grid.subspace_at(from),
         };
+        // The LAND fallback has no camera inputs. Keep its pending
+        // request across view changes only. Local face and prefix probes
+        // still use the live eye and crosshair, as does final activation.
+        if let Some(req) = self.req.as_ref().filter(|r| {
+            self.retain_exterior_on_view_change && r.phase == Phase::Exterior
+        }) {
+            key.eye = req.key.eye;
+            key.shoulder = req.key.shoulder;
+        }
         let target_id = (from.space, id, goal.pos.map(f32::to_bits));
         let same_target = self.churn_target == Some(target_id);
         if !same_target {
@@ -1179,6 +1194,23 @@ mod tests {
         );
         assert!(!local, "call 13 must promote to exterior: {result:?}");
         assert_eq!(fallback_calls, 1, "call 13 must invoke fallback once");
+
+        // A camera-only change must not discard the pending exterior planner.
+        state.retain_exterior_on_view_change(true);
+        let _ = tick(&mut state, &mut travel, &mut phys, goal, from.pos[0] + 0.7, &mut fallback_calls);
+        assert_eq!(state.cursor().unwrap().3, 2);
+        assert_eq!(fallback_calls, 2);
+        state.retain_exterior_on_view_change(false);
+        let _ = tick(&mut state, &mut travel, &mut phys, goal, from.pos[0] + 0.8, &mut fallback_calls);
+        assert_eq!(state.cursor().unwrap().3, 1, "legacy request identity");
+        state.retain_exterior_on_view_change(true);
+        // A change in authorization or physics must still invalidate the cursor.
+        state.req.as_mut().unwrap().key.params.refused_doors.push(id.0);
+        let _ = tick(&mut state, &mut travel, &mut phys, goal, from.pos[0] + 0.7, &mut fallback_calls);
+        assert_eq!(state.cursor().unwrap().3, 1);
+        state.req.as_mut().unwrap().key.collision.0 ^= 1;
+        let _ = tick(&mut state, &mut travel, &mut phys, goal, from.pos[0] + 0.7, &mut fallback_calls);
+        assert_eq!(state.cursor().unwrap().3, 1);
 
         // 3. Switching to a different target resets churn_resets to 0 without incrementing it.
         let goal2 = Place {

@@ -1054,6 +1054,17 @@ enum Phase {
     LiveHit(LiveHit),
 }
 
+impl Phase {
+    /// Only a walking approach can own a transit activation.
+    fn transit_walk(&mut self) -> Option<&mut Walk> {
+        match self {
+            Self::Walk(w) | Self::Fight(_, w) | Self::Shoot(_, w) => Some(w),
+            Self::LiveHit(hit) if matches!(hit.stage, LiveHitStage::Approach) => Some(&mut hit.walk),
+            _ => None,
+        }
+    }
+}
+
 /// Dedicated single-swing live actor-hit transaction state machine.
 #[derive(Clone, Copy)]
 enum LiveHitStage {
@@ -3529,6 +3540,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 && proposal.pending_dive().is_none()), grid)
         {
             let world = h.world;
+            w.door_search.retain_exterior_on_view_change(tes4 && p.supervisor.is_active());
             let (result, local) = w.door_search.advance(
                 &mut w.terrain, &mut proposal, world.index, g, &nav.graph,
                 h.phys, &params, here, live_goal, route_goal, id, landing,
@@ -4562,6 +4574,9 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                             } else {
                                 last_idx
                             };
+                            if f.next > max_idx && (leg_has_door || w.plan_geom_rev != cur_rev) {
+                                return None;
+                            }
                             let (pt, cand_idx) = nvf_oblivion::pilot::corridor_short_step_candidate(
                                 feet,
                                 pts,
@@ -12468,8 +12483,8 @@ fn drive(
         .map(|s| (s.reference.0, s.opened.to_bits()));
     let next_is_pick_lock = matches!(p.actions.get(p.i + 1), Some(Action::PickLock { .. }));
     let walk_lockpick_action = if oblivion && p.supervisor.is_active() {
-        match &p.phase {
-            Phase::Walk(w) => {
+        match p.phase.transit_walk() {
+            Some(w) => {
                 let expected_door = w.door_since.and(w.pending_transit_door);
                 let candidate_ref = w
                     .walk_lockpick_session
@@ -12501,7 +12516,35 @@ fn drive(
     );
     // A protected prompt belongs to its UI. Never steer, reactivate the
     // obstruction, or renew the walk progress stamp while input is held.
-    if let Phase::Walk(w) = &mut p.phase {
+    let walking = if !matches!(walk_lockpick_action, nvf_oblivion::pilot::WalkLockpickAction::None) {
+        p.phase.transit_walk()
+    } else if let Phase::Walk(w) = &mut p.phase {
+        Some(w)
+    } else {
+        None
+    };
+    if let Some(w) = walking {
+        // A journal notice queued behind the lock is not a MessageMenu.
+        // Latch this exact opening before yielding so a replacement cannot
+        // inherit the pending activation. Never poll on the answer frame.
+        if let Some((door, bits)) = live_lock.filter(|&session| {
+            matches!(walk_lockpick_action, nvf_oblivion::pilot::WalkLockpickAction::PausedModal)
+            && modal.box_waiting && modal.single_notice && !modal.overlay_active
+            && !modal.dialogue_open && !next_is_pick_lock
+            && active_menu == Some(nvf_play::lockpick::MENU_LOCKPICK)
+            && w.walk_lockpick_session.is_none_or(|owned| owned == session)
+            && h.game(|g| g.acknowledge_lockpick_notice()) == Some(true)
+        }) {
+            if w.walk_lockpick_session.is_none() {
+                nvf_oblivion::pilot::walk_lockpick_begin_session(
+                    &mut w.walk_lockpick_session, &mut w.pending_transit_door, door, bits,
+                );
+                p.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+            }
+            (h.intent.forward, h.intent.right, h.intent.jump) = (0., 0., false);
+            info!("pilot: step {}: acknowledged notice over owned transit lock", p.i);
+            return;
+        }
         use nvf_oblivion::pilot::WalkMenuAction;
         match w.menu_hold.poll(oblivion && h.in_menu && !owned_opening_wait && !walk_lockpick_holds_menu, p.now, MENU_SECS) {
             WalkMenuAction::Proceed => {}
@@ -12595,7 +12638,7 @@ fn drive(
             h.intent.forward = 0.;
             h.intent.right = 0.;
             h.intent.jump = false;
-            if let Phase::Walk(w) = &mut p.phase {
+            if let Some(w) = p.phase.transit_walk() {
                 w.seen = (p.now, h.feet());
                 if is_acquire {
                     nvf_oblivion::pilot::walk_lockpick_begin_session(
@@ -12608,7 +12651,7 @@ fn drive(
                 }
             }
             if p.now - p.step_from > STEP_SECS {
-                if let Phase::Walk(w) = &mut p.phase {
+                if let Some(w) = p.phase.transit_walk() {
                     nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
                         &mut w.walk_lockpick_session,
                         &mut w.pending_transit_door,
@@ -12637,10 +12680,9 @@ fn drive(
             commands.queue(move |world: &mut World| {
                 world.resource_scope(|world, mut pilot: Mut<Pilot>| {
                     if !pilot.accepts(stamp)
-                        || !matches!(
-                            &pilot.phase,
-                            Phase::Walk(w) if w.walk_lockpick_session == Some((door, opened_bits))
-                        )
+                        || pilot.phase.transit_walk().is_none_or(|w| {
+                            w.walk_lockpick_session != Some((door, opened_bits))
+                        })
                     {
                         return;
                     }
@@ -12655,7 +12697,7 @@ fn drive(
                         live_lock,
                     ) {
                         pilot.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
-                        if let Phase::Walk(w) = &mut pilot.phase {
+                        if let Some(w) = pilot.phase.transit_walk() {
                             nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
                                 &mut w.walk_lockpick_session,
                                 &mut w.pending_transit_door,
@@ -12673,7 +12715,7 @@ fn drive(
                         pilot.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
                         match result {
                             Ok(()) => {
-                                if let Phase::Walk(w) = &mut pilot.phase {
+                                if let Some(w) = pilot.phase.transit_walk() {
                                     w.walk_lockpick_session = None;
                                     w.pending_transit_door = None;
                                     w.door_since = None;
@@ -12685,7 +12727,7 @@ fn drive(
                                 );
                             }
                             Err(e) => {
-                                if let Phase::Walk(w) = &mut pilot.phase {
+                                if let Some(w) = pilot.phase.transit_walk() {
                                     nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
                                         &mut w.walk_lockpick_session,
                                         &mut w.pending_transit_door,

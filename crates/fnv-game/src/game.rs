@@ -10313,6 +10313,28 @@ impl<'a> Game<'a> {
         (front.0 != 0 || !self.boxes[1..].contains(front)).then_some(shared)
     }
 
+    /// [design] A journal notice can queue while the lock screen remains
+    /// active. Deliver its sole button without closing the underlying menu
+    /// or answering arbitrary script prompts.
+    pub fn acknowledge_lockpick_notice(&mut self) -> bool {
+        if !self.is_oblivion() || self.menu != Some(menus::LOCKPICK) || self.dialogue.is_some()
+            || self.activate_menu.is_some()
+        {
+            return false;
+        }
+        let Some(front) = self.front_box().filter(|q| q.quest_update.is_some() && q.buttons == Some(1)) else {
+            return false;
+        };
+        let serial = front.serial;
+        if !self.front_box_state().is_some_and(|s| s.waiting() && s.buttons == 1 && s.hidden.is_empty())
+            || self.set_front_box_button(0).is_err()
+        {
+            return false;
+        }
+        self.remove_queued_boxes(&[serial]);
+        true
+    }
+
     /// Deliver the answer to the script that opened the front entry, leaving the entry
     /// open so MenuMode 1001 can read it in this frame.
     pub fn set_front_box_button(&mut self, button: i32) -> Result<(), String> {

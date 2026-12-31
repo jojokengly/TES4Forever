@@ -2622,6 +2622,32 @@ fn t134_b293_confirm_sleep_accepts_hours_and_handles_wakeup_cancel() {
 // =============================================================================
 
 #[test]
+fn phase3a_v7_lock_notice_delivers_only_the_front_journal_button() {
+    let mut script = ScriptState::over_plugins(&[prefix_master()]);
+    let g = &mut script.rt.as_mut().unwrap().game;
+    g.new_game();
+    g.cfg.modal_message_boxes = true;
+    g.open_menu(fnv_game::game::menus::LOCKPICK);
+    g.run_query(
+        "Begin Function { }\nMessageBoxEx \"A|Weiter\"\nMessageBoxEx \"B|Yes|No\"\nEnd\n",
+        Default::default(),
+    ).unwrap();
+    assert_eq!(g.queued.len(), 2);
+    assert!(!g.acknowledge_lockpick_notice(), "script prompt");
+    let journal = fnv_game::oblivion_scripts::OblivionQuestUpdate {
+        quest: FormId(17), stage: 1, title: String::new(), log: String::new(),
+    };
+    g.queued[0].quest_update = Some(journal.clone());
+    let second = g.queued[1].serial;
+    assert!(g.acknowledge_lockpick_notice());
+    assert_eq!(g.menu, Some(fnv_game::game::menus::LOCKPICK));
+    assert_eq!(g.front_box().unwrap().serial, second);
+    g.queued[0].quest_update = Some(journal);
+    assert!(!g.acknowledge_lockpick_notice(), "multi-button prompt");
+    assert!(g.front_box_state().unwrap().waiting());
+}
+
+#[test]
 fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
     use crate::pilot::{
         box_auto_dismissible, is_world_walk_step, menu_input_for_game, single_actionable_notice,

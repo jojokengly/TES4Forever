@@ -757,12 +757,15 @@ pub fn walk_lockpick_step(
             active_menu,
             Some(door),
             expected_transit_door,
-            box_waiting,
+            false, // A waiting box pauses ownership below, never polls through it.
             overlay_active,
             dialogue_open,
             next_step_is_pick_lock,
             already_tried,
         ) {
+            if box_waiting {
+                return WalkLockpickAction::PausedModal;
+            }
             return WalkLockpickAction::Acquire { door, opened_bits };
         }
     }
@@ -953,8 +956,8 @@ pub fn local_mesh_gap_step_target(
     if !hdist.is_finite()
         || !dz.is_finite()
         || hdist <= 16.0
-        || hdist > max_leg_dist
-        || dz.abs() > max_dz
+        // A nearby stacked destination is not a corridor.
+        || (hdist <= max_leg_dist && dz.abs() > max_dz)
     {
         return None;
     }
@@ -970,7 +973,7 @@ pub fn local_mesh_gap_step_target(
         t *= (max_step - 2.0) / step_3d;
         step_h = hdist * t;
     }
-    if step_h <= 16.0 {
+    if step_h <= 16.0 || (dz * t).abs() > max_dz {
         return None;
     }
     let pos = [
@@ -1098,7 +1101,8 @@ pub fn segment_clears_horizontal_radius(
 /// that satisfies `max_dz` and whose swept segment from `feet` strictly clears
 /// `stance_buf` from `final_goal`.
 /// Pass 2 sub-steps along the validated leg `feet -> pts[next_idx]` when that
-/// vertex lies beyond `step_len`, clamping step length to `(step_len * 0.92).min(d3 - 24.0)`.
+/// vertex lies beyond `step_len` or is the excluded final goal with a
+/// known stance. Leave at least 24 units of the segment to walk.
 #[allow(clippy::too_many_arguments)]
 pub fn corridor_short_step_candidate(
     feet: [f32; 3],
@@ -1118,7 +1122,7 @@ pub fn corridor_short_step_candidate(
         || !stance_buf.is_finite()
         || stance_buf < 0.0
         || !final_goal.is_none_or(|g| g.iter().all(|v| v.is_finite()))
-        || next_idx > max_idx
+        || next_idx >= pts.len()
         || max_idx >= pts.len()
     {
         return None;
@@ -1127,7 +1131,13 @@ pub fn corridor_short_step_candidate(
         final_goal.is_none_or(|g| segment_clears_horizontal_radius(feet, pos, g, stance_buf))
     };
 
-    for (offset, &pt) in pts[next_idx..=max_idx].iter().enumerate() {
+    // The last point is excluded, but the approach to it is still a
+    // validated segment. Leave the endpoint and at least 24u for walking.
+    let final_segment = next_idx > max_idx;
+    if final_segment && (final_goal.is_none() || next_idx != max_idx + 1 || next_idx + 1 != pts.len()) {
+        return None;
+    }
+    for (offset, &pt) in pts[next_idx..max_idx + 1].iter().enumerate() {
         if !pt.iter().all(|v| v.is_finite()) {
             continue;
         }
@@ -1147,7 +1157,7 @@ pub fn corridor_short_step_candidate(
     let dy = pt[1] - feet[1];
     let dz = pt[2] - feet[2];
     let d3 = dx.hypot(dy).hypot(dz);
-    if d3.is_finite() && d3 > step_len {
+    if d3.is_finite() && (final_segment || d3 > step_len) {
         let step_d = (step_len * 0.92).min(d3 - 24.0);
         if step_d <= 24.0 {
             return None;
@@ -8946,6 +8956,36 @@ mod t141s_tests {
     }
 
     #[test]
+    fn phase3a_v7_long_rising_gap_is_bounded_locally() {
+        let from = Place { space: Space::World(1), pos: [0.; 3] };
+        let goal = Place { pos: [800., 0., 180.], ..from };
+        let step = super::local_mesh_gap_step_target(from, goal, 64., 200., 600., 96.).unwrap();
+        assert!(step.pos[0].hypot(step.pos[2]) <= 200. && step.pos[2] < 96.);
+        let cliff = Place { pos: [800., 0., 1000.], ..from };
+        assert!(super::local_mesh_gap_step_target(from, cliff, 64., 200., 600., 96.).is_none());
+    }
+
+    #[test]
+    fn phase3a_v7_final_segment_keeps_stance_and_endpoint() {
+        let feet = [0.; 3];
+        let pts = [feet, [138., 0., 0.]];
+        let candidate = |goal| super::corridor_short_step_candidate(
+            feet, &pts, 1, 0, 200., 96., 64., Some(goal),
+        );
+        let (pt, _) = candidate([320., 0., 0.]).unwrap();
+        assert!(pt[0] > 24. && pt[0] <= 114.);
+        assert!(candidate([72., 0., 0.]).is_none());
+    }
+
+    #[test]
+    fn phase3a_v7_owned_notice_pauses_without_polling() {
+        use super::{walk_lockpick_step, WalkLockpickAction};
+        let menu = Some(u32::from(nvf_play::lockpick::MENU_LOCKPICK));
+        let action = walk_lockpick_step(None, menu, Some((17, 3)), Some(17), true, false, false, false, false);
+        assert_eq!(action, WalkLockpickAction::PausedModal);
+    }
+
+    #[test]
     fn phase3a_v4_local_mesh_gap_step_target_substeps_within_budget_and_stance() {
         use super::local_mesh_gap_step_target;
 
@@ -8983,15 +9023,13 @@ mod t141s_tests {
             .hypot(step_b.pos[2] - from.pos[2]);
         assert!(dist_3d_b > 16.0 && dist_3d_b <= 200.0, "dist_3d_b={dist_3d_b}");
 
-        // (c) 650 u gap (> max_leg_dist) returns None.
+        // (c) The destination may be farther than the total intervention allowance.
         let goal_c = Place {
             space: world,
             pos: [650.0, 0.0, 0.0],
         };
-        assert_eq!(
-            local_mesh_gap_step_target(from, goal_c, 64.0, 200.0, 600.0, 96.0),
-            None
-        );
+        let local = local_mesh_gap_step_target(from, goal_c, 64.0, 200.0, 600.0, 96.0).unwrap();
+        assert!(local.pos[0] > 16.0 && local.pos[0] <= 200.0);
 
         // (d) Cross-space returns None.
         let from_int = Place {
