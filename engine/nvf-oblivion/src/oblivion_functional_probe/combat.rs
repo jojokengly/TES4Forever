@@ -364,12 +364,8 @@ pub(super) fn keys(
     };
     let Some(mut menu) = menu else { return };
     let live_known = collect_probe_known_spells(script.as_deref());
-    let known = if live_known.is_empty() {
-        r.before.spells.as_slice()
-    } else {
-        live_known.as_slice()
-    };
     let allow_unknown = super::diagnostic_repair_enabled();
+    let known = effective_drive_known_spells(&live_known, &r.before.spells, allow_unknown);
     if let Some(spell) = select_probe_spell(data, known, school, allow_unknown) {
         menu.active_spell = Some(spell.form_id);
         keys.press(KeyCode::KeyC);
@@ -567,6 +563,35 @@ fn select_probe_spell_prefers_known_and_falls_back_to_school_spell() {
             .form_id,
         FormId(0xaa05f)
     );
+
+    // Zero-bypass Drive path must NEVER fall back to stale Prepare snapshot spells when
+    // the spell was removed between Prepare and Drive (live_known is empty).
+    let before_snapshot = [FormId(0xa97df)];
+    let live_after_removal: [FormId; 0] = [];
+    let effective_zero_bypass =
+        effective_drive_known_spells(&live_after_removal, &before_snapshot, false);
+    assert!(effective_zero_bypass.is_empty());
+    assert!(
+        select_probe_spell(&data, effective_zero_bypass, "Destruction", false).is_none(),
+        "zero-bypass drive must fail closed when live membership is empty despite stale Prepare snapshot"
+    );
+}
+
+/// Authoritative known-spell slice for Drive-time spell selection: in ordinary zero-bypass
+/// mode (`allow_unknown == false`), uses live membership exclusively and never falls back to
+/// a stale Prepare-time snapshot if a spell was removed between Prepare and Drive.
+fn effective_drive_known_spells<'a>(
+    live_known: &'a [FormId],
+    before_spells: &'a [FormId],
+    allow_unknown: bool,
+) -> &'a [FormId] {
+    if !allow_unknown {
+        live_known
+    } else if live_known.is_empty() {
+        before_spells
+    } else {
+        live_known
+    }
 }
 
 /// The restore system rehydrates render summons from the casting state.

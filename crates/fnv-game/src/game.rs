@@ -6130,6 +6130,9 @@ impl<'a> Game<'a> {
         let label = format!("QUST {q} stage {stage}");
         let mut ran = Vec::new();
         for (i, e) in entries.iter().enumerate() {
+            if self.is_oblivion() && e.has_unparsed_conditions {
+                continue;
+            }
             // Stage conditions run on the player [hypothesis].
             if self.conditions_pass(&e.conditions, player, player, &label) {
                 ran.push(i);

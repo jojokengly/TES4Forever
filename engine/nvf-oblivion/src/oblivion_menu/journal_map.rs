@@ -4183,7 +4183,7 @@ mod w16_desktop_tests {
                 serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
             let data = fnv_game::GameData::build(&lo, &schema, table_data, &functions, &refs);
             let sim_world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let game = fnv_game::Game::new(&data, sim_world, fnv_game::GameConfig::default());
+            let mut game = fnv_game::Game::new(&data, sim_world, fnv_game::GameConfig::default());
 
             let def = data.quests.get(&qid).expect("decoded QUST");
             let entries = def.stages.get(&10).expect("stage 10 entries");
@@ -4201,6 +4201,19 @@ mod w16_desktop_tests {
             assert!(
                 read_qust_stage_cnam(&lo, qid.0, &[10]).is_empty(),
                 "{:?} raw fallback must also stay empty",
+                std::str::from_utf8(&bad_sig)
+            );
+            // Authoritative Game::set_stage must ALSO reject unparsed TES4 stage entries so
+            // no rejected log, notification, or result script reaches recorded history.
+            game.set_stage(qid, 10);
+            assert!(
+                game.oblivion_scripts.quest_updates.is_empty(),
+                "{:?} malformed stage entry must not record quest_updates via set_stage",
+                std::str::from_utf8(&bad_sig)
+            );
+            assert!(
+                game.oblivion_scripts.messages.is_empty(),
+                "{:?} malformed stage entry must not push notifications via set_stage",
                 std::str::from_utf8(&bad_sig)
             );
         }
