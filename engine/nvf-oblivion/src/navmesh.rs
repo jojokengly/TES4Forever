@@ -1063,9 +1063,7 @@ impl OblivionRuntimeNavCache {
                     return EnsureTiles::Deferred;
                 }
                 if let Some((deadline, baked_this_frame)) = self.frame_bake_budget {
-                    if baked_this_frame > 0
-                        && (Instant::now() >= deadline || matches!(space, Space::World(_)))
-                    {
+                    if baked_this_frame > 0 && Instant::now() >= deadline {
                         self.last_query_bake_deferred = true;
                         self.total_budget_deferrals = self.total_budget_deferrals.saturating_add(1);
                         return EnsureTiles::Deferred;
@@ -1095,9 +1093,7 @@ impl OblivionRuntimeNavCache {
             let mut baked_now = 0usize;
             for (tc, sig) in tiles_to_bake {
                 if let Some((deadline, baked_this_frame)) = self.frame_bake_budget {
-                    if baked_this_frame > 0
-                        && (Instant::now() >= deadline || matches!(space, Space::World(_)))
-                    {
+                    if baked_this_frame > 0 && Instant::now() >= deadline {
                         break;
                     }
                 }

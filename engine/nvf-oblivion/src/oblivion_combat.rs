@@ -2347,8 +2347,16 @@ fn melee_contact_visible(
     target_point: Option<[f32; 3]>,
 ) -> bool {
     let volume = phys.world.actor_volume(actor);
-    if volume.is_some_and(|v| v.dead) {
-        return false;
+    if let Some(v) = volume {
+        if v.dead {
+            return false;
+        }
+        // Reject volumes whose center lies behind the player's 3D look vector so an
+        // overlapping actor standing behind the eye cannot be struck at point-blank range.
+        let center_delta = Vec3::from(v.center()) - Vec3::from(origin);
+        if center_delta.length_squared() > 1e-8 && center_delta.dot(look) < 0.0 {
+            return false;
+        }
     }
     let check_point = match (target_point, volume) {
         (Some(pt), _) => Vec3::from(pt),
@@ -2401,7 +2409,8 @@ fn melee_ray(
             }
             Owner::Character { id }
                 if id == FormId::PLAYER_REF.0
-                    || game.is_some_and(|g| g.is_dead(FormId(id))) =>
+                    || game.is_some_and(|g| g.is_dead(FormId(id)))
+                    || phys.world.actor_volume(id).is_some() =>
             {
                 filter.exclude.push(fnv_phys::Key::Character(id));
             }
@@ -2519,7 +2528,8 @@ pub(crate) fn detect_melee_target(
                 let hit_actor = match hit.owner {
                     Owner::Actor { form_id, .. } => Some(form_id),
                     Owner::Character { id }
-                        if Some(id) != mount
+                        if hitvols.is_none()
+                            && Some(id) != mount
                             && !game.is_some_and(|g| g.is_dead(FormId(id))) =>
                     {
                         Some(id)
@@ -2597,8 +2607,16 @@ pub(crate) fn detect_melee_target(
             .filter(|h| h.is_finite() && *h > 4.0)
             .map_or(64.0, |h| (h * 0.5).clamp(16.0, 64.0));
         let volume = phys.as_deref().and_then(|p| p.world.actor_volume(fid));
-        let target_pt = volume.map_or(
+        let center_pt = volume.map_or(
             Vec3::new(feet[0], feet[1], feet[2] + half_height),
+            |v| Vec3::from(v.center()),
+        );
+        let center_to = center_pt - Vec3::from(origin);
+        if center_to.length_squared() > 1e-8 && center_to.dot(look) < 0.0 {
+            continue;
+        }
+        let target_pt = volume.map_or(
+            center_pt,
             |v| closest_point_on_hit_volume(Vec3::from(origin), v),
         );
         let to = target_pt - Vec3::from(origin);
@@ -2612,27 +2630,30 @@ pub(crate) fn detect_melee_target(
         if !dist.is_finite()
             || dist > eff_reach
             || (volume.is_none() && dist <= 1e-4)
-            || (dist > 1e-4 && to.dot(look) < 0.0)
         {
             continue;
         }
         let unit = to.try_normalize().unwrap_or(look);
-        if dist > 1e-4 && unit.dot(look) < 0.65 { continue; }
+        let center_unit = center_to.try_normalize().unwrap_or(unit);
+        let best_dot = unit.dot(look).max(center_unit.dot(look));
+        if dist > 1e-4 && best_dot < 0.65 { continue; }
         let mut contact = (dist, target_pt.into());
         if let Some(p) = phys.as_deref_mut() {
             let filter = crate::riding::attack_filter(mount);
+            let ray_dir = if unit.dot(look) >= center_unit.dot(look) { unit } else { center_unit };
+            let ray_len = if unit.dot(look) >= center_unit.dot(look) { dist } else { center_to.length() };
             if let Some(hit) = melee_ray(
                 p,
                 origin,
-                unit.into(),
-                eff_reach.min(dist.max(1e-4)),
+                ray_dir.into(),
+                eff_reach.min(ray_len.max(1e-4)),
                 filter,
                 game,
             ) {
                 let matched = matches!(
                     hit.owner,
                     Owner::Actor { form_id, .. } if form_id == fid
-                ) || matches!(hit.owner, Owner::Character { id } if id == fid);
+                ) || matches!(hit.owner, Owner::Character { id } if hitvols.is_none() && id == fid);
                 if !matched || !melee_contact_visible(p, origin, look, fid, Some(hit.point)) {
                     continue;
                 }

@@ -1518,7 +1518,7 @@ pub fn resolve_safe_horse_dismount_position(
     }
 
     // Tier 3: safe horse-ground fallback so tight wedges never soft-lock the rider mounted
-    // while still validating walkable floor support and unobstructed standing occupancy.
+    // while still validating wall clearance, walkable floor support, and standing occupancy.
     let (s, c) = heading.sin_cos();
     let fallback_offsets = [
         [0.0, 0.0],
@@ -1531,7 +1531,7 @@ pub fn resolve_safe_horse_dismount_position(
         if let Some(pos) = try_candidate(
             horse_origin[0] + ox,
             horse_origin[1] + oy,
-            false,
+            true,
             48.0,
             48.0,
             &mut horizontal_clear,
@@ -3156,11 +3156,11 @@ fn safe_horse_dismount_handles_walls_corridors_and_voids() {
     );
     assert!(tight_box.is_some(), "tightly boxed horse must succeed via Tier 2/3 fallback");
 
-    // 8. All horizontal sweeps blocked (wedged), but horse's own ground is clear -> Tier 3 succeeds.
+    // 8. Lateral sweeps > 15u blocked (wedged), but horse's own 0-offset ground is clear -> Tier 3 succeeds.
     let wedged_ground = resolve_safe_horse_dismount_position(
         origin,
         0.0,
-        |_, _, _, _| false,
+        |from, to, _, _| (to[0] - from[0]).hypot(to[1] - from[1]) <= 15.0,
         |_| Some((100.0, [0.0, 0.0, 1.0])),
         |_pos, _r, _h| true,
     );

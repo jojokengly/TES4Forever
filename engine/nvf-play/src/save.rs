@@ -858,8 +858,12 @@ fn write_saves(world: &mut World) {
     if world.get_resource::<crate::live_benchmark::Session>().is_some_and(|s| s.active) {
         // Discard any save requests queued while an interactive live benchmark is active
         // so benchmark state can never be written to disk during or after the run.
-        world.resource_mut::<SaveQueue>().0.clear();
-        world.resource_mut::<Messages<SaveRequest>>().clear();
+        if let Some(mut queue) = world.get_resource_mut::<SaveQueue>() {
+            queue.0.clear();
+        }
+        if let Some(mut reqs) = world.get_resource_mut::<Messages<SaveRequest>>() {
+            reqs.clear();
+        }
         return;
     }
     if world.resource::<SaveQueue>().0.is_empty() || world.contains_resource::<PendingEngine>() {

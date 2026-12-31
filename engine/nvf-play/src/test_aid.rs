@@ -2428,6 +2428,9 @@ mod tests {
             .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         leave_out_desktop_input(&mut app);
+        app.edit_schedule(First, |s| {
+            s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
+        });
 
         // Frame 0: feed injects KeyE + MouseRight.
         app.update();

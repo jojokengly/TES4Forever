@@ -744,6 +744,12 @@ pub fn dismount(
                         let Some(c) = player_char else {
                             return false;
                         };
+                        if queries
+                            .water_surface_for(pos)
+                            .is_some_and(|z| z - pos[2] >= c.params.swim_depth)
+                        {
+                            return false;
+                        }
                         let stand_filter = fnv_phys::Filter {
                             exclude: vec![
                                 c.key(),
