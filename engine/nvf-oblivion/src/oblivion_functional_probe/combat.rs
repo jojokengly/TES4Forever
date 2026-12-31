@@ -39,15 +39,20 @@ fn collect_probe_known_spells(script: Option<&nvf_play::script::ScriptState>) ->
     ids
 }
 
-/// Prefer known playable spells in the requested school FIRST (so zero-bypass runs
-/// never select an unknown preferred spell that causes `select_live_spell` to fall
-/// back to Restoration), then preferred EDID, then lowest cost.
+/// Select a playable spell in `school` generically by `(10..=60)` cost and lowest cost.
+/// In zero-bypass mode (`allow_unknown == false`), strictly filters to spells in `known`
+/// so an unknown spell is never assigned to `active_spell`; only diagnostic mode
+/// (`allow_unknown == true`) falls back to an unknown school spell.
 fn select_probe_spell<'a>(
     data: &'a OblivionMagicData,
     known: &[FormId],
     school: &str,
+    allow_unknown: bool,
 ) -> Option<&'a SpellDef> {
     let matches_school = |s: &&SpellDef| {
+        if !allow_unknown && !known.contains(&s.form_id) {
+            return false;
+        }
         (10..=60).contains(&s.cost)
             && s.spell_type == fnv_game::oblivion_magic::SpellType::Spell
             && s.effects
@@ -55,23 +60,10 @@ fn select_probe_spell<'a>(
                 .and_then(|e| data.effect_by_sig(e.effect_sig))
                 .is_some_and(|m| format!("{:?}", m.school) == school)
     };
-    // [observed: Remastered Oblivion.esm SPEL EDID/SPIT scan] Real costs
-    // 43, 11, 10 and 45. Flash Bolt exercises projectile impact on the rat.
-    let preferred = match school {
-        "Destruction" => "StandardFireDamageTarget2Apprentice",
-        "Restoration" => "StandardRestoreHealth1Novice",
-        "Alteration" => "StandardShield1Novice",
-        "Conjuration" => "StandardSummonSkeletonApprentice",
-        _ => return None,
-    };
-    data.spells.values().filter(matches_school).min_by_key(|s| {
-        (
-            !known.contains(&s.form_id),
-            !s.edid.eq_ignore_ascii_case(preferred),
-            s.cost,
-            s.form_id.0,
-        )
-    })
+    data.spells
+        .values()
+        .filter(matches_school)
+        .min_by_key(|s| (!known.contains(&s.form_id), s.cost, s.form_id.0))
 }
 
 /// Ensures the player can honestly execute the requested school cast through the
@@ -234,8 +226,9 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
         return;
     };
     let known = collect_probe_known_spells(world.get_resource::<nvf_play::script::ScriptState>());
-    let Some(spell) = select_probe_spell(&data, &known, school).cloned() else {
-        warn!("functional probe: {id} found no spell in school {school}");
+    let allow_unknown = super::diagnostic_repair_enabled();
+    let Some(spell) = select_probe_spell(&data, &known, school, allow_unknown).cloned() else {
+        warn!("functional probe: {id} found no eligible spell in school {school} (allow_unknown={allow_unknown})");
         return;
     };
     let dom_school = spell
@@ -376,12 +369,13 @@ pub(super) fn keys(
     } else {
         live_known.as_slice()
     };
-    if let Some(spell) = select_probe_spell(data, known, school) {
+    let allow_unknown = super::diagnostic_repair_enabled();
+    if let Some(spell) = select_probe_spell(data, known, school, allow_unknown) {
         menu.active_spell = Some(spell.form_id);
         keys.press(KeyCode::KeyC);
         *sent = true;
     } else if r.ticks == 0 {
-        warn!("functional probe: cast_{school} has no castable spell");
+        warn!("functional probe: cast_{school} has no castable spell (allow_unknown={allow_unknown})");
     }
 }
 
@@ -521,42 +515,57 @@ fn select_probe_spell_prefers_known_and_falls_back_to_school_spell() {
         FormId(61),
         FormId(151),
     ];
-    assert_eq!(
-        select_probe_spell(&data, &known, "Destruction").unwrap().form_id,
-        FormId(0xa97df)
-    );
-    assert_eq!(
-        select_probe_spell(&data, &known, "Restoration").unwrap().form_id,
-        FormId(0x27442)
-    );
-    assert_eq!(
-        select_probe_spell(&data, &known, "Alteration").unwrap().form_id,
-        FormId(0xa97a7)
-    );
-    assert_eq!(
-        select_probe_spell(&data, &known, "Conjuration").unwrap().form_id,
-        FormId(0xaa05f)
-    );
+    // (a) Zero-bypass mode (`allow_unknown == false`): returns None when no known spell
+    // exists in that school (never assigns an unknown spell to `active_spell`).
+    assert_eq!(select_probe_spell(&data, &known, "Restoration", false), None);
+    assert_eq!(select_probe_spell(&data, &known, "Alteration", false), None);
+    assert_eq!(select_probe_spell(&data, &known, "Conjuration", false), None);
 
-    // Wave 6 regression guard: when the preferred EDID is NOT known, `select_probe_spell`
-    // MUST still prefer a known spell in that school over the unknown preferred spell so
-    // `select_live_spell` never falls back to Restoration.
+    // (b) Zero-bypass mode (`allow_unknown == false`): selects the lowest-cost known spell
+    // in the requested school.
     data.spells.insert(
         FormId(0xbb001),
-        mk(
-            0xbb001,
-            "StandardFireDamageTarget2Apprentice",
-            *b"FIDG",
-            43,
-            CastDelivery::OnTarget,
-        ),
+        mk(0xbb001, "SynthFireHigh", *b"FIDG", 43, CastDelivery::OnTarget),
     );
     assert_eq!(
-        select_probe_spell(&data, &[FormId(0xa97df)], "Destruction")
+        select_probe_spell(&data, &[FormId(0xa97df), FormId(0xbb001)], "Destruction", false)
             .unwrap()
             .form_id,
         FormId(0xa97df),
-        "must prefer known Destruction spell over unknown preferred EDID"
+        "zero-bypass must select lowest-cost known spell in school"
+    );
+    assert_eq!(
+        select_probe_spell(&data, &[FormId(0xbb001)], "Destruction", false)
+            .unwrap()
+            .form_id,
+        FormId(0xbb001),
+        "zero-bypass must ignore cheaper unknown spell when only 0xbb001 is known"
+    );
+
+    // (c) Diagnostic mode (`allow_unknown == true`): falls back to lowest-cost school spell.
+    assert_eq!(
+        select_probe_spell(&data, &known, "Destruction", true)
+            .unwrap()
+            .form_id,
+        FormId(0xa97df)
+    );
+    assert_eq!(
+        select_probe_spell(&data, &known, "Restoration", true)
+            .unwrap()
+            .form_id,
+        FormId(0x27442)
+    );
+    assert_eq!(
+        select_probe_spell(&data, &known, "Alteration", true)
+            .unwrap()
+            .form_id,
+        FormId(0xa97a7)
+    );
+    assert_eq!(
+        select_probe_spell(&data, &known, "Conjuration", true)
+            .unwrap()
+            .form_id,
+        FormId(0xaa05f)
     );
 }
 

@@ -27,6 +27,9 @@ pub const DEFAULT_QUEST_DELAY: f64 = 5.0;
 pub struct StageEntry {
     pub flags: u8,
     pub conditions: Vec<Condition>,
+    /// True when one or more `CTDA`/`CTDT` subrecords on this stage entry failed to
+    /// decode; consumers must fail closed rather than treating the entry as unconditional.
+    pub has_unparsed_conditions: bool,
     /// CNAM: the log entry text.
     pub log: Option<String>,
     pub unit: Option<UnitId>,

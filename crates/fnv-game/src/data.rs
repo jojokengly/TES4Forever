@@ -4615,7 +4615,14 @@ fn read_one(lo: &LoadOrder, schema: &Schema, types: &ParamTypes, g: u32, pi: usi
                         }
                     }
                     b"CTDA" | b"CTDT" => {
-                        let Some(c) = cond(v, &mut out.issues) else { continue };
+                        let Some(c) = cond(v, &mut out.issues) else {
+                            if matches!(at, At::Entry) {
+                                if let Some(e) = stage.and_then(|st| q.stages.get_mut(&st)).and_then(|e| e.last_mut()) {
+                                    e.has_unparsed_conditions = true;
+                                }
+                            }
+                            continue;
+                        };
                         match at {
                             At::Quest => q.conditions.push(c),
                             At::Entry => {

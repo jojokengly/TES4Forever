@@ -152,8 +152,30 @@ pub(super) fn prepare(world: &mut World, id: &str) {
     }
 }
 
-/// Checks whether the live `Location` + `PlayWorld` cell/worldspace matches `expected_cell`
-/// (case-insensitive) so `Capture::Goto` never teleports `feet` inside an unrelated cell.
+/// Checks whether the resolved exterior grid cell at `feet` in `world_id` has an exact
+/// (case-insensitive) EDID match for `expected_cell` — never accepting a worldspace prefix.
+fn exterior_grid_cell_matches(
+    index: &fnv_world::WorldIndex,
+    world_id: u32,
+    feet: [f32; 3],
+    expected_cell: &str,
+) -> bool {
+    let Some(ws) = index.worldspaces.get(&world_id) else {
+        return false;
+    };
+    let side = nvf_play::pipboy::data::model::CELL;
+    let gx = (feet[0] / side).floor() as i32;
+    let gy = (feet[1] / side).floor() as i32;
+    ws.grid
+        .get(&(gx, gy))
+        .and_then(|cell_id| index.cells.get(cell_id))
+        .and_then(|c| c.edid.as_deref())
+        .is_some_and(|edid| edid.eq_ignore_ascii_case(expected_cell))
+}
+
+/// Checks whether the live `Location` + `PlayWorld` resolved cell matches `expected_cell`
+/// (case-insensitive) so `Capture::Goto` never teleports `feet` inside an unrelated cell
+/// or merely matching worldspace prefix.
 fn expected_cell_loaded(world: &World, expected_cell: &str) -> bool {
     let (Some(loc), Some(pw)) = (
         world.get_resource::<nvf_play::Location>(),
@@ -170,34 +192,10 @@ fn expected_cell_loaded(world: &World, expected_cell: &str) -> bool {
             .and_then(|c| c.edid.as_deref())
             .is_some_and(|edid| edid.eq_ignore_ascii_case(expected_cell));
     }
-    let Some(ws) = pw.0.index.worldspaces.get(&loc.world) else {
+    let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) else {
         return false;
     };
-    let expected_lower = expected_cell.to_ascii_lowercase();
-    if let Some(ws_edid) = ws.edid.as_deref() {
-        let ws_lower = ws_edid.to_ascii_lowercase();
-        if expected_lower == ws_lower || expected_lower.starts_with(&ws_lower) {
-            return true;
-        }
-    }
-    if let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) {
-        let side = nvf_play::pipboy::data::model::CELL;
-        let gx = (feet[0] / side).floor() as i32;
-        let gy = (feet[1] / side).floor() as i32;
-        if let Some(cell_id) = ws.grid.get(&(gx, gy)) {
-            if pw
-                .0
-                .index
-                .cells
-                .get(cell_id)
-                .and_then(|c| c.edid.as_deref())
-                .is_some_and(|edid| edid.eq_ignore_ascii_case(expected_cell))
-            {
-                return true;
-            }
-        }
-    }
-    false
+    exterior_grid_cell_matches(&pw.0.index, loc.world, feet, expected_cell)
 }
 
 /// Explicit 3-state paired-door lifecycle across `closed -> opened -> door_collision`:
@@ -1867,5 +1865,51 @@ mod tests {
         // Without PlayWorld/Location matching ICMarketDistrict02, Goto must NOT fire.
         survey.tick(&mut world, "plaza", 10);
         assert!(!survey.goto_done, "plaza Goto must stay gated until destination cell loads");
+    }
+
+    #[test]
+    fn w6_r2_exterior_grid_cell_matches_rejects_sibling_cell_in_same_worldspace() {
+        let mut index = fnv_world::WorldIndex::default();
+        let ws_id = 0x0099_6000u32;
+        let cell_01 = 0x0099_6001u32;
+        let cell_02 = 0x0099_6002u32;
+        let mut ws = fnv_world::Worldspace::default();
+        ws.form_id = ws_id;
+        ws.edid = Some("SynthDistrict".into());
+        ws.grid.insert((0, 0), cell_01);
+        ws.grid.insert((1, 0), cell_02);
+        index.worldspaces.insert(ws_id, ws);
+        index.cells.insert(
+            cell_01,
+            fnv_world::Cell {
+                form_id: cell_01,
+                edid: Some("SynthDistrict01".into()),
+                ..Default::default()
+            },
+        );
+        index.cells.insert(
+            cell_02,
+            fnv_world::Cell {
+                form_id: cell_02,
+                edid: Some("SynthDistrict02".into()),
+                ..Default::default()
+            },
+        );
+        let side = nvf_play::pipboy::data::model::CELL;
+        // Standing in SynthDistrict01 (0, 0) must NOT satisfy SynthDistrict02 despite sharing
+        // the `SynthDistrict` worldspace prefix.
+        assert!(!exterior_grid_cell_matches(
+            &index,
+            ws_id,
+            [side * 0.5, side * 0.5, 0.0],
+            "SynthDistrict02"
+        ));
+        // Standing in SynthDistrict02 (1, 0) satisfies SynthDistrict02 cleanly.
+        assert!(exterior_grid_cell_matches(
+            &index,
+            ws_id,
+            [side * 1.5, side * 0.5, 0.0],
+            "SynthDistrict02"
+        ));
     }
 }
