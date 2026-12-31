@@ -5,6 +5,7 @@ pub mod supervised;
 mod supervised_tests;
 pub mod record;
 pub mod supervisor;
+pub mod rev2;
 #[cfg(test)]
 mod gate_travel_tests;
 #[cfg(test)]

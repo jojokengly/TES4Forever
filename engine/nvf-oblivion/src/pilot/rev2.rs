@@ -1,0 +1,913 @@
+//! [TES4-3A-ASSISTED-REV2] Destination-only assisted navigation.
+use super::{AssistanceConfig, InterventionKind as Kind, MovementSupervisor, Place, Space};
+use bevy::prelude::*;
+use fnv_sim::FormId;
+use nvf_play::{phys::PhysState, script_events::TriggerShape};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reason {
+    Long,
+    Hard,
+    Pending,
+    Snag,
+    Aim,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct Tuning {
+    pub pending_seconds: f64,
+    pub stall_seconds: f64,
+    pub stall_min_progress: f32,
+    pub load_seconds: f64,
+    pub obstacle_commits: usize,
+}
+impl Default for Tuning {
+    fn default() -> Self {
+        Self {
+            pending_seconds: 2.,
+            stall_seconds: 4.,
+            stall_min_progress: 24.,
+            load_seconds: 8.,
+            obstacle_commits: 3,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Clock {
+    pending: f64,
+    motion: f64,
+    origin: Option<[f32; 3]>,
+}
+
+impl Clock {
+    pub fn advance(
+        &mut self,
+        wall: f64,
+        sim: f64,
+        playable: bool,
+        actionable: bool,
+        feet: [f32; 3],
+        cfg: &Tuning,
+    ) -> Option<Reason> {
+        if !playable {
+            return None;
+        }
+        if !actionable {
+            self.pending += wall.max(0.);
+            return (self.pending >= cfg.pending_seconds).then_some(Reason::Pending);
+        }
+        self.pending = 0.;
+        let origin = self.origin.get_or_insert(feet);
+        self.motion += sim.max(0.);
+        if Vec3::from(feet).distance(Vec3::from(*origin)) >= cfg.stall_min_progress {
+            *origin = feet;
+            self.motion = 0.;
+        }
+        (self.motion >= cfg.stall_seconds).then_some(Reason::Snag)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Landing {
+    step: usize,
+    leg: usize,
+    space: String,
+    pos: [u32; 3],
+}
+
+#[derive(Default)]
+pub struct State {
+    pub tuning: Tuning,
+    pub(crate) committed: Vec<Landing>,
+    clock: Clock,
+    key: Option<(usize, usize, Space)>,
+    wall: f64,
+    simulation: f64,
+    pub playable: bool,
+    loading: Option<(Reason, std::time::Instant, String)>,
+    attempted_cut: bool,
+    pub settle: bool,
+}
+
+impl State {
+    pub(crate) fn record(&mut self, step: usize, leg: usize, space: String, pos: [f32; 3]) {
+        self.committed.push(Landing {
+            step,
+            leg,
+            space,
+            pos: pos.map(f32::to_bits),
+        });
+        self.clock = Clock::default();
+        self.loading = None;
+        self.settle = true;
+    }
+
+    pub(crate) fn count(&self, step: usize, leg: usize, space: &str) -> usize {
+        self.committed
+            .iter()
+            .filter(|x| x.step == step && x.leg == leg && x.space == space)
+            .count()
+    }
+
+    pub(crate) fn distinct(&self, step: usize, leg: usize, space: &str, pos: [f32; 3]) -> bool {
+        self.committed
+            .iter()
+            .filter(|x| x.step == step && x.leg == leg && x.space == space)
+            .all(|x| Vec3::from(x.pos.map(f32::from_bits)).distance(Vec3::from(pos)) >= 24.)
+    }
+}
+
+pub fn long_leg(from: Place, goal: Place, length: f32, cfg: &AssistanceConfig) -> bool {
+    matches!(from.space, Space::World(_))
+        && from.space == goal.space
+        && (Vec3::from(goal.pos).distance(from.pos.into()) > cfg.long_cut_min_route_len
+            || (length.is_finite() && length > cfg.long_cut_min_route_len))
+}
+
+pub fn tail(points: &[[f32; 3]], mut remaining: f32) -> Option<[f32; 3]> {
+    for w in points.windows(2).rev() {
+        let (a, b) = (Vec3::from(w[0]), Vec3::from(w[1]));
+        let len = a.distance(b);
+        if len > 0. && len >= remaining {
+            return Some(b.lerp(a, remaining / len).to_array());
+        }
+        remaining -= len;
+    }
+    None
+}
+
+pub fn near_side(from: [f32; 3], boundary: [f32; 3], at: [f32; 3]) -> bool {
+    let b = Vec3::from(boundary).truncate();
+    (Vec3::from(from).truncate() - b).dot(Vec3::from(at).truncate() - b) > 0.
+}
+
+pub fn trigger_margin(radius: f32, height: f32) -> f32 {
+    // The swept-volume witness uses the circumscribed capsule radius.
+    // Include the short final stride plus a support tolerance.
+    radius.hypot(height * 0.5) + 16.
+}
+
+pub fn trigger_edge(shape: &TriggerShape, from: [f32; 3]) -> [f32; 3] {
+    shape.nearest_inside(from, 0.)
+}
+
+// The vertical query intentionally matches Hands::put_audited. Reject a
+// different snap, even if another floor at the same XY looks walkable.
+pub fn footing(
+    phys: &mut PhysState,
+    at: [f32; 3],
+    expected_z: f32,
+    not_on: Option<u32>,
+) -> Option<[f32; 3]> {
+    let body = phys.player.as_ref()?.params;
+    if !expected_z.is_finite()
+        || !at.iter().all(|x| x.is_finite())
+        || !phys.ready_near(at, body.radius + 4.)
+    {
+        return None;
+    }
+    let feet = nvf_play::player::safe::stand(phys, at, not_on)?;
+    if (feet[2] - expected_z).abs() > body.stair_step_height.max(body.step_height) + body.skin
+        || !phys.water_safe(feet, feet)
+    {
+        return None;
+    }
+    if phys
+        .world
+        .water_surface_for(feet)
+        .is_some_and(|level| level - feet[2] >= body.swim_depth)
+    {
+        return None;
+    }
+    let snap = phys.ground_below(feet, 60., 1000.)?;
+    if (snap.point[2] + body.rest_gap(snap.shell) - feet[2]).abs() > body.skin + 0.5
+        || snap.normal[2] < body.max_slope_deg.to_radians().cos()
+    {
+        return None;
+    }
+    match snap.owner {
+        fnv_phys::Owner::Terrain { .. } => {}
+        fnv_phys::Owner::Ref {
+            form_id, object, ..
+        } if !phys.world.ref_object_keyframed(form_id, object)
+            && !phys.doors.contains_key(&form_id) => {}
+        _ => return None,
+    }
+    let mut filter = super::player_filter(phys);
+    filter.no_dynamic = true;
+    let origin = [feet[0], feet[1], feet[2] + 4.];
+    let fixed = phys.ray(origin, [0., 0., -1.], 12., filter)?;
+    if fixed.owner != snap.owner {
+        return None;
+    }
+    let c = phys.player.as_ref()?;
+    let cap = fnv_collide::Shape::Capsule {
+        a: [0., 0., body.radius + 2. * body.skin],
+        b: [0., 0., body.height - body.radius],
+        radius: body.radius,
+    };
+    let pose = fnv_collide::Iso {
+        translation: feet,
+        ..fnv_collide::Iso::IDENTITY
+    };
+    let filter = fnv_phys::Filter::excluding(c.key());
+    if phys
+        .world
+        .queries()
+        .overlap(&cap, &pose, &filter)
+        .ok()?
+        .iter()
+        .any(|o| {
+            matches!(
+                o,
+                fnv_phys::Owner::Character { .. } | fnv_phys::Owner::Actor { .. }
+            )
+        })
+    {
+        return None;
+    }
+    Some(feet)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Boundary {
+    pub at: Place,
+    pub target: Option<FormId>,
+    pub door: bool,
+    pub trigger: bool,
+    pub route_length: f32,
+    pub tail: Option<[f32; 3]>,
+}
+
+pub struct Objective<'a> {
+    pub here: Place,
+    pub goal: Place,
+    pub target: Option<FormId>,
+    pub trigger: Option<FormId>,
+    pub grid: Option<&'a fnv_nav::PathGrids>,
+    pub graph: Option<&'a fnv_nav::NavGraph>,
+    pub follower: Option<&'a fnv_nav::Follower>,
+    pub queued: Option<super::PlannedPortalStep>,
+    pub refused: &'a [(u32, String)],
+}
+
+fn point_space(game: &fnv_game::Game<'_>, id: FormId) -> Option<Place> {
+    if !game.world.present(id) {
+        return None;
+    }
+    let (cell, pos) = super::route_pose(game, id)?;
+    let cell = cell?;
+    let space = game
+        .world
+        .placed
+        .world_of(cell)
+        .map_or(Space::Interior(cell.0), |w| Space::World(w.0));
+    pos.iter()
+        .all(|v| v.is_finite())
+        .then_some(Place { space, pos })
+}
+
+/// A known closed hinged door on the direct side of the objective is an
+/// access ambiguity. This is a record/side test, never a sweep of the trip.
+fn separates(from: [f32; 3], goal: [f32; 3], gate: [f32; 3]) -> bool {
+    let a = Vec3::from(from);
+    let delta = Vec3::from(goal) - a;
+    let point = Vec3::from(gate);
+    let t = (point - a).truncate().dot(delta.truncate()) / delta.truncate().length_squared();
+    if !(0.0..=1.).contains(&t) {
+        return false;
+    }
+    let gap = point - (a + delta * t);
+    gap.truncate().length() < 96. && gap.z.abs() < 160.
+}
+
+impl Objective<'_> {
+    pub fn resolve(
+        &self,
+        game: &fnv_game::Game<'_>,
+        phys: &PhysState,
+        cfg: &AssistanceConfig,
+    ) -> Result<Boundary, &'static str> {
+        if game.furniture_use(FormId::PLAYER_REF).is_some()
+            || game.menu.is_some()
+            || game.dialogue.is_some()
+            || game.front_box_state().is_some_and(|b| b.waiting())
+        {
+            return Err("furniture or modal input owns the player");
+        }
+        if !game.is_oblivion() || !self.refused.is_empty() {
+            return Err("unresolved door refusal");
+        }
+        let here = self.here;
+        let id = self.trigger.or(self.target);
+        let goal = match id {
+            Some(id) => point_space(game, id).ok_or("missing live target")?,
+            None => self.goal,
+        };
+        let leg = self
+            .follower
+            .and_then(|f| f.path.legs.get(f.leg).map(|l| (l, f)))
+            .filter(|(l, _)| l.space == here.space);
+        let mut target = id;
+        let mut at = goal;
+        let stop = leg.and_then(|(l, f)| l.door_stops.get(f.stop).map(|s| FormId(s.door)));
+        let next = leg.and_then(|(l, _)| l.door).or_else(|| {
+            self.queued
+                .filter(|s| s.from_space == here.space)
+                .map(|s| s.door)
+        });
+        let source = if let Some(stop) = stop {
+            Some(stop)
+        } else if let Some(d) = next {
+            Some(FormId(d.door))
+        } else if here.space != goal.space {
+            let (grid, graph) = self
+                .grid
+                .zip(self.graph)
+                .ok_or("no directed transition evidence")?;
+            let mut params = fnv_nav::PathParams {
+                open_locked: true,
+                opens_doors: true,
+                ..default()
+            };
+            super::player_portal_policy(
+                grid,
+                graph,
+                game,
+                &game.world,
+                here,
+                goal,
+                &mut params,
+                false,
+            );
+            let chain = crate::navmesh::find_portal_chain(grid, graph, here, goal, &params)
+                .ok_or("no permitted transition")?;
+            Some(FormId(chain.first().ok_or("no source door")?.1.door))
+        } else {
+            None
+        };
+        if let Some(door) = source {
+            let placed = game.world.placed.get(door).ok_or("missing source door")?;
+            if placed.parent_activate_only
+                || game.activation_refused(door)
+                || game.player_interaction_disabled(door)
+                || game.world.forms.sig(placed.base) != Some(*b"DOOR")
+                || self
+                    .graph
+                    .is_some_and(|g| g.disabled_doors.contains(&door.0))
+                || (stop.is_none()
+                    && placed
+                        .teleport
+                        .is_none_or(|tp| !game.world.present(tp.door)))
+            {
+                return Err("inactive or refused source door");
+            }
+            target = Some(door);
+            at = point_space(game, door).ok_or("unresolved live source door")?;
+        }
+        if at.space != here.space {
+            return Err("cannot relocate across a transition");
+        }
+        let door = target.is_some_and(|id| {
+            game.world
+                .placed
+                .get(id)
+                .is_some_and(|r| game.world.forms.sig(r.base) == Some(*b"DOOR"))
+        });
+        if let Some(id) = target {
+            if game.activation_refused(id) || game.player_interaction_disabled(id) {
+                return Err("target interaction refused");
+            }
+        }
+        if self.grid.is_some_and(|g| !g.same_subspace_places(here, at)) {
+            return Err("unresolved directed subspace boundary");
+        }
+        for (&raw, d) in &phys.doors {
+            let gate = FormId(raw);
+            if Some(gate) == target || crate::navmesh::posed_door_is_passable(d) {
+                continue;
+            }
+            if let Some(p) = point_space(game, gate) {
+                if p.space == here.space && separates(here.pos, at.pos, p.pos) {
+                    return Err("closed gate on approach");
+                }
+            }
+        }
+        let mut route_length = Vec3::from(here.pos).distance(at.pos.into());
+        let mut last = None;
+        if let Some((l, f)) = leg {
+            let end = l.door_stops.get(f.stop).map_or(l.points.len(), |s| {
+                s.point.saturating_add(1).min(l.points.len())
+            });
+            if let Some(rest) = l.points.get(f.next..end) {
+                let points: Vec<_> = std::iter::once(here.pos)
+                    .chain(rest.iter().copied())
+                    .collect();
+                let len = points
+                    .windows(2)
+                    .map(|w| Vec3::from(w[0]).distance(w[1].into()))
+                    .sum::<f32>();
+                route_length = route_length.max(len);
+                if len > cfg.long_cut_min_route_len && !l.hops.iter().any(|hop| hop.point >= f.next)
+                {
+                    last = tail(&points, cfg.long_cut_preserve_tail);
+                }
+            }
+        }
+        Ok(Boundary {
+            at,
+            target,
+            door,
+            trigger: source.is_none() && self.trigger.is_some(),
+            route_length,
+            tail: last,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct Proposal {
+    pub kind: Kind,
+    pub at: Place,
+    pub face: [f32; 3],
+    pub reason: String,
+    pub boundary: Boundary,
+    pub pending_secs: f64,
+}
+
+#[derive(Debug)]
+pub enum Decision {
+    Walk,
+    Loading,
+    Refuse(String),
+    Place(Proposal),
+}
+
+pub fn recoverable(error: &super::RouteFailure) -> bool {
+    use super::RouteFailure::*;
+    match error {
+        Recovery { original, .. } => recoverable(original),
+        RuntimeMiss { fallback, .. } => recoverable(fallback),
+        SearchLimited { .. } | NoValidApproach { .. } | Native(_) => true,
+        Blocked { .. } => error.walk_miss(),
+        NoTransition { .. } | Pending(_) => false,
+    }
+}
+
+impl MovementSupervisor {
+    pub fn rev2_frame(&mut self, wall: f64, sim: f64, playable: bool) {
+        if let Some(state) = &mut self.rev2 {
+            state.wall = if playable { wall } else { 0. };
+            state.simulation = if playable { sim } else { 0. };
+            state.playable = playable;
+        }
+    }
+    pub fn rev2_reason(
+        &mut self,
+        step: usize,
+        leg: usize,
+        here: Place,
+        goal: Place,
+        actionable: bool,
+        eligible: bool,
+    ) -> Option<Reason> {
+        let cfg = *self.config();
+        let state = self.rev2.as_mut()?;
+        let key = (step, leg, here.space);
+        if state.key != Some(key) {
+            state.key = Some(key);
+            state.clock = Clock::default();
+            state.loading = None;
+            state.attempted_cut = false;
+        }
+        if !eligible || !state.playable {
+            return None;
+        }
+        if let Some((why, _, _)) = &state.loading {
+            return Some(*why);
+        }
+        if !state.attempted_cut
+            && matches!(here.space, Space::World(_))
+            && (here.space != goal.space || long_leg(here, goal, 0., &cfg) || actionable)
+        {
+            return Some(Reason::Long);
+        }
+        state.clock.advance(
+            std::mem::take(&mut state.wall),
+            std::mem::take(&mut state.simulation),
+            true,
+            actionable,
+            here.pos,
+            &state.tuning,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn destination(
+        &mut self,
+        step: usize,
+        leg: usize,
+        why: Reason,
+        cause: &str,
+        here: Place,
+        goal: Boundary,
+        phys: &mut PhysState,
+        grid: Option<&fnv_nav::PathGrids>,
+        triggers: &nvf_play::script_trigger::Triggers,
+    ) -> Decision {
+        let cfg = *self.config();
+        let Some(state) = self.rev2.as_mut() else {
+            return Decision::Walk;
+        };
+        if !state.playable
+            || here.space != goal.at.space
+            || phys.player.is_none()
+            || phys.moved_within
+            || phys.player_script_vel.axes.iter().any(Option::is_some)
+        {
+            return Decision::Refuse("not in freely controlled play".into());
+        }
+        let space = super::supervisor::space_label(here.space);
+        if state.count(step, leg, &space) >= state.tuning.obstacle_commits.min(3) {
+            return Decision::Refuse("unchanged obstacle commit limit".into());
+        }
+        if why == Reason::Long {
+            if !long_leg(here, goal.at, goal.route_length, &cfg) {
+                state.attempted_cut = true;
+                return Decision::Walk;
+            }
+            state.attempted_cut = true;
+        }
+        let (_, since, original) = state
+            .loading
+            .get_or_insert_with(|| (why, std::time::Instant::now(), cause.to_owned()));
+        let elapsed = since.elapsed().as_secs_f64();
+        let original = original.clone();
+        if elapsed > state.tuning.load_seconds {
+            state.loading = None;
+            return Decision::Refuse(format!("{original}: local collision load deadline"));
+        }
+        let mut kind = match why {
+            Reason::Long => Kind::TravelCut,
+            Reason::Aim => Kind::StanceRetry,
+            _ => Kind::ApproachRelocation,
+        };
+        let mut anchors = Vec::with_capacity(2);
+        if why == Reason::Long {
+            if let Some(tail) = goal.tail {
+                anchors.push((tail, true));
+            }
+        }
+        anchors.push((goal.at.pos, false));
+        for (mut center, is_tail) in anchors {
+            if !center.iter().all(|v| v.is_finite() && v.abs() < 1.0e8) {
+                continue;
+            }
+            if let Space::World(world) = here.space {
+                if !phys.request_actor_collision(world, center, 384.) {
+                    if is_tail && elapsed > state.tuning.load_seconds * 0.5 {
+                        kind = Kind::ApproachRelocation;
+                        continue;
+                    }
+                    return Decision::Loading;
+                }
+            }
+            if !is_tail && goal.trigger {
+                let Some(shapes) = goal.target.and_then(|id| triggers.shapes_of(id)) else {
+                    return Decision::Loading;
+                };
+                let Some(edge) = shapes
+                    .iter()
+                    .map(|s| trigger_edge(s, here.pos))
+                    .min_by(|a, b| {
+                        Vec3::from(*a)
+                            .distance_squared(here.pos.into())
+                            .total_cmp(&Vec3::from(*b).distance_squared(here.pos.into()))
+                    })
+                else {
+                    return Decision::Loading;
+                };
+                center = edge;
+            }
+            let mut boundary = goal;
+            if is_tail {
+                boundary.target = None;
+                boundary.door = false;
+                boundary.trigger = false;
+            }
+            let at = Place {
+                pos: center,
+                ..here
+            };
+            // On a fresh close-range miss the known player floor, not a
+            // shelf or raised handle, identifies the approach layer.
+            let support_z =
+                if why == Reason::Aim && Vec3::from(center).distance(here.pos.into()) <= 512. {
+                    here.pos[2]
+                } else {
+                    center[2]
+                };
+            let body = nvf_play::player::safe::params(phys);
+            let margin = trigger_margin(body.radius, body.height);
+            let radii: &[f32] = if is_tail {
+                &[0., 48., 96.]
+            } else if goal.trigger {
+                &[margin, margin + 32., margin + 64.]
+            } else if goal.door {
+                &[80., 108., 56., 136.]
+            } else if why == Reason::Aim {
+                &[76., 96., 120., 56.]
+            } else {
+                &[40., 72., 96., 140.]
+            };
+            let delta = (Vec3::from(here.pos) - Vec3::from(center))
+                .truncate()
+                .try_normalize()
+                .unwrap_or(Vec2::X);
+            for &radius in radii {
+                for turn in [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.] {
+                    if radius == 0. && turn != 0. {
+                        continue;
+                    }
+                    let dir = Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(delta);
+                    let raw = Vec3::from(center) + (dir * radius).extend(0.);
+                    if (boundary.door || boundary.trigger)
+                        && !near_side(here.pos, center, raw.to_array())
+                    {
+                        continue;
+                    }
+                    if grid.is_some_and(|g| {
+                        !g.same_subspace_places(
+                            here,
+                            Place {
+                                pos: raw.to_array(),
+                                ..here
+                            },
+                        ) || !g.segment_respects_subspaces_places(
+                            Place {
+                                pos: raw.to_array(),
+                                ..here
+                            },
+                            at,
+                        )
+                    }) {
+                        continue;
+                    }
+                    for lift in [0., 24., -24.] {
+                        let trial = raw.with_z(support_z + lift).to_array();
+                        let Some(feet) =
+                            footing(phys, trial, support_z, boundary.target.map(|id| id.0))
+                        else {
+                            continue;
+                        };
+                        let delta = Vec3::from(feet) - Vec3::from(here.pos);
+                        if delta.truncate().length() < 24.
+                            || !state.distinct(step, leg, &space, feet)
+                        {
+                            continue;
+                        }
+                        let body = nvf_play::player::safe::params(phys);
+                        let end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
+                        if !phys.ready_near(end, body.radius)
+                            || !phys.water_safe(feet, end)
+                            || !super::safe_walk(phys, feet, end)
+                            || triggers.volumes().any(|s| {
+                                super::swept_trigger_intersects(
+                                    s,
+                                    feet,
+                                    end,
+                                    body.radius,
+                                    body.height,
+                                )
+                            })
+                        {
+                            continue;
+                        }
+                        if !is_tail
+                            && !boundary.trigger
+                            && !crate::steering::interaction_clear(
+                                phys,
+                                feet,
+                                center,
+                                boundary.target,
+                            )
+                        {
+                            continue;
+                        }
+                        state.loading = None;
+                        return Decision::Place(Proposal {
+                            kind,
+                            at: Place { pos: feet, ..here },
+                            face: center,
+                            reason: original,
+                            boundary: goal,
+                            pending_secs: state.clock.pending,
+                        });
+                    }
+                }
+            }
+            if is_tail {
+                kind = Kind::ApproachRelocation;
+            }
+        }
+        state.loading = None;
+        Decision::Refuse(format!("{original}: no supported permitted approach"))
+    }
+}
+
+impl Reason {
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Long => "long exterior leg after native travel opportunity",
+            Self::Snag => "insufficient net physical progress",
+            Self::Hard => "no actionable route",
+            Self::Pending => "planner pending without an actionable segment",
+            Self::Aim => "fresh target occlusion",
+        }
+    }
+}
+
+impl Proposal {
+    pub fn witness(&self, before: u64, after: u64) -> super::supervised::SegmentWitness {
+        super::supervised::SegmentWitness {
+            geometry_loaded: true,
+            geometry_revision_matches: before != 0 && before == after,
+            sweep_and_landing_safe: true,
+            crosses_door_or_portal: false,
+            crosses_protected_boundary: false,
+            crosses_final_interaction_stance: false,
+            dangerous_water_or_hazard: false,
+            landing: self.at,
+        }
+    }
+}
+
+/// A delegated walk owns its own update. The parent must not interpret
+/// its missing follower as pending work or measure the child's motion.
+pub fn owns_walk_clock(errand: bool, side: bool, step: bool, exit_to_world: bool) -> bool {
+    !(errand || side || step || exit_to_world)
+}
+
+impl MovementSupervisor {
+    /// Only the caller that already failed ordinary navigation can terminate
+    /// the walk. A load started by a hard failure may finish on a proactive poll.
+    pub fn walk_refusal(
+        &mut self,
+        hard: Option<&str>,
+        why: Reason,
+        error: String,
+    ) -> Option<String> {
+        if hard.is_some() {
+            return Some(error);
+        }
+        if let Some(state) = &mut self.rev2 {
+            state.loading = None;
+            state.clock = Clock::default();
+            state.wall = 0.;
+            state.simulation = 0.;
+            state.attempted_cut |= why == Reason::Long;
+        }
+        info!("pilot: proactive {why:?} relocation refused, resuming ordinary walk: {error}");
+        None
+    }
+
+    pub fn drop_cut(&mut self) {
+        if let Some(s) = &mut self.rev2 {
+            s.loading = None;
+            s.attempted_cut = true;
+        }
+    }
+    pub fn settle_rev2(&mut self) -> bool {
+        self.rev2
+            .as_mut()
+            .is_some_and(|s| std::mem::take(&mut s.settle))
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn authorize_destination(
+        &mut self,
+        step: usize,
+        leg: usize,
+        op: &str,
+        secs: f64,
+        here: Place,
+        prop: &Proposal,
+        revision: u64,
+        hp: Option<f32>,
+        safety: &super::SafetyContext,
+    ) -> Result<super::InterventionIntent, String> {
+        let b = prop.boundary;
+        self.request_intervention(step,leg,op,prop.kind,&prop.reason,secs,here,prop.at,
+            Some(b.route_length),revision,hp,safety,serde_json::json!({
+                "policy_revision":2, "boundary_pos":b.at.pos,"target_ref":b.target.map(|r|r.0),
+                "permitted_side":if b.door {"source_door"} else if b.trigger {"outside_trigger"} else {"same_space"},
+                "pending_seconds":prop.pending_secs,"route_length":b.route_length,
+                "local_checks":["ready_cells","walkable_static_floor","placement_snap","capsule","actors","water","triggers","local_stride"],
+                "facing":prop.face
+            })).map_err(|e|format!("{}: destination refused {e:?}",prop.reason))
+    }
+}
+
+/// Collision can stream ahead of script and actor updates. Do not infer an
+/// empty destination from a yet-unpublished trigger or actor volume.
+pub fn live_landing(
+    rt: &nvf_play::script::Runtime,
+    phys: &PhysState,
+    here: Place,
+    proposal: &Proposal,
+) -> Result<(), String> {
+    let game = &rt.game;
+    let at = proposal.at;
+    let refs = game.world.placed;
+    let cell = match at.space {
+        Space::Interior(cell) => FormId(cell),
+        Space::World(world) => refs
+            .world_cell_at(FormId(world), at.pos)
+            .ok_or("missing destination cell")?,
+    };
+    let body = nvf_play::player::safe::params(phys);
+    for &id in refs.by_cell.get(&cell).into_iter().flatten() {
+        if id == FormId::PLAYER_REF || !game.world.present(id) {
+            continue;
+        }
+        let Some(reference) = refs.get(id) else {
+            continue;
+        };
+        let Some(pos) = point_space(game, id).filter(|p| p.space == at.space) else {
+            continue;
+        };
+        let delta = Vec3::from(pos.pos) - Vec3::from(at.pos);
+        if matches!(&reference.sig, b"ACHR" | b"ACRE")
+            && delta.truncate().length() < body.radius * 2.
+            && delta.z.abs() < body.height
+        {
+            return Err("occupied actor stance".into());
+        }
+        if Some(id) != proposal.boundary.target
+            && game.world.forms.sig(reference.base) == Some(*b"DOOR")
+            && reference.teleport.is_none()
+            && separates(here.pos, at.pos, pos.pos)
+            && !phys
+                .doors
+                .get(&id.0)
+                .is_some_and(crate::navmesh::posed_door_is_passable)
+            && !game.world.peek(id).is_some_and(|s| s.open)
+        {
+            return Err("closed door separates destination".into());
+        }
+    }
+    for &id in game.data.scripted_by_cell.get(&cell).into_iter().flatten() {
+        if game.world.present(id)
+            && super::TriggerContact::for_move(rt, id).target.is_some()
+            && rt.triggers.shapes_of(id).is_none()
+        {
+            return Err("unresolved destination trigger".into());
+        }
+    }
+    Ok(())
+}
+
+impl MovementSupervisor {
+    /// Resolve again on each load poll against the winning records. Never
+    /// carry a saved candidate or a copied world over a streaming boundary.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_live(
+        &mut self,
+        step: usize,
+        leg: usize,
+        why: Reason,
+        cause: &str,
+        obj: &Objective<'_>,
+        rt: &mut nvf_play::script::Runtime,
+        sim: &mut nvf_play::sim::SimState,
+        index: &'static fnv_world::WorldIndex,
+        phys: &mut PhysState,
+    ) -> Result<Decision, String> {
+        use nvf_play::script::with_world;
+        if !self.rev2_enabled() || !rt.game.is_oblivion() {
+            return Ok(Decision::Walk);
+        }
+        let boundary = with_world(rt, sim, |rt| obj.resolve(&rt.game, phys, self.config()))
+            .map_err(|e| format!("{cause}: {e}"))?;
+        let water =
+            nvf_play::radiation::WaterPolicy::for_player(index, &rt.game, rt.session_epoch(), phys);
+        let old = std::mem::replace(&mut phys.route_water, water);
+        let decision = self.destination(
+            step,
+            leg,
+            why,
+            cause,
+            obj.here,
+            boundary,
+            phys,
+            obj.grid,
+            &rt.triggers,
+        );
+        phys.route_water = old;
+        if let Decision::Place(proposal) = &decision {
+            with_world(rt, sim, |rt| live_landing(rt, phys, obj.here, proposal))?;
+        }
+        Ok(decision)
+    }
+}

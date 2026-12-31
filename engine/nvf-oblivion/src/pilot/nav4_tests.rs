@@ -429,6 +429,26 @@ fn nav4_plugin_redirect_lock_restore_and_absent_peer() {
                 .unwrap();
             let mut params = PathParams::default();
             exclude_unusable_oblivion_doors(&grid, &nav, game, start, dest, &[], &mut params);
+            // Rev 2 may approach only the live source, never the peer.
+            let physical = nvf_play::phys::PhysState::default();
+            let request = crate::pilot::rev2::Objective {
+                here:start, goal:dest, target:None, trigger:None, grid:Some(&grid),
+                graph:Some(&nav), follower:None, queued:None, refused:&[],
+            };
+            let boundary = request.resolve(game, &physical, &default());
+            if patch {
+                // The winning override installs a key-only lock.
+                assert!(requires_missing_key(game, source));
+                assert_eq!(boundary.unwrap_err(), "no permitted transition");
+            } else {
+                let boundary = boundary.unwrap();
+                assert_eq!(boundary.at.space, start.space);
+                assert_eq!(boundary.target, Some(FormId(source)));
+                assert!(boundary.door);
+            }
+            let denied = [(source, String::from("activation refused"))];
+            let refused = crate::pilot::rev2::Objective { refused:&denied, ..request };
+            assert!(refused.resolve(game,&physical,&default()).is_err());
             let result = select(&mut default(), &grid, &nav, start, dest, &params, None);
             assert_eq!(topology.arcs[0].destination, dest.space);
             assert_eq!(result.is_err(), patch);

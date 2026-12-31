@@ -412,6 +412,7 @@ pub const THREAT_RANGE: f32 = 2500.0;
 pub const DEFEND_SECS: f64 = 60.0;
 
 pub mod batch;
+mod oblivion_hooks;
 
 #[derive(Debug, Clone, Default)]
 pub(super) struct PilotStartupSettings {
@@ -492,14 +493,18 @@ pub(super) fn record_effective_settings(
     intervention_log: Option<&Path>,
 ) -> Json {
     let policy_str = policy.map_or("legacy", |p| p.as_str());
+    let rev2 = nvf_assets::data::oblivion_game() && policy == Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted);
+    let version = if rev2 { " policy_revision=2" } else { "" };
     let nav_mode = nvf_oblivion::nav::current_oblivion_nav_mode().cli_name();
     let speed = settings.speed.unwrap_or(1.0);
     let log_str = intervention_log.map_or_else(|| "none".to_string(), |p| p.display().to_string());
     info!(
-        "pilot: effective_settings policy={policy_str} nav_mode={nav_mode} strict_target={strict_target} no_god={} fast_travel={} speed={speed} fast_voice={} low_render={} turbo={} intervention_log={log_str}",
+        "pilot: effective_settings policy={policy_str}{version} nav_mode={nav_mode} strict_target={strict_target} no_god={} fast_travel={} speed={speed} fast_voice={} low_render={} turbo={} intervention_log={log_str}",
         !god, settings.fast_travel, settings.fast_voice, settings.low_render, settings.turbo
     );
-    build_effective_settings(policy, strict_target, god, settings, intervention_log)
+    let mut result = build_effective_settings(policy, strict_target, god, settings, intervention_log);
+    if rev2 { result["policy_revision"] = json!(2); }
+    result
 }
 
 pub struct PilotPlugin {
@@ -598,6 +603,7 @@ impl Plugin for PilotPlugin {
                     nvf_oblivion::pilot::AssistanceConfig::default(),
                     resolved_log.clone(),
                 );
+                pilot.supervisor.enable_rev2(nvf_assets::data::oblivion_game());
                 let ancestry = pilot.current_ancestry_key();
                 pilot.supervisor.set_ancestry_key(ancestry.clone());
                 if self.navigation_policy.is_some() {
@@ -2821,7 +2827,8 @@ fn walk_inner(
     // Scope policy to this player walk, including provisional and forced legs.
     // Never carry it into another mover or into manual input.
     let previous = std::mem::replace(&mut h.phys.route_water, policy);
-    let result = walk_guarded(p, w, h, foe, arrival, switch);
+    let result = oblivion_hooks::walk(p, w, h, None)
+        .unwrap_or_else(|| walk_guarded(p, w, h, foe, arrival, switch));
     h.phys.route_water = previous;
     if p.supervisor.is_active() {
         if let Walked::No(why) = &result {
@@ -3216,7 +3223,8 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             if w.follower.is_none() || !nvf_oblivion::pilot::touches_goal(h.phys, w.goal.pos, shapes) {
                 w.follower = None;
                 let Some(at) = nvf_oblivion::pilot::trigger_goal(h.phys, here.space, feet, shapes) else {
-                    return Walked::No("no supported path into trigger".into());
+                    return oblivion_hooks::walk(p, w, h, Some("no supported path into trigger"))
+                        .unwrap_or_else(|| Walked::No("no supported path into trigger".into()));
                 };
                 w.goal.pos = at;
                 w.radius = 2.0;
@@ -3377,13 +3385,15 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         return Walked::There;
     }
     let Some(nav) = h.nav else {
+        if let Some(result) = oblivion_hooks::walk(p, w, h, Some("no navmesh graph")) { return result; }
         p.finding("unreachable", "no navmesh graph in this run (--no-npc-packages?)".into());
         return Walked::No("no navmesh graph".into());
     };
     let grid = nav.pathgrids.as_ref();
     if w.follower.is_none() { w.recovery = None; }
     if tes4 && grid.is_none() {
-        return Walked::No("no TES4 navigation data".into());
+        return oblivion_hooks::walk(p, w, h, Some("no TES4 navigation data"))
+            .unwrap_or_else(|| Walked::No("no TES4 navigation data".into()));
     }
     let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
@@ -3641,6 +3651,9 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             }
             Ok(progress) => (progress, false),
             Err(e @ (RouteFailure::RuntimeMiss { .. } | RouteFailure::Recovery { .. } | RouteFailure::SearchLimited { .. } | RouteFailure::NoValidApproach { .. })) if bounded => {
+                if p.supervisor.rev2_enabled() && nvf_oblivion::pilot::rev2::recoverable(&e) {
+                    if let Some(result) = oblivion_hooks::walk(p, w, h, Some(&format!("{e:?}"))) { return result; }
+                }
                 if matches!(e, RouteFailure::SearchLimited { .. })
                     && tes4
                     && h.fast_travel_enabled
@@ -3827,6 +3840,9 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                             return Walked::Going;
                         }
                         let why = format!("route {here:?} -> {:?}: {e:?}; locked retry {forced_err:?}", w.goal);
+                        if p.supervisor.rev2_enabled() && nvf_oblivion::pilot::rev2::recoverable(&forced_err) {
+                            if let Some(result) = oblivion_hooks::walk(p, w, h, Some(&why)) { return result; }
+                        }
                         p.finding("unreachable", why.clone());
                         return Walked::No(why);
                     }
@@ -4222,7 +4238,8 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 } else { Walked::Going };
             }
             if wet_item.is_some() || elevated || physical.is_some() {
-                return Walked::No("no clear eye ray to interaction target".into());
+                return oblivion_hooks::walk(p, w, h, Some("no clear eye ray to interaction target"))
+                    .unwrap_or_else(|| Walked::No("no clear eye ray to interaction target".into()));
             }
             if offset_door.is_some() {
                 return Walked::No("door surface is out of reach".into());
@@ -4750,7 +4767,8 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             if w.door_since.is_none() && threshold.is_some_and(|(id, pivot)| {
                 id == d.door && !nvf_oblivion::navmesh::first_hit_door(h.phys, feet, pivot, FormId(id))
             }) {
-                return Walked::No("door surface is obstructed".into());
+                return oblivion_hooks::walk(p, w, h, Some("door surface is obstructed"))
+                    .unwrap_or_else(|| Walked::No("door surface is obstructed".into()));
             }
             if tes4 && h.game(|g| nvf_oblivion::pilot::requires_missing_key(g, d.door)) != Some(false) {
                 w.follower = None;
@@ -5017,6 +5035,9 @@ fn try_assisted_short_step(
     cause: &str,
     extra: Json,
 ) -> Option<Walked> {
+    if p.supervisor.rev2_enabled() {
+        return oblivion_hooks::walk(p, w, h, Some(cause));
+    }
     let feet = h.feet();
     let here = h.here();
     if !nvf_assets::data::oblivion_game()
@@ -7039,7 +7060,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
             Observation::Ready => true,
         }
     } else { true };
-    if object && published {
+    if (object || (acquisition && p.supervisor.rev2_enabled())) && published {
         let eye = h.player.eye();
         let look = h.player.look_dir();
         let cross = h.control.crosshair.as_ref();
@@ -7064,7 +7085,7 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
         a.since = p.now;
     }
     let feet = h.feet();
-    if published && !object && h.game(|g| nvf_oblivion::pilot::target_reach_probe(g, target, feet, NEAR_TARGET))
+    if published && !object && !(acquisition && p.supervisor.rev2_enabled()) && h.game(|g| nvf_oblivion::pilot::target_reach_probe(g, target, feet, NEAR_TARGET))
         .is_some_and(|probe| probe.reached(h.phys, target, feet, h.player.eye())) { return Some(true); }
     let points = a.points.as_deref().unwrap_or_default();
     let point = if let Some(&point) = points.get(a.candidate) {
@@ -8147,6 +8168,7 @@ fn approach(p: &mut Pilot, h: &mut Hands, name: &str, what: &str) -> Result<Opti
             }
             match aim(p, a, h, &mut miss) {
                 None => Ok(None),
+                Some(false) if oblivion_hooks::retry_pick(p, h, a, &miss) => Ok(None),
                 // No activation or diagnostic bypass on a seated miss. Re-read
                 // the live position and walk once, including ordinary stand-up.
                 Some(false) if !matches!(explicit_door(p, h, a.target), Ok(None)) => {
@@ -12147,6 +12169,7 @@ type MeleeFrame<'w> = (
 
 type PilotFrame<'w> = (
     Res<'w, Time<Real>>,
+    Res<'w, Time>,
     Option<ResMut<'w, nvf_oblivion::oblivion_magic::OblivionMagicRuntime>>,
     Option<Res<'w, nvf_oblivion::oblivion_menu::live_submenus::OblivionSubmenuOverlay>>,
     Option<Res<'w, nvf_play::lockpick::LockpickScreen>>,
@@ -12162,7 +12185,7 @@ fn halt_invalidated_attempt(p: &mut Pilot, why: String) {
 
 #[allow(clippy::too_many_arguments)]
 fn drive(
-    (real, magic, overlay, picking): PilotFrame,
+    (real, simulation, magic, overlay, picking): PilotFrame,
     (state, mut next_state): (Res<State<PlayState>>, ResMut<NextState<PlayState>>),
     (loading, paused): (Res<Loading>, Res<nvf_play::pause::Paused>),
     (mut pilot, mut travel_aid, mut commands, (melee, volumes, mut strike_input)): (
@@ -12232,6 +12255,15 @@ fn drive(
             halt_invalidated_attempt(p, why);
             return;
         }
+    }
+    if p.supervisor.rev2_enabled() {
+        if p.supervisor.settle_rev2() {
+            (intent.forward, intent.right, intent.jump) = (0., 0., false);
+            return;
+        }
+        p.supervisor.rev2_frame(real.delta_secs_f64(), simulation.delta_secs_f64(),
+            *state.get() == PlayState::Playing && !paused.0 && !loading.active() && !locks.movement && !locks.looking
+                && overlay.as_deref().is_none_or(|o| o.active.is_none()) && picking.as_deref().is_none_or(|s| s.0.is_none()));
     }
     p.aim_view = view.and_then(|v| v.previous(frame.0));
     if let (Phase::Walk(w), Some(rt)) = (&mut p.phase, script.rt.as_ref()) {

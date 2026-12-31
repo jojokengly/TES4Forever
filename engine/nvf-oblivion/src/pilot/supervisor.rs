@@ -92,6 +92,9 @@ pub enum InterventionKind {
     ShortForwardRecovery,
     LocalMeshGap,
     LongExteriorShortcut,
+    TravelCut,
+    ApproachRelocation,
+    StanceRetry,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +150,12 @@ pub struct SafetyContext {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InterventionIntent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub obstacle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_validation: Option<Value>,
     pub id: u64,
     pub step: usize,
     pub leg: usize,
@@ -212,6 +221,8 @@ pub struct PolicyRefusal {
 /// Serializable snapshot of per-leg and per-route assistance budgets across save/reload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BudgetCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_two: Option<(u64, Vec<super::rev2::Landing>)>,
     pub ancestry_key: String,
     pub parent_save_digest: String,
     pub child_save_digest: Option<String>,
@@ -251,6 +262,7 @@ pub fn provenance_sidecar_path(save_path: &std::path::Path) -> PathBuf {
 }
 
 pub struct MovementSupervisor {
+    pub(super) rev2: Option<super::rev2::State>,
     policy: Option<PilotNavigationPolicy>,
     config: AssistanceConfig,
     log_path: Option<PathBuf>,
@@ -285,7 +297,7 @@ pub struct MovementSupervisor {
 const VERIFY_MAX_HORIZ_DRIFT: f32 = 96.0;
 const VERIFY_MAX_HEALTH_DROP: f32 = 1.0;
 
-fn space_label(space: Space) -> String {
+pub(super) fn space_label(space: Space) -> String {
     match space {
         Space::World(id) => format!("world:{id:08X}"),
         Space::Interior(id) => format!("interior:{id:08X}"),
@@ -504,6 +516,7 @@ impl MovementSupervisor {
         log_path: Option<PathBuf>,
     ) -> Self {
         Self {
+            rev2: None,
             policy,
             config,
             log_path,
@@ -538,6 +551,19 @@ impl MovementSupervisor {
 
     pub fn policy(&self) -> Option<PilotNavigationPolicy> {
         self.policy
+    }
+
+    pub fn enable_rev2(&mut self, tes4: bool) {
+        if tes4 && self.is_assisted() && self.rev2.is_none() {
+            let mut state = super::rev2::State::default();
+            state.tuning.stall_seconds = self.config.stall_seconds;
+            state.tuning.stall_min_progress = self.config.stall_min_progress;
+            self.rev2 = Some(state);
+        }
+    }
+
+    pub fn rev2_enabled(&self) -> bool {
+        self.rev2.is_some() && self.is_assisted()
     }
 
     pub fn config(&self) -> &AssistanceConfig {
@@ -659,10 +685,22 @@ impl MovementSupervisor {
     /// Resets per-request and per-leg counters for a new travel step while
     /// preserving route-wide counters and recorded evidence.
     pub fn begin_step(&mut self, step: usize, _op: &str) {
+        if self.rev2_enabled() && self.current_step == Some(step) {
+            return;
+        }
         self.current_step = Some(step);
         self.current_leg = None;
         self.long_cuts_this_request = 0;
         self.reset_leg_counters();
+    }
+
+    /// Retain a confirmed logical leg when recreating a walk for the same step.
+    pub fn active_leg(&self, step: usize) -> usize {
+        if self.current_step == Some(step) {
+            self.current_leg.unwrap_or(0)
+        } else {
+            0
+        }
     }
 
     /// Resets per-leg counters when transitioning to a different leg.
@@ -692,6 +730,10 @@ impl MovementSupervisor {
 
     pub fn snapshot_budgets(&self) -> BudgetCheckpoint {
         BudgetCheckpoint {
+            revision_two: self
+                .rev2
+                .as_ref()
+                .map(|r| (self.next_id, r.committed.clone())),
             ancestry_key: self.ancestry_key.clone(),
             parent_save_digest: String::new(),
             child_save_digest: None,
@@ -732,7 +774,15 @@ impl MovementSupervisor {
         self.route_short_relocations = ckpt.route_short_relocations;
         self.route_exterior_cuts = ckpt.route_exterior_cuts;
         self.unlogged_put_attempts = ckpt.unlogged_put_attempts;
-        self.any_invalidated = ckpt.any_invalidated;
+        self.any_invalidated = ckpt.any_invalidated || (self.rev2_enabled() && self.any_invalidated);
+        if let (Some(state), Some((next, landed))) = (&mut self.rev2, &ckpt.revision_two) {
+            self.next_id = self.next_id.max(*next);
+            for x in landed {
+                if !state.committed.contains(x) {
+                    state.committed.push(x.clone());
+                }
+            }
+        }
     }
 
     /// Writes a candidate checkpoint to `staging_path` with fsync without advancing
@@ -830,10 +880,13 @@ impl MovementSupervisor {
         expected_resume_step: Option<usize>,
         expected_min_generation: Option<u64>,
     ) -> Result<u64, String> {
-        let bytes = std::fs::read(path)
-            .map_err(|e| format!("failed to read budget checkpoint: {e}"))?;
+        let bytes =
+            std::fs::read(path).map_err(|e| format!("failed to read budget checkpoint: {e}"))?;
         let ckpt: BudgetCheckpoint = serde_json::from_slice(&bytes)
             .map_err(|e| format!("failed to parse budget checkpoint: {e}"))?;
+        if self.rev2_enabled() != ckpt.revision_two.is_some() {
+            return Err("navigation policy revision mismatch".into());
+        }
         if ckpt.ancestry_key != expected_ancestry {
             return Err(format!(
                 "budget checkpoint ancestry mismatch: expected {expected_ancestry:?}, found {:?}",
@@ -915,6 +968,9 @@ impl MovementSupervisor {
 
     fn consume_local_attempt(&mut self, kind: InterventionKind) {
         match kind {
+            InterventionKind::TravelCut
+            | InterventionKind::ApproachRelocation
+            | InterventionKind::StanceRetry => {}
             InterventionKind::ReturnToSupport => {
                 self.return_to_support_this_leg = self.return_to_support_this_leg.saturating_add(1);
             }
@@ -953,6 +1009,11 @@ impl MovementSupervisor {
     }
 
     fn budget_snapshot(&self) -> Value {
+        if let Some(state) = &self.rev2 {
+            return json!({"policy_revision":2, "ancestry":self.ancestry_key, "tuning":state.tuning,
+                "step":self.current_step,"leg":self.current_leg, "next_id":self.next_id,
+                "route_short_relocations":self.route_short_relocations, "route_exterior_cuts":self.route_exterior_cuts});
+        }
         json!({
             "physical_recoveries": self.physical_recoveries,
             "return_to_support_this_leg": self.return_to_support_this_leg,
@@ -1099,83 +1160,121 @@ impl MovementSupervisor {
             );
         }
 
-        // Check budget & physical recovery prerequisites before attempting placement.
-        match kind {
-            InterventionKind::ReturnToSupport => {
-                if self.return_to_support_this_leg >= self.config.return_to_support_per_leg {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::LegBudgetExhausted,
-                        "return_to_support leg attempt budget exhausted",
-                    );
-                }
-                if self.route_short_relocations >= self.config.route_max_short_relocations {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::RouteBudgetExhausted,
-                        "route short relocation budget exhausted",
-                    );
-                }
+        // Replans and step restarts do not create a new gameplay boundary.
+        if let Some(state) = &self.rev2 {
+            let space = space_label(from.space);
+            if self.any_invalidated
+                || self.unlogged_put_attempts != 0
+                || geom_rev == 0
+                || !pre_health.is_some_and(|hp| hp.is_finite() && hp > 0.)
+            {
+                return self.refuse(
+                    step,
+                    leg,
+                    op,
+                    RefusalReason::SafetyEvidenceUnavailable,
+                    "invalid attempt or missing pre-placement health/geometry",
+                );
             }
-            InterventionKind::ShortForwardRecovery | InterventionKind::LocalMeshGap => {
-                if self.physical_recoveries < self.config.min_physical_recoveries {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::InsufficientPhysicalRecoveries,
-                        format!(
-                            "requires {} physical recoveries before short assistance (have {})",
-                            self.config.min_physical_recoveries, self.physical_recoveries
-                        ),
-                    );
-                }
-                if self.route_short_relocations >= self.config.route_max_short_relocations {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::RouteBudgetExhausted,
-                        "route short relocation budget exhausted",
-                    );
-                }
-                if self.short_recoveries_this_leg >= self.config.short_recovery_per_leg {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::LegBudgetExhausted,
-                        "short recovery leg attempt budget exhausted",
-                    );
-                }
+            if state.count(step, leg, &space) >= state.tuning.obstacle_commits.min(3)
+                || !state.distinct(step, leg, &space, to.pos)
+            {
+                return self.refuse(
+                    step,
+                    leg,
+                    op,
+                    RefusalReason::LegBudgetExhausted,
+                    "unchanged obstacle exhausted or stance already committed",
+                );
             }
-            InterventionKind::LongExteriorShortcut => {
-                if self.route_exterior_cuts >= self.config.route_max_exterior_cuts {
+        } else {
+            match kind {
+                InterventionKind::TravelCut
+                | InterventionKind::ApproachRelocation
+                | InterventionKind::StanceRetry => {
                     return self.refuse(
                         step,
                         leg,
                         op,
-                        RefusalReason::RouteBudgetExhausted,
-                        "route exterior shortcut budget exhausted",
+                        RefusalReason::ProhibitedBypass,
+                        "destination assistance requires TES4 revision 2",
                     );
                 }
-                if self.long_cuts_this_request >= self.config.long_cut_per_request {
-                    return self.refuse(
-                        step,
-                        leg,
-                        op,
-                        RefusalReason::LegBudgetExhausted,
-                        "long exterior shortcut per-request budget exhausted",
-                    );
+                InterventionKind::ReturnToSupport => {
+                    if self.return_to_support_this_leg >= self.config.return_to_support_per_leg {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::LegBudgetExhausted,
+                            "return_to_support leg attempt budget exhausted",
+                        );
+                    }
+                    if self.route_short_relocations >= self.config.route_max_short_relocations {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::RouteBudgetExhausted,
+                            "route short relocation budget exhausted",
+                        );
+                    }
+                }
+                InterventionKind::ShortForwardRecovery | InterventionKind::LocalMeshGap => {
+                    if self.physical_recoveries < self.config.min_physical_recoveries {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::InsufficientPhysicalRecoveries,
+                            format!(
+                                "requires {} physical recoveries before short assistance (have {})",
+                                self.config.min_physical_recoveries, self.physical_recoveries
+                            ),
+                        );
+                    }
+                    if self.route_short_relocations >= self.config.route_max_short_relocations {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::RouteBudgetExhausted,
+                            "route short relocation budget exhausted",
+                        );
+                    }
+                    if self.short_recoveries_this_leg >= self.config.short_recovery_per_leg {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::LegBudgetExhausted,
+                            "short recovery leg attempt budget exhausted",
+                        );
+                    }
+                }
+                InterventionKind::LongExteriorShortcut => {
+                    if self.route_exterior_cuts >= self.config.route_max_exterior_cuts {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::RouteBudgetExhausted,
+                            "route exterior shortcut budget exhausted",
+                        );
+                    }
+                    if self.long_cuts_this_request >= self.config.long_cut_per_request {
+                        return self.refuse(
+                            step,
+                            leg,
+                            op,
+                            RefusalReason::LegBudgetExhausted,
+                            "long exterior shortcut per-request budget exhausted",
+                        );
+                    }
                 }
             }
         }
-
-        // Candidate placement checks consume the local attempt budget on failure.
+        // Candidate checks only charge the old policy attempt counters.
         // Fast-travel refusal only blocks exterior shortcuts, never legal local recovery.
         if kind == InterventionKind::LongExteriorShortcut && safety.game_travel_refused {
             return self.refuse_consuming_attempt(
@@ -1321,7 +1420,9 @@ impl MovementSupervisor {
                         ),
                     );
                 }
-                if self.short_dist_this_leg + dist > self.config.short_recovery_max_leg_dist {
+                if !self.rev2_enabled()
+                    && self.short_dist_this_leg + dist > self.config.short_recovery_max_leg_dist
+                {
                     return self.refuse_consuming_attempt(
                         step,
                         leg,
@@ -1332,6 +1433,18 @@ impl MovementSupervisor {
                             "short recovery leg total {:.1} + {dist:.1} exceeds {:.1}",
                             self.short_dist_this_leg, self.config.short_recovery_max_leg_dist
                         ),
+                    );
+                }
+            }
+            InterventionKind::ApproachRelocation | InterventionKind::StanceRetry => {}
+            InterventionKind::TravelCut => {
+                if !super::rev2::long_leg(from, to, route_len.unwrap_or_default(), &self.config) {
+                    return self.refuse(
+                        step,
+                        leg,
+                        op,
+                        RefusalReason::DistanceOutOfBounds,
+                        "travel cut needs a long exterior leg",
                     );
                 }
             }
@@ -1405,7 +1518,18 @@ impl MovementSupervisor {
         }
 
         let id = self.next_id;
+        let mut budget = self.budget_snapshot();
+        if let Some(state) = &self.rev2 {
+            budget["committed_at_obstacle"] =
+                json!(state.count(step, leg, &space_label(from.space)));
+            budget["obstacle"] = json!([step, leg, space_label(from.space)]);
+        }
         let intent = InterventionIntent {
+            obstacle_id:self.rev2.as_ref().map(|_|format!("{}:{step}:{leg}:{}",self.ancestry_key,space_label(from.space))),
+            policy_revision:self.rev2.as_ref().map(|_|2),
+            local_validation:self.rev2.as_ref().map(|_|json!({"passed":safety.sweep_and_landing_safe,
+                "loaded":safety.geometry_loaded,"fresh":safety.geometry_revision_matches,
+                "protected":safety.crosses_protected_boundary,"hazard":safety.dangerous_water_or_hazard})) ,
             id,
             step,
             leg,
@@ -1420,7 +1544,7 @@ impl MovementSupervisor {
             distance_skipped: dist,
             geometry_revision: geom_rev,
             pre_health,
-            budget_snapshot: self.budget_snapshot(),
+            budget_snapshot: budget,
             witnesses,
         };
 
@@ -1476,7 +1600,7 @@ impl MovementSupervisor {
             return Ok(None);
         };
         let actual_space_label = space_label(actual_space);
-        let max_layer_delta_z = self.config.max_layer_delta_z;
+        let max_layer_delta_z = if self.rev2_enabled() { 12.0 } else { self.config.max_layer_delta_z };
         let receipt = &mut self.receipts[idx];
         let id = receipt.intent.id;
         let kind = receipt.intent.kind;
@@ -1514,10 +1638,9 @@ impl MovementSupervisor {
                     invalid_reason = Some("player died immediately after intervention".into());
                 }
                 Some(hp)
-                    if receipt
-                        .intent
-                        .pre_health
-                        .is_some_and(|pre| pre.is_finite() && (pre - hp) > VERIFY_MAX_HEALTH_DROP) =>
+                    if receipt.intent.pre_health.is_some_and(|pre| {
+                        pre.is_finite() && (pre - hp) > VERIFY_MAX_HEALTH_DROP
+                    }) =>
                 {
                     let pre = receipt.intent.pre_health.unwrap_or(hp);
                     invalid_reason = Some(format!(
@@ -1577,13 +1700,23 @@ impl MovementSupervisor {
             return Err(err);
         }
 
+        if let Some(state) = &mut self.rev2 {
+            state.record(
+                receipt.intent.step,
+                receipt.intent.leg,
+                receipt.intent.from_space.clone(),
+                receipt.intent.to_pos,
+            );
+        }
         match kind {
-            InterventionKind::ReturnToSupport
+            InterventionKind::ApproachRelocation
+            | InterventionKind::StanceRetry
+            | InterventionKind::ReturnToSupport
             | InterventionKind::ShortForwardRecovery
             | InterventionKind::LocalMeshGap => {
                 self.route_short_relocations = self.route_short_relocations.saturating_add(1);
             }
-            InterventionKind::LongExteriorShortcut => {
+            InterventionKind::LongExteriorShortcut | InterventionKind::TravelCut => {
                 self.route_exterior_cuts = self.route_exterior_cuts.saturating_add(1);
             }
         }
@@ -1591,12 +1724,20 @@ impl MovementSupervisor {
     }
 
     pub fn note_subsequent_interaction(&mut self, description: &str) {
-        if let Some(receipt) = self
-            .receipts
-            .iter_mut()
-            .rev()
-            .find(|r| r.outcome == CommitOutcome::Committed && r.first_subsequent_interaction.is_none())
-        {
+        if self.rev2_enabled() {
+            for receipt in self.receipts.iter_mut().filter(|r| r.outcome==CommitOutcome::Committed && r.first_subsequent_interaction.is_none()) {
+                let event=json!({"phase":"interaction","id":receipt.intent.id,"step":self.current_step,"action":description});
+                if persist_jsonl_line(self.log_path.as_ref(), &event).is_err() {
+                    self.any_invalidated=true;
+                    return;
+                }
+                receipt.first_subsequent_interaction=Some(description.to_owned());
+            }
+            return;
+        }
+        if let Some(receipt) = self.receipts.iter_mut().rev().find(|r| {
+            r.outcome == CommitOutcome::Committed && r.first_subsequent_interaction.is_none()
+        }) {
             receipt.first_subsequent_interaction = Some(description.to_string());
         }
     }
@@ -1731,7 +1872,7 @@ impl MovementSupervisor {
             .iter()
             .filter(|r| r.outcome == CommitOutcome::PendingVerification)
             .count();
-        json!({
+        let mut summary = json!({
             "navigation_policy": self.policy.map(PilotNavigationPolicy::as_str),
             "config": self.config,
             "counts": {
@@ -1756,13 +1897,25 @@ impl MovementSupervisor {
             "interventions": self.receipts,
             "defects": self.defects,
             "policy_refusals": self.refusals,
-        })
+        });
+        if let Some(state) = &self.rev2 {
+            summary["policy_revision"] = json!(2);
+            summary["any_invalidated"] = json!(self.any_invalidated);
+            summary["config"] = json!({"tuning":state.tuning,
+                "long_cut_min_route_len":self.config.long_cut_min_route_len,
+                "long_cut_preserve_tail":self.config.long_cut_preserve_tail,
+                "short_recovery_max_step":self.config.short_recovery_max_step,
+                "max_layer_delta_z":self.config.max_layer_delta_z});
+        }
+        summary
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    include!("rev2_tests.rs");
 
     fn safe_ctx() -> SafetyContext {
         SafetyContext {
