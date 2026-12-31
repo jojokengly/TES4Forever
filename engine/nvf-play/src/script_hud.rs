@@ -173,8 +173,12 @@ pub fn menu_name(code: u16) -> String {
 }
 
 /// TES4 has its own renderer and input handler for these script menus.
+fn is_native_chargen_menu(is_oblivion: bool, code: u16) -> bool {
+    is_oblivion && matches!(code, menus::RACE | menus::OBL_CLASS | menus::OBL_BIRTHSIGN)
+}
+
 fn native_chargen(game: &fnv_game::Game<'_>, code: u16) -> bool {
-    game.is_oblivion() && matches!(code, menus::RACE | menus::OBL_CLASS | menus::OBL_BIRTHSIGN)
+    is_native_chargen_menu(game.is_oblivion(), code)
 }
 
 /// The placeholder panel of a menu a script opened: its name, a text and its one button.
@@ -822,19 +826,13 @@ mod tests {
 
     #[test]
     fn oblivion_native_chargen_suppresses_placeholder_menu_1037_without_affecting_fnv() {
-        let mut fnv_data = fnv_game::data::GameData::default();
-        let fnv_world = fnv_sim::World::new();
-        let fnv_game = fnv_game::Game::new(&fnv_data, fnv_world);
-        assert!(!native_chargen(&fnv_game, menus::OBL_BIRTHSIGN));
-        assert!(!native_chargen(&fnv_game, menus::OBL_CLASS));
-        assert!(!native_chargen(&fnv_game, menus::RACE));
+        assert!(!is_native_chargen_menu(false, menus::OBL_BIRTHSIGN));
+        assert!(!is_native_chargen_menu(false, menus::OBL_CLASS));
+        assert!(!is_native_chargen_menu(false, menus::RACE));
 
-        fnv_data.game_kind = fnv_game::data::GameKind::Oblivion;
-        let obl_world = fnv_sim::World::new();
-        let obl_game = fnv_game::Game::new(&fnv_data, obl_world);
-        assert!(native_chargen(&obl_game, menus::OBL_BIRTHSIGN));
-        assert!(native_chargen(&obl_game, menus::OBL_CLASS));
-        assert!(native_chargen(&obl_game, menus::RACE));
-        assert!(!native_chargen(&obl_game, menus::LOVE_TESTER));
+        assert!(is_native_chargen_menu(true, menus::OBL_BIRTHSIGN));
+        assert!(is_native_chargen_menu(true, menus::OBL_CLASS));
+        assert!(is_native_chargen_menu(true, menus::RACE));
+        assert!(!is_native_chargen_menu(true, menus::LOVE_TESTER));
     }
 }
