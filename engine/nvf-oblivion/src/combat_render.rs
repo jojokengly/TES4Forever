@@ -47,6 +47,10 @@ pub fn oblivion_1p_shield_rest_transform(base: Transform) -> Transform {
 /// 1P shield forward over the left hand/forearm (`+X`, `+Z`) into a clear left-side guard
 /// posture matching 2006 Oblivion while staying clear of the near plane (`-Y`) and center
 /// crosshair sight line.
+///
+/// Provenance: iterative first-person view-model framing adjustment in `onehandblockidle.kf`
+/// bone space, empirically verified against 1280×720 1P block captures (`[design]`; not
+/// copied from any game binary or third-party table).
 pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transform {
     if !blocking {
         return rest;

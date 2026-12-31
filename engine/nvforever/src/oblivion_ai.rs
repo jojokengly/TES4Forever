@@ -219,17 +219,6 @@ fn actor_equipped_weapon(sim: &SimState, id: FormId) -> Option<FormId> {
     })
 }
 
-/// Returns `true` when an Oblivion guard must prioritize bounty arrest over lethal melee
-/// against the player: the actor is a guard, the player carries a non-zero bounty, and the
-/// player has NOT resisted arrest (or attacked the guard).
-pub(crate) const fn should_suppress_guard_lethal_melee(
-    is_guard: bool,
-    player_bounty: i32,
-    resisted_arrest: bool,
-) -> bool {
-    is_guard && player_bounty > 0 && !resisted_arrest
-}
-
 /// Clears lethal player-combat targeting from any non-resisting guard while the player
 /// carries a bounty, ensuring `GuardArrest` runs before any lethal melee swing.
 pub(crate) fn suppress_non_resisting_guard_combat(state: &mut OblivionAiSystemState) {
@@ -240,7 +229,8 @@ pub(crate) fn suppress_non_resisting_guard_combat(state: &mut OblivionAiSystemSt
         .npcs
         .iter()
         .filter(|(&id, npc)| {
-            should_suppress_guard_lethal_melee(
+            nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(
+                true,
                 npc.is_guard,
                 state.player_bounty,
                 state.resisting_guards.contains(&id),
@@ -1562,7 +1552,8 @@ fn tick_oblivion_ai(
     // Suppress lethal swings from any guard prioritizing bounty arrest over combat.
     for windup in consumed.melee_windups {
         let is_guard = state.npcs.get(&windup.attacker).is_some_and(|n| n.is_guard);
-        if should_suppress_guard_lethal_melee(
+        if nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(
+            true,
             is_guard,
             state.player_bounty,
             state.resisting_guards.contains(&windup.attacker),
@@ -1586,7 +1577,8 @@ fn tick_oblivion_ai(
     }
     for atk in consumed.melee_attacks {
         let is_guard = state.npcs.get(&atk.attacker).is_some_and(|n| n.is_guard);
-        if should_suppress_guard_lethal_melee(
+        if nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(
+            true,
             is_guard,
             state.player_bounty,
             state.resisting_guards.contains(&atk.attacker),
@@ -2128,13 +2120,13 @@ mod b127_assist_los_tests {
         let bandit = FormId(0x00FE_1002);
 
         // (a) Non-zero bounty + !resisted_arrest -> guard lethal melee suppressed.
-        assert!(should_suppress_guard_lethal_melee(true, 20, false));
+        assert!(nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(true, true, 20, false));
         // (b) resisted_arrest == true -> guard lethal melee permitted.
-        assert!(!should_suppress_guard_lethal_melee(true, 20, true));
+        assert!(!nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(true, true, 20, true));
         // (c) Non-guard hostile actor -> unaffected.
-        assert!(!should_suppress_guard_lethal_melee(false, 20, false));
+        assert!(!nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(true, false, 20, false));
         // Zero bounty -> unaffected.
-        assert!(!should_suppress_guard_lethal_melee(true, 0, false));
+        assert!(!nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(true, true, 0, false));
 
         let mut state = OblivionAiSystemState::default();
         state.player_bounty = 20;

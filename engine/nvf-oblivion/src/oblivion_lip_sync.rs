@@ -62,9 +62,14 @@ pub struct OblivionLipSyncState {
     pub parse_errors: u64,
 }
 
-/// Parses a TES4 `.lip` payload, tolerating valid vanilla files whose 12-byte header
-/// declares `unpacked_len + 1` (or another slight offset) instead of `unpacked_len + 16`
-/// when the RLE-unpacked body matches `8 + frame_count * CHANNELS * 4` bytes exactly.
+/// Parses a TES4 `.lip` payload, tolerating the verified retail 2006 Oblivion `+1`
+/// declared-length variant while rejecting arbitrary header corruption.
+///
+/// Provenance: observed directly in lawful local retail 2006 Oblivion BSA voice data
+/// (`Oblivion - Voices1.bsa` and `Oblivion - Voices2.bsa`, e.g. `generic_greeting_00000931_1.lip`
+/// across Imperial, Redguard, Breton, and High Elf voice folders) where the 12-byte `.lip`
+/// header stores `declared == unpacked_len + 1` instead of the canonical `unpacked_len + 16`,
+/// while the RLE-unpacked body equals `8 + frame_count * 33 * 4` bytes exactly.
 pub fn parse_oblivion_lip_tolerant(bytes: &[u8]) -> Result<OblivionLip, fnv_voice::lip::LipError> {
     use fnv_voice::lip::{
         unpack_at_most, LipError, CHANNELS, DECLARED_EXTRA, HEADER_BYTES, MAX_UNPACKED,
@@ -74,10 +79,16 @@ pub fn parse_oblivion_lip_tolerant(bytes: &[u8]) -> Result<OblivionLip, fnv_voic
         Err(orig_err @ (LipError::TooLong { .. } | LipError::Size { .. }))
             if bytes.len() >= HEADER_BYTES && bytes[0] != 0xFF =>
         {
+            let declared = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]) as usize;
             let Ok(raw) = unpack_at_most(&bytes[HEADER_BYTES..], MAX_UNPACKED) else {
                 return Err(orig_err);
             };
             if raw.len() < 8 {
+                return Err(orig_err);
+            }
+            // Restrict recovery strictly to the evidenced vanilla `unpacked_len + 1` header
+            // encoding; reject arbitrary/corrupt declared sizes (0, u32::MAX, +5, etc.).
+            if declared != raw.len().saturating_add(1) {
                 return Err(orig_err);
             }
             let frame_count = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
@@ -458,10 +469,21 @@ mod tests {
         plus_one[4..8].copy_from_slice(&declared_plus_one.to_le_bytes());
         assert!(OblivionLip::parse(&plus_one).is_err(), "strict parser rejects +1 header");
         let parsed_tolerant =
-            parse_oblivion_lip_tolerant(&plus_one).expect("tolerant parser accepts exact frame body");
+            parse_oblivion_lip_tolerant(&plus_one).expect("tolerant parser accepts +1 header with exact frame body");
         assert_eq!(parsed_tolerant.frame_count(), 6);
         let pose = parsed_tolerant.sample_visemes(0.0).expect("pose at t=0");
         assert!((pose.visemes[0] - 0.75).abs() < 1e-4);
+
+        // Unrelated/corrupt declared sizes must be REJECTED even with a valid frame body.
+        let unpacked_len = declared_std - fnv_voice::lip::DECLARED_EXTRA;
+        for bad_declared in [0u32, u32::MAX, unpacked_len + 5] {
+            let mut bad = canonical.clone();
+            bad[4..8].copy_from_slice(&bad_declared.to_le_bytes());
+            assert!(
+                parse_oblivion_lip_tolerant(&bad).is_err(),
+                "corrupt declared size {bad_declared} must be rejected"
+            );
+        }
 
         // Genuinely truncated body must still fail.
         let mut truncated = plus_one;

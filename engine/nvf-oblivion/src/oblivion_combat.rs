@@ -4364,9 +4364,33 @@ pub fn resolve_block_idle_clip_path(
     clip_path
 }
 
+/// Returns `true` when an Oblivion guard must prioritize bounty arrest over lethal melee
+/// against the player: target is the player, actor is a guard, player carries a non-zero
+/// bounty, and the player has NOT resisted arrest (or attacked the guard).
+///
+/// Single authoritative port-crate predicate shared by both `nvforever::oblivion_ai` and
+/// `nvforever::npc_combat`.
+pub const fn should_suppress_guard_lethal_melee(
+    target_is_player: bool,
+    is_guard: bool,
+    player_bounty: i32,
+    resisted_arrest: bool,
+) -> bool {
+    target_is_player && is_guard && player_bounty > 0 && !resisted_arrest
+}
+
 #[cfg(test)]
 mod w5_block_idle_tests {
     use super::*;
+
+    #[test]
+    fn guard_lethal_melee_suppressed_only_when_bounty_active_and_not_resisted() {
+        assert!(should_suppress_guard_lethal_melee(true, true, 20, false));
+        assert!(!should_suppress_guard_lethal_melee(true, true, 20, true));
+        assert!(!should_suppress_guard_lethal_melee(true, false, 20, false));
+        assert!(!should_suppress_guard_lethal_melee(false, true, 20, false));
+        assert!(!should_suppress_guard_lethal_melee(true, true, 0, false));
+    }
 
     #[test]
     fn first_person_1h_with_shield_preserves_onehand_block_idle() {

@@ -2597,11 +2597,8 @@ pub(crate) fn fight(
             if let Some(x) = f.fighters.get_mut(&id) {
                 x.target_absent_since = None;
             }
-            // In TES4 Oblivion, a guard approaching a player with a non-zero bounty must
-            // initiate arrest dialogue before lethal melee unless the player resisted arrest.
             if nvf_assets::data::oblivion_game()
-                && oblivion_guard_arrest_suppresses_combat(
-                    true,
+                && nvf_oblivion::oblivion_combat::should_suppress_guard_lethal_melee(
                     target == FormId::PLAYER_REF,
                     fnv_game::oblivion_systems::is_guard_actor(g, me),
                     g.oblivion_scripts.crime_gold,
@@ -6479,32 +6476,5 @@ mod tests {
         let to = vec::sub(aim_at, eyes);
         let line = vec::scale(to, 1.0 / vec::len(to).max(1.0));
         assert_eq!(gun_shot(eyes, aim_at, None), (vec::add(eyes, vec::scale(line, MUZZLE_AHEAD)), line));
-    }
-}
-
-/// Returns `true` when an Oblivion guard must suppress lethal melee combat against
-/// the player in favor of bounty arrest dialogue (`!resisted_arrest`).
-const fn oblivion_guard_arrest_suppresses_combat(
-    is_oblivion: bool,
-    target_is_player: bool,
-    is_guard: bool,
-    player_bounty: i32,
-    resisted_arrest: bool,
-) -> bool {
-    is_oblivion && target_is_player && is_guard && player_bounty > 0 && !resisted_arrest
-}
-
-#[cfg(test)]
-mod w5_guard_arrest_combat_tests {
-    use super::*;
-
-    #[test]
-    fn oblivion_guard_suppresses_combat_only_when_bounty_active_and_not_resisted() {
-        assert!(oblivion_guard_arrest_suppresses_combat(true, true, true, 20, false));
-        assert!(!oblivion_guard_arrest_suppresses_combat(true, true, true, 20, true));
-        assert!(!oblivion_guard_arrest_suppresses_combat(true, true, false, 20, false));
-        assert!(!oblivion_guard_arrest_suppresses_combat(true, false, true, 20, false));
-        assert!(!oblivion_guard_arrest_suppresses_combat(true, true, true, 0, false));
-        assert!(!oblivion_guard_arrest_suppresses_combat(false, true, true, 20, false));
     }
 }
