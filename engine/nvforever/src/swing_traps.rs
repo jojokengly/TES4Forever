@@ -649,6 +649,7 @@ fn swing(
                         Some(anchor_detached),
                         lin_disp,
                         None,
+                        true,
                     );
                 }
             }

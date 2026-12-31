@@ -846,6 +846,7 @@ pub fn emit_physics_prop_sample(
     anchor_detached: Option<bool>,
     linear_displacement_units: f32,
     tunneled_below_floor: Option<bool>,
+    is_swing_rig: bool,
 ) {
     if !is_enabled() {
         return;
@@ -853,6 +854,7 @@ pub fn emit_physics_prop_sample(
     let mut payload = serde_json::json!({
         "ref_id": format!("{ref_id:08X}"),
         "base_edid": base_edid,
+        "is_swing_rig": is_swing_rig,
         "angular_deg": angular_deg,
         "peak_angular_displacement_deg": peak_angular_displacement_deg,
         "linear_displacement_units": linear_displacement_units,
@@ -2979,6 +2981,7 @@ fn observe_dynamic_clutter_props(
                 None,
                 lin_disp,
                 None,
+                false,
             );
         }
     }
@@ -3416,6 +3419,7 @@ mod tests {
             Some(false),
             0.2,
             Some(false),
+            true,
         );
         emit_ai_combat_strike("SynthBandit", false);
         emit_crime_telemetry(&CrimeTelemetry {
@@ -3901,8 +3905,10 @@ mod tests {
         emit_options_state(true, "classic", true);
         emit_options_persisted(Some(false), Some("ClassicPgrd"), false);
         emit_options_persisted(None, None, false);
-        // Generic dynamic clutter sample omits unsupported oscillation/anchor/tunnel fields.
-        emit_physics_prop_sample(0x0000_7777, "SynthClutter", 12.5, 18.0, None, None, 4.2, None);
+        // Generic dynamic clutter sample omits unsupported oscillation/anchor/tunnel fields
+        // and carries is_swing_rig=false; swing-rig sample carries is_swing_rig=true.
+        emit_physics_prop_sample(0x0000_7777, "SynthClutter", 12.5, 18.0, None, None, 4.2, None, false);
+        emit_physics_prop_sample(0x0000_8888, "SynthSwing", 20.0, 35.0, None, Some(false), 40.0, None, true);
         disable();
 
         let text = std::fs::read_to_string(&log_path).expect("read w4.jsonl");
@@ -3910,7 +3916,7 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
             .collect();
-        assert_eq!(parsed.len(), 7);
+        assert_eq!(parsed.len(), 8);
         assert_eq!(parsed[0]["event"], "weapon_pose_sample");
         assert_eq!(parsed[0]["in_hand"], true);
         assert_eq!(
@@ -3937,11 +3943,18 @@ mod tests {
         assert!(parsed[5].get("ini_oblivion_nav_mode").is_none());
 
         assert_eq!(parsed[6]["event"], "physics_prop_sample");
+        assert_eq!(parsed[6]["is_swing_rig"], false);
         assert_eq!(parsed[6]["angular_deg"], 12.5);
         assert_eq!(parsed[6]["peak_angular_displacement_deg"], 18.0);
         assert!(parsed[6].get("oscillation_duration_secs").is_none());
         assert!(parsed[6].get("anchor_detached").is_none());
         assert!(parsed[6].get("tunneled_below_floor").is_none());
+
+        assert_eq!(parsed[7]["event"], "physics_prop_sample");
+        assert_eq!(parsed[7]["is_swing_rig"], true);
+        assert_eq!(parsed[7]["anchor_detached"], false);
+        assert!(parsed[7].get("oscillation_duration_secs").is_none());
+        assert!(parsed[7].get("tunneled_below_floor").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
