@@ -2351,10 +2351,17 @@ fn melee_contact_visible(
         if v.dead {
             return false;
         }
-        // Reject volumes whose center lies behind the player's 3D look vector so an
-        // overlapping actor standing behind the eye cannot be struck at point-blank range.
+        // Reject volumes whose center lies behind the player's facing vector so an
+        // overlapping actor standing behind the eye cannot be struck at point-blank range,
+        // while allowing steep straight-down strikes (e.g. from horseback onto a creature
+        // directly below) via 3D dot product.
         let center_delta = Vec3::from(v.center()) - Vec3::from(origin);
-        if center_delta.length_squared() > 1e-8 && center_delta.dot(look) < 0.0 {
+        let behind = if look.truncate().length_squared() > 0.02 {
+            center_delta.truncate().dot(look.truncate()) < 0.0
+        } else {
+            center_delta.length_squared() > 1e-8 && center_delta.dot(look) < 0.0
+        };
+        if behind {
             return false;
         }
     }
@@ -2612,7 +2619,12 @@ pub(crate) fn detect_melee_target(
             |v| Vec3::from(v.center()),
         );
         let center_to = center_pt - Vec3::from(origin);
-        if center_to.length_squared() > 1e-8 && center_to.dot(look) < 0.0 {
+        let behind = if look.truncate().length_squared() > 0.02 {
+            center_to.truncate().dot(look.truncate()) < 0.0
+        } else {
+            center_to.length_squared() > 1e-8 && center_to.dot(look) < 0.0
+        };
+        if behind {
             continue;
         }
         let target_pt = volume.map_or(
