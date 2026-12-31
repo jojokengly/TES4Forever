@@ -258,6 +258,13 @@ pub use test_aid::{drives_run, timed, AidPad, MEASURING_AIDS};
 pub mod sfx;
 pub mod start_read;
 pub mod sneak_gauges;
+
+/// Installs the script-extender function table for isolated downstream unit tests
+/// constructing `fnv_game::Game` directly under per-process test runners (`nextest`).
+#[cfg(feature = "test-support")]
+pub fn install_extender_for_test() {
+    fnv_extender::install();
+}
 pub mod sound_cover;
 pub mod sound_grid;
 pub mod ui_colour;

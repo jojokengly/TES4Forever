@@ -257,6 +257,7 @@ fn t252_b52_npc_vs_npc_combat_facing_unconscious_recovery_and_no_false_crime() {
     }
 
     let world = SimWorld::new(&forms, &refs, SimConfig::default());
+    nvf_play::install_extender_for_test();
     let mut game = fnv_game::Game::new(&data, world, Default::default());
 
     // 1. Assassin starts combat against Baurus, and Baurus retaliates against Assassin.
@@ -269,7 +270,7 @@ fn t252_b52_npc_vs_npc_combat_facing_unconscious_recovery_and_no_false_crime() {
         (assassin, cell.0, [100.0, 83.0, 0.0]),
     ];
     let target_pos =
-        resolve_npc_combat_target_pos(baurus, false, [0.0, 0.0, 0.0], Some(&game), &live, cell.0)
+        resolve_npc_combat_target_pos(baurus, false, Some([0.0, 0.0, 0.0]), Some(&game), &live, cell.0)
             .expect("Baurus fighting an NPC assassin must resolve the assassin's position");
     assert_eq!(target_pos, [100.0, 83.0, 0.0]);
     let want_heading = (target_pos[0] - 100.0).atan2(target_pos[1] - 100.0); // PI (South)

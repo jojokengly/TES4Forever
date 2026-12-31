@@ -252,6 +252,10 @@ pub struct OblivionNpcAiState {
     pub lost_sight_timer: f32,
     /// Last player position observed with clear line of sight during active pursuit.
     pub last_known_player_pos: Option<[f32; 3]>,
+    /// Visibility-aware player target position produced by the latest AI tick
+    /// (`Some(live_player_pos)` when visible/detected, `last_known_player_pos` during
+    /// lost-contact decay, or `None` when undetected without a last-known position).
+    pub visible_or_last_player_target_pos: Option<[f32; 3]>,
     /// Transient active verified one-way drop-down segment `(takeoff, landing)` being traversed.
     pub active_drop: Option<([f32; 3], [f32; 3])>,
     /// Transient planned verified one-way drop-down segments along `path_waypoints`.
@@ -411,6 +415,7 @@ impl Default for OblivionNpcAiState {
             package_flags: 0,
             lost_sight_timer: 0.0,
             last_known_player_pos: None,
+            visible_or_last_player_target_pos: None,
             active_drop: None,
             planned_drops: Vec::new(),
             same_cell_door_cooldown: 0.0,
@@ -1318,13 +1323,16 @@ pub const GUARD_ARREST_TRIGGER_DISTANCE: f32 = 155.0;
 /// Delay (seconds) after an interior crime before a guard arrives at the entrance door.
 pub const INTERIOR_CRIME_ALARM_DELAY_SECS: f32 = 2.2;
 
-/// Resolves the live world position of an Oblivion NPC's active combat target (whether the
-/// player or another NPC), so
-/// fighting NPCs turn to face and retaliate against non-player adversaries (`B52`).
+/// Resolves an Oblivion NPC's active combat target position (`Some(pos)` whether fighting
+/// the player or another NPC), so fighting NPCs turn to face and retaliate against
+/// non-player adversaries (`B52`) while player-targeting paths strictly respect the
+/// planner's visibility-aware `visible_player_pos` (`Some(live)` when detected,
+/// `last_known_player_pos` during lost-contact decay, or `None` when undetected with no
+/// known position).
 pub fn resolve_npc_combat_target_pos(
     npc_id: FormId,
     npc_combat_target_player: bool,
-    player_pos: [f32; 3],
+    visible_player_pos: Option<[f32; 3]>,
     game: Option<&fnv_game::Game>,
     live_actor_poses: &[(FormId, u32, [f32; 3])],
     npc_cell_id: u32,
@@ -1339,7 +1347,7 @@ pub fn resolve_npc_combat_target_pos(
             .or_else(|| g.combat_target_of(npc_id));
         if let Some(tid) = target {
             if tid == FormId::PLAYER_REF {
-                return Some(player_pos);
+                return visible_player_pos;
             }
             if !g.is_dead(tid) {
                 if let Some(&(_, _, pos)) = live_actor_poses
@@ -1355,9 +1363,94 @@ pub fn resolve_npc_combat_target_pos(
         }
     }
     if npc_combat_target_player {
-        return Some(player_pos);
+        return visible_player_pos;
     }
     None
+}
+
+/// Inputs for applying the final post-planner combat facing, Bevy `Transform`, and
+/// `SimState` yaw rotation (`rot[2]`).
+pub struct PostPlannerPoseInput {
+    pub fid: FormId,
+    pub prev_pos: [f32; 3],
+    pub dt: f32,
+    pub was_pushed: bool,
+    pub combat_target_pos: Option<[f32; 3]>,
+    pub placed_pos: Option<[f32; 3]>,
+}
+
+/// Outcome of [`apply_post_planner_combat_pose`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PostPlannerPoseOutcome {
+    /// Moving branch executed (`horiz > 0.05 || verified_vertical_pose || was_pushed`).
+    Moved { speed: f32 },
+    /// Stationary combat-facing branch executed (`combat_target_pos.is_some()`).
+    StationaryCombat,
+    /// Neither moving nor stationary combat-facing applied.
+    Unchanged,
+}
+
+/// Production final pose consumer shared between `oblivion_ai` and unit regressions:
+/// computes moving (`horiz < 12.0` combat-facing vs travel heading) or stationary
+/// combat-facing heading from the visibility-aware `combat_target_pos`, writes the
+/// resulting cell-local Bevy `Transform`, and persists `rot[2]` (and `pos`/`cell` when
+/// moved) into `sim_world`.
+pub fn apply_post_planner_combat_pose(
+    npc: &mut OblivionNpcAiState,
+    input: PostPlannerPoseInput,
+    cell: &bevy::prelude::GlobalTransform,
+    transform: &mut bevy::prelude::Transform,
+    sim_world: Option<&mut fnv_sim::World<'_>>,
+) -> PostPlannerPoseOutcome {
+    let dx = npc.pos[0] - input.prev_pos[0];
+    let dy = npc.pos[1] - input.prev_pos[1];
+    let horiz = dx.hypot(dy);
+    if (horiz > 0.05 || npc.verified_vertical_pose || input.was_pushed)
+        && input.dt.is_finite()
+        && input.dt > 1e-4
+        && npc.unconscious_timer <= 0.0
+    {
+        let want_heading = if horiz <= 0.05 {
+            npc.heading
+        } else if let Some(tpos) = input.combat_target_pos.filter(|_| horiz < 12.0) {
+            (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1])
+        } else {
+            dx.atan2(dy)
+        };
+        npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, input.dt);
+        npc.has_heading = true;
+        crate::world::set_cell_actor_pose(transform, cell, npc.pos, npc.heading);
+        if let Some(world) = sim_world {
+            let poisoned = input
+                .placed_pos
+                .is_some_and(|p| crate::pilot::is_corrupted_origin_pose(npc.pos, p));
+            if !poisoned {
+                if let Ok(npc_world) = world.get(input.fid) {
+                    npc_world.pos = npc.pos;
+                    npc_world.rot[2] = npc.heading;
+                    if matches!(npc.space, Some(fnv_nav::Space::World(_))) {
+                        npc_world.cell = Some(FormId(npc.cell_id));
+                    }
+                    npc.last_imported_sim_pose = Some((npc.cell_id, npc.space, npc.pos));
+                }
+            }
+        }
+        let speed = (horiz / input.dt).clamp(0.0, npc.move_speed.max(1.0) * 2.5);
+        PostPlannerPoseOutcome::Moved { speed }
+    } else if let Some(tpos) = input.combat_target_pos.filter(|_| npc.unconscious_timer <= 0.0) {
+        let want_heading = (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1]);
+        npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, input.dt);
+        npc.has_heading = true;
+        crate::world::set_cell_actor_pose(transform, cell, npc.pos, npc.heading);
+        if let Some(world) = sim_world {
+            if let Ok(npc_world) = world.get(input.fid) {
+                npc_world.rot[2] = npc.heading;
+            }
+        }
+        PostPlannerPoseOutcome::StationaryCombat
+    } else {
+        PostPlannerPoseOutcome::Unchanged
+    }
 }
 
 /// Smoothly interpolates an NPC's yaw heading toward `target` (bounded turn rate so narrow
@@ -9013,6 +9106,7 @@ fn step_scripted_ai_with_planner(
         npc.last_step_rejected = false;
         npc.verified_vertical_pose = false;
         npc.tentative_arrival = None;
+        npc.visible_or_last_player_target_pos = None;
         if is_airborne_drop(npc) {
             let (a, b) = npc.active_drop.expect("checked airborne");
             if npc.path_waypoints.get(npc.waypoint_idx) != Some(&b) {
@@ -9309,6 +9403,7 @@ fn step_scripted_ai_with_planner(
                 } else {
                     npc.last_known_player_pos
                 };
+                npc.visible_or_last_player_target_pos = target_pos;
                 // ActorFire / npc_combat owns ranged projectile release. Never independently
                 // wind up a melee strike or trigger vertical drops for ranged combatants.
                 let shot = state.loaded_bows.get(&id);
@@ -9461,6 +9556,7 @@ fn step_scripted_ai_with_planner(
             npc.combat_target_player = false;
             npc.lost_sight_timer = 0.0;
             npc.last_known_player_pos = None;
+            npc.visible_or_last_player_target_pos = None;
             clear_melee_windup(npc);
             clear_grounded_combat_route(npc);
         } else {
@@ -14186,6 +14282,7 @@ mod t98_perf_sweep2_tests {
         let forms = fnv_sim::FormStore::build(&lo, &schema);
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::GameData::build(&lo, &schema, table, &functions, &refs);
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(
             &data,
             fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
@@ -14365,6 +14462,7 @@ mod t98_perf_sweep2_tests {
         let forms = fnv_sim::FormStore::build(&lo, &schema);
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::GameData::build(&lo, &schema, table, &functions, &refs);
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(
             &data,
             fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default()),
@@ -14592,6 +14690,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
 
         // Actor A is already dormant in `dormant_npcs`; Actor B is active off-space with old Travel
@@ -14805,6 +14904,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
         game.loaded_cells.insert(FormId(cell_a));
         game.loaded_cells.insert(FormId(cell_b));
@@ -14886,6 +14986,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
         game.extra.entry(FormId(actor)).or_default().current_package = Some(FormId(pkg));
 
@@ -15134,6 +15235,7 @@ mod t98_perf_sweep2_tests {
         let mut sim = nvf_play::sim::SimState::new(lo, schema_static, index);
         let game_data = fnv_game::data::GameData::build(lo, schema_static, table, &functions, sim.refs);
         let world = fnv_sim::World::new(sim.forms, sim.refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&game_data, world, fnv_game::game::GameConfig::default());
         game.loaded_cells.insert(FormId(cell_a));
         game.loaded_cells.insert(FormId(cell_b));
@@ -15887,6 +15989,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
 
         // Park BOTH actors with persisted progress, save via real `AiPersistence`, and cold-restore!
@@ -15985,7 +16088,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.evaluate_package(FormId(actor_a));
             game.evaluate_package(FormId(actor_b));
 
@@ -16076,7 +16180,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.evaluate_package(FormId(actor_a));
             game.evaluate_package(FormId(actor_b));
 
@@ -16147,6 +16252,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
         game.evaluate_package(FormId(actor_a));
         game.evaluate_package(FormId(actor_b));
@@ -16399,7 +16505,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             assert!(fnv_game::oblivion_systems::is_guard_actor(&game, FormId(g1)));
             game.world.set_enabled(FormId(g1), false).unwrap();
             assert!(!game.present(FormId(g1)));
@@ -16436,7 +16543,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.world.set_enabled(FormId(parent_ref), false).unwrap();
             assert!(!game.present(FormId(g1)));
             assert!(game.world.peek(FormId(g1)).is_none());
@@ -16464,7 +16572,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.world.set_enabled(FormId(g1), false).unwrap();
             assert!(!game.present(FormId(g1)));
             assert!(game.present(FormId(g2)));
@@ -16509,7 +16618,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.world.set_enabled(FormId(parent_ref), false).unwrap();
             assert!(!game.present(FormId(g1)));
             assert!(game.present(FormId(g2)));
@@ -16555,6 +16665,7 @@ mod t98_perf_sweep2_tests {
         let refs = fnv_sim::RefTable::build(&lo, &schema);
         let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
         let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        nvf_play::install_extender_for_test();
         let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
         game.evaluate_package(FormId(actor_a));
         game.evaluate_package(FormId(actor_b));
@@ -16731,7 +16842,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.evaluate_package(FormId(actor_a));
             game.evaluate_package(FormId(actor_b));
             {
@@ -16804,7 +16916,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.evaluate_package(FormId(actor_a));
             {
                 let wa = game.world.get(FormId(actor_a)).unwrap();
@@ -16854,7 +16967,8 @@ mod t98_perf_sweep2_tests {
             let refs = fnv_sim::RefTable::build(&lo, &schema);
             let data = fnv_game::data::GameData::build(&lo, &schema, table, &functions, &refs);
             let world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
-            let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
+            nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(&data, world, fnv_game::game::GameConfig::default());
             game.evaluate_package(FormId(actor_a));
             {
                 let wa = game.world.get(FormId(actor_a)).unwrap();
@@ -17561,6 +17675,318 @@ mod w2_lane_b_tests {
             &mut blind_plan,
         );
         assert!(!blind_state.npcs[&blind].combat_target_player);
+    }
+
+    #[test]
+    fn w2_bug4_post_planner_pose_and_sim_rotation_respect_visibility_for_stationary_and_slow_actors() {
+        use fnv_esm::{LoadOrder, Plugin, Schema};
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+
+        let sub = |tag: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let rec = |tag: &[u8; 4], id: u32, subs: &[Vec<u8>]| -> Vec<u8> {
+            let body: Vec<u8> = subs.iter().flat_map(|s| s.iter().copied()).collect();
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&body);
+            out
+        };
+        let grup = |label: &[u8; 4], gtype: u32, body: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(label);
+            out.extend_from_slice(&gtype.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        let z = |s: &str| {
+            let mut v = s.as_bytes().to_vec();
+            v.push(0);
+            v
+        };
+
+        let cell_id = 0x0000_0300u32;
+        let base_id = 0x0000_0310u32;
+        let foe_stationary = FormId(0x0000_0321);
+        let foe_blind = FormId(0x0000_0322);
+        let foe_slow = FormId(0x0000_0323);
+        let foe_detected = FormId(0x0000_0324);
+
+        let achr = |id: FormId| {
+            rec(
+                b"ACHR",
+                id.0,
+                &[sub(b"NAME", &base_id.to_le_bytes()), sub(b"DATA", &[0u8; 24])],
+            )
+        };
+        let persistent = [
+            achr(foe_stationary),
+            achr(foe_blind),
+            achr(foe_slow),
+            achr(foe_detected),
+        ]
+        .concat();
+        let mut cell_block = rec(b"CELL", cell_id, &[sub(b"EDID", &z("PoseCell"))]);
+        cell_block.extend_from_slice(&grup(
+            &cell_id.to_le_bytes(),
+            6,
+            &grup(&cell_id.to_le_bytes(), 8, &persistent),
+        ));
+        let mut hedr = vec![0u8; 12];
+        hedr[0..4].copy_from_slice(&1.0f32.to_le_bytes());
+        let bytes = [
+            rec(b"TES4", 0, &[sub(b"HEDR", &hedr)]),
+            grup(
+                b"NPC_",
+                0,
+                &[
+                    rec(b"NPC_", FormId::PLAYER_BASE.0, &[sub(b"EDID", &z("Player"))]),
+                    rec(b"NPC_", base_id, &[sub(b"EDID", &z("PoseFoe"))]),
+                ]
+                .concat(),
+            ),
+            grup(
+                b"CELL",
+                0,
+                &grup(&0u32.to_le_bytes(), 2, &grup(&0u32.to_le_bytes(), 3, &cell_block)),
+            ),
+        ]
+        .concat();
+
+        let plugins = [Plugin::parse(&bytes, "PoseVisibility.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("oblivion")).unwrap();
+        let fn_path = root.join("script/functions.json");
+        let fn_json: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&fn_path).unwrap()).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let gdata = fnv_game::GameData::build(
+            &lo,
+            &schema,
+            fnv_script::FunctionTable::load(&fn_path).unwrap(),
+            &fn_json,
+            &refs,
+        );
+        nvf_play::install_extender_for_test();
+        let mut game = fnv_game::Game::new(
+            &gdata,
+            World::new(&forms, &refs, SimConfig::default()),
+            fnv_game::game::GameConfig::default(),
+        );
+        // Put foe_stationary and foe_blind in live Game::awareness combat against PLAYER_REF
+        // to prove BOTH the awareness path AND the combat_target_player fallback obey visibility.
+        let _ = game.start_combat(foe_stationary, FormId::PLAYER_REF);
+        let _ = game.start_combat(foe_blind, FormId::PLAYER_REF);
+
+        let mut sim_world = World::new(&forms, &refs, SimConfig::default());
+
+        let face_x = std::f32::consts::FRAC_PI_2; // facing +X
+        for &fid in &[foe_stationary, foe_blind, foe_slow, foe_detected] {
+            sim_world.get(fid).unwrap().rot[2] = face_x;
+        }
+
+        let mut state = OblivionAiSystemState::default();
+        state.player_cell_id = cell_id;
+        state.player_pos = [0.0, 500.0, 0.0]; // live player moved to +Y (heading 0.0 rad)
+        state.use_game_detection = true;
+        state.combat_detection_lost_secs = Some(5.0);
+        state.detection_player_detected.insert(foe_detected);
+        state.awareness_player_combat.insert(foe_stationary);
+        state.awareness_player_combat.insert(foe_blind);
+
+        let make_npc = |fid: FormId, last_known: Option<[f32; 3]>| OblivionNpcAiState {
+            form_id: fid,
+            cell_id,
+            pos: [0.0, 0.0, 0.0],
+            heading: face_x,
+            has_heading: true,
+            aggression: 100,
+            confidence: 100,
+            combat_target_player: true,
+            last_known_player_pos: last_known,
+            ..Default::default()
+        };
+        state.npcs.insert(foe_stationary, make_npc(foe_stationary, Some([500.0, 0.0, 0.0])));
+        state.npcs.insert(foe_blind, make_npc(foe_blind, None));
+        state.npcs.insert(foe_slow, make_npc(foe_slow, Some([500.0, 0.0, 0.0])));
+        state.npcs.insert(foe_detected, make_npc(foe_detected, Some([500.0, 0.0, 0.0])));
+        // Keep stationary and detected actors in ranged stance so planner holds pos at [0,0,0].
+        state.ranged_combatants.insert(foe_stationary);
+        state.ranged_combatants.insert(foe_detected);
+
+        let no_controls = |_id: FormId| (false, false);
+        let empty_set = BTreeSet::new();
+        let empty_dz = std::collections::HashMap::new();
+        let empty_stands = BTreeMap::new();
+        let mut noop_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            (None, "classic_pgrd", to, false)
+        };
+
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.05,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut noop_plan,
+        );
+
+        let cell_gt = bevy::prelude::GlobalTransform::IDENTITY;
+        let expected_x_rot = {
+            let mut t = bevy::prelude::Transform::IDENTITY;
+            crate::world::set_cell_actor_pose(&mut t, &cell_gt, [0.0, 0.0, 0.0], face_x);
+            t.rotation
+        };
+
+        // 1. Stationary undetected actor (live awareness combat against PLAYER_REF + last_known +X):
+        //    pose consumer faces +X (never turning toward live +Y player).
+        let npc_stat = state.npcs.get_mut(&foe_stationary).unwrap();
+        let stat_target = resolve_npc_combat_target_pos(
+            foe_stationary,
+            npc_stat.combat_target_player,
+            npc_stat.visible_or_last_player_target_pos,
+            Some(&game),
+            &[],
+            cell_id,
+        );
+        assert_eq!(stat_target, Some([500.0, 0.0, 0.0]));
+        let mut t_stat = bevy::prelude::Transform::IDENTITY;
+        crate::world::set_cell_actor_pose(&mut t_stat, &cell_gt, npc_stat.pos, face_x);
+        let outcome = apply_post_planner_combat_pose(
+            npc_stat,
+            PostPlannerPoseInput {
+                fid: foe_stationary,
+                prev_pos: npc_stat.pos,
+                dt: 0.1,
+                was_pushed: false,
+                combat_target_pos: stat_target,
+                placed_pos: None,
+            },
+            &cell_gt,
+            &mut t_stat,
+            Some(&mut sim_world),
+        );
+        assert_eq!(outcome, PostPlannerPoseOutcome::StationaryCombat);
+        assert!((sim_world.get(foe_stationary).unwrap().rot[2] - face_x).abs() < 1e-3);
+        assert!(t_stat.rotation.angle_between(expected_x_rot) < 1e-3);
+
+        // 2. Stationary undetected actor (live awareness combat against PLAYER_REF + missing last_known):
+        //    combat target is None, Transform and sim rot[2] stay completely unchanged.
+        let npc_blind = state.npcs.get_mut(&foe_blind).unwrap();
+        let blind_target = resolve_npc_combat_target_pos(
+            foe_blind,
+            npc_blind.combat_target_player,
+            npc_blind.visible_or_last_player_target_pos,
+            Some(&game),
+            &[],
+            cell_id,
+        );
+        assert_eq!(blind_target, None);
+        let mut t_blind = bevy::prelude::Transform::IDENTITY;
+        crate::world::set_cell_actor_pose(&mut t_blind, &cell_gt, npc_blind.pos, face_x);
+        let outcome = apply_post_planner_combat_pose(
+            npc_blind,
+            PostPlannerPoseInput {
+                fid: foe_blind,
+                prev_pos: npc_blind.pos,
+                dt: 0.1,
+                was_pushed: false,
+                combat_target_pos: blind_target,
+                placed_pos: None,
+            },
+            &cell_gt,
+            &mut t_blind,
+            Some(&mut sim_world),
+        );
+        assert_eq!(outcome, PostPlannerPoseOutcome::Unchanged);
+        assert!((sim_world.get(foe_blind).unwrap().rot[2] - face_x).abs() < 1e-3);
+        assert!(t_blind.rotation.angle_between(expected_x_rot) < 1e-3);
+
+        // 3. Slowly moving undetected actor (0.05 < horiz < 12.0 branch, combat_target_player fallback):
+        //    simulates a slow step along +X (horiz = 4.0 < 12.0) while live player is at +Y.
+        let npc_slow = state.npcs.get_mut(&foe_slow).unwrap();
+        let prev_slow = [0.0, 0.0, 0.0];
+        npc_slow.pos = [4.0, 0.0, 0.0];
+        let slow_target = resolve_npc_combat_target_pos(
+            foe_slow,
+            npc_slow.combat_target_player,
+            npc_slow.visible_or_last_player_target_pos,
+            None,
+            &[],
+            cell_id,
+        );
+        assert_eq!(slow_target, Some([500.0, 0.0, 0.0]));
+        let mut t_slow = bevy::prelude::Transform::IDENTITY;
+        let outcome = apply_post_planner_combat_pose(
+            npc_slow,
+            PostPlannerPoseInput {
+                fid: foe_slow,
+                prev_pos: prev_slow,
+                dt: 0.1,
+                was_pushed: false,
+                combat_target_pos: slow_target,
+                placed_pos: None,
+            },
+            &cell_gt,
+            &mut t_slow,
+            Some(&mut sim_world),
+        );
+        assert!(matches!(outcome, PostPlannerPoseOutcome::Moved { .. }));
+        assert!((sim_world.get(foe_slow).unwrap().rot[2] - face_x).abs() < 1e-3);
+        assert!(t_slow.rotation.angle_between(expected_x_rot) < 1e-3);
+
+        // 4. Detected actor: turns BOTH Transform and sim_world rot[2] toward live +Y player (0.0 rad).
+        let npc_det = state.npcs.get_mut(&foe_detected).unwrap();
+        let det_target = resolve_npc_combat_target_pos(
+            foe_detected,
+            npc_det.combat_target_player,
+            npc_det.visible_or_last_player_target_pos,
+            None,
+            &[],
+            cell_id,
+        );
+        assert_eq!(det_target, Some([0.0, 500.0, 0.0]));
+        let mut t_det = bevy::prelude::Transform::IDENTITY;
+        crate::world::set_cell_actor_pose(&mut t_det, &cell_gt, npc_det.pos, face_x);
+        let outcome = apply_post_planner_combat_pose(
+            npc_det,
+            PostPlannerPoseInput {
+                fid: foe_detected,
+                prev_pos: npc_det.pos,
+                dt: 0.1,
+                was_pushed: false,
+                combat_target_pos: det_target,
+                placed_pos: None,
+            },
+            &cell_gt,
+            &mut t_det,
+            Some(&mut sim_world),
+        );
+        assert_eq!(outcome, PostPlannerPoseOutcome::StationaryCombat);
+        assert!(
+            sim_world.get(foe_detected).unwrap().rot[2] < face_x - 0.5,
+            "detected actor must turn toward live +Y player (heading -> 0.0), got {}",
+            sim_world.get(foe_detected).unwrap().rot[2]
+        );
+        assert!(t_det.rotation.angle_between(expected_x_rot) > 0.5);
     }
 
     #[test]

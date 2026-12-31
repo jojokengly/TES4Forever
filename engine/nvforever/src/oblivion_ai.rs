@@ -1782,7 +1782,7 @@ fn tick_oblivion_ai(
         let combat_target_pos = nvf_oblivion::ai::resolve_npc_combat_target_pos(
             fid,
             npc.combat_target_player,
-            player_pos,
+            npc.visible_or_last_player_target_pos,
             game_ref,
             &live_actor_poses,
             npc.cell_id,
@@ -1791,11 +1791,11 @@ fn tick_oblivion_ai(
         let dy = npc.pos[1] - prev_pos[1];
         let horiz = (dx * dx + dy * dy).sqrt();
         let was_pushed = pushed_actors.contains(&fid);
-        if (horiz > 0.05 || npc.verified_vertical_pose || was_pushed)
+        let is_moving_pose = (horiz > 0.05 || npc.verified_vertical_pose || was_pushed)
             && dt.is_finite()
             && dt > 1e-4
-            && npc.unconscious_timer <= 0.0
-        {
+            && npc.unconscious_timer <= 0.0;
+        if is_moving_pose {
             let Ok(cell) = globals.get(parent.parent()) else { continue };
             // Ground NPC feet smoothly on stairs/floors using the canonical movement filter
             // (excluding loose dynamic clutter and TRIGGER volumes so feet never float or snap).
@@ -1826,47 +1826,48 @@ fn tick_oblivion_ai(
                     npc.cell_id = new_cell;
                 }
             }
-            let want_heading = if horiz <= 0.05 {
-                npc.heading
-            } else if let Some(tpos) = combat_target_pos.filter(|_| horiz < 12.0) {
-                (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1])
-            } else {
-                dx.atan2(dy)
+            let (placed_pos, sim_world) = match sim.as_deref_mut() {
+                Some(sim_mut) => (sim_mut.refs.get(fid).map(|p| p.pos), Some(&mut sim_mut.world)),
+                None => (None, None),
             };
-            npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, dt);
-            npc.has_heading = true;
-            nvf_oblivion::world::set_cell_actor_pose(&mut transform, cell, npc.pos, npc.heading);
-            let speed = (horiz / dt).clamp(0.0, npc.move_speed.max(1.0) * 2.5);
-            locomotion.velocity = [0.0, speed];
-            locomotion.turn = 0.0;
-            if let Some(sim_mut) = sim.as_deref_mut() {
-                let placed_pos = sim_mut.refs.get(fid).map(|p| p.pos);
-                let poisoned = placed_pos
-                    .is_some_and(|p| nvf_oblivion::pilot::is_corrupted_origin_pose(npc.pos, p));
-                if !poisoned {
-                    if let Ok(npc_world) = sim_mut.world.get(fid) {
-                        npc_world.pos = npc.pos;
-                        npc_world.rot[2] = npc.heading;
-                        if matches!(npc.space, Some(fnv_nav::Space::World(_))) {
-                            npc_world.cell = Some(FormId(npc.cell_id));
-                        }
-                        npc.last_imported_sim_pose = Some((npc.cell_id, npc.space, npc.pos));
-                    }
-                }
+            if let nvf_oblivion::ai::PostPlannerPoseOutcome::Moved { speed } =
+                nvf_oblivion::ai::apply_post_planner_combat_pose(
+                    npc,
+                    nvf_oblivion::ai::PostPlannerPoseInput {
+                        fid,
+                        prev_pos,
+                        dt,
+                        was_pushed,
+                        combat_target_pos,
+                        placed_pos,
+                    },
+                    cell,
+                    &mut transform,
+                    sim_world,
+                )
+            {
+                locomotion.velocity = [0.0, speed];
+                locomotion.turn = 0.0;
             }
-        } else if let Some(tpos) = combat_target_pos.filter(|_| npc.unconscious_timer <= 0.0) {
-            // Keep fighting NPCs facing their active combat target (player OR another NPC,
-            // including other actors) so melee swings land.
+        } else if combat_target_pos.is_some() && npc.unconscious_timer <= 0.0 {
+            // Keep fighting NPCs facing their active combat target (visibility-aware player
+            // target OR another NPC) so melee swings land without tracking undetected players.
             if let Ok(cell) = globals.get(parent.parent()) {
-                let want_heading = (tpos[0] - npc.pos[0]).atan2(tpos[1] - npc.pos[1]);
-                npc.heading = step_heading(npc.heading, npc.has_heading, want_heading, dt);
-                npc.has_heading = true;
-                nvf_oblivion::world::set_cell_actor_pose(&mut transform, cell, npc.pos, npc.heading);
-                if let Some(sim_mut) = sim.as_deref_mut() {
-                    if let Ok(npc_world) = sim_mut.world.get(fid) {
-                        npc_world.rot[2] = npc.heading;
-                    }
-                }
+                let sim_world = sim.as_deref_mut().map(|s| &mut s.world);
+                let _ = nvf_oblivion::ai::apply_post_planner_combat_pose(
+                    npc,
+                    nvf_oblivion::ai::PostPlannerPoseInput {
+                        fid,
+                        prev_pos,
+                        dt,
+                        was_pushed: false,
+                        combat_target_pos,
+                        placed_pos: None,
+                    },
+                    cell,
+                    &mut transform,
+                    sim_world,
+                );
             }
             // Preserve npc_combat's pursuit velocity when fighting another NPC while
             // oblivion_ai is not stepping a route (`!npc.combat_target_player && path_waypoints.is_empty()`).
