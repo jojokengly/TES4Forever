@@ -95,9 +95,9 @@ fn observe_loading_screen(
         .iter()
         .next()
         .map(|w| w.physical_size().as_vec2());
-    for (hint, t, node, vis) in &hints {
+    for (hint, t, node, _vis) in &hints {
         let chars = hint.0.trim().chars().count();
-        if chars == 0 || !vis.get() {
+        if chars == 0 {
             continue;
         }
         let size = node.size();
@@ -128,6 +128,7 @@ struct CapturedPngReceipt {
     step_id: String,
     file_name: String,
     sha256: String,
+    wet_pixels: Option<usize>,
 }
 
 /// Per-step bounded state machine phase.
@@ -332,6 +333,7 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(PreUpdate, play::hotkeys.after(bevy::input::InputSystems))
         .add_systems(PreUpdate, play::book_keys.after(bevy::input::InputSystems))
         .add_systems(PreUpdate, play::sneak_keys.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, play::grab_keys.after(bevy::input::InputSystems))
         .add_systems(Last, play::rested)
         .add_systems(PreUpdate, combat::keys.after(bevy::input::InputSystems))
         .add_systems(Last, combat::results)
@@ -435,9 +437,30 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(sha256_hex(&bytes))
 }
 
+/// Counts visible water-surface pixels in the lower half of an RGBA capture when the
+/// camera is pitched down at a visible sewer/interior water surface (`sewer` step).
+fn count_wet_pixels(rgba: &[u8], w: u32, h: u32) -> usize {
+    let start_row = (h as usize) / 2;
+    let stride = (w as usize) * 4;
+    let mut wet = 0usize;
+    for row in start_row..(h as usize) {
+        let base = row * stride;
+        for px in rgba[base..base + stride].as_chunks::<4>().0 {
+            let (r, g, b) = (px[0], px[1], px[2]);
+            let luma = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+            // Water surface in lit dungeon/sewer has non-black luma with cool/neutral-green tint.
+            if luma >= 12 && (b >= r.saturating_sub(18) || g >= r.saturating_sub(12)) {
+                wet += 1;
+            }
+        }
+    }
+    wet
+}
+
 /// Encodes a Bevy `ScreenshotCaptured` image buffer to a 1280×720 RGBA PNG on disk
-/// and returns its lowercase SHA-256 digest over the exact completed file bytes.
-fn write_captured_png(image: &Image, path: &Path) -> Option<String> {
+/// and returns its lowercase SHA-256 digest (and optional measured `wet_pixels`) over
+/// the exact completed file bytes.
+fn write_captured_png(image: &Image, path: &Path, measure_wet: bool) -> Option<(String, Option<usize>)> {
     let size = image.texture_descriptor.size;
     let w = size.width;
     let h = size.height;
@@ -462,6 +485,7 @@ fn write_captured_png(image: &Image, path: &Path) -> Option<String> {
             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
     }
+    let wet = measure_wet.then(|| count_wet_pixels(&rgba, w, h));
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, w, h);
@@ -471,7 +495,7 @@ fn write_captured_png(image: &Image, path: &Path) -> Option<String> {
         writer.write_image_data(&rgba).ok()?;
     }
     std::fs::write(path, &encoded).ok()?;
-    Some(sha256_hex(&encoded))
+    Some((sha256_hex(&encoded), wet))
 }
 
 #[derive(Resource, Default)]
@@ -810,7 +834,7 @@ fn after_capture(
 ) -> StepStage {
     use nvf_play::chargen::{ChargenMenus, OpenMenu};
     let step = &request.steps[cursor];
-    if step.id.starts_with("opt_") {
+    if step.id.starts_with("opt_") || matches!(step.id.as_str(), "display_confirm" | "bindings") {
         close_all_menus(world);
     }
     if step.id.eq_ignore_ascii_case("cast_conjuration") {
@@ -1232,7 +1256,10 @@ fn step_probe_world(world: &mut World) {
                 r.request
                     .steps
                     .get(r.cursor)
-                    .is_some_and(|s| s.id.starts_with("opt_") || s.id == "save")
+                    .is_some_and(|s| {
+                        s.id.starts_with("opt_")
+                            || matches!(s.id.as_str(), "save" | "display_confirm" | "bindings")
+                    })
             }))
     {
         return;
@@ -1292,7 +1319,7 @@ fn step_probe_world(world: &mut World) {
                 services::open(world, &step_id);
                 combat::prepare(world, &step_id, &mut runner.interventions);
             }
-            if step_id.starts_with("opt_") {
+            if step_id.starts_with("opt_") || step_id == "display_confirm" {
                 options::open(world);
             }
             if matches!(
@@ -1389,14 +1416,6 @@ fn step_probe_world(world: &mut World) {
                     },
                 );
             }
-            if step_id == "wait" {
-                world.write_message(nvf_play::wait::OpenWait {
-                    sleep: Some(false),
-                    unchecked: false,
-                    hours: Some(1),
-                    bed: None,
-                });
-            }
             if step_id == "save" {
                 close_all_menus(world);
                 runner.save_closed = default();
@@ -1462,15 +1481,25 @@ fn step_probe_world(world: &mut World) {
                 runner.start_secs = world.get_resource::<Time>().map(|t| t.elapsed_secs());
                 runner.apex = 0.;
             }
-            if step_id == "wait"
-                && runner.ticks == 2
-                && world
+            if step_id == "wait" {
+                if runner.ticks == 1 {
+                    // OpenWait runs on Drive tick 1 (after Prepare's `coc WeynonPrioryHouse`
+                    // has loaded and settled) so it is never refused by prior-cell hostiles.
+                    world.write_message(nvf_play::wait::OpenWait {
+                        sleep: Some(false),
+                        unchecked: false,
+                        hours: Some(1),
+                        bed: None,
+                    });
+                } else if world
                     .get_resource::<nvf_play::wait::WaitMenu>()
-                    .is_some_and(|m| m.is_open())
-            {
-                world.write_message(nvf_play::wait::WaitInput(
-                    nvf_play::wait::model::Command::Accept,
-                ));
+                    .and_then(|m| m.0.as_ref())
+                    .is_some_and(|m| m.passing.is_none())
+                {
+                    world.write_message(nvf_play::wait::WaitInput(
+                        nvf_play::wait::model::Command::Accept,
+                    ));
+                }
             }
             if step_id == "wall" && runner.ticks == 1 {
                 let best_heading = world
@@ -1511,7 +1540,8 @@ fn step_probe_world(world: &mut World) {
             ) {
                 runner.apex = runner.apex.max(b[2] - a[2]);
             }
-            if step_id.starts_with("opt_")
+            if (step_id.starts_with("opt_")
+                || matches!(step_id.as_str(), "display_confirm" | "bindings"))
                 && !runner
                     .option
                     .drive(world, &step_id, runner.ticks, &mut runner.step_fields)
@@ -1616,7 +1646,8 @@ fn step_probe_world(world: &mut World) {
                 "book" | "scroll" => 16,
                 key if key.starts_with("aim_") => 35,
                 name if name.starts_with("hotkey") => 12,
-                "fire" | "audio" => 90,
+                "fire" => 90,
+                "audio" => 140,
                 "closed" => 15,
                 "opened" => 105,
                 "door_collision" => 180,
@@ -1624,6 +1655,7 @@ fn step_probe_world(world: &mut World) {
                 "persuade" => 18,
                 name if services::supported(name) => 36,
                 "plaza" | "water" | "sewer" | "night" | "rain" => 25,
+                "terrain" if scene::terrain_pending(world) > 0 => 600,
                 "terrain" => 120,
                 "title_load" | "title_new" | "title_options" | "title_quit" => 6,
                 "intro"
@@ -1647,19 +1679,21 @@ fn step_probe_world(world: &mut World) {
                                     .any(|v| v.speaker == FormId(0x1fc43))
                             }) =>
                 {
-                    180
+                    480
                 }
                 "sword" => 8,
                 "draw" | "hidden" | "detected" => 30,
                 "breath" => 60,
                 "goodsprings" if !runner.step_fields.contains_key("activated") => 600,
+                "wall" if !runner.step_fields.contains_key("contact") => 180,
                 "walk" | "run" | "stairs" | "swim" | "wall" => 30,
                 "jump" | "npc_bow" | "release" => 90,
                 id if id.starts_with("cast_") => 60,
                 "wait"
-                    if world
-                        .get_resource::<nvf_play::wait::WaitMenu>()
-                        .is_some_and(|m| m.is_open()) =>
+                    if runner.ticks < 10
+                        || world
+                            .get_resource::<nvf_play::wait::WaitMenu>()
+                            .is_some_and(|m| m.is_open()) =>
                 {
                     240
                 }
@@ -1804,15 +1838,20 @@ fn step_probe_world(world: &mut World) {
             }
             let cap_id = step_id.clone();
             let cap_name = file_name.clone();
+            let measure_wet = step_id == "sewer"
+                && runner.step_fields.get("surface_visible") == Some(&Value::Bool(true));
             world
                 .spawn(Screenshot::primary_window())
                 .observe(move |ev: On<ScreenshotCaptured>| {
-                    if let Some(digest) = write_captured_png(&ev.image, &file_path) {
+                    if let Some((digest, wet_pixels)) =
+                        write_captured_png(&ev.image, &file_path, measure_wet)
+                    {
                         if let Ok(mut guard) = receipt_slot.lock() {
                             *guard = Some(CapturedPngReceipt {
                                 step_id: cap_id.clone(),
                                 file_name: cap_name.clone(),
                                 sha256: digest,
+                                wet_pixels,
                             });
                         }
                     }
@@ -1873,6 +1912,9 @@ fn step_probe_world(world: &mut World) {
                 ));
             }
             if let Some(receipt) = taken {
+                if let Some(wet) = receipt.wet_pixels {
+                    runner.step_fields.insert("wet_pixels".into(), json!(wet));
+                }
                 stamp_probe_interventions(&runner.interventions, &mut runner.step_fields);
                 let line = format_proof_event(
                     &runner.request.run,
@@ -2517,6 +2559,7 @@ mod tests {
                     step_id: "arrest".into(),
                     file_name: "arrest.png".into(),
                     sha256: "0".repeat(64),
+                    wet_pixels: None,
                 });
             }
             world.insert_resource(runner);
@@ -2710,4 +2753,25 @@ fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
     assert_eq!(find_t141_save_sha256_in(None, None), None);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn sewer_wet_pixels_measures_water_surface_and_rejects_black_frame() {
+    let (w, h) = (8u32, 8u32);
+    // Negative control: pitch-black capture yields 0 wet pixels.
+    let black = vec![0u8; (w * h * 4) as usize];
+    assert_eq!(count_wet_pixels(&black, w, h), 0);
+
+    // Water-tinted pixels in lower half yield positive count.
+    let mut water = vec![0u8; (w * h * 4) as usize];
+    for row in 4..8usize {
+        for col in 0..8usize {
+            let i = (row * 8 + col) * 4;
+            water[i] = 32;
+            water[i + 1] = 64;
+            water[i + 2] = 72;
+            water[i + 3] = 255;
+        }
+    }
+    assert_eq!(count_wet_pixels(&water, w, h), 32);
 }

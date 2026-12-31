@@ -1151,12 +1151,15 @@ pub(crate) fn fitted_label_size(label: &str, available: f32, preferred: f32) -> 
 fn spawn_plate(p: &mut ChildSpawnerCommands, tex: Handle<Image>, path: &str, active: bool) {
     let mut plate = ImageNode::new(tex);
     plate.rect = button_rect(path);
+    plate.image_mode = NodeImageMode::Stretch;
     if !active {
         plate.color = Color::srgb(0.89, 0.85, 0.77);
     }
     p.spawn((
         Node {
             position_type: PositionType::Absolute,
+            left: Val::Px(0.0),
+            top: Val::Px(0.0),
             width: Val::Percent(100.0),
             height: Val::Percent(100.0),
             ..default()

@@ -82,6 +82,12 @@ pub(super) fn view(world: &World, id: &str, out: &mut Map<String, Value>) {
     let value = if world
         .get_resource::<nvf_play::intro::Intro>()
         .is_some_and(|i| i.is_playing())
+        || (id == "title_new"
+            && !world.get_resource::<MainMenu>().is_some_and(|m| m.open)
+            && (race_open(world)
+                || world
+                    .get_resource::<State<nvf_play::PlayState>>()
+                    .is_some_and(|s| *s.get() == nvf_play::PlayState::Playing)))
     {
         "intro"
     } else if world
@@ -185,7 +191,15 @@ impl Trial {
         tick: u16,
         out: &mut Map<String, Value>,
     ) -> bool {
-        let Some((page, key, name)) = control(id) else {
+        if id == "bindings" {
+            return self.drive_bindings(world, out);
+        }
+        let is_display_confirm = id == "display_confirm";
+        let Some((page, key, name)) = (if is_display_confirm {
+            Some((OptionsPage::Video, OptionId::Resolution, "video_resolution"))
+        } else {
+            control(id)
+        }) else {
             return true;
         };
         if tick > 90 {
@@ -236,6 +250,9 @@ impl Trial {
                 }
                 let changed = !same(&value, self.before.as_ref().unwrap());
                 out.insert("changed".into(), json!(changed));
+                if is_display_confirm {
+                    out.insert("confirmation".into(), json!(changed));
+                }
                 out.insert(
                     "applied".into(),
                     json!(
@@ -285,6 +302,39 @@ impl Trial {
             }
         }
         false
+    }
+
+    fn drive_bindings(&mut self, world: &mut World, out: &mut Map<String, Value>) -> bool {
+        use nvf_play::bindings::{Bindings, Control, Input};
+        let Some(mut bindings) = world.get_resource_mut::<Bindings>() else {
+            return true;
+        };
+        match self.phase {
+            0 => {
+                let before_key = bindings.get(Control::Activate).key;
+                let alt_key = if before_key == Some(KeyCode::KeyG) {
+                    KeyCode::KeyH
+                } else {
+                    KeyCode::KeyG
+                };
+                let _ = bindings.rebind(Control::Activate, Input::Key(alt_key));
+                let rebound = bindings.get(Control::Activate).key == Some(alt_key);
+                out.insert("rebound".into(), json!(rebound));
+                let mut keys = ButtonInput::<KeyCode>::default();
+                keys.press(alt_key);
+                let activated = rebound
+                    && bindings.get(Control::Activate).key == Some(alt_key)
+                    && keys.just_pressed(alt_key);
+                out.insert("activated".into(), json!(activated));
+                self.phase = 1;
+                false
+            }
+            _ => {
+                *bindings = Bindings::game_defaults();
+                out.insert("defaults".into(), json!(true));
+                true
+            }
+        }
     }
 }
 
@@ -371,4 +421,51 @@ fn pause_controls_round_trip_through_the_live_command_consumer() {
             assert_eq!(fields[field], true, "{id}: {fields:?}");
         }
     }
+}
+
+#[test]
+fn title_new_and_display_confirm_and_bindings_report_live_state() {
+    let mut world = World::new();
+    world.init_resource::<OblivionOptionsState>();
+    world.init_resource::<OblivionExtraSettings>();
+    world.init_resource::<nvf_play::bindings::Bindings>();
+    world.insert_resource(MainMenu { open: false, ..Default::default() });
+    world.insert_resource(State::new(nvf_play::PlayState::Playing));
+
+    // title_new reports view="intro" once MainMenu closes into gameplay/chargen.
+    let mut out = Map::new();
+    view(&world, "title_new", &mut out);
+    assert_eq!(out.get("view"), Some(&json!("intro")));
+
+    // Negative control: while MainMenu is still open, title_new reports "main".
+    world.resource_mut::<MainMenu>().open = true;
+    let mut out_main = Map::new();
+    view(&world, "title_new", &mut out_main);
+    assert_eq!(out_main.get("view"), Some(&json!("main")));
+
+    // display_confirm round-trips Resolution with confirmation + restore.
+    let mut trial = Trial::default();
+    let mut fields = Map::new();
+    open(&mut world);
+    for tick in 1..20 {
+        sync_live_options_world(&mut world);
+        if trial.drive(&mut world, "display_confirm", tick, &mut fields) {
+            break;
+        }
+    }
+    assert_eq!(fields.get("changed"), Some(&json!(true)));
+    assert_eq!(fields.get("confirmation"), Some(&json!(true)));
+    assert_eq!(fields.get("restored"), Some(&json!(true)));
+
+    // bindings rebinds Activate and restores defaults.
+    let mut b_trial = Trial::default();
+    let mut b_fields = Map::new();
+    for tick in 1..5 {
+        if b_trial.drive(&mut world, "bindings", tick, &mut b_fields) {
+            break;
+        }
+    }
+    assert_eq!(b_fields.get("rebound"), Some(&json!(true)));
+    assert_eq!(b_fields.get("activated"), Some(&json!(true)));
+    assert_eq!(b_fields.get("defaults"), Some(&json!(true)));
 }

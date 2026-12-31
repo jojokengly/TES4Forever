@@ -731,6 +731,10 @@ pub(crate) fn resolve_item_effects_and_charges(
 /// Width in logical pixels of the Classic floating item tooltip card.
 pub const ITEM_POPUP_WIDTH_PX: f32 = 268.0;
 
+/// Remastered Inventory item info popout right/bottom margins keeping the 3D hero clear.
+pub const REMASTERED_ITEM_POPUP_RIGHT_PX: f32 = 18.0;
+pub const REMASTERED_ITEM_POPUP_BOTTOM_PX: f32 = 56.0;
+
 /// Floating right-side item tooltip card (`MAGIC_POPUP_BG`) anchored close to the
 /// measured right edge of the parchment book and kept compact (`ref_13.jpg` / `D125`).
 pub fn draw_item_popup(
@@ -739,41 +743,68 @@ pub fn draw_item_popup(
     item: &InvItemRow,
     left: Val,
 ) {
-    use super::retained::{Detail, Portrait};
     spawn_bsa_popup_card(root, bsa, ITEM_POPUP_WIDTH_PX, left, Val::Percent(18.0), |pop| {
-        pop.spawn(Node {
-            align_items: AlignItems::Center,
-            column_gap: Val::Px(8.),
+        populate_item_popup_body(pop, bsa, item);
+    });
+}
+
+/// Remastered Inventory item tooltip card anchored in the bottom-right corner above the
+/// prompt bar so it never overlaps the right-side 3D character preview (`111-ref_02`).
+pub fn draw_item_popup_remastered(
+    root: &mut ChildSpawnerCommands,
+    bsa: &OblivionBsaAssets,
+    item: &InvItemRow,
+) {
+    super::style::spawn_bsa_popup_card_right(
+        root,
+        bsa,
+        ITEM_POPUP_WIDTH_PX,
+        Val::Px(REMASTERED_ITEM_POPUP_RIGHT_PX),
+        Val::Px(REMASTERED_ITEM_POPUP_BOTTOM_PX),
+        |pop| {
+            populate_item_popup_body(pop, bsa, item);
+        },
+    );
+}
+
+fn populate_item_popup_body(
+    pop: &mut ChildSpawnerCommands,
+    bsa: &OblivionBsaAssets,
+    item: &InvItemRow,
+) {
+    use super::retained::{Detail, Portrait};
+    pop.spawn(Node {
+        align_items: AlignItems::Center,
+        column_gap: Val::Px(8.),
+        ..default()
+    })
+    .with_children(|hdr| {
+        hdr.spawn((
+            Portrait,
+            ImageNode::default(),
+            Node {
+                width: Val::Px(40.),
+                height: Val::Px(40.),
+                ..default()
+            },
+            Pickable::IGNORE,
+        ));
+        hdr.spawn(Node {
+            flex_direction: FlexDirection::Column,
             ..default()
         })
-        .with_children(|hdr| {
-            hdr.spawn((
-                Portrait,
-                ImageNode::default(),
-                Node {
-                    width: Val::Px(40.),
-                    height: Val::Px(40.),
-                    ..default()
-                },
-                Pickable::IGNORE,
-            ));
-            hdr.spawn(Node {
-                flex_direction: FlexDirection::Column,
-                ..default()
-            })
-            .with_children(|t| {
-                t.spawn((Detail(0), body_text(&item.name, 16., INK_ROYAL_BLUE)));
-                t.spawn((Detail(1), body_text(item.kind_label(), 12.5, INK_MUTED)));
-            });
+        .with_children(|t| {
+            t.spawn((Detail(0), body_text(&item.name, 16., INK_ROYAL_BLUE)));
+            t.spawn((Detail(1), body_text(item.kind_label(), 12.5, INK_MUTED)));
         });
-        spawn_bsa_popup_divider(pop, bsa);
-        for (k, color) in [INK_DARK, INK_BODY, CRIMSON, INK_DARK, INK_DARK, MAGICKA_BLUE, INK_BODY]
-            .into_iter()
-            .enumerate()
-        {
-            pop.spawn((Detail(k + 2), body_text("", 13., color)));
-        }
     });
+    spawn_bsa_popup_divider(pop, bsa);
+    for (k, color) in [INK_DARK, INK_BODY, CRIMSON, INK_DARK, INK_DARK, MAGICKA_BLUE, INK_BODY]
+        .into_iter()
+        .enumerate()
+    {
+        pop.spawn((Detail(k + 2), body_text("", 13., color)));
+    }
 }
 
 #[cfg(test)]

@@ -1122,11 +1122,9 @@ pub fn spawn_bsa_popup_card<F>(
 ) where
     F: FnOnce(&mut ChildSpawnerCommands),
 {
-    let bg = bsa.peek(paths::MAGIC_POPUP_BG);
-    let has_bg = bg.is_some();
-    const EDGE: f32 = 8.0;
-
-    p.spawn((
+    spawn_bsa_popup_card_node(
+        p,
+        bsa,
         Node {
             position_type: PositionType::Absolute,
             left,
@@ -1138,6 +1136,55 @@ pub fn spawn_bsa_popup_card<F>(
             overflow: Overflow::clip(),
             ..default()
         },
+        content,
+    );
+}
+
+/// Right/bottom-anchored variant of [`spawn_bsa_popup_card`] used by Remastered Inventory
+/// so the item info popout sits cleanly in the bottom-right corner without covering the
+/// centered right-side 3D character preview (`111-ref_02`).
+pub fn spawn_bsa_popup_card_right<F>(
+    p: &mut ChildSpawnerCommands,
+    bsa: &OblivionBsaAssets,
+    width_px: f32,
+    right: Val,
+    bottom: Val,
+    content: F,
+) where
+    F: FnOnce(&mut ChildSpawnerCommands),
+{
+    spawn_bsa_popup_card_node(
+        p,
+        bsa,
+        Node {
+            position_type: PositionType::Absolute,
+            right,
+            bottom,
+            width: Val::Px(width_px),
+            flex_direction: FlexDirection::Column,
+            padding: UiRect::all(Val::Px(14.0)),
+            row_gap: Val::Px(5.0),
+            overflow: Overflow::clip(),
+            ..default()
+        },
+        content,
+    );
+}
+
+fn spawn_bsa_popup_card_node<F>(
+    p: &mut ChildSpawnerCommands,
+    bsa: &OblivionBsaAssets,
+    node: Node,
+    content: F,
+) where
+    F: FnOnce(&mut ChildSpawnerCommands),
+{
+    let bg = bsa.peek(paths::MAGIC_POPUP_BG);
+    let has_bg = bg.is_some();
+    const EDGE: f32 = 8.0;
+
+    p.spawn((
+        node,
         BackgroundColor(if has_bg { Color::NONE } else { PAGE_HIGHLIGHT }),
         ZIndex(20),
         Pickable::IGNORE,

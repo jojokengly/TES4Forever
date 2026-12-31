@@ -15,7 +15,8 @@ pub(super) struct Actions {
     page: Option<usize>,
     pub(super) text: Option<usize>,
     grip: Option<Vec3>,
-    grab_pressed: bool,
+    held_seen: bool,
+    released: bool,
     moved: f32,
     lock: Option<FormId>,
     pinned: usize,
@@ -188,29 +189,12 @@ impl Actions {
             // `BookMenu` in `PlaySet::Ui` receives `just_pressed` on the same frame.
         }
         if id == "grab" {
-            if !self.grab_pressed
-                && (10..=26).contains(&tick)
-                && world
-                    .get_resource::<nvf_play::grab::GrabState>()
-                    .and_then(|g| g.candidate.as_ref())
-                    .is_some_and(|c| matches!(c.on, fnv_phys::GripOn::Ref(0x1fc19)))
-            {
-                world
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .press(KeyCode::KeyZ);
-                self.grab_pressed = true;
-            }
-            if tick == 34 && self.grab_pressed {
-                world
-                    .resource_mut::<ButtonInput<KeyCode>>()
-                    .release(KeyCode::KeyZ);
-                self.grab_pressed = false;
-            }
-            if world
+            let holding = world
                 .get_resource::<nvf_play::grab::GrabState>()
                 .and_then(|g| g.held.as_ref())
-                .is_some_and(|h| matches!(h.on, fnv_phys::GripOn::Ref(0x1fc19)))
-            {
+                .is_some_and(|h| matches!(h.on, fnv_phys::GripOn::Ref(0x1fc19)));
+            if holding {
+                self.held_seen = true;
                 if let Some(at) = world
                     .get_resource::<nvf_play::phys::PhysState>()
                     .and_then(|s| {
@@ -223,6 +207,28 @@ impl Actions {
                     self.moved = self.moved.max(self.grip.get_or_insert(at).distance(at));
                 }
                 world.resource_mut::<Player>().heading += 0.02;
+            } else if self.held_seen {
+                self.released = true;
+            }
+        }
+        if id == "detected" && tick == 1 {
+            if let Some((_npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
+                stage_view(world, npc_pos, 54.0, 0);
+            }
+        }
+        if id == "greeting" && (6..=20).contains(&tick) {
+            let talking = world
+                .get_resource::<ScriptState>()
+                .and_then(|s| s.rt.as_ref())
+                .is_some_and(|rt| rt.game.dialogue.is_some());
+            if !talking {
+                if let Some((npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
+                    stage_view(world, npc_pos, 54.0, tick - 6);
+                    if tick == 14 {
+                        world.resource_mut::<nvf_play::activate::ActivateNext>().0 =
+                            Some(npc_id.0);
+                    }
+                }
             }
         }
         if (6..=30).contains(&tick) && (id != "grab" || tick < 16) {
@@ -350,6 +356,13 @@ impl Actions {
                 json!(self.bound.is_some() && self.bound == selected),
             );
             out.insert("wheel_drawn".into(), json!(self.wheel_drawn));
+        }
+        if id == "grab" && self.held_seen {
+            out.insert("held".into(), json!(true));
+            if self.moved > 0.0 {
+                out.insert("distance".into(), json!(self.moved));
+            }
+            out.insert("released".into(), json!(self.released));
         }
         if let Some((book, before)) = self.book {
             if id == "book" {
@@ -510,12 +523,77 @@ pub(super) fn sneak_keys(
         .unwrap_or("");
     let sneaking = controls.is_some_and(|c| c.sneaking);
     let want_sneak = matches!(id, "hidden" | "detected") && r.stage == StepStage::Drive;
-    let should_toggle = (want_sneak && !sneaking && r.ticks <= 2)
-        || (!matches!(id, "hidden" | "detected") && sneaking && r.stage == StepStage::Prepare);
+    // Toggle only on spaced ticks (never consecutive ticks) so a slow Controls::sneaking
+    // update never causes a second press that immediately toggles sneak back off.
+    let should_toggle = (want_sneak && !sneaking && r.ticks.is_multiple_of(10))
+        || (!matches!(id, "hidden" | "detected") && sneaking && r.stage == StepStage::Prepare && r.ticks == 0);
     if should_toggle {
         keys.press(KeyCode::ControlLeft);
         *pressed = true;
     }
+}
+
+/// Injects `KeyCode::KeyZ` in `PreUpdate` (before `PlaySet::Input`) for the `grab` step
+/// so the live grab controller receives `just_pressed` / `released` cleanly.
+pub(super) fn grab_keys(
+    r: Option<Res<ProbeRunner>>,
+    grab: Option<Res<nvf_play::grab::GrabState>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut holding: Local<bool>,
+) {
+    let Some(r) = r else {
+        if std::mem::take(&mut *holding) {
+            keys.release(KeyCode::KeyZ);
+        }
+        return;
+    };
+    let id = r
+        .request
+        .steps
+        .get(r.cursor)
+        .map(|s| s.id.as_str())
+        .unwrap_or("");
+    if id != "grab" || r.stage != StepStage::Drive {
+        if std::mem::take(&mut *holding) {
+            keys.release(KeyCode::KeyZ);
+        }
+        return;
+    }
+    if !*holding
+        && (10..=28).contains(&r.ticks)
+        && grab
+            .as_deref()
+            .and_then(|g| g.candidate.as_ref())
+            .is_some_and(|c| matches!(c.on, fnv_phys::GripOn::Ref(0x1fc19)))
+    {
+        keys.press(KeyCode::KeyZ);
+        *holding = true;
+    } else if *holding && r.ticks >= 32 {
+        keys.release(KeyCode::KeyZ);
+        *holding = false;
+    }
+}
+
+fn find_living_npc_in_loaded_cells(world: &World) -> Option<(FormId, Vec3)> {
+    let sim = world.get_resource::<SimState>()?;
+    let g = &world.get_resource::<ScriptState>()?.rt.as_ref()?.game;
+    let player_pos = Vec3::from(world.get_resource::<Player>()?.feet);
+    g.loaded_cells
+        .iter()
+        .flat_map(|cell| sim.refs.by_cell.get(cell).into_iter().flatten())
+        .filter_map(|&key| {
+            if key == FormId::PLAYER_REF || g.is_dead(key) || !g.present(key) {
+                return None;
+            }
+            let r = sim.refs.get(key)?;
+            if r.sig != *b"ACHR" {
+                return None;
+            }
+            let pos = Vec3::from(sim.world.peek(key).map_or(r.pos, |v| v.pos));
+            Some((player_pos.distance_squared(pos), key, pos))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, key, pos)| (key, pos))
 }
 
 pub(super) fn hotkeys(

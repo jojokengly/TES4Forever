@@ -269,12 +269,13 @@ pub fn service_status_color(tone: ServiceStatusTone) -> Color {
 }
 
 /// Number of sale spell rows rendered per page in the Spell Purchase card so long
-/// merchant inventories (`20+` spells) stay cleanly reachable even at `720p`.
-pub const SPELL_PURCHASE_VISIBLE_ROWS: usize = 8;
+/// merchant inventories (`20+` spells) stay cleanly reachable without bottom-row clipping
+/// above `Prev Page`/`Next Page`/`Exit` at `720p` (`167-ref_58`).
+pub const SPELL_PURCHASE_VISIBLE_ROWS: usize = 7;
 
 /// Fixed single-line height for each Spell Purchase row so long multiline translated spell
 /// names never inflate row height past the clipped `82vh` card body at `1280×720`.
-pub const SPELL_PURCHASE_ROW_HEIGHT_PX: f32 = 28.0;
+pub const SPELL_PURCHASE_ROW_HEIGHT_PX: f32 = 26.0;
 
 /// Marker on the clipped flexible body container inside [`spawn_simple_parchment_card`].
 #[derive(Component, Clone, Copy, Debug)]
@@ -5401,5 +5402,22 @@ mod lane_b1_ui_tests {
         assert_eq!(l[1], "Current: 25  |  Trainer Max: 70");
         assert_eq!(l[3], "Cost: 250g");
         assert!(l.iter().all(|s| s.chars().count() < 40), "{l:?}");
+    }
+
+    #[test]
+    fn spell_purchase_page_rows_fit_without_clipping_footer_at_720p() {
+        // 720p max card height = 590px, portrait min height = 540px.
+        // Reserve ~210px for outer frame, title banner, rules, header, scrollbar, status, and footer.
+        let rows_height = SPELL_PURCHASE_VISIBLE_ROWS as f32 * (SPELL_PURCHASE_ROW_HEIGHT_PX + 4.0);
+        assert!(
+            rows_height + 210.0 <= PORTRAIT_SERVICE_CARD_MIN_HEIGHT_PX,
+            "spell purchase rows ({rows_height}px) must fit cleanly above Prev/Next/Exit buttons"
+        );
+        let sample: Vec<(FormId, String, i32)> = (0..16)
+            .map(|i| (FormId(0x100 + i), format!("Synthetic Spell {i}"), 50 + i as i32))
+            .collect();
+        let (range, slice) = spell_purchase_visible_slice(&sample, 0);
+        assert_eq!(range, 0..SPELL_PURCHASE_VISIBLE_ROWS);
+        assert_eq!(slice.len(), SPELL_PURCHASE_VISIBLE_ROWS);
     }
 }

@@ -137,11 +137,18 @@ pub(crate) fn spawn_bsa_bg_or_load(
             p.spawn((
                 Node {
                     position_type: PositionType::Absolute,
+                    left: Val::Px(0.0),
+                    top: Val::Px(0.0),
                     width: Val::Percent(100.0),
                     height: Val::Percent(100.0),
                     ..default()
                 },
-                ImageNode { rect: Some(rect), color: tint, ..ImageNode::new(h) },
+                ImageNode {
+                    rect: Some(rect),
+                    color: tint,
+                    image_mode: NodeImageMode::Stretch,
+                    ..ImageNode::new(h)
+                },
                 Pickable::IGNORE,
             ));
         } else {
@@ -6122,6 +6129,10 @@ pub fn chargen_illustration_node(birthsign: bool) -> Node {
     }
 }
 
+/// Font size for custom-class specialization / attribute / skill descriptions so multi-line
+/// copy keeps clean vertical margin above the `Back` / `Ok` button bar at 720p (`175-ref_66`).
+pub(crate) const CLASS_PAGE_DESC_FONT_SIZE: f32 = 15.5;
+
 /// Explanatory text under the highlighted Specialization / Major Skill row, read from the
 /// loaded `SKIL` records (see `record_text`). Nothing is drawn when the load order has none.
 fn spawn_class_page_description(
@@ -6139,7 +6150,7 @@ fn spawn_class_page_description(
         detail,
         kit.body_face.as_ref().or(kit.subhead_face.as_ref()),
         &text,
-        18.0,
+        CLASS_PAGE_DESC_FONT_SIZE,
         Some(max_width),
         INK_BODY,
     );
@@ -6224,7 +6235,7 @@ fn spawn_chargen_inner(
                         });
                     }
                     spawn_title(detail, kit, current, 21.0, INK_DARK);
-                    spawn_class_page_description(detail, kit, draft.page, draft.cursor, 310.0);
+                    spawn_class_page_description(detail, kit, draft.page, draft.cursor, 330.0);
                     if draft.page != 0 {
                         detail.spawn(body_text(format!("Space to select or remove ({})", selected.len()), 16.0, INK_BODY));
                     }
@@ -6323,8 +6334,8 @@ fn spawn_chargen_inner(
                 row.spawn(Node {
                     flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center, justify_content: JustifyContent::Center,
-                    padding: UiRect::horizontal(Val::Px(8.0)),
-                    row_gap: Val::Px(10.0), ..default()
+                    padding: UiRect::new(Val::Px(8.0), Val::Px(8.0), Val::Px(0.0), Val::Px(10.0)),
+                    row_gap: Val::Px(8.0), ..default()
                 }).with_children(|detail| {
                     if let Some(art_path) = preview_art.as_deref() {
                         detail.spawn(chargen_illustration_node(false)).with_children(|frame| {
@@ -6334,7 +6345,7 @@ fn spawn_chargen_inner(
                     if let Some(&label) = preview_draft.options().get(preview_draft.cursor) {
                         if page != "class_custom" {
                             spawn_title(detail, kit, label, 21.0, INK_DARK);
-                            let desc_wrap = if page == "class_skills" { 240.0 } else { 310.0 };
+                            let desc_wrap = if page == "class_skills" { 248.0 } else { 330.0 };
                             spawn_class_page_description(detail, kit, preview_draft.page, preview_draft.cursor, desc_wrap);
                         }
                     }
@@ -7162,6 +7173,67 @@ mod lockpick_persistence_tests {
         assert_eq!(world.query::<&LockpickSkillLabel>().iter(&world).count(), 1);
         assert_eq!(world.query::<&LockpickAutoChanceLabel>().iter(&world).count(), 1);
         assert_eq!(world.query::<&LockpickStatusLabel>().iter(&world).count(), 1);
+    }
+
+    #[test]
+    fn level_up_bg_and_trim_anchor_at_origin_with_stretch_and_exact_crop() {
+        let mut world = World::new();
+        let mut images = Assets::<Image>::default();
+        let mut bsa = OblivionBsaAssets::default();
+        let bg_handle = images.add(Image::default());
+        let trim_handle = images.add(Image::default());
+        let uncropped_handle = images.add(Image::default());
+        bsa.insert_cached(paths::LEVEL_UP_BG, Some(bg_handle.clone()));
+        bsa.insert_cached(paths::LEVEL_UP_TRIM, Some(trim_handle.clone()));
+        bsa.insert_cached(paths::GEN_CENTER, Some(uncropped_handle.clone()));
+
+        let kit = OblivionUiKit::default();
+        let view = LevelUpView {
+            next_level: 2,
+            message: "Synthetic level message.".into(),
+            ..Default::default()
+        };
+        world.commands().spawn_empty().with_children(|p| {
+            spawn_level_up_bsa(p, &kit, &bsa, &view);
+            spawn_bsa_bg_or_load(p, &bsa, paths::GEN_CENTER, Color::WHITE);
+        });
+        world.flush();
+
+        let mut found_bg = false;
+        let mut found_trim = false;
+        let mut found_uncropped = false;
+        for (node, img) in world.query::<(&Node, &ImageNode)>().iter(&world) {
+            if img.image == bg_handle {
+                found_bg = true;
+                assert_eq!(node.position_type, PositionType::Absolute);
+                assert_eq!(node.left, Val::Px(0.0), "LEVEL_UP_BG must anchor at left=0");
+                assert_eq!(node.top, Val::Px(0.0), "LEVEL_UP_BG must anchor at top=0");
+                assert_eq!(node.width, Val::Percent(100.0));
+                assert_eq!(node.height, Val::Percent(100.0));
+                assert_eq!(img.rect, Some(Rect::new(0.0, 0.0, 820.0, 648.0)));
+                assert!(matches!(img.image_mode, NodeImageMode::Stretch));
+            } else if img.image == trim_handle {
+                found_trim = true;
+                assert_eq!(node.position_type, PositionType::Absolute);
+                assert_eq!(node.left, Val::Px(0.0), "LEVEL_UP_TRIM must anchor at left=0");
+                assert_eq!(node.top, Val::Px(0.0), "LEVEL_UP_TRIM must anchor at top=0");
+                assert_eq!(img.rect, Some(Rect::new(0.0, 0.0, 677.0, 618.0)));
+                assert!(matches!(img.image_mode, NodeImageMode::Stretch));
+            } else if img.image == uncropped_handle {
+                // Negative control: uncropped textures keep rect = None.
+                found_uncropped = true;
+                assert_eq!(img.rect, None);
+            }
+        }
+        assert!(found_bg && found_trim && found_uncropped);
+    }
+
+    #[test]
+    fn custom_class_description_font_leaves_vertical_clearance_above_buttons() {
+        assert!(
+            CLASS_PAGE_DESC_FONT_SIZE <= 16.0,
+            "description font must stay <= 16px so multi-line attribute descriptions never touch Back"
+        );
     }
 }
 

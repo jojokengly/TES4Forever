@@ -12,9 +12,16 @@ use std::collections::BTreeSet;
 #[derive(Resource)]
 struct Materials {
     scene: Box<SceneReader>,
+    pending: Box<dyn Fn(&World) -> usize + Send + Sync>,
     water: fn(&mut World) -> usize,
     trees: fn(&mut World) -> usize,
     grass: fn(&mut World) -> usize,
+}
+
+pub(super) fn terrain_pending(world: &World) -> usize {
+    world
+        .get_resource::<Materials>()
+        .map_or(0, |m| (m.pending)(world))
 }
 
 fn seen<M: Material>(world: &mut World) -> usize {
@@ -83,6 +90,7 @@ pub fn install_materials<
                         }
                     }
                 }),
+                pending: Box::new(move |world| world.get_resource::<L>().map_or(0, |l| lod(l).1)),
                 water: seen::<W>,
                 trees: seen::<T>,
                 grass: |w| seen::<G>(w) + seen::<I>(w),
@@ -96,7 +104,7 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         "population_ICMarketDistrict" | "theft" => Some("ICMarketDistrict03"),
         "plaza" => Some("ICMarketDistrict02"),
         "water" => Some("ICMarketDistrict04"),
-        "population_WeynonPrioryHouse" | "closed" | "door_collision" | "sleep" => {
+        "population_WeynonPrioryHouse" | "wait" | "sleep" => {
             Some("WeynonPrioryHouse")
         }
         "population_WeynonPrioryExterior"
@@ -105,7 +113,7 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         | "night"
         | "rain"
         | "audio" => Some("WeynonPrioryExterior"),
-        "fire" => Some("ImperialDungeon01"),
+        "fire" | "closed" | "door_collision" => Some("ImperialDungeon01"),
         "sewer" | "swim" => Some("ImperialSewerSystemTempleDistrict"),
         "aim_BOOK" => Some("ICMarketDistrictFirstEdition"),
         "aim_FLOR" => Some("ImperialDungeon04"),
@@ -356,7 +364,13 @@ impl Survey {
                 ),
             );
         }
-        if id == "audio" && tick == 45 {
+        if id == "audio" && tick == 35 {
+            crate::oblivion_test_aid::dispatch_capture(
+                world,
+                Capture::Console("coc WeynonPrioryHouse".to_string()),
+            );
+        }
+        if id == "audio" && tick == 85 {
             crate::oblivion_test_aid::dispatch_capture(
                 world,
                 Capture::Console("coc ImperialDungeon01".to_string()),
@@ -901,6 +915,12 @@ fn select_door_id(
 ) -> (Option<u32>, bool) {
     let candidates = phys.doors.iter().filter_map(|(&k, d)| {
         let r = sim.refs.get(FormId(k))?;
+        // Never select a cell-transition load door (`XTEL` teleport) for paired
+        // `closed -> opened -> door_collision` checks: activating a load door leaves
+        // the cell and invalidates the paired door subject.
+        if r.teleport.is_some() {
+            return None;
+        }
         let locked = sim.world.lock_of(FormId(k)).is_some_and(|l| l.locked);
         Some((k, locked, d.bodies.objects.len(), Vec3::from(r.pos)))
     });
@@ -1404,6 +1424,7 @@ mod tests {
                         step_id,
                         file_name: "synth.png".into(),
                         sha256: "00".into(),
+                        wet_pixels: None,
                     });
                     // Complete AwaitScreenshot so step_probe_world advances cursor -> next Prepare.
                     app.update();

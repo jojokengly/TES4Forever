@@ -767,7 +767,7 @@ pub(super) fn movement(
         }
         "walk" | "stairs" | "run" | "swim" | "audio" | "wall" => {
             intent.forward = 1.;
-            intent.walk = r.request.steps[r.cursor].id != "run";
+            intent.walk = !matches!(r.request.steps[r.cursor].id.as_str(), "run" | "audio" | "wall");
         }
         "jump" => intent.jump = r.ticks == 0,
         _ => {}

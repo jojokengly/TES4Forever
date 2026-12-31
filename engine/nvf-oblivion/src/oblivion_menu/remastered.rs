@@ -868,7 +868,7 @@ pub(super) fn draw_remastered_journal(
                 ] {
                     let _ = bsa.get(path, data, images, formats);
                 }
-                super::inventory::draw_item_popup(slot, bsa, popup_item, Val::Percent(52.0));
+                super::inventory::draw_item_popup_remastered(slot, bsa, popup_item);
             }
         });
     if let Some(id) = retained.footer {
@@ -3533,4 +3533,40 @@ fn t130_ornate_scrollbar_and_stat_value() {
         .unwrap();
     assert_eq!(value.flex_shrink, 0.);
     assert_eq!(value.justify_content, JustifyContent::FlexEnd);
+}
+
+#[cfg(test)]
+#[test]
+fn remastered_inventory_item_popup_anchors_bottom_right_clear_of_3d_preview() {
+    let mut world = World::new();
+    let bsa = OblivionBsaAssets::default();
+    let row = super::inventory::InvItemRow {
+        id: FormId(0x5555),
+        name: "Synthetic Garment".into(),
+        count: 1,
+        value: 10,
+        weight: 1.0,
+        equipped: true,
+        category: super::InvCategory::Apparel,
+        kind: fnv_sim::forms::ItemKind::Armor,
+        damage: None,
+        armor_rating: Some(2.0),
+        condition: Some(1.0),
+        charges: None,
+        effects: None,
+        icon_path: String::new(),
+    };
+    world.commands().spawn_empty().with_children(|p| {
+        super::inventory::draw_item_popup_remastered(p, &bsa, &row);
+    });
+    world.flush();
+    let popup_node = world
+        .query::<(&Node, &ZIndex)>()
+        .iter(&world)
+        .find_map(|(n, z)| (z.0 == 20).then_some(n))
+        .expect("remastered item popup node");
+    assert_eq!(popup_node.position_type, PositionType::Absolute);
+    assert_eq!(popup_node.left, Val::Auto, "must not pin at left=52% over the 3D preview");
+    assert_eq!(popup_node.right, Val::Px(super::inventory::REMASTERED_ITEM_POPUP_RIGHT_PX));
+    assert_eq!(popup_node.bottom, Val::Px(super::inventory::REMASTERED_ITEM_POPUP_BOTTOM_PX));
 }

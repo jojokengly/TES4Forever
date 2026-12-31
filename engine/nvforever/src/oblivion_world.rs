@@ -399,11 +399,15 @@ impl Plugin for OblivionWorldPlugin {
             .init_resource::<OblivionStealthState>()
             .init_resource::<OblivionProgressionRuntime>()
             .init_resource::<OblivionInteractablesState>()
-            .add_systems(Update, sync_oblivion_torch_visuals
-                .after(tick_oblivion_world)
-                .after(nvf_play::player::BodySet)
-                .run_if(nvf_assets::data::oblivion_game)
-                .run_if(resource_exists::<State<nvf_play::PlayState>>))
+            .add_systems(
+                Update,
+                (sync_oblivion_torch_visuals, sync_oblivion_torch_light)
+                    .chain()
+                    .after(tick_oblivion_world)
+                    .after(nvf_play::player::BodySet)
+                    .run_if(nvf_assets::data::oblivion_game)
+                    .run_if(resource_exists::<State<nvf_play::PlayState>>),
+            )
             .add_systems(
                 Update,
                 (
@@ -767,11 +771,95 @@ type HorseClipCache = std::collections::HashMap<
     Option<std::sync::Arc<nvf_assets::anim_play::BoundClip>>,
 >;
 
+/// Computes the world-space Bevy position of a held left-hand carryable `LIGH` relative to
+/// the player's eye when the 1P/3P skeleton rig is hidden or unmounted (e.g. 1P holstered
+/// torch in `148-ref_39`).
+pub(crate) fn fallback_torch_world_pos(player: &Player) -> Vec3 {
+    let eye = player.eye();
+    let (sh, ch) = player.heading.sin_cos();
+    let (sp, cp) = player.pitch.sin_cos();
+    let fwd = [sh * cp, ch * cp, sp];
+    let left = [-ch, sh, 0.0];
+    let pos_game = [
+        eye[0] + fwd[0] * 34.0 + left[0] * 20.0,
+        eye[1] + fwd[1] * 34.0 + left[1] * 20.0,
+        eye[2] + fwd[2] * 34.0 - 8.0,
+    ];
+    space::to_bevy(pos_game)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_oblivion_torch_light(
+    mut commands: Commands,
+    torch: Res<OblivionTorchState>,
+    player: Option<Res<Player>>,
+    control: Option<Res<nvf_play::control::PlayerControl>>,
+    combat: Option<Res<nvf_oblivion::oblivion_combat::OblivionCombatState>>,
+    visuals: Query<(&GlobalTransform, &InheritedVisibility), With<OblivionTorchVisual>>,
+    mut lights: Query<(Entity, &mut PointLight, &mut Transform, &mut Visibility), With<OblivionTorchLight>>,
+) {
+    use bevy::camera::visibility::RenderLayers;
+    use nvf_oblivion::torch::free_hand;
+
+    let drawn = control.as_deref().is_some_and(|c| c.weapon_out);
+    let lit = torch.current_intensity > 0.0;
+    let active = torch
+        .held
+        .as_ref()
+        .filter(|_| lit && torch.equipped_left_hand && free_hand(drawn, combat.as_deref()));
+
+    let Some(light) = active else {
+        for (entity, _, _, _) in &lights {
+            commands.entity(entity).try_despawn();
+        }
+        return;
+    };
+
+    let lumens = crate::lights::lumens(torch.current_intensity * 1.85, crate::sky::light_unit());
+    let color = crate::lights::display_color(light.rgb.map(|v| f32::from(v) / 255.0));
+    let world_pos = visuals
+        .iter()
+        .find_map(|(gt, vis)| {
+            let t = gt.translation();
+            (vis.get() && t.is_finite()).then_some(t + Vec3::Y * 22.0)
+        })
+        .or_else(|| player.as_deref().map(fallback_torch_world_pos))
+        .unwrap_or(Vec3::ZERO);
+
+    let mut existing = lights.iter_mut();
+    if let Some((_, mut point, mut xf, mut vis)) = existing.next() {
+        point.color = color;
+        point.intensity = lumens;
+        point.range = light.radius;
+        xf.translation = world_pos;
+        vis.set_if_neq(Visibility::Visible);
+        for (dup, _, _, _) in existing {
+            commands.entity(dup).try_despawn();
+        }
+    } else {
+        commands.spawn((
+            Name::new("Held light point"),
+            OblivionTorchLight,
+            PointLight {
+                color,
+                intensity: lumens,
+                range: light.radius,
+                shadow_maps_enabled: false,
+                ..default()
+            },
+            Transform::from_translation(world_pos),
+            Visibility::Visible,
+            RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER]),
+        ));
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn sync_oblivion_torch_visuals(
     mut commands: Commands,
     torch: Res<OblivionTorchState>,
     time: Res<Time>,
+    player_state: Option<Res<Player>>,
     mut body: Option<ResMut<crate::player_body::PlayerBody>>,
     mut parts: Option<ResMut<nvf_assets::actor::ActorParts>>,
     control: Option<Res<nvf_play::control::PlayerControl>>,
@@ -781,7 +869,6 @@ fn sync_oblivion_torch_visuals(
     visuals: Query<(Entity, &OblivionTorchVisual)>,
     mut transforms: Query<&mut Transform>,
     flames: Query<&MeshMaterial3d<StandardMaterial>, With<OblivionTorchFlameVisual>>,
-    mut lights: Query<&mut PointLight, With<OblivionTorchLight>>,
 ) {
     use bevy::camera::visibility::RenderLayers;
     use nvf_assets::actor::ActorCtx;
@@ -792,30 +879,45 @@ fn sync_oblivion_torch_visuals(
         .as_ref()
         .filter(|_| torch.equipped_left_hand && free_hand(drawn, combat.as_deref()));
     let mount = active.and_then(|light| {
+        let third_visible = body
+            .as_deref()
+            .and_then(|b| b.third_shapes())
+            .is_some_and(|(_, seen, _)| seen);
+        let first_drawn = body.as_deref().is_some_and(|b| b.first_person_drawn());
+        if !first_drawn && !third_visible {
+            // 1P camera with holstered weapon & 1P body OFF: both 1P and 3P rig roots are
+            // `Visibility::Hidden`, so parenting to a bone hides the torch and flame (`148-ref_39`).
+            // Mount the held light directly in camera-relative ARMS_LAYER space instead.
+            return Some((
+                light,
+                Entity::PLACEHOLDER,
+                true,
+                RenderLayers::layer(crate::sky::ARMS_LAYER),
+            ));
+        }
         let player = body.as_deref_mut()?;
-        let first = player.first_person_drawn();
         let mut ctx = ActorCtx {
             cache: parts.as_deref_mut()?,
             models: &mut models,
         };
         let clip = ctx
-            .clip(clip_path(first, drawn))
-            .or_else(|| ctx.clip(clip_path(first, false)))?;
-        let socket = player.pose_torch(first, &clip, time.elapsed_secs(), &mut transforms)?;
-        let layers = if first {
+            .clip(clip_path(first_drawn, drawn))
+            .or_else(|| ctx.clip(clip_path(first_drawn, false)))?;
+        let socket = player.pose_torch(first_drawn, &clip, time.elapsed_secs(), &mut transforms)?;
+        let layers = if first_drawn {
             RenderLayers::layer(crate::sky::ARMS_LAYER)
         } else {
             player.third_person_layer()
         };
-        Some((light, socket, first, layers))
+        Some((light, socket, first_drawn, layers))
     });
     let lit = torch.current_intensity > 0.;
-    let mut retained = false;
+    let mut retained = None;
     for (entity, visual) in &visuals {
         if mount.as_ref().is_some_and(|(l, s, _, _)| {
             visual.socket == *s && visual.form == l.id && visual.lit == lit
         }) {
-            retained = true;
+            retained = Some(entity);
         } else {
             commands.entity(entity).try_despawn();
         }
@@ -824,11 +926,12 @@ fn sync_oblivion_torch_visuals(
         return;
     };
     let intensity = torch.current_intensity;
-    let lumens = crate::lights::lumens(intensity * 1.85, crate::sky::light_unit());
     let glow = LinearRgba::rgb(2.2 * intensity, 1.1 * intensity, 0.35);
-    if retained {
-        for mut point in &mut lights {
-            point.intensity = lumens;
+    if let Some(root_entity) = retained {
+        if socket == Entity::PLACEHOLDER {
+            if let (Some(p), Ok(mut xf)) = (player_state.as_deref(), transforms.get_mut(root_entity)) {
+                xf.translation = fallback_torch_world_pos(p) - Vec3::Y * 18.0;
+            }
         }
         for handle in &flames {
             if let Some(mut mat) = std_materials.get_mut(&handle.0) {
@@ -841,19 +944,28 @@ fn sync_oblivion_torch_visuals(
     let Some(pm) = models.model(&mesh_path) else {
         return;
     };
-    let root = commands
-        .spawn((
-            Name::new("Held light"),
-            OblivionTorchVisual {
-                lit,
-                form: light.id,
-                socket,
-            },
-            Transform::IDENTITY,
-            Visibility::Inherited,
-            ChildOf(socket),
-        ))
-        .id();
+    let root_xf = if socket == Entity::PLACEHOLDER {
+        player_state
+            .as_deref()
+            .map(|p| Transform::from_translation(fallback_torch_world_pos(p) - Vec3::Y * 18.0))
+            .unwrap_or(Transform::IDENTITY)
+    } else {
+        Transform::IDENTITY
+    };
+    let mut root_cmd = commands.spawn((
+        Name::new("Held light"),
+        OblivionTorchVisual {
+            lit,
+            form: light.id,
+            socket,
+        },
+        root_xf,
+        Visibility::Visible,
+    ));
+    if socket != Entity::PLACEHOLDER {
+        root_cmd.insert((Visibility::Inherited, ChildOf(socket)));
+    }
+    let root = root_cmd.id();
     let has_flip_flame = pm.shapes.iter().any(|s| {
         models
             .materials
@@ -915,20 +1027,6 @@ fn sync_oblivion_torch_visuals(
         || pm.bounds.map_or(Vec3::ZERO, |(_, high)| Vec3::Y * high.y),
         |at| Vec3::from(at.translation),
     );
-    let color = crate::lights::display_color(light.rgb.map(|v| f32::from(v) / 255.));
-    commands.spawn((
-        OblivionTorchLight,
-        PointLight {
-            color,
-            intensity: lumens,
-            range: light.radius,
-            shadow_maps_enabled: false,
-            ..default()
-        },
-        Transform::from_translation(tip),
-        ChildOf(root),
-        RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER]),
-    ));
     if !has_flip_flame && !pm.particles {
         let tex = models.textures.get(
             TORCH02_FLAME_TEXTURE,
@@ -2267,5 +2365,48 @@ mod horse_mount_sync_tests {
             "mounted player must hold seated horse eye height"
         );
         nvf_assets::data::set_oblivion_game(prev);
+    }
+
+    #[test]
+    fn held_carryable_light_spawns_visible_top_level_point_light_and_despawns_when_extinguished() {
+        let mut app = App::new();
+        app.insert_resource(Player {
+            feet: [100.0, 200.0, 50.0],
+            heading: 0.0,
+            pitch: 0.0,
+            ..Default::default()
+        });
+        app.insert_resource(OblivionTorchState {
+            held: Some(nvf_oblivion::torch::HeldLight {
+                id: FormId(0x00FE_0101),
+                path: r"lights\synthetic_lantern.nif".into(),
+                radius: 512.0,
+                rgb: [255, 190, 96],
+                flags: 2,
+            }),
+            equipped_left_hand: true,
+            current_intensity: 1.0,
+            ..Default::default()
+        });
+        app.add_systems(Update, sync_oblivion_torch_light);
+
+        // Even with no mounted skeleton rig (1P holstered / hidden 3P rig), the PointLight
+        // must spawn top-level with Visibility::Visible and record-driven range/color/intensity.
+        app.update();
+        let mut q = app.world_mut().query::<(&OblivionTorchLight, &PointLight, &Visibility, &Transform, Option<&ChildOf>)>();
+        let items: Vec<_> = q.iter(app.world()).collect();
+        assert_eq!(items.len(), 1, "expected 1 top-level OblivionTorchLight");
+        let (_, light, vis, xf, parent) = items[0];
+        assert!(parent.is_none(), "OblivionTorchLight must be top-level so hidden rigs never extinguish it");
+        assert_eq!(*vis, Visibility::Visible);
+        assert!((light.range - 512.0).abs() < 1e-3);
+        assert!(light.intensity > 0.0);
+        let expected_pos = fallback_torch_world_pos(app.world().resource::<Player>());
+        assert!(xf.translation.distance(expected_pos) < 1e-3);
+
+        // Negative control: extinguished torch (intensity == 0) must despawn the PointLight.
+        app.world_mut().resource_mut::<OblivionTorchState>().current_intensity = 0.0;
+        app.update();
+        assert_eq!(q.iter(app.world()).count(), 0, "extinguished torch must despawn OblivionTorchLight");
     }
 }
