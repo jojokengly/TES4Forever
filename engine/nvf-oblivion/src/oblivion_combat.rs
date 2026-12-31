@@ -4386,7 +4386,7 @@ mod w5_block_idle_tests {
                 true,
                 true,
             ),
-            r"meshes\characters\_1stperson\sneakonehandblockidle.kf"
+            r"meshes\characters\_1stperson\onehandblockidle.kf"
         );
     }
 

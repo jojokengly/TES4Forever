@@ -444,12 +444,12 @@ mod tests {
             version: 1,
             flag: 1,
             start_frame: -4,
-            frames: vec![frame; 3],
+            frames: vec![frame; 6],
         };
         let canonical = lip.to_bytes();
         // Standard +16 declared length parses cleanly.
         let parsed_std = parse_oblivion_lip_tolerant(&canonical).expect("canonical lip parses");
-        assert_eq!(parsed_std.frame_count(), 3);
+        assert_eq!(parsed_std.frame_count(), 6);
 
         // Vanilla variant: declared == unpacked_len + 1 instead of unpacked_len + 16.
         let mut plus_one = canonical.clone();
@@ -459,7 +459,7 @@ mod tests {
         assert!(OblivionLip::parse(&plus_one).is_err(), "strict parser rejects +1 header");
         let parsed_tolerant =
             parse_oblivion_lip_tolerant(&plus_one).expect("tolerant parser accepts exact frame body");
-        assert_eq!(parsed_tolerant.frame_count(), 3);
+        assert_eq!(parsed_tolerant.frame_count(), 6);
         let pose = parsed_tolerant.sample_visemes(0.0).expect("pose at t=0");
         assert!((pose.visemes[0] - 0.75).abs() < 1e-4);
 
