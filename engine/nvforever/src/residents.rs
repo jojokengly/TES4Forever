@@ -2597,13 +2597,6 @@ impl Residents {
         Ok(Residents { own, core, remote: None, all, started: false, warned: false, startup, start, land: Default::default(), ai_seconds: 0.0 })
     }
 
-    /// The explorer's own-game path, sharing only immutable tables with play.
-    pub(crate) fn benchmark(world: &WorldData, sim: &nvf_play::sim::SimState, data: &'static GameData, clock: Clock, walk_speed: f32) -> Result<Self, String> {
-        let mut residents = Self::build_with_refs(world, &["all".into()], clock, walk_speed, true, sim.refs)?;
-        residents.own = Some(Box::new(nvf_play::live_benchmark::disposable_game(sim, data)));
-        Ok(residents)
-    }
-
     pub(crate) fn clear_pilot_draws(&mut self, world: &mut bevy::prelude::World) {
         for actor in &mut self.core.list {
             if let Some(entity) = actor.root.take() {

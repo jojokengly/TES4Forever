@@ -1837,7 +1837,7 @@ mod not_an_item_tests {
             status: fnv_esm::decode::SubStatus::Ok,
             value: Some(serde_json::json!({ "value": 7, "weight": 1.0, "flags": { "value": 2, "set": ["Can be Carried"] } })),
         };
-        forms.bases.insert(lantern, base(lantern, b"LIGH", BaseData::Item(item(ItemKind::Light, &[carried]).unwrap())));
+        forms.bases.insert(lantern, base(lantern, b"LIGH", BaseData::Item(item(ItemKind::Light, &[carried], false, None).unwrap())));
         let not_items: Vec<FormId> = [light, wall, weapon, chest, lantern, unknown].into_iter().filter(|&id| forms.is_not_an_item(id)).collect();
         assert_eq!(not_items, [light, wall, chest]);
     }
