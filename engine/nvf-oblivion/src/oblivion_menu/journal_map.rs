@@ -3843,6 +3843,9 @@ mod w16_desktop_tests {
         use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
         use fnv_script::vm::{ArgValue, Value};
 
+        // Ensure fnv_extender hooks are installed before constructing fnv_game::Game.
+        let _ = nvf_play::script::ScriptState::over_no_plugins();
+
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .unwrap()

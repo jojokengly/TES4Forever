@@ -48,12 +48,7 @@ fn select_probe_spell<'a>(
     school: &str,
 ) -> Option<&'a SpellDef> {
     let matches_school = |s: &&SpellDef| {
-        let cost_ok = if known.contains(&s.form_id) {
-            (1..=120).contains(&s.cost)
-        } else {
-            (10..=60).contains(&s.cost)
-        };
-        cost_ok
+        (10..=60).contains(&s.cost)
             && s.spell_type == fnv_game::oblivion_magic::SpellType::Spell
             && s.effects
                 .first()
