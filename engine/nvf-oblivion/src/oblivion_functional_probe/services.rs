@@ -31,6 +31,38 @@ pub(super) fn supported(id: &str) -> bool {
     )
 }
 
+/// Returns the required TES4 `AIDT`/class service capability bitmask for `id`
+/// (`0` when any living NPC qualifies, such as persuasion/bribery).
+fn required_service_mask(id: &str) -> u32 {
+    match id {
+        "train" => fnv_game::services::TRAINING,
+        "buy" | "sell" => fnv_game::services::TES4_GOODS,
+        "recharge" => fnv_game::services::RECHARGE,
+        _ => 0,
+    }
+}
+
+/// Selects a qualifying loaded actor for service probe `id`, checking the active dialogue
+/// partner first and then loaded-cell candidates against the exact requested capability
+/// mask. Returns `None` when no qualifying actor exists (never falls back to a fixed ID).
+fn select_service_actor(
+    id: &str,
+    dialogue_actor: Option<(FormId, u32)>,
+    loaded_actors: impl IntoIterator<Item = (FormId, u32)>,
+) -> Option<FormId> {
+    let mask = required_service_mask(id);
+    let qualifies = |svc: u32| mask == 0 || (svc & mask) != 0;
+    if let Some((aid, svc)) = dialogue_actor {
+        if qualifies(svc) {
+            return Some(aid);
+        }
+    }
+    loaded_actors
+        .into_iter()
+        .find(|&(_, svc)| qualifies(svc))
+        .map(|(aid, _)| aid)
+}
+
 pub(super) fn open(world: &mut World, id: &str) {
     if !supported(id) {
         return;
@@ -46,54 +78,43 @@ pub(super) fn open(world: &mut World, id: &str) {
             name: "Repair".into(),
         },
         _ => {
-            let actor = {
+            let Some(actor) = ({
                 let Some(rt) = world
                     .get_resource::<nvf_play::script::ScriptState>()
                     .and_then(|s| s.rt.as_ref())
                 else {
                     return;
                 };
-                // Prefer a living merchant/trainer in the currently loaded cells so
-                // legitimate in-world shop routing talks to the shop's own proprietor,
-                // falling back to Velus Hosidius (`0x0001_D15B`) only if none is loaded.
-                let fallback = if id == "train" {
-                    rt.game
-                        .world
-                        .placed
-                        .refs
-                        .of_sig(b"ACHR")
-                        .iter()
-                        .copied()
-                        .find(|&cid| {
-                            (rt.game.services(cid) & fnv_game::services::TRAINING) != 0
-                                && rt.game.present(cid)
-                                && !rt.game.is_dead(cid)
-                        })
-                        .unwrap_or(FormId(0x0001_D15B))
-                } else {
-                    rt.game
-                        .loaded_cells
-                        .iter()
-                        .flat_map(|cell| {
-                            rt.game
-                                .world
-                                .placed
-                                .by_cell
-                                .get(cell)
-                                .into_iter()
-                                .flatten()
-                        })
-                        .copied()
-                        .find(|&cid| {
-                            cid != FormId::PLAYER_REF
-                                && rt.game.world.placed.get(cid).is_some_and(|r| r.sig == *b"ACHR")
-                                && rt.game.present(cid)
-                                && !rt.game.is_dead(cid)
-                                && rt.game.services(cid) != 0
-                        })
-                        .unwrap_or(FormId(0x0001_D15B))
-                };
-                rt.game.dialogue_actor().unwrap_or(fallback)
+                let dlg = rt
+                    .game
+                    .dialogue_actor()
+                    .filter(|&cid| rt.game.present(cid) && !rt.game.is_dead(cid))
+                    .map(|cid| (cid, rt.game.services(cid)));
+                let loaded = rt
+                    .game
+                    .loaded_cells
+                    .iter()
+                    .flat_map(|cell| {
+                        rt.game
+                            .world
+                            .placed
+                            .by_cell
+                            .get(cell)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .copied()
+                    .filter(|&cid| {
+                        cid != FormId::PLAYER_REF
+                            && rt.game.world.placed.get(cid).is_some_and(|r| r.sig == *b"ACHR")
+                            && rt.game.present(cid)
+                            && !rt.game.is_dead(cid)
+                    })
+                    .map(|cid| (cid, rt.game.services(cid)));
+                select_service_actor(id, dlg, loaded)
+            }) else {
+                warn!("functional probe: no loaded actor offers required service for {id}");
+                return;
             };
             if matches!(id, "buy" | "sell") {
                 if let Some(mut sim) = world.get_resource_mut::<nvf_play::sim::SimState>() {
@@ -787,5 +808,39 @@ mod tests {
         assert!(ticks.iter().all(|&t| !wanted("effect_scroll", t, &added)));
         assert!(wanted("effect_scroll", 32, &Act::AltarConfigOk));
         assert!(!wanted("effect_scroll", 32, &Act::AltarCreate));
+    }
+
+    #[test]
+    fn w5_r2_service_actor_selection_requires_matching_capability_and_returns_none_when_absent() {
+        let trainer = (FormId(0x0000_A001), fnv_game::services::TRAINING);
+        let merchant = (FormId(0x0000_A002), fnv_game::services::WEAPONS);
+        let recharger = (FormId(0x0000_A003), fnv_game::services::RECHARGE);
+
+        // Trainer-only actor must NEVER be selected for barter ("buy"/"sell").
+        assert_eq!(select_service_actor("buy", None, [trainer]), None);
+        assert_eq!(select_service_actor("sell", Some(trainer), [trainer]), None);
+
+        // Barter actor is selected for buy/sell, and not for training or recharge.
+        assert_eq!(
+            select_service_actor("buy", None, [trainer, merchant]),
+            Some(merchant.0)
+        );
+        assert_eq!(
+            select_service_actor("sell", None, [trainer, merchant]),
+            Some(merchant.0)
+        );
+        assert_eq!(select_service_actor("train", None, [merchant]), None);
+        assert_eq!(
+            select_service_actor("train", None, [merchant, trainer]),
+            Some(trainer.0)
+        );
+        assert_eq!(
+            select_service_actor("recharge", None, [trainer, merchant, recharger]),
+            Some(recharger.0)
+        );
+
+        // Missing candidates return None (no hardcoded fallback).
+        assert_eq!(select_service_actor("buy", None, std::iter::empty()), None);
+        assert_eq!(select_service_actor("train", None, std::iter::empty()), None);
     }
 }

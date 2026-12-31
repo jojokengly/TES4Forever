@@ -1343,15 +1343,13 @@ pub fn emit_options_state(
     );
 }
 
-/// Emit D01 `options_persisted` strictly from disk-persisted INI values and live 1P torso visibility (`B16`).
-pub fn emit_options_persisted(
+/// Build the D01 `options_persisted` payload strictly from disk-persisted INI values,
+/// omitting `first_person_torso_visible` whenever live torso visibility is unobserved (`None`).
+pub fn build_options_persisted_payload(
     ini_show_first_person_body: Option<bool>,
     ini_oblivion_nav_mode: Option<&str>,
-    first_person_torso_visible: bool,
-) {
-    if !is_enabled() {
-        return;
-    }
+    first_person_torso_visible: Option<bool>,
+) -> serde_json::Value {
     let mut obj = serde_json::Map::new();
     if let Some(v) = ini_show_first_person_body {
         obj.insert("ini_show_first_person_body".into(), serde_json::json!(v));
@@ -1359,11 +1357,43 @@ pub fn emit_options_persisted(
     if let Some(m) = ini_oblivion_nav_mode {
         obj.insert("ini_oblivion_nav_mode".into(), serde_json::json!(m));
     }
-    obj.insert(
-        "first_person_torso_visible".into(),
-        serde_json::json!(first_person_torso_visible),
+    if let Some(vis) = first_person_torso_visible {
+        obj.insert("first_person_torso_visible".into(), serde_json::json!(vis));
+    }
+    serde_json::Value::Object(obj)
+}
+
+/// Emit D01 `options_persisted` strictly from disk-persisted INI values, omitting
+/// `first_person_torso_visible` when `None` (no live player body observed).
+pub fn emit_options_persisted_opt(
+    ini_show_first_person_body: Option<bool>,
+    ini_oblivion_nav_mode: Option<&str>,
+    first_person_torso_visible: Option<bool>,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "options_persisted",
+        build_options_persisted_payload(
+            ini_show_first_person_body,
+            ini_oblivion_nav_mode,
+            first_person_torso_visible,
+        ),
     );
-    emit("options_persisted", serde_json::Value::Object(obj));
+}
+
+/// Emit D01 `options_persisted` strictly from disk-persisted INI values and live 1P torso visibility (`B16`).
+pub fn emit_options_persisted(
+    ini_show_first_person_body: Option<bool>,
+    ini_oblivion_nav_mode: Option<&str>,
+    first_person_torso_visible: bool,
+) {
+    emit_options_persisted_opt(
+        ini_show_first_person_body,
+        ini_oblivion_nav_mode,
+        Some(first_person_torso_visible),
+    );
 }
 
 /// Classify the active top-level screen state, prioritizing active loading screens
@@ -1956,7 +1986,9 @@ fn observe_screen_and_options(
                 let sig = (ini_1p, ini_nav);
                 if local.last_persisted_ini != Some(sig) {
                     local.last_persisted_ini = Some(sig);
-                    emit_options_persisted(ini_1p, ini_nav, false);
+                    // Omit `first_person_torso_visible` (`None`) here so disk-only polling
+                    // never fabricates `false` or conflicts with `player_body.rs`'s live check.
+                    emit_options_persisted_opt(ini_1p, ini_nav, None);
                 }
             }
         }
@@ -3049,19 +3081,30 @@ pub fn compute_floor_penetration_units(body_z: f32, floor_z: Option<f32>) -> Opt
     Some((fz - body_z).max(0.0))
 }
 
+/// Convert a row-major 3x3 rotation matrix into a normalized unit quaternion.
+pub fn quat_from_row_major_mat3(m: [f32; 9]) -> bevy::prelude::Quat {
+    let mat = bevy::prelude::Mat3::from_cols_array(&[
+        m[0], m[3], m[6],
+        m[1], m[4], m[7],
+        m[2], m[5], m[8],
+    ]);
+    bevy::prelude::Quat::from_mat3(&mat).normalize()
+}
+
 /// Genuine motion-reversal / velocity-sign-change oscillation tracker for displaced dynamic
 /// clutter bodies. Measures the exact elapsed span from first motion to the last real
-/// linear-velocity or angular-tilt-velocity zero-crossing reversal. Monotonic slides or
-/// falls without any sign reversal return `None` (never raw displaced time).
+/// linear-velocity or signed 3D incremental angular-velocity reversal (body-local
+/// `delta_q = prev_rot.conjugate() * cur_rot`). Continuous same-direction 360°+ rotations
+/// and monotonic slides return `None` (never raw displaced time or unsigned `acos` flips).
 #[derive(Clone, Debug, Default)]
 pub struct ClutterOscillationTracker {
     prev_t: Option<f64>,
     prev_pos: [f32; 3],
-    prev_angle_deg: f32,
+    prev_rot: Option<bevy::prelude::Quat>,
     first_motion_t: Option<f64>,
     last_reversal_t: Option<f64>,
     last_lin_signs: [i8; 3],
-    last_ang_sign: i8,
+    last_ang_dir: Option<bevy::prelude::Vec3>,
     reversal_count: u32,
 }
 
@@ -3069,11 +3112,12 @@ impl ClutterOscillationTracker {
     const LIN_DEADZONE_UPS: f32 = 1.5;
     const ANG_DEADZONE_DPS: f32 = 3.0;
 
-    pub fn record_sample(&mut self, now: f64, pos: [f32; 3], angle_deg: f32) {
-        let Some(prev_t) = self.prev_t else {
+    pub fn record_sample(&mut self, now: f64, pos: [f32; 3], rot_mat: [f32; 9]) {
+        let cur_rot = quat_from_row_major_mat3(rot_mat);
+        let (Some(prev_t), Some(prev_rot)) = (self.prev_t, self.prev_rot) else {
             self.prev_t = Some(now);
             self.prev_pos = pos;
-            self.prev_angle_deg = angle_deg;
+            self.prev_rot = Some(cur_rot);
             return;
         };
         let dt = (now - prev_t) as f32;
@@ -3085,10 +3129,19 @@ impl ClutterOscillationTracker {
             (pos[1] - self.prev_pos[1]) / dt,
             (pos[2] - self.prev_pos[2]) / dt,
         ];
-        let omega = (angle_deg - self.prev_angle_deg) / dt;
+        let mut delta_q = (prev_rot.conjugate() * cur_rot).normalize();
+        if delta_q.w < 0.0 {
+            delta_q = -delta_q;
+        }
+        let (axis, angle_rad) = delta_q.to_axis_angle();
+        let ang_speed_dps = if angle_rad.is_finite() && angle_rad > 1e-5 {
+            angle_rad.to_degrees() / dt
+        } else {
+            0.0
+        };
         let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
         if self.first_motion_t.is_none()
-            && (speed > Self::LIN_DEADZONE_UPS || omega.abs() > Self::ANG_DEADZONE_DPS)
+            && (speed > Self::LIN_DEADZONE_UPS || ang_speed_dps > Self::ANG_DEADZONE_DPS)
         {
             self.first_motion_t = Some(now);
         }
@@ -3109,18 +3162,16 @@ impl ClutterOscillationTracker {
                 self.last_lin_signs[i] = sign;
             }
         }
-        let ang_sign = if omega > Self::ANG_DEADZONE_DPS {
-            1
-        } else if omega < -Self::ANG_DEADZONE_DPS {
-            -1
-        } else {
-            0
-        };
-        if ang_sign != 0 {
-            if self.last_ang_sign != 0 && self.last_ang_sign != ang_sign {
-                reversed = true;
+        if ang_speed_dps > Self::ANG_DEADZONE_DPS && axis.is_finite() {
+            let cur_dir = axis.normalize_or_zero();
+            if cur_dir.length_squared() > 0.5 {
+                if let Some(prev_dir) = self.last_ang_dir {
+                    if prev_dir.dot(cur_dir) < -0.5 {
+                        reversed = true;
+                    }
+                }
+                self.last_ang_dir = Some(cur_dir);
             }
-            self.last_ang_sign = ang_sign;
         }
         if reversed {
             self.reversal_count = self.reversal_count.saturating_add(1);
@@ -3129,7 +3180,7 @@ impl ClutterOscillationTracker {
 
         self.prev_t = Some(now);
         self.prev_pos = pos;
-        self.prev_angle_deg = angle_deg;
+        self.prev_rot = Some(cur_rot);
     }
 
     pub fn oscillation_duration_secs(&self) -> Option<f32> {
@@ -3207,7 +3258,7 @@ fn observe_dynamic_clutter_props(
         if angle_deg > base.peak_angle_deg {
             base.peak_angle_deg = angle_deg;
         }
-        base.osc.record_sample(now, pos, angle_deg);
+        base.osc.record_sample(now, pos, rot_mat);
 
         if (lin_disp > 0.5 || angle_deg > 1.0) && (now - base.last_emit_t) >= 0.25 {
             base.last_emit_t = now;
@@ -4400,23 +4451,68 @@ mod tests {
     }
 
     #[test]
+    fn w5_r2_options_persisted_omits_unobserved_torso_visibility_and_preserves_live_value() {
+        // (a) Startup/disk-only without player body omits `first_person_torso_visible`.
+        let disk_only = build_options_persisted_payload(Some(true), Some("Navmesh"), None);
+        assert_eq!(disk_only["ini_show_first_person_body"], true);
+        assert_eq!(disk_only["ini_oblivion_nav_mode"], "Navmesh");
+        assert!(
+            disk_only.get("first_person_torso_visible").is_none(),
+            "disk-only poll must omit first_person_torso_visible when unobserved"
+        );
+
+        // (b) Live gameplay with visible torso + changed INI emits `true` cleanly.
+        let live_visible = build_options_persisted_payload(Some(true), Some("ClassicPgrd"), Some(true));
+        assert_eq!(live_visible["ini_show_first_person_body"], true);
+        assert_eq!(live_visible["ini_oblivion_nav_mode"], "ClassicPgrd");
+        assert_eq!(live_visible["first_person_torso_visible"], true);
+    }
+
+    #[test]
     fn w5_clutter_oscillation_tracker_rejects_monotonic_slide_and_measures_reversals() {
-        // Monotonic slide without any velocity sign reversal must NEVER fabricate oscillation.
+        let row_major = |q: bevy::prelude::Quat| -> [f32; 9] {
+            let m = bevy::prelude::Mat3::from_quat(q).to_cols_array();
+            [m[0], m[3], m[6], m[1], m[4], m[7], m[2], m[5], m[8]]
+        };
+        let id_rot = row_major(bevy::prelude::Quat::IDENTITY);
+
+        // 1. Monotonic linear slide without any velocity sign reversal -> None.
         let mut mono = ClutterOscillationTracker::default();
-        mono.record_sample(1.0, [0.0, 0.0, 10.0], 0.0);
-        mono.record_sample(1.1, [5.0, 0.0, 10.0], 2.0);
-        mono.record_sample(1.2, [10.0, 0.0, 10.0], 4.0);
-        mono.record_sample(1.3, [15.0, 0.0, 10.0], 6.0);
+        mono.record_sample(1.0, [0.0, 0.0, 10.0], id_rot);
+        mono.record_sample(1.1, [5.0, 0.0, 10.0], id_rot);
+        mono.record_sample(1.2, [10.0, 0.0, 10.0], id_rot);
+        mono.record_sample(1.3, [15.0, 0.0, 10.0], id_rot);
         assert_eq!(mono.oscillation_duration_secs(), None);
 
-        // Alternating velocity sign reversals measure exact span from first motion to last reversal.
-        let mut osc = ClutterOscillationTracker::default();
-        osc.record_sample(2.0, [0.0, 0.0, 10.0], 0.0);
-        osc.record_sample(2.1, [4.0, 0.0, 10.0], 5.0); // first motion at t=2.1 (+x, +ang)
-        osc.record_sample(2.3, [1.0, 0.0, 10.0], 2.0); // reversal #1 at t=2.3 (-x, -ang)
-        osc.record_sample(2.6, [3.0, 0.0, 10.0], 4.0); // reversal #2 at t=2.6 (+x, +ang)
-        osc.record_sample(2.9, [3.0, 0.0, 10.0], 4.0); // settled (no reversal)
-        let dur = osc.oscillation_duration_secs().expect("measured oscillation span");
-        assert!((dur - 0.5).abs() < 1e-4, "expected 0.5s (2.6 - 2.1), got {dur}");
+        // 2. Continuous 360° same-direction rotation across 180° -> None (zero false reversals).
+        let mut spin = ClutterOscillationTracker::default();
+        for step in 0..=12 {
+            let t = 1.0 + f64::from(step) * 0.1;
+            let rad = (f32::from(step as u16) * 30.0).to_radians();
+            spin.record_sample(t, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(rad)));
+        }
+        assert_eq!(
+            spin.oscillation_duration_secs(),
+            None,
+            "continuous 360-degree same-direction rotation must not produce false reversals"
+        );
+
+        // 3. Pure yaw alternating oscillation around Z -> positive measured span.
+        let mut yaw_osc = ClutterOscillationTracker::default();
+        yaw_osc.record_sample(2.0, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_z(0.0)));
+        yaw_osc.record_sample(2.1, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_z(15f32.to_radians())));
+        yaw_osc.record_sample(2.3, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_z(-15f32.to_radians())));
+        yaw_osc.record_sample(2.6, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_z(10f32.to_radians())));
+        let yaw_dur = yaw_osc.oscillation_duration_secs().expect("yaw oscillation span");
+        assert!((yaw_dur - 0.5).abs() < 1e-4, "expected 0.5s (2.6 - 2.1), got {yaw_dur}");
+
+        // 4. Genuine alternating tilt oscillation around X -> positive measured span.
+        let mut tilt_osc = ClutterOscillationTracker::default();
+        tilt_osc.record_sample(3.0, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(0.0)));
+        tilt_osc.record_sample(3.1, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(20f32.to_radians())));
+        tilt_osc.record_sample(3.3, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(-10f32.to_radians())));
+        tilt_osc.record_sample(3.5, [0.0, 0.0, 10.0], row_major(bevy::prelude::Quat::from_rotation_x(12f32.to_radians())));
+        let tilt_dur = tilt_osc.oscillation_duration_secs().expect("tilt oscillation span");
+        assert!((tilt_dur - 0.4).abs() < 1e-4, "expected 0.4s (3.5 - 3.1), got {tilt_dur}");
     }
 }

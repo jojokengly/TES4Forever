@@ -1092,9 +1092,10 @@ pub(crate) fn oblivion_map_uv(
 /// Shivering Isles worldspace detection, discovered + undiscovered map markers, and
 /// real Local Map cell floorplan + doors.
 #[allow(clippy::too_many_arguments)]
-/// Reads non-empty stage log (`CNAM`) entries for `stage_ids` (in caller order) from the
-/// winning non-deleted `QUST` record in `lo`. Completely record-driven; returns empty if
-/// the quest or requested stages have no `CNAM` text.
+/// Reads non-empty **unconditional** stage log (`CNAM`) entries for `stage_ids` (in caller
+/// order) from the winning non-deleted `QUST` record in `lo`. Stage items carrying any `CTDA`
+/// condition are excluded so unverified conditional branches never leak into the journal.
+/// Winning plugin overrides supersede base records cleanly.
 pub(crate) fn read_qust_stage_cnam(
     lo: &fnv_esm::LoadOrder<'_>,
     quest_id: u32,
@@ -1117,19 +1118,40 @@ pub(crate) fn read_qust_stage_cnam(
     };
     let mut by_stage: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
     let mut cur_stage: Option<i32> = None;
+    let mut item_cnam: Option<String> = None;
+    let mut item_has_ctda = false;
+    let flush = |by_stage: &mut std::collections::HashMap<i32, String>,
+                 cur_stage: Option<i32>,
+                 item_cnam: &mut Option<String>,
+                 item_has_ctda: &mut bool| {
+        if let (Some(st), Some(txt)) = (cur_stage, item_cnam.take()) {
+            if !*item_has_ctda && !txt.is_empty() {
+                by_stage.entry(st).or_insert(txt);
+            }
+        }
+        *item_has_ctda = false;
+    };
     for sub in &subs {
         if &sub.sig == b"INDX" && sub.data.len() >= 2 {
+            flush(&mut by_stage, cur_stage, &mut item_cnam, &mut item_has_ctda);
             cur_stage = Some(i32::from(i16::from_le_bytes([sub.data[0], sub.data[1]])));
+        } else if &sub.sig == b"QSDT" {
+            flush(&mut by_stage, cur_stage, &mut item_cnam, &mut item_has_ctda);
+        } else if &sub.sig == b"CTDA" {
+            item_has_ctda = true;
         } else if &sub.sig == b"CNAM" {
-            if let Some(st) = cur_stage {
-                let txt = fnv_util::text::decode_z(&sub.data);
-                let trimmed = txt.trim();
-                if !trimmed.is_empty() {
-                    by_stage.entry(st).or_insert_with(|| trimmed.to_string());
-                }
+            if item_cnam.is_some() {
+                flush(&mut by_stage, cur_stage, &mut item_cnam, &mut item_has_ctda);
+            }
+            let txt = fnv_util::text::decode_z(&sub.data);
+            let trimmed = txt.trim();
+            if !trimmed.is_empty() {
+                item_cnam = Some(trimmed.to_string());
             }
         }
     }
+    flush(&mut by_stage, cur_stage, &mut item_cnam, &mut item_has_ctda);
+
     let mut out = Vec::new();
     for &st in stage_ids {
         if let Some(txt) = by_stage.get(&st) {
@@ -1310,12 +1332,6 @@ pub fn read_snapshot_with_local(
                             .filter(|e| e.conditions.is_empty())
                             .filter_map(|e| e.log.as_ref().map(|t| t.trim()))
                             .find(|t| !t.is_empty())
-                            .or_else(|| {
-                                entries
-                                    .iter()
-                                    .filter_map(|e| e.log.as_ref().map(|t| t.trim()))
-                                    .find(|t| !t.is_empty())
-                            })
                         {
                             history.push((*st_id, txt.to_string()));
                         }
@@ -3575,6 +3591,94 @@ mod w16_desktop_tests {
         );
         // Unreached/absent stage returns empty.
         assert!(read_qust_stage_cnam(&lo, 0x0000_7001, &[99]).is_empty());
+    }
+
+    #[test]
+    fn w5_r2_read_qust_stage_cnam_excludes_ctda_branches_and_respects_suppression_override() {
+        use fnv_esm::raw::Subrecord;
+        let build_plugin = |name: &str, masters: &[&str], qid: u32, extra_subs: Vec<Subrecord>| {
+            let mut hdr_subs = vec![Subrecord {
+                sig: *b"HEDR",
+                data: {
+                    let mut d = Vec::with_capacity(12);
+                    d.extend_from_slice(&0.8f32.to_le_bytes());
+                    d.extend_from_slice(&2u32.to_le_bytes());
+                    d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                    d
+                },
+                extended: false,
+            }];
+            for m in masters {
+                let mut nm = m.as_bytes().to_vec();
+                nm.push(0);
+                hdr_subs.push(Subrecord { sig: *b"MAST", data: nm, extended: false });
+                hdr_subs.push(Subrecord { sig: *b"DATA", data: 0u64.to_le_bytes().to_vec(), extended: false });
+            }
+            let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&hdr_payload);
+
+            let mut subs = vec![Subrecord { sig: *b"EDID", data: b"SynthCondQuest\0".to_vec(), extended: false }];
+            subs.extend(extra_subs);
+            let payload = fnv_esm::raw::write_subrecords(&subs);
+            let mut rec = Vec::new();
+            rec.extend_from_slice(b"QUST");
+            rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&qid.to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&payload);
+
+            let grup_size = (20 + rec.len()) as u32;
+            bytes.extend_from_slice(b"GRUP");
+            bytes.extend_from_slice(&grup_size.to_le_bytes());
+            bytes.extend_from_slice(b"QUST");
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&rec);
+            fnv_esm::Plugin::parse(&bytes, name.into()).expect("synthetic QUST plugin")
+        };
+
+        // (a) Stage 20 has two mutually exclusive CTDA-gated branches; stage 30 is unconditional.
+        let base_subs = vec![
+            Subrecord { sig: *b"INDX", data: 20i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CTDA", data: vec![0; 24], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Branch A text.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Branch B text.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"CTDA", data: vec![0; 24], extended: false },
+            Subrecord { sig: *b"INDX", data: 30i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Unconditional stage 30.\0".to_vec(), extended: false },
+        ];
+        let base_only = [build_plugin("Base.esm", &[], 0x0000_7010, base_subs.clone())];
+        let lo_base = fnv_esm::LoadOrder::new(&base_only).expect("base lo");
+        // Conditional-only stage 20 must NEVER leak an unverified branch.
+        assert!(read_qust_stage_cnam(&lo_base, 0x0000_7010, &[20]).is_empty());
+        // Unconditional stage 30 resolves cleanly.
+        assert_eq!(
+            read_qust_stage_cnam(&lo_base, 0x0000_7010, &[30]),
+            vec![(30, "Unconditional stage 30.".to_string())]
+        );
+
+        // (b) Winning override suppresses stage 30's unconditional log cleanly.
+        let suppress_subs = vec![
+            Subrecord { sig: *b"INDX", data: 30i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"\0".to_vec(), extended: false },
+        ];
+        let stacked = [
+            build_plugin("Base.esm", &[], 0x0000_7010, base_subs),
+            build_plugin("Suppress.esp", &["Base.esm"], 0x0000_7010, suppress_subs),
+        ];
+        let lo_stacked = fnv_esm::LoadOrder::new(&stacked).expect("stacked lo");
+        assert!(read_qust_stage_cnam(&lo_stacked, 0x0000_7010, &[30]).is_empty());
     }
 }
 
