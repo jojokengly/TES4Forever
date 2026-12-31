@@ -3172,7 +3172,7 @@ impl Core {
             creature = world
                 .lo
                 .winner(resolved.0)
-                .map_or(true, |(_, rec)| &rec.header.sig == b"CREA");
+                .is_none_or(|(_, rec)| &rec.header.sig == b"CREA");
             self.lvlc_materialized.push((id, resolved));
         }
         let label = name
