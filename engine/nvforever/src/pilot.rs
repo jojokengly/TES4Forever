@@ -8561,18 +8561,38 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
         }
         Action::WaitQuest { quest, field, value, max_frames, label, .. } => {
             let limit = (*max_frames as f64 / 60.0).clamp(10.0, WAIT_CAP);
-            match h.game(|g| runner::quest_field(g, quest, field)) {
-                Some(Ok(v)) if same(&v, value) => {
-                    p.observe(label, &Map::from_iter([(field.clone(), v)]), true);
-                    Some(None)
+            let is_oblivion = nvf_assets::data::oblivion_game();
+            match h.game(|g| {
+                (
+                    runner::quest_field(g, quest, field),
+                    field == "stage" && is_oblivion && quest_stage_already_done(g, quest, value),
+                )
+            }) {
+                Some((Ok(v), stage_done_now)) => {
+                    let mut part_usize = usize::from(p.part);
+                    let matched = if field == "stage" {
+                        nvf_oblivion::pilot::wait_quest_stage_matched(
+                            is_oblivion,
+                            same(&v, value),
+                            stage_done_now,
+                            &mut part_usize,
+                        )
+                    } else {
+                        same(&v, value)
+                    };
+                    p.part = u8::try_from(part_usize).unwrap_or(u8::MAX);
+                    if matched {
+                        p.observe(label, &Map::from_iter([(field.clone(), v)]), true);
+                        Some(None)
+                    } else if p.now - p.step_from > limit {
+                        p.finding("wait_timed_out", format!("{quest} {field} is {v}, not {value}, after {limit:.0} s"));
+                        p.observe(label, &Map::from_iter([(field.clone(), v)]), true);
+                        Some(Some(format!("{quest} {field} did not become {value}")))
+                    } else {
+                        None
+                    }
                 }
-                Some(Ok(v)) if p.now - p.step_from > limit => {
-                    p.finding("wait_timed_out", format!("{quest} {field} is {v}, not {value}, after {limit:.0} s"));
-                    p.observe(label, &Map::from_iter([(field.clone(), v)]), true);
-                    Some(Some(format!("{quest} {field} did not become {value}")))
-                }
-                Some(Ok(_)) => None,
-                Some(Err(e)) => Some(Some(e)),
+                Some((Err(e), _)) => Some(Some(e)),
                 None => Some(Some("the scripts are not running".into())),
             }
         }
@@ -9471,6 +9491,31 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
     }
 }
 
+/// Returns `true` iff `quest` resolves to a real quest whose runtime `stages_done`
+/// set genuinely records the integer stage encoded by `value`. Handles same-frame
+/// transitions (e.g. `0 -> 10 -> 20` on one frame) without guessing from `>=`.
+fn quest_stage_already_done(g: &Game, quest: &str, value: &Json) -> bool {
+    let stage = if let Some(n) = value.as_i64() {
+        i32::try_from(n).ok()
+    } else if let Some(n) = value.as_u64() {
+        i32::try_from(n).ok()
+    } else if let Some(f) = value.as_f64() {
+        if f.is_finite() && f.fract() == 0.0 && f >= f64::from(i32::MIN) && f <= f64::from(i32::MAX) {
+            Some(f as i32)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let Some(stage) = stage else { return false };
+    let Ok(q) = runner::resolve(g, quest) else { return false };
+    if !g.data.is_quest(q) {
+        return false;
+    }
+    g.quests.get(&q).is_some_and(|s| s.stages_done.contains(&stage))
+}
+
 /// One frame of waiting an hour on the game's Wait menu. `Some(true)`: the hour has
 /// passed; `Some(false)`: the game would not have it (refused, or the menu never came).
 fn wait_an_hour(p: &mut Pilot, h: &mut Hands) -> Option<bool> {
@@ -9482,6 +9527,9 @@ fn wait_hours_chunk(p: &mut Pilot, h: &mut Hands, hours: u32) -> Option<bool> {
     let chunk = hours.clamp(1, nvf_play::wait::model::MAX_HOURS);
     match p.waiting {
         None => {
+            if h.in_menu || h.game(|g| g.menu.is_some() || g.dialogue.is_some()) == Some(true) {
+                return None;
+            }
             h.wait_open.write(OpenWait::default());
             p.waiting = Some(p.now);
             None

@@ -387,6 +387,234 @@ fn choose_landing_with_game(
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
 }
 
+/// Decides whether `Action::WaitQuest { field: "stage", value, .. }` has observed
+/// the requested stage.
+///
+/// Exact matches always satisfy the wait across all games. Outside TES4, only exact
+/// matches satisfy it. In TES4, `*part` distinguishes a pre-existing historical stage
+/// (`0 -> 2`, never satisfied by `stage_done_now` alone) from a stage that transitions
+/// through `done` within the same frame during this wait (`0 -> 1`, then `stage_done_now`).
+pub fn wait_quest_stage_matched(
+    is_oblivion: bool,
+    exact_match: bool,
+    stage_done_now: bool,
+    part: &mut usize,
+) -> bool {
+    if exact_match {
+        return true;
+    }
+    if !is_oblivion {
+        return false;
+    }
+    match *part {
+        0 => {
+            *part = if stage_done_now { 2 } else { 1 };
+            false
+        }
+        1 => stage_done_now,
+        _ => false,
+    }
+}
+
+/// Fallback for `TravelAid::request` when an unloaded interior sits behind a
+/// non-key-only `XLOC` lock (such as a daytime shop or guild hall whose resident AI
+/// unlocks the door only once the city loads).
+///
+/// Relaxes `filter_player_portals`'s `travel` flag to `false` so pickable or
+/// schedule-unlocked doors can identify the **outdoor** city/gate frontier while
+/// `key_only_lock`, disabled doors, `parent_activate_only`, `activation_refused`,
+/// and non-`DOOR` activators remain hard refusals. Candidate discovered outdoor map
+/// markers are scored against `child.unwrap_or(anchor)` using strict `route_params`,
+/// never skipping through the locked interior door.
+#[allow(clippy::too_many_arguments)]
+fn outdoor_frontier_for_unloaded_interior(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    graph: &fnv_nav::NavGraph,
+    game: &Game<'_>,
+    sim_world: &fnv_sim::World<'_>,
+    refs: &fnv_sim::RefTable,
+    script: Option<&nvf_play::script::ScriptState>,
+    map: &DataState,
+    markers: &[nvf_play::pipboy::data::read::Marker],
+    world: u32,
+    here: Place,
+    original_goal: Place,
+    route_params: &fnv_nav::PathParams,
+    excluded: &[u32],
+    best_remaining: Option<f32>,
+) -> Option<(f32, u32, Place)> {
+    if !matches!(original_goal.space, Space::Interior(_)) || here.space == original_goal.space {
+        return None;
+    }
+    let mut approach_params = fnv_nav::PathParams {
+        open_locked: true,
+        ..Default::default()
+    };
+    filter_player_portals(
+        grid,
+        graph,
+        game,
+        sim_world,
+        here,
+        original_goal,
+        &mut approach_params,
+        false,
+    );
+    let (anchor, child) =
+        travel_approach(grid, graph, here, original_goal, &approach_params, refs)?;
+    let direct = distance(here.pos, anchor.pos);
+    if direct <= FT_MIN_SAVINGS {
+        return None;
+    }
+    let walk = (here.space == anchor.space)
+        .then(|| approach(grid, here, anchor, &approach_params, graph));
+    let on_map = |place: Place| Place {
+        space: Space::World(world),
+        ..place
+    };
+    if child.is_none()
+        && !long_leg(true, on_map(here), on_map(anchor), world)
+        && !matches!(
+            &walk,
+            Some(Err(fnv_nav::PathError::Unreachable { expanded: 4999.. }))
+        )
+        && !walk
+            .as_ref()
+            .is_some_and(|r| r.as_ref().is_ok_and(|path| path.expanded >= 4999))
+    {
+        return None;
+    }
+    let cur_len = walk
+        .and_then(Result::ok)
+        .map_or(direct, |path| path.length.max(direct));
+    let candidates = candidate_markers(
+        markers,
+        map,
+        refs,
+        world,
+        here,
+        anchor,
+        child,
+        excluded,
+        best_remaining,
+        script,
+    );
+    choose_landing_with_game(
+        grid,
+        graph,
+        sim_world,
+        Some(game),
+        child.unwrap_or(anchor),
+        route_params,
+        child,
+        cur_len,
+        candidates,
+    )
+    .filter(|(remaining, _)| best_remaining.is_none_or(|prev| *remaining < prev))
+    .map(|(remaining, id)| (remaining, id, anchor))
+}
+
+/// Selects a fast-travel landing for `TravelAid::request`.
+///
+/// Matches strictly on `travel_approach`: when a strict unlocked frontier exists,
+/// only the primary strict path runs (never falling back on landing failure or
+/// distance checks). The unloaded-interior fallback runs only when strict
+/// `travel_approach` returns `None` and `original_goal.space` is `Space::Interior(_)`.
+#[allow(clippy::too_many_arguments)]
+fn select_travel_landing(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    graph: &fnv_nav::NavGraph,
+    game: &Game<'_>,
+    sim_world: &fnv_sim::World<'_>,
+    refs: &fnv_sim::RefTable,
+    script: Option<&nvf_play::script::ScriptState>,
+    map: &DataState,
+    markers: &[nvf_play::pipboy::data::read::Marker],
+    world: u32,
+    here: Place,
+    original_goal: Place,
+    route_params: &fnv_nav::PathParams,
+    excluded: &[u32],
+    best_remaining: Option<f32>,
+) -> Option<(f32, u32, Place)> {
+    match travel_approach(grid, graph, here, original_goal, route_params, refs) {
+        Some((anchor, child)) => {
+            let direct = distance(here.pos, anchor.pos);
+            if direct <= FT_MIN_SAVINGS {
+                return None;
+            }
+            // A capped approach cannot supply a length. The straight-line lower
+            // bound still lets us prove a saving against a routed local leg.
+            // Child city coordinates share the map frame. Only compare map
+            // distances there. A local grid walk still requires the actual space.
+            let walk = (here.space == anchor.space)
+                .then(|| approach(grid, here, anchor, route_params, graph));
+            let on_map = |place: Place| Place {
+                space: Space::World(world),
+                ..place
+            };
+            // A short parent-world leg may still save a substantial walk
+            // through a city gate. Keep the normal savings tests below.
+            if child.is_none()
+                && !long_leg(true, on_map(here), on_map(anchor), world)
+                && !matches!(
+                    &walk,
+                    Some(Err(fnv_nav::PathError::Unreachable { expanded: 4999.. }))
+                )
+                && !walk
+                    .as_ref()
+                    .is_some_and(|r| r.as_ref().is_ok_and(|path| path.expanded >= 4999))
+            {
+                return None;
+            }
+            let cur_len = walk
+                .and_then(Result::ok)
+                .map_or(direct, |path| path.length.max(direct));
+            let candidates = candidate_markers(
+                markers,
+                map,
+                refs,
+                world,
+                here,
+                anchor,
+                child,
+                excluded,
+                best_remaining,
+                script,
+            );
+            choose_landing_with_game(
+                grid,
+                graph,
+                sim_world,
+                Some(game),
+                original_goal,
+                route_params,
+                child,
+                cur_len,
+                candidates,
+            )
+            .filter(|(remaining, _)| best_remaining.is_none_or(|prev| *remaining < prev))
+            .map(|(remaining, id)| (remaining, id, anchor))
+        }
+        None => outdoor_frontier_for_unloaded_interior(
+            grid,
+            graph,
+            game,
+            sim_world,
+            refs,
+            script,
+            map,
+            markers,
+            world,
+            here,
+            original_goal,
+            route_params,
+            excluded,
+            best_remaining,
+        ),
+    }
+}
+
 impl TravelAid<'_> {
     pub fn ready(&self) -> bool {
         self.policy.is_some()
@@ -476,68 +704,35 @@ impl TravelAid<'_> {
             filter_player_portals(grid, graph, &rt.game, &sim.world, here, dest, &mut route_params, true);
         }
         let Some(world) = map_root(sim.refs, world) else { return false };
-        let Some((dest, child)) = travel_approach(grid, graph, here, dest, &route_params, sim.refs) else {
-            policy.missed = Some((here, original_goal, discoveries));
-            return false;
-        };
-        let direct = distance(here.pos, dest.pos);
-        if direct <= FT_MIN_SAVINGS {
-            policy.missed = Some((here, original_goal, discoveries));
-            return false;
-        }
-        // A capped approach cannot supply a length. The straight-line lower
-        // bound still lets us prove a saving against a routed local leg.
-        // Child city coordinates share the map frame. Only compare map
-        // distances there. A local grid walk still requires the actual space.
-        let walk = (here.space == dest.space).then(|| approach(grid, here, dest, &route_params, graph));
-        let on_map = |place: Place| Place { space: Space::World(world), ..place };
-        // A short parent-world leg may still save a substantial walk
-        // through a city gate. Keep the normal savings tests below.
-        if child.is_none() && !long_leg(true, on_map(here), on_map(dest), world)
-            && !matches!(&walk, Some(Err(fnv_nav::PathError::Unreachable { expanded: 4999.. })))
-            && !walk.as_ref().is_some_and(|r| r.as_ref().is_ok_and(|path| path.expanded >= 4999))
-        {
-            policy.missed = Some((here, original_goal, discoveries));
-            return false;
-        }
-        let cur_len = walk.and_then(Result::ok).map_or(direct, |path| path.length.max(direct));
         let Some(play) = self.play.as_deref() else {
             return false;
         };
         let markers = policy.markers.get_or_insert_with(|| {
             nvf_play::pipboy::data::read::markers(play.0.lo, play.0.schema, sim.refs)
         });
-        let candidates = candidate_markers(
-            markers,
-            map,
-            sim.refs,
-            world,
-            here,
-            dest,
-            child,
-            &policy.used_markers,
-            policy.best_remaining,
-            Some(script),
-        );
-        let chosen = choose_landing_with_game(
+        let chosen = select_travel_landing(
             grid,
             graph,
+            &rt.game,
             &sim.world,
-            script.rt.as_ref().map(|rt| &rt.game),
+            sim.refs,
+            Some(script),
+            map,
+            markers,
+            world,
+            here,
             original_goal,
             &route_params,
-            child,
-            cur_len,
-            candidates,
-        )
-            .filter(|(remaining, _)| policy.best_remaining.is_none_or(|prev| *remaining < prev));
-        let Some((remaining, id)) = chosen else {
+            &policy.used_markers,
+            policy.best_remaining,
+        );
+        let Some((remaining, id, _dest)) = chosen else {
             policy.missed = Some((here, original_goal, discoveries));
             let marker_count = markers.len();
-            if policy.used_markers.is_empty() && policy.should_log_no_marker(dest) {
+            if policy.used_markers.is_empty() && policy.should_log_no_marker(original_goal) {
                 warn!(
                     "pilot: no eligible marker among {marker_count} markers for {:?}, walking",
-                    dest
+                    original_goal
                 );
             }
             return false;
@@ -7432,6 +7627,467 @@ mod t141s_tests {
         assert!(assisted.set_given);
         assert_eq!(assisted.navigation_policy, Some(PilotNavigationPolicy::Assisted));
         assert_eq!(assisted.intervention_log, Some(log));
+    }
+
+    #[test]
+    fn phase3a_v2_outdoor_frontier_fallback_allows_pickable_lock_and_refuses_key_only() {
+        use super::{
+            filter_player_portals, outdoor_frontier_for_unloaded_interior, select_travel_landing,
+            travel_approach,
+        };
+        use crate::test_fixtures::{base, placed};
+        use bevy::prelude::World as BevyWorld;
+        use fnv_nav::{graph::DoorEdge, pathgrid::PathGrids, NavGraph, PathParams};
+        use fnv_sim::{
+            forms::{BaseData, Door, FormStore},
+            refs::{Lock, RefTable},
+            World as SimWorld,
+        };
+        use nvf_play::pipboy::data::{read::Marker, DataState};
+
+        let world = 0x10_u32;
+        let city_world = 0x11_u32;
+        let interior = 0x12_u32;
+        let gate_door = 0x101_u32;
+        let shop_door = 0x102_u32;
+        let back_door = 0x103_u32;
+        let door_base = 0x200_u32;
+        let marker_id = 0x301_u32;
+        let parent_cell = 0x400_u32;
+        let city_cell = 0x401_u32;
+
+        let here = Place {
+            space: Space::World(world),
+            pos: [0.0, 0.0, 0.0],
+        };
+        let gate_outside = Place {
+            space: Space::World(world),
+            pos: [100_000.0, 0.0, 0.0],
+        };
+        let city_street = Place {
+            space: Space::World(city_world),
+            pos: [100_000.0, 0.0, 0.0],
+        };
+        let interior_goal = Place {
+            space: Space::Interior(interior),
+            pos: [100.0, 0.0, 0.0],
+        };
+
+        let build_grid = |extra_unlocked_door: bool| {
+            let mut g = PathGrids::default();
+            g.connect(
+                gate_outside,
+                city_street,
+                DoorEdge {
+                    door: gate_door,
+                    to_door: gate_door + 1000,
+                    arrival: city_street.pos,
+                    arrival_heading: 0.0,
+                    to: 0,
+                    door_at: Some(gate_outside.pos),
+                },
+            );
+            g.connect(
+                city_street,
+                interior_goal,
+                DoorEdge {
+                    door: shop_door,
+                    to_door: shop_door + 1000,
+                    arrival: interior_goal.pos,
+                    arrival_heading: 0.0,
+                    to: 0,
+                    door_at: Some(city_street.pos),
+                },
+            );
+            if extra_unlocked_door {
+                g.connect(
+                    city_street,
+                    interior_goal,
+                    DoorEdge {
+                        door: back_door,
+                        to_door: back_door + 1000,
+                        arrival: interior_goal.pos,
+                        arrival_heading: 0.0,
+                        to: 0,
+                        door_at: Some(city_street.pos),
+                    },
+                );
+            }
+            g
+        };
+        let nav = NavGraph::default();
+        let make_marker = |flags: u8| Marker {
+            name: "CityGate".into(),
+            form: marker_id,
+            world: city_world,
+            pos: city_street.pos,
+            kind: 0,
+            flags,
+            radius: 0.0,
+            reputation: None,
+        };
+        let discovered_map = |found: bool| {
+            let mut bw = BevyWorld::new();
+            bw.init_resource::<DataState>();
+            if found {
+                DataState::restore_discovered(&mut bw, [marker_id].into_iter().collect());
+            }
+            bw.remove_resource::<DataState>().unwrap()
+        };
+
+        let mut hedr = Vec::with_capacity(12);
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut body = Vec::with_capacity(18);
+        body.extend_from_slice(b"HEDR");
+        body.extend_from_slice(&(hedr.len() as u16).to_le_bytes());
+        body.extend_from_slice(&hedr);
+        let mut tes4_bytes = Vec::with_capacity(20 + body.len());
+        tes4_bytes.extend_from_slice(b"TES4");
+        tes4_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&body);
+        let plugins = [fnv_esm::Plugin::parse(&tes4_bytes, "Synthetic.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let schema_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema = fnv_esm::Schema::load_dir(&schema_dir).unwrap();
+        let functions: serde_json::Value =
+            serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+        let _extender = nvf_play::script::ScriptState::over_plugins(&plugins);
+
+        let run_case = |lock_level: u8,
+                        flags: u8,
+                        discovered: bool,
+                        goal: Place,
+                        extra_unlocked_door: bool,
+                        use_selector: bool| {
+            let mut forms = FormStore::default();
+            let mut db = base(
+                door_base,
+                Some("Door"),
+                BaseData::Door(Door {
+                    automatic: false,
+                    minimal_use: false,
+                }),
+            );
+            db.sig = *b"DOOR";
+            forms.sigs.insert(FormId(door_base), *b"DOOR");
+            forms.bases.insert(FormId(door_base), db);
+
+            let mut refs = RefTable::default();
+            refs.world_parents
+                .insert(FormId(city_world), FormId(world));
+            refs.refs
+                .insert(FormId(gate_door), placed(gate_door, door_base, parent_cell));
+            let mut shop = placed(shop_door, door_base, city_cell);
+            shop.lock = Some(Lock {
+                level: lock_level,
+                key: None,
+                leveled: false,
+            });
+            refs.refs.insert(FormId(shop_door), shop);
+            refs.refs
+                .insert(FormId(marker_id), placed(marker_id, door_base, city_cell));
+            if extra_unlocked_door {
+                refs.refs
+                    .insert(FormId(back_door), placed(back_door, door_base, city_cell));
+            }
+            let local_grid = build_grid(extra_unlocked_door);
+
+            let game_data = fnv_game::data::GameData::build(
+                &lo,
+                &schema,
+                fnv_script::FunctionTable::builtin().unwrap(),
+                &functions,
+                &refs,
+            );
+            let game = fnv_game::Game::new(
+                &game_data,
+                SimWorld::new(&forms, &refs, Default::default()),
+                Default::default(),
+            );
+            assert!(game.is_oblivion());
+
+            let mut strict_params = PathParams {
+                open_locked: true,
+                ..Default::default()
+            };
+            filter_player_portals(
+                &local_grid,
+                &nav,
+                &game,
+                &game.world,
+                here,
+                goal,
+                &mut strict_params,
+                true,
+            );
+            let map = discovered_map(discovered);
+            let marker = make_marker(flags);
+            if use_selector {
+                assert!(
+                    travel_approach(&local_grid, &nav, here, goal, &strict_params, &refs).is_some()
+                );
+                select_travel_landing(
+                    &local_grid,
+                    &nav,
+                    &game,
+                    &game.world,
+                    &refs,
+                    None,
+                    &map,
+                    std::slice::from_ref(&marker),
+                    world,
+                    here,
+                    goal,
+                    &strict_params,
+                    &[],
+                    Some(0.0),
+                )
+            } else {
+                if matches!(goal.space, Space::Interior(_)) {
+                    assert!(
+                        travel_approach(&local_grid, &nav, here, goal, &strict_params, &refs)
+                            .is_none()
+                    );
+                }
+                outdoor_frontier_for_unloaded_interior(
+                    &local_grid,
+                    &nav,
+                    &game,
+                    &game.world,
+                    &refs,
+                    None,
+                    &map,
+                    std::slice::from_ref(&marker),
+                    world,
+                    here,
+                    goal,
+                    &strict_params,
+                    &[],
+                    None,
+                )
+            }
+        };
+
+        // 1. Non-key-only XLOC (level = 40) with authored travel-enabled marker (flags = 3).
+        let authored = run_case(40, 3, false, interior_goal, false, false)
+            .expect("authored travel-enabled marker should be picked");
+        assert_eq!(authored.1, marker_id);
+        assert_eq!(authored.2, gate_outside);
+
+        // 2. Non-key-only XLOC (level = 40) with undiscovered non-travel marker (flags = 0).
+        assert!(run_case(40, 0, false, interior_goal, false, false).is_none());
+
+        // 3. Same flags = 0 marker AFTER explicit DataState discovery.
+        let discovered = run_case(40, 0, true, interior_goal, false, false)
+            .expect("explicitly discovered marker should be picked");
+        assert_eq!(discovered.1, marker_id);
+        assert_eq!(discovered.2, gate_outside);
+
+        // 4. Key-only XLOC (level = 255) refused even with flags = 3 and discovered.
+        assert!(run_case(255, 3, true, interior_goal, false, false).is_none());
+
+        // 5. Cross-world exterior goal (Space::World) must be rejected by the interior fallback.
+        assert!(run_case(40, 3, true, city_street, false, false).is_none());
+
+        // 6. Unlocked interior where strict travel_approach returns Some(..) and the direct
+        //    fallback WOULD succeed outdoors, while the interior goal is unreachable from
+        //    the door arrival (best_remaining = None): selector MUST refuse without fallback.
+        {
+            use fnv_world::pathgrid::{PathGrid, PathGridPoint};
+            let unreachable_interior_goal = Place {
+                space: Space::Interior(interior),
+                pos: [5000.0, 0.0, 0.0],
+            };
+            let mut case6_grid = PathGrids::assemble(
+                std::collections::BTreeMap::from([(
+                    interior,
+                    PathGrid {
+                        cell: interior,
+                        form_id: interior + 100,
+                        points: [100.0, 110.0, 5000.0, 5010.0]
+                            .map(|x| PathGridPoint {
+                                pos: [x, 0.0, 0.0],
+                                connection_count: 1,
+                                enabled: true,
+                                auto_generated: false,
+                            })
+                            .to_vec(),
+                        adjacency: vec![vec![1], vec![0], vec![3], vec![2]],
+                        inter_cell: vec![],
+                        ref_links: vec![],
+                    },
+                )]),
+                |_| Some(Space::Interior(interior)),
+            );
+            case6_grid.connect(
+                gate_outside,
+                city_street,
+                DoorEdge {
+                    door: gate_door,
+                    to_door: gate_door + 1000,
+                    arrival: city_street.pos,
+                    arrival_heading: 0.0,
+                    to: 0,
+                    door_at: Some(gate_outside.pos),
+                },
+            );
+            case6_grid.connect(
+                city_street,
+                interior_goal,
+                DoorEdge {
+                    door: shop_door,
+                    to_door: shop_door + 1000,
+                    arrival: interior_goal.pos,
+                    arrival_heading: 0.0,
+                    to: 0,
+                    door_at: Some(city_street.pos),
+                },
+            );
+
+            let mut forms = FormStore::default();
+            let mut db = base(
+                door_base,
+                Some("Door"),
+                BaseData::Door(Door {
+                    automatic: false,
+                    minimal_use: false,
+                }),
+            );
+            db.sig = *b"DOOR";
+            forms.sigs.insert(FormId(door_base), *b"DOOR");
+            forms.bases.insert(FormId(door_base), db);
+
+            let mut refs = RefTable::default();
+            refs.world_parents
+                .insert(FormId(city_world), FormId(world));
+            refs.refs
+                .insert(FormId(gate_door), placed(gate_door, door_base, parent_cell));
+            // Unlocked interior door (no XLOC).
+            refs.refs
+                .insert(FormId(shop_door), placed(shop_door, door_base, city_cell));
+            refs.refs
+                .insert(FormId(marker_id), placed(marker_id, door_base, city_cell));
+
+            let game_data = fnv_game::data::GameData::build(
+                &lo,
+                &schema,
+                fnv_script::FunctionTable::builtin().unwrap(),
+                &functions,
+                &refs,
+            );
+            let game = fnv_game::Game::new(
+                &game_data,
+                SimWorld::new(&forms, &refs, Default::default()),
+                Default::default(),
+            );
+            let mut strict_params = PathParams {
+                open_locked: true,
+                ..Default::default()
+            };
+            filter_player_portals(
+                &case6_grid,
+                &nav,
+                &game,
+                &game.world,
+                here,
+                unreachable_interior_goal,
+                &mut strict_params,
+                true,
+            );
+            let map = discovered_map(true);
+            let marker = make_marker(3);
+
+            assert!(travel_approach(
+                &case6_grid,
+                &nav,
+                here,
+                unreachable_interior_goal,
+                &strict_params,
+                &refs
+            )
+            .is_some());
+            assert!(super::choose_landing_with_game(
+                &case6_grid,
+                &nav,
+                &game.world,
+                Some(&game),
+                unreachable_interior_goal,
+                &strict_params,
+                Some(city_street),
+                100_000.0,
+                vec![(0.0, marker_id, city_street)],
+            )
+            .is_none());
+            assert!(outdoor_frontier_for_unloaded_interior(
+                &case6_grid,
+                &nav,
+                &game,
+                &game.world,
+                &refs,
+                None,
+                &map,
+                std::slice::from_ref(&marker),
+                world,
+                here,
+                unreachable_interior_goal,
+                &strict_params,
+                &[],
+                None,
+            )
+            .is_some());
+            assert!(select_travel_landing(
+                &case6_grid,
+                &nav,
+                &game,
+                &game.world,
+                &refs,
+                None,
+                &map,
+                std::slice::from_ref(&marker),
+                world,
+                here,
+                unreachable_interior_goal,
+                &strict_params,
+                &[],
+                None,
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn phase3a_v2_wait_quest_stage_matched_scopes_to_tes4_transitions() {
+        use super::wait_quest_stage_matched;
+
+        // 1. TES4 same-frame transition: not done on tick 0, then done without exact match.
+        let mut part = 0;
+        assert!(!wait_quest_stage_matched(true, false, false, &mut part));
+        assert_eq!(part, 1);
+        assert!(wait_quest_stage_matched(true, false, true, &mut part));
+
+        // 2. TES4 historical completion: already done on tick 0 -> stays false unless exact.
+        let mut hist = 0;
+        assert!(!wait_quest_stage_matched(true, false, true, &mut hist));
+        assert_eq!(hist, 2);
+        assert!(!wait_quest_stage_matched(true, false, true, &mut hist));
+        assert!(wait_quest_stage_matched(true, true, true, &mut hist));
+
+        // 3. TES4 skipped stage: never done and not exact -> stays false.
+        let mut skipped = 0;
+        assert!(!wait_quest_stage_matched(true, false, false, &mut skipped));
+        assert!(!wait_quest_stage_matched(true, false, false, &mut skipped));
+
+        // 4. Fallout compatibility: exact match only, never satisfied by stage_done_now alone.
+        let mut fnv = 0;
+        assert!(!wait_quest_stage_matched(false, false, false, &mut fnv));
+        assert!(!wait_quest_stage_matched(false, false, true, &mut fnv));
+        assert!(wait_quest_stage_matched(false, true, true, &mut fnv));
     }
 }
 

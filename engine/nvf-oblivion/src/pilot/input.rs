@@ -243,8 +243,10 @@ pub fn is_world_walk_step(action: &Action) -> bool {
 /// Decides whether an open modal `MessageMenu` is eligible for unattended pilot dismissal
 /// given `awaits_box` (whether an explicit downstream step awaits or closes a box).
 ///
-/// - Never auto-dismisses when `Dialogue`, `GuardArrest`/`Barter` overlay, or a non-message
-///   menu owns the screen.
+/// - Never auto-dismisses when a `GuardArrest`/`Barter` overlay owns the screen.
+/// - During `dialogue_open`, TES4 allows dismissing only a waiting single-OK notice
+///   during `Action::WaitTalk` (when `!awaits_box`) so mid-dialogue quest updates do not
+///   freeze speech playback.
 /// - Non-TES4 (Fallout/TTW) keeps the original `!awaits_box` reservation untouched.
 /// - TES4 Oblivion requires a waiting single actionable notice (`box_waiting && single_notice`):
 ///   - Never auto-dismisses any multi-choice prompt (`>= 2` visible buttons), regardless of
@@ -257,8 +259,15 @@ pub fn box_auto_dismissible(
     modal: ModalBoxState,
     awaits_box: bool,
 ) -> bool {
-    if !modal.message_open || modal.dialogue_open || modal.overlay_active {
+    if !modal.message_open || modal.overlay_active {
         return false;
+    }
+    if modal.dialogue_open {
+        return modal.is_oblivion
+            && modal.box_waiting
+            && modal.single_notice
+            && !awaits_box
+            && matches!(actions.first(), Some(Action::WaitTalk { .. }));
     }
     if !modal.is_oblivion {
         return !awaits_box;
@@ -2287,6 +2296,61 @@ mod tests {
         let mut sim = w.resource_mut::<SimState>();
         assert_eq!(sim.world.item_count(FormId::PLAYER_REF, token).unwrap(), 2);
         assert_eq!(sim.world.item_count(container_ref, token).unwrap(), 1);
+    }
+
+    #[test]
+    fn phase3a_v2_wait_talk_dismisses_only_unawaited_tes4_single_ok_notice() {
+        let wait_talk = [Action::WaitTalk {
+            max_frames: 60,
+            start: false,
+            label: None,
+        }];
+        let choose = [Action::Choose {
+            topic: None,
+            prompt: None,
+            index: Some(0),
+            max_frames: 60,
+            label: None,
+        }];
+        let end_talk = [Action::EndTalk {}];
+
+        let ok_dialogue = ModalBoxState {
+            message_open: true,
+            box_waiting: true,
+            single_notice: true,
+            dialogue_open: true,
+            overlay_active: false,
+            is_oblivion: true,
+            in_walk_phase: false,
+        };
+        assert!(box_auto_dismissible(&wait_talk, ok_dialogue, false));
+        assert!(!box_auto_dismissible(&wait_talk, ok_dialogue, true));
+        assert!(!box_auto_dismissible(&choose, ok_dialogue, false));
+        assert!(!box_auto_dismissible(&end_talk, ok_dialogue, false));
+        assert!(!box_auto_dismissible(
+            &wait_talk,
+            ModalBoxState {
+                single_notice: false,
+                ..ok_dialogue
+            },
+            false
+        ));
+        assert!(!box_auto_dismissible(
+            &wait_talk,
+            ModalBoxState {
+                overlay_active: true,
+                ..ok_dialogue
+            },
+            false
+        ));
+        assert!(!box_auto_dismissible(
+            &wait_talk,
+            ModalBoxState {
+                is_oblivion: false,
+                ..ok_dialogue
+            },
+            false
+        ));
     }
 }
 
