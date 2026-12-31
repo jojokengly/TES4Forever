@@ -144,6 +144,15 @@ fn same(a: &OptionSnapshot, b: &OptionSnapshot) -> bool {
         && (a.slider_frac - b.slider_frac).abs() < 0.00001
 }
 #[derive(Default)]
+enum OrigIni {
+    #[default]
+    None,
+    Missing,
+    Present(Vec<u8>),
+    ReadError,
+}
+
+#[derive(Default)]
 pub(super) struct Trial {
     before: Option<OptionSnapshot>,
     changed: Option<OptionSnapshot>,
@@ -151,11 +160,16 @@ pub(super) struct Trial {
     phase: u8,
     bindings_orig: Option<nvf_play::bindings::Bindings>,
     bindings_ini_path: Option<std::path::PathBuf>,
-    bindings_ini_bytes: Option<Option<Vec<u8>>>,
+    bindings_orig_ini: OrigIni,
+    bindings_target: Option<u32>,
+    bindings_activate_cursor:
+        Option<bevy::ecs::message::MessageCursor<nvf_play::activate::OblivionActivateEvent>>,
+    bindings_container_cursor:
+        Option<bevy::ecs::message::MessageCursor<nvf_play::OpenContainer>>,
+    bindings_before_grab_tap: bool,
     bindings_before_menu: bool,
     bindings_before_dialogue: bool,
     bindings_before_book: bool,
-    bindings_before_inv: Option<i32>,
 }
 pub(super) fn open(world: &mut World) {
     world.insert_resource(nvf_play::pause::Paused(true));
@@ -336,13 +350,43 @@ impl Trial {
         }
         match self.phase {
             0 => {
-                // Snapshot full in-memory Bindings and on-disk SettingsFile bytes before rebinding.
+                // Snapshot full in-memory Bindings and on-disk SettingsFile state before rebinding.
                 self.bindings_orig = Some(world.resource::<Bindings>().clone());
-                let ini_path = world
+                self.bindings_ini_path = world
                     .get_resource::<nvf_play::settings::SettingsFile>()
                     .and_then(|f| f.0.clone());
-                self.bindings_ini_bytes = ini_path.as_ref().map(|p| std::fs::read(p).ok());
-                self.bindings_ini_path = ini_path;
+                self.bindings_orig_ini = match self.bindings_ini_path.as_deref() {
+                    None => OrigIni::None,
+                    Some(path) => match std::fs::read(path) {
+                        Ok(bytes) => OrigIni::Present(bytes),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => OrigIni::Missing,
+                        Err(_) => OrigIni::ReadError,
+                    },
+                };
+
+                // Aim at a real world interactable when in gameplay so the production
+                // `PlaySet::Activation` consumer has a live target on the next frame.
+                if !world
+                    .get_resource::<nvf_play::pause::Paused>()
+                    .is_some_and(|p| p.0)
+                {
+                    receipts::aim_nearest_activatable(world, 0);
+                }
+                self.bindings_target = world
+                    .get_resource::<nvf_play::activate::Target>()
+                    .and_then(|t| t.0.as_ref())
+                    .map(|t| t.form_id);
+                // Snapshot message cursors & UI/grab baselines AFTER aiming and BEFORE injecting
+                // the rebound key so stale or pre-existing events are never credited.
+                self.bindings_activate_cursor = world
+                    .get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>()
+                    .map(Messages::get_cursor_current);
+                self.bindings_container_cursor = world
+                    .get_resource::<Messages<nvf_play::OpenContainer>>()
+                    .map(Messages::get_cursor_current);
+                self.bindings_before_grab_tap = world
+                    .get_resource::<nvf_play::grab::GrabState>()
+                    .is_some_and(|g| g.tap.is_some());
                 self.bindings_before_menu = world
                     .get_resource::<nvf_play::menu::ActiveMenu>()
                     .is_some_and(|m| m.0.is_some());
@@ -354,20 +398,6 @@ impl Trial {
                     .get_resource::<nvf_play::script::ScriptState>()
                     .and_then(|s| s.rt.as_ref())
                     .is_some_and(|rt| rt.game.open_book.is_some());
-                self.bindings_before_inv = world
-                    .get_resource::<nvf_play::sim::SimState>()
-                    .and_then(|s| s.world.peek(FormId::PLAYER_REF))
-                    .and_then(|p| p.inventory.as_ref())
-                    .map(|inv| inv.iter().map(|(_, n)| n).sum::<i32>());
-
-                // Aim at a real world interactable when in gameplay so the production
-                // `PlaySet::Activation` consumer has a live target on the next frame.
-                if !world
-                    .get_resource::<nvf_play::pause::Paused>()
-                    .is_some_and(|p| p.0)
-                {
-                    receipts::aim_nearest_activatable(world, 0);
-                }
 
                 let before_key = world.resource::<Bindings>().get(Control::Activate).key;
                 let alt_key = if before_key == Some(KeyCode::KeyG) {
@@ -382,17 +412,32 @@ impl Trial {
                 false
             }
             1 => {
-                // Observe ONLY real production `Control::Activate` consumer outputs — never
-                // validate the probe's own injected `ButtonInput::just_pressed`.
-                let event_fired = world
-                    .get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>()
-                    .is_some_and(|m| !m.is_empty())
-                    || world
-                        .get_resource::<Messages<nvf_play::OpenContainer>>()
-                        .is_some_and(|m| !m.is_empty());
-                let grab_tapped = world
-                    .get_resource::<nvf_play::grab::GrabState>()
-                    .is_some_and(|g| g.tap.is_some());
+                // Observe ONLY NEW production `Control::Activate` consumer outputs produced after
+                // Phase 0's cursor snapshot (matching `bindings_target` when one was aimed).
+                let target = self.bindings_target;
+                let activate_fired = self
+                    .bindings_activate_cursor
+                    .as_mut()
+                    .zip(world.get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>())
+                    .is_some_and(|(cur, msgs)| {
+                        cur.read(msgs)
+                            .any(|ev| target.is_none_or(|t| ev.reference == t))
+                    });
+                let container_fired = self
+                    .bindings_container_cursor
+                    .as_mut()
+                    .zip(world.get_resource::<Messages<nvf_play::OpenContainer>>())
+                    .is_some_and(|(cur, msgs)| {
+                        cur.read(msgs)
+                            .any(|ev| target.is_none_or(|t| ev.container == t))
+                    });
+                let grab_tapped = !self.bindings_before_grab_tap
+                    && world
+                        .get_resource::<nvf_play::grab::GrabState>()
+                        .and_then(|g| g.tap.as_ref())
+                        .is_some_and(|tap| {
+                            target.is_none_or(|t| tap.target.as_ref().is_some_and(|x| x.form_id == t))
+                        });
                 let menu_opened = !self.bindings_before_menu
                     && world
                         .get_resource::<nvf_play::menu::ActiveMenu>()
@@ -407,22 +452,12 @@ impl Trial {
                         .get_resource::<nvf_play::script::ScriptState>()
                         .and_then(|s| s.rt.as_ref())
                         .is_some_and(|rt| rt.game.open_book.is_some());
-                let inv_changed = self
-                    .bindings_before_inv
-                    .zip(
-                        world
-                            .get_resource::<nvf_play::sim::SimState>()
-                            .and_then(|s| s.world.peek(FormId::PLAYER_REF))
-                            .and_then(|p| p.inventory.as_ref())
-                            .map(|inv| inv.iter().map(|(_, n)| n).sum::<i32>()),
-                    )
-                    .is_some_and(|(before, now)| now != before);
-                let activated = event_fired
+                let activated = activate_fired
+                    || container_fired
                     || grab_tapped
                     || menu_opened
                     || dialogue_opened
-                    || book_opened
-                    || inv_changed;
+                    || book_opened;
                 out.insert("activated".into(), json!(activated));
                 self.phase = 2;
                 false
@@ -438,25 +473,31 @@ impl Trial {
                     && (cur.mouse_sensitivity - d.mouse_sensitivity).abs() < 1e-4
                     && cur.invert_y == d.invert_y
                     && cur.always_run_by_default == d.always_run_by_default;
-                let disk_ok = match self.bindings_ini_path.as_deref() {
-                    Some(path) => std::fs::read_to_string(path)
-                        .is_ok_and(|text| text.contains("Activate=E")),
-                    None => true,
-                };
-                out.insert("defaults".into(), json!(mem_ok && disk_ok));
+                let disk_ok = self.bindings_ini_path.as_deref().is_some_and(|path| {
+                    std::fs::read_to_string(path).is_ok_and(|text| {
+                        fnv_install::ini_get(&text, "Controls", "Activate").as_deref() == Some("E")
+                    })
+                });
 
-                // Restore any pre-existing user INI bytes & non-default bindings cleanly so
-                // the probe never leaves the on-disk INI modified from its pre-step state.
-                if let (Some(path), Some(Some(bytes))) =
-                    (self.bindings_ini_path.take(), self.bindings_ini_bytes.take())
-                {
-                    let _ = std::fs::write(&path, bytes);
-                }
+                // Restore any pre-existing user INI bytes (or remove a newly created file) and
+                // verify restoration succeeded; never silently ignore I/O errors.
+                let orig_ini = std::mem::replace(&mut self.bindings_orig_ini, OrigIni::None);
+                let restore_disk_ok = match (self.bindings_ini_path.take(), orig_ini) {
+                    (Some(path), OrigIni::Present(bytes)) => std::fs::write(&path, bytes).is_ok(),
+                    (Some(path), OrigIni::Missing) => match std::fs::remove_file(&path) {
+                        Ok(()) => true,
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
+                        Err(_) => false,
+                    },
+                    (Some(_), OrigIni::ReadError) => false,
+                    _ => true,
+                };
+                // Unconditionally restore the complete pre-step Bindings snapshot (including
+                // custom non-Activate bindings such as Jump or sensitivity).
                 if let Some(orig) = self.bindings_orig.take() {
-                    if orig.get(Control::Activate) != d.get(Control::Activate) {
-                        *world.resource_mut::<Bindings>() = orig;
-                    }
+                    *world.resource_mut::<Bindings>() = orig;
                 }
+                out.insert("defaults".into(), json!(mem_ok && disk_ok && restore_disk_ok));
                 true
             }
         }
@@ -617,17 +658,29 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     assert_eq!(fields.get("confirmation"), Some(&json!(false)));
     assert_eq!(fields.get("restored"), Some(&json!(true)));
 
-    // bindings negative control: pressing the rebound key on ButtonInput WITHOUT any real
-    // production Activate consumer outcome must yield activated=false, and restore both
-    // in-memory Bindings and on-disk SettingsFile INI cleanly.
+    // bindings negative control: stale pre-existing OblivionActivateEvent + pressing the
+    // rebound key on ButtonInput WITHOUT any new production Activate consumer outcome must
+    // yield activated=false, and restore BOTH custom Jump=KeyB in memory and original INI on disk.
     let ini_dir = std::env::temp_dir().join(format!("tes4_bindings_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&ini_dir);
     std::fs::create_dir_all(&ini_dir).unwrap();
     let ini_path = ini_dir.join("NVForever.ini");
-    let orig_ini = "[Controls]\nActivate=E\n";
+    let orig_ini = "[Controls]\nActivate=E\nJump=B\n";
     std::fs::write(&ini_path, orig_ini).unwrap();
     world.insert_resource(nvf_play::settings::SettingsFile(Some(ini_path.clone())));
     world.init_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>();
+    let _ = world
+        .resource_mut::<nvf_play::bindings::Bindings>()
+        .rebind(nvf_play::bindings::Control::Jump, nvf_play::bindings::Input::Key(KeyCode::KeyB));
+    // Write a stale event BEFORE Phase 0 — Phase 1 must NOT credit it!
+    world
+        .resource_mut::<Messages<nvf_play::activate::OblivionActivateEvent>>()
+        .write(nvf_play::activate::OblivionActivateEvent {
+            reference: 0x00FE_0199,
+            base: 0x00FE_019A,
+            kind: nvf_play::activate::OblivionActivateKind::Bed,
+            name: "Stale Bed".into(),
+        });
 
     let mut b_neg = Trial::default();
     let mut b_neg_fields = Map::new();
@@ -637,7 +690,6 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
         .get(nvf_play::bindings::Control::Activate)
         .key
         .expect("rebound key");
-    // Even with the rebound key pressed in ButtonInput, no production Activate consumer fired!
     world.resource_mut::<ButtonInput<KeyCode>>().press(rebound_key);
     assert!(!b_neg.drive(&mut world, "bindings", 2, &mut b_neg_fields));
     assert!(b_neg.drive(&mut world, "bindings", 3, &mut b_neg_fields));
@@ -650,16 +702,24 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
             .get(nvf_play::bindings::Control::Activate)
             .key,
         Some(KeyCode::KeyE),
-        "in-memory Activate binding must be restored to default E"
+        "in-memory Activate binding must be restored to E"
+    );
+    assert_eq!(
+        world
+            .resource::<nvf_play::bindings::Bindings>()
+            .get(nvf_play::bindings::Control::Jump)
+            .key,
+        Some(KeyCode::KeyB),
+        "custom non-Activate Jump binding must be preserved even when Activate was already default"
     );
     assert_eq!(
         std::fs::read_to_string(&ini_path).unwrap(),
         orig_ini,
-        "pre-existing on-disk INI must be restored without leaving rebound key behind"
+        "pre-existing on-disk INI must be restored byte-for-byte"
     );
 
-    // bindings positive control: when a real production OblivionActivateEvent fires on phase 1
-    // and no prior INI existed, defaults are persisted to disk and memory matches defaults.
+    // bindings positive control: new OblivionActivateEvent after Phase 0 with fresh temp INI
+    // verifies activated=true, defaults=true (parsed via ini_get), and cleans up created file.
     let fresh_ini = ini_dir.join("NVForever_fresh.ini");
     world.insert_resource(nvf_play::settings::SettingsFile(Some(fresh_ini.clone())));
     let mut b_pos = Trial::default();
@@ -678,11 +738,6 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     assert_eq!(b_pos_fields.get("rebound"), Some(&json!(true)));
     assert_eq!(b_pos_fields.get("activated"), Some(&json!(true)));
     assert_eq!(b_pos_fields.get("defaults"), Some(&json!(true)));
-    assert!(
-        std::fs::read_to_string(&fresh_ini)
-            .unwrap()
-            .contains("Activate=E"),
-        "on-disk INI must reflect restored default Activate=E after restore_rows"
-    );
+    assert!(!fresh_ini.exists(), "missing pre-existing INI must be cleaned up after verification");
     let _ = std::fs::remove_dir_all(&ini_dir);
 }

@@ -14,7 +14,6 @@ struct Materials {
     scene: Box<SceneReader>,
     pending: Box<dyn Fn(&World) -> usize + Send + Sync>,
     water: fn(&mut World) -> usize,
-    water_rect: fn(&mut World) -> Option<[u32; 4]>,
     trees: fn(&mut World) -> usize,
     grass: fn(&mut World) -> usize,
 }
@@ -23,74 +22,6 @@ pub(super) fn terrain_pending(world: &World) -> usize {
     world
         .get_resource::<Materials>()
         .map_or(0, |m| (m.pending)(world))
-}
-
-/// Projects all visible `WaterMaterial` mesh AABBs through the active 3D camera into
-/// physical viewport pixel coordinates `[min_x, min_y, max_x, max_y]`, returning `None`
-/// when no rendered water mesh projects onto the viewport.
-pub(super) fn water_viewport_rect(world: &mut World) -> Option<[u32; 4]> {
-    let f = world.get_resource::<Materials>()?.water_rect;
-    f(world)
-}
-
-fn projected_water_rect<W: Material>(world: &mut World) -> Option<[u32; 4]> {
-    let (cam, cam_gt, log_sz, phys_sz) = {
-        let mut cams = world.query::<(&Camera, &GlobalTransform)>();
-        cams.iter(world).find_map(|(c, gt)| {
-            if !c.is_active {
-                return None;
-            }
-            let log = c.logical_viewport_size()?;
-            let phys = c.physical_viewport_size()?;
-            if log.x <= 0.0 || log.y <= 0.0 || phys.x == 0 || phys.y == 0 {
-                return None;
-            }
-            Some((c.clone(), *gt, log, phys))
-        })?
-    };
-    let sx = phys_sz.x as f32 / log_sz.x;
-    let sy = phys_sz.y as f32 / log_sz.y;
-    let (mut min_x, mut min_y) = (f32::INFINITY, f32::INFINITY);
-    let (mut max_x, mut max_y) = (f32::NEG_INFINITY, f32::NEG_INFINITY);
-    let mut any = false;
-    let mut q = world.query_filtered::<(
-        &ViewVisibility,
-        &GlobalTransform,
-        &bevy::camera::primitives::Aabb,
-    ), (With<Mesh3d>, With<MeshMaterial3d<W>>)>();
-    for (vis, gt, aabb) in q.iter(world) {
-        if !vis.get() {
-            continue;
-        }
-        let c = Vec3::from(aabb.center);
-        let h = Vec3::from(aabb.half_extents);
-        for dx in [-1.0_f32, 1.0] {
-            for dy in [-1.0_f32, 1.0] {
-                for dz in [-1.0_f32, 1.0] {
-                    let world_pt = gt.transform_point(c + Vec3::new(h.x * dx, h.y * dy, h.z * dz));
-                    if let Ok(vp) = cam.world_to_viewport(&cam_gt, world_pt) {
-                        let px = (vp.x * sx).clamp(0.0, phys_sz.x as f32);
-                        let py = (vp.y * sy).clamp(0.0, phys_sz.y as f32);
-                        min_x = min_x.min(px);
-                        min_y = min_y.min(py);
-                        max_x = max_x.max(px);
-                        max_y = max_y.max(py);
-                        any = true;
-                    }
-                }
-            }
-        }
-    }
-    if !any {
-        return None;
-    }
-    let (x0, y0, x1, y1) = (
-        min_x.floor() as u32,
-        min_y.floor() as u32,
-        max_x.ceil() as u32,
-        max_y.ceil() as u32,
-    );
-    (x0 < x1 && y0 < y1).then_some([x0, y0, x1, y1])
 }
 
 fn seen<M: Material>(world: &mut World) -> usize {
@@ -161,7 +92,6 @@ pub fn install_materials<
                 }),
                 pending: Box::new(move |world| world.get_resource::<L>().map_or(0, |l| lod(l).1)),
                 water: seen::<W>,
-                water_rect: projected_water_rect::<W>,
                 trees: seen::<T>,
                 grass: |w| seen::<G>(w) + seen::<I>(w),
             });
@@ -1494,7 +1424,6 @@ mod tests {
                         step_id,
                         file_name: "synth.png".into(),
                         sha256: "00".into(),
-                        wet_pixels: None,
                     });
                     // Complete AwaitScreenshot so step_probe_world advances cursor -> next Prepare.
                     app.update();
