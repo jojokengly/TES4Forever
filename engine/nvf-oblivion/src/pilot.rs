@@ -767,6 +767,91 @@ impl PlannerGapRecovery {
     }
 }
 
+/// Compute a bounded sub-step toward `goal` along the straight segment in the same space
+/// without stepping past or inside `stance_buf` from `goal`.
+pub fn local_mesh_gap_step_target(
+    from: Place,
+    goal: Place,
+    stance_buf: f32,
+    max_step: f32,
+    max_leg_dist: f32,
+    max_dz: f32,
+) -> Option<Place> {
+    if from.space != goal.space
+        || !from.pos.iter().all(|v| v.is_finite())
+        || !goal.pos.iter().all(|v| v.is_finite())
+        || !stance_buf.is_finite()
+        || stance_buf < 0.0
+        || !max_step.is_finite()
+        || max_step <= 16.0
+        || !max_leg_dist.is_finite()
+        || max_leg_dist < max_step
+        || !max_dz.is_finite()
+        || max_dz < 0.0
+    {
+        return None;
+    }
+    let dx = goal.pos[0] - from.pos[0];
+    let dy = goal.pos[1] - from.pos[1];
+    let dz = goal.pos[2] - from.pos[2];
+    let hdist = dx.hypot(dy);
+    if !hdist.is_finite()
+        || !dz.is_finite()
+        || hdist <= 16.0
+        || hdist > max_leg_dist
+        || dz.abs() > max_dz
+    {
+        return None;
+    }
+    const STANCE_EPS: f32 = 1.0;
+    let usable_h = (hdist - stance_buf - STANCE_EPS).max(0.0);
+    if usable_h <= 16.0 {
+        return None;
+    }
+    let mut step_h = usable_h.min(max_step * 0.92);
+    let mut t = (step_h / hdist).clamp(0.0, 1.0);
+    let step_3d = (dx * t).hypot(dy * t).hypot(dz * t);
+    if step_3d > max_step - 2.0 {
+        t *= (max_step - 2.0) / step_3d;
+        step_h = hdist * t;
+    }
+    if step_h <= 16.0 {
+        return None;
+    }
+    let pos = [
+        from.pos[0] + dx * t,
+        from.pos[1] + dy * t,
+        from.pos[2] + dz * t,
+    ];
+    if !pos.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let rem_h = (goal.pos[0] - pos[0]).hypot(goal.pos[1] - pos[1]);
+    if !rem_h.is_finite() || rem_h <= stance_buf {
+        return None;
+    }
+    Some(Place {
+        space: from.space,
+        pos,
+    })
+}
+
+pub const OPENING_HOURS_WAIT_DEADLINE_SECS: f64 = 180.0;
+
+/// Returns `true` only while an owned opening-hours `WaitMenu` wait is within
+/// `OPENING_HOURS_WAIT_DEADLINE_SECS` of its finite start timestamp.
+pub fn opening_hours_wait_within_deadline(
+    opening_wait: Option<(u32, f64)>,
+    now: f64,
+) -> bool {
+    opening_wait.is_some_and(|(_, started)| {
+        now.is_finite()
+            && started.is_finite()
+            && now >= started
+            && now - started <= OPENING_HOURS_WAIT_DEADLINE_SECS
+    })
+}
+
 /// Bounded BFS (max depth 4 spaces) from an interior space to the nearest reachable
 /// exterior (`Space::World(_)`) exit arrival, respecting refused, disabled, and locked doors.
 pub fn nearest_exterior_exit_goal(
@@ -8538,6 +8623,111 @@ mod t141s_tests {
         assert_eq!(rec.physical_credits(), 0);
         assert_eq!(rec.intervention_attempts(), 0);
         assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(1));
+    }
+
+    #[test]
+    fn phase3a_v4_local_mesh_gap_step_target_substeps_within_budget_and_stance() {
+        use super::local_mesh_gap_step_target;
+
+        let world = Space::World(1);
+
+        // (a) 205.84 u horizontal gap with dz = 56.8 stops before stance_buf and stays within budgets.
+        let from = Place {
+            space: world,
+            pos: [0.0, 0.0, 0.0],
+        };
+        let goal_a = Place {
+            space: world,
+            pos: [205.84, 0.0, 56.8],
+        };
+        let step_a = local_mesh_gap_step_target(from, goal_a, 64.0, 200.0, 600.0, 96.0)
+            .expect("205.84 u gap should produce a bounded sub-step");
+        let dist_3d_a = (step_a.pos[0] - from.pos[0])
+            .hypot(step_a.pos[1] - from.pos[1])
+            .hypot(step_a.pos[2] - from.pos[2]);
+        let rem_h_a = (goal_a.pos[0] - step_a.pos[0]).hypot(goal_a.pos[1] - step_a.pos[1]);
+        assert!(dist_3d_a <= 200.0, "dist_3d_a={dist_3d_a}");
+        assert!(rem_h_a > 64.0, "rem_h_a={rem_h_a}");
+        assert!((step_a.pos[2] - from.pos[2]).abs() <= 96.0);
+        assert_eq!(step_a.space, world);
+
+        // (b) 500 u gap produces a bounded sub-step strictly within (16, 200].
+        let goal_b = Place {
+            space: world,
+            pos: [500.0, 0.0, 0.0],
+        };
+        let step_b = local_mesh_gap_step_target(from, goal_b, 64.0, 200.0, 600.0, 96.0)
+            .expect("500 u gap should produce a sub-step");
+        let dist_3d_b = (step_b.pos[0] - from.pos[0])
+            .hypot(step_b.pos[1] - from.pos[1])
+            .hypot(step_b.pos[2] - from.pos[2]);
+        assert!(dist_3d_b > 16.0 && dist_3d_b <= 200.0, "dist_3d_b={dist_3d_b}");
+
+        // (c) 650 u gap (> max_leg_dist) returns None.
+        let goal_c = Place {
+            space: world,
+            pos: [650.0, 0.0, 0.0],
+        };
+        assert_eq!(
+            local_mesh_gap_step_target(from, goal_c, 64.0, 200.0, 600.0, 96.0),
+            None
+        );
+
+        // (d) Cross-space returns None.
+        let from_int = Place {
+            space: Space::Interior(1),
+            pos: [0.0, 0.0, 0.0],
+        };
+        let goal_int = Place {
+            space: Space::Interior(2),
+            pos: [150.0, 0.0, 0.0],
+        };
+        assert_eq!(
+            local_mesh_gap_step_target(from_int, goal_int, 64.0, 200.0, 600.0, 96.0),
+            None
+        );
+
+        // (e) Stacked floor (dz = 120.0 > max_dz = 96.0) returns None.
+        let goal_e = Place {
+            space: world,
+            pos: [150.0, 0.0, 120.0],
+        };
+        assert_eq!(
+            local_mesh_gap_step_target(from, goal_e, 64.0, 200.0, 600.0, 96.0),
+            None
+        );
+
+        // (f) Already near stance (hdist = 75.0, stance_buf = 64.0, usable_h = 10.0 <= 16.0) returns None.
+        let goal_f = Place {
+            space: world,
+            pos: [75.0, 0.0, 0.0],
+        };
+        assert_eq!(
+            local_mesh_gap_step_target(from, goal_f, 64.0, 200.0, 600.0, 96.0),
+            None
+        );
+
+        // (g) Flat 200.0 u gap with stance_buf = 108.0 strictly clears 108.0 after rounding.
+        let goal_g = Place {
+            space: world,
+            pos: [200.0, 0.0, 0.0],
+        };
+        let step_g = local_mesh_gap_step_target(from, goal_g, 108.0, 200.0, 600.0, 96.0)
+            .expect("200.0 u gap with stance_buf=108.0 should produce a sub-step");
+        let rem_h_g = (goal_g.pos[0] - step_g.pos[0]).hypot(goal_g.pos[1] - step_g.pos[1]);
+        assert!(rem_h_g > 108.0, "rem_h_g={rem_h_g}");
+    }
+
+    #[test]
+    fn phase3a_v4_opening_hours_wait_deadline_bounds_stall_exemption() {
+        use super::opening_hours_wait_within_deadline;
+
+        assert!(!opening_hours_wait_within_deadline(None, 100.0));
+        assert!(opening_hours_wait_within_deadline(Some((8, 10.0)), 100.0));
+        assert!(opening_hours_wait_within_deadline(Some((8, 10.0)), 190.0));
+        assert!(!opening_hours_wait_within_deadline(Some((8, 10.0)), 190.1));
+        assert!(!opening_hours_wait_within_deadline(Some((8, 10.0)), f64::NAN));
+        assert!(!opening_hours_wait_within_deadline(Some((8, f64::NAN)), 100.0));
     }
 }
 

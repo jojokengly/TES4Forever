@@ -685,7 +685,11 @@ pub fn door_prefix(
 // A single player request, never shared with other walkers. Only Pending
 // retains the cursor. Completed paths are always checked by the live caller.
 #[derive(Default)]
-pub struct DoorSearch(Option<Box<DoorRequest>>);
+pub struct DoorSearch {
+    req: Option<Box<DoorRequest>>,
+    churn_target: Option<(Space, FormId, [u32; 3])>,
+    churn_resets: u16,
+}
 
 #[derive(PartialEq)]
 struct DoorKey {
@@ -729,11 +733,15 @@ struct DoorRequest {
 
 impl DoorSearch {
     pub fn reset(&mut self) {
-        self.0 = None;
+        self.req = None;
+        self.churn_target = None;
+        self.churn_resets = 0;
     }
 
     pub fn cancel(&mut self, travel: &mut ExteriorTravel) {
-        if self.0.take().is_some() {
+        let had_req = self.req.is_some();
+        self.reset();
+        if had_req {
             travel.clear();
         }
     }
@@ -742,21 +750,21 @@ impl DoorSearch {
         &mut self,
         f: impl FnOnce() -> Result<RouteProgress, RouteFailure>,
     ) -> Result<RouteProgress, RouteFailure> {
-        let Some(req) = self.0.as_mut() else {
+        let Some(req) = self.req.as_mut() else {
             return f();
         };
         crate::navmesh::door_frame(|| crate::navmesh::bridge::with_bakes(&mut req.bakes, f))
     }
 
     pub fn retry_pending(&mut self, original: RouteFailure) {
-        if let Some(req) = &mut self.0 {
+        if let Some(req) = &mut self.req {
             req.retry = Some(original);
         }
     }
 
     #[cfg(test)]
     pub(crate) fn cursor(&self) -> Option<(usize, usize, usize, u16)> {
-        self.0
+        self.req
             .as_ref()
             .map(|r| (r.faces.turn, r.faces.next, r.faces.attempts, r.frames))
     }
@@ -824,20 +832,34 @@ impl DoorSearch {
             open: open.to_vec(),
             owner: grid.subspace_at(from),
         };
-        if self.0.as_ref().is_none_or(|r| r.key != key) {
-            if self.0.is_some() {
+        let target_id = (from.space, id, goal.pos.map(f32::to_bits));
+        let same_target = self.churn_target == Some(target_id);
+        if !same_target {
+            self.churn_target = Some(target_id);
+            self.churn_resets = 0;
+        }
+        if self.req.as_ref().is_none_or(|r| r.key != key) {
+            if self.req.is_some() {
                 travel.clear();
+                if same_target {
+                    self.churn_resets = self.churn_resets.saturating_add(1);
+                }
             }
-            self.0 = Some(Box::new(DoorRequest {
+            let phase = if self.churn_resets >= 12 {
+                Phase::Exterior
+            } else {
+                Phase::Faces
+            };
+            self.req = Some(Box::new(DoorRequest {
                 key,
                 faces: Faces::default(),
                 bakes: default(),
                 retry: None,
-                phase: Phase::Faces,
+                phase,
                 frames: 0,
             }));
         }
-        let req = self.0.as_mut().expect("initialized door request");
+        let req = self.req.as_mut().expect("initialized door request");
         req.frames = req.frames.saturating_add(1);
         if req.frames > 1800 {
             return (
@@ -1055,5 +1077,201 @@ mod tests {
             );
         }
         assert_eq!(fallback_calls, 5);
+    }
+
+    #[test]
+    fn phase3a_v4_near_door_key_churn_promotes_to_exterior_instead_of_footprint_loop() {
+        let mut phys = PhysState::default();
+        phys.world = nvf_play::phys::deferred::DeferredWorld::new(
+            fnv_phys::PhysWorld::new(Default::default()),
+        );
+        phys.reset(Loaded::Exterior);
+        let world = 9200_u32;
+        phys.worldspace = world;
+        phys.cells.insert(PhysCell::Exterior(0, 0), default());
+        let space = Space::World(world);
+        let from = Place {
+            space,
+            pos: [330., 1660., 1.],
+        };
+        let goal = Place {
+            space,
+            pos: [2280., 1660., 90.],
+        };
+        let landing = [2200., 1660., 1.];
+        let id = FormId(world + 2);
+        phys.world
+            .add_static_box(world + 1, [1800., 1800., -10.], [1800., 1800., 10.]);
+        phys.world
+            .add_static_box(id.0, [2280., 1660., 100.], [6., 100., 100.]);
+        let mut c = phys.world.add_character(0, default(), from.pos);
+        c.grounded = true;
+        phys.player = Some(c);
+        phys.world.update_queries();
+
+        assert!(phys.ready_at(from.pos) && phys.ready_at(goal.pos) && phys.ready_at(landing));
+        assert!(separation(from, goal) <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE);
+
+        let mut state = DoorSearch::default();
+        let mut travel = ExteriorTravel::default();
+        let mut queue = PlannedPortalQueue::default();
+        let grid = PathGrids::default();
+        let nav = NavGraph::default();
+        let params = PathParams::default();
+        let index = fnv_world::WorldIndex::default();
+        let mut fallback_calls = 0usize;
+        let mut tick = |state: &mut DoorSearch,
+                        travel: &mut ExteriorTravel,
+                        phys: &mut PhysState,
+                        target: Place,
+                        eye_x: f32,
+                        fallback_calls: &mut usize| {
+            state.advance(
+                travel,
+                &mut queue,
+                &index,
+                &grid,
+                &nav,
+                phys,
+                &params,
+                from,
+                target,
+                target,
+                id,
+                landing,
+                [eye_x, from.pos[1], 113.],
+                None,
+                &[],
+                |_, _, _| {
+                    *fallback_calls += 1;
+                    Err(RouteFailure::Pending("LAND corridor"))
+                },
+            )
+        };
+
+        // 1. Calls 1..=12 (0..=11 same-target invalidations) stay in Phase::Faces.
+        for i in 0..12 {
+            let (result, local) = tick(
+                &mut state,
+                &mut travel,
+                &mut phys,
+                goal,
+                from.pos[0] + i as f32 * 0.05,
+                &mut fallback_calls,
+            );
+            assert!(local, "call {} must remain local: {result:?}", i + 1);
+            assert!(
+                matches!(result, Err(RouteFailure::Pending("door footprint"))),
+                "call {}: expected Pending(\"door footprint\"), got {result:?}",
+                i + 1
+            );
+            assert_eq!(fallback_calls, 0, "call {} invoked fallback early", i + 1);
+        }
+
+        // 2. Call 13 (12th same-target invalidation -> churn_resets == 12) promotes to Exterior.
+        let (result, local) = tick(
+            &mut state,
+            &mut travel,
+            &mut phys,
+            goal,
+            from.pos[0] + 12.0 * 0.05,
+            &mut fallback_calls,
+        );
+        assert!(!local, "call 13 must promote to exterior: {result:?}");
+        assert_eq!(fallback_calls, 1, "call 13 must invoke fallback once");
+
+        // 3. Switching to a different target resets churn_resets to 0 without incrementing it.
+        let goal2 = Place {
+            space,
+            pos: [2280., 1660., 93.],
+        };
+        assert!(phys.ready_at(goal2.pos));
+        assert!(separation(from, goal2) <= crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE);
+        fallback_calls = 0;
+        for i in 0..12 {
+            let (result, local) = tick(
+                &mut state,
+                &mut travel,
+                &mut phys,
+                goal2,
+                from.pos[0] + (100 + i) as f32 * 0.05,
+                &mut fallback_calls,
+            );
+            assert!(
+                local,
+                "switched target call {} must remain local: {result:?}",
+                i + 1
+            );
+            assert!(
+                matches!(result, Err(RouteFailure::Pending("door footprint"))),
+                "switched target call {}: expected Pending(\"door footprint\"), got {result:?}",
+                i + 1
+            );
+            assert_eq!(
+                fallback_calls, 0,
+                "switched target call {} invoked fallback early",
+                i + 1
+            );
+        }
+        let (result, local) = tick(
+            &mut state,
+            &mut travel,
+            &mut phys,
+            goal2,
+            from.pos[0] + 112.0 * 0.05,
+            &mut fallback_calls,
+        );
+        assert!(
+            !local,
+            "switched target call 13 must promote to exterior: {result:?}"
+        );
+        assert_eq!(fallback_calls, 1);
+
+        // 4a. reset() restores fresh churn_resets == 0.
+        state.reset();
+        fallback_calls = 0;
+        let (result, local) = tick(
+            &mut state,
+            &mut travel,
+            &mut phys,
+            goal2,
+            from.pos[0] + 20.0,
+            &mut fallback_calls,
+        );
+        assert!(local, "post-reset call 1 must remain local: {result:?}");
+        assert!(matches!(
+            result,
+            Err(RouteFailure::Pending("door footprint"))
+        ));
+        assert_eq!(fallback_calls, 0);
+
+        // 4b. cancel() restores fresh churn_resets == 0 after promoting again.
+        for i in 1..13 {
+            let _ = tick(
+                &mut state,
+                &mut travel,
+                &mut phys,
+                goal2,
+                from.pos[0] + (200 + i) as f32 * 0.05,
+                &mut fallback_calls,
+            );
+        }
+        assert_eq!(fallback_calls, 1);
+        state.cancel(&mut travel);
+        fallback_calls = 0;
+        let (result, local) = tick(
+            &mut state,
+            &mut travel,
+            &mut phys,
+            goal2,
+            from.pos[0] + 30.0,
+            &mut fallback_calls,
+        );
+        assert!(local, "post-cancel call 1 must remain local: {result:?}");
+        assert!(matches!(
+            result,
+            Err(RouteFailure::Pending("door footprint"))
+        ));
+        assert_eq!(fallback_calls, 0);
     }
 }

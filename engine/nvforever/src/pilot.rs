@@ -928,8 +928,8 @@ struct Walk {
     logical_leg: usize,
     /// Outdoor locked doors already waited on for opening hours during this walk.
     opening_wait_doors: Vec<u32>,
-    /// Active opening-hours wait duration driven through the real WaitMenu.
-    opening_wait_hours: Option<u32>,
+    /// Active opening-hours wait `(hours, started_at)` driven through the real WaitMenu.
+    opening_wait: Option<(u32, f64)>,
     /// Temporary exterior-exit goal and original `SearchLimited` error when a cross-space interior route hits `SearchLimited`.
     exit_to_world: Option<(Place, String)>,
     /// Whether this walk has already attempted an exterior-exit redirect.
@@ -2895,28 +2895,42 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
     if tes4 && w.contact.entered {
         return Walked::There;
     }
-    if let Some(hours) = w.opening_wait_hours {
+    if let Some((hours, started_at)) = w.opening_wait {
         (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
-        if h.in_menu && !h.wait_menu.is_open() && p.waiting.is_none() {
+        if !nvf_oblivion::pilot::opening_hours_wait_within_deadline(w.opening_wait, p.now) {
+            if h.wait_menu.is_open() {
+                h.wait_input.write(nvf_play::wait::WaitInput(nvf_play::wait::model::Command::Cancel));
+            }
+            p.waiting = None;
+            w.opening_wait = None;
+            w.seen = (p.now, feet);
+            info!(
+                "pilot: step {}: opening-hours wait ({hours} h) hit {:.0} s deadline; resuming normal lock handling",
+                p.i,
+                p.now - started_at
+            );
+        } else if h.in_menu && !h.wait_menu.is_open() && p.waiting.is_none() {
+            w.seen = (p.now, feet);
             return Walked::Going;
-        }
-        match wait_hours_chunk(p, h, hours) {
-            None => {
-                w.seen = (p.now, feet);
-                return Walked::Going;
-            }
-            Some(true) => {
-                info!("pilot: step {}: waited {hours} h for opening hours; rechecking locked door", p.i);
-                w.opening_wait_hours = None;
-                w.door_since = None;
-                w.follower = None;
-                w.seen = (p.now, feet);
-                return Walked::Going;
-            }
-            Some(false) => {
-                info!("pilot: step {}: wait menu refused opening-hours wait ({hours} h)", p.i);
-                w.opening_wait_hours = None;
-                w.seen = (p.now, feet);
+        } else {
+            match wait_hours_chunk(p, h, hours) {
+                None => {
+                    w.seen = (p.now, feet);
+                    return Walked::Going;
+                }
+                Some(true) => {
+                    info!("pilot: step {}: waited {hours} h for opening hours; rechecking locked door", p.i);
+                    w.opening_wait = None;
+                    w.door_since = None;
+                    w.follower = None;
+                    w.seen = (p.now, feet);
+                    return Walked::Going;
+                }
+                Some(false) => {
+                    info!("pilot: step {}: wait menu refused opening-hours wait ({hours} h)", p.i);
+                    w.opening_wait = None;
+                    w.seen = (p.now, feet);
+                }
             }
         }
     }
@@ -3620,11 +3634,16 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 {
                     let gap_hdist = hdist(here.pos, route_goal.pos);
                     let gap_dz = (route_goal.pos[2] - here.pos[2]).abs();
-                    let gap_3d = gap_hdist.hypot(gap_dz);
-                    if gap_hdist > 16.0
-                        && gap_3d <= p.supervisor.config().short_recovery_max_step
-                        && gap_dz <= p.supervisor.config().max_layer_delta_z
-                    {
+                    let stance_buf = w.radius.max(NEAR_TARGET) + 8.0;
+                    let cfg = *p.supervisor.config();
+                    if let Some(gap_dest) = nvf_oblivion::pilot::local_mesh_gap_step_target(
+                        here,
+                        route_goal,
+                        stance_buf,
+                        cfg.short_recovery_max_step,
+                        cfg.short_recovery_max_leg_dist,
+                        cfg.max_layer_delta_z,
+                    ) {
                         w.gap_recovery.sync_gap(w.logical_leg, route_goal.pos);
                         match w.gap_recovery.begin_or_decide(gap_playable) {
                             nvf_oblivion::pilot::PlannerGapDecision::Paused => {
@@ -3643,28 +3662,11 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                                 let cur_leg = w.logical_leg;
                                 p.supervisor.sync_leg(p.i, cur_leg);
                                 let cur_rev = geom_revision(h.phys);
-                                let max_dz = p.supervisor.config().max_layer_delta_z;
+                                let max_dz = cfg.max_layer_delta_z;
                                 let op = p.ops.get(p.i).map_or("", String::as_str);
                                 let pre_health = h
                                     .game(|g| g.health_now_and_full(FormId::PLAYER_REF).0)
                                     .map(|v| v as f32);
-                                let stance_buf = w.radius.max(NEAR_TARGET) + 8.0;
-                                let dist_to_goal = hdist(here.pos, w.goal.pos);
-                                let gap_dest = if hdist(route_goal.pos, w.goal.pos) <= stance_buf
-                                    && dist_to_goal > stance_buf + 16.0
-                                {
-                                    let t = ((dist_to_goal - stance_buf) / dist_to_goal).clamp(0.0, 1.0);
-                                    Place {
-                                        space: here.space,
-                                        pos: [
-                                            here.pos[0] + (w.goal.pos[0] - here.pos[0]) * t,
-                                            here.pos[1] + (w.goal.pos[1] - here.pos[1]) * t,
-                                            here.pos[2] + (w.goal.pos[2] - here.pos[2]) * t,
-                                        ],
-                                    }
-                                } else {
-                                    route_goal
-                                };
                                 let witness = verify_assisted_segment(
                                     h, grid, here, gap_dest, w, false, 0, cur_rev, max_dz, None,
                                 );
@@ -3689,6 +3691,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                                         "gap_dz": gap_dz,
                                         "cur_rev": cur_rev,
                                         "target_pos": gap_dest.pos,
+                                        "route_goal_pos": route_goal.pos,
                                     }),
                                 ) {
                                     h.put_audited(dest, &intent);
@@ -3961,7 +3964,6 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         }
         w.snapped = follower.path.end();
         w.plan_geom_rev = geom_revision(h.phys);
-        w.gap_recovery.reset();
         w.follower = Some(follower);
         w.seen = (p.now, feet);
     }
@@ -4855,7 +4857,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                         .flatten();
                     if let Some(hours) = wait_hours {
                         w.opening_wait_doors.push(d.door);
-                        w.opening_wait_hours = Some(hours);
+                        w.opening_wait = Some((hours, p.now));
                         w.door_since = None;
                         info!(
                             "pilot: step {}: door {:08X} locked at night ({lock}); waiting {hours} h via WaitMenu for opening hours",
@@ -4881,6 +4883,92 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             }
             p.finding("stuck", format!("could not walk the last {:.0} units to ({:.0}, {:.0}, {:.0}) from ({:.0}, {:.0}, {:.0}) after {REPLANS} new paths: set on the place", hdist(feet, end), end[0], end[1], end[2], feet[0], feet[1], feet[2]));
             return Walked::Put;
+        }
+        if tes4
+            && p.supervisor.is_assisted()
+            && here.space == w.goal.space
+            && w.exit_to_world.is_none()
+            && w.contact.target.is_none()
+            && !p.supervisor.has_unresolved_receipt()
+            && !p.supervisor.attempt_invalidated()
+        {
+            let target_place = Place { space: w.goal.space, pos: end };
+            let stance_buf = w.radius.max(NEAR_TARGET) + 8.0;
+            let cfg = *p.supervisor.config();
+            if let Some(step_dest) = nvf_oblivion::pilot::local_mesh_gap_step_target(
+                here,
+                target_place,
+                stance_buf,
+                cfg.short_recovery_max_step,
+                cfg.short_recovery_max_leg_dist,
+                cfg.max_layer_delta_z,
+            ) {
+                let gap_playable = !h.locks.movement
+                    && !h.in_menu
+                    && h.game(|g| g.dialogue.is_none()).unwrap_or(false);
+                let cur_leg = w.logical_leg;
+                p.supervisor.sync_leg(p.i, cur_leg);
+                w.gap_recovery.sync_gap(cur_leg, target_place.pos);
+                match w.gap_recovery.begin_or_decide(gap_playable) {
+                    nvf_oblivion::pilot::PlannerGapDecision::Paused => {
+                        (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
+                        return Walked::Going;
+                    }
+                    nvf_oblivion::pilot::PlannerGapDecision::StartDodge(side) => {
+                        (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, f32::from(side), false);
+                        w.follower = None;
+                        w.portal_queue.clear();
+                        w.seen = (p.now, feet);
+                        return Walked::Going;
+                    }
+                    nvf_oblivion::pilot::PlannerGapDecision::AllowIntervention => {
+                        w.gap_recovery.note_intervention_attempt();
+                        let cur_rev = geom_revision(h.phys);
+                        let max_dz = cfg.max_layer_delta_z;
+                        let op = p.ops.get(p.i).map_or("", String::as_str);
+                        let pre_health = h
+                            .game(|g| g.health_now_and_full(FormId::PLAYER_REF).0)
+                            .map(|v| v as f32);
+                        let witness = verify_assisted_segment(
+                            h, grid, here, step_dest, w, false, 0, cur_rev, max_dz, None,
+                        );
+                        let dest = witness.landing;
+                        let corridor_ok = witness.geometry_loaded && witness.sweep_and_landing_safe;
+                        let safety = build_safety_context(p, h, w.target, here, &witness, corridor_ok);
+                        if let Ok(intent) = p.supervisor.request_intervention(
+                            p.i,
+                            cur_leg,
+                            op,
+                            nvf_oblivion::pilot::InterventionKind::ShortForwardRecovery,
+                            "replans_exhausted_short_recovery",
+                            p.now - p.step_from,
+                            here,
+                            dest,
+                            None,
+                            cur_rev,
+                            pre_health,
+                            &safety,
+                            json!({
+                                "gap_hdist": hdist(here.pos, target_place.pos),
+                                "gap_dz": (target_place.pos[2] - here.pos[2]).abs(),
+                                "retries": w.traversal.retries(),
+                                "cur_rev": cur_rev,
+                                "target_pos": step_dest.pos,
+                                "goal_pos": target_place.pos,
+                            }),
+                        ) {
+                            h.put_audited(dest, &intent);
+                            w.follower = None;
+                            w.portal_queue.clear();
+                            w.door_search.reset();
+                            w.traversal.progress();
+                            w.seen = (p.now, h.feet());
+                            return Walked::Going;
+                        }
+                    }
+                    nvf_oblivion::pilot::PlannerGapDecision::Exhausted => {}
+                }
+            }
         }
         let why = format!("could not walk to ({:.0}, {:.0}, {:.0}) from ({:.0}, {:.0}, {:.0}) after {REPLANS} new paths: the player stays where it is", w.goal.pos[0], w.goal.pos[1], w.goal.pos[2], feet[0], feet[1], feet[2]);
         p.finding("unreachable", why.clone());
@@ -5112,7 +5200,7 @@ fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f3
         door_search: default(),
         swim_recovery: default(),
         departure: default(),
-        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, logical_leg: 0, opening_wait_doors: Vec::new(), opening_wait_hours: None, exit_to_world: None, tried_exit_to_world: false, gap_recovery: default(), enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, logical_leg: 0, opening_wait_doors: Vec::new(), opening_wait: None, exit_to_world: None, tried_exit_to_world: false, gap_recovery: default(), enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 #[cfg(test)]
@@ -9765,7 +9853,7 @@ fn wait_hours_chunk(p: &mut Pilot, h: &mut Hands, hours: u32) -> Option<bool> {
                 h.wait_input.write(WaitInput(nvf_play::wait::model::Command::Hours(chunk)));
                 h.wait_input.write(WaitInput(nvf_play::wait::model::Command::Accept));
                 p.waiting = Some(p.now - 100.0);
-            } else if p.now - since > 160.0 {
+            } else if p.now - since > 280.0 {
                 h.wait_input.write(WaitInput(nvf_play::wait::model::Command::Cancel));
                 p.waiting = None;
                 return Some(false);
@@ -10682,9 +10770,37 @@ const STALL_SAMPLE: f64 = 5.0;
 /// says what the run looked like, a `stalled` finding, and gives the step up. Whether it
 /// gave one up this frame.
 fn watch_stall(p: &mut Pilot, h: &mut Hands) -> bool {
-    let now = p.defense_clock.active_time(p.now);
+    let raw_now = p.now;
+    let now = p.defense_clock.active_time(raw_now);
     let feet = h.feet();
     let said = h.game(|g| g.softlock_seen.lines_begun).unwrap_or(0);
+    let expired_opening_wait = match &mut p.phase {
+        Phase::Walk(w) | Phase::Fight(_, w) | Phase::Shoot(_, w) => Some(w),
+        Phase::LiveHit(lh) => Some(&mut lh.walk),
+        _ => None,
+    }
+    .and_then(|walk| {
+        let (hours, started_at) = walk.opening_wait?;
+        if nvf_oblivion::pilot::opening_hours_wait_within_deadline(walk.opening_wait, raw_now) {
+            return None;
+        }
+        walk.opening_wait = None;
+        walk.seen = (raw_now, feet);
+        Some((hours, started_at))
+    });
+    if let Some((hours, started_at)) = expired_opening_wait {
+        if h.wait_menu.is_open() {
+            h.wait_input.write(nvf_play::wait::WaitInput(nvf_play::wait::model::Command::Cancel));
+        }
+        p.waiting = None;
+        info!(
+            "pilot: step {}: opening-hours wait ({hours} h) hit {:.0} s deadline; cancelled WaitMenu before stall check",
+            p.i,
+            raw_now - started_at
+        );
+        p.stall = (now, feet, p.i, p.waited, said);
+        return false;
+    }
     let (since, _, step, waited, lines) = p.stall;
     if p.trail.back().is_none_or(|(t, _)| now - t >= STALL_SAMPLE) {
         p.trail.push_back((now, feet));
@@ -10704,10 +10820,22 @@ fn watch_stall(p: &mut Pilot, h: &mut Hands) -> bool {
         return false;
     }
     // Waits with limits of their own: a step's (`call_until`, `advance_seconds`), a walk's
-    // for a door's owner (up to OWNER_WAIT) or for a door to come (up to ENABLE_WAIT).
+    // for a door's owner (up to OWNER_WAIT), for a door to come (up to ENABLE_WAIT), or
+    // for an owned opening-hours WaitMenu wait (up to OPENING_HOURS_WAIT_DEADLINE_SECS).
     let walk_waits = match &p.phase {
-        Phase::Walk(w) | Phase::Fight(_, w) | Phase::Shoot(_, w) => w.owner_wait.is_some() || w.enable_wait.is_some(),
-        Phase::LiveHit(lh) => lh.walk.owner_wait.is_some() || lh.walk.enable_wait.is_some(),
+        Phase::Walk(w) | Phase::Fight(_, w) | Phase::Shoot(_, w) => {
+            w.owner_wait.is_some()
+                || w.enable_wait.is_some()
+                || nvf_oblivion::pilot::opening_hours_wait_within_deadline(w.opening_wait, raw_now)
+        }
+        Phase::LiveHit(lh) => {
+            lh.walk.owner_wait.is_some()
+                || lh.walk.enable_wait.is_some()
+                || nvf_oblivion::pilot::opening_hours_wait_within_deadline(
+                    lh.walk.opening_wait,
+                    raw_now,
+                )
+        }
         _ => false,
     };
     // A `wait_quest` / `wait_menu` / `wait_frames` waits out its own `max_frames` too: Vault
@@ -12145,7 +12273,7 @@ fn drive(
     let owned_opening_wait = matches!(
         &p.phase,
         Phase::Walk(w) if nvf_oblivion::pilot::opening_hours_wait_owns_menu(
-            w.opening_wait_hours,
+            w.opening_wait.map(|(hours, _)| hours),
             h.wait_menu.is_open(),
             p.waiting,
             active_menu.map(u32::from),
@@ -12505,7 +12633,7 @@ fn drive(
         {
             let can_travel = match &p.phase {
                 Phase::Begin => true,
-                Phase::Walk(w) => w.errand.is_none() && w.exit_to_world.is_none() && w.opening_wait_hours.is_none(),
+                Phase::Walk(w) => w.errand.is_none() && w.exit_to_world.is_none() && w.opening_wait.is_none(),
                 _ => false,
             };
             if can_travel {
