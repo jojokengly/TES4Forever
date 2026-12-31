@@ -2429,7 +2429,7 @@ mod tests {
         app.world_mut().spawn((Window::default(), PrimaryWindow));
         leave_out_desktop_input(&mut app);
         app.edit_schedule(First, |s| {
-            s.set_executor_kind(bevy::ecs::schedule::ExecutorKind::SingleThreaded);
+            s.set_executor(bevy::ecs::schedule::SingleThreadedExecutor::new());
         });
 
         // Frame 0: feed injects KeyE + MouseRight.
