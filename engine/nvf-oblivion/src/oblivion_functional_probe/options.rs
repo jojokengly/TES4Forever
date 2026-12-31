@@ -224,7 +224,7 @@ impl Trial {
         }) else {
             return true;
         };
-        if tick > 90 {
+        if tick > 150 {
             warn!("options trial timed out: {id} phase {}", self.phase);
             return true;
         }
@@ -235,9 +235,13 @@ impl Trial {
             open(world);
             return false;
         }
-        if world
-            .get_resource::<State<nvf_play::PlayState>>()
-            .is_some_and(|s| *s.get() != nvf_play::PlayState::Menu)
+        let main_menu_open = world
+            .get_resource::<MainMenu>()
+            .is_some_and(|m| m.open);
+        if !main_menu_open
+            && world
+                .get_resource::<State<nvf_play::PlayState>>()
+                .is_some_and(|s| *s.get() != nvf_play::PlayState::Menu)
         {
             open(world);
             return false;

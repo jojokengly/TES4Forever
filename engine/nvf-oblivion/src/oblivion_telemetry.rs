@@ -871,6 +871,45 @@ pub fn emit_physics_prop_sample(
     emit("physics_prop_sample", payload);
 }
 
+/// Emit D04 `physics_prop_sample` with optional physics-grounded `floor_penetration_units`
+/// (and derived `tunneled_below_floor = pen > 0.0`), omitting both when no floor plane
+/// was sampled. Preserves `emit_physics_prop_sample`'s signature for external callers.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_physics_prop_sample_with_floor_penetration(
+    ref_id: u32,
+    base_edid: &str,
+    angular_deg: f32,
+    peak_angular_displacement_deg: f32,
+    oscillation_duration_secs: Option<f32>,
+    anchor_detached: Option<bool>,
+    linear_displacement_units: f32,
+    floor_penetration_units: Option<f32>,
+    is_swing_rig: bool,
+) {
+    if !is_enabled() {
+        return;
+    }
+    let mut payload = serde_json::json!({
+        "ref_id": format!("{ref_id:08X}"),
+        "base_edid": base_edid,
+        "is_swing_rig": is_swing_rig,
+        "angular_deg": angular_deg,
+        "peak_angular_displacement_deg": peak_angular_displacement_deg,
+        "linear_displacement_units": linear_displacement_units,
+    });
+    if let Some(osc) = oscillation_duration_secs {
+        payload["oscillation_duration_secs"] = serde_json::json!(osc);
+    }
+    if let Some(detached) = anchor_detached {
+        payload["anchor_detached"] = serde_json::json!(detached);
+    }
+    if let Some(pen) = floor_penetration_units {
+        payload["floor_penetration_units"] = serde_json::json!(pen);
+        payload["tunneled_below_floor"] = serde_json::json!(pen > 0.0);
+    }
+    emit("physics_prop_sample", payload);
+}
+
 // ---- D05: AI Combat Strike -----------------------------------------------------
 
 /// Emit D05 `ai_combat_strike` when an AI actor performs a melee strike.
@@ -1327,8 +1366,10 @@ pub fn emit_options_persisted(
     emit("options_persisted", serde_json::Value::Object(obj));
 }
 
-/// Classify the active top-level screen state, prioritizing the in-game console overlay
-/// (`"console"`) ahead of `"inventory_menu"` whenever `Console::open` is true.
+/// Classify the active top-level screen state, prioritizing active loading screens
+/// (`"loading"`) so `"gameplay"` is emitted ONLY when real input is unblocked, and
+/// prioritizing the in-game console overlay (`"console"`) ahead of `"inventory_menu"`.
+#[allow(clippy::too_many_arguments)]
 pub fn classify_screen_state(
     options_now: bool,
     load_now: bool,
@@ -1337,8 +1378,11 @@ pub fn classify_screen_state(
     paused: bool,
     console_open: bool,
     play_is_menu: bool,
+    loading_active: bool,
 ) -> &'static str {
-    if options_now {
+    if loading_active {
+        "loading"
+    } else if options_now {
         "options"
     } else if load_now {
         "load"
@@ -1459,6 +1503,52 @@ pub fn canonical_species_edid(
     let from_lo = actor_edid_from_load_order(lo, base_id.0);
     if !from_lo.is_empty() {
         return from_lo;
+    }
+    format!("{:08X}", base_id.0)
+}
+
+/// Resolve the winning creature/actor display name (`FULL` subrecord) from the active
+/// `LoadOrder` for D10 ecology census `species_distribution`, falling back to winning
+/// `EDID` (`LoadOrder` or `forms_edid`) when `FULL` is absent/empty, and only to 8-char
+/// hex FormID if neither exists. Completely record-driven with zero hardcoded species tables.
+pub fn species_display_name(
+    lo: &fnv_esm::LoadOrder<'_>,
+    forms_edid: Option<&str>,
+    base_id: fnv_sim::FormId,
+) -> String {
+    if let Some(def) = lo.index.get(&base_id.0).and_then(|defs| defs.last()) {
+        let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+        if (&rec.header.sig == b"CREA" || &rec.header.sig == b"NPC_")
+            && rec.header.flags & fnv_esm::raw::record_flags::DELETED == 0
+        {
+            if let Ok(subs) = rec.subrecords() {
+                if let Some(full) = subs
+                    .iter()
+                    .find(|s| &s.sig == b"FULL")
+                    .map(|s| {
+                        let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+                        String::from_utf8_lossy(&s.data[..end]).trim().to_string()
+                    })
+                    .filter(|s| !s.is_empty())
+                {
+                    return full;
+                }
+                if let Some(edid) = subs
+                    .iter()
+                    .find(|s| &s.sig == b"EDID")
+                    .map(|s| {
+                        let end = s.data.iter().position(|&b| b == 0).unwrap_or(s.data.len());
+                        String::from_utf8_lossy(&s.data[..end]).trim().to_string()
+                    })
+                    .filter(|s| !s.is_empty())
+                {
+                    return edid;
+                }
+            }
+        }
+    }
+    if let Some(edid) = forms_edid.map(str::trim).filter(|s| !s.is_empty()) {
+        return edid.to_string();
     }
     format!("{:08X}", base_id.0)
 }
@@ -1818,8 +1908,20 @@ pub fn install(app: &mut bevy::prelude::App) {
     );
 }
 
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+struct ScreenOptionsLocal {
+    last_screen: Option<&'static str>,
+    last_cell: Option<u32>,
+    last_menu_action_seq: u64,
+    title_seen: bool,
+    options_from_title: bool,
+    last_persisted_ini: Option<(Option<bool>, Option<&'static str>)>,
+    ini_poll_accum: f32,
+}
+
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn observe_screen_and_options(
+    time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     play: Option<bevy::prelude::Res<bevy::prelude::State<nvf_play::PlayState>>>,
     menu: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenu>>,
     paused: Option<bevy::prelude::Res<nvf_play::pause::Paused>>,
@@ -1828,22 +1930,55 @@ fn observe_screen_and_options(
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
-    mut last_screen: bevy::prelude::Local<Option<&'static str>>,
-    mut last_cell: bevy::prelude::Local<Option<u32>>,
-    mut last_menu_action_seq: bevy::prelude::Local<u64>,
     title_pending: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenuStart>>,
-    mut title_seen: bevy::prelude::Local<bool>,
     page: Option<bevy::prelude::Res<nvf_play::pause::Page>>,
-    mut options_from_title: bevy::prelude::Local<bool>,
+    (loading, start_cover, obl_options, settings_file): (
+        Option<bevy::prelude::Res<nvf_play::loading::Loading>>,
+        Option<bevy::prelude::Res<nvf_play::loading::StartCover>>,
+        Option<bevy::prelude::Res<crate::oblivion_options::OblivionOptionsState>>,
+        Option<bevy::prelude::Res<nvf_play::settings::SettingsFile>>,
+    ),
+    mut local: bevy::prelude::Local<ScreenOptionsLocal>,
 ) {
+    // Emit disk-backed `options_persisted` once on startup (even on the title menu before a
+    // player body spawns) and whenever the persisted INI on disk changes.
+    local.ini_poll_accum += time.delta_secs();
+    if local.last_persisted_ini.is_none() || local.ini_poll_accum >= 0.5 {
+        local.ini_poll_accum = 0.0;
+        if let Some(path) = settings_file.as_deref().and_then(|sf| sf.0.as_deref()) {
+            let ini_1p = crate::nav::load_persisted_bool_setting(
+                path,
+                nvf_play::settings::SECTION,
+                "first-person-body",
+            );
+            let ini_nav = crate::nav::load_persisted_nav_mode(path).map(|m| m.cli_name());
+            if ini_1p.is_some() || ini_nav.is_some() {
+                let sig = (ini_1p, ini_nav);
+                if local.last_persisted_ini != Some(sig) {
+                    local.last_persisted_ini = Some(sig);
+                    emit_options_persisted(ini_1p, ini_nav, false);
+                }
+            }
+        }
+    }
+
     // A `--menu` boot has not opened its title yet: the held new game under it is not a
     // screen the player is on, so nothing is reported until the title is up.
     if title_pending.is_some() {
         return;
     }
+    let loading_active = play
+        .as_deref()
+        .is_some_and(|s| *s.get() == nvf_play::PlayState::Loading)
+        || loading.as_deref().is_some_and(|l| l.active())
+        || start_cover.is_some();
     let menu_open = menu.as_deref().is_some_and(|m| m.open);
+    let obl_options_open = obl_options.as_deref().is_some_and(|o| o.open);
     let options_now = menu_open
-        && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
+        && (page
+            .as_deref()
+            .is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }))
+            || obl_options_open);
     let load_now = menu_open
         && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Load { .. }));
     let screen = classify_screen_state(
@@ -1854,9 +1989,10 @@ fn observe_screen_and_options(
         paused.as_deref().is_some_and(|p| p.0),
         console.as_deref().is_some_and(|c| c.open),
         play.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Menu),
+        loading_active,
     );
     if screen == "title_menu" {
-        *title_seen = true;
+        local.title_seen = true;
     }
     let cell_edid = cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref());
     let is_exterior = location.as_deref().is_some_and(|l| l.interior.is_none());
@@ -1864,13 +2000,13 @@ fn observe_screen_and_options(
         .as_deref()
         .is_some_and(|m| nvf_play::main_menu::Entry::Continue.enabled(m.saves, m.coop));
 
-    if *last_screen != Some(screen) {
-        *last_screen = Some(screen);
+    if local.last_screen != Some(screen) {
+        local.last_screen = Some(screen);
         // Auto-started only when a title was configured yet gameplay is reached without the
         // title ever having been shown (not after the player chose New Game from it).
         emit_screen_state_full(
             screen,
-            screen_auto_started(screen, menu.is_some(), *title_seen),
+            screen_auto_started(screen, menu.is_some(), local.title_seen),
             0.0,
             &cell_edid,
             is_exterior,
@@ -1880,8 +2016,8 @@ fn observe_screen_and_options(
 
     // D01: Observe real title menu entry activations with pointer-click provenance.
     if let Some((entry, by_click, seq)) = menu.as_deref().and_then(|m| m.last_entry_action) {
-        if seq != *last_menu_action_seq {
-            *last_menu_action_seq = seq;
+        if seq != local.last_menu_action_seq {
+            local.last_menu_action_seq = seq;
             use nvf_play::main_menu::Entry;
             let (action, to_screen) = match entry {
                 Entry::Continue => ("continue", "gameplay"),
@@ -1896,17 +2032,22 @@ fn observe_screen_and_options(
         }
     }
 
-    let on_main_page = page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Main));
+    let on_main_page = page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Main))
+        && !obl_options_open;
     let opened_by_click = menu.as_deref().is_some_and(|m| m.settings_opened_by_click);
-    if let Some((event, payload)) =
-        options_transition(*options_from_title, options_now, menu_open, on_main_page, opened_by_click)
-    {
+    if let Some((event, payload)) = options_transition(
+        local.options_from_title,
+        options_now,
+        menu_open,
+        on_main_page,
+        opened_by_click,
+    ) {
         emit(event, payload);
         if event == "returned_to_title" {
             emit_menu_action("return_to_title", false, "options", "title_menu");
         }
     }
-    *options_from_title = options_now;
+    local.options_from_title = options_now;
 
     // Hook #7: console_travel / cell transition telemetry (legacy compatibility).
     let cur_cell = location.as_deref().and_then(|l| {
@@ -1918,8 +2059,8 @@ fn observe_screen_and_options(
         )
         .or(l.interior)
     });
-    if cur_cell.is_some() && cur_cell != *last_cell {
-        *last_cell = cur_cell;
+    if cur_cell.is_some() && cur_cell != local.last_cell {
+        local.last_cell = cur_cell;
         emit(
             "console_travel",
             serde_json::json!({
@@ -2380,7 +2521,7 @@ fn observe_actors_and_ecology(
                         count += 1;
                         dist_sum += f64::from(d);
                         let forms_edid = sim.forms.get(st.base).and_then(|b| b.edid.clone());
-                        let key = canonical_species_edid(pw.0.lo, forms_edid.as_deref(), st.base);
+                        let key = species_display_name(pw.0.lo, forms_edid.as_deref(), st.base);
                         *species.entry(key).or_insert(0) += 1;
                     }
                 }
@@ -2897,26 +3038,131 @@ fn observe_crime_and_travel(
     }
 }
 
+/// Physics-grounded floor-plane penetration depth for a dynamic body: returns `None` when
+/// no real floor plane was sampled, `Some(0.0)` when the body rests at or above the floor
+/// plane, and `Some(floor_z - body_z)` (> 0) when the body dips below the sampled floor plane.
+pub fn compute_floor_penetration_units(body_z: f32, floor_z: Option<f32>) -> Option<f32> {
+    let fz = floor_z?;
+    if !body_z.is_finite() || !fz.is_finite() {
+        return None;
+    }
+    Some((fz - body_z).max(0.0))
+}
+
+/// Genuine motion-reversal / velocity-sign-change oscillation tracker for displaced dynamic
+/// clutter bodies. Measures the exact elapsed span from first motion to the last real
+/// linear-velocity or angular-tilt-velocity zero-crossing reversal. Monotonic slides or
+/// falls without any sign reversal return `None` (never raw displaced time).
+#[derive(Clone, Debug, Default)]
+pub struct ClutterOscillationTracker {
+    prev_t: Option<f64>,
+    prev_pos: [f32; 3],
+    prev_angle_deg: f32,
+    first_motion_t: Option<f64>,
+    last_reversal_t: Option<f64>,
+    last_lin_signs: [i8; 3],
+    last_ang_sign: i8,
+    reversal_count: u32,
+}
+
+impl ClutterOscillationTracker {
+    const LIN_DEADZONE_UPS: f32 = 1.5;
+    const ANG_DEADZONE_DPS: f32 = 3.0;
+
+    pub fn record_sample(&mut self, now: f64, pos: [f32; 3], angle_deg: f32) {
+        let Some(prev_t) = self.prev_t else {
+            self.prev_t = Some(now);
+            self.prev_pos = pos;
+            self.prev_angle_deg = angle_deg;
+            return;
+        };
+        let dt = (now - prev_t) as f32;
+        if !dt.is_finite() || dt <= 1e-4 {
+            return;
+        }
+        let vel = [
+            (pos[0] - self.prev_pos[0]) / dt,
+            (pos[1] - self.prev_pos[1]) / dt,
+            (pos[2] - self.prev_pos[2]) / dt,
+        ];
+        let omega = (angle_deg - self.prev_angle_deg) / dt;
+        let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
+        if self.first_motion_t.is_none()
+            && (speed > Self::LIN_DEADZONE_UPS || omega.abs() > Self::ANG_DEADZONE_DPS)
+        {
+            self.first_motion_t = Some(now);
+        }
+
+        let mut reversed = false;
+        for (i, &v) in vel.iter().enumerate() {
+            let sign = if v > Self::LIN_DEADZONE_UPS {
+                1
+            } else if v < -Self::LIN_DEADZONE_UPS {
+                -1
+            } else {
+                0
+            };
+            if sign != 0 {
+                if self.last_lin_signs[i] != 0 && self.last_lin_signs[i] != sign {
+                    reversed = true;
+                }
+                self.last_lin_signs[i] = sign;
+            }
+        }
+        let ang_sign = if omega > Self::ANG_DEADZONE_DPS {
+            1
+        } else if omega < -Self::ANG_DEADZONE_DPS {
+            -1
+        } else {
+            0
+        };
+        if ang_sign != 0 {
+            if self.last_ang_sign != 0 && self.last_ang_sign != ang_sign {
+                reversed = true;
+            }
+            self.last_ang_sign = ang_sign;
+        }
+        if reversed {
+            self.reversal_count = self.reversal_count.saturating_add(1);
+            self.last_reversal_t = Some(now);
+        }
+
+        self.prev_t = Some(now);
+        self.prev_pos = pos;
+        self.prev_angle_deg = angle_deg;
+    }
+
+    pub fn oscillation_duration_secs(&self) -> Option<f32> {
+        if self.reversal_count == 0 {
+            return None;
+        }
+        let (t0, t1) = (self.first_motion_t?, self.last_reversal_t?);
+        Some((t1 - t0).max(0.0) as f32)
+    }
+}
+
 #[derive(Clone, Debug)]
 struct DynamicClutterBaseline {
     origin_pos: [f32; 3],
     origin_up: [f32; 3],
     peak_angle_deg: f32,
+    osc: ClutterOscillationTracker,
     last_emit_t: f64,
 }
 
 /// Generic D04 read-only observer for dynamic/clutter rigid bodies displaced in physics
 /// (zero-cost when telemetry is disabled via `.run_if(is_enabled)`).
-/// Only records baselines from genuine live `drawn_ref_pose` readings and omits
-/// unsupported constraint/oscillation/floor-tunneling fields (`None`).
+/// Records genuine live `drawn_ref_pose` readings, physics-grounded downward floor-plane
+/// penetration (`phys.ray` excluding self), and genuine velocity/angular-velocity sign
+/// reversal oscillation durations (`None` when monotonic or floor unsampled).
 fn observe_dynamic_clutter_props(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
-    phys: Option<bevy::prelude::Res<nvf_play::phys::PhysState>>,
+    mut phys: Option<bevy::prelude::ResMut<nvf_play::phys::PhysState>>,
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
     mut tracked: bevy::prelude::Local<HashMap<u32, DynamicClutterBaseline>>,
 ) {
-    let Some(phys) = phys.as_deref() else {
+    let Some(phys) = phys.as_deref_mut() else {
         return;
     };
     let now = time.elapsed_secs_f64();
@@ -2924,18 +3170,23 @@ fn observe_dynamic_clutter_props(
     // Drop baselines for dynamic refs no longer in the active physics world.
     tracked.retain(|id, _| phys.placed_dynamic.contains_key(id));
 
-    for (&ref_id, placed) in &phys.placed_dynamic {
-        if !placed.moved {
-            continue;
-        }
-        let Some((pos, rot_mat)) = phys.drawn_ref_pose(ref_id) else {
-            continue;
-        };
+    let moved_poses: Vec<(u32, [f32; 3], [f32; 9])> = phys
+        .placed_dynamic
+        .iter()
+        .filter(|(_, placed)| placed.moved)
+        .filter_map(|(&ref_id, _)| {
+            let (pos, rot_mat) = phys.drawn_ref_pose(ref_id)?;
+            Some((ref_id, pos, rot_mat))
+        })
+        .collect();
+
+    for (ref_id, pos, rot_mat) in moved_poses {
         let cur_up = [rot_mat[2], rot_mat[5], rot_mat[8]];
         let base = tracked.entry(ref_id).or_insert_with(|| DynamicClutterBaseline {
             origin_pos: pos,
             origin_up: cur_up,
             peak_angle_deg: 0.0,
+            osc: ClutterOscillationTracker::default(),
             last_emit_t: -10.0,
         });
         let dx = pos[0] - base.origin_pos[0];
@@ -2956,8 +3207,22 @@ fn observe_dynamic_clutter_props(
         if angle_deg > base.peak_angle_deg {
             base.peak_angle_deg = angle_deg;
         }
+        base.osc.record_sample(now, pos, angle_deg);
+
         if (lin_disp > 0.5 || angle_deg > 1.0) && (now - base.last_emit_t) >= 0.25 {
             base.last_emit_t = now;
+            // Sample actual floor/support plane beneath the dynamic body, excluding its own collider.
+            let filter = fnv_phys::Filter {
+                exclude: vec![fnv_phys::Key::Ref(ref_id)],
+                exclude_layers: fnv_phys::layers::object_ignores()
+                    .union(fnv_phys::layers::actor_volumes()),
+                ..Default::default()
+            };
+            let floor_z = phys
+                .ray([pos[0], pos[1], pos[2] + 64.0], [0.0, 0.0, -1.0], 320.0, filter)
+                .map(|hit| hit.point[2]);
+            let floor_penetration_units = compute_floor_penetration_units(pos[2], floor_z);
+            let oscillation_duration_secs = base.osc.oscillation_duration_secs();
             let prop_edid = sim
                 .as_deref()
                 .and_then(|s| {
@@ -2972,15 +3237,15 @@ fn observe_dynamic_clutter_props(
                     })
                 })
                 .unwrap_or_else(|| format!("{ref_id:08X}"));
-            emit_physics_prop_sample(
+            emit_physics_prop_sample_with_floor_penetration(
                 ref_id,
                 &prop_edid,
                 angle_deg,
                 base.peak_angle_deg,
-                None,
+                oscillation_duration_secs,
                 None,
                 lin_disp,
-                None,
+                floor_penetration_units,
                 false,
             );
         }
@@ -3672,20 +3937,42 @@ mod tests {
     fn w4_console_open_classifies_as_console_not_inventory_menu() {
         // Positive: open console must classify as "console" even when PlayState::Menu is active.
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, true, true),
+            classify_screen_state(false, false, false, false, false, true, true, false),
             "console"
         );
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, true, false),
+            classify_screen_state(false, false, false, false, false, true, false, false),
             "console"
         );
         // Negative control: closed console in PlayState::Menu still classifies as "inventory_menu".
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, true),
+            classify_screen_state(false, false, false, false, false, false, true, false),
             "inventory_menu"
         );
         assert_eq!(
-            classify_screen_state(false, false, false, false, false, false, false),
+            classify_screen_state(false, false, false, false, false, false, false, false),
+            "gameplay"
+        );
+    }
+
+    #[test]
+    fn w5_classify_screen_state_loading_beats_gameplay_and_transitions_cleanly() {
+        // While loading screen is active, "loading" must beat "gameplay", "console", and "title_menu".
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, false, false, true),
+            "loading"
+        );
+        assert_eq!(
+            classify_screen_state(false, false, true, false, false, false, false, true),
+            "loading"
+        );
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, true, false, true),
+            "loading"
+        );
+        // Once loading clears, transitions cleanly to "gameplay".
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, false, false, false),
             "gameplay"
         );
     }
@@ -4009,5 +4296,127 @@ mod tests {
             canonical_species_edid(&lo, None, fnv_sim::FormId(0x0000_9999)),
             "00009999"
         );
+    }
+
+    #[test]
+    fn w5_species_display_name_resolves_full_override_and_edid_fallback() {
+        use fnv_esm::raw::Subrecord;
+        let make_crea_plugin = |name: &str, masters: &[&str], form_id: u32, edid: &str, full: Option<&str>| {
+            let mut hdr_subs = vec![Subrecord {
+                sig: *b"HEDR",
+                data: {
+                    let mut d = Vec::with_capacity(12);
+                    d.extend_from_slice(&0.8f32.to_le_bytes());
+                    d.extend_from_slice(&2u32.to_le_bytes());
+                    d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                    d
+                },
+                extended: false,
+            }];
+            for m in masters {
+                let mut nm = m.as_bytes().to_vec();
+                nm.push(0);
+                hdr_subs.push(Subrecord { sig: *b"MAST", data: nm, extended: false });
+                hdr_subs.push(Subrecord { sig: *b"DATA", data: 0u64.to_le_bytes().to_vec(), extended: false });
+            }
+            let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&hdr_payload);
+
+            let mut subs = Vec::new();
+            if !edid.is_empty() {
+                let mut e = edid.as_bytes().to_vec();
+                e.push(0);
+                subs.push(Subrecord { sig: *b"EDID", data: e, extended: false });
+            }
+            if let Some(f) = full {
+                let mut fd = f.as_bytes().to_vec();
+                fd.push(0);
+                subs.push(Subrecord { sig: *b"FULL", data: fd, extended: false });
+            }
+            let payload = fnv_esm::raw::write_subrecords(&subs);
+            let mut rec = Vec::new();
+            rec.extend_from_slice(b"CREA");
+            rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&form_id.to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&payload);
+
+            let grup_size = (20 + rec.len()) as u32;
+            bytes.extend_from_slice(b"GRUP");
+            bytes.extend_from_slice(&grup_size.to_le_bytes());
+            bytes.extend_from_slice(b"CREA");
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&rec);
+
+            fnv_esm::Plugin::parse(&bytes, name.into()).expect("synthetic CREA plugin")
+        };
+
+        // 1. Base plugin provides FULL display name.
+        let base_only = [make_crea_plugin("Base.esm", &[], 0x0000_6001, "SynthFaunaEdid", Some("Meadow Stag"))];
+        let lo_base = fnv_esm::LoadOrder::new(&base_only).expect("base lo");
+        assert_eq!(
+            species_display_name(&lo_base, Some("SynthFaunaEdid"), fnv_sim::FormId(0x0000_6001)),
+            "Meadow Stag"
+        );
+
+        // 2. Override plugin renames/translates FULL display name; 3. Record with EDID only falls back to EDID.
+        let base = make_crea_plugin("Base.esm", &[], 0x0000_6001, "SynthFaunaEdid", Some("Meadow Stag"));
+        let ovr = make_crea_plugin("Trans.esp", &["Base.esm"], 0x0000_6001, "SynthFaunaEdid", Some("Cerf des Pres"));
+        let no_full = make_crea_plugin("NoFull.esp", &["Base.esm"], 0x0000_6002, "SynthNoFullEdid", None);
+        let stacked = [base, ovr, no_full];
+        let lo_stacked = fnv_esm::LoadOrder::new(&stacked).expect("stacked lo");
+        assert_eq!(
+            species_display_name(&lo_stacked, Some("SynthFaunaEdid"), fnv_sim::FormId(0x0000_6001)),
+            "Cerf des Pres"
+        );
+        assert_eq!(
+            species_display_name(&lo_stacked, None, fnv_sim::FormId(0x0000_6002)),
+            "SynthNoFullEdid"
+        );
+        assert_eq!(
+            species_display_name(&lo_stacked, None, fnv_sim::FormId(0x0000_9998)),
+            "00009998"
+        );
+    }
+
+    #[test]
+    fn w5_floor_penetration_units_measures_real_floor_crossing_and_missing_floor() {
+        // Resting above floor -> 0.0 penetration.
+        assert_eq!(compute_floor_penetration_units(105.0, Some(100.0)), Some(0.0));
+        assert_eq!(compute_floor_penetration_units(100.0, Some(100.0)), Some(0.0));
+        // Dipping below floor -> exact positive penetration depth.
+        let pen = compute_floor_penetration_units(96.25, Some(100.0)).expect("positive penetration");
+        assert!((pen - 3.75).abs() < 1e-4, "expected 3.75, got {pen}");
+        // Missing floor sample -> None (never fabricated).
+        assert_eq!(compute_floor_penetration_units(96.25, None), None);
+    }
+
+    #[test]
+    fn w5_clutter_oscillation_tracker_rejects_monotonic_slide_and_measures_reversals() {
+        // Monotonic slide without any velocity sign reversal must NEVER fabricate oscillation.
+        let mut mono = ClutterOscillationTracker::default();
+        mono.record_sample(1.0, [0.0, 0.0, 10.0], 0.0);
+        mono.record_sample(1.1, [5.0, 0.0, 10.0], 2.0);
+        mono.record_sample(1.2, [10.0, 0.0, 10.0], 4.0);
+        mono.record_sample(1.3, [15.0, 0.0, 10.0], 6.0);
+        assert_eq!(mono.oscillation_duration_secs(), None);
+
+        // Alternating velocity sign reversals measure exact span from first motion to last reversal.
+        let mut osc = ClutterOscillationTracker::default();
+        osc.record_sample(2.0, [0.0, 0.0, 10.0], 0.0);
+        osc.record_sample(2.1, [4.0, 0.0, 10.0], 5.0); // first motion at t=2.1 (+x, +ang)
+        osc.record_sample(2.3, [1.0, 0.0, 10.0], 2.0); // reversal #1 at t=2.3 (-x, -ang)
+        osc.record_sample(2.6, [3.0, 0.0, 10.0], 4.0); // reversal #2 at t=2.6 (+x, +ang)
+        osc.record_sample(2.9, [3.0, 0.0, 10.0], 4.0); // settled (no reversal)
+        let dur = osc.oscillation_duration_secs().expect("measured oscillation span");
+        assert!((dur - 0.5).abs() < 1e-4, "expected 0.5s (2.6 - 2.1), got {dur}");
     }
 }

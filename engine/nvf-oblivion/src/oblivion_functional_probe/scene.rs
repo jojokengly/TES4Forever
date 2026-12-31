@@ -104,8 +104,22 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         "population_ICMarketDistrict" | "theft" => Some("ICMarketDistrict03"),
         "plaza" => Some("ICMarketDistrict02"),
         "water" => Some("ICMarketDistrict04"),
-        "population_WeynonPrioryHouse" | "wait" | "sleep" => {
-            Some("WeynonPrioryHouse")
+        "population_WeynonPrioryHouse"
+        | "wait"
+        | "sleep"
+        | "closed"
+        | "door_collision"
+        | "greeting"
+        | "detected"
+        | "repair"
+        | "repair_enchanted"
+        | "repair_expert"
+        | "lock" => Some("WeynonPrioryHouse"),
+        "portrait" | "bribe" => Some("ICMarketDistrictTheMerchantsInn"),
+        "buy" | "sell" => Some("ICMarketDistrictSlashNSmash"),
+        "alchemy" | "ingredient_scroll" => Some("ICMarketDistrictTheGildedCarafe"),
+        "enchant" | "recharge" | "spellmake" | "effect_scroll" => {
+            Some("ICMarketDistrictMysticEmporium")
         }
         "population_WeynonPrioryExterior"
         | "population_Tamriel"
@@ -113,13 +127,14 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         | "night"
         | "rain"
         | "audio" => Some("WeynonPrioryExterior"),
-        "fire" | "closed" | "door_collision" => Some("ImperialDungeon01"),
+        "fire" => Some("ImperialDungeon01"),
         "sewer" | "swim" => Some("ImperialSewerSystemTempleDistrict"),
         "aim_BOOK" => Some("ICMarketDistrictFirstEdition"),
         "aim_FLOR" => Some("ImperialDungeon04"),
         "walk" | "aim_MISC" | "aim_CONT" | "aim_DOOR" | "aim_NPC_" | "sack" | "grab" => {
             Some("ImperialDungeon01")
         }
+        "draw" | "release" => Some("ImperialDungeon02"),
         _ => None,
     };
     if let Some(cell) = cell {
@@ -364,13 +379,13 @@ impl Survey {
                 ),
             );
         }
-        if id == "audio" && tick == 35 {
+        if id == "audio" && tick == 50 {
             crate::oblivion_test_aid::dispatch_capture(
                 world,
                 Capture::Console("coc WeynonPrioryHouse".to_string()),
             );
         }
-        if id == "audio" && tick == 85 {
+        if id == "audio" && tick == 110 {
             crate::oblivion_test_aid::dispatch_capture(
                 world,
                 Capture::Console("coc ImperialDungeon01".to_string()),

@@ -1302,7 +1302,7 @@ fn step_probe_world(world: &mut World) {
             }
             if matches!(
                 step_id.as_str(),
-                "title_options" | "title_new" | "title_quit" | "display_confirm"
+                "title_options" | "title_new" | "title_quit"
             ) {
                 if let Some(mut page) = world.get_resource_mut::<nvf_play::pause::Page>() {
                     *page = nvf_play::pause::Page::Main;
@@ -1328,16 +1328,40 @@ fn step_probe_world(world: &mut World) {
                     "stabilize_player_after_combat",
                 );
             }
+            if matches!(
+                step_id.as_str(),
+                "hidden"
+                    | "detected"
+                    | "grab"
+                    | "greeting"
+                    | "portrait"
+                    | "closed"
+                    | "opened"
+                    | "door_collision"
+                    | "wait"
+            ) {
+                close_all_menus(world);
+            }
             if step_id.starts_with("hotkey")
                 || matches!(
                     step_id.as_str(),
-                    "inventory" | "weapon" | "armor" | "drop" | "journal" | "local" | "world"
+                    "inventory"
+                        | "weapon"
+                        | "armor"
+                        | "drop"
+                        | "journal"
+                        | "local"
+                        | "world"
+                        | "travel"
                 )
             {
                 if step_id.starts_with("hotkey") {
                     clear_blocking_overlays_for_inventory(world);
                 }
-                services::tab(world, &step_id);
+                services::tab(
+                    world,
+                    if step_id == "travel" { "world" } else { &step_id },
+                );
                 world.write_message(nvf_play::menu::OpenInventory);
             }
             if step_id == "take_all" {
@@ -1352,6 +1376,7 @@ fn step_probe_world(world: &mut World) {
                                 .is_empty()
                     });
                 if empty_or_closed {
+                    close_all_menus(world);
                     interactions::open_stocked_container(world);
                 }
             }
@@ -1469,15 +1494,23 @@ fn step_probe_world(world: &mut World) {
                         hours: Some(1),
                         bed: None,
                     });
-                } else if world
-                    .get_resource::<nvf_play::wait::WaitMenu>()
-                    .and_then(|m| m.0.as_ref())
-                    .is_some_and(|m| m.passing.is_none())
+                } else if runner.ticks >= 4
+                    && runner.ticks % 4 == 0
+                    && world
+                        .get_resource::<nvf_play::wait::WaitMenu>()
+                        .and_then(|m| m.0.as_ref())
+                        .is_some_and(|m| m.passing.is_none())
                 {
                     world.write_message(nvf_play::wait::WaitInput(
                         nvf_play::wait::model::Command::Accept,
                     ));
                 }
+            }
+            if step_id == "travel" && runner.ticks == 8 {
+                services::button::<crate::oblivion_menu::journal_map::FastTravelPinButton>(
+                    world,
+                    |_| true,
+                );
             }
             if step_id == "wall" && runner.ticks == 1 {
                 let best_heading = world
@@ -1620,20 +1653,24 @@ fn step_probe_world(world: &mut World) {
                 "weapon" | "armor" | "drop" | "take_all" | "exit" => 10,
                 "lock" if !runner.play.unlocked(world) => 240,
                 "sleep" if !runner.play.slept => 240,
-                "sack" | "grab" => 38,
+                "sack" => 38,
+                "grab" => 46,
                 "book" | "scroll" => 16,
                 key if key.starts_with("aim_") => 35,
                 name if name.starts_with("hotkey") => 12,
                 "fire" => 90,
-                "audio" => 140,
+                "audio" => 180,
                 "closed" => 15,
                 "opened" => 105,
                 "door_collision" => 180,
                 "schedule" => 90,
                 "persuade" => 18,
+                "greeting" | "portrait" => 30,
+                "travel" => 60,
+                "level" => 24,
                 name if services::supported(name) => 36,
                 "plaza" | "water" | "sewer" | "night" | "rain" => 25,
-                "terrain" if scene::terrain_pending(world) > 0 => 600,
+                "terrain" if scene::terrain_pending(world) > 0 => 1200,
                 "terrain" => 120,
                 "title_load" | "title_new" | "title_options" | "title_quit" => 6,
                 "intro"

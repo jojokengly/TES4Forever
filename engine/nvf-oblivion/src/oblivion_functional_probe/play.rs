@@ -216,22 +216,22 @@ impl Actions {
                 stage_view(world, npc_pos, 54.0, 0);
             }
         }
-        if id == "greeting" && (6..=20).contains(&tick) {
+        if matches!(id, "greeting" | "portrait") && (4..=24).contains(&tick) {
             let talking = world
                 .get_resource::<ScriptState>()
                 .and_then(|s| s.rt.as_ref())
                 .is_some_and(|rt| rt.game.dialogue.is_some());
             if !talking {
                 if let Some((npc_id, npc_pos)) = find_living_npc_in_loaded_cells(world) {
-                    stage_view(world, npc_pos, 54.0, tick - 6);
-                    if tick == 14 {
+                    stage_view(world, npc_pos, 54.0, tick - 4);
+                    if tick == 12 || tick == 18 {
                         world.resource_mut::<nvf_play::activate::ActivateNext>().0 =
                             Some(npc_id.0);
                     }
                 }
             }
         }
-        if (6..=30).contains(&tick) && (id != "grab" || tick < 16) {
+        if (6..=30).contains(&tick) && (id != "grab" || (!self.held_seen && tick <= 26)) {
             let target = match id {
                 "aim_BOOK" => Some(0xa6a28),
                 "aim_MISC" | "grab" => Some(0x1fc19),
@@ -242,10 +242,17 @@ impl Actions {
                 _ => None,
             };
             if let Some(k) = target {
-                let focused = world
-                    .get_resource::<nvf_play::activate::Target>()
-                    .and_then(|t| t.0.as_ref())
-                    .is_some_and(|t| t.form_id == k && t.prompted());
+                let focused = if id == "grab" {
+                    world
+                        .get_resource::<nvf_play::grab::GrabState>()
+                        .and_then(|g| g.candidate.as_ref())
+                        .is_some_and(|c| matches!(c.on, fnv_phys::GripOn::Ref(rid) if rid == k))
+                } else {
+                    world
+                        .get_resource::<nvf_play::activate::Target>()
+                        .and_then(|t| t.0.as_ref())
+                        .is_some_and(|t| t.form_id == k && t.prompted())
+                };
                 if let Some(at) = world
                     .get_resource::<SimState>()
                     .filter(|_| !focused)
@@ -525,7 +532,7 @@ pub(super) fn sneak_keys(
     let want_sneak = matches!(id, "hidden" | "detected") && r.stage == StepStage::Drive;
     // Toggle only on spaced ticks (never consecutive ticks) so a slow Controls::sneaking
     // update never causes a second press that immediately toggles sneak back off.
-    let should_toggle = (want_sneak && !sneaking && r.ticks.is_multiple_of(10))
+    let should_toggle = (want_sneak && !sneaking && (r.ticks == 1 || r.ticks.is_multiple_of(8)))
         || (!matches!(id, "hidden" | "detected") && sneaking && r.stage == StepStage::Prepare && r.ticks == 0);
     if should_toggle {
         keys.press(KeyCode::ControlLeft);
@@ -560,7 +567,7 @@ pub(super) fn grab_keys(
         return;
     }
     if !*holding
-        && (10..=28).contains(&r.ticks)
+        && (8..=32).contains(&r.ticks)
         && grab
             .as_deref()
             .and_then(|g| g.candidate.as_ref())
@@ -568,7 +575,7 @@ pub(super) fn grab_keys(
     {
         keys.press(KeyCode::KeyZ);
         *holding = true;
-    } else if *holding && r.ticks >= 32 {
+    } else if *holding && r.ticks >= 40 {
         keys.release(KeyCode::KeyZ);
         *holding = false;
     }

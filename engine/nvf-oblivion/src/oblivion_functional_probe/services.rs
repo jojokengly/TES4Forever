@@ -53,7 +53,9 @@ pub(super) fn open(world: &mut World, id: &str) {
                 else {
                     return;
                 };
-                // Same installed merchant/trainer fixture as the desktop UI aid (`live_submenus`).
+                // Prefer a living merchant/trainer in the currently loaded cells so
+                // legitimate in-world shop routing talks to the shop's own proprietor,
+                // falling back to Velus Hosidius (`0x0001_D15B`) only if none is loaded.
                 let fallback = if id == "train" {
                     rt.game
                         .world
@@ -69,7 +71,27 @@ pub(super) fn open(world: &mut World, id: &str) {
                         })
                         .unwrap_or(FormId(0x0001_D15B))
                 } else {
-                    FormId(0x0001_D15B)
+                    rt.game
+                        .loaded_cells
+                        .iter()
+                        .flat_map(|cell| {
+                            rt.game
+                                .world
+                                .placed
+                                .by_cell
+                                .get(cell)
+                                .into_iter()
+                                .flatten()
+                        })
+                        .copied()
+                        .find(|&cid| {
+                            cid != FormId::PLAYER_REF
+                                && rt.game.world.placed.get(cid).is_some_and(|r| r.sig == *b"ACHR")
+                                && rt.game.present(cid)
+                                && !rt.game.is_dead(cid)
+                                && rt.game.services(cid) != 0
+                        })
+                        .unwrap_or(FormId(0x0001_D15B))
                 };
                 rt.game.dialogue_actor().unwrap_or(fallback)
             };
@@ -517,7 +539,7 @@ impl Items {
             self.chosen = None;
         }
         use crate::oblivion_menu::{inventory::InvRowButton, submenus::SackAction};
-        if tick != 4 {
+        if !(tick == 4 || (self.command.is_none() && (5..=9).contains(&tick))) {
             return;
         }
         let Some(menu) = world

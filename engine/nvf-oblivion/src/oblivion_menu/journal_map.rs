@@ -1092,6 +1092,54 @@ pub(crate) fn oblivion_map_uv(
 /// Shivering Isles worldspace detection, discovered + undiscovered map markers, and
 /// real Local Map cell floorplan + doors.
 #[allow(clippy::too_many_arguments)]
+/// Reads non-empty stage log (`CNAM`) entries for `stage_ids` (in caller order) from the
+/// winning non-deleted `QUST` record in `lo`. Completely record-driven; returns empty if
+/// the quest or requested stages have no `CNAM` text.
+pub(crate) fn read_qust_stage_cnam(
+    lo: &fnv_esm::LoadOrder<'_>,
+    quest_id: u32,
+    stage_ids: &[i32],
+) -> Vec<(i32, String)> {
+    if stage_ids.is_empty() {
+        return Vec::new();
+    }
+    let Some(def) = lo.index.get(&quest_id).and_then(|defs| defs.last()) else {
+        return Vec::new();
+    };
+    let rec = lo.records[def.plugin as usize][def.ordinal as usize];
+    if &rec.header.sig != b"QUST"
+        || rec.header.flags & fnv_esm::raw::record_flags::DELETED != 0
+    {
+        return Vec::new();
+    }
+    let Ok(subs) = rec.subrecords() else {
+        return Vec::new();
+    };
+    let mut by_stage: std::collections::HashMap<i32, String> = std::collections::HashMap::new();
+    let mut cur_stage: Option<i32> = None;
+    for sub in &subs {
+        if &sub.sig == b"INDX" && sub.data.len() >= 2 {
+            cur_stage = Some(i32::from(i16::from_le_bytes([sub.data[0], sub.data[1]])));
+        } else if &sub.sig == b"CNAM" {
+            if let Some(st) = cur_stage {
+                let txt = fnv_util::text::decode_z(&sub.data);
+                let trimmed = txt.trim();
+                if !trimmed.is_empty() {
+                    by_stage.entry(st).or_insert_with(|| trimmed.to_string());
+                }
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for &st in stage_ids {
+        if let Some(txt) = by_stage.get(&st) {
+            out.push((st, txt.clone()));
+        }
+    }
+    out.dedup();
+    out
+}
+
 pub fn read_snapshot(
     script: Option<&nvf_play::script::ScriptState>,
     sim: Option<&nvf_play::sim::SimState>,
@@ -1255,16 +1303,27 @@ pub fn read_snapshot_with_local(
                 }
                 stage_ids.sort_unstable();
                 stage_ids.reverse();
-                for st_id in stage_ids {
-                    if let Some(entries) = def.stages.get(&st_id) {
+                for st_id in &stage_ids {
+                    if let Some(entries) = def.stages.get(st_id) {
                         if let Some(txt) = entries
                             .iter()
                             .filter(|e| e.conditions.is_empty())
                             .filter_map(|e| e.log.as_ref().map(|t| t.trim()))
                             .find(|t| !t.is_empty())
+                            .or_else(|| {
+                                entries
+                                    .iter()
+                                    .filter_map(|e| e.log.as_ref().map(|t| t.trim()))
+                                    .find(|t| !t.is_empty())
+                            })
                         {
-                            history.push((st_id, txt.to_string()));
+                            history.push((*st_id, txt.to_string()));
                         }
+                    }
+                }
+                if history.is_empty() {
+                    if let Some(pw) = play {
+                        history = read_qust_stage_cnam(pw.0.lo, qid.0, &stage_ids);
                     }
                 }
             } else {
@@ -3447,6 +3506,75 @@ mod w16_desktop_tests {
         assert!((v - 0.5).abs() < 1e-4);
         let (left, top, w, h) = crop.bg_rect_pct();
         assert!(left < 0.0 && top < 0.0 && w > 100.0 && h > w);
+    }
+
+    #[test]
+    fn w5_read_qust_stage_cnam_resolves_winning_override_and_missing_stage() {
+        use fnv_esm::raw::Subrecord;
+        let make_qust = |name: &str, masters: &[&str], qid: u32, stages: &[(i16, &str)]| {
+            let mut hdr_subs = vec![Subrecord {
+                sig: *b"HEDR",
+                data: {
+                    let mut d = Vec::with_capacity(12);
+                    d.extend_from_slice(&0.8f32.to_le_bytes());
+                    d.extend_from_slice(&2u32.to_le_bytes());
+                    d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                    d
+                },
+                extended: false,
+            }];
+            for m in masters {
+                let mut nm = m.as_bytes().to_vec();
+                nm.push(0);
+                hdr_subs.push(Subrecord { sig: *b"MAST", data: nm, extended: false });
+                hdr_subs.push(Subrecord { sig: *b"DATA", data: 0u64.to_le_bytes().to_vec(), extended: false });
+            }
+            let hdr_payload = fnv_esm::raw::write_subrecords(&hdr_subs);
+            let mut bytes = Vec::new();
+            bytes.extend_from_slice(b"TES4");
+            bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&hdr_payload);
+
+            let mut subs = Vec::new();
+            subs.push(Subrecord { sig: *b"EDID", data: b"SynthQuest01\0".to_vec(), extended: false });
+            for &(idx, text) in stages {
+                subs.push(Subrecord { sig: *b"INDX", data: idx.to_le_bytes().to_vec(), extended: false });
+                let mut c = text.as_bytes().to_vec();
+                c.push(0);
+                subs.push(Subrecord { sig: *b"CNAM", data: c, extended: false });
+            }
+            let payload = fnv_esm::raw::write_subrecords(&subs);
+            let mut rec = Vec::new();
+            rec.extend_from_slice(b"QUST");
+            rec.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&qid.to_le_bytes());
+            rec.extend_from_slice(&0u32.to_le_bytes());
+            rec.extend_from_slice(&payload);
+
+            let grup_size = (20 + rec.len()) as u32;
+            bytes.extend_from_slice(b"GRUP");
+            bytes.extend_from_slice(&grup_size.to_le_bytes());
+            bytes.extend_from_slice(b"QUST");
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&rec);
+            fnv_esm::Plugin::parse(&bytes, name.into()).expect("synthetic QUST plugin")
+        };
+
+        let base = make_qust("Base.esm", &[], 0x0000_7001, &[(10, "Investigate the ruined tower.")]);
+        let ovr = make_qust("Trans.esp", &["Base.esm"], 0x0000_7001, &[(10, "Inspectez la tour en ruines.")]);
+        let plugins = [base, ovr];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
+        assert_eq!(
+            read_qust_stage_cnam(&lo, 0x0000_7001, &[10]),
+            vec![(10, "Inspectez la tour en ruines.".to_string())]
+        );
+        // Unreached/absent stage returns empty.
+        assert!(read_qust_stage_cnam(&lo, 0x0000_7001, &[99]).is_empty());
     }
 }
 
