@@ -278,7 +278,7 @@ fn eligible_for_social(
             return false;
         }
     }
-    if game.ai_off(id)
+    !(game.ai_off(id)
         || !game.present(id)
         || game.asleep(id)
         || game.awareness.state(id).in_combat()
@@ -291,11 +291,7 @@ fn eligible_for_social(
         || game
             .extra
             .get(&id)
-            .is_some_and(|e| e.dead || e.restrained || e.out_cold())
-    {
-        return false;
-    }
-    true
+            .is_some_and(|e| e.dead || e.restrained || e.out_cold()))
 }
 
 /// Runs one frame of TES4 ambient `HELLO` greetings, optional `IdleChatter` barks, and
