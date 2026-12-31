@@ -787,17 +787,36 @@ mod effect_tests {
     #[test]
     fn scroll_book_enam_resolves_and_formats_enchantment_effects() {
         let mut magic = OblivionMagicData::default();
-        magic.effects.insert(
-            *b"CHML",
+        magic.magic_effects.insert(
+            FormId(0x10),
             OblivionMagicEffectDef {
                 form_id: FormId(0x10),
+                edid: "CHML".into(),
                 sig: *b"CHML",
                 name: "Chameleon".into(),
-                school: MagicSchool::Illusion,
-                base_cost: 0.63,
+                description: String::new(),
+                model_path: String::new(),
+                icon_path: String::new(),
                 flags: 0,
+                base_cost: 0.63,
+                associated_item: FormId(0),
+                school: MagicSchool::Illusion,
+                resist_value: -1,
+                counter_effect_count: 0,
+                counter_effects: Vec::new(),
+                light_id: FormId(0),
+                projectile_speed: 0.0,
+                enchant_effect_id: FormId(0),
+                enchant_shader_id: FormId(0),
+                casting_sound_id: FormId(0),
+                bolt_sound_id: FormId(0),
+                hit_sound_id: FormId(0),
+                area_sound_id: FormId(0),
+                ce_enchant_factor: 1.0,
+                ce_barter_factor: 1.0,
             },
         );
+        magic.magic_effects_by_sig.insert(*b"CHML", FormId(0x10));
         let ench_id = FormId(0x0005_0001);
         let scroll_id = FormId(0x0005_0002);
         magic.enchantments.insert(

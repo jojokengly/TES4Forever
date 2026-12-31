@@ -17160,17 +17160,22 @@ mod w2_lane_b_tests {
         state.combat_detection_lost_secs = 2.0;
 
         let foe = FormId(0x5001);
-        let mut npc = OblivionNpcAiState::new(foe, 0x100, [250.0, 0.0, 0.0]);
-        npc.aggression = 100;
-        npc.confidence = 100;
-        npc.is_creature = true;
+        let mut npc = OblivionNpcAiState {
+            form_id: foe,
+            cell_id: 0x100,
+            pos: [250.0, 0.0, 0.0],
+            aggression: 100,
+            confidence: 100,
+            is_creature: true,
+            ..Default::default()
+        };
         state.npcs.insert(foe, npc);
 
         let no_controls = |_id: FormId| (false, false);
         let empty_set = BTreeSet::new();
         let empty_dz = std::collections::HashMap::new();
         let empty_stands = BTreeMap::new();
-        let mut dummy_plan = |_g: &TrackedPathGrids, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+        let mut dummy_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
             (None, "classic_pgrd", to, false)
         };
 
@@ -17236,26 +17241,36 @@ mod w2_lane_b_tests {
         state.player_pos = [0.0, 0.0, 0.0];
 
         let ambusher = FormId(0x5002);
-        let mut amb = OblivionNpcAiState::new(ambusher, 0x200, [800.0, 0.0, 0.0]);
-        amb.aggression = 100;
-        amb.confidence = 100;
-        amb.is_creature = true;
-        amb.current_package = Some(OblivionPackageType::Ambush);
-        amb.package_target_pos = Some([800.0, 0.0, 0.0]);
+        let amb = OblivionNpcAiState {
+            form_id: ambusher,
+            cell_id: 0x200,
+            pos: [800.0, 0.0, 0.0],
+            aggression: 100,
+            confidence: 100,
+            is_creature: true,
+            current_package: Some(OblivionPackageType::Ambush),
+            package_target_pos: Some([800.0, 0.0, 0.0]),
+            ..Default::default()
+        };
         state.npcs.insert(ambusher, amb);
 
         let defender = FormId(0x5003);
-        let mut def = OblivionNpcAiState::new(defender, 0x200, [400.0, 0.0, 0.0]);
-        def.aggression = 100;
-        def.confidence = 100;
-        def.package_flags = fnv_game::package::flags::DEFENSIVE_COMBAT;
+        let def = OblivionNpcAiState {
+            form_id: defender,
+            cell_id: 0x200,
+            pos: [400.0, 0.0, 0.0],
+            aggression: 100,
+            confidence: 100,
+            package_flags: fnv_game::package::flags::DEFENSIVE_COMBAT,
+            ..Default::default()
+        };
         state.npcs.insert(defender, def);
 
         let no_controls = |_id: FormId| (false, false);
         let empty_set = BTreeSet::new();
         let empty_dz = std::collections::HashMap::new();
         let empty_stands = BTreeMap::new();
-        let mut dummy_plan = |_g: &TrackedPathGrids, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+        let mut dummy_plan = |_g: &BTreeMap<u32, PathGrid>, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
             (None, "classic_pgrd", to, false)
         };
 
@@ -17298,7 +17313,12 @@ mod w2_lane_b_tests {
 
     #[test]
     fn w2_bug9_record_replan_outcome_sets_short_backoff_on_deferral() {
-        let mut npc = OblivionNpcAiState::new(FormId(0x5010), 0x300, [0.0; 3]);
+        let mut npc = OblivionNpcAiState {
+            form_id: FormId(0x5010),
+            cell_id: 0x300,
+            pos: [0.0; 3],
+            ..Default::default()
+        };
         let key = failed_replan_key(0x300, [100.0, 200.0, 0.0]);
         record_replan_outcome(&mut npc, false, true, key, true);
         assert!(npc.failed_replan_cooldown >= 0.15 && npc.failed_replan_cooldown <= 0.25);

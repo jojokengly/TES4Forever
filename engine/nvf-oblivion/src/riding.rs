@@ -1058,23 +1058,14 @@ mod tests {
     fn touch_hit_resolves_living_character_capsule_and_skips_mount() {
         let mut phys = PhysState::default();
         let creature = 0x0005_0001;
-        let c = fnv_phys::Character {
-            id: creature,
-            feet: [0.0, 50.0, 0.0],
-            params: fnv_phys::CharParams {
-                radius: 18.0,
-                height: 44.0,
-                ..Default::default()
-            },
-            grounded: true,
-            ground_gap: Some(0.0),
-            on_slope: false,
-            velocity: [0.0; 3],
+        let params = fnv_phys::CharacterParams {
+            radius: 18.0,
+            height: 44.0,
+            ..Default::default()
         };
-        phys.world.insert_character(&c);
-        phys.world.refresh();
-        let eye = [0.0, 0.0, 121.0];
-        let target = [0.0, 50.0, 22.0];
+        let _c = phys.world.add_character(creature, params, [0.0, 50.0, 0.0]);
+        let eye: [f32; 3] = [0.0, 0.0, 121.0];
+        let target: [f32; 3] = [0.0, 50.0, 22.0];
         let dx = target[0] - eye[0];
         let dy = target[1] - eye[1];
         let dz = target[2] - eye[2];

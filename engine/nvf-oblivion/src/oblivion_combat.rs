@@ -4271,21 +4271,12 @@ pub(crate) mod tests {
             dead: false,
         };
         phys.world.set_actor_volume(creature, vol);
-        let char_cap = fnv_phys::Character {
-            id: creature,
-            feet: [0.0, 36.0, 0.0],
-            params: fnv_phys::CharParams {
-                radius: 18.0,
-                height: 44.0,
-                ..Default::default()
-            },
-            grounded: true,
-            ground_gap: Some(0.0),
-            on_slope: false,
-            velocity: [0.0; 3],
+        let params = fnv_phys::CharacterParams {
+            radius: 18.0,
+            height: 44.0,
+            ..Default::default()
         };
-        phys.world.insert_character(&char_cap);
-        phys.world.refresh();
+        let _char_cap = phys.world.add_character(creature, params, [0.0, 36.0, 0.0]);
 
         // Standing eye aiming steeply downward at the quadruped.
         let eye = [0.0, 0.0, 121.0];
