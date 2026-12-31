@@ -208,6 +208,17 @@ pub struct OblivionMagicProjectileSpawn {
     pub light_id: FormId,
 }
 
+/// Emitted alongside [`OblivionMagicImpactEvent`] when an in-flight projectile lands,
+/// carrying its monotonic `projectile_id` so telemetry correlates overlapping casts of
+/// the same spell cleanly without conflating flight timestamps.
+#[derive(Message, Debug, Clone, PartialEq)]
+pub struct OblivionMagicProjectileImpact {
+    pub projectile_id: u64,
+    pub spell_id: FormId,
+    pub target: FormId,
+    pub effect_sig: [u8; 4],
+}
+
 /// Emitted when an `OnSelf`, `OnTouch`, or `OnTarget` magic effect lands on a target.
 #[derive(Message, Debug, Clone, PartialEq)]
 pub struct OblivionMagicImpactEvent {
@@ -3649,6 +3660,7 @@ impl Plugin for OblivionMagicPlugin {
             .init_resource::<OblivionMagicActorEffects>()
             .add_message::<OblivionSpellCastRequest>()
             .add_message::<OblivionMagicProjectileSpawn>()
+            .add_message::<OblivionMagicProjectileImpact>()
             .add_message::<OblivionMagicImpactEvent>()
             .add_message::<OblivionEfshVisualRequest>()
             .add_message::<OblivionSummonSpawnRequest>()
@@ -5085,7 +5097,10 @@ pub(crate) fn step_oblivion_projectiles(
     mut feedback: Option<ResMut<HitFeedback>>,
     mut hud: Option<ResMut<HudMessage>>,
     mut actor_hits: MessageWriter<ActorHit>,
-    mut impacts: MessageWriter<OblivionMagicImpactEvent>,
+    (mut impacts, mut proj_impacts): (
+        MessageWriter<OblivionMagicImpactEvent>,
+        MessageWriter<OblivionMagicProjectileImpact>,
+    ),
     mut efsh: MessageWriter<OblivionEfshVisualRequest>,
     mut sfx: MessageWriter<OblivionMagicSfxRequest>,
 ) {
@@ -5212,6 +5227,12 @@ pub(crate) fn step_oblivion_projectiles(
                     kind: if proj.area_radius > 0.0 { MagicSfxKind::Area } else { MagicSfxKind::Hit },
                     path: if proj.area_radius > 0.0 { proj.area_sound_path.clone() } else { proj.hit_sound_path.clone() },
                     at: Some(hit.point),
+                });
+                proj_impacts.write(OblivionMagicProjectileImpact {
+                    projectile_id: proj.id,
+                    spell_id: proj.spell_id,
+                    target: dummy.form_id,
+                    effect_sig: proj.effect.effect_sig,
                 });
                 impacts.write(OblivionMagicImpactEvent {
                     caster: proj.caster,
@@ -5380,6 +5401,12 @@ pub(crate) fn step_oblivion_projectiles(
                             outcome.duration_secs.max(1.0),
                         ));
                     }
+                    proj_impacts.write(OblivionMagicProjectileImpact {
+                        projectile_id: proj.id,
+                        spell_id: proj.spell_id,
+                        target: impact_target,
+                        effect_sig: proj.effect.effect_sig,
+                    });
                     impacts.write(OblivionMagicImpactEvent {
                         caster: impact_caster,
                         target: impact_target,

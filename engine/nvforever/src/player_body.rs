@@ -6051,7 +6051,8 @@ fn build_rig(commands: &mut Commands, parent: Entity, world: &ActorWorld, ctx: &
             let is_hair = world.actors.hairs.contains_key(&part.form);
             let is_head_armor = world.actors.armors.get(&part.form).is_some_and(|ar| ar.slots & head_slots != 0);
             let head_kind = classify_head_part_kind(is_hair, is_head_armor, hide[p][s]);
-            let cpu_mesh = matches!(head_kind, HeadPartKind::Skull | HeadPartKind::Hair)
+            let cpu_mesh = (nvf_assets::data::oblivion_game()
+                && matches!(head_kind, HeadPartKind::Skull | HeadPartKind::Hair))
                 .then(|| Arc::clone(&uses[p].part.shapes[s].cpu));
             Drawn {
                 entity,

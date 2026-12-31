@@ -1661,8 +1661,8 @@ struct Core {
     list: Vec<Resident>,
     known: HashSet<u32>,
     /// Oblivion exterior/interior `LVLC` refs resolved to concrete winning `CREA`/`NPC_`
-    /// bases, queued for one-time `st.base` materialization in `game.world` (`T19`).
-    lvlc_materialized: Vec<(FormId, FormId)>,
+    /// bases, queued for bounded-retry `st.base` materialization in `game.world` (`T19`/`T20`).
+    lvlc_materialized: Vec<(FormId, FormId, u8)>,
     /// `Game::actor_flags_generation` when the residents' Immobile and Flies flags were
     /// last read ([`Core::check_rooted`], #7419).
     flags_gen: u64,
@@ -2324,6 +2324,37 @@ fn bound_index(game: &Game) -> HashMap<FormId, Vec<FormId>> {
 
 fn is_actor(refs: &RefTable, id: FormId) -> bool {
     refs.get(id).is_some_and(|r| matches!(&r.sig, b"ACHR" | b"ACRE"))
+}
+
+/// Step a bounded-retry queue of `(actor_ref, resolved_base, attempts)` entries for
+/// Oblivion `LVLC -> CREA` `st.base` materialization. Retains entries whose `apply`
+/// returns `false` while `attempts + 1 < max_attempts` (never re-rolling the pick),
+/// and returns `(applied_count, abandoned_entries)`.
+fn step_lvlc_materialization_queue<F>(
+    queue: &mut Vec<(FormId, FormId, u8)>,
+    max_attempts: u8,
+    mut apply: F,
+) -> (usize, Vec<(FormId, FormId)>)
+where
+    F: FnMut(FormId, FormId) -> bool,
+{
+    let mut applied = 0usize;
+    let mut abandoned = Vec::new();
+    let mut retain = Vec::with_capacity(queue.len());
+    for (actor_ref, concrete_base, attempts) in queue.drain(..) {
+        if apply(actor_ref, concrete_base) {
+            applied += 1;
+        } else {
+            let next_attempts = attempts.saturating_add(1);
+            if next_attempts < max_attempts {
+                retain.push((actor_ref, concrete_base, next_attempts));
+            } else {
+                abandoned.push((actor_ref, concrete_base));
+            }
+        }
+    }
+    *queue = retain;
+    (applied, abandoned)
 }
 
 /// In Oblivion (`Oblivion.esm`), exterior wilderness/road/water leveled creatures
@@ -3173,7 +3204,7 @@ impl Core {
                 .lo
                 .winner(resolved.0)
                 .is_none_or(|(_, rec)| &rec.header.sig == b"CREA");
-            self.lvlc_materialized.push((id, resolved));
+            self.lvlc_materialized.push((id, resolved, 0));
         }
         let label = name
             .map(str::to_string)
@@ -3191,15 +3222,26 @@ impl Core {
     }
 
     /// Materialize newly resolved Oblivion `LVLC -> CREA` concrete bases onto `game.world`
-    /// so AI, combat, and telemetry all read the exact spawned creature FormID.
+    /// with bounded retry so temporarily unavailable refs are retained without re-rolling
+    /// the LVLC pick or re-admitting duplicates, and permanently absent refs expire cleanly.
     fn materialize_oblivion_lvlc_bases(&mut self, game: &mut Game) {
         if self.lvlc_materialized.is_empty() {
             return;
         }
-        for (actor_ref, concrete_base) in self.lvlc_materialized.drain(..) {
-            if let Ok(st) = game.world.get(actor_ref) {
-                st.base = concrete_base;
-            }
+        const MAX_LVLC_MATERIALIZE_ATTEMPTS: u8 = 8;
+        let (_applied, abandoned) = step_lvlc_materialization_queue(
+            &mut self.lvlc_materialized,
+            MAX_LVLC_MATERIALIZE_ATTEMPTS,
+            |actor_ref, concrete_base| match game.world.get(actor_ref) {
+                Ok(st) => {
+                    st.base = concrete_base;
+                    true
+                }
+                Err(_) => false,
+            },
+        );
+        for (actor_ref, concrete_base) in abandoned {
+            warn!("ai: lvlc_base {actor_ref} {concrete_base} retries={MAX_LVLC_MATERIALIZE_ATTEMPTS}");
         }
     }
 
@@ -6176,8 +6218,8 @@ pub fn drive(
                     .as_ref()
                     .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
                 res.core.take_cells_at_level(&world, &streamer, staged, game.world.placed, player_level);
-                res.core.materialize_oblivion_lvlc_bases(game);
             }
+            res.core.materialize_oblivion_lvlc_bases(game);
             res.core.check_rooted(game, &world, &models.data, actor_world.as_deref());
             res.core.take_moved(game, all, &nav.graph, None);
             if all {
@@ -8628,6 +8670,48 @@ pub(crate) mod tests {
         residents.guest_arrives(1, pfalls_area, Vec::new());
         residents.core.arrive_guests(&mut g, &nav, &world, &streamer, None, None);
         assert_eq!(residents.core.ai.agents[&sammy].walker.space, Space::World(w_waste), "put at its package's place for a guest");
+    }
+
+    #[test]
+    fn w6_r2_lvlc_materialization_retries_unavailable_ref_without_reroll_and_expires_after_max_attempts() {
+        let transient_ref = FormId(0x0000_9A01);
+        let resolved_crea = FormId(0x0000_8B01);
+        let missing_ref = FormId(0x0000_9A02);
+        let missing_crea = FormId(0x0000_8B02);
+        let mut queue = vec![
+            (transient_ref, resolved_crea, 0u8),
+            (missing_ref, missing_crea, 0u8),
+        ];
+        let mut applied_pairs: Vec<(FormId, FormId)> = Vec::new();
+
+        // Attempt 1: neither ref is available yet -> both retained with attempts=1, zero abandoned.
+        let (applied_1, abandoned_1) = step_lvlc_materialization_queue(&mut queue, 3, |_, _| false);
+        assert_eq!(applied_1, 0);
+        assert!(abandoned_1.is_empty());
+        assert_eq!(
+            queue,
+            vec![(transient_ref, resolved_crea, 1), (missing_ref, missing_crea, 1)]
+        );
+
+        // Attempt 2: transient_ref becomes available -> exact same resolved_crea applied (zero reroll).
+        let (applied_2, abandoned_2) = step_lvlc_materialization_queue(&mut queue, 3, |r, b| {
+            if r == transient_ref {
+                applied_pairs.push((r, b));
+                true
+            } else {
+                false
+            }
+        });
+        assert_eq!(applied_2, 1);
+        assert!(abandoned_2.is_empty());
+        assert_eq!(applied_pairs, vec![(transient_ref, resolved_crea)]);
+        assert_eq!(queue, vec![(missing_ref, missing_crea, 2)]);
+
+        // Attempt 3: permanently absent ref hits max_attempts=3 -> abandoned cleanly, queue empty.
+        let (applied_3, abandoned_3) = step_lvlc_materialization_queue(&mut queue, 3, |_, _| false);
+        assert_eq!(applied_3, 0);
+        assert_eq!(abandoned_3, vec![(missing_ref, missing_crea)]);
+        assert!(queue.is_empty());
     }
 }
 

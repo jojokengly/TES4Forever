@@ -1098,25 +1098,64 @@ pub fn emit_magic_cast_event(m: &MagicCastTelemetry<'_>) {
     );
 }
 
-/// Emit D08 `magic_impact_event`.
+/// Per-projectile flight timestamp and speed tracker keyed strictly by monotonic
+/// `projectile_id` so overlapping casts of the same spell never conflate flight times.
+/// Consumes entries on impact and prunes abandoned entries older than `MAX_FLIGHT_AGE_SECS`.
+#[derive(Default)]
+pub struct ProjectileFlightTracker {
+    launches: HashMap<u64, (f64, f32)>,
+}
+
+impl ProjectileFlightTracker {
+    /// Maximum age (seconds) before an abandoned in-flight launch timestamp is pruned.
+    pub const MAX_FLIGHT_AGE_SECS: f64 = 30.0;
+
+    pub fn record_launch(&mut self, projectile_id: u64, now: f64, speed: f32) {
+        self.prune_expired(now);
+        self.launches.insert(projectile_id, (now, speed));
+    }
+
+    pub fn prune_expired(&mut self, now: f64) {
+        self.launches
+            .retain(|_, (t0, _)| now - *t0 <= Self::MAX_FLIGHT_AGE_SECS);
+    }
+
+    /// Consume the launch record for `projectile_id` on impact, returning
+    /// `Some((flight_secs, launch_speed))` if present and unexpired, or `None` otherwise.
+    pub fn take_on_impact(&mut self, projectile_id: u64, now: f64) -> Option<(f32, f32)> {
+        self.prune_expired(now);
+        let (t0, speed) = self.launches.remove(&projectile_id)?;
+        Some(((now - t0).max(0.0) as f32, speed))
+    }
+
+    pub fn len(&self) -> usize {
+        self.launches.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.launches.is_empty()
+    }
+}
+
+/// Emit D08 `magic_impact_event` (omits `t_impact_secs` when no matching launch timestamp exists).
 pub fn emit_magic_impact_event(
     spell_id: u32,
-    t_impact_secs: f32,
+    t_impact_secs: Option<f32>,
     target_hp_delta: f32,
     projectile_speed: f32,
 ) {
     if !is_enabled() {
         return;
     }
-    emit(
-        "magic_impact_event",
-        serde_json::json!({
-            "spell_id": format!("{spell_id:08X}"),
-            "t_impact_secs": t_impact_secs,
-            "target_hp_delta": target_hp_delta,
-            "projectile_speed": projectile_speed,
-        }),
-    );
+    let mut payload = serde_json::json!({
+        "spell_id": format!("{spell_id:08X}"),
+        "target_hp_delta": target_hp_delta,
+        "projectile_speed": projectile_speed,
+    });
+    if let (Some(t), Some(obj)) = (t_impact_secs, payload.as_object_mut()) {
+        obj.insert("t_impact_secs".to_string(), serde_json::json!(t));
+    }
+    emit("magic_impact_event", payload);
 }
 
 // ---- D09: Potions, Inventory & Crafting ----------------------------------------
@@ -2634,23 +2673,35 @@ fn observe_combat_and_spells(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     mut casts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSpellCastRequest>,
     mut projs: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicProjectileSpawn>,
+    mut proj_impacts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicProjectileImpact>,
     mut impacts: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionMagicImpactEvent>,
     mut summons: bevy::prelude::MessageReader<crate::oblivion_magic::OblivionSummonSpawnRequest>,
     magic_rt: Option<bevy::prelude::Res<crate::oblivion_magic::OblivionMagicRuntime>>,
     sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
-    mut cast_times: bevy::prelude::Local<HashMap<u32, f64>>,
-    mut proj_launch_times: bevy::prelude::Local<HashMap<u32, f64>>,
+    mut flight_tracker: bevy::prelude::Local<ProjectileFlightTracker>,
     mut proj_speeds: bevy::prelude::Local<HashMap<u32, f32>>,
 ) {
     let now = time.elapsed_secs_f64();
+    flight_tracker.prune_expired(now);
 
-    // Capture projectile speeds and actual launch timestamps so `t_impact_secs` measures
-    // projectile flight time (`impact_t - launch_t`) without pre-launch cast windup.
+    // Capture per-projectile speeds and launch timestamps keyed strictly by monotonic
+    // `projectile_id` so overlapping casts of the same spell never conflate flight times.
     for p in projs.read() {
         let spd = (p.velocity[0].powi(2) + p.velocity[1].powi(2) + p.velocity[2].powi(2)).sqrt();
         proj_speeds.insert(p.spell_id.0, spd);
-        proj_launch_times.insert(p.spell_id.0, now);
+        flight_tracker.record_launch(p.projectile_id, now, spd);
+    }
+
+    // Index this frame's projectile impact IDs so each `OblivionMagicImpactEvent` consumes
+    // its own exact `projectile_id` without double-emitting.
+    let mut frame_proj_ids: HashMap<(fnv_sim::FormId, fnv_sim::FormId, [u8; 4]), std::collections::VecDeque<u64>> =
+        HashMap::new();
+    for pi in proj_impacts.read() {
+        frame_proj_ids
+            .entry((pi.spell_id, pi.target, pi.effect_sig))
+            .or_default()
+            .push_back(pi.projectile_id);
     }
 
     // Capture summon spawns this frame with real distance from player when placed in world.
@@ -2674,7 +2725,6 @@ fn observe_combat_and_spells(
 
     // D08: `magic_cast_event` + legacy `spell_cast`.
     for c in casts.read() {
-        cast_times.insert(c.spell_id.0, now);
         let school = format!("{:?}", c.school);
         let projectile_speed = proj_speeds.get(&c.spell_id.0).copied();
         let self_imp = frame_impacts
@@ -2724,11 +2774,14 @@ fn observe_combat_and_spells(
 
     // D08: `magic_impact_event` for all spell impacts.
     for imp in &frame_impacts {
-        let t_impact = proj_launch_times
-            .get(&imp.spell_id.0)
-            .or_else(|| cast_times.get(&imp.spell_id.0))
-            .map_or(0.0, |&t0| (now - t0).max(0.0) as f32);
-        let spd = proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0);
+        let matched = frame_proj_ids
+            .get_mut(&(imp.spell_id, imp.target, imp.effect_sig))
+            .and_then(std::collections::VecDeque::pop_front)
+            .and_then(|pid| flight_tracker.take_on_impact(pid, now));
+        let (t_impact, spd) = match matched {
+            Some((t, s)) => (Some(t), s),
+            None => (None, proj_speeds.get(&imp.spell_id.0).copied().unwrap_or(0.0)),
+        };
         emit_magic_impact_event(
             imp.spell_id.0,
             t_impact,
@@ -3840,7 +3893,7 @@ mod tests {
             summon_spawn_distance_units: None,
             light_effect_active: false,
         });
-        emit_magic_impact_event(0x0000_3456, 0.45, -15.0, 900.0);
+        emit_magic_impact_event(0x0000_3456, Some(0.45), -15.0, 900.0);
         emit_potion_consume_event("SynthPotion", false, true, false, 1, -1, 20.0, 0.0, 0.0, Some(true));
         emit_inventory_action_event("drop", 0x0000_9901, Some(0x0000_9902), true, true, 5, 4);
         emit_craft_action_event("alchemy", -2, 1, 0.0, true, false, 0, false);
@@ -4729,5 +4782,39 @@ mod tests {
             species_display_name(&ovr_lo, None, picked_ovr.unwrap()),
             "Loup Synthetique"
         );
+    }
+
+    #[test]
+    fn w6_r2_projectile_flight_tracker_handles_overlapping_same_spell_reversed_order_unmatched_and_expiry() {
+        let mut tracker = ProjectileFlightTracker::default();
+        // (a) Two overlapping casts of the SAME spell (distinct monotonic projectile_ids):
+        //     projectile 101 launches at t=1.0s (speed 1000), projectile 102 at t=1.4s (speed 1200).
+        tracker.record_launch(101, 1.0, 1000.0);
+        tracker.record_launch(102, 1.4, 1200.0);
+        assert_eq!(tracker.len(), 2);
+
+        // Reversed-order impact: projectile 102 lands first at t=1.65s -> 0.25s flight.
+        let (t102, s102) = tracker.take_on_impact(102, 1.65).expect("proj 102 tracked");
+        assert!((t102 - 0.25).abs() < 1e-4, "expected 0.25s, got {t102}");
+        assert!((s102 - 1200.0).abs() < 1e-4);
+
+        // Projectile 101 lands later at t=2.10s -> 1.10s flight (NOT overwritten by 102!).
+        let (t101, s101) = tracker.take_on_impact(101, 2.10).expect("proj 101 tracked");
+        assert!((t101 - 1.10).abs() < 1e-4, "expected 1.10s, got {t101}");
+        assert!((s101 - 1000.0).abs() < 1e-4);
+
+        // (b) Consumed or unknown projectile_id returns None (never reuses a stale timestamp).
+        assert_eq!(tracker.take_on_impact(101, 2.20), None);
+        assert_eq!(tracker.take_on_impact(999, 2.20), None);
+        assert!(tracker.is_empty());
+
+        // (c) Abandoned projectile older than MAX_FLIGHT_AGE_SECS is pruned cleanly.
+        tracker.record_launch(201, 5.0, 800.0);
+        tracker.record_launch(202, 32.0, 800.0);
+        tracker.prune_expired(36.0);
+        assert_eq!(tracker.len(), 1);
+        assert_eq!(tracker.take_on_impact(201, 36.0), None);
+        let (t202, _) = tracker.take_on_impact(202, 36.5).expect("fresh proj 202 remains");
+        assert!((t202 - 4.5).abs() < 1e-4);
     }
 }

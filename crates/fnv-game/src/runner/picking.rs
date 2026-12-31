@@ -29,6 +29,9 @@ pub(super) struct Pending {
 
 impl Pending {
     pub(super) fn capture(g: &Game, target: FormId) -> Option<Self> {
+        if !g.is_oblivion() {
+            return None;
+        }
         let source = g.world.lock_source(target);
         let cell = g.cell_of(target)?;
         let player_pos = position(g, PLAYER)?;
@@ -45,8 +48,7 @@ impl Pending {
         let dy = player_pos[1] - target_pos[1];
         let dz = eye_z - target_pos[2];
         let distance_sq = dx * dx + dy * dy + dz * dz;
-        if !g.is_oblivion()
-            || g.loading
+        if g.loading
             || g.in_menu()
             || g.is_dead(PLAYER)
             || !matches!(g.data.sig(base).as_ref(), Some(b"DOOR" | b"CONT"))
