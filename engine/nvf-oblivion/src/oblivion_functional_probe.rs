@@ -111,6 +111,7 @@ struct ProbeRunner {
     save_issued: bool,
     save_closed: SaveWindow,
     step_fields: Map<String, Value>,
+    interventions: Vec<String>,
     screenshot_wait_frames: u16,
     pending_receipt: Arc<Mutex<Option<CapturedPngReceipt>>>,
 }
@@ -141,6 +142,7 @@ impl ProbeRunner {
             save_issued: false,
             save_closed: default(),
             step_fields: Map::new(),
+            interventions: Vec::new(),
             screenshot_wait_frames: 0,
             pending_receipt: Arc::new(Mutex::new(None)),
         }
@@ -780,9 +782,25 @@ fn after_capture(world: &mut World, request: &ProofRequest, cursor: usize) -> St
     StepStage::AwaitClose(60)
 }
 
-/// Clears residual guard combat/bounty/aggro and revives/restores player health after
-/// crime/arrest or Market District combat steps so subsequent proofs (`local`, `world`,
-/// `journal`, `save`) run cleanly with the player alive.
+/// Opt-in diagnostic-only repair switch. Off by default so zero-bypass functional
+/// suite runs preserve uninterrupted gameplay failures honestly; when explicitly enabled
+/// for downstream persistence diagnostics, every repair is recorded in `NVF_PROOF`
+/// (`probe_repaired: true`) so repaired runs are excluded from zero-bypass acceptance.
+fn diagnostic_repair_enabled() -> bool {
+    std::env::var("NVF_PROBE_DIAGNOSTIC_REPAIR")
+        .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+}
+
+fn stamp_probe_interventions(interventions: &[String], fields: &mut Map<String, Value>) {
+    if !interventions.is_empty() {
+        fields.insert("probe_repaired".into(), json!(true));
+        fields.insert("probe_interventions".into(), json!(interventions));
+    }
+}
+
+/// Clears residual guard combat/bounty/aggro and revives/restores player health ONLY
+/// when explicit diagnostic repair is enabled (`NVF_PROBE_DIAGNOSTIC_REPAIR=1`),
+/// recording the intervention on the runner.
 fn stabilize_player_after_combat(world: &mut World) {
     if let Some(mut ai) = world.get_resource_mut::<crate::ai::OblivionAiSystemState>() {
         crate::ai::clear_guard_arrest_on_resolution(&mut ai);
@@ -1180,7 +1198,12 @@ fn step_probe_world(world: &mut World) {
                 .items
                 .sample_condition(world, &mut runner.step_fields);
             runner.interaction = Default::default();
-            if matches!(step_id.as_str(), "local" | "world" | "journal" | "save") {
+            if diagnostic_repair_enabled()
+                && matches!(step_id.as_str(), "local" | "world" | "journal" | "save")
+            {
+                runner
+                    .interventions
+                    .push(format!("{step_id}:stabilize_player_after_combat"));
                 stabilize_player_after_combat(world);
             }
             if step_id.starts_with("hotkey")
@@ -1279,7 +1302,10 @@ fn step_probe_world(world: &mut World) {
                     if runner.ticks % 10 == 1 {
                         info!("functional probe: waiting to save t141 ({why})");
                     }
-                    if why.contains("dead") {
+                    if why.contains("dead") && diagnostic_repair_enabled() {
+                        runner
+                            .interventions
+                            .push(format!("{step_id}:revive_blocked_save"));
                         stabilize_player_after_combat(world);
                     }
                     close_all_menus(world);
@@ -1578,6 +1604,7 @@ fn step_probe_world(world: &mut World) {
                 ));
             }
             if let Some(receipt) = taken {
+                stamp_probe_interventions(&runner.interventions, &mut runner.step_fields);
                 let line = format_proof_event(
                     &runner.request.run,
                     std::process::id(),
@@ -1768,6 +1795,19 @@ mod tests {
         assert!(!npc.provoked);
         assert!(!npc.combat_route_active);
         assert_eq!(npc.guard_arrest_cooldown, 0.0);
+
+        // Diagnostic repair is off by default and any recorded intervention stamps
+        // probe_repaired so zero-bypass acceptance rejects repaired runs.
+        assert!(!diagnostic_repair_enabled());
+        let mut fields = Map::new();
+        stamp_probe_interventions(&[], &mut fields);
+        assert!(!fields.contains_key("probe_repaired"));
+        stamp_probe_interventions(&["save:revive_blocked_save".into()], &mut fields);
+        assert_eq!(fields.get("probe_repaired"), Some(&json!(true)));
+        assert_eq!(
+            fields.get("probe_interventions"),
+            Some(&json!(["save:revive_blocked_save"]))
+        );
     }
 }
 

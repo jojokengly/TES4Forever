@@ -365,9 +365,6 @@ impl Context<'_, '_> {
         let mut bench_sim = nvf_play::live_benchmark::disposable_sim(&self.sim);
         let mut bench_game = nvf_play::live_benchmark::disposable_game(&bench_sim, game_data);
         bench_game.toggles.actors_ai_off = true;
-        if let Some((id, _)) = bench_sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
-            let _ = bench_sim.world.set_global(id, scene.hour);
-        }
         let location = Location {
             world: to,
             interior,
@@ -406,8 +403,12 @@ impl Context<'_, '_> {
             Vec::new()
         };
         // Copy staged world mutations into the live disposable `SimState` so `with_world`
-        // and `Residents` see every staged battle actor and clutter object.
+        // and `Residents` see every staged battle actor and clutter object, then stamp the
+        // scene's clock onto the final staged world (working identically whether launched
+        // from a fresh game or a loaded save with `restored_from_save = true`).
         std::mem::swap(&mut bench_sim.world, &mut bench_game.world);
+        nvf_play::live_benchmark::apply_scene_clock(&mut bench_sim.world, scene.hour, scene.day);
+        nvf_play::live_benchmark::apply_scene_clock(&mut bench_game.world, scene.hour, scene.day);
         let actors = Residents::build_with_refs(
             &self.world,
             &["all".into()],

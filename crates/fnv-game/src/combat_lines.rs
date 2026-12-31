@@ -381,7 +381,7 @@ impl Game<'_> {
 
     /// The lines of a hit that took `target` from `before` to `after` health of `max`
     /// (called by [`Game::hit`]; see the module notes).
-    pub(crate) fn hit_lines(&mut self, target: FormId, attacker: Option<FormId>, before: f64, after: f64, max: f64, crippled: bool) {
+    pub(crate) fn hit_lines(&mut self, target: FormId, attacker: Option<FormId>, before: f64, after: f64, max: f64, crippled: bool, blocking: bool) {
         if self.is_dead(target) || self.combat_lines.quiet {
             return;
         }
@@ -409,6 +409,12 @@ impl Game<'_> {
         // Category:Packages; docs/spec-notes/packages.md §7.6].
         let friendly = attacker.is_some_and(|a| a != target && matches!(self.reaction_to(target, a), crate::provocation::ALLY | crate::provocation::FRIEND));
         if friendly && !self.package_allows(target, crate::package::fallout::FRIENDLY_FIRE_COMMENTS) {
+            return;
+        }
+        // In TES4, a blocked blow is answered by block impact/recoil rather than the
+        // ordinary Hit pain grunt, while health-threshold marks, Crippled, HealthHalf,
+        // HealthQuarter, and sibling-game (FNV/FO3) behavior stay intact above.
+        if blocking && self.is_oblivion() {
             return;
         }
         // The player's tweak: the player's pain line no more often than every so many

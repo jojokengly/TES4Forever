@@ -36,6 +36,8 @@ fn fixture() -> (App, [[Entity; 5]; 2], [Entity; 2]) {
                 dt: 0.0,
                 dr_raw: 0,
                 power_armor: false,
+                non_playable: false,
+                value: 0,
                 ragdoll_template: None,
                 addons: Vec::new(),
             },

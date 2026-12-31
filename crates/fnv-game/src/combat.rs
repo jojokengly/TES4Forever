@@ -1359,9 +1359,11 @@ impl Game<'_> {
             out.health = actor::actor_value(self, target, HEALTH).unwrap_or(out.health);
         }
         // What the target says (`crate::combat_lines`): Death was said by `kill`, KOed by
-        // `knock_out`; nothing more from one lying knocked out or blocking the blow.
-        if !out.died && !info.blocking && self.knockout(target).is_none() {
-            self.hit_lines(target, info.attacker, before, health, max_health, out.crippled);
+        // `knock_out`; nothing more from one lying knocked out. Blocked hits still update
+        // health-threshold marks and sibling-game dialogue while suppressing only the
+        // TES4 ordinary Hit pain grunt inside `hit_lines`.
+        if !out.died && self.knockout(target).is_none() {
+            self.hit_lines(target, info.attacker, before, health, max_health, out.crippled, info.blocking);
         }
         out
     }
@@ -2161,6 +2163,39 @@ End
                 ]
                 .concat(),
             ),
+            top(
+                b"GMST",
+                &record(
+                    b"GMST",
+                    0,
+                    0x0000_2101,
+                    &[sub(b"EDID", z("fCombatSpeakHitChance")), sub(b"DATA", 1.0f32.to_le_bytes().to_vec())],
+                ),
+            ),
+            top(
+                b"DIAL",
+                &[
+                    {
+                        let dial_id = 0x0000_2001u32;
+                        let dial = record(b"DIAL", 0, dial_id, &[sub(b"EDID", z("Hit")), sub(b"DATA", vec![1u8])]);
+                        let info = record(b"INFO", 0, 0x0000_2002, &[sub(b"NAM1", z("Ouch"))]);
+                        [dial, group(dial_id.to_le_bytes(), 7, &info)].concat()
+                    },
+                    {
+                        let dial_id = 0x0000_2003u32;
+                        let dial = record(b"DIAL", 0, dial_id, &[sub(b"EDID", z("HealthHalf")), sub(b"DATA", vec![1u8])]);
+                        let info = record(b"INFO", 0, 0x0000_2004, &[sub(b"NAM1", z("Half down"))]);
+                        [dial, group(dial_id.to_le_bytes(), 7, &info)].concat()
+                    },
+                    {
+                        let dial_id = 0x0000_2005u32;
+                        let dial = record(b"DIAL", 0, dial_id, &[sub(b"EDID", z("Crippled")), sub(b"DATA", vec![1u8])]);
+                        let info = record(b"INFO", 0, 0x0000_2006, &[sub(b"NAM1", z("Limb crippled"))]);
+                        [dial, group(dial_id.to_le_bytes(), 7, &info)].concat()
+                    },
+                ]
+                .concat(),
+            ),
             top(b"CELL", &group(0i32.to_le_bytes(), 2, &group(0i32.to_le_bytes(), 3, &cell))),
         ]
         .concat();
@@ -2248,37 +2283,189 @@ End
         assert_eq!(g.world.global(GLOB_RUNS).unwrap(), 0.0);
     }
 
-    #[test]
-    fn blocked_hit_suppresses_hit_voice_lines_while_unblocked_hit_emits_them() {
-        let f = fixture();
-        let mut g = game(&f);
+    fn tes4_blocked_fixture() -> Fixture {
+        let t_sub = |tag: &[u8; 4], data: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(6 + data.len());
+            out.extend_from_slice(tag);
+            out.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            out.extend_from_slice(data);
+            out
+        };
+        let t_rec = |sig: &[u8; 4], flags: u32, id: u32, subs: &[Vec<u8>]| -> Vec<u8> {
+            let body: Vec<u8> = subs.iter().flatten().copied().collect();
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(sig);
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&flags.to_le_bytes());
+            out.extend_from_slice(&id.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&body);
+            out
+        };
+        let t_grup = |label: &[u8; 4], gtype: u32, body: &[u8]| -> Vec<u8> {
+            let mut out = Vec::with_capacity(20 + body.len());
+            out.extend_from_slice(b"GRUP");
+            out.extend_from_slice(&((20 + body.len()) as u32).to_le_bytes());
+            out.extend_from_slice(label);
+            out.extend_from_slice(&gtype.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(body);
+            out
+        };
+        let mut hedr = Vec::new();
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let hdr = t_rec(b"TES4", 0, 0, &[t_sub(b"HEDR", &hedr)]);
 
-        g.combat_lines.said.clear();
-        g.combat_lines.marks.clear();
-        let max_hp = crate::functions::actor::actor_value(&mut g, TARGET_REF, super::HEALTH).unwrap();
-        // Blocked hit crossing below 50% HP must not enter hit_lines (no Hit pain voice line
-        // and no combat_lines mark transition).
-        g.hit(
+        let t_npc = |id: u32, edid: &str| {
+            let mut acbs = vec![0u8; 16];
+            acbs[12..14].copy_from_slice(&1u16.to_le_bytes());
+            let mut data = vec![0u8; 33];
+            data[21..23].copy_from_slice(&100u16.to_le_bytes()); // TES4 NPC_ DATA health u16 at +21
+            t_rec(b"NPC_", 0, id, &[t_sub(b"EDID", &z(edid)), t_sub(b"ACBS", &acbs), t_sub(b"DATA", &data)])
+        };
+        let t_achr = |id: u32, base: u32| {
+            t_rec(b"ACHR", 0, id, &[t_sub(b"NAME", &base.to_le_bytes()), t_sub(b"DATA", &[0u8; 24])])
+        };
+        let t_dial = |dial_id: u32, info_id: u32, edid: &str, text: &str| {
+            let dial = t_rec(b"DIAL", 0, dial_id, &[t_sub(b"EDID", &z(edid)), t_sub(b"DATA", &[1u8])]);
+            let info = t_rec(b"INFO", 0, info_id, &[t_sub(b"NAM1", &z(text))]);
+            [dial, t_grup(&dial_id.to_le_bytes(), 7, &info)].concat()
+        };
+        let persistent = [t_achr(ATTACKER_REF.0, ATTACKER_BASE), t_achr(TARGET_REF.0, TARGET_BASE)].concat();
+        let cell_children = t_grup(&CELL.to_le_bytes(), 6, &t_grup(&CELL.to_le_bytes(), 8, &persistent));
+        let mut cell_block = t_rec(b"CELL", 0, CELL, &[t_sub(b"EDID", &z("TestTes4Cell"))]);
+        cell_block.extend_from_slice(&cell_children);
+        let cell_top = t_grup(b"CELL", 0, &t_grup(&0u32.to_le_bytes(), 2, &t_grup(&0u32.to_le_bytes(), 3, &cell_block)));
+
+        let bytes = [
+            hdr,
+            t_grup(
+                b"NPC_",
+                0,
+                &[
+                    t_rec(b"NPC_", 0, FormId::PLAYER_BASE.0, &[t_sub(b"EDID", &z("Player"))]),
+                    t_npc(ATTACKER_BASE, "TestTes4Attacker"),
+                    t_npc(TARGET_BASE, "TestTes4Target"),
+                ]
+                .concat(),
+            ),
+            t_grup(
+                b"GMST",
+                0,
+                &t_rec(
+                    b"GMST",
+                    0,
+                    0x0000_2101,
+                    &[t_sub(b"EDID", &z("fCombatSpeakHitChance")), t_sub(b"DATA", &1.0f32.to_le_bytes())],
+                ),
+            ),
+            t_grup(
+                b"DIAL",
+                0,
+                &[
+                    t_dial(0x0000_2001, 0x0000_2002, "Hit", "Ouch"),
+                    t_dial(0x0000_2003, 0x0000_2004, "HealthHalf", "Half down"),
+                    t_dial(0x0000_2005, 0x0000_2006, "Crippled", "Limb crippled"),
+                ]
+                .concat(),
+            ),
+            cell_top,
+        ]
+        .concat();
+
+        let plugins = [Plugin::parse(&bytes, "Tes4BlockedHit.esm".into()).unwrap()];
+        let lo = LoadOrder::new(&plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("oblivion")).unwrap();
+        let path = root.join("script/functions.json");
+        let j: Json = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &j, &refs);
+        Fixture { data, forms, refs }
+    }
+
+    #[test]
+    fn blocked_hit_suppresses_only_tes4_pain_grunt_while_preserving_marks_and_sibling_games() {
+        // 1. TES4/Oblivion: blocked chip damage preserves health marks, HealthHalf, and
+        // Crippled dialogue, while suppressing the ordinary "Hit" pain grunt.
+        let f_obl = tes4_blocked_fixture();
+        let mut g_obl = game(&f_obl);
+        assert!(g_obl.is_oblivion());
+        g_obl.combat_lines.said.clear();
+        g_obl.combat_lines.marks.clear();
+        let max_hp = crate::functions::actor::actor_value(&mut g_obl, TARGET_REF, super::HEALTH).unwrap();
+
+        // Small blocked hit (no health threshold crossed): suppresses TES4 "Hit" grunt.
+        g_obl.hit(
             TARGET_REF,
-            max_hp * 0.6,
+            max_hp * 0.15,
             HitInfo { attacker: Some(ATTACKER_REF), blocking: true, ..HitInfo::default() },
         );
         assert!(
-            g.combat_lines.said.is_empty() && !g.combat_lines.marks.contains_key(&TARGET_REF),
-            "blocked chip damage must not invoke hit_lines or emit Hit voice lines"
+            g_obl.combat_lines.said.is_empty(),
+            "TES4 blocked hit without threshold/cripple must suppress Hit pain grunt"
         );
 
-        // An unblocked hit crossing below 25% HP enters hit_lines normally.
-        g.hit(
+        // Blocked chip damage crossing below 50% HP still records mark=2 and says HealthHalf.
+        g_obl.hit(
             TARGET_REF,
-            max_hp * 0.2,
-            HitInfo { attacker: Some(ATTACKER_REF), blocking: false, ..HitInfo::default() },
+            max_hp * 0.45,
+            HitInfo { attacker: Some(ATTACKER_REF), blocking: true, ..HitInfo::default() },
         );
-        assert_eq!(
-            g.combat_lines.marks.get(&TARGET_REF).copied(),
-            Some(4),
-            "unblocked hit must still run hit_lines"
+        assert_eq!(g_obl.combat_lines.marks.get(&TARGET_REF).copied(), Some(2));
+        assert!(
+            g_obl.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "HealthHalf" && *actor == TARGET_REF),
+            "TES4 blocked chip damage crossing 50% must still dispatch HealthHalf"
         );
-        assert!(!g.is_dead(TARGET_REF));
+
+        // Blocked hit with crippled=true still dispatches Crippled.
+        g_obl.combat_lines.said.clear();
+        g_obl.speech.clear();
+        g_obl.hit_lines(TARGET_REF, Some(ATTACKER_REF), max_hp * 0.40, max_hp * 0.35, max_hp, true, true);
+        assert!(
+            g_obl.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "Crippled" && *actor == TARGET_REF),
+            "TES4 blocked hit with cripple must still dispatch Crippled"
+        );
+
+        // Unblocked TES4 hit (not crossing a mark) still dispatches ordinary Hit line
+        // deterministically on the very first call (fCombatSpeakHitChance = 1.0).
+        g_obl.combat_lines.said.clear();
+        g_obl.speech.clear();
+        g_obl.hit_lines(TARGET_REF, Some(ATTACKER_REF), max_hp * 0.35, max_hp * 0.30, max_hp, false, false);
+        assert!(
+            g_obl.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "Hit" && *actor == TARGET_REF),
+            "unblocked TES4 hit must still emit Hit voice lines"
+        );
+
+        // 2. Sibling game (FNV): blocked chip damage preserves both health marks and ordinary
+        // Hit voice lines unchanged.
+        let f_fnv = fixture();
+        let mut g_fnv = game(&f_fnv);
+        assert!(!g_fnv.is_oblivion());
+        g_fnv.combat_lines.said.clear();
+        g_fnv.combat_lines.marks.clear();
+        let fnv_max = crate::functions::actor::actor_value(&mut g_fnv, TARGET_REF, super::HEALTH).unwrap();
+
+        g_fnv.hit(
+            TARGET_REF,
+            fnv_max * 0.60,
+            HitInfo { attacker: Some(ATTACKER_REF), blocking: true, ..HitInfo::default() },
+        );
+        assert_eq!(g_fnv.combat_lines.marks.get(&TARGET_REF).copied(), Some(2));
+        assert!(
+            g_fnv.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "HealthHalf" && *actor == TARGET_REF),
+            "FNV blocked chip damage must preserve HealthHalf dialogue"
+        );
+
+        g_fnv.combat_lines.said.clear();
+        g_fnv.speech.clear();
+        g_fnv.hit_lines(TARGET_REF, Some(ATTACKER_REF), fnv_max * 0.40, fnv_max * 0.35, fnv_max, false, true);
+        assert!(
+            g_fnv.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "Hit" && *actor == TARGET_REF),
+            "FNV blocked hit must keep existing Hit voice line behavior"
+        );
     }
 }
