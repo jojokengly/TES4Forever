@@ -749,6 +749,9 @@ fn after_capture(world: &mut World, request: &ProofRequest, cursor: usize) -> St
     if step.id.eq_ignore_ascii_case("cast_conjuration") {
         combat::dismiss_summons(world);
     }
+    if step.id == "arrest" {
+        stabilize_player_after_combat(world);
+    }
     if request.phase != "story"
         || step.id != "mq01_race"
         || step.after.as_deref() != Some("chargen_finish")
@@ -775,6 +778,158 @@ fn after_capture(world: &mut World, request: &ProofRequest, cursor: usize) -> St
         }
     });
     StepStage::AwaitClose(60)
+}
+
+/// Clears residual guard combat/bounty/aggro and revives/restores player health after
+/// crime/arrest or Market District combat steps so subsequent proofs (`local`, `world`,
+/// `journal`, `save`) run cleanly with the player alive.
+fn stabilize_player_after_combat(world: &mut World) {
+    if let Some(mut ai) = world.get_resource_mut::<crate::ai::OblivionAiSystemState>() {
+        crate::ai::clear_guard_arrest_on_resolution(&mut ai);
+        ai.player_bounty = 0;
+        for npc in ai.npcs.values_mut() {
+            if npc.is_guard {
+                npc.combat_target_player = false;
+                npc.provoked = false;
+                npc.combat_route_active = false;
+                npc.guard_arrest_cooldown = 0.0;
+            }
+        }
+    }
+    interactions::live(world, |g| {
+        g.oblivion_scripts.crime_gold = 0;
+        let mut guards: Vec<FormId> = std::mem::take(&mut g.oblivion_scripts.hostile_guards)
+            .into_iter()
+            .collect();
+        for (actor, _) in g.player_combat_holders() {
+            if fnv_game::oblivion_systems::is_guard_actor(g, actor) {
+                guards.push(actor);
+            }
+        }
+        guards.sort_unstable();
+        guards.dedup();
+        for guard in guards {
+            g.stop_combat(guard);
+        }
+        if g.is_dead(FormId::PLAYER_REF) {
+            g.resurrect(FormId::PLAYER_REF, false);
+        }
+        let max_hp = g.health_now_and_full(FormId::PLAYER_REF).1.max(1.0);
+        fnv_game::functions::actor::restore(
+            g,
+            FormId::PLAYER_REF,
+            fnv_game::actor_values::HEALTH,
+            max_hp,
+        );
+        if let Some(o) = g.player.oblivion.as_mut() {
+            o.health = o.max_health;
+        }
+    });
+}
+
+/// Clears non-inventory overlays/pause/console before opening Inventory/Magic for hotkey
+/// wheel binding without sending a racing `Command::Close` that could cancel `OpenInventory`.
+fn clear_blocking_overlays_for_inventory(world: &mut World) {
+    if let Some(mut console) = world.get_resource_mut::<nvf_play::console::Console>() {
+        console.open = false;
+        console.open_asked = false;
+    }
+    if let Some(mut overlay) =
+        world.get_resource_mut::<crate::oblivion_menu::live_submenus::OblivionSubmenuOverlay>()
+    {
+        overlay.parent = None;
+        overlay.close();
+    }
+    if let Some(mut opts) =
+        world.get_resource_mut::<crate::oblivion_options::OblivionOptionsState>()
+    {
+        opts.close();
+    }
+    if let Some(mut paused) = world.get_resource_mut::<nvf_play::pause::Paused>() {
+        paused.0 = false;
+    }
+    if let Some(mut wait) = world.get_resource_mut::<nvf_play::wait::WaitMenu>() {
+        wait.0 = None;
+    }
+    if let Some(mut levelup) = world.get_resource_mut::<nvf_play::levelup::LevelUpMenu>() {
+        levelup.open = None;
+    }
+    if let Some(mut lockpick) = world.get_resource_mut::<nvf_play::lockpick::LockpickScreen>() {
+        lockpick.0 = None;
+    }
+    if let Some(mut script) = world.get_resource_mut::<nvf_play::script::ScriptState>() {
+        if let Some(rt) = script.rt.as_mut() {
+            rt.game.dialogue = None;
+            rt.game.menu = None;
+        }
+    }
+    if let Some(mut next) = world.get_resource_mut::<NextState<nvf_play::PlayState>>() {
+        next.set(nvf_play::PlayState::Playing);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeySettle {
+    Proceed,
+    Wait,
+    RetryOpen,
+}
+
+const HOTKEY_SETTLE_MAX_RETRIES: u16 = 30;
+
+/// Bounded readiness check for `hotkey*` steps before entering `Drive`: waits until
+/// `ActiveMenu` is open in `Mode::Inventory` and `OblivionMenuState` has an active hotkey
+/// candidate (populated once the Magic tab renders), retrying `OpenInventory` if closed.
+fn hotkey_settle_decision(inv_open: bool, candidate_ready: bool, retries: u16) -> HotkeySettle {
+    if (inv_open && candidate_ready) || retries >= HOTKEY_SETTLE_MAX_RETRIES {
+        HotkeySettle::Proceed
+    } else if !inv_open {
+        HotkeySettle::RetryOpen
+    } else {
+        HotkeySettle::Wait
+    }
+}
+
+/// Re-aims the player at the actual physics hit-volume center of the nearest living combat
+/// target during `melee` (without bypassing hit detection or inflicting damage directly).
+fn aim_melee_target(world: &mut World) {
+    let Some(eye) = world
+        .get_resource::<nvf_play::player::Player>()
+        .map(|p| p.eye())
+    else {
+        return;
+    };
+    let targets: Vec<(FormId, Option<[f32; 3]>)> = interactions::live(world, |g| {
+        g.player_combat_holders()
+            .filter(|(id, _)| !g.is_dead(*id))
+            .map(|(id, _)| (id, g.world.peek(id).map(|a| a.pos)))
+            .collect()
+    })
+    .unwrap_or_default();
+    if targets.is_empty() {
+        return;
+    }
+    let best = {
+        let phys = world.get_resource::<nvf_play::phys::PhysState>();
+        let d2 = |c: [f32; 3]| (c[0] - eye[0]).powi(2) + (c[1] - eye[1]).powi(2) + (c[2] - eye[2]).powi(2);
+        targets
+            .into_iter()
+            .filter_map(|(id, pos)| {
+                let pt = phys
+                    .and_then(|p| p.world.actor_aim_point(id.0))
+                    .or_else(|| pos.map(|p| [p[0], p[1], p[2] + 18.0]))?;
+                Some((d2(pt), pt))
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .map(|(_, pt)| pt)
+    };
+    if let Some(target_pt) = best {
+        if let Some(mut player) = world.get_resource_mut::<nvf_play::player::Player>() {
+            let (h, p) = nvf_play::dialogue_look::aim(eye, target_pt);
+            player.heading = h;
+            player.pitch = p;
+        }
+    }
 }
 
 /// Closes every open menu/overlay so `PlayState::Playing` is restored before
@@ -1025,12 +1180,18 @@ fn step_probe_world(world: &mut World) {
                 .items
                 .sample_condition(world, &mut runner.step_fields);
             runner.interaction = Default::default();
+            if matches!(step_id.as_str(), "local" | "world" | "journal" | "save") {
+                stabilize_player_after_combat(world);
+            }
             if step_id.starts_with("hotkey")
                 || matches!(
                     step_id.as_str(),
                     "inventory" | "weapon" | "armor" | "drop" | "journal" | "local" | "world"
                 )
             {
+                if step_id.starts_with("hotkey") {
+                    clear_blocking_overlays_for_inventory(world);
+                }
                 services::tab(world, &step_id);
                 world.write_message(nvf_play::menu::OpenInventory);
             }
@@ -1057,7 +1218,37 @@ fn step_probe_world(world: &mut World) {
         }
         StepStage::Settle(left) => {
             if left <= 1 {
-                runner.stage = StepStage::Drive;
+                if step_id.starts_with("hotkey") {
+                    let inv_open = world
+                        .get_resource::<nvf_play::menu::ActiveMenu>()
+                        .is_some_and(|m| {
+                            m.0.as_ref().is_some_and(|menu| {
+                                menu.mode == nvf_play::menu::model::Mode::Inventory
+                            })
+                        });
+                    let candidate_ready = world
+                        .get_resource::<crate::oblivion_menu::OblivionMenuState>()
+                        .is_some_and(|s| s.active_hotkey_candidate().is_some());
+                    match hotkey_settle_decision(inv_open, candidate_ready, runner.ticks) {
+                        HotkeySettle::Proceed => {
+                            runner.ticks = 0;
+                            runner.stage = StepStage::Drive;
+                        }
+                        HotkeySettle::RetryOpen => {
+                            runner.ticks = runner.ticks.saturating_add(1);
+                            clear_blocking_overlays_for_inventory(world);
+                            services::tab(world, &step_id);
+                            world.write_message(nvf_play::menu::OpenInventory);
+                            runner.stage = StepStage::Settle(3);
+                        }
+                        HotkeySettle::Wait => {
+                            runner.ticks = runner.ticks.saturating_add(1);
+                            runner.stage = StepStage::Settle(2);
+                        }
+                    }
+                } else {
+                    runner.stage = StepStage::Drive;
+                }
             } else {
                 runner.stage = StepStage::Settle(left - 1);
             }
@@ -1087,6 +1278,9 @@ fn step_probe_world(world: &mut World) {
                 if let Some(why) = blocked {
                     if runner.ticks % 10 == 1 {
                         info!("functional probe: waiting to save t141 ({why})");
+                    }
+                    if why.contains("dead") {
+                        stabilize_player_after_combat(world);
                     }
                     close_all_menus(world);
                 } else if ready {
@@ -1218,6 +1412,8 @@ fn step_probe_world(world: &mut World) {
                 .drive(world, &step_id, &mut runner.step_fields)
             {
                 runner.stage = StepStage::Observe;
+            } else if step_id == "melee" {
+                aim_melee_target(world);
             }
         }
         StepStage::Observe => {
@@ -1524,6 +1720,54 @@ mod tests {
             Some((4.5, nvf_play::script::Capture::Proof("npc_bow".to_string())))
         );
         assert_eq!(nvf_play::script::parse_capture("4.5:proof"), None);
+    }
+
+    #[test]
+    fn hotkey_settle_decision_waits_retries_and_caps_cleanly() {
+        assert_eq!(hotkey_settle_decision(true, true, 0), HotkeySettle::Proceed);
+        assert_eq!(hotkey_settle_decision(false, false, 0), HotkeySettle::RetryOpen);
+        assert_eq!(hotkey_settle_decision(true, false, 0), HotkeySettle::Wait);
+        assert_eq!(
+            hotkey_settle_decision(false, false, HOTKEY_SETTLE_MAX_RETRIES),
+            HotkeySettle::Proceed
+        );
+    }
+
+    #[test]
+    fn stabilize_player_after_combat_clears_guard_aggro() {
+        let mut world = World::new();
+        let mut ai = crate::ai::OblivionAiSystemState::default();
+        let guard = FormId(0x0001_C346);
+        ai.player_bounty = 40;
+        ai.pending_guard_arrests.push(guard);
+        ai.resisting_guards.insert(guard);
+        ai.guard_arrest_global_cooldown = 15.0;
+        ai.npcs.insert(
+            guard,
+            crate::ai::OblivionNpcAiState {
+                form_id: guard,
+                is_guard: true,
+                combat_target_player: true,
+                provoked: true,
+                combat_route_active: true,
+                guard_arrest_cooldown: 10.0,
+                ..Default::default()
+            },
+        );
+        world.insert_resource(ai);
+
+        stabilize_player_after_combat(&mut world);
+
+        let ai = world.resource::<crate::ai::OblivionAiSystemState>();
+        assert_eq!(ai.player_bounty, 0);
+        assert!(ai.pending_guard_arrests.is_empty());
+        assert!(ai.resisting_guards.is_empty());
+        assert_eq!(ai.guard_arrest_global_cooldown, 0.0);
+        let npc = &ai.npcs[&guard];
+        assert!(!npc.combat_target_player);
+        assert!(!npc.provoked);
+        assert!(!npc.combat_route_active);
+        assert_eq!(npc.guard_arrest_cooldown, 0.0);
     }
 }
 

@@ -492,6 +492,20 @@ impl FeedAction {
     fn ends_keyboard_frame(&self) -> bool {
         matches!(self, FeedAction::KeyUp(_) | FeedAction::KeyTap(..) | FeedAction::TypeText(_))
     }
+
+    /// Whether this action changes pointer position or button state. At most one
+    /// pointer state transition runs per frame so Bevy Picking's `HoverMap` updates
+    /// between `MousePos` and `MouseDown`/`MouseUp` even when frame time > 50 ms.
+    fn is_pointer_state(&self) -> bool {
+        matches!(
+            self,
+            FeedAction::MousePos(_)
+                | FeedAction::MouseNorm(_)
+                | FeedAction::MouseDown(_)
+                | FeedAction::MouseUp(_)
+                | FeedAction::MouseClick(..)
+        )
+    }
 }
 
 fn parse_mouse_button(s: &str) -> Result<MouseButton, String> {
@@ -752,12 +766,43 @@ impl RealInputFeed {
     }
 }
 
-/// Longest a live feed waits for a pending `--menu` title to open (real seconds) [design].
+/// Longest a live feed waits for a pending `--menu` title or loading screen (real seconds) [design].
 const FEED_TITLE_HOLD_SECS: f32 = 120.0;
+
+/// Exact Bevy `MessageId`s injected by [`feed_real_input`] on the previous frame so
+/// [`drop_desktop_input`] drains them cleanly without misreporting them as desktop input.
+#[derive(Resource, Default)]
+pub(crate) struct InjectedFeedIds {
+    keys: Vec<bevy::ecs::message::MessageId<bevy::input::keyboard::KeyboardInput>>,
+    buttons: Vec<bevy::ecs::message::MessageId<bevy::input::mouse::MouseButtonInput>>,
+}
+
+/// Whether [`feed_real_input`] should hold its queued/file input this frame.
+/// - Holds during `--menu` startup while `MainMenuStart` is pending.
+/// - Holds whenever a loading screen (`Loading::active()`) or `StartCover` is active.
+/// - For non-menu runs, also holds while `time.world_secs()` is `None` (scripts/world
+///   not ready yet). Once the title menu is open (`menu_open == true`) and uncovered,
+///   proceeds immediately even while `world_secs()` is still `None`.
+fn should_hold_feed(
+    title_pending: bool,
+    menu_open: bool,
+    loading_active: bool,
+    start_cover: bool,
+    world_ready: bool,
+    now_real: f32,
+) -> bool {
+    if now_real >= FEED_TITLE_HOLD_SECS {
+        return false;
+    }
+    if title_pending || loading_active || start_cover {
+        return true;
+    }
+    !menu_open && !world_ready
+}
 
 /// Inject pure Bevy input messages from [`RealInputFeed`] before `bevy::input::InputSystems`
 /// and `bevy::picking::PickingSystems::Input` (zero focus stealing).
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(crate) fn feed_real_input(
     time: crate::pause::AidTime,
     real_time: Res<Time>,
@@ -771,41 +816,76 @@ pub(crate) fn feed_real_input(
     mut wheel_out: MessageWriter<bevy::input::mouse::MouseWheel>,
     mut exit_out: MessageWriter<bevy::app::AppExit>,
     mut commands: Commands,
-    title_pending: Option<Res<crate::main_menu::MainMenuStart>>,
+    (title_pending, main_menu, loading, start_cover): (
+        Option<Res<crate::main_menu::MainMenuStart>>,
+        Option<Res<crate::main_menu::MainMenu>>,
+        Option<Res<crate::loading::Loading>>,
+        Option<Res<crate::loading::StartCover>>,
+    ),
+    mut injected_ids: Option<ResMut<InjectedFeedIds>>,
 ) {
     use bevy::input::ButtonState;
     scripted_motion.0 = false;
     let now_real = real_time.elapsed_secs();
-    // A `--menu` start has not opened its title yet (the window is a black boot frame): a
-    // click or screenshot fed now lands on nothing, so the feed's file is left unread until
-    // the title is up. The hold is bounded so a start that never opens one cannot hang a run.
-    if title_pending.is_some() && now_real < FEED_TITLE_HOLD_SECS {
+    let world_now = time.world_secs();
+    // Hold input until either the `--menu` title is open and uncovered, or (outside the
+    // title menu) the loading screen is down and the world aid clock has started. Bounded
+    // by `FEED_TITLE_HOLD_SECS` so a stuck start cannot hang a run.
+    let menu_open = main_menu.as_deref().is_some_and(|m| m.open);
+    let loading_active = loading.as_deref().is_some_and(|l| l.active());
+    if should_hold_feed(
+        title_pending.is_some(),
+        menu_open,
+        loading_active,
+        start_cover.is_some(),
+        world_now.is_some(),
+        now_real,
+    ) {
         return;
     }
+
+    let (mut inj_keys, mut inj_buttons) = match injected_ids.as_deref_mut() {
+        Some(ids) => (Some(&mut ids.keys), Some(&mut ids.buttons)),
+        None => (None, None),
+    };
+    let mut write_kb = |msg: bevy::input::keyboard::KeyboardInput| {
+        let id = kb_out.write(msg);
+        if let Some(keys) = inj_keys.as_deref_mut() {
+            keys.push(id);
+        }
+    };
+    let mut write_mb = |msg: bevy::input::mouse::MouseButtonInput| {
+        let id = mb_out.write(msg);
+        if let Some(buttons) = inj_buttons.as_deref_mut() {
+            buttons.push(id);
+        }
+    };
 
     // Release any taps/typed keys whose hold time elapsed.
     feed.pending_key_releases.retain(|(until, msg)| {
         if now_real < *until {
             return true;
         }
-        kb_out.write(msg.clone());
+        write_kb(msg.clone());
         false
     });
     let (win_entity, win_size) = windows
         .single()
         .map(|(e, w)| (e, Vec2::new(w.width(), w.height())))
         .unwrap_or((Entity::PLACEHOLDER, Vec2::new(1280.0, 720.0)));
+    let mut pointer_frame_done = false;
     feed.pending_mouse_releases.retain(|&(until, button)| {
         if now_real < until {
             return true;
         }
-        mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
+        write_mb(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
+        pointer_frame_done = true;
         false
     });
 
     let mut actions: Vec<FeedAction> = feed.deferred.drain(..).collect();
     actions.extend(feed.poll_file_actions());
-    if let Some(world_now) = time.world_secs() {
+    if let Some(world_now) = world_now {
         actions.extend(take_due(&mut feed.timed_due, world_now));
     }
 
@@ -813,12 +893,13 @@ pub(crate) fn feed_real_input(
     let mut saw_key_down = false;
     let mut actions = actions.into_iter();
     while let Some(action) = actions.next() {
-        // Defer subsequent keyboard actions after a frame-ending key action, AND defer
-        // TypeText after an unpaired KeyDown so e.g. `key-down:tilde` followed immediately
-        // by `type:cow` never drops text in the same frame while preserving held keys and
-        // modifier combos (`key-down:shift` + `key-down:a`).
+        // Defer subsequent keyboard actions after a frame-ending key action, defer
+        // TypeText after an unpaired KeyDown (preserving modifier combos), AND defer
+        // subsequent pointer-state transitions so `MousePos` -> `MouseDown` -> `MouseUp`
+        // each arrive on separate frames and Bevy Picking's `HoverMap` stays fresh.
         if (keyboard_frame_done && action.is_keyboard())
             || (saw_key_down && matches!(action, FeedAction::TypeText(_)))
+            || (pointer_frame_done && action.is_pointer_state())
         {
             feed.deferred.push_back(action);
             feed.deferred.extend(actions.by_ref());
@@ -828,24 +909,25 @@ pub(crate) fn feed_real_input(
             saw_key_down = true;
         }
         keyboard_frame_done |= action.ends_keyboard_frame();
+        pointer_frame_done |= action.is_pointer_state();
         match action {
             FeedAction::KeyDown(k) => {
-                kb_out.write(keyboard_msg(k, ButtonState::Pressed, win_entity));
+                write_kb(keyboard_msg(k, ButtonState::Pressed, win_entity));
             }
             FeedAction::KeyUp(k) => {
-                kb_out.write(keyboard_msg(k, ButtonState::Released, win_entity));
+                write_kb(keyboard_msg(k, ButtonState::Released, win_entity));
             }
             FeedAction::KeyTap(k, hold) => {
                 let down = keyboard_msg(k, ButtonState::Pressed, win_entity);
                 let up = bevy::input::keyboard::KeyboardInput { state: ButtonState::Released, text: None, ..down.clone() };
-                kb_out.write(down);
+                write_kb(down);
                 feed.pending_key_releases.push((now_real + hold.max(1e-4), up));
             }
             FeedAction::TypeText(text) => {
                 for ch in text.chars() {
                     let down = typed_char_msg(ch, win_entity);
                     let up = bevy::input::keyboard::KeyboardInput { state: ButtonState::Released, text: None, ..down.clone() };
-                    kb_out.write(down);
+                    write_kb(down);
                     feed.pending_key_releases.push((now_real + 1e-4, up));
                 }
             }
@@ -871,13 +953,13 @@ pub(crate) fn feed_real_input(
                 motion_out.write(bevy::input::mouse::MouseMotion { delta });
             }
             FeedAction::MouseDown(button) => {
-                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
+                write_mb(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
             }
             FeedAction::MouseUp(button) => {
-                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
+                write_mb(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Released, window: win_entity });
             }
             FeedAction::MouseClick(button, hold) => {
-                mb_out.write(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
+                write_mb(bevy::input::mouse::MouseButtonInput { button, state: ButtonState::Pressed, window: win_entity });
                 feed.pending_mouse_releases.push((now_real + hold.max(1e-4), button));
             }
             FeedAction::Wheel(y) => {
@@ -1148,7 +1230,8 @@ impl HandsOn {
 /// own wheel notches and scripts' fake mouse moves (`FakeMouseMovement`) come in the same
 /// messages a frame later, from where they could not be told apart.
 fn leave_out_desktop_input(app: &mut App) {
-    app.add_systems(Startup, || info!("test aid: the desktop's keys, mouse buttons and controllers are left out: the aids drive this run (NVF_PLAY_HANDS_ON=1 lets whoever watches it take part)"))
+    app.init_resource::<InjectedFeedIds>()
+        .add_systems(Startup, || info!("test aid: the desktop's keys, mouse buttons and controllers are left out: the aids drive this run (NVF_PLAY_HANDS_ON=1 lets whoever watches it take part)"))
         .add_systems(First, drop_desktop_input.after(bevy::ecs::message::MessageUpdateSystems))
         .add_systems(PreUpdate, drop_desktop_pads.after(bevy::input::InputSystems).before(crate::pad::device::automatic).before(crate::pad::menu_keys).before(crate::pad::update_stick_buttons));
 }
@@ -1157,16 +1240,33 @@ fn drop_desktop_input(
     keys: Option<ResMut<Messages<bevy::input::keyboard::KeyboardInput>>>,
     buttons: Option<ResMut<Messages<bevy::input::mouse::MouseButtonInput>>>,
     touches: Option<ResMut<Messages<bevy::input::touch::TouchInput>>>,
+    mut injected_ids: Option<ResMut<InjectedFeedIds>>,
 ) {
     use bevy::input::ButtonState::Pressed;
     if let Some(mut keys) = keys {
-        for k in keys.drain().filter(|k| k.state == Pressed && !k.repeat) {
-            info!("test aid: the desktop's key {:?} left out (an unattended run)", k.key_code);
+        let mut cursor = keys.get_cursor();
+        for (k, id) in cursor.read_with_id(&keys) {
+            let from_feed = injected_ids.as_deref().is_some_and(|ids| ids.keys.contains(&id));
+            if k.state == Pressed && !k.repeat && !from_feed {
+                info!("test aid: the desktop's key {:?} left out (an unattended run)", k.key_code);
+            }
+        }
+        keys.clear();
+        if let Some(ids) = injected_ids.as_deref_mut() {
+            ids.keys.clear();
         }
     }
     if let Some(mut buttons) = buttons {
-        for b in buttons.drain().filter(|b| b.state == Pressed) {
-            info!("test aid: the desktop's mouse button {:?} left out (an unattended run)", b.button);
+        let mut cursor = buttons.get_cursor();
+        for (b, id) in cursor.read_with_id(&buttons) {
+            let from_feed = injected_ids.as_deref().is_some_and(|ids| ids.buttons.contains(&id));
+            if b.state == Pressed && !from_feed {
+                info!("test aid: the desktop's mouse button {:?} left out (an unattended run)", b.button);
+            }
+        }
+        buttons.clear();
+        if let Some(ids) = injected_ids.as_deref_mut() {
+            ids.buttons.clear();
         }
     }
     if let Some(mut touches) = touches {
@@ -2203,8 +2303,159 @@ mod tests {
         assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), None);
         app.world_mut().remove_resource::<crate::main_menu::MainMenuStart>();
         app.update();
-        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "the held lines run once the title is open");
-        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(321.0, 123.0)));
+        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(321.0, 123.0)), "mouse-pos lands on the first frame after title opens");
+        assert!(!app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down is paced to the next frame after mouse-pos");
+        app.update();
+        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down arrives on the following frame");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn feed_holds_during_loading_and_proceeds_immediately_on_open_title_menu() {
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        // Pure gating matrix: loading screen / StartCover / non-menu world-not-ready all hold,
+        // while `--menu` with title open proceeds even when world_secs() is None.
+        assert!(should_hold_feed(true, false, false, false, true, 1.0), "MainMenuStart pending holds");
+        assert!(should_hold_feed(false, false, true, false, true, 1.0), "active loading screen holds non-menu");
+        assert!(should_hold_feed(false, true, true, false, false, 1.0), "active loading screen holds even over menu");
+        assert!(should_hold_feed(false, false, false, true, true, 1.0), "StartCover holds non-menu");
+        assert!(should_hold_feed(false, false, false, false, false, 1.0), "non-menu holds while world_secs() is None");
+        assert!(!should_hold_feed(false, true, false, false, false, 1.0), "open title menu proceeds even while world_secs() is None");
+        assert!(!should_hold_feed(false, false, false, false, true, 1.0), "uncovered ready world proceeds");
+        assert!(!should_hold_feed(false, false, true, false, false, FEED_TITLE_HOLD_SECS), "hold cap releases stuck start");
+
+        // End-to-end Bevy frame test: non-menu feed held while Loading::starting_for_test is active,
+        // then runs once Loading clears.
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_loading_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, "key-down:tilde\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(crate::loading::Loading::starting_for_test(false))
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        app.update();
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Backquote), "loading screen holds console key");
+        app.world_mut().remove_resource::<crate::loading::Loading>();
+        app.update();
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::Backquote), "console key fires once loading screen drops");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn feed_pointer_actions_arrive_on_separate_frames_in_order() {
+        use bevy::input::mouse::MouseButtonInput;
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_pointer_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, "mouse-pos:637:542\nmouse-down:left\nmouse-up:left\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        let win = app.world_mut().spawn((Window::default(), PrimaryWindow)).id();
+
+        let mut moved_cursor = bevy::ecs::message::MessageCursor::<CursorMoved>::default();
+        let mut btn_cursor = bevy::ecs::message::MessageCursor::<MouseButtonInput>::default();
+        let mut trace = Vec::new();
+        for _ in 0..4 {
+            app.update();
+            let pos: Vec<Vec2> = moved_cursor
+                .read(app.world().resource::<Messages<CursorMoved>>())
+                .map(|e| e.position)
+                .collect();
+            let btns: Vec<(MouseButton, bool)> = btn_cursor
+                .read(app.world().resource::<Messages<MouseButtonInput>>())
+                .map(|e| (e.button, e.state.is_pressed()))
+                .collect();
+            trace.push((pos, btns));
+        }
+        assert_eq!(trace[0], (vec![Vec2::new(637.0, 542.0)], vec![]), "frame 0: MousePos only");
+        assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(637.0, 542.0)));
+        assert_eq!(trace[1], (vec![], vec![(MouseButton::Left, true)]), "frame 1: MouseDown only");
+        assert_eq!(trace[2], (vec![], vec![(MouseButton::Left, false)]), "frame 2: MouseUp only");
+        assert_eq!(trace[3], (vec![], vec![]), "frame 3: drained");
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn drop_desktop_input_ignores_feed_messages_and_logs_desktop_messages() {
+        use bevy::input::keyboard::{Key, KeyboardInput};
+        use bevy::input::mouse::MouseButtonInput;
+        use bevy::input::ButtonState;
+        use bevy::log::tracing::subscriber::DefaultGuard;
+        use bevy::window::{CursorMoved, PrimaryWindow, Window};
+        use std::sync::{Arc, Mutex};
+
+        #[derive(Clone, Default)]
+        struct Buf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
+        }
+        let buf = Buf::default();
+        let make_writer = {
+            let buf = buf.clone();
+            move || buf.clone()
+        };
+        let subscriber = bevy::log::tracing_subscriber::fmt().with_writer(make_writer).with_ansi(false).finish();
+        let _guard: DefaultGuard = bevy::log::tracing::subscriber::set_default(subscriber);
+
+        let tmp = std::env::temp_dir().join(format!("nvf_keys_feed_drop_{}.txt", std::process::id()));
+        let _ = std::fs::remove_file(&tmp);
+        std::fs::write(&tmp, "key-down:e\nmouse-down:right\n").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::input::InputPlugin))
+            .add_message::<CursorMoved>()
+            .add_message::<bevy::app::AppExit>()
+            .init_resource::<crate::pause::PlayClock>()
+            .init_resource::<ScriptedMouseMotion>()
+            .insert_resource(RealInputFeed::from_file(tmp.clone()))
+            .add_systems(PreUpdate, feed_real_input.before(bevy::input::InputSystems));
+        app.world_mut().spawn((Window::default(), PrimaryWindow));
+        leave_out_desktop_input(&mut app);
+
+        // Frame 0: feed injects KeyE + MouseRight.
+        app.update();
+        assert!(app.world().resource::<ButtonInput<KeyCode>>().pressed(KeyCode::KeyE));
+        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Right));
+
+        // Frame 1: desktop injects KeyW + MouseLeft; drop_desktop_input runs after MessageUpdateSystems
+        // and sees previous-frame feed messages alongside desktop messages.
+        app.world_mut().write_message(KeyboardInput {
+            key_code: KeyCode::KeyW,
+            logical_key: Key::Character("w".into()),
+            state: ButtonState::Pressed,
+            text: None,
+            repeat: false,
+            window: Entity::PLACEHOLDER,
+        });
+        app.world_mut().write_message(MouseButtonInput {
+            button: MouseButton::Left,
+            state: ButtonState::Pressed,
+            window: Entity::PLACEHOLDER,
+        });
+        app.update();
+
+        let logs = String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned();
+        assert!(!logs.contains("KeyE"), "feed key must not be logged as desktop input: {logs}");
+        assert!(!logs.contains("Right"), "feed mouse button must not be logged as desktop input: {logs}");
+        assert!(logs.contains("KeyW"), "desktop key must still be dropped and logged: {logs}");
+        assert!(logs.contains("Left"), "desktop mouse button must still be dropped and logged: {logs}");
         let _ = std::fs::remove_file(&tmp);
     }
 
@@ -2232,10 +2483,8 @@ mod tests {
 
         let keys = app.world().resource::<ButtonInput<KeyCode>>();
         assert!(keys.pressed(KeyCode::KeyW), "key-down:w updates ButtonInput<KeyCode>");
-        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down:left updates ButtonInput<MouseButton>");
+        assert!(!app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down:left waits a frame after mouse-pos");
         assert_eq!(app.world().get::<Window>(win).unwrap().cursor_position(), Some(Vec2::new(320.0, 180.0)), "mouse-pos updates Window cursor_position");
-        assert_eq!(app.world().resource::<AccumulatedMouseMotion>().delta, Vec2::new(12.0, -34.0), "mouse-move updates AccumulatedMouseMotion");
-        assert!(app.world().resource::<ScriptedMouseMotion>().0, "ScriptedMouseMotion is true on mouse-move frame");
 
         let moved: Vec<Vec2> = app
             .world()
@@ -2245,9 +2494,12 @@ mod tests {
             .collect();
         assert_eq!(moved, vec![Vec2::new(320.0, 180.0)]);
 
-        // type:Hi follows an unpaired key-down:w, so keyboard pacing delivers it on the next frame
+        // Frame 1 delivers the deferred mouse-down:left, mouse-move:12:-34, and type:Hi
         // while keeping key-down:w held.
         app.update();
+        assert!(app.world().resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left), "mouse-down:left updates ButtonInput<MouseButton>");
+        assert_eq!(app.world().resource::<AccumulatedMouseMotion>().delta, Vec2::new(12.0, -34.0), "mouse-move updates AccumulatedMouseMotion");
+        assert!(app.world().resource::<ScriptedMouseMotion>().0, "ScriptedMouseMotion is true on mouse-move frame");
         let kb_texts: Vec<String> = app
             .world()
             .resource::<Messages<KeyboardInput>>()
