@@ -15509,6 +15509,9 @@ impl<'g, 'a> Exec<'g, 'a> {
     /// One of the game's functions called on an empty reference, traced: a script record's
     /// once per function, not every frame.
     fn trace_empty_call(&mut self, opcode: u16) {
+        if self.game.is_oblivion() {
+            return;
+        }
         if let fnv_script::UnitOwner::Script { form } = self.unit.unit.owner {
             if !self.game.empty_ref_traced.insert((form, opcode)) {
                 return;
@@ -16111,6 +16114,9 @@ impl Host for Exec<'_, '_> {
     }
 
     fn empty_line_call(&mut self, opcode: Option<u16>) -> EmptyLine {
+        if self.game.is_oblivion() {
+            return EmptyLine::Unmeasured;
+        }
         let target = match self.stands {
             Stands::Other => return EmptyLine::Unmeasured,
             Stands::Quest => None,
@@ -17162,6 +17168,83 @@ mod menu_budget_guard_tests {
             assert!(menu.udf.is_empty());
         }
         assert_clean_exec_state(&game, "after nested panics under MenuBudgetDepthGuard");
+    }
+
+    #[test]
+    fn quest_script_empty_ref_call_is_noop_in_oblivion_and_stops_in_fnv() {
+        use fnv_esm::raw::HeaderFormat;
+
+        let run_case = |format: HeaderFormat| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = Schema::load_dir(root.join("fnv")).unwrap();
+            let path = root.join("script/functions.json");
+            let table = FunctionTable::load(&path).unwrap();
+            let g_done: u32 = 0x0100_0801;
+            let scpt_id: u32 = 0x0100_0802;
+            let qust_id: u32 = 0x0100_0803;
+
+            let glob = record(
+                b"GLOB",
+                0,
+                g_done & 0xFF_FFFF,
+                &[sub(b"EDID", z("gEmptyRefDone")), sub(b"FNAM", vec![b'l']), sub(b"FLTV", 0f32.to_le_bytes().to_vec())],
+            );
+            let src = "scn TestEmptyRefQuest\nref r\nBegin GameMode\n  set r to 0\n  r.SetActorValue Aggression 0\n  set gEmptyRefDone to 1\nEnd\n";
+            let bytes = script(&[(0, None, st(0x7FFF, &le16(0)))]);
+            let mut scpt_subs = vec![sub(b"EDID", z("TestEmptyRefQuest"))];
+            scpt_subs.extend(unit(1, &bytes, &[], &[]));
+            scpt_subs.push(sub(b"SCTX", src.as_bytes().to_vec()));
+            let scpt = record(b"SCPT", 0, scpt_id & 0xFF_FFFF, &scpt_subs);
+            // QUST DATA: flags = 0x01 (Start Game Enabled), priority = 50, delay = 0.01s.
+            let qdata = sub(b"DATA", [vec![0x01u8, 50, 0, 0], 0.01f32.to_le_bytes().to_vec()].concat());
+            let qust = record(
+                b"QUST",
+                0,
+                qust_id & 0xFF_FFFF,
+                &[sub(b"EDID", z("TestEmptyRefQuestDef")), sub(b"SCRI", (scpt_id & 0xFF_FFFF).to_le_bytes().to_vec()), qdata],
+            );
+            let esp = [tes4(), top(b"GLOB", &glob), top(b"SCPT", &scpt), top(b"QUST", &qust)].concat();
+            let plugins = vec![
+                Plugin::parse(&tes4(), "Base.esm".into()).unwrap(),
+                Plugin::parse(&esp, "EmptyRefTests.esp".into()).unwrap(),
+            ];
+            let lo = LoadOrder::new(&plugins).unwrap();
+            let catalogue = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let forms = FormStore::build(&lo, &schema);
+            let refs = RefTable::build(&lo, &schema);
+            let mut data = GameData::build(&lo, &schema, table, &catalogue, &refs);
+            data.header_format = format;
+
+            let script = data.quests[&FormId(qust_id)].script.expect("synthetic quest script must compile");
+            assert!(data.enabled_script(script).is_some(), "synthetic quest script must be enabled");
+            let mut g = Game::new(
+                &data,
+                World::new(&forms, &refs, SimConfig::default()),
+                GameConfig { frame_seconds: 1.0, ..Default::default() },
+            );
+            g.new_game();
+            // Advance dt past TES4 DEFAULT_QUEST_DELAY (5 s) so the quest's GameMode block runs.
+            for _ in 0..6 {
+                g.tick();
+            }
+            let done = g.world.global(FormId(g_done)).unwrap();
+            let empty_call_failed = g
+                .events
+                .iter()
+                .filter(|e| matches!(&e.kind, EventKind::CallFailed { error, .. } if error == "called on an empty reference"))
+                .count();
+            (done, empty_call_failed)
+        };
+
+        // TES4: empty-ref dot call is a silent no-op and subsequent lines still execute.
+        let (tes4_done, tes4_errs) = run_case(HeaderFormat::Tes4);
+        assert_eq!(tes4_done, 1.0, "TES4 quest script must continue past empty-ref call");
+        assert_eq!(tes4_errs, 0, "TES4 empty-ref call must not emit CallFailed");
+
+        // FNV isolation: #10655 stops the quest script and emits CallFailed.
+        let (fnv_done, fnv_errs) = run_case(HeaderFormat::Fallout);
+        assert_eq!(fnv_done, 0.0, "FNV quest script must stop on empty-ref call (#10655)");
+        assert_eq!(fnv_errs, 1, "FNV empty-ref call must emit CallFailed");
     }
 }
 

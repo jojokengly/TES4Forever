@@ -474,7 +474,7 @@ impl<'a> Game<'a> {
         let label = format!("INFO {info}");
         // Co-op: listeners' skills count in this player's lines (`crate::coop_listen`).
         let r = if listener == Some(FormId::PLAYER_REF) {
-            self.with_listen_boost(|g| g.eval_conditions(&conds, Some(speaker), listener, &label))
+            self.with_listen_boost(|g| g.eval_conditions_with_speaker(&conds, Some(speaker), listener, &label, Some(speaker)))
         } else {
             self.eval_conditions_with_speaker(&conds, Some(speaker), listener, &label, Some(speaker))
         };
@@ -3017,5 +3017,114 @@ mod list_order_tests {
         list.sort_by(|a, b| a.1.list_cmp(&b.1));
         let names: Vec<&str> = list.iter().map(|e| e.0).collect();
         assert_eq!(names, ["higher priority, top-level", "known, newest", "known, older", "top-level, earlier record", "top-level, later record"]);
+    }
+
+    #[test]
+    fn player_dialogue_passes_speaker_for_oblivion_trespass_and_preserves_fnv() {
+        use crate::cond::{Cmp, Condition, Operand, RunOn};
+        use crate::data::{ActorDef, GameData, InfoDef};
+        use crate::game::{Game, GameConfig};
+        use crate::quest::QuestDef;
+        use fnv_esm::{raw::HeaderFormat, LoadOrder, Schema};
+        use fnv_script::FunctionTable;
+        use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+
+        let make_env = |format: HeaderFormat| {
+            let plugins: &[fnv_esm::Plugin] = &[];
+            let lo = LoadOrder::new(plugins).unwrap();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = Schema::load_dir(root.join("fnv")).unwrap();
+            let path = root.join("script/functions.json");
+            let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let mut forms = FormStore::build(&lo, &schema);
+            let refs = RefTable::build(&lo, &schema);
+            let mut data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalog, &refs);
+            data.header_format = format;
+
+            let cell = FormId(0x9001);
+            let owner_base = FormId(0x9010);
+            let visitor_base = FormId(0x9011);
+            let greeting = FormId(0x9020);
+            let q_crime = FormId(0x9030);
+            let q_story = FormId(0x9031);
+            let info_trespass = FormId(0x9040);
+            let info_normal = FormId(0x9041);
+
+            for base in [owner_base, visitor_base, FormId::PLAYER_BASE] {
+                data.actors.insert(base, ActorDef::default());
+                data.sigs.insert(base, *b"NPC_");
+                forms.sigs.insert(base, *b"NPC_");
+            }
+            data.quests.insert(q_crime, QuestDef { priority: 90, ..Default::default() });
+            data.quests.insert(q_story, QuestDef { priority: 60, ..Default::default() });
+            data.infos.insert(
+                info_trespass,
+                InfoDef {
+                    quest: Some(q_crime),
+                    topic: Some(greeting),
+                    conditions: vec![Condition {
+                        function: 0x0091, // IsTrespassing (condition index 145 -> opcode 0x1091)
+                        cmp: Cmp::Eq,
+                        rhs: Operand::Value(1.0),
+                        or: false,
+                        run_on: RunOn::Target,
+                        params: Vec::new(),
+                    }],
+                    ..Default::default()
+                },
+            );
+            data.infos.insert(
+                info_normal,
+                InfoDef {
+                    quest: Some(q_story),
+                    topic: Some(greeting),
+                    ..Default::default()
+                },
+            );
+            data.topics.insert(greeting, vec![info_trespass, info_normal]);
+            (data, forms, refs, cell, owner_base, visitor_base, greeting, q_crime, q_story, info_trespass, info_normal)
+        };
+
+        // TES4: speaker-relative IsTrespassing fires for the cell owner, NOT a non-owner visitor.
+        {
+            let (data, forms, refs, cell, owner_base, visitor_base, greeting, q_crime, q_story, info_trespass, info_normal) = make_env(HeaderFormat::Tes4);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+            g.quests.insert(q_crime, crate::quest::QuestState { running: true, ..Default::default() });
+            g.quests.insert(q_story, crate::quest::QuestState { running: true, ..Default::default() });
+            g.forms.cell_owners.insert(cell, owner_base);
+            g.forms.public_cells.insert(cell, false);
+            g.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0; 3], 0.0).unwrap();
+            let owner_ref = g.create_at(owner_base, Some(cell), [10.0, 0.0, 0.0], [0.0; 3]).unwrap();
+            let visitor_ref = g.create_at(visitor_base, Some(cell), [20.0, 0.0, 0.0], [0.0; 3]).unwrap();
+
+            assert_eq!(
+                g.select_line(owner_ref, Some(FormId::PLAYER_REF), greeting),
+                Some(info_trespass),
+                "TES4 owner must trigger trespass greeting"
+            );
+            assert_eq!(
+                g.select_line(visitor_ref, Some(FormId::PLAYER_REF), greeting),
+                Some(info_normal),
+                "TES4 non-owner visitor must not trigger owner-relative trespass greeting"
+            );
+        }
+
+        // FNV isolation: global IsTrespassing still applies unchanged regardless of speaker ownership.
+        {
+            let (data, forms, refs, cell, owner_base, visitor_base, greeting, q_crime, q_story, info_trespass, _info_normal) = make_env(HeaderFormat::Fallout);
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+            g.quests.insert(q_crime, crate::quest::QuestState { running: true, ..Default::default() });
+            g.quests.insert(q_story, crate::quest::QuestState { running: true, ..Default::default() });
+            g.forms.cell_owners.insert(cell, owner_base);
+            g.forms.public_cells.insert(cell, false);
+            g.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0; 3], 0.0).unwrap();
+            let visitor_ref = g.create_at(visitor_base, Some(cell), [20.0, 0.0, 0.0], [0.0; 3]).unwrap();
+
+            assert_eq!(
+                g.select_line(visitor_ref, Some(FormId::PLAYER_REF), greeting),
+                Some(info_trespass),
+                "FNV must retain global IsTrespassing behavior"
+            );
+        }
     }
 }

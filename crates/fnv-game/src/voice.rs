@@ -138,9 +138,10 @@ impl Game<'_> {
     }
 
     /// The silence between two responses of a line ([`RESPONSE_PAUSE_SECONDS`]); none in
-    /// a silent pilot run, whose responses are shortened too [design].
+    /// a silent pilot run, whose responses are shortened too [design], and none in TES4
+    /// where FNV's 0.5 s pause hypothesis is unmeasured.
     pub fn response_pause(&self) -> f64 {
-        if self.cfg.fast_silent_voice {
+        if self.cfg.fast_silent_voice || self.is_oblivion() {
             0.0
         } else {
             RESPONSE_PAUSE_SECONDS
@@ -290,5 +291,63 @@ mod tests {
         assert_eq!(seconds_with_sound(0.3, 4), 0.3);
         // A near-empty file for an empty text is no placeholder (the fit is 1.1 s).
         assert!(!is_placeholder(0.26, 0));
+    }
+
+    #[test]
+    fn oblivion_skips_inter_response_pause_while_fnv_keeps_half_second() {
+        use crate::data::{GameData, InfoDef};
+        use crate::game::GameConfig;
+        use fnv_esm::{raw::HeaderFormat, LoadOrder, Schema};
+        use fnv_script::FunctionTable;
+        use fnv_sim::{FormStore, RefTable, SimConfig, World};
+
+        struct FixedVoice([f64; 3]);
+        impl VoiceLengths for FixedVoice {
+            fn response_seconds(&self, _info: FormId, response: usize, _speaker_base: Option<FormId>) -> Option<f64> {
+                self.0.get(response).copied()
+            }
+        }
+
+        let measure = |format: HeaderFormat| {
+            let plugins: &[fnv_esm::Plugin] = &[];
+            let lo = LoadOrder::new(plugins).unwrap();
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+            let schema = Schema::load_dir(root.join("fnv")).unwrap();
+            let path = root.join("script/functions.json");
+            let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let forms = FormStore::build(&lo, &schema);
+            let refs = RefTable::build(&lo, &schema);
+            let mut data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalog, &refs);
+            data.header_format = format;
+
+            let info = FormId(0xD101);
+            let speaker = FormId(0xD102);
+            data.infos.insert(
+                info,
+                InfoDef {
+                    response_chars: vec![20, 30, 15],
+                    responses: (1..=3)
+                        .map(|n| crate::data::Response {
+                            number: n,
+                            emotion: 0,
+                            emotion_value: 0,
+                            sound: None,
+                            use_emotion_animation: false,
+                            text: String::new(),
+                            notes: String::new(),
+                            speaker_idle: None,
+                            listener_idle: None,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+            );
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+            g.voice = Some(std::sync::Arc::new(FixedVoice([2.0, 3.0, 1.5])));
+            (g.response_pause(), g.line_seconds(speaker, info))
+        };
+
+        assert_eq!(measure(HeaderFormat::Tes4), (0.0, 6.5));
+        assert_eq!(measure(HeaderFormat::Fallout), (RESPONSE_PAUSE_SECONDS, 7.5));
     }
 }

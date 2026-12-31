@@ -135,6 +135,10 @@ pub struct PackageStats {
 /// to 18.9 s); the GECK wiki has "seem to be re-evaluated every 10 seconds"].
 pub const PACKAGE_INTERVAL: f64 = 20.0;
 
+/// TES4 periodic package re-evaluation cadence (seconds of play) [documented: TES4
+/// Construction Set wiki, ~10 s periodic re-evaluation].
+pub const OBLIVION_PACKAGE_INTERVAL: f64 = 10.0;
+
 /// How often one out of the loaded area does that the low process does not choose for
 /// (`fnv_ai::process`), seconds [observed: a changed condition showed after 20 to 125 s, job
 /// p152b_fixed_condition_away_10408; design: that it is the Low level's 120 s].
@@ -2066,7 +2070,12 @@ impl<'a> Game<'a> {
         let (now, mut first) = (self.time, 0);
         // Not only when the next turn comes: an actor new here (enabled, created) would
         // stand without a package until then.
-        self.package_scan_due = now + NEWCOMER_SCAN;
+        let scan_step = if self.is_oblivion() {
+            NEWCOMER_SCAN.min(interval.max(SCAN_STEP))
+        } else {
+            NEWCOMER_SCAN
+        };
+        self.package_scan_due = now + scan_step;
         self.package_queue.clear();
         if self.is_oblivion() {
             self.low_travel_scan(false);
@@ -2080,16 +2089,23 @@ impl<'a> Game<'a> {
             // there (`Game::outfit_loaded_actors`).
             let _ = self.world.outfit(a);
             self.maybe_apply_npc_weapon_mods(a);
-            let turn = self.time + self.package_pace(a, interval);
+            let pace = self.package_pace(a, interval);
+            let turn = self.time + pace;
             let had = self.extra.get(&a).and_then(|e| e.package_due);
             let due = match had {
                 // One that walked into the loaded area goes by the pace there.
                 Some(d) => d.min(turn),
                 None => {
-                    // First sight: choose now.
+                    // First sight: choose now. TES4 staggers each actor's initial phase
+                    // across the 10 s interval by FormID; FNV waits one full pace.
                     self.update_package(a);
                     first += 1;
-                    turn
+                    if self.is_oblivion() {
+                        let phase = (a.0.wrapping_mul(2_654_435_761) >> 22) as f64 / 1024.0;
+                        now + pace * phase
+                    } else {
+                        turn
+                    }
                 }
             };
             if had != Some(due) {
@@ -2146,6 +2162,9 @@ impl<'a> Game<'a> {
 
     /// How long after a choice of `a`'s the next one comes.
     fn package_pace(&self, a: FormId, interval: f64) -> f64 {
+        if self.is_oblivion() {
+            return interval.min(OBLIVION_PACKAGE_INTERVAL);
+        }
         let loaded = self.loaded_cells.is_empty() || self.cell_of(a).is_some_and(|c| self.loaded_cells.contains(&c));
         if loaded { interval } else { UNLOADED_PACKAGE_INTERVAL + 2.0 * NEWCOMER_SCAN }
     }
@@ -2184,7 +2203,8 @@ impl<'a> Game<'a> {
     /// the pace of those inside rather than of the unloaded.
     pub fn package_turn_with_loaded(&mut self, actor: FormId) {
         let Some(interval) = self.cfg.package_interval.filter(|i| *i > 0.0) else { return };
-        let turn = self.time + interval;
+        let pace = if self.is_oblivion() { interval.min(OBLIVION_PACKAGE_INTERVAL) } else { interval };
+        let turn = self.time + pace;
         if self.extra.get(&actor).is_some_and(|e| e.package_due.is_none_or(|d| d > turn)) {
             self.set_package_due(actor, turn);
         }
@@ -2224,3 +2244,111 @@ pub fn is_actor_base(forms: &fnv_sim::FormStore, base: FormId) -> bool {
 #[cfg(test)]
 #[path = "oblivion_enable_pkg_121_tests.rs"]
 mod enable_pkg_121_tests;
+
+#[cfg(test)]
+mod oblivion_package_cadence_tests {
+    use super::*;
+    use crate::cond::{Cmp, Condition, Operand, RunOn};
+    use crate::data::{ActorDef, GameData};
+    use crate::game::{Game, GameConfig};
+    use crate::package::PackageDef;
+    use fnv_esm::{raw::HeaderFormat, LoadOrder, Schema};
+    use fnv_script::FunctionTable;
+    use fnv_sim::{FormId, FormStore, RefTable, SimConfig, World};
+
+    fn make_cadence_game(format: HeaderFormat) -> (GameData, FormStore, RefTable, FormId, FormId, FormId, FormId, FormId, FormId, FormId) {
+        let plugins: &[fnv_esm::Plugin] = &[];
+        let lo = LoadOrder::new(plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let mut data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalog, &refs);
+        data.header_format = format;
+
+        let loaded_cell = FormId(0xB101);
+        let far_cell = FormId(0xB102);
+        let global = FormId(0xB103);
+        let p1 = FormId(0xB110);
+        let p2 = FormId(0xB111);
+        let base = FormId(0xB120);
+
+        forms.globals.insert(global, 0.0);
+        forms.sigs.insert(global, *b"GLOB");
+        data.sigs.insert(global, *b"GLOB");
+
+        let cond_eq = |v: f64| {
+            vec![Condition {
+                function: 0x004A, // GetGlobalValue (condition index 74 -> opcode 0x104A)
+                cmp: Cmp::Eq,
+                rhs: Operand::Value(v),
+                or: false,
+                run_on: RunOn::Subject,
+                params: vec![fnv_script::vm::ArgValue::Value(fnv_script::vm::Value::Ref(global.0))],
+            }]
+        };
+        data.package_defs.insert(p1, PackageDef { conditions: cond_eq(0.0), ..Default::default() });
+        data.package_defs.insert(p2, PackageDef { conditions: cond_eq(1.0), ..Default::default() });
+        data.actors.insert(base, ActorDef { packages: vec![p1, p2], ..Default::default() });
+        data.sigs.insert(base, *b"NPC_");
+        forms.sigs.insert(base, *b"NPC_");
+
+        (data, forms, refs, loaded_cell, far_cell, global, p1, p2, base, loaded_cell)
+    }
+
+    #[test]
+    fn oblivion_uses_10s_cadence_everywhere_while_fnv_keeps_20s_and_120s() {
+        let advance = |g: &mut Game, until: f64| {
+            while g.time < until {
+                g.time += 1.0 / 60.0;
+                g.tick_packages();
+            }
+        };
+
+        // TES4: both loaded and unloaded actors re-evaluate within 10 s.
+        {
+            let (data, forms, refs, loaded_cell, far_cell, global, p1, p2, base, _) = make_cadence_game(HeaderFormat::Tes4);
+            let cfg = GameConfig { package_interval: Some(PACKAGE_INTERVAL), ..Default::default() };
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(loaded_cell);
+            let near = g.create_at(base, Some(loaded_cell), [0.0; 3], [0.0; 3]).unwrap();
+            let far = g.create_at(base, Some(far_cell), [0.0; 3], [0.0; 3]).unwrap();
+            g.evaluate_package(far);
+
+            advance(&mut g, 1.0);
+            assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p1));
+            assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p1));
+
+            g.world.set_global(global, 1.0).unwrap();
+            advance(&mut g, 11.5);
+            assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p2), "TES4 loaded actor must switch within 10 s");
+            assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p2), "TES4 unloaded actor must switch within 10 s");
+        }
+
+        // FNV isolation: loaded waits ~20 s; unloaded stays on 120 s cadence.
+        {
+            let (data, forms, refs, loaded_cell, far_cell, global, p1, p2, base, _) = make_cadence_game(HeaderFormat::Fallout);
+            let cfg = GameConfig { package_interval: Some(PACKAGE_INTERVAL), ..Default::default() };
+            let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), cfg);
+            g.loaded_cells.insert(loaded_cell);
+            let near = g.create_at(base, Some(loaded_cell), [0.0; 3], [0.0; 3]).unwrap();
+            let far = g.create_at(base, Some(far_cell), [0.0; 3], [0.0; 3]).unwrap();
+            g.evaluate_package(far);
+
+            advance(&mut g, 1.0);
+            assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p1));
+            assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p1));
+
+            g.world.set_global(global, 1.0).unwrap();
+            advance(&mut g, 11.5);
+            assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p1), "FNV loaded actor must not switch before 20 s");
+            assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p1), "FNV unloaded actor must not switch before 120 s");
+
+            advance(&mut g, 21.5);
+            assert_eq!(g.extra.get(&near).and_then(|e| e.current_package), Some(p2), "FNV loaded actor must switch by 21.5 s");
+            assert_eq!(g.extra.get(&far).and_then(|e| e.current_package), Some(p1), "FNV unloaded actor must remain on 120 s cadence");
+        }
+    }
+}

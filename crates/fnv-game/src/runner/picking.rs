@@ -10,6 +10,10 @@ use rand_core::RngCore;
 use serde_json::json;
 
 const PLAYER: FormId = FormId::PLAYER_REF;
+/// Standard standing actor eye height (world units) for activation reach checks.
+const PLAYER_EYE_HEIGHT: f32 = 120.0;
+/// Documented engine fallback when `iActivatePickLength` is absent from the load order.
+const DEFAULT_ACTIVATE_PICK_LENGTH: f32 = 150.0;
 
 #[derive(PartialEq)]
 pub(super) struct Pending {
@@ -31,10 +35,16 @@ impl Pending {
         let target_pos = position(g, target)?;
         let level = g.world.lock_of(target)?.level;
         let base = crate::functions::base_of(g, target)?;
-        // Same conservative headless origin reach as bed confirmation.
-        let distance_sq = (0..3)
-            .map(|i| (player_pos[i] - target_pos[i]).powi(2))
-            .sum::<f32>();
+        let reach = match g.world.setting_value("iActivatePickLength") {
+            Some(fnv_sim::settings::Setting::Int(v)) => *v as f32,
+            Some(fnv_sim::settings::Setting::Float(v)) => *v,
+            _ => DEFAULT_ACTIVATE_PICK_LENGTH,
+        };
+        let eye_z = target_pos[2].clamp(player_pos[2], player_pos[2] + PLAYER_EYE_HEIGHT);
+        let dx = player_pos[0] - target_pos[0];
+        let dy = player_pos[1] - target_pos[1];
+        let dz = eye_z - target_pos[2];
+        let distance_sq = dx * dx + dy * dy + dz * dz;
         if !g.is_oblivion()
             || g.loading
             || g.in_menu()
@@ -46,8 +56,10 @@ impl Pending {
             || g.activation_refused(source)
             || !g.loaded_cells.contains(&cell)
             || g.cell_of(PLAYER) != Some(cell)
+            || !reach.is_finite()
+            || reach <= 0.0
             || !distance_sq.is_finite()
-            || distance_sq > 150.0 * 150.0
+            || distance_sq > reach * reach
             || !g.world.locked_against(PLAYER, target)
             || g.script_locked(target)
             || g.npc_owned_door_authorized(PLAYER, target)
@@ -133,5 +145,81 @@ impl Pending {
             }
         }
         Err("auto-attempt budget exhausted".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::data::GameData;
+    use crate::game::GameConfig;
+    use fnv_esm::{raw::HeaderFormat, LoadOrder, Schema};
+    use fnv_script::FunctionTable;
+    use fnv_sim::{settings::Setting, FormStore, RefTable, SimConfig, World};
+
+    fn make_door_game(format: HeaderFormat, reach_gmst: Option<Setting>, door_pos: [f32; 3]) -> (GameData, FormStore, RefTable, FormId, FormId, [f32; 3]) {
+        let plugins: &[fnv_esm::Plugin] = &[];
+        let lo = LoadOrder::new(plugins).unwrap();
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
+        let schema = Schema::load_dir(root.join("fnv")).unwrap();
+        let path = root.join("script/functions.json");
+        let catalog: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut forms = FormStore::build(&lo, &schema);
+        let refs = RefTable::build(&lo, &schema);
+        let mut data = GameData::build(&lo, &schema, FunctionTable::load(&path).unwrap(), &catalog, &refs);
+        data.header_format = format;
+
+        let cell = FormId(0xE101);
+        let door_base = FormId(0xE102);
+        data.sigs.insert(door_base, *b"DOOR");
+        forms.sigs.insert(door_base, *b"DOOR");
+        forms.sigs.insert(FormId::PLAYER_BASE, *b"NPC_");
+        if let Some(val) = reach_gmst {
+            forms.settings.insert("iactivatepicklength".into(), val);
+        }
+        (data, forms, refs, cell, door_base, door_pos)
+    }
+
+    fn capture_at(format: HeaderFormat, reach_gmst: Option<Setting>, door_pos: [f32; 3]) -> bool {
+        let (data, forms, refs, cell, door_base, pos) = make_door_game(format, reach_gmst, door_pos);
+        let mut g = Game::new(&data, World::new(&forms, &refs, SimConfig::default()), GameConfig::default());
+        g.loaded_cells.insert(cell);
+        g.set_actor_place(FormId::PLAYER_REF, Some(cell), [0.0, 0.0, 0.0], 0.0).unwrap();
+        let door = g.create_at(door_base, Some(cell), pos, [0.0; 3]).unwrap();
+        g.world.lock(door, Some(25)).unwrap();
+        Pending::capture(&g, door).is_some()
+    }
+
+    #[test]
+    fn pick_lock_reach_uses_eye_segment_and_iactivatepicklength_gmst() {
+        // Positive control: feet-to-origin is 154.6 (>150), eye-segment distance is 100.0 (<=150).
+        assert!(
+            capture_at(HeaderFormat::Tes4, None, [100.0, 0.0, 118.0]),
+            "elevated door within eye-segment reach must be eligible"
+        );
+
+        // Negative control 1: horizontal out of reach (160 > 150).
+        assert!(
+            !capture_at(HeaderFormat::Tes4, None, [160.0, 0.0, 100.0]),
+            "horizontally out-of-reach door must be rejected"
+        );
+
+        // Negative control 2: vertical out of reach above eye height (280 - 120 = 160 > 150).
+        assert!(
+            !capture_at(HeaderFormat::Tes4, None, [0.0, 0.0, 280.0]),
+            "vertically out-of-reach door must be rejected"
+        );
+
+        // Negative control 3: GMST override iActivatePickLength=80 rejects (100, 0, 118) without recompiling.
+        assert!(
+            !capture_at(HeaderFormat::Tes4, Some(Setting::Int(80)), [100.0, 0.0, 118.0]),
+            "GMST override iActivatePickLength=80 must reject door at 100 units"
+        );
+
+        // FNV isolation: Pending::capture remains Oblivion-gated and returns None for FNV.
+        assert!(
+            !capture_at(HeaderFormat::Fallout, None, [10.0, 0.0, 0.0]),
+            "FNV must remain isolated from TES4 headless pick_lock capture"
+        );
     }
 }

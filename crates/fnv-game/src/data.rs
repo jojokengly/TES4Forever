@@ -3891,6 +3891,10 @@ impl GameData {
     /// `lines` of `topic`, in stored order, sorted as [`GameData::lines_by_priority`]
     /// says (a stable sort).
     fn in_tried_order(&self, topic: FormId, mut lines: Vec<FormId>) -> Vec<FormId> {
+        if self.is_oblivion() {
+            lines.sort_by_cached_key(|i| std::cmp::Reverse(self.line_priority(*i)));
+            return lines;
+        }
         let listed = self.topic_quest_order.get(&topic);
         lines.sort_by_cached_key(|i| {
             let quest = self.infos.get(i).and_then(|d| d.quest);
@@ -5949,5 +5953,30 @@ mod reads_nothing_tests {
             Cmp::Lt,
             "modified rhs value on 0x2A98E must stay untouched"
         );
+    }
+
+    #[test]
+    fn equal_priority_dialogue_skips_qsti_in_oblivion_and_keeps_it_in_fnv() {
+        let mut data = build_tes4_data(Vec::new());
+        let topic = FormId(0xA100);
+        let q1 = FormId(0xA101);
+        let q2 = FormId(0xA102);
+        let i_q2 = FormId(0xA110);
+        let i_q1 = FormId(0xA111);
+
+        data.quests.insert(q1, crate::quest::QuestDef { priority: 60, ..Default::default() });
+        data.quests.insert(q2, crate::quest::QuestDef { priority: 60, ..Default::default() });
+        data.infos.insert(i_q2, InfoDef { quest: Some(q2), topic: Some(topic), ..Default::default() });
+        data.infos.insert(i_q1, InfoDef { quest: Some(q1), topic: Some(topic), ..Default::default() });
+        data.topics.insert(topic, vec![i_q2, i_q1]);
+        data.topic_quest_order.insert(topic, HashMap::from([(q1, 0), (q2, 1)]));
+
+        // TES4: equal-priority lines preserve stored INFO order, ignoring DIAL.QSTI.
+        data.header_format = fnv_esm::raw::HeaderFormat::Tes4;
+        assert_eq!(data.lines_tried(topic), vec![i_q2, i_q1]);
+
+        // FNV isolation: equal-priority lines tie-break by DIAL.QSTI order.
+        data.header_format = fnv_esm::raw::HeaderFormat::Fallout;
+        assert_eq!(data.lines_tried(topic), vec![i_q1, i_q2]);
     }
 }
