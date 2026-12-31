@@ -170,12 +170,18 @@ pub(super) struct Trial {
     bindings_before_grab_tap: bool,
 }
 pub(super) fn open(world: &mut World) {
+    let from_main = world.get_resource::<MainMenu>().is_some_and(|m| m.open);
     world.insert_resource(nvf_play::pause::Paused(true));
+    world.insert_resource(nvf_play::pause::PageRequest(None));
     world.insert_resource(Page::Settings { selected: None });
     world.insert_resource(NextState::Pending(nvf_play::PlayState::Menu));
     if let Some(mut state) = world.get_resource_mut::<OblivionOptionsState>() {
         state.open_from(
-            OptionsOrigin::PauseMenu,
+            if from_main {
+                OptionsOrigin::MainMenu
+            } else {
+                OptionsOrigin::PauseMenu
+            },
             crate::oblivion_menu::assets::current_ui_layout(),
         );
     }
@@ -232,6 +238,15 @@ impl Trial {
             .get_resource::<OblivionOptionsState>()
             .is_some_and(|s| s.open)
         {
+            // If `display_confirm` runs right after `title_options` while `MainMenu` is
+            // still open and `NewGame`/startup scripts are closing the title overlay,
+            // release `MainMenu` on retry so `OptionsOrigin::PauseMenu` opens cleanly
+            // (matching `opt_video_resolution`).
+            if tick >= 4 {
+                if let Some(mut main) = world.get_resource_mut::<MainMenu>() {
+                    main.open = false;
+                }
+            }
             open(world);
             return false;
         }

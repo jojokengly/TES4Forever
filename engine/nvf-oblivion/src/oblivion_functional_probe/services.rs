@@ -612,6 +612,7 @@ impl Items {
                     self.command = match kind {
                         ItemKind::Weapon => Some("weapon"),
                         ItemKind::Armor => Some("armor"),
+                        ItemKind::Misc => Some("drop"),
                         _ => None,
                     };
                 }
@@ -842,5 +843,26 @@ mod tests {
         // Missing candidates return None (no hardcoded fallback).
         assert_eq!(select_service_actor("buy", None, std::iter::empty()), None);
         assert_eq!(select_service_actor("train", None, std::iter::empty()), None);
+    }
+
+    #[test]
+    fn w6_drop_tick5_preserves_chosen_item_after_tick4_drop() {
+        let mut items = Items::default();
+        let misc_item = FormId(0x0099_7701);
+        items.chosen = Some(misc_item);
+        items.command = match fnv_sim::forms::ItemKind::Misc {
+            fnv_sim::forms::ItemKind::Weapon => Some("weapon"),
+            fnv_sim::forms::ItemKind::Armor => Some("armor"),
+            fnv_sim::forms::ItemKind::Misc => Some("drop"),
+            _ => None,
+        };
+        assert_eq!(items.command, Some("drop"));
+
+        // On tick 5, because `items.command` is `Some("drop")`, `Items::tick` returns
+        // immediately without re-entering the inventory search or clobbering `chosen`.
+        let mut world = World::new();
+        items.tick(&mut world, "drop", 5);
+        assert_eq!(items.chosen, Some(misc_item));
+        assert_eq!(items.command, Some("drop"));
     }
 }

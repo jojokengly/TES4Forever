@@ -812,7 +812,12 @@ fn after_capture(
 ) -> StepStage {
     use nvf_play::chargen::{ChargenMenus, OpenMenu};
     let step = &request.steps[cursor];
-    if step.id.starts_with("opt_") || matches!(step.id.as_str(), "display_confirm" | "bindings") {
+    if step.id.starts_with("opt_")
+        || matches!(
+            step.id.as_str(),
+            "display_confirm" | "bindings" | "greeting" | "portrait"
+        )
+    {
         close_all_menus(world);
     }
     if step.id.eq_ignore_ascii_case("cast_conjuration") {
@@ -1218,6 +1223,14 @@ fn save_waits_for_uninterrupted_play_after_console_close() {
     }
 }
 
+fn should_resnapshot_before_on_drive_tick_one(step_id: &str) -> bool {
+    matches!(
+        step_id,
+        "walk" | "run" | "jump" | "stairs" | "swim" | "breath" | "wall" | "wait" | "sleep"
+            | "travel"
+    )
+}
+
 /// Exclusive World system stepping the bounded functional probe state machine.
 fn step_probe_world(world: &mut World) {
     if world
@@ -1471,15 +1484,11 @@ fn step_probe_world(world: &mut World) {
         }
         StepStage::Drive => {
             runner.ticks += 1;
-            // Re-snapshot movement baselines on Drive tick 1 (after Prepare/Settle `coc`
-            // teleports complete) so teleport displacement never corrupts `walk_speed` /
-            // `speed_gain`.
-            if runner.ticks == 1
-                && matches!(
-                    step_id.as_str(),
-                    "walk" | "run" | "jump" | "stairs" | "swim" | "breath" | "wall"
-                )
-            {
+            // Re-snapshot movement and time-advance baselines on Drive tick 1 (after
+            // Prepare/Settle `coc` teleports and calendar rollovers complete) so prior
+            // teleport displacement or 24h rollovers never corrupt `walk_speed` /
+            // `speed_gain` / `hours` / `time_delta`.
+            if runner.ticks == 1 && should_resnapshot_before_on_drive_tick_one(&step_id) {
                 runner.before = receipts::Sample::read(world);
                 runner.start_secs = world.get_resource::<Time>().map(|t| t.elapsed_secs());
                 runner.apex = 0.;
@@ -2759,4 +2768,16 @@ fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
     assert_eq!(find_t141_save_sha256_in(None, None), None);
 
     let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn w6_drive_tick_one_resnapshots_before_for_wait_sleep_travel_and_movement() {
+    for id in [
+        "walk", "run", "jump", "stairs", "swim", "breath", "wall", "wait", "sleep", "travel",
+    ] {
+        assert!(should_resnapshot_before_on_drive_tick_one(id), "{id}");
+    }
+    for id in ["plaza", "water", "drop", "journal", "save", "reload"] {
+        assert!(!should_resnapshot_before_on_drive_tick_one(id), "{id}");
+    }
 }

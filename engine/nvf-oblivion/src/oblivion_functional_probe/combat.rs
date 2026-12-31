@@ -6,14 +6,54 @@ use crate::oblivion_magic::{
 };
 use fnv_game::oblivion_magic::{MagicSchool, OblivionMagicData, SpellDef};
 
-/// Prefer standard playable spells, then affordable known and loaded spells.
+/// Collects all spells known to the player across all three authoritative sources
+/// (`known_spells`, `extra[PLAYER_REF].spells`, and `data.actors[PLAYER_BASE].spells`),
+/// matching `oblivion_magic_render::collect_player_known_spells`.
+fn collect_probe_known_spells(script: Option<&nvf_play::script::ScriptState>) -> Vec<FormId> {
+    let Some(rt) = script.and_then(|s| s.rt.as_ref()) else {
+        return Vec::new();
+    };
+    let obl = rt
+        .game
+        .player
+        .oblivion
+        .as_ref()
+        .map_or(&[][..], |ch| ch.known_spells.as_slice());
+    let extra = rt
+        .game
+        .extra
+        .get(&FormId::PLAYER_REF)
+        .map_or(&[][..], |e| e.spells.as_slice());
+    let base = rt
+        .game
+        .data
+        .actors
+        .get(&FormId::PLAYER_BASE)
+        .map_or(&[][..], |a| a.spells.as_slice());
+    let mut ids = Vec::new();
+    for &id in obl.iter().chain(extra).chain(base) {
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
+/// Prefer known playable spells in the requested school FIRST (so zero-bypass runs
+/// never select an unknown preferred spell that causes `select_live_spell` to fall
+/// back to Restoration), then preferred EDID, then lowest cost.
 fn select_probe_spell<'a>(
     data: &'a OblivionMagicData,
     known: &[FormId],
     school: &str,
 ) -> Option<&'a SpellDef> {
     let matches_school = |s: &&SpellDef| {
-        (10..=60).contains(&s.cost)
+        let cost_ok = if known.contains(&s.form_id) {
+            (1..=120).contains(&s.cost)
+        } else {
+            (10..=60).contains(&s.cost)
+        };
+        cost_ok
             && s.spell_type == fnv_game::oblivion_magic::SpellType::Spell
             && s.effects
                 .first()
@@ -30,7 +70,12 @@ fn select_probe_spell<'a>(
         _ => return None,
     };
     data.spells.values().filter(matches_school).min_by_key(|s| {
-        (!s.edid.eq_ignore_ascii_case(preferred), !known.contains(&s.form_id), s.cost, s.form_id.0)
+        (
+            !known.contains(&s.form_id),
+            !s.edid.eq_ignore_ascii_case(preferred),
+            s.cost,
+            s.form_id.0,
+        )
     })
 }
 
@@ -72,6 +117,46 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
                 });
             },
         );
+        // In default zero-bypass mode, equip any sword/weapon and shield the player
+        // ALREADY owns in inventory (never injecting or granting items) via the real
+        // `GameWorld::equip` consumer.
+        super::interactions::live(world, |g| {
+            let player = FormId::PLAYER_REF;
+            let owned: Vec<(FormId, bool)> = g
+                .world
+                .peek(player)
+                .and_then(|r| r.inventory.as_ref())
+                .map(|inv| {
+                    inv.groups()
+                        .filter(|(_, _, c)| *c > 0)
+                        .map(|(k, ex, _)| (k, ex.equipped))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let has_equipped_weapon = owned
+                .iter()
+                .any(|(k, eq)| *eq && g.world.forms.sig(*k) == Some(*b"WEAP"));
+            if !has_equipped_weapon {
+                if let Some((weap, _)) = owned
+                    .iter()
+                    .find(|(k, _)| g.world.forms.sig(*k) == Some(*b"WEAP"))
+                {
+                    let _ = g.world.equip(player, *weap);
+                }
+            }
+            let is_shield = |k: FormId| {
+                g.world.forms.item(k).is_some_and(|item| {
+                    item.kind == fnv_sim::forms::ItemKind::Armor
+                        && item.slots.is_some_and(|bits| bits & (1 << 13) != 0)
+                })
+            };
+            let has_equipped_shield = owned.iter().any(|(k, eq)| *eq && is_shield(*k));
+            if !has_equipped_shield {
+                if let Some((shield, _)) = owned.iter().find(|(k, _)| is_shield(*k)) {
+                    let _ = g.world.equip(player, *shield);
+                }
+            }
+        });
         if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
             ctrl.pov = nvf_play::control::Pov::First;
             ctrl.weapon_out = true;
@@ -153,12 +238,7 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
         warn!("functional probe: {id} skipped, OblivionMagicRuntime data not loaded");
         return;
     };
-    let known = world
-        .get_resource::<nvf_play::script::ScriptState>()
-        .and_then(|s| s.rt.as_ref())
-        .and_then(|rt| rt.game.player.oblivion.as_ref())
-        .map(|o| o.known_spells.clone())
-        .unwrap_or_default();
+    let known = collect_probe_known_spells(world.get_resource::<nvf_play::script::ScriptState>());
     let Some(spell) = select_probe_spell(&data, &known, school).cloned() else {
         warn!("functional probe: {id} found no spell in school {school}");
         return;
@@ -247,6 +327,7 @@ pub(super) fn prepare(world: &mut World, id: &str, interventions: &mut Vec<Strin
 pub(super) fn keys(
     r: Option<Res<ProbeRunner>>,
     play: Option<Res<State<nvf_play::PlayState>>>,
+    script: Option<Res<nvf_play::script::ScriptState>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut mouse: ResMut<ButtonInput<MouseButton>>,
     runtime: Option<Res<OblivionMagicRuntime>>,
@@ -294,7 +375,13 @@ pub(super) fn keys(
         return;
     };
     let Some(mut menu) = menu else { return };
-    if let Some(spell) = select_probe_spell(data, &r.before.spells, school) {
+    let live_known = collect_probe_known_spells(script.as_deref());
+    let known = if live_known.is_empty() {
+        r.before.spells.as_slice()
+    } else {
+        live_known.as_slice()
+    };
+    if let Some(spell) = select_probe_spell(data, known, school) {
         menu.active_spell = Some(spell.form_id);
         keys.press(KeyCode::KeyC);
         *sent = true;
@@ -454,6 +541,27 @@ fn select_probe_spell_prefers_known_and_falls_back_to_school_spell() {
     assert_eq!(
         select_probe_spell(&data, &known, "Conjuration").unwrap().form_id,
         FormId(0xaa05f)
+    );
+
+    // Wave 6 regression guard: when the preferred EDID is NOT known, `select_probe_spell`
+    // MUST still prefer a known spell in that school over the unknown preferred spell so
+    // `select_live_spell` never falls back to Restoration.
+    data.spells.insert(
+        FormId(0xbb001),
+        mk(
+            0xbb001,
+            "StandardFireDamageTarget2Apprentice",
+            *b"FIDG",
+            43,
+            CastDelivery::OnTarget,
+        ),
+    );
+    assert_eq!(
+        select_probe_spell(&data, &[FormId(0xa97df)], "Destruction")
+            .unwrap()
+            .form_id,
+        FormId(0xa97df),
+        "must prefer known Destruction spell over unknown preferred EDID"
     );
 }
 

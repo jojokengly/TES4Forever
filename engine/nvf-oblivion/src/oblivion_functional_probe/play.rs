@@ -510,14 +510,27 @@ pub(super) fn book_keys(
     }
 }
 
+fn should_toggle_sneak(id: &str, stage: StepStage, ticks: u16, sneaking: bool) -> bool {
+    let want_sneak = matches!(id, "hidden" | "detected") && stage == StepStage::Drive;
+    // Toggle strictly on spaced non-zero ticks (1, 9, 17, ...) — NEVER on consecutive
+    // ticks 0 and 1 (note `0 % 8 == 0` would collide with `ticks == 1` and immediately
+    // toggle sneak back off!).
+    (want_sneak && !sneaking && ticks > 0 && ticks % 8 == 1)
+        || (!matches!(id, "hidden" | "detected")
+            && sneaking
+            && stage == StepStage::Prepare
+            && ticks == 0)
+}
+
 pub(super) fn sneak_keys(
     r: Option<Res<ProbeRunner>>,
     controls: Option<Res<nvf_play::player::Controls>>,
+    bindings: Option<Res<nvf_play::bindings::Bindings>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
-    mut pressed: Local<bool>,
+    mut pressed: Local<Option<KeyCode>>,
 ) {
-    if std::mem::take(&mut *pressed) {
-        keys.release(KeyCode::ControlLeft);
+    if let Some(prev) = pressed.take() {
+        keys.release(prev);
     }
     let Some(r) = r else {
         return;
@@ -529,14 +542,13 @@ pub(super) fn sneak_keys(
         .map(|s| s.id.as_str())
         .unwrap_or("");
     let sneaking = controls.is_some_and(|c| c.sneaking);
-    let want_sneak = matches!(id, "hidden" | "detected") && r.stage == StepStage::Drive;
-    // Toggle only on spaced ticks (never consecutive ticks) so a slow Controls::sneaking
-    // update never causes a second press that immediately toggles sneak back off.
-    let should_toggle = (want_sneak && !sneaking && (r.ticks == 1 || r.ticks.is_multiple_of(8)))
-        || (!matches!(id, "hidden" | "detected") && sneaking && r.stage == StepStage::Prepare && r.ticks == 0);
-    if should_toggle {
-        keys.press(KeyCode::ControlLeft);
-        *pressed = true;
+    if should_toggle_sneak(id, r.stage, r.ticks, sneaking) {
+        let sneak_key = bindings
+            .as_deref()
+            .and_then(|b| b.get(nvf_play::bindings::Control::CrouchSneak).key)
+            .unwrap_or(KeyCode::ControlLeft);
+        keys.press(sneak_key);
+        *pressed = Some(sneak_key);
     }
 }
 
@@ -655,5 +667,23 @@ pub(super) fn hotkeys(
     {
         keys.press(k);
         *last = Some(k);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn w6_sneak_toggle_never_fires_on_consecutive_ticks_0_and_1() {
+        assert!(!should_toggle_sneak("hidden", StepStage::Drive, 0, false));
+        assert!(should_toggle_sneak("hidden", StepStage::Drive, 1, false));
+        assert!(!should_toggle_sneak("hidden", StepStage::Drive, 2, false));
+        assert!(!should_toggle_sneak("hidden", StepStage::Drive, 8, false));
+        assert!(should_toggle_sneak("hidden", StepStage::Drive, 9, false));
+        assert!(!should_toggle_sneak("hidden", StepStage::Drive, 1, true));
+        assert!(should_toggle_sneak("detected", StepStage::Drive, 1, false));
+        assert!(should_toggle_sneak("walk", StepStage::Prepare, 0, true));
+        assert!(!should_toggle_sneak("walk", StepStage::Prepare, 0, false));
     }
 }

@@ -89,19 +89,44 @@ pub(crate) fn install(app: &mut App) {
     }
 }
 
+fn should_defer_capture_step(
+    console_pending: bool,
+    play_state: nvf_play::PlayState,
+    loading_active: bool,
+) -> bool {
+    console_pending || play_state == nvf_play::PlayState::Loading || loading_active
+}
+
+fn should_reset_pov_before_step(step: &Capture, shot_fired_since_reset: bool) -> bool {
+    match step {
+        Capture::Console(line) => line.trim_start().to_ascii_lowercase().starts_with("coc "),
+        Capture::Goto(_, _) => shot_fired_since_reset,
+        _ => false,
+    }
+}
+
+fn reset_pov_to_first_person(world: &mut World) {
+    if let Some(mut ctrl) = world.get_resource_mut::<nvf_play::control::PlayerControl>() {
+        ctrl.pov = nvf_play::control::Pov::First;
+    }
+}
+
 pub(crate) fn install_captures(app: &mut App, steps: Vec<(f32, Capture)>) {
     let mut steps = std::collections::VecDeque::from(steps);
     let mut previous: Option<String> = None;
     let mut closing = false;
     let mut cancelling_chargen = false;
+    let mut shot_fired_since_reset = false;
     // One step per frame even if streaming made several overdue. Let native
     // menu exit systems clean up before asking for the next overlay.
     let drive = move |time: nvf_play::pause::AidTime,
                       console: Res<nvf_play::console::ConsoleAid>,
                       state: Res<State<nvf_play::PlayState>>,
+                      loading: Option<Res<nvf_play::loading::Loading>>,
                       mut commands: Commands| {
         let Some(now) = time.world_secs() else { return };
-        if console.capture_pending() || *state.get() == nvf_play::PlayState::Loading {
+        let loading_active = loading.as_deref().is_some_and(|l| l.active());
+        if should_defer_capture_step(console.capture_pending(), *state.get(), loading_active) {
             return;
         }
         if closing {
@@ -126,13 +151,24 @@ pub(crate) fn install_captures(app: &mut App, steps: Vec<(f32, Capture)>) {
             }
         }
         let (_, step) = steps.pop_front().unwrap();
+        let reset_pov = should_reset_pov_before_step(&step, shot_fired_since_reset);
+        if reset_pov {
+            shot_fired_since_reset = false;
+        } else if matches!(step, Capture::Shot(_)) {
+            shot_fired_since_reset = true;
+        }
         info!("Oblivion capture at {now:.2}s: {step:?}");
         if let Capture::Ui(screen) = &step {
             if screen != "close" && !screen.starts_with("enable_ref:") {
                 previous = Some(screen.clone());
             }
         }
-        commands.queue(move |world: &mut World| dispatch_capture(world, step));
+        commands.queue(move |world: &mut World| {
+            if reset_pov {
+                reset_pov_to_first_person(world);
+            }
+            dispatch_capture(world, step);
+        });
     };
     app.add_systems(
         Update,
@@ -679,5 +715,48 @@ mod tests {
             eff_brightness > 0.1 && eff_brightness < 2.0,
             "capture fill brightness must stay gentle, got {eff_brightness}"
         );
+    }
+
+    #[test]
+    fn w6_continuous_mode_resets_pov_on_shot_transition_and_defers_while_loading() {
+        use super::{
+            reset_pov_to_first_person, should_defer_capture_step, should_reset_pov_before_step,
+            World,
+        };
+        use nvf_play::control::{PlayerControl, Pov};
+        use nvf_play::script::Capture;
+        use nvf_play::PlayState;
+
+        // Loading-screen deferral: Capture::Shot must wait while Loading::active() is true.
+        assert!(should_defer_capture_step(false, PlayState::Playing, true));
+        assert!(should_defer_capture_step(false, PlayState::Loading, false));
+        assert!(should_defer_capture_step(true, PlayState::Playing, false));
+        assert!(!should_defer_capture_step(false, PlayState::Playing, false));
+
+        // POV reset policy: coc always resets POV; Goto resets POV after a prior Shot,
+        // while Shot itself does NOT prematurely clear a deliberate 3P capture.
+        assert!(should_reset_pov_before_step(
+            &Capture::Console("coc ImperialDungeon01".into()),
+            false
+        ));
+        assert!(!should_reset_pov_before_step(
+            &Capture::Goto([0.0; 3], None),
+            false
+        ));
+        assert!(should_reset_pov_before_step(
+            &Capture::Goto([0.0; 3], None),
+            true
+        ));
+        assert!(!should_reset_pov_before_step(
+            &Capture::Shot("shot.png".into()),
+            true
+        ));
+
+        let mut world = World::new();
+        let mut ctrl = PlayerControl::default();
+        ctrl.pov = Pov::Third;
+        world.insert_resource(ctrl);
+        reset_pov_to_first_person(&mut world);
+        assert_eq!(world.resource::<PlayerControl>().pov, Pov::First);
     }
 }

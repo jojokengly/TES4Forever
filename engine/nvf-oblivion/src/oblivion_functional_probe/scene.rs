@@ -107,8 +107,6 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         "population_WeynonPrioryHouse"
         | "wait"
         | "sleep"
-        | "closed"
-        | "door_collision"
         | "greeting"
         | "detected"
         | "repair"
@@ -127,7 +125,16 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         | "night"
         | "rain"
         | "audio" => Some("WeynonPrioryExterior"),
-        "fire" => Some("ImperialDungeon01"),
+        "fire" | "closed" => Some("ImperialDungeon01"),
+        "door_collision" => {
+            // Preserve the live paired-door cell when already loaded (e.g. `audio`
+            // finishes in `ImperialDungeon01`); only `coc` if in a different cell.
+            if expected_cell_loaded(world, "ImperialDungeon01") {
+                None
+            } else {
+                Some("ImperialDungeon01")
+            }
+        }
         "sewer" | "swim" => Some("ImperialSewerSystemTempleDistrict"),
         "aim_BOOK" => Some("ICMarketDistrictFirstEdition"),
         "aim_FLOR" => Some("ImperialDungeon04"),
@@ -138,8 +145,59 @@ pub(super) fn prepare(world: &mut World, id: &str) {
         _ => None,
     };
     if let Some(cell) = cell {
+        // Always close any lingering dialogue or menu overlay before `coc` so an open
+        // menu (such as `2/greeting`'s dialogue) can never block cell teleportation.
+        super::close_all_menus(world);
         dispatch_capture(world, Capture::Console(format!("coc {cell}")));
     }
+}
+
+/// Checks whether the live `Location` + `PlayWorld` cell/worldspace matches `expected_cell`
+/// (case-insensitive) so `Capture::Goto` never teleports `feet` inside an unrelated cell.
+fn expected_cell_loaded(world: &World, expected_cell: &str) -> bool {
+    let (Some(loc), Some(pw)) = (
+        world.get_resource::<nvf_play::Location>(),
+        world.get_resource::<nvf_play::PlayWorld>(),
+    ) else {
+        return false;
+    };
+    if let Some(cell_id) = loc.interior {
+        return pw
+            .0
+            .index
+            .cells
+            .get(&cell_id)
+            .and_then(|c| c.edid.as_deref())
+            .is_some_and(|edid| edid.eq_ignore_ascii_case(expected_cell));
+    }
+    let Some(ws) = pw.0.index.worldspaces.get(&loc.world) else {
+        return false;
+    };
+    let expected_lower = expected_cell.to_ascii_lowercase();
+    if let Some(ws_edid) = ws.edid.as_deref() {
+        let ws_lower = ws_edid.to_ascii_lowercase();
+        if expected_lower == ws_lower || expected_lower.starts_with(&ws_lower) {
+            return true;
+        }
+    }
+    if let Some(feet) = world.get_resource::<Player>().map(|p| p.feet) {
+        let side = nvf_play::pipboy::data::model::CELL;
+        let gx = (feet[0] / side).floor() as i32;
+        let gy = (feet[1] / side).floor() as i32;
+        if let Some(cell_id) = ws.grid.get(&(gx, gy)) {
+            if pw
+                .0
+                .index
+                .cells
+                .get(cell_id)
+                .and_then(|c| c.edid.as_deref())
+                .is_some_and(|edid| edid.eq_ignore_ascii_case(expected_cell))
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Explicit 3-state paired-door lifecycle across `closed -> opened -> door_collision`:
@@ -170,6 +228,7 @@ pub(super) struct Survey {
     changes: usize,
     movement: BTreeMap<FormId, (Vec3, usize)>,
     actors: BTreeMap<FormId, (Vec3, Option<FormId>)>,
+    goto_done: bool,
 }
 impl Survey {
     pub(super) fn set_paired_state(&mut self, state: PairedDoorState) {
@@ -357,9 +416,10 @@ impl Survey {
                 }
             }
         }
-        if id == "plaza" && tick == 10 {
+        if id == "plaza" && tick >= 10 && !self.goto_done && expected_cell_loaded(world, "ICMarketDistrict02") {
             // `ICMarketStreet01` center in `ICMarketDistrict02` (verified in Oblivion.esm:
             // [32960, 70784, 3584]), framed north along the paved central street.
+            self.goto_done = true;
             crate::oblivion_test_aid::dispatch_capture(
                 world,
                 Capture::Goto(
@@ -368,9 +428,10 @@ impl Survey {
                 ),
             );
         }
-        if id == "water" && tick == 10 {
+        if id == "water" && tick >= 10 && !self.goto_done && expected_cell_loaded(world, "ICMarketDistrict04") {
             // Unobstructed promenade edge in `ICMarketDistrict04` overlooking the 77-lilypad
             // pool (`water_height = 3450.0`, lily centroid around [30100, 68300, 3450]).
+            self.goto_done = true;
             crate::oblivion_test_aid::dispatch_capture(
                 world,
                 Capture::Goto(
@@ -717,6 +778,16 @@ impl Survey {
     }
 }
 
+/// Distinct surface material key for footfall material diversity tracking:
+/// uses the hit's Havok material code when present, and distinguishes exterior terrain
+/// (`Owner::Terrain`, whose material comes from `LTEX` / `"Dirt"` rather than a mesh
+/// material code) from interior mesh surfaces.
+const TERRAIN_SURFACE_KEY: u32 = u32::MAX;
+
+fn surface_material_key(owner: fnv_phys::Owner, material: Option<u32>) -> Option<u32> {
+    material.or_else(|| matches!(owner, fnv_phys::Owner::Terrain { .. }).then_some(TERRAIN_SURFACE_KEY))
+}
+
 use nvf_play::phys::PhysState;
 fn footfalls<F: Message>(
     mut events: MessageReader<F>,
@@ -734,7 +805,7 @@ fn footfalls<F: Message>(
     if let (Some(p), Some(mut phys)) = (player, phys) {
         if let Some(material) = phys
             .ground_below(p.feet, 20., 100.)
-            .and_then(|h| h.material)
+            .and_then(|h| surface_material_key(h.owner, h.material))
         {
             r.survey.surfaces.insert(material);
         }
@@ -1760,5 +1831,41 @@ mod tests {
         let (heading, pitch) = moon_aim_angles(&climate, 22.0);
         assert!(pitch > 0.25 && pitch < 1.3, "expected moon pitch above horizon, got {pitch}");
         assert!(heading.is_finite());
+    }
+
+    #[test]
+    fn w6_surface_material_key_distinguishes_terrain_from_mesh_materials() {
+        let terrain_key = surface_material_key(fnv_phys::Owner::Terrain { x: 0, y: 0 }, None);
+        let wood_key = surface_material_key(
+            fnv_phys::Owner::Ref {
+                form_id: 0x1001,
+                object: 0,
+                layer: 0,
+            },
+            Some(3),
+        );
+        let missing_mesh = surface_material_key(
+            fnv_phys::Owner::Ref {
+                form_id: 0x1002,
+                object: 0,
+                layer: 0,
+            },
+            None,
+        );
+        assert_eq!(terrain_key, Some(TERRAIN_SURFACE_KEY));
+        assert_eq!(wood_key, Some(3));
+        assert_ne!(terrain_key, wood_key);
+        assert_eq!(missing_mesh, None);
+    }
+
+    #[test]
+    fn w6_plaza_goto_does_not_fire_when_location_missing_or_wrong_cell() {
+        let mut world = World::new();
+        world.init_resource::<nvf_play::console::ConsoleAid>();
+        world.init_resource::<nvf_play::free_cam::FreeCam>();
+        let mut survey = Survey::default();
+        // Without PlayWorld/Location matching ICMarketDistrict02, Goto must NOT fire.
+        survey.tick(&mut world, "plaza", 10);
+        assert!(!survey.goto_done, "plaza Goto must stay gated until destination cell loads");
     }
 }

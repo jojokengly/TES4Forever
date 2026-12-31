@@ -1162,6 +1162,133 @@ pub(crate) fn read_qust_stage_cnam(
     out
 }
 
+/// Read-only evaluation of parsed `QUST` stage-item `CTDA`/`CTDT` conditions against
+/// live `fnv_game::Game` state. Returns `true` for unconditional entries (`conds.is_empty()`),
+/// evaluates standard read-only TES4 condition opcodes via `fnv_game::cond::combine`, and
+/// fails closed (`false`) on any unsupported opcode or missing reference/global so
+/// unverified conditional branches never leak into the journal.
+fn eval_stage_conditions_readonly(
+    g: &fnv_game::Game<'_>,
+    conds: &[fnv_game::cond::Condition],
+) -> bool {
+    if conds.is_empty() {
+        return true;
+    }
+    use fnv_game::cond::{combine, Operand, RunOn};
+    use fnv_script::vm::ArgValue;
+
+    let form_arg = |params: &[ArgValue], idx: usize| -> Option<FormId> {
+        match params.get(idx)? {
+            ArgValue::Value(fnv_script::vm::Value::Ref(id)) => Some(FormId(*id)),
+            ArgValue::Value(fnv_script::vm::Value::Num(n)) if *n >= 0.0 => Some(FormId(*n as u32)),
+            ArgValue::Int32(n) if *n >= 0 => Some(FormId(*n as u32)),
+            ArgValue::Enum(id) => Some(FormId(u32::from(*id))),
+            _ => None,
+        }
+    };
+    let int_arg = |params: &[ArgValue], idx: usize| -> Option<i32> {
+        match params.get(idx)? {
+            ArgValue::Value(fnv_script::vm::Value::Num(n)) => Some(*n as i32),
+            ArgValue::Int32(n) => Some(*n),
+            ArgValue::Enum(e) => Some(i32::from(*e)),
+            _ => None,
+        }
+    };
+
+    let mut pairs = Vec::with_capacity(conds.len());
+    for c in conds {
+        let rhs = match c.rhs {
+            Operand::Value(v) => v,
+            Operand::Global(Some(gid)) => match g.world.global(FormId(gid)) {
+                Ok(v) => f64::from(v),
+                Err(_) => {
+                    pairs.push((false, c.or));
+                    continue;
+                }
+            },
+            Operand::Global(None) => {
+                pairs.push((false, c.or));
+                continue;
+            }
+        };
+        let subject = match c.run_on {
+            RunOn::Subject | RunOn::Target => FormId::PLAYER_REF,
+            RunOn::Reference(Some(r)) => FormId(r),
+            _ => {
+                pairs.push((false, c.or));
+                continue;
+            }
+        };
+        let lhs: Option<f64> = match c.opcode() {
+            // GetDead (0x102E = 4142)
+            4142 => Some(if g.is_dead(subject) { 1.0 } else { 0.0 }),
+            // GetItemCount (0x102F = 4143)
+            4143 => form_arg(&c.params, 0).and_then(|item| {
+                g.world
+                    .peek(subject)
+                    .and_then(|r| r.inventory.as_ref())
+                    .map(|inv| f64::from(inv.count(item)))
+            }),
+            // GetQuestRunning (0x1038 = 4152)
+            4152 => form_arg(&c.params, 0).map(|qid| {
+                if g.quests.get(&qid).is_some_and(|q| q.running) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+            // GetStage (0x103A = 4154)
+            4154 => form_arg(&c.params, 0)
+                .map(|qid| f64::from(g.quests.get(&qid).map_or(0, |q| q.stage()))),
+            // GetStageDone (0x103B = 4155)
+            4155 => form_arg(&c.params, 0)
+                .zip(int_arg(&c.params, 1))
+                .map(|(qid, st)| {
+                    if g.quests
+                        .get(&qid)
+                        .is_some_and(|q| q.stages_done.contains(&st))
+                    {
+                        1.0
+                    } else {
+                        0.0
+                    }
+                }),
+            // GetInCell (0x1043 = 4163)
+            4163 => form_arg(&c.params, 0).map(|cell| {
+                if g.world.peek(subject).and_then(|r| r.cell) == Some(cell) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+            // GetIsID (0x1048 = 4168)
+            4168 => form_arg(&c.params, 0).map(|base| {
+                if g.world.peek(subject).is_some_and(|r| r.base == base) {
+                    1.0
+                } else {
+                    0.0
+                }
+            }),
+            // GetGlobalValue (0x104A = 4170)
+            4170 => form_arg(&c.params, 0)
+                .and_then(|gid| g.world.global(gid).ok())
+                .map(f64::from),
+            // GetLevel (0x1050 = 4176)
+            4176 if subject == FormId::PLAYER_REF => g
+                .player
+                .oblivion
+                .as_ref()
+                .map(|o| f64::from(o.level)),
+            // GetDeadCount (0x1054 = 4180)
+            4180 => form_arg(&c.params, 0).map(|base| f64::from(g.dead_count(base))),
+            _ => None,
+        };
+        let passed = lhs.is_some_and(|v| c.cmp.test(v, rhs));
+        pairs.push((passed, c.or));
+    }
+    combine(&pairs)
+}
+
 pub fn read_snapshot(
     script: Option<&nvf_play::script::ScriptState>,
     sim: Option<&nvf_play::sim::SimState>,
@@ -1329,7 +1456,7 @@ pub fn read_snapshot_with_local(
                     if let Some(entries) = def.stages.get(st_id) {
                         if let Some(txt) = entries
                             .iter()
-                            .filter(|e| e.conditions.is_empty())
+                            .filter(|e| eval_stage_conditions_readonly(g, &e.conditions))
                             .filter_map(|e| e.log.as_ref().map(|t| t.trim()))
                             .find(|t| !t.is_empty())
                         {
@@ -3708,6 +3835,142 @@ mod w16_desktop_tests {
         ];
         let lo_ctdt = fnv_esm::LoadOrder::new(&stacked_ctdt).expect("stacked ctdt lo");
         assert!(read_qust_stage_cnam(&lo_ctdt, 0x0000_7010, &[30]).is_empty());
+    }
+
+    #[test]
+    fn w6_stage_condition_evaluator_resolves_eligible_ctda_and_rejects_ineligible() {
+        use fnv_esm::raw::Subrecord;
+        use fnv_game::cond::{Cmp, Condition, Operand, RunOn};
+        use fnv_script::vm::{ArgValue, Value};
+
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap();
+        let schema = fnv_esm::Schema::load_dir(root.join("schemas/oblivion")).unwrap();
+        let hdr_payload = fnv_esm::raw::write_subrecords(&[Subrecord {
+            sig: *b"HEDR",
+            data: {
+                let mut d = Vec::with_capacity(12);
+                d.extend_from_slice(&0.8f32.to_le_bytes());
+                d.extend_from_slice(&1u32.to_le_bytes());
+                d.extend_from_slice(&0x0000_2000u32.to_le_bytes());
+                d
+            },
+            extended: false,
+        }]);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hdr_payload);
+        let glob_id = FormId(0x0099_8001);
+        let glob_subs = fnv_esm::raw::write_subrecords(&[
+            Subrecord {
+                sig: *b"EDID",
+                data: b"SynthCondGlob\0".to_vec(),
+                extended: false,
+            },
+            Subrecord {
+                sig: *b"FNAM",
+                data: vec![b'f'],
+                extended: false,
+            },
+            Subrecord {
+                sig: *b"FLTV",
+                data: 2.0f32.to_le_bytes().to_vec(),
+                extended: false,
+            },
+        ]);
+        let mut glob_rec = Vec::new();
+        glob_rec.extend_from_slice(b"GLOB");
+        glob_rec.extend_from_slice(&(glob_subs.len() as u32).to_le_bytes());
+        glob_rec.extend_from_slice(&0u32.to_le_bytes());
+        glob_rec.extend_from_slice(&glob_id.0.to_le_bytes());
+        glob_rec.extend_from_slice(&0u32.to_le_bytes());
+        glob_rec.extend_from_slice(&glob_subs);
+        bytes.extend_from_slice(b"GRUP");
+        bytes.extend_from_slice(&((20 + glob_rec.len()) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"GLOB");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&glob_rec);
+
+        let plugins = [fnv_esm::Plugin::parse(&bytes, "SynthCond.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let forms = fnv_sim::forms::FormStore::build(&lo, &schema);
+        let refs = fnv_sim::RefTable::build(&lo, &schema);
+        let table_data = fnv_script::FunctionTable::builtin().unwrap();
+        let functions: serde_json::Value =
+            serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+        let data = fnv_game::GameData::build(&lo, &schema, table_data, &functions, &refs);
+        let mut sim_world = fnv_sim::World::new(&forms, &refs, fnv_sim::SimConfig::default());
+        sim_world.set_global(glob_id, 2.0).unwrap();
+        let mut game = fnv_game::Game::new(&data, sim_world, fnv_game::GameConfig::default());
+        let qid = FormId(0x0099_8010);
+        let qst = game.quest(qid);
+        qst.running = true;
+        qst.stages_done.insert(10);
+
+        // Eligible CTDA: GetQuestRunning(qid) == 1 AND GetStageDone(qid, 10) == 1 AND GetGlobalValue(glob_id) >= 2.
+        let eligible = vec![
+            Condition {
+                cmp: Cmp::Eq,
+                or: false,
+                run_on: RunOn::Subject,
+                function: 4152 - 0x1000, // GetQuestRunning
+                params: vec![ArgValue::Value(Value::Ref(qid.0))],
+                rhs: Operand::Value(1.0),
+            },
+            Condition {
+                cmp: Cmp::Eq,
+                or: false,
+                run_on: RunOn::Subject,
+                function: 4155 - 0x1000, // GetStageDone
+                params: vec![
+                    ArgValue::Value(Value::Ref(qid.0)),
+                    ArgValue::Int32(10),
+                ],
+                rhs: Operand::Value(1.0),
+            },
+            Condition {
+                cmp: Cmp::Ge,
+                or: false,
+                run_on: RunOn::Subject,
+                function: 4170 - 0x1000, // GetGlobalValue
+                params: vec![ArgValue::Value(Value::Ref(glob_id.0))],
+                rhs: Operand::Value(2.0),
+            },
+        ];
+        assert!(eval_stage_conditions_readonly(&game, &eligible));
+
+        // Ineligible CTDA: GetStageDone(qid, 20) == 1 (stage 20 not reached).
+        let ineligible = vec![Condition {
+            cmp: Cmp::Eq,
+            or: false,
+            run_on: RunOn::Subject,
+            function: 4155 - 0x1000,
+            params: vec![
+                ArgValue::Value(Value::Ref(qid.0)),
+                ArgValue::Int32(20),
+            ],
+            rhs: Operand::Value(1.0),
+        }];
+        assert!(!eval_stage_conditions_readonly(&game, &ineligible));
+
+        // Unsupported opcode fails closed (never leaks unverified conditional text).
+        let unsupported = vec![Condition {
+            cmp: Cmp::Eq,
+            or: false,
+            run_on: RunOn::Subject,
+            function: 9999,
+            params: Vec::new(),
+            rhs: Operand::Value(1.0),
+        }];
+        assert!(!eval_stage_conditions_readonly(&game, &unsupported));
     }
 }
 
