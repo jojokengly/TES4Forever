@@ -155,51 +155,126 @@ pub fn trigger_edge(shape: &TriggerShape, from: [f32; 3]) -> [f32; 3] {
 
 // The vertical query intentionally matches Hands::put_audited. Reject a
 // different snap, even if another floor at the same XY looks walkable.
+pub(super) fn same_support(fixed: fnv_phys::Owner, snap: fnv_phys::Owner) -> bool {
+    fixed == snap
+}
+
+pub(super) fn waiting_box(why: Reason) -> Result<Decision, String> {
+    // Yield without spending the long-leg opportunity or restarting any load deadline.
+    if why == Reason::Long {
+        return Ok(Decision::Walk);
+    }
+    Err("furniture or modal input owns the player".into())
+}
+
+#[derive(Default)]
+struct Rejections {
+    ready: usize,
+    stand: usize,
+    height: usize,
+    water: usize,
+    support: usize,
+    owner: usize,
+    occupied: usize,
+    boundary: usize,
+    repeat: usize,
+    route: usize,
+    sight: usize,
+}
+
 pub fn footing(
     phys: &mut PhysState,
     at: [f32; 3],
     expected_z: f32,
     not_on: Option<u32>,
 ) -> Option<[f32; 3]> {
+    probe_footing(
+        phys,
+        at,
+        expected_z,
+        not_on,
+        false,
+        &mut Rejections::default(),
+    )
+}
+
+const TERRAIN_RANGE: f32 = 128.;
+
+fn probe_footing(
+    phys: &mut PhysState,
+    at: [f32; 3],
+    expected_z: f32,
+    not_on: Option<u32>,
+    terrain: bool,
+    rejected: &mut Rejections,
+) -> Option<[f32; 3]> {
     let body = phys.player.as_ref()?.params;
     if !expected_z.is_finite()
         || !at.iter().all(|x| x.is_finite())
         || !phys.ready_near(at, body.radius + 4.)
     {
+        rejected.ready += 1;
         return None;
     }
-    let feet = nvf_play::player::safe::stand(phys, at, not_on)?;
-    if (feet[2] - expected_z).abs() > body.stair_step_height.max(body.step_height) + body.skin
-        || !phys.water_safe(feet, feet)
+    let feet = nvf_play::player::safe::stand(phys, at, not_on).or_else(|| {
+        rejected.stand += 1;
+        None
+    })?;
+    let dz = (feet[2] - expected_z).abs();
+    let elevated = dz > body.stair_step_height.max(body.step_height) + body.skin;
+    if !dz.is_finite() || (elevated && (!terrain || dz > TERRAIN_RANGE)) {
+        rejected.height += 1;
+        return None;
+    }
+    if !phys.water_safe(feet, feet)
+        || phys
+            .world
+            .water_surface_for(feet)
+            .is_some_and(|level| level - feet[2] >= body.swim_depth)
     {
+        rejected.water += 1;
         return None;
     }
-    if phys
-        .world
-        .water_surface_for(feet)
-        .is_some_and(|level| level - feet[2] >= body.swim_depth)
-    {
-        return None;
-    }
-    let snap = phys.ground_below(feet, 60., 1000.)?;
+    let snap = phys.ground_below(feet, 60., 1000.).or_else(|| {
+        rejected.support += 1;
+        None
+    })?;
     if (snap.point[2] + body.rest_gap(snap.shell) - feet[2]).abs() > body.skin + 0.5
         || snap.normal[2] < body.max_slope_deg.to_radians().cos()
     {
+        rejected.support += 1;
         return None;
     }
     match snap.owner {
         fnv_phys::Owner::Terrain { .. } => {}
         fnv_phys::Owner::Ref {
             form_id, object, ..
-        } if !phys.world.ref_object_keyframed(form_id, object)
+        } if !elevated
+            && !phys.world.ref_object_keyframed(form_id, object)
             && !phys.doors.contains_key(&form_id) => {}
-        _ => return None,
+        _ => {
+            rejected.support += 1;
+            return None;
+        }
+    }
+    // Only relax the anchor height on open land. A bridge, roof or other
+    // intervening support above the landing invalidates the wider search.
+    if elevated
+        && phys
+            .ground_below(feet, body.height + (expected_z - feet[2]).max(0.), 12.)
+            .is_none_or(|top| !same_support(top.owner, snap.owner))
+    {
+        rejected.height += 1;
+        return None;
     }
     let mut filter = super::player_filter(phys);
     filter.no_dynamic = true;
     let origin = [feet[0], feet[1], feet[2] + 4.];
-    let fixed = phys.ray(origin, [0., 0., -1.], 12., filter)?;
-    if fixed.owner != snap.owner {
+    if phys
+        .ray(origin, [0., 0., -1.], 12., filter)
+        .is_none_or(|fixed| !same_support(fixed.owner, snap.owner))
+    {
+        rejected.owner += 1;
         return None;
     }
     let c = phys.player.as_ref()?;
@@ -217,7 +292,11 @@ pub fn footing(
         .world
         .queries()
         .overlap(&cap, &pose, &filter)
-        .ok()?
+        .ok()
+        .or_else(|| {
+            rejected.occupied += 1;
+            None
+        })?
         .iter()
         .any(|o| {
             matches!(
@@ -226,6 +305,7 @@ pub fn footing(
             )
         })
     {
+        rejected.occupied += 1;
         return None;
     }
     Some(feet)
@@ -561,6 +641,7 @@ impl MovementSupervisor {
             }
         }
         anchors.push((goal.at.pos, false));
+        let mut rejected = Rejections::default();
         for (mut center, is_tail) in anchors {
             if !center.iter().all(|v| v.is_finite() && v.abs() < 1.0e8) {
                 continue;
@@ -611,8 +692,21 @@ impl MovementSupervisor {
                 };
             let body = nvf_play::player::safe::params(phys);
             let margin = trigger_margin(body.radius, body.height);
+            let coordinate = boundary.target.is_none()
+                && !boundary.door
+                && !boundary.trigger
+                && why != Reason::Aim;
+            let terrain =
+                matches!(here.space, Space::World(_)) && why != Reason::Aim && !boundary.trigger;
+            let lifts: &[f32] = if terrain {
+                &[0., 24., -24., TERRAIN_RANGE]
+            } else {
+                &[0., 24., -24.]
+            };
             let radii: &[f32] = if is_tail {
                 &[0., 48., 96.]
+            } else if coordinate {
+                &[0., 40., 72., 96., 140.]
             } else if goal.trigger {
                 &[margin, margin + 32., margin + 64.]
             } else if goal.door {
@@ -636,6 +730,7 @@ impl MovementSupervisor {
                     if (boundary.door || boundary.trigger)
                         && !near_side(here.pos, center, raw.to_array())
                     {
+                        rejected.boundary += 1;
                         continue;
                     }
                     if grid.is_some_and(|g| {
@@ -653,19 +748,34 @@ impl MovementSupervisor {
                             at,
                         )
                     }) {
+                        rejected.boundary += 1;
                         continue;
                     }
-                    for lift in [0., 24., -24.] {
+                    for &lift in lifts {
                         let trial = raw.with_z(support_z + lift).to_array();
-                        let Some(feet) =
-                            footing(phys, trial, support_z, boundary.target.map(|id| id.0))
-                        else {
+                        let Some(feet) = probe_footing(
+                            phys,
+                            trial,
+                            support_z,
+                            boundary.target.map(|id| id.0),
+                            terrain,
+                            &mut rejected,
+                        ) else {
                             continue;
                         };
+                        let landed = Place { pos: feet, ..here };
+                        if grid.is_some_and(|g| {
+                            !g.same_subspace_places(here, landed)
+                                || !g.segment_respects_subspaces_places(landed, at)
+                        }) {
+                            rejected.boundary += 1;
+                            continue;
+                        }
                         let delta = Vec3::from(feet) - Vec3::from(here.pos);
                         if delta.truncate().length() < 24.
                             || !state.distinct(step, leg, &space, feet)
                         {
+                            rejected.repeat += 1;
                             continue;
                         }
                         let body = nvf_play::player::safe::params(phys);
@@ -683,9 +793,11 @@ impl MovementSupervisor {
                                 )
                             })
                         {
+                            rejected.route += 1;
                             continue;
                         }
-                        if !is_tail
+                        if !coordinate
+                            && !is_tail
                             && !boundary.trigger
                             && !crate::steering::interaction_clear(
                                 phys,
@@ -694,6 +806,7 @@ impl MovementSupervisor {
                                 boundary.target,
                             )
                         {
+                            rejected.sight += 1;
                             continue;
                         }
                         state.loading = None;
@@ -713,7 +826,20 @@ impl MovementSupervisor {
             }
         }
         state.loading = None;
-        Decision::Refuse(format!("{original}: no supported permitted approach"))
+        let Rejections {
+            ready,
+            stand,
+            height,
+            water,
+            support,
+            owner,
+            occupied,
+            boundary,
+            repeat,
+            route,
+            sight,
+        } = rejected;
+        Decision::Refuse(format!("{original}: no supported permitted approach (ready={ready} stand={stand} height={height} water={water} support={support} owner={owner} occupied={occupied} boundary={boundary} repeat={repeat} route={route} sight={sight})"))
     }
 }
 
@@ -887,6 +1013,9 @@ impl MovementSupervisor {
         use nvf_play::script::with_world;
         if !self.rev2_enabled() || !rt.game.is_oblivion() {
             return Ok(Decision::Walk);
+        }
+        if rt.game.front_box_state().is_some_and(|b| b.waiting()) {
+            return waiting_box(why).map_err(|e| format!("{cause}: {e}"));
         }
         let boundary = with_world(rt, sim, |rt| obj.resolve(&rt.game, phys, self.config()))
             .map_err(|e| format!("{cause}: {e}"))?;

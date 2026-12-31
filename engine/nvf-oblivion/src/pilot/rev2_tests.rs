@@ -280,22 +280,7 @@ fn rev2_trigger_landing_is_outside_and_gate_side_is_retained() {
 
 #[test]
 fn rev2_local_footing_without_navmesh_void_occupied_and_wrong_layer() {
-    use nvf_play::phys::{
-        cells::{PhysCell, Space as Loaded},
-        PhysState,
-    };
-    let mut phys = PhysState::default();
-    phys.world =
-        nvf_play::phys::deferred::DeferredWorld::new(fnv_phys::PhysWorld::new(Default::default()));
-    phys.reset(Loaded::Exterior);
-    phys.worldspace = 7;
-    phys.cells
-        .insert(PhysCell::Exterior(0, 0), Default::default());
-    let mut body = phys
-        .world
-        .add_character(0, Default::default(), [200., 200., 1.]);
-    body.grounded = true;
-    phys.player = Some(body);
+    let mut phys = calibration_world();
     phys.world
         .add_static_box(33, [1600., 1600., -10.], [400., 400., 10.]);
     phys.world
@@ -476,4 +461,199 @@ fn rev2_r2_subwalk_holds_outer_pending_and_motion_clocks() {
             );
         }
     }
+}
+
+#[test]
+fn rev21_box_defers_only_long_until_clear() {
+    let mut pilot = assisted_v2();
+    let here = world_at(0., 0., 0.);
+    let goal = world_at(18000., 0., 0.);
+    for _ in 0..3 {
+        pilot.rev2_frame(0.1, 0.1, true);
+        assert_eq!(
+            pilot.rev2_reason(0, 0, here, goal, false, true),
+            Some(Reason::Long)
+        );
+        match rev2::waiting_box(Reason::Long) {
+            Ok(rev2::Decision::Walk) => (),
+            Err(e) => assert_eq!(pilot.walk_refusal(None, Reason::Long, e), None),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(rev2::waiting_box(Reason::Hard).is_err());
+    pilot.walk_refusal(None, Reason::Long, "gate".into());
+    assert_eq!(pilot.rev2_reason(0, 0, here, goal, false, true), None);
+}
+
+fn calibration_world() -> nvf_play::phys::PhysState {
+    use nvf_play::phys::{
+        cells::{PhysCell, Space as Loaded},
+        PhysState,
+    };
+    let mut phys = PhysState::default();
+    phys.world =
+        nvf_play::phys::deferred::DeferredWorld::new(fnv_phys::PhysWorld::new(Default::default()));
+    phys.reset(Loaded::Exterior);
+    phys.worldspace = 7;
+    phys.cells
+        .insert(PhysCell::Exterior(0, 0), Default::default());
+    let mut body = phys
+        .world
+        .add_character(0, Default::default(), [200., 200., 1.]);
+    body.grounded = true;
+    phys.player = Some(body);
+
+    phys
+}
+
+fn calibration_probe(
+    phys: &mut nvf_play::phys::PhysState,
+    z: f32,
+    target: Option<fnv_sim::FormId>,
+    door: bool,
+    grid: Option<&fnv_nav::PathGrids>,
+) -> rev2::Decision {
+    let mut pilot = assisted_v2();
+    pilot.rev2_frame(0.1, 0.1, true);
+    let here = Place {
+        space: match phys.space {
+            nvf_play::phys::cells::Space::Exterior => Space::World(7),
+            nvf_play::phys::cells::Space::Interior(id) => Space::Interior(id),
+        },
+        pos: [200., 200., 1.],
+    };
+    let goal = rev2::Boundary {
+        at: Place {
+            pos: [1600., 1600., z],
+            ..here
+        },
+        target,
+        door,
+        trigger: false,
+        route_length: 18000.,
+        tail: None,
+    };
+    phys.world.update_queries();
+    pilot.destination(
+        0,
+        0,
+        Reason::Hard,
+        "probe",
+        here,
+        goal,
+        phys,
+        grid,
+        &Default::default(),
+    )
+}
+
+#[test]
+fn rev21_coordinate_center_and_buried_ray_preserve_occlusion() {
+    let mut phys = calibration_world();
+    phys.world
+        .add_static_box(33, [1600., 1600., -10.], [400., 400., 10.]);
+    for z in [1., -12.] {
+        let d = calibration_probe(&mut phys, z, None, false, None);
+        let rev2::Decision::Place(p) = d else {
+            panic!("{d:?}")
+        };
+        assert_eq!(&p.at.pos[..2], &[1600., 1600.]);
+    }
+    phys.world
+        .add_static_box(37, [1600., 1600., 50.], [24., 24., 50.]);
+    for door in [true, false] {
+        assert!(matches!(
+            calibration_probe(&mut phys, 1., Some(fnv_sim::FormId(42)), door, None),
+            rev2::Decision::Refuse(_)
+        ));
+    }
+}
+
+fn open_land() -> nvf_play::phys::PhysState {
+    let mut phys = calibration_world();
+    phys.world
+        .add_terrain((0, 0), &vec![0.; fnv_world::land::SIDE.pow(2)]);
+    phys
+}
+
+#[test]
+fn rev21_open_terrain_bounded_height() {
+    let mut phys = open_land();
+    let door = calibration_probe(&mut phys, 64., Some(fnv_sim::FormId(42)), true, None);
+    let rev2::Decision::Place(p) = door else {
+        panic!("{door:?}")
+    };
+    assert!(rev2::near_side(
+        [200., 200., 1.],
+        [1600., 1600., 64.],
+        p.at.pos
+    ));
+    for z in [96., -96.] {
+        let d = calibration_probe(&mut phys, z, None, false, None);
+        assert!(matches!(d, rev2::Decision::Place(_)), "{d:?}");
+    }
+    assert!(matches!(
+        calibration_probe(&mut phys, 300., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn rev21_protected_terrain_and_layer_controls() {
+    use fnv_phys::Owner;
+    assert!(!rev2::same_support(
+        Owner::Terrain { x: 0, y: 0 },
+        Owner::Terrain { x: 1, y: 0 }
+    ));
+    let mut phys = open_land();
+    let mut grid = fnv_nav::PathGrids::default();
+    grid.add_subspace(fnv_nav::pathgrid::SubSpaceVolume::from_placement(
+        44,
+        Space::World(7),
+        [1600., 1600., 0.],
+        [500., 500., 60.],
+        [0.; 3],
+        1.,
+    ));
+    assert!(matches!(
+        calibration_probe(&mut phys, 96., None, false, Some(&grid)),
+        rev2::Decision::Refuse(_)
+    ));
+    phys.world
+        .set_water(fnv_phys::WaterArea::Exterior(0, 0), Some(200.));
+    assert!(matches!(
+        calibration_probe(&mut phys, 96., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+    phys.world
+        .set_water(fnv_phys::WaterArea::Exterior(0, 0), None);
+    phys.world
+        .add_static_box(35, [1600., 1600., 145.], [400., 400., 5.]);
+    assert!(matches!(
+        calibration_probe(&mut phys, 96., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+    let mut interior = open_land();
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+    interior.space = Loaded::Interior(1);
+    interior
+        .cells
+        .insert(PhysCell::Interior(1), Default::default());
+    assert!(matches!(
+        calibration_probe(&mut interior, 96., None, false, None),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn rev21_void_has_rejection_counts() {
+    let mut phys = calibration_world();
+    let d = calibration_probe(&mut phys, 1., None, false, None);
+    let rev2::Decision::Refuse(detail) = d else {
+        panic!("{d:?}")
+    };
+    assert!(
+        detail.contains("stand=") && detail.contains("owner=") && detail.contains("sight="),
+        "{detail}"
+    );
 }
