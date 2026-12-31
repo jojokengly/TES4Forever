@@ -17160,7 +17160,7 @@ mod w2_lane_b_tests {
         state.combat_detection_lost_secs = 2.0;
 
         let foe = FormId(0x5001);
-        let mut npc = OblivionNpcAiState {
+        let npc = OblivionNpcAiState {
             form_id: foe,
             cell_id: 0x100,
             pos: [250.0, 0.0, 0.0],

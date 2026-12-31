@@ -2356,7 +2356,7 @@ fn melee_contact_visible(
         // while allowing steep straight-down strikes (e.g. from horseback onto a creature
         // directly below) via 3D dot product.
         let center_delta = Vec3::from(v.center()) - Vec3::from(origin);
-        let behind = if look.truncate().length_squared() > 0.02 {
+        let behind = if look.truncate().length_squared() > 1e-4 {
             center_delta.truncate().dot(look.truncate()) < 0.0
         } else {
             center_delta.length_squared() > 1e-8 && center_delta.dot(look) < 0.0
@@ -2619,7 +2619,7 @@ pub(crate) fn detect_melee_target(
             |v| Vec3::from(v.center()),
         );
         let center_to = center_pt - Vec3::from(origin);
-        let behind = if look.truncate().length_squared() > 0.02 {
+        let behind = if look.truncate().length_squared() > 1e-4 {
             center_to.truncate().dot(look.truncate()) < 0.0
         } else {
             center_to.length_squared() > 1e-8 && center_to.dot(look) < 0.0
