@@ -149,7 +149,11 @@ fn hand_frame(a: &Animator, aim: Option<Vec3>) -> Option<Affine3A> {
         center = sum * 0.25;
     }
     if let Some(forward) = aim.and_then(Vec3::try_normalize) {
-        rotation = Quat::from_rotation_arc(rotation * Vec3::X, forward) * rotation;
+        // Align +X along the aim direction and keep +Y (bow limbs) upright along +Z
+        // in actor model space, matching 1P `oblivion_bow_drawn_rotation` (`B14`/`B15`).
+        let right = forward.cross(Vec3::Z).normalize_or(Vec3::X);
+        let up = right.cross(forward).normalize_or(Vec3::Z);
+        rotation = Quat::from_mat3(&Mat3::from_cols(forward, up, right));
     }
     let local = hand.inverse();
     let hand_rotation = hand.to_scale_rotation_translation().1;
@@ -226,6 +230,87 @@ fn t106_staff_keeps_author_scale_and_centres_the_shaft() {
     let tail = pose.transform_point(Vec3::Y * -40.);
     assert!(head.z > 59. && tail.z < -59. && (head + tail).length() < 0.001);
     assert!(StaffMount::fit(frame, root, (Vec3::ZERO, Vec3::ZERO)).is_none());
+}
+
+#[cfg(test)]
+mod w4_bow_tests {
+    use super::*;
+
+    #[test]
+    fn w4_bow_mount_3p_upright_and_1p_3p_aim_parity() {
+        // Synthetic skeleton whose `Torch` socket is intentionally inverted upside-down
+        // (negative-control for the Wave 4 B14/B15 bug where raw Torch roll gave -0.7739).
+        let mut skel = PreparedSkeleton::default();
+        for (name, parent, pos, rot) in [
+            ("Root", None, Vec3::ZERO, Quat::IDENTITY),
+            (
+                "Bip01 L Hand",
+                Some(0),
+                Vec3::new(-18.0, 6.0, 100.0),
+                Quat::from_euler(EulerRot::XYZ, 0.35, -0.4, 0.2),
+            ),
+            (
+                "Torch",
+                Some(1),
+                Vec3::new(6.5, 1.4, -2.4),
+                Quat::from_rotation_x(std::f32::consts::PI * 0.85),
+            ),
+        ] {
+            let i = skel.names.len();
+            skel.by_name.insert(name.into(), i);
+            skel.names.push(Some(name.into()));
+            skel.parents.push(parent);
+            skel.locals.push(Transform::from_translation(pos).with_rotation(rot));
+            skel.bind_world
+                .push(Affine3A::from_rotation_translation(rot, pos));
+        }
+        let a = Animator::new(std::sync::Arc::new(skel), vec![Entity::PLACEHOLDER; 3], None);
+        let bow = BowMount::from_nodes(&a.skel, None, &[]);
+        let hand_idx = a.skel.by_name["Bip01 L Hand"];
+        let hand_world = a.model_space(hand_idx);
+        let hand_rot = hand_world.to_scale_rotation_translation().1;
+
+        // Negative control: without aim alignment, the inverted Torch socket points limbs downward.
+        let unaligned = hand_world * bow.pose(&a, true, None).compute_affine();
+        let unaligned_up = unaligned.transform_vector3(Vec3::Y).normalize();
+        assert!(
+            unaligned_up.dot(Vec3::Z) < 0.0,
+            "negative control requires inverted Torch bone: dot={}",
+            unaligned_up.dot(Vec3::Z)
+        );
+
+        // With aim alignment, 3P limbs stand upright (>= 0.85) and match 1P aim axis (>= 0.85)
+        // across arbitrary yaw/pitch directions.
+        for aim_world in [
+            Vec3::Y,
+            Vec3::X,
+            Vec3::new(-0.7, 0.7, 0.15).normalize(),
+            Vec3::new(0.4, -0.85, -0.2).normalize(),
+        ] {
+            let posed_3p = hand_world * bow.pose(&a, true, Some(aim_world)).compute_affine();
+            let limbs_up_3p = posed_3p.transform_vector3(Vec3::Y).normalize();
+            let aim_3p = posed_3p.transform_vector3(Vec3::X).normalize();
+
+            let rot_1p = hand_rot * crate::combat_render::oblivion_bow_drawn_rotation(hand_rot, aim_world);
+            let aim_1p = (rot_1p * Vec3::X).normalize();
+            let limbs_up_1p = (rot_1p * Vec3::Y).normalize();
+
+            let upright_3p = limbs_up_3p.dot(Vec3::Z);
+            let aim_parity = aim_1p.dot(aim_3p);
+            assert!(
+                upright_3p >= 0.85,
+                "3P bow must stand upright for aim {aim_world:?}: dot={upright_3p}"
+            );
+            assert!(
+                aim_parity >= 0.85,
+                "1P/3P bow aim axes must align for aim {aim_world:?}: dot={aim_parity}"
+            );
+            assert!(
+                limbs_up_1p.dot(limbs_up_3p) >= 0.85,
+                "1P/3P bow limbs-up axes must align for aim {aim_world:?}"
+            );
+        }
+    }
 }
 
 /// A resident's rigid part already includes the model root. Carry the

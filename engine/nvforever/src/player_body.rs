@@ -3603,8 +3603,9 @@ struct LastRaceMenuSnapshot {
 
 #[derive(Default)]
 struct OblivionBodyTelemetryLocal {
-    last_weapon_sig: [Option<(String, u32, usize, bool)>; 2],
+    last_weapon_sig: [Option<(String, u32, Vec<String>, bool)>; 2],
     weapon_accum: f32,
+    last_options_sig: Option<(bool, &'static str, bool)>,
     last_race_sig: Option<(usize, bool, usize, [i32; 6], u64, bool)>,
     last_open_race: Option<LastRaceMenuSnapshot>,
     last_commit_seq: u64,
@@ -3633,6 +3634,24 @@ fn observe_oblivion_weapon_and_head_telemetry(
     let Some(b) = body.body.as_ref() else {
         return;
     };
+
+    // ---- D01: Real live persisted options & 1P torso visibility telemetry ----
+    let nav_mode = nvf_oblivion::nav::current_oblivion_nav_mode().cli_name();
+    let torso_visible = b.first_person_body && b.third.seen.is_some_and(|s| s.body);
+    let opt_sig = (body.first_person_body, nav_mode, torso_visible);
+    if local.last_options_sig != Some(opt_sig) {
+        local.last_options_sig = Some(opt_sig);
+        nvf_oblivion::oblivion_telemetry::emit_options_persisted(
+            body.first_person_body,
+            nav_mode,
+            torso_visible,
+        );
+        nvf_oblivion::oblivion_telemetry::emit_options_state(
+            body.first_person_body,
+            nav_mode,
+            torso_visible,
+        );
+    }
 
     // ---- D07: Real live 1P & 3P weapon pose telemetry ----
     local.weapon_accum += time.delta_secs();
@@ -3665,7 +3684,20 @@ fn observe_oblivion_weapon_and_head_telemetry(
     };
     let is_bow = weapon_kind_enum == fnv_combat::oblivion::OblivionWeaponKind::Bow;
     let in_hand = body.motion.hands.in_hand;
-    let worn_count = b.worn.len();
+    let mut equipped_armor_form_ids: Vec<String> = sim
+        .as_deref()
+        .and_then(|s| {
+            let eq = s.world.equipment(FormId::PLAYER_REF)?;
+            let ids: Vec<String> = eq
+                .into_iter()
+                .filter(|&id| matches!(s.forms.sig(id), Some(sig) if &sig == b"ARMO" || &sig == b"CLOT"))
+                .map(|id| format!("{:08X}", id.0))
+                .collect();
+            Some(ids)
+        })
+        .unwrap_or_default();
+    equipped_armor_form_ids.sort();
+    equipped_armor_form_ids.dedup();
 
     let rigs: [(usize, &str, Option<&Rig>); 2] = [
         (0, "1p", b.first.as_ref()),
@@ -3687,14 +3719,17 @@ fn observe_oblivion_weapon_and_head_telemetry(
             })
             .unwrap_or("")
             .to_string();
-        let sig = (attach_bone.clone(), weapon_id, worn_count, in_hand);
+        let sig = (attach_bone.clone(), weapon_id, equipped_armor_form_ids.clone(), in_hand);
         if local.last_weapon_sig[slot].as_ref() != Some(&sig) || (periodic && in_hand) {
             local.last_weapon_sig[slot] = Some(sig);
             let Ok((local_tr, global_tr)) = transforms.get(holder) else { continue };
             let (_, world_rot, _) = global_tr.to_scale_rotation_translation();
             let (aim_axis_vec, upright_dot, forward_dot) = if is_bow {
-                let aim = (world_rot * Vec3::X).normalize_or(Vec3::Y);
-                let limbs_up = (world_rot * Vec3::Y).normalize_or(Vec3::Z);
+                // `WorldRoot` applies `game_to_bevy()` (`Rx(-90 deg)`), so rotate back
+                // into native game space (`+Z` up) before measuring bow upright & aim axes.
+                let game_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * world_rot;
+                let aim = (game_rot * Vec3::X).normalize_or(Vec3::Y);
+                let limbs_up = (game_rot * Vec3::Y).normalize_or(Vec3::Z);
                 (aim, limbs_up.dot(Vec3::Z), aim.dot(look_dir))
             } else {
                 let tip = (world_rot * Vec3::Y).normalize_or(Vec3::Y);
@@ -3711,6 +3746,7 @@ fn observe_oblivion_weapon_and_head_telemetry(
                     aim_axis: aim_axis_vec.to_array(),
                     local_pos: local_tr.translation.to_array(),
                     local_rot_quat: local_tr.rotation.to_array(),
+                    equipped_armor_form_ids: equipped_armor_form_ids.clone(),
                 },
             );
         }
@@ -4064,9 +4100,16 @@ fn consume_oblivion_combat_anim_and_attachments(
         *bow_pose_third = None;
     }
     // 1. Drain PendingOblivionCombatAnims and bind onto 1P/3P Rig animators (`C5` + `M6`).
-    //    When a shield is actively equipped, remap 1H weapon-only `onehandblockidle.kf` to
-    //    Oblivion's shield-guard `blockidle.kf` so the left forearm & shield raise cleanly
-    //    into the 1P frustum instead of parrying with the sword alone across the aim line.
+    //    When a shield is paired with a 1H melee weapon in 1P (`142-ref_33`), keep
+    //    `onehandblockidle.kf` so the right-hand sword stays visibly raised alongside the
+    //    left-hand shield instead of dropping out of view under unarmed `blockidle.kf`.
+    let has_1h_melee = matches!(
+        equipped_kind,
+        Some(
+            fnv_combat::oblivion::OblivionWeaponKind::Blade1H
+                | fnv_combat::oblivion::OblivionWeaponKind::Blunt1H
+        )
+    );
     if let (Some(pending), Some(cache)) = (pending.as_deref_mut(), parts.as_deref_mut()) {
         let mut ctx = ActorCtx { cache, models: &mut models };
         while let Some(req) = nvf_oblivion::combat_render::take_pending_anim(pending) {
@@ -4088,7 +4131,11 @@ fn consume_oblivion_combat_anim_and_attachments(
             let clip_path = if shield_active && is_1h_block_idle {
                 match req.perspective {
                     fnv_combat::oblivion::AnimPerspective::FirstPerson => {
-                        r"meshes\characters\_1stperson\blockidle.kf"
+                        if has_1h_melee {
+                            req.clip_path
+                        } else {
+                            r"meshes\characters\_1stperson\blockidle.kf"
+                        }
                     }
                     fnv_combat::oblivion::AnimPerspective::ThirdPerson => {
                         r"meshes\characters\_male\blockidle.kf"
@@ -4110,12 +4157,18 @@ fn consume_oblivion_combat_anim_and_attachments(
     }
 
     // Ensure releasing right-mouse drops the looping shield-block guard cleanly, and
-    // equipping a shield while holding block immediately raises `blockidle.kf`.
+    // equipping a shield while holding block immediately raises the appropriate block clip.
     if shield_blocking && !*shield_block_loop_active {
         if let Some(cache) = parts.as_deref_mut() {
             let mut ctx = ActorCtx { cache, models: &mut models };
             if let Some(first) = b.first.as_mut() {
-                if let Some(clip) = ctx.clip(r"meshes\characters\_1stperson\blockidle.kf") {
+                let clip = if has_1h_melee {
+                    ctx.clip(r"meshes\characters\_1stperson\onehandblockidle.kf")
+                        .or_else(|| ctx.clip(r"meshes\characters\_1stperson\blockidle.kf"))
+                } else {
+                    ctx.clip(r"meshes\characters\_1stperson\blockidle.kf")
+                };
+                if let Some(clip) = clip {
                     let l = first.animator.restart(&clip, TAG_ATTACK, 1.0, Mode::Loop, ATTACK_FADE);
                     first.animator.layers[l].ease = 1.0;
                 }
@@ -4362,9 +4415,17 @@ fn consume_oblivion_combat_anim_and_attachments(
             }
         } else if active_weapon_kind == fnv_combat::oblivion::OblivionWeaponKind::Bow {
             if let (Ok(mount), Ok(mut tr)) = (bow_mounts.get(holder), transforms.get_mut(holder)) {
-                let aim = obl.bow_draw_secs.filter(|_| using_bow).and_then(|_| {
-                    Some(b.third.posed_root?.rotation.inverse() * Vec3::from_array(player.as_deref()?.look_dir()))
-                });
+                // Keep a drawn 3P bow upright and aligned to player aim both at idle
+                // and while drawing, matching 1P `oblivion_bow_drawn_rotation` (`B14`/`B15`).
+                let aim = state_key
+                    .1
+                    .then(|| {
+                        Some(
+                            b.third.posed_root?.rotation.inverse()
+                                * Vec3::from_array(player.as_deref()?.look_dir()),
+                        )
+                    })
+                    .flatten();
                 *tr = mount.pose(&b.third.animator, state_key.1, aim);
             }
         }

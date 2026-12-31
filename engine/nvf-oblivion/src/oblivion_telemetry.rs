@@ -934,6 +934,7 @@ pub struct WeaponPoseSample<'a> {
     pub aim_axis: [f32; 3],
     pub local_pos: [f32; 3],
     pub local_rot_quat: [f32; 4],
+    pub equipped_armor_form_ids: Vec<String>,
 }
 
 /// Emit D07 `weapon_pose_sample` from real live skeleton parent bone & transform axes.
@@ -953,6 +954,7 @@ pub fn emit_weapon_pose_sample(s: &WeaponPoseSample<'_>) {
             "aim_axis": s.aim_axis,
             "local_pos": s.local_pos,
             "local_rot_quat": s.local_rot_quat,
+            "equipped_armor_form_ids": s.equipped_armor_form_ids,
         }),
     );
 }
@@ -1288,6 +1290,139 @@ pub fn emit_options_state(
             "first_person_torso_visible": first_person_torso_visible,
         }),
     );
+}
+
+/// Emit D01 `options_persisted` on live INI load/save and 1P torso visibility state (`B16`).
+pub fn emit_options_persisted(
+    ini_show_first_person_body: bool,
+    ini_oblivion_nav_mode: &str,
+    first_person_torso_visible: bool,
+) {
+    if !is_enabled() {
+        return;
+    }
+    emit(
+        "options_persisted",
+        serde_json::json!({
+            "ini_show_first_person_body": ini_show_first_person_body,
+            "ini_oblivion_nav_mode": ini_oblivion_nav_mode,
+            "first_person_torso_visible": first_person_torso_visible,
+        }),
+    );
+}
+
+/// Classify the active top-level screen state, prioritizing the in-game console overlay
+/// (`"console"`) ahead of `"inventory_menu"` whenever `Console::open` is true.
+pub fn classify_screen_state(
+    options_now: bool,
+    load_now: bool,
+    menu_open: bool,
+    chargen_open: bool,
+    paused: bool,
+    console_open: bool,
+    play_is_menu: bool,
+) -> &'static str {
+    if options_now {
+        "options"
+    } else if load_now {
+        "load"
+    } else if menu_open {
+        "title_menu"
+    } else if chargen_open {
+        "race_menu"
+    } else if paused {
+        "pause"
+    } else if console_open {
+        "console"
+    } else if play_is_menu {
+        "inventory_menu"
+    } else {
+        "gameplay"
+    }
+}
+
+/// Resolve the exterior `CELL` FormID at `feet` from a worldspace grid map, falling back
+/// to `fallback_id` only when the grid cell is absent.
+pub fn resolve_exterior_cell_form_id(
+    grid: &std::collections::BTreeMap<(i32, i32), u32>,
+    feet: [f32; 3],
+    fallback_id: u32,
+) -> u32 {
+    let gx = (feet[0] / fnv_world::CELL_SIZE).floor() as i32;
+    let gy = (feet[1] / fnv_world::CELL_SIZE).floor() as i32;
+    grid.get(&(gx, gy)).copied().unwrap_or(fallback_id)
+}
+
+/// Resolve the destination `CELL` FormID (interior or exterior grid cell, never a `WRLD`
+/// FormID when an exterior cell exists at `player.feet`).
+fn resolve_destination_cell_form_id(
+    pw: Option<&nvf_play::PlayWorld>,
+    loc: Option<&nvf_play::Location>,
+    player: Option<&nvf_play::player::Player>,
+    fallback_id: u32,
+    is_exterior: bool,
+) -> u32 {
+    if !is_exterior {
+        return loc.and_then(|l| l.interior).unwrap_or(fallback_id);
+    }
+    if let (Some(pw), Some(loc), Some(p)) = (pw, loc, player) {
+        if let Some(ws) = pw.0.index.worldspaces.get(&loc.world) {
+            return resolve_exterior_cell_form_id(&ws.grid, p.feet, fallback_id);
+        }
+    }
+    fallback_id
+}
+
+/// Returns `true` once a pending `coc`/`cow` teleport has left the loading state and
+/// settled at the destination cell/coordinates.
+#[allow(clippy::too_many_arguments)]
+pub fn teleport_destination_settled(
+    is_loading: bool,
+    rec_is_exterior: bool,
+    rec_cell_form_id: u32,
+    origin_interior: Option<u32>,
+    origin_world: u32,
+    origin_feet: [f32; 3],
+    cur_interior: Option<u32>,
+    cur_world: u32,
+    cur_feet: [f32; 3],
+    frames_waited: u32,
+) -> bool {
+    if is_loading {
+        return false;
+    }
+    if frames_waited >= 120 {
+        return true;
+    }
+    let cell_matches = if rec_is_exterior {
+        cur_interior.is_none()
+    } else {
+        cur_interior == Some(rec_cell_form_id)
+    };
+    if !cell_matches {
+        return false;
+    }
+    let loc_changed = cur_interior != origin_interior || cur_world != origin_world;
+    let moved = (cur_feet[0] - origin_feet[0]).hypot(cur_feet[1] - origin_feet[1]) > 16.0
+        || (cur_feet[2] - origin_feet[2]).abs() > 16.0;
+    loc_changed || moved || frames_waited >= 6
+}
+
+/// Resolve canonical winning species `EDID` for a creature/LVLC base FormID, preferring
+/// `forms_edid` -> `LoadOrder` `EDID`, and falling back to hex FormID only if `EDID` is absent.
+pub fn canonical_species_edid(
+    lo: &fnv_esm::LoadOrder<'_>,
+    forms_edid: Option<&str>,
+    base_id: fnv_sim::FormId,
+) -> String {
+    if let Some(edid) = forms_edid.filter(|s| !s.is_empty()) {
+        return edid.to_string();
+    }
+    let from_lo = actor_edid_from_load_order(lo, base_id.0);
+    if !from_lo.is_empty() {
+        return from_lo;
+    }
+    format!("{:08X}", base_id.0)
 }
 
 /// Pure payload builder for Hook #2 (`racemenu_mesh_sample`), keeping canonical
@@ -1638,6 +1773,7 @@ pub fn install(app: &mut bevy::prelude::App) {
             observe_actors_and_ecology,
             observe_combat_and_spells,
             observe_crime_and_travel,
+            observe_dynamic_clutter_props,
         )
             .run_if(is_enabled)
             .run_if(nvf_assets::data::oblivion_game),
@@ -1649,6 +1785,7 @@ fn observe_screen_and_options(
     play: Option<bevy::prelude::Res<bevy::prelude::State<nvf_play::PlayState>>>,
     menu: Option<bevy::prelude::Res<nvf_play::main_menu::MainMenu>>,
     paused: Option<bevy::prelude::Res<nvf_play::pause::Paused>>,
+    console: Option<bevy::prelude::Res<nvf_play::console::Console>>,
     chargen: Option<bevy::prelude::Res<nvf_play::chargen::ChargenMenus>>,
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
@@ -1671,21 +1808,15 @@ fn observe_screen_and_options(
         && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Settings { .. }));
     let load_now = menu_open
         && page.as_deref().is_some_and(|p| matches!(p, nvf_play::pause::Page::Load { .. }));
-    let screen = if options_now {
-        "options"
-    } else if load_now {
-        "load"
-    } else if menu_open {
-        "title_menu"
-    } else if chargen.as_deref().and_then(|c| c.open.as_ref()).is_some() {
-        "race_menu"
-    } else if paused.as_deref().is_some_and(|p| p.0) {
-        "pause"
-    } else if play.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Menu) {
-        "inventory_menu"
-    } else {
-        "gameplay"
-    };
+    let screen = classify_screen_state(
+        options_now,
+        load_now,
+        menu_open,
+        chargen.as_deref().and_then(|c| c.open.as_ref()).is_some(),
+        paused.as_deref().is_some_and(|p| p.0),
+        console.as_deref().is_some_and(|c| c.open),
+        play.as_deref().is_some_and(|s| *s.get() == nvf_play::PlayState::Menu),
+    );
     if screen == "title_menu" {
         *title_seen = true;
     }
@@ -1740,7 +1871,15 @@ fn observe_screen_and_options(
     *options_from_title = options_now;
 
     // Hook #7: console_travel / cell transition telemetry (legacy compatibility).
-    let cur_cell = location.as_deref().map(|l| l.interior.unwrap_or(l.world));
+    let cur_cell = location.as_deref().map(|l| {
+        resolve_destination_cell_form_id(
+            play_world.as_deref(),
+            Some(l),
+            player.as_deref(),
+            l.interior.unwrap_or(l.world),
+            l.interior.is_none(),
+        )
+    });
     if cur_cell.is_some() && cur_cell != *last_cell {
         *last_cell = cur_cell;
         emit(
@@ -2081,11 +2220,15 @@ fn observe_actors_and_ecology(
                 let edid = actor_edid_from_load_order(pw.0.lo, st.base.0);
                 let in_combat = rt.game.awareness.get(fid).is_some_and(|a| a.combat_target().is_some())
                     || ai_state.as_deref().is_some_and(|ai| ai.combatants.contains(&fid));
-                let eq_weap = st.inventory.as_ref().and_then(|inv| {
-                    inv.equipped().into_iter().find(|&w| {
-                        crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w).is_some()
-                    })
-                });
+                let eq_weap = sim
+                    .world
+                    .equipment(fid)
+                    .or_else(|| st.inventory.as_ref().map(|inv| inv.equipped()))
+                    .and_then(|eq| {
+                        eq.into_iter().find(|&w| {
+                            crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w).is_some()
+                        })
+                    });
                 let weapon_equipped = eq_weap.is_some();
                 let weapon_kind = eq_weap
                     .and_then(|w| crate::oblivion_combat::decode_tes4_weapon(pw.0.lo, w))
@@ -2155,10 +2298,11 @@ fn observe_actors_and_ecology(
         *eco_accum = 0.0;
         let is_exterior = location.as_deref().is_some_and(|l| l.interior.is_none());
         if is_exterior {
-            if let (Some(sim), Some(rt), Some(p)) = (
+            if let (Some(sim), Some(rt), Some(p), Some(pw)) = (
                 sim.as_deref(),
                 script.as_deref().and_then(|s| s.rt.as_ref()),
                 player.as_deref(),
+                play_world.as_deref(),
             ) {
                 let mut count = 0usize;
                 let mut dist_sum = 0.0f64;
@@ -2197,11 +2341,8 @@ fn observe_actors_and_ecology(
                     if d <= 16_384.0 {
                         count += 1;
                         dist_sum += f64::from(d);
-                        let key = sim
-                            .forms
-                            .get(st.base)
-                            .and_then(|b| b.edid.clone())
-                            .unwrap_or_else(|| format!("{:08X}", st.base.0));
+                        let forms_edid = sim.forms.get(st.base).and_then(|b| b.edid.clone());
+                        let key = canonical_species_edid(pw.0.lo, forms_edid.as_deref(), st.base);
                         *species.entry(key).or_insert(0) += 1;
                     }
                 }
@@ -2324,6 +2465,16 @@ fn observe_combat_and_spells(
     }
 }
 
+#[derive(Clone)]
+struct PendingTeleportObservation {
+    rec: nvf_play::console::ConsoleTeleportRecord,
+    origin_interior: Option<u32>,
+    origin_world: u32,
+    origin_feet: [f32; 3],
+    frames_waited: u32,
+    settled_frames: u32,
+}
+
 #[derive(Default)]
 struct CrimeTravelLocal {
     last_bounty: Option<i32>,
@@ -2331,6 +2482,7 @@ struct CrimeTravelLocal {
     last_resisted_guard_state: HashMap<u32, (bool, bool)>,
     crime_start_t: Option<f64>,
     last_teleport_seq: u64,
+    pending_teleport: Option<PendingTeleportObservation>,
     last_ft_seq: u64,
     pending_ft_arrival: Option<nvf_play::pipboy::data::travel::FastTravelArrivalRecord>,
     last_lodged_prompt: Option<u32>,
@@ -2342,6 +2494,7 @@ fn observe_crime_and_travel(
     ai_state: Option<bevy::prelude::Res<crate::ai::OblivionAiSystemState>>,
     submenu: Option<bevy::prelude::Res<crate::oblivion_menu::live_submenus::OblivionSubmenuOverlay>>,
     console: Option<bevy::prelude::Res<nvf_play::console::Console>>,
+    play_state: Option<bevy::prelude::Res<bevy::prelude::State<nvf_play::PlayState>>>,
     location: Option<bevy::prelude::Res<nvf_play::Location>>,
     play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
     player: Option<bevy::prelude::Res<nvf_play::player::Player>>,
@@ -2456,37 +2609,93 @@ fn observe_crime_and_travel(
         local.last_arrest_open = arrest_open;
     }
 
-    // D11: Console `coc` / `cow` cell teleport events with REAL signed ground clearance.
+    // D11: Console `coc` / `cow` cell teleport events with DEFERRED post-load ground
+    // clearance (`64u` ray start inside human height, never hitting interior ceilings!)
+    // and resolved exterior `CELL` FormID (never `WRLD` FormID).
     if let Some(rec) = console.as_deref().and_then(|c| c.last_teleport.as_ref()) {
         if rec.seq != local.last_teleport_seq {
             local.last_teleport_seq = rec.seq;
-            let cell_edid = if rec.resolved {
-                play_world
-                    .as_deref()
-                    .and_then(|pw| pw.0.index.cells.get(&rec.cell_form_id))
-                    .and_then(|c| c.edid.clone())
-                    .unwrap_or_else(|| {
-                        cell_edid_from_location(play_world.as_deref(), location.as_deref(), player.as_deref())
-                    })
+            if !rec.resolved {
+                emit_cell_teleport_event(
+                    rec.command,
+                    &rec.requested,
+                    false,
+                    rec.cell_form_id,
+                    "",
+                    rec.is_exterior,
+                    None,
+                    false,
+                );
             } else {
-                String::new()
-            };
-            let (clearance, void_fall) = if rec.resolved {
-                let player_z = player.as_deref().map(|p| p.feet[2]);
-                let ground_hit_z = player.as_deref().zip(phys.as_deref_mut()).and_then(|(p, ph)| {
-                    ph.ground_below(p.feet, 512.0, 8192.0).map(|hit| hit.point[2])
+                local.pending_teleport = Some(PendingTeleportObservation {
+                    rec: rec.clone(),
+                    origin_interior: location.as_deref().and_then(|l| l.interior),
+                    origin_world: location.as_deref().map_or(0, |l| l.world),
+                    origin_feet: player.as_deref().map_or([0.0; 3], |p| p.feet),
+                    frames_waited: 0,
+                    settled_frames: 0,
                 });
-                compute_signed_ground_clearance(player_z, ground_hit_z)
-            } else {
-                (None, false)
-            };
+            }
+        }
+    }
+    if let Some(pending) = local.pending_teleport.as_mut() {
+        let is_loading = play_state
+            .as_deref()
+            .is_some_and(|s| *s.get() == nvf_play::PlayState::Loading);
+        pending.frames_waited = pending.frames_waited.saturating_add(1);
+        let cur_interior = location.as_deref().and_then(|l| l.interior);
+        let cur_world = location.as_deref().map_or(0, |l| l.world);
+        let cur_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
+        let settled = teleport_destination_settled(
+            is_loading,
+            pending.rec.is_exterior,
+            pending.rec.cell_form_id,
+            pending.origin_interior,
+            pending.origin_world,
+            pending.origin_feet,
+            cur_interior,
+            cur_world,
+            cur_feet,
+            pending.frames_waited,
+        );
+        if settled {
+            pending.settled_frames = pending.settled_frames.saturating_add(1);
+        } else {
+            pending.settled_frames = 0;
+        }
+        if pending.settled_frames >= 2 {
+            let done = local.pending_teleport.take().unwrap();
+            let actual_cell_id = resolve_destination_cell_form_id(
+                play_world.as_deref(),
+                location.as_deref(),
+                player.as_deref(),
+                done.rec.cell_form_id,
+                done.rec.is_exterior,
+            );
+            let cell_edid = play_world
+                .as_deref()
+                .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
+                .and_then(|c| c.edid.clone())
+                .filter(|e| !e.is_empty())
+                .unwrap_or_else(|| {
+                    cell_edid_from_location(
+                        play_world.as_deref(),
+                        location.as_deref(),
+                        player.as_deref(),
+                    )
+                });
+            let player_z = player.as_deref().map(|p| p.feet[2]);
+            let ground_hit_z = player.as_deref().zip(phys.as_deref_mut()).and_then(|(p, ph)| {
+                ph.ground_below(p.feet, 64.0, 8192.0).map(|hit| hit.point[2])
+            });
+            let (clearance, void_fall) = compute_signed_ground_clearance(player_z, ground_hit_z);
             emit_cell_teleport_event(
-                rec.command,
-                &rec.requested,
-                rec.resolved,
-                rec.cell_form_id,
+                done.rec.command,
+                &done.rec.requested,
+                true,
+                actual_cell_id,
                 &cell_edid,
-                rec.is_exterior,
+                done.rec.is_exterior,
                 clearance,
                 void_fall,
             );
@@ -2599,6 +2808,113 @@ fn observe_crime_and_travel(
         }
         None => {
             local.last_lodged_prompt = None;
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct DynamicClutterBaseline {
+    origin_pos: [f32; 3],
+    origin_up: [f32; 3],
+    peak_angle_deg: f32,
+    osc_secs: f32,
+    last_emit_t: f64,
+}
+
+/// Generic D04 read-only observer for dynamic/clutter rigid bodies displaced in physics
+/// (zero-cost when telemetry is disabled via `.run_if(is_enabled)`).
+fn observe_dynamic_clutter_props(
+    time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
+    phys: Option<bevy::prelude::Res<nvf_play::phys::PhysState>>,
+    sim: Option<bevy::prelude::Res<nvf_play::sim::SimState>>,
+    play_world: Option<bevy::prelude::Res<nvf_play::PlayWorld>>,
+    mut tracked: bevy::prelude::Local<HashMap<u32, DynamicClutterBaseline>>,
+) {
+    let Some(phys) = phys.as_deref() else {
+        return;
+    };
+    let dt = time.delta_secs();
+    let now = time.elapsed_secs_f64();
+
+    // Drop baselines for dynamic refs no longer in the active physics world.
+    tracked.retain(|id, _| phys.placed_dynamic.contains_key(id));
+
+    for (&ref_id, placed) in &phys.placed_dynamic {
+        if !placed.moved {
+            tracked.entry(ref_id).or_insert_with(|| {
+                let origin_pos = sim
+                    .as_deref()
+                    .and_then(|s| s.world.peek(fnv_sim::FormId(ref_id)))
+                    .map_or([0.0; 3], |st| st.pos);
+                DynamicClutterBaseline {
+                    origin_pos,
+                    origin_up: [0.0, 0.0, 1.0],
+                    peak_angle_deg: 0.0,
+                    osc_secs: 0.0,
+                    last_emit_t: -10.0,
+                }
+            });
+            continue;
+        }
+        let Some((pos, rot_mat)) = phys.drawn_ref_pose(ref_id) else {
+            continue;
+        };
+        let cur_up = [rot_mat[2], rot_mat[5], rot_mat[8]];
+        let base = tracked.entry(ref_id).or_insert_with(|| DynamicClutterBaseline {
+            origin_pos: pos,
+            origin_up: cur_up,
+            peak_angle_deg: 0.0,
+            osc_secs: 0.0,
+            last_emit_t: -10.0,
+        });
+        let dx = pos[0] - base.origin_pos[0];
+        let dy = pos[1] - base.origin_pos[1];
+        let dz = pos[2] - base.origin_pos[2];
+        let lin_disp = (dx * dx + dy * dy + dz * dz).sqrt();
+        let l0 = (base.origin_up[0].powi(2) + base.origin_up[1].powi(2) + base.origin_up[2].powi(2)).sqrt();
+        let l1 = (cur_up[0].powi(2) + cur_up[1].powi(2) + cur_up[2].powi(2)).sqrt();
+        let angle_deg = if l0 > 1e-4 && l1 > 1e-4 {
+            let dot = (base.origin_up[0] * cur_up[0]
+                + base.origin_up[1] * cur_up[1]
+                + base.origin_up[2] * cur_up[2])
+                / (l0 * l1);
+            dot.clamp(-1.0, 1.0).acos().to_degrees()
+        } else {
+            0.0
+        };
+        if angle_deg > base.peak_angle_deg {
+            base.peak_angle_deg = angle_deg;
+        }
+        if angle_deg > 1.0 || lin_disp > 1.0 {
+            base.osc_secs += dt;
+        }
+        let tunneled = pos[2] < base.origin_pos[2] - 2000.0;
+        if (lin_disp > 0.5 || angle_deg > 1.0) && (now - base.last_emit_t) >= 0.25 {
+            base.last_emit_t = now;
+            let prop_edid = sim
+                .as_deref()
+                .and_then(|s| {
+                    let st = s.world.peek(fnv_sim::FormId(ref_id))?;
+                    let forms_edid = s.forms.get(st.base).and_then(|b| b.edid.clone());
+                    Some(if let Some(pw) = play_world.as_deref() {
+                        canonical_species_edid(pw.0.lo, forms_edid.as_deref(), st.base)
+                    } else {
+                        forms_edid
+                            .filter(|e| !e.is_empty())
+                            .unwrap_or_else(|| format!("{:08X}", st.base.0))
+                    })
+                })
+                .unwrap_or_else(|| format!("{ref_id:08X}"));
+            emit_physics_prop_sample(
+                ref_id,
+                &prop_edid,
+                angle_deg,
+                base.peak_angle_deg,
+                base.osc_secs,
+                false,
+                lin_disp,
+                tunneled,
+            );
         }
     }
 }
@@ -3051,6 +3367,7 @@ mod tests {
             aim_axis: [0.0, 1.0, 0.0],
             local_pos: [1.0, 2.0, 3.0],
             local_rot_quat: [0.0, 0.0, 0.0, 1.0],
+            equipped_armor_form_ids: vec!["00001234".to_string()],
         });
         emit_bow_shot_event(Some(true), 0.95, 1750.0, 20.0);
         emit_lodged_arrow_event(0x0000_8801, 0x0000_8802, true, true, false, 24, 25);
@@ -3270,5 +3587,177 @@ mod tests {
         assert_eq!(parsed[2]["drink_sfx_played"], true);
         assert_eq!(parsed[3]["drink_sfx_played"], false);
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn w4_console_open_classifies_as_console_not_inventory_menu() {
+        // Positive: open console must classify as "console" even when PlayState::Menu is active.
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, true, true),
+            "console"
+        );
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, true, false),
+            "console"
+        );
+        // Negative control: closed console in PlayState::Menu still classifies as "inventory_menu".
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, false, true),
+            "inventory_menu"
+        );
+        assert_eq!(
+            classify_screen_state(false, false, false, false, false, false, false),
+            "gameplay"
+        );
+    }
+
+    #[test]
+    fn w4_deferred_teleport_waits_for_settle_and_resolves_exterior_cell_form_id() {
+        // Negative control: while loading cover is active, teleport is NOT settled.
+        assert!(!teleport_destination_settled(
+            true,
+            true,
+            0x0000_003C,
+            Some(0x0002_60E5),
+            0x0000_003C,
+            [100.0, 200.0, -600.0],
+            None,
+            0x0000_003C,
+            [4096.0, 4096.0, 120.0],
+            3,
+        ));
+        // Negative control: before leaving interior to exterior, teleport is NOT settled.
+        assert!(!teleport_destination_settled(
+            false,
+            true,
+            0x0000_003C,
+            Some(0x0002_60E5),
+            0x0000_003C,
+            [100.0, 200.0, -600.0],
+            Some(0x0002_60E5),
+            0x0000_003C,
+            [100.0, 200.0, -600.0],
+            2,
+        ));
+        // Positive: after loading finishes and location is exterior at new feet, teleport settles.
+        assert!(teleport_destination_settled(
+            false,
+            true,
+            0x0000_003C,
+            Some(0x0002_60E5),
+            0x0000_003C,
+            [100.0, 200.0, -600.0],
+            None,
+            0x0000_003C,
+            [4096.0, 4096.0, 120.0],
+            4,
+        ));
+        // Exterior CELL FormID resolution prefers the grid CELL over the WRLD FormID.
+        let mut grid = std::collections::BTreeMap::new();
+        grid.insert((1, 1), 0x0000_9911);
+        assert_eq!(
+            resolve_exterior_cell_form_id(&grid, [4200.0, 4200.0, 120.0], 0x0000_003C),
+            0x0000_9911
+        );
+        // Negative control: missing grid cell falls back to world/fallback ID.
+        assert_eq!(
+            resolve_exterior_cell_form_id(&grid, [90_000.0, 90_000.0, 120.0], 0x0000_003C),
+            0x0000_003C
+        );
+        // Signed clearance with 64u ray hits the real floor (0.5u above), not a +211u ceiling.
+        let (clr, void_fall) = compute_signed_ground_clearance(Some(100.5), Some(100.0));
+        assert_eq!(clr, Some(0.5));
+        assert!(!void_fall);
+    }
+
+    #[test]
+    fn w4_weapon_pose_sample_serializes_equipped_armor_form_ids_and_options_persisted() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp = std::env::temp_dir().join(format!(
+            "nvf_obl_telemetry_w4_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let log_path = tmp.join("w4.jsonl");
+        init(Some(&log_path));
+        emit_weapon_pose_sample(&WeaponPoseSample {
+            perspective: "1p",
+            weapon_kind: "Blade1H",
+            weapon_edid: "SynthDagger",
+            attach_bone: "Weapon",
+            upright_dot: 0.96,
+            forward_dot: 0.97,
+            aim_axis: [0.0, 1.0, 0.0],
+            local_pos: [0.0, 0.0, 0.0],
+            local_rot_quat: [0.0, 0.0, 0.0, 1.0],
+            equipped_armor_form_ids: vec!["00010001".to_string(), "00010002".to_string()],
+        });
+        emit_options_persisted(false, "ClassicPgrd", false);
+        disable();
+
+        let text = std::fs::read_to_string(&log_path).expect("read w4.jsonl");
+        let parsed: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
+            .collect();
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0]["event"], "weapon_pose_sample");
+        assert_eq!(
+            parsed[0]["equipped_armor_form_ids"],
+            serde_json::json!(["00010001", "00010002"])
+        );
+        assert_eq!(parsed[1]["event"], "options_persisted");
+        assert_eq!(parsed[1]["ini_show_first_person_body"], false);
+        assert_eq!(parsed[1]["ini_oblivion_nav_mode"], "ClassicPgrd");
+        assert_eq!(parsed[1]["first_person_torso_visible"], false);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn w4_canonical_species_edid_prefers_edid_over_hex_fallback() {
+        use fnv_esm::raw::Subrecord;
+        let hdr = fnv_esm::raw::Record {
+            sig: *b"TES4",
+            flags: 0,
+            id: 0,
+            version: 0,
+            subrecords: vec![Subrecord {
+                sig: *b"HEDR",
+                data: {
+                    let mut d = Vec::new();
+                    d.extend_from_slice(&1.0f32.to_le_bytes());
+                    d.extend_from_slice(&0u32.to_le_bytes());
+                    d.extend_from_slice(&0x800u32.to_le_bytes());
+                    d
+                },
+            }],
+        };
+        let crea = fnv_esm::raw::Record {
+            sig: *b"CREA",
+            flags: 0,
+            id: 0x0000_5511,
+            version: 0,
+            subrecords: vec![Subrecord {
+                sig: *b"EDID",
+                data: b"SynthCreatureAlpha\0".to_vec(),
+            }],
+        };
+        let plugin = fnv_esm::Plugin {
+            name: "SynthEco.esp".into(),
+            header: hdr,
+            records: vec![crea],
+        };
+        let lo = fnv_esm::LoadOrder::build(std::slice::from_ref(&plugin));
+        // Positive: resolves canonical EDID from LoadOrder even when FormIndex has no entry.
+        assert_eq!(
+            canonical_species_edid(&lo, None, fnv_sim::FormId(0x0000_5511)),
+            "SynthCreatureAlpha"
+        );
+        // Negative control: absent EDID falls back to 8-char hex FormID.
+        assert_eq!(
+            canonical_species_edid(&lo, None, fnv_sim::FormId(0x0000_9999)),
+            "00009999"
+        );
     }
 }

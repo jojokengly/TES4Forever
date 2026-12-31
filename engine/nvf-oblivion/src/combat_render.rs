@@ -51,7 +51,9 @@ pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transfor
     if !blocking {
         return rest;
     }
-    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.06, 0.16, 0.04);
+    // Angle the shield face slightly more forward/inward across the left guard plane
+    // while keeping the right-hand 1H weapon and center crosshair unobstructed (`142-ref_33`).
+    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.08, 0.24, 0.14);
     Transform {
         translation: rest.translation + Vec3::new(3.0, -0.8, 1.4),
         rotation: rest.rotation * guard_rot,
