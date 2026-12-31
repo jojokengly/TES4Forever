@@ -410,6 +410,8 @@ pub struct ConsoleTeleportRecord {
     pub requested: String,
     pub resolved: bool,
     pub cell_form_id: u32,
+    pub world_form_id: Option<u32>,
+    pub target_grid: Option<(i32, i32)>,
     pub is_exterior: bool,
     pub dest_z: f32,
 }
@@ -2215,13 +2217,30 @@ fn typing(
             "coc" => match coc(&sim, &play.0, rest) {
                 Ok((t, name)) => {
                     c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                    let (cell_form_id, world_form_id, target_grid, is_exterior) =
+                        if let Some(int_id) = t.interior {
+                            (int_id, None, None, false)
+                        } else {
+                            let world_id = t.world.unwrap_or(play.0.world);
+                            let grid = fnv_world::cell_of(t.feet[0], t.feet[1]);
+                            let cell_id = play
+                                .0
+                                .index
+                                .worldspaces
+                                .get(&world_id)
+                                .and_then(|ws| ws.grid.get(&grid).copied())
+                                .unwrap_or(0);
+                            (cell_id, Some(world_id), Some(grid), true)
+                        };
                     c.last_teleport = Some(ConsoleTeleportRecord {
                         seq: c.teleport_seq,
                         command: "coc",
                         requested: rest.trim().to_string(),
                         resolved: true,
-                        cell_form_id: t.interior.unwrap_or_else(|| t.world.unwrap_or(0)),
-                        is_exterior: t.interior.is_none(),
+                        cell_form_id,
+                        world_form_id,
+                        target_grid,
+                        is_exterior,
                         dest_z: t.feet[2],
                     });
                     c.print(format!("Travelling to {name}"));
@@ -2236,6 +2255,8 @@ fn typing(
                         requested: rest.trim().to_string(),
                         resolved: false,
                         cell_form_id: 0,
+                        world_form_id: None,
+                        target_grid: None,
                         is_exterior: false,
                         dest_z: 0.0,
                     });
@@ -2254,12 +2275,23 @@ fn typing(
                 match asked.and_then(|(w, x, y)| center_on(&play.0, w, x, y)) {
                     Ok((t, name)) => {
                         c.teleport_seq = c.teleport_seq.wrapping_add(1);
+                        let world_id = t.world.unwrap_or(here);
+                        let grid = fnv_world::cell_of(t.feet[0], t.feet[1]);
+                        let cell_id = play
+                            .0
+                            .index
+                            .worldspaces
+                            .get(&world_id)
+                            .and_then(|ws| ws.grid.get(&grid).copied())
+                            .unwrap_or(0);
                         c.last_teleport = Some(ConsoleTeleportRecord {
                             seq: c.teleport_seq,
                             command: "cow",
                             requested: rest.trim().to_string(),
                             resolved: true,
-                            cell_form_id: t.world.unwrap_or(0),
+                            cell_form_id: cell_id,
+                            world_form_id: Some(world_id),
+                            target_grid: Some(grid),
                             is_exterior: true,
                             dest_z: t.feet[2],
                         });
@@ -2275,6 +2307,8 @@ fn typing(
                             requested: rest.trim().to_string(),
                             resolved: false,
                             cell_form_id: 0,
+                            world_form_id: None,
+                            target_grid: None,
                             is_exterior: true,
                             dest_z: 0.0,
                         });

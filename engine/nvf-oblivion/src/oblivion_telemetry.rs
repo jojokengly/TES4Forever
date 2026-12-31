@@ -935,6 +935,7 @@ pub struct WeaponPoseSample<'a> {
     pub weapon_kind: &'a str,
     pub weapon_edid: &'a str,
     pub attach_bone: &'a str,
+    pub in_hand: bool,
     pub upright_dot: f32,
     pub forward_dot: f32,
     pub aim_axis: [f32; 3],
@@ -954,6 +955,7 @@ pub fn emit_weapon_pose_sample(s: &WeaponPoseSample<'_>) {
         "weapon_kind": s.weapon_kind,
         "weapon_edid": s.weapon_edid,
         "attach_bone": s.attach_bone,
+        "in_hand": s.in_hand,
         "upright_dot": s.upright_dot,
         "forward_dot": s.forward_dot,
         "aim_axis": s.aim_axis,
@@ -1353,36 +1355,33 @@ pub fn classify_screen_state(
     }
 }
 
-/// Resolve the exterior `CELL` FormID at `feet` from a worldspace grid map, falling back
-/// to `fallback_id` only when the grid cell is absent.
+/// Resolve the exterior `CELL` FormID at `feet` from a worldspace grid map, returning
+/// `None` when the grid cell cannot be independently observed (never substituting a requested ID).
 pub fn resolve_exterior_cell_form_id(
     grid: &std::collections::BTreeMap<(i32, i32), u32>,
     feet: [f32; 3],
-    fallback_id: u32,
-) -> u32 {
+) -> Option<u32> {
     let gx = (feet[0] / fnv_world::CELL_SIZE).floor() as i32;
     let gy = (feet[1] / fnv_world::CELL_SIZE).floor() as i32;
-    grid.get(&(gx, gy)).copied().unwrap_or(fallback_id)
+    grid.get(&(gx, gy)).copied()
 }
 
-/// Resolve the destination `CELL` FormID (interior or exterior grid cell, never a `WRLD`
-/// FormID when an exterior cell exists at `player.feet`).
+/// Resolve the independently observed loaded `CELL` FormID (interior or exterior grid cell),
+/// returning `None` when unavailable (never falling back to a requested ID or `WRLD` FormID).
 fn resolve_destination_cell_form_id(
     pw: Option<&nvf_play::PlayWorld>,
     loc: Option<&nvf_play::Location>,
     player: Option<&nvf_play::player::Player>,
-    fallback_id: u32,
     is_exterior: bool,
-) -> u32 {
+) -> Option<u32> {
+    let loc = loc?;
     if !is_exterior {
-        return loc.and_then(|l| l.interior).unwrap_or(fallback_id);
+        return loc.interior;
     }
-    if let (Some(pw), Some(loc), Some(p)) = (pw, loc, player) {
-        if let Some(ws) = pw.0.index.worldspaces.get(&loc.world) {
-            return resolve_exterior_cell_form_id(&ws.grid, p.feet, fallback_id);
-        }
-    }
-    fallback_id
+    let pw = pw?;
+    let p = player?;
+    let ws = pw.0.index.worldspaces.get(&loc.world)?;
+    resolve_exterior_cell_form_id(&ws.grid, p.feet)
 }
 
 /// Settlement outcome for a pending `coc`/`cow` console teleport observation.
@@ -1394,20 +1393,23 @@ pub enum TeleportSettleState {
 }
 
 /// Evaluates whether a pending `coc`/`cow` teleport has genuinely arrived at its requested
-/// destination (with live location/player/physics present), is still waiting, or timed out.
+/// destination (with live location/player/physics present, exact exterior grid cell when
+/// exterior, and an independently observed loaded `CELL` FormID), is still waiting, or timed out.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_teleport_settle(
     is_loading: bool,
     has_location_player_phys: bool,
     rec_is_exterior: bool,
     rec_cell_form_id: u32,
+    expected_world: Option<u32>,
+    target_grid: Option<(i32, i32)>,
     origin_interior: Option<u32>,
     origin_world: u32,
     origin_feet: [f32; 3],
     cur_interior: Option<u32>,
     cur_world: u32,
     cur_feet: [f32; 3],
-    actual_cell_id: u32,
+    observed_cell_form_id: Option<u32>,
     frames_waited: u32,
 ) -> TeleportSettleState {
     if is_loading {
@@ -1421,9 +1423,14 @@ pub fn evaluate_teleport_settle(
         };
     }
     let dest_matches = if rec_is_exterior {
-        cur_interior.is_none() && (cur_world == rec_cell_form_id || actual_cell_id == rec_cell_form_id)
+        let observed_grid = fnv_world::cell_of(cur_feet[0], cur_feet[1]);
+        let world_matches = expected_world.is_none_or(|w| cur_world == w);
+        let grid_matches = target_grid.is_some_and(|g| g == observed_grid);
+        let cell_matches =
+            observed_cell_form_id.is_some_and(|cid| rec_cell_form_id == 0 || cid == rec_cell_form_id);
+        cur_interior.is_none() && world_matches && grid_matches && cell_matches
     } else {
-        cur_interior == Some(rec_cell_form_id)
+        observed_cell_form_id == Some(rec_cell_form_id) && cur_interior == Some(rec_cell_form_id)
     };
     let loc_changed = cur_interior != origin_interior || cur_world != origin_world;
     let moved = (cur_feet[0] - origin_feet[0]).hypot(cur_feet[1] - origin_feet[1]) > 16.0
@@ -1900,14 +1907,14 @@ fn observe_screen_and_options(
     *options_from_title = options_now;
 
     // Hook #7: console_travel / cell transition telemetry (legacy compatibility).
-    let cur_cell = location.as_deref().map(|l| {
+    let cur_cell = location.as_deref().and_then(|l| {
         resolve_destination_cell_form_id(
             play_world.as_deref(),
             Some(l),
             player.as_deref(),
-            l.interior.unwrap_or(l.world),
             l.interior.is_none(),
         )
+        .or(l.interior)
     });
     if cur_cell.is_some() && cur_cell != *last_cell {
         *last_cell = cur_cell;
@@ -2676,11 +2683,10 @@ fn observe_crime_and_travel(
         let cur_interior = location.as_deref().and_then(|l| l.interior);
         let cur_world = location.as_deref().map_or(0, |l| l.world);
         let cur_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
-        let actual_cell_id = resolve_destination_cell_form_id(
+        let observed_cell_id = resolve_destination_cell_form_id(
             play_world.as_deref(),
             location.as_deref(),
             player.as_deref(),
-            pending.rec.cell_form_id,
             pending.rec.is_exterior,
         );
         match evaluate_teleport_settle(
@@ -2688,13 +2694,15 @@ fn observe_crime_and_travel(
             has_location_player_phys,
             pending.rec.is_exterior,
             pending.rec.cell_form_id,
+            pending.rec.world_form_id,
+            pending.rec.target_grid,
             pending.origin_interior,
             pending.origin_world,
             pending.origin_feet,
             cur_interior,
             cur_world,
             cur_feet,
-            actual_cell_id,
+            observed_cell_id,
             pending.frames_waited,
         ) {
             TeleportSettleState::Waiting => {
@@ -2702,10 +2710,9 @@ fn observe_crime_and_travel(
             }
             TeleportSettleState::TimedOut => {
                 let done = local.pending_teleport.take().unwrap();
-                let cell_edid = play_world
-                    .as_deref()
-                    .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
-                    .and_then(|c| c.edid.clone())
+                let cell_id = observed_cell_id.unwrap_or(0);
+                let cell_edid = observed_cell_id
+                    .and_then(|cid| play_world.as_deref()?.0.index.cells.get(&cid)?.edid.clone())
                     .filter(|e| !e.is_empty())
                     .unwrap_or_else(|| {
                         cell_edid_from_location(
@@ -2718,7 +2725,7 @@ fn observe_crime_and_travel(
                     done.rec.command,
                     &done.rec.requested,
                     false,
-                    actual_cell_id,
+                    cell_id,
                     &cell_edid,
                     done.rec.is_exterior,
                     None,
@@ -2729,6 +2736,19 @@ fn observe_crime_and_travel(
                 pending.settled_frames = pending.settled_frames.saturating_add(1);
                 if pending.settled_frames >= 2 {
                     let done = local.pending_teleport.take().unwrap();
+                    let Some(actual_cell_id) = observed_cell_id else {
+                        emit_cell_teleport_event(
+                            done.rec.command,
+                            &done.rec.requested,
+                            false,
+                            0,
+                            "",
+                            done.rec.is_exterior,
+                            None,
+                            false,
+                        );
+                        return;
+                    };
                     let cell_edid = play_world
                         .as_deref()
                         .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
@@ -3416,6 +3436,7 @@ mod tests {
             weapon_kind: "Bow",
             weapon_edid: "SynthBow",
             attach_bone: "Bip01 L Hand",
+            in_hand: true,
             upright_dot: 0.99,
             forward_dot: 0.98,
             aim_axis: [0.0, 1.0, 0.0],
@@ -3673,14 +3694,16 @@ mod tests {
                 true,
                 true,
                 true,
-                0x0000_003C,
+                0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
                 Some(0x0002_60E5),
                 0x0000_003C,
                 [100.0, 200.0, -600.0],
                 None,
                 0x0000_003C,
-                [4096.0, 4096.0, 120.0],
-                0x0000_9911,
+                [4200.0, 4200.0, 120.0],
+                Some(0x0000_9911),
                 3,
             ),
             TeleportSettleState::Waiting
@@ -3691,32 +3714,37 @@ mod tests {
                 false,
                 false,
                 true,
-                0x0000_003C,
+                0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
                 Some(0x0002_60E5),
                 0x0000_003C,
                 [100.0, 200.0, -600.0],
                 None,
                 0x0000_003C,
-                [4096.0, 4096.0, 120.0],
-                0x0000_9911,
+                [4200.0, 4200.0, 120.0],
+                Some(0x0000_9911),
                 10,
             ),
             TeleportSettleState::Waiting
         );
-        // Negative control: wrong interior or wrong world never settles even after 6+ frames.
+        // Negative control: cow moving >16u in the same world to the WRONG grid cell (2, 1)
+        // instead of target (1, 1) must stay Waiting and then TimedOut (never Arrived).
         assert_eq!(
             evaluate_teleport_settle(
                 false,
                 true,
-                false,
-                0x0002_60E5,
-                Some(0x0001_0001),
+                true,
+                0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
+                None,
                 0x0000_003C,
-                [100.0, 200.0, -600.0],
-                Some(0x0001_0001),
+                [100.0, 200.0, 100.0],
+                None,
                 0x0000_003C,
-                [100.0, 200.0, -600.0],
-                0x0001_0001,
+                [8300.0, 4200.0, 120.0],
+                Some(0x0000_9922),
                 20,
             ),
             TeleportSettleState::Waiting
@@ -3726,65 +3754,90 @@ mod tests {
                 false,
                 true,
                 true,
-                0x0000_003C,
+                0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
                 None,
-                0x0000_9999,
+                0x0000_003C,
                 [100.0, 200.0, 100.0],
                 None,
-                0x0000_9999,
-                [100.0, 200.0, 100.0],
-                0x0000_8888,
-                20,
-            ),
-            TeleportSettleState::Waiting
-        );
-        // Negative control: timeout after 120 frames returns TimedOut (never Arrived).
-        assert_eq!(
-            evaluate_teleport_settle(
-                false,
-                true,
-                false,
-                0x0002_60E5,
-                Some(0x0001_0001),
                 0x0000_003C,
-                [100.0, 200.0, -600.0],
-                Some(0x0001_0001),
-                0x0000_003C,
-                [100.0, 200.0, -600.0],
-                0x0001_0001,
+                [8300.0, 4200.0, 120.0],
+                Some(0x0000_9922),
                 120,
             ),
             TeleportSettleState::TimedOut
         );
-        // Positive: after loading finishes and location is exterior at new feet, teleport Arrives.
+        // Negative control: missing observed exterior CELL FormID (None) never settles as Arrived.
         assert_eq!(
             evaluate_teleport_settle(
                 false,
                 true,
                 true,
-                0x0000_003C,
+                0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
                 Some(0x0002_60E5),
                 0x0000_003C,
                 [100.0, 200.0, -600.0],
                 None,
                 0x0000_003C,
-                [4096.0, 4096.0, 120.0],
+                [4200.0, 4200.0, 120.0],
+                None,
+                10,
+            ),
+            TeleportSettleState::Waiting
+        );
+        // Negative control: wrong interior never settles and times out at 120 frames.
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                false,
+                0x0002_60E5,
+                None,
+                None,
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                Some(0x0001_0001),
+                120,
+            ),
+            TeleportSettleState::TimedOut
+        );
+        // Positive: after loading finishes and location is exterior at exact target grid (1, 1), Arrives.
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                true,
                 0x0000_9911,
+                Some(0x0000_003C),
+                Some((1, 1)),
+                Some(0x0002_60E5),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                None,
+                0x0000_003C,
+                [4200.0, 4200.0, 120.0],
+                Some(0x0000_9911),
                 4,
             ),
             TeleportSettleState::Arrived
         );
-        // Exterior CELL FormID resolution prefers the grid CELL over the WRLD FormID.
+        // Exterior CELL FormID resolution returns Some(CELL) on hit and None on miss (no fallback).
         let mut grid = std::collections::BTreeMap::new();
         grid.insert((1, 1), 0x0000_9911);
         assert_eq!(
-            resolve_exterior_cell_form_id(&grid, [4200.0, 4200.0, 120.0], 0x0000_003C),
-            0x0000_9911
+            resolve_exterior_cell_form_id(&grid, [4200.0, 4200.0, 120.0]),
+            Some(0x0000_9911)
         );
-        // Negative control: missing grid cell falls back to world/fallback ID.
         assert_eq!(
-            resolve_exterior_cell_form_id(&grid, [90_000.0, 90_000.0, 120.0], 0x0000_003C),
-            0x0000_003C
+            resolve_exterior_cell_form_id(&grid, [90_000.0, 90_000.0, 120.0]),
+            None
         );
         // Signed clearance with 64u ray hits the real floor (0.5u above), not a +211u ceiling.
         let (clr, void_fall) = compute_signed_ground_clearance(Some(100.5), Some(100.0));
@@ -3809,6 +3862,7 @@ mod tests {
             weapon_kind: "Blade1H",
             weapon_edid: "SynthDagger",
             attach_bone: "Weapon",
+            in_hand: true,
             upright_dot: 0.96,
             forward_dot: 0.97,
             aim_axis: [0.0, 1.0, 0.0],
@@ -3816,12 +3870,13 @@ mod tests {
             local_rot_quat: [0.0, 0.0, 0.0, 1.0],
             equipped_armor_form_ids: Some(vec!["00010001".to_string(), "00010002".to_string()]),
         });
-        // Negative control: unavailable equipment (None) omits key; empty equipment (Some([])) emits [].
+        // Negative control: unavailable equipment (None) omits key; sheathed in_hand=false recorded.
         emit_weapon_pose_sample(&WeaponPoseSample {
             perspective: "1p",
             weapon_kind: "Blade1H",
             weapon_edid: "SynthDagger",
             attach_bone: "Weapon",
+            in_hand: false,
             upright_dot: 0.96,
             forward_dot: 0.97,
             aim_axis: [0.0, 1.0, 0.0],
@@ -3834,6 +3889,7 @@ mod tests {
             weapon_kind: "Blade1H",
             weapon_edid: "SynthDagger",
             attach_bone: "Weapon",
+            in_hand: true,
             upright_dot: 0.96,
             forward_dot: 0.97,
             aim_axis: [0.0, 1.0, 0.0],
@@ -3856,11 +3912,14 @@ mod tests {
             .collect();
         assert_eq!(parsed.len(), 7);
         assert_eq!(parsed[0]["event"], "weapon_pose_sample");
+        assert_eq!(parsed[0]["in_hand"], true);
         assert_eq!(
             parsed[0]["equipped_armor_form_ids"],
             serde_json::json!(["00010001", "00010002"])
         );
+        assert_eq!(parsed[1]["in_hand"], false);
         assert!(parsed[1].get("equipped_armor_form_ids").is_none());
+        assert_eq!(parsed[2]["in_hand"], true);
         assert_eq!(parsed[2]["equipped_armor_form_ids"], serde_json::json!([]));
 
         assert_eq!(parsed[3]["event"], "options_state");

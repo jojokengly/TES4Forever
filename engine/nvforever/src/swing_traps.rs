@@ -466,6 +466,8 @@ fn swing(
     mut traps: ResMut<SwingTraps>,
     phys: Option<ResMut<PhysState>>,
     player: Option<Res<Player>>,
+    sim: Option<Res<nvf_play::sim::SimState>>,
+    play_world: Option<Res<nvf_play::PlayWorld>>,
     parents: Query<&ChildOf>,
     globals: Query<&GlobalTransform>,
     mut transforms: Query<&mut Transform>,
@@ -628,15 +630,33 @@ fn swing(
                             "tunneled_below_floor": tunneled,
                         }),
                     );
+                    let base_edid = sim
+                        .as_deref()
+                        .and_then(|sim_ref| {
+                            let st = sim_ref.world.peek(fnv_sim::FormId(id))?;
+                            let forms_edid = sim_ref.forms.get(st.base).and_then(|b| b.edid.clone());
+                            Some(if let Some(pw) = play_world.as_deref() {
+                                nvf_oblivion::oblivion_telemetry::canonical_species_edid(
+                                    pw.0.lo,
+                                    forms_edid.as_deref(),
+                                    st.base,
+                                )
+                            } else {
+                                forms_edid
+                                    .filter(|e| !e.is_empty())
+                                    .unwrap_or_else(|| format!("{:08X}", st.base.0))
+                            })
+                        })
+                        .unwrap_or_default();
                     nvf_oblivion::oblivion_telemetry::emit_physics_prop_sample(
                         id,
-                        &s.path,
+                        &base_edid,
                         angle_deg,
                         s.peak_angle_deg,
-                        Some(s.osc_secs),
+                        None,
                         Some(anchor_detached),
                         lin_disp,
-                        Some(tunneled),
+                        None,
                     );
                 }
             }

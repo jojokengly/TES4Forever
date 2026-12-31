@@ -3763,6 +3763,7 @@ fn observe_oblivion_weapon_and_head_telemetry(
                     weapon_kind: weapon_kind_str,
                     weapon_edid: &weapon_edid,
                     attach_bone: &attach_bone,
+                    in_hand,
                     upright_dot,
                     forward_dot,
                     aim_axis: aim_axis_vec.to_array(),
