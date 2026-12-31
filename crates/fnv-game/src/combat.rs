@@ -2253,24 +2253,32 @@ End
         let f = fixture();
         let mut g = game(&f);
 
-        g.voice_lines.clear();
+        g.combat_lines.said.clear();
+        g.combat_lines.marks.clear();
+        let max_hp = g.health_max(TARGET_REF);
+        // Blocked hit crossing below 50% HP must not enter hit_lines (no Hit pain voice line
+        // and no combat_lines mark transition).
         g.hit(
             TARGET_REF,
-            10.0,
+            max_hp * 0.6,
             HitInfo { attacker: Some(ATTACKER_REF), blocking: true, ..HitInfo::default() },
         );
         assert!(
-            g.voice_lines.is_empty(),
-            "blocked chip damage must not emit human Hit pain voice lines"
+            g.combat_lines.said.is_empty() && !g.combat_lines.marks.contains_key(&TARGET_REF),
+            "blocked chip damage must not invoke hit_lines or emit Hit voice lines"
         );
 
+        // An unblocked hit crossing below 25% HP enters hit_lines normally.
         g.hit(
             TARGET_REF,
-            10.0,
+            max_hp * 0.2,
             HitInfo { attacker: Some(ATTACKER_REF), blocking: false, ..HitInfo::default() },
         );
-        // Unblocked hit runs hit_lines (whether a line is picked depends on VoiceIndex,
-        // so verify blocking=true did not mutate combat_lines cooldown state either).
+        assert_eq!(
+            g.combat_lines.marks.get(&TARGET_REF).copied(),
+            Some(4),
+            "unblocked hit must still run hit_lines"
+        );
         assert!(!g.is_dead(TARGET_REF));
     }
 }
