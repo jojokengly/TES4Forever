@@ -926,6 +926,16 @@ struct Walk {
     plan_geom_rev: u64,
     /// Stable logical leg identity preserved across replans; increments only on a load-door crossing.
     logical_leg: usize,
+    /// Outdoor locked doors already waited on for opening hours during this walk.
+    opening_wait_doors: Vec<u32>,
+    /// Active opening-hours wait duration driven through the real WaitMenu.
+    opening_wait_hours: Option<u32>,
+    /// Temporary exterior-exit goal and original `SearchLimited` error when a cross-space interior route hits `SearchLimited`.
+    exit_to_world: Option<(Place, String)>,
+    /// Whether this walk has already attempted an exterior-exit redirect.
+    tried_exit_to_world: bool,
+    /// Playable-frame-gated physical recovery and audited `LocalMeshGap` state.
+    gap_recovery: nvf_oblivion::pilot::PlannerGapRecovery,
 }
 
 use nvf_play::activate::aim::{AimMiss, Observation, PickView, PickWindow};
@@ -1792,6 +1802,7 @@ fn consume_load_door_crossing(
 ) -> Result<(), &'static str> {
     crossed_load_door(w, scripted, same_space, now, feet);
     w.logical_leg = w.logical_leg.saturating_add(1);
+    w.gap_recovery.reset();
     if portal_queue_active {
         w.portal_queue.on_crossed(door, landed_space)?;
         if w.traversal.crossed(door, landed_space) { w.exterior.confirm_window(); }
@@ -2179,6 +2190,7 @@ struct Hands<'a, 'w> {
     object_hits: Option<&'a std::collections::BTreeMap<u32, u32>>,
     hud: Option<&'a nvf_play::script_hud::ScriptHud>,
     next_state: Option<&'a mut NextState<PlayState>>,
+    fast_travel_enabled: bool,
     dt: f32,
 }
 
@@ -2795,7 +2807,17 @@ fn walk_guarded(
     switch: bool,
 ) -> Walked {
     let last_report = w.reported;
-    let result = walk_unchecked(p, w, h, foe, arrival, switch);
+    let mut result = walk_unchecked(p, w, h, foe, arrival, switch);
+    if let Walked::No(exit_err) = &mut result {
+        if let Some((exit_place, orig_err)) = w.exit_to_world.take() {
+            info!(
+                "pilot: step {}: exterior exit redirect to {:?} failed ({exit_err}); restoring original failure",
+                p.i,
+                exit_place.space
+            );
+            *exit_err = orig_err;
+        }
+    }
     if p.supervisor.is_active() {
         let here = h.here();
         let paused = h.in_menu || h.locks.movement || h.game(|g| g.dialogue.is_some()).unwrap_or(false);
@@ -2873,6 +2895,31 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
     if tes4 && w.contact.entered {
         return Walked::There;
     }
+    if let Some(hours) = w.opening_wait_hours {
+        (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
+        if h.in_menu && !h.wait_menu.is_open() && p.waiting.is_none() {
+            return Walked::Going;
+        }
+        match wait_hours_chunk(p, h, hours) {
+            None => {
+                w.seen = (p.now, feet);
+                return Walked::Going;
+            }
+            Some(true) => {
+                info!("pilot: step {}: waited {hours} h for opening hours; rechecking locked door", p.i);
+                w.opening_wait_hours = None;
+                w.door_since = None;
+                w.follower = None;
+                w.seen = (p.now, feet);
+                return Walked::Going;
+            }
+            Some(false) => {
+                info!("pilot: step {}: wait menu refused opening-hours wait ({hours} h)", p.i);
+                w.opening_wait_hours = None;
+                w.seen = (p.now, feet);
+            }
+        }
+    }
     // Seated dialogue already took the stationary Aim path in approach.
     // Only actual walks require the ordinary furniture exit.
     if let Some((_, _, seat)) = h.furniture.as_mut().filter(|_| tes4) {
@@ -2909,13 +2956,20 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             return Walked::Going;
         }
         WalkTravel::Crossed(door) => {
+            if w.exit_to_world.is_some() && matches!(here.space, Space::World(_)) {
+                w.exit_to_world = None;
+            }
             info!("pilot: step {}: crossed {door:08X} into {:?}", p.i, here.space);
             return Walked::Going;
         }
         WalkTravel::LimitExceeded(why) => {
             return Walked::No(why.into());
         }
-        WalkTravel::Continue => {}
+        WalkTravel::Continue => {
+            if w.follower.is_none() && w.exit_to_world.is_some() && matches!(here.space, Space::World(_)) {
+                w.exit_to_world = None;
+            }
+        }
     }
     // The player's teammates come along a fast-travel stand-in, a moment after it (once
     // the player stands there): Boone was left 107,000 units behind and "never came".
@@ -3266,7 +3320,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             }
         }
     };
-    if arrived && (!tes4 || (!w.traversal.intermediate() && w.portal_queue.frontier_radius().is_none()
+    if w.exit_to_world.is_none() && arrived && (!tes4 || (!w.traversal.intermediate() && w.portal_queue.frontier_radius().is_none()
         && w.portal_queue.waiting_link().is_none() && (surface.is_none()
             || nvf_oblivion::pilot::surface_handoff(&w.portal_queue, false, arrived)))) {
         return Walked::There;
@@ -3282,6 +3336,22 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
     }
     let (mut feet, mut here) = (feet, here);
     if w.follower.is_none() {
+        let gap_playable = !h.locks.movement
+            && !h.in_menu
+            && h.game(|g| g.dialogue.is_none()).unwrap_or(false);
+        if let Some((side, completed)) = w.gap_recovery.step_active_dodge(gap_playable, h.dt) {
+            if completed {
+                p.supervisor.sync_leg(p.i, w.logical_leg);
+                p.supervisor.note_physical_recovery();
+                (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
+            } else {
+                (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, side, false);
+                if side != 0.0 {
+                    w.seen = (p.now, feet);
+                }
+                return Walked::Going;
+            }
+        }
         // The keys the player carries and the doors standing open, as an NPC's path has
         // them (fnv_ai `path_params`); the graph knows the locks as scripts left them.
         let (keys, open_doors) = h.game(|g| {
@@ -3372,7 +3442,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             nvf_oblivion::navmesh::interaction_approach(h.phys, g, here, w.goal, id, NEAR_TARGET)
         });
         w.projected_swimmer = aquatic && selected_goal.is_some();
-        let route_goal = selected_goal.unwrap_or(w.goal);
+        let route_goal = w.exit_to_world.as_ref().map(|(exit, _)| *exit).unwrap_or_else(|| selected_goal.unwrap_or(w.goal));
         // A reciprocal landing is already offset from the door. Do not spend
         // the interaction radius a second time on the last approach.
         let mut stance = selected_goal.filter(|_| elevated || physical.is_some()
@@ -3516,6 +3586,123 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             }
             Ok(progress) => (progress, false),
             Err(e @ (RouteFailure::RuntimeMiss { .. } | RouteFailure::Recovery { .. } | RouteFailure::SearchLimited { .. } | RouteFailure::NoValidApproach { .. })) if bounded => {
+                if matches!(e, RouteFailure::SearchLimited { .. })
+                    && tes4
+                    && h.fast_travel_enabled
+                    && matches!(here.space, Space::Interior(_))
+                    && here.space != w.goal.space
+                    && w.exit_to_world.is_none()
+                    && !w.tried_exit_to_world
+                {
+                    if let Some(exit_place) = grid.and_then(|g| {
+                        nvf_oblivion::pilot::nearest_exterior_exit_goal(g, &nav.graph, here, &params)
+                    }) {
+                        let orig_err = format!("route {here:?} -> {route_goal:?}: {e:?}");
+                        w.tried_exit_to_world = true;
+                        w.exit_to_world = Some((exit_place, orig_err));
+                        w.follower = None;
+                        w.portal_queue.clear();
+                        w.door_search.reset();
+                        info!(
+                            "pilot: step {}: cross-space interior route hit SearchLimited; exiting to {:?} for lawful outdoor fast travel",
+                            p.i, exit_place.space
+                        );
+                        return Walked::Going;
+                    }
+                }
+                if matches!(e, RouteFailure::Recovery { .. } | RouteFailure::NoValidApproach { .. })
+                    && p.supervisor.is_assisted()
+                    && here.space == route_goal.space
+                    && w.exit_to_world.is_none()
+                    && w.contact.target.is_none()
+                    && !p.supervisor.has_unresolved_receipt()
+                    && !p.supervisor.attempt_invalidated()
+                {
+                    let gap_hdist = hdist(here.pos, route_goal.pos);
+                    let gap_dz = (route_goal.pos[2] - here.pos[2]).abs();
+                    let gap_3d = gap_hdist.hypot(gap_dz);
+                    if gap_hdist > 16.0
+                        && gap_3d <= p.supervisor.config().short_recovery_max_step
+                        && gap_dz <= p.supervisor.config().max_layer_delta_z
+                    {
+                        w.gap_recovery.sync_gap(w.logical_leg, route_goal.pos);
+                        match w.gap_recovery.begin_or_decide(gap_playable) {
+                            nvf_oblivion::pilot::PlannerGapDecision::Paused => {
+                                (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, 0.0, false);
+                                return Walked::Going;
+                            }
+                            nvf_oblivion::pilot::PlannerGapDecision::StartDodge(side) => {
+                                (h.intent.forward, h.intent.right, h.intent.jump) = (0.0, f32::from(side), false);
+                                w.follower = None;
+                                w.portal_queue.clear();
+                                w.seen = (p.now, feet);
+                                return Walked::Going;
+                            }
+                            nvf_oblivion::pilot::PlannerGapDecision::AllowIntervention => {
+                                w.gap_recovery.note_intervention_attempt();
+                                let cur_leg = w.logical_leg;
+                                p.supervisor.sync_leg(p.i, cur_leg);
+                                let cur_rev = geom_revision(h.phys);
+                                let max_dz = p.supervisor.config().max_layer_delta_z;
+                                let op = p.ops.get(p.i).map_or("", String::as_str);
+                                let pre_health = h
+                                    .game(|g| g.health_now_and_full(FormId::PLAYER_REF).0)
+                                    .map(|v| v as f32);
+                                let stance_buf = w.radius.max(NEAR_TARGET) + 8.0;
+                                let dist_to_goal = hdist(here.pos, w.goal.pos);
+                                let gap_dest = if hdist(route_goal.pos, w.goal.pos) <= stance_buf
+                                    && dist_to_goal > stance_buf + 16.0
+                                {
+                                    let t = ((dist_to_goal - stance_buf) / dist_to_goal).clamp(0.0, 1.0);
+                                    Place {
+                                        space: here.space,
+                                        pos: [
+                                            here.pos[0] + (w.goal.pos[0] - here.pos[0]) * t,
+                                            here.pos[1] + (w.goal.pos[1] - here.pos[1]) * t,
+                                            here.pos[2] + (w.goal.pos[2] - here.pos[2]) * t,
+                                        ],
+                                    }
+                                } else {
+                                    route_goal
+                                };
+                                let witness = verify_assisted_segment(
+                                    h, grid, here, gap_dest, w, false, 0, cur_rev, max_dz, None,
+                                );
+                                let dest = witness.landing;
+                                let corridor_ok = witness.geometry_loaded && witness.sweep_and_landing_safe;
+                                let safety = build_safety_context(p, h, w.target, here, &witness, corridor_ok);
+                                if let Ok(intent) = p.supervisor.request_intervention(
+                                    p.i,
+                                    cur_leg,
+                                    op,
+                                    nvf_oblivion::pilot::InterventionKind::LocalMeshGap,
+                                    &format!("same_space_planner_gap: {e:?}"),
+                                    p.now - p.step_from,
+                                    here,
+                                    dest,
+                                    None,
+                                    cur_rev,
+                                    pre_health,
+                                    &safety,
+                                    json!({
+                                        "gap_hdist": gap_hdist,
+                                        "gap_dz": gap_dz,
+                                        "cur_rev": cur_rev,
+                                        "target_pos": gap_dest.pos,
+                                    }),
+                                ) {
+                                    h.put_audited(dest, &intent);
+                                    w.follower = None;
+                                    w.portal_queue.clear();
+                                    w.door_search.reset();
+                                    w.seen = (p.now, h.feet());
+                                    return Walked::Going;
+                                }
+                            }
+                            nvf_oblivion::pilot::PlannerGapDecision::Exhausted => {}
+                        }
+                    }
+                }
                 return Walked::No(format!("route {here:?} -> {route_goal:?}: {e:?}"));
             }
             Err(e) => {
@@ -3774,6 +3961,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         }
         w.snapped = follower.path.end();
         w.plan_geom_rev = geom_revision(h.phys);
+        w.gap_recovery.reset();
         w.follower = Some(follower);
         w.seen = (p.now, feet);
     }
@@ -3823,6 +4011,11 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     feet,
                 ) {
                     return Walked::No(why.into());
+                }
+                if w.exit_to_world.is_some() && matches!(here.space, Space::World(_)) {
+                    w.exit_to_world = None;
+                    w.follower = None;
+                    w.door_search.reset();
                 }
             }
             _ => {
@@ -4040,6 +4233,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             }) {
                 w.traversal.progress();
                 (w.stuck_at, w.skips) = (None, 0);
+                w.gap_recovery.reset();
             }
             // Held up against the load door the leg ends at, before its point on the navmesh:
             // used from here, as a player presses E on the door in front of it. Honest Hearts'
@@ -4639,6 +4833,37 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     w.door_since = None;
                     return Walked::Going;
                 }
+                if tes4
+                    && matches!(here.space, Space::World(_))
+                    && !w.opening_wait_doors.contains(&d.door)
+                    && p.defend.is_none()
+                    && !h.locks.movement
+                    && !h.in_menu
+                {
+                    let wait_hours = h
+                        .game(|g| {
+                            let l = g.world.lock_of(FormId(d.door))?;
+                            if !l.locked
+                                || fnv_game::lockpick::Level::of_for_game(l.level, true)
+                                    == fnv_game::lockpick::Level::RequiresKey
+                            {
+                                return None;
+                            }
+                            let hour = g.world.calendar().ok()?.hour;
+                            nvf_oblivion::pilot::opening_hours_wait_hours(hour)
+                        })
+                        .flatten();
+                    if let Some(hours) = wait_hours {
+                        w.opening_wait_doors.push(d.door);
+                        w.opening_wait_hours = Some(hours);
+                        w.door_since = None;
+                        info!(
+                            "pilot: step {}: door {:08X} locked at night ({lock}); waiting {hours} h via WaitMenu for opening hours",
+                            p.i, d.door
+                        );
+                        return Walked::Going;
+                    }
+                }
                 info!("pilot: step {}: door {:08X} is {lock} and nothing opened it in {LOCKED_SECS:.0} s after the player tried it: another way round", p.i, d.door);
                 nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, d.door, &lock);
                 (w.follower, w.door_since) = (None, None);
@@ -4887,7 +5112,7 @@ fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f3
         door_search: default(),
         swim_recovery: default(),
         departure: default(),
-        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, logical_leg: 0, enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, logical_leg: 0, opening_wait_doors: Vec::new(), opening_wait_hours: None, exit_to_world: None, tried_exit_to_world: false, gap_recovery: default(), enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 #[cfg(test)]
@@ -5525,7 +5750,7 @@ mod switch_detour_tests {
             doors: &nvf_play::doors::Doors::default(), in_menu: false,
             wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
             terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-            travel: &mut travel, activated: &mut activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, dt: 0.0,
+            travel: &mut travel, activated: &mut activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, fast_travel_enabled: false, dt: 0.0,
         };
         test(&mut h);
     }
@@ -6878,7 +7103,7 @@ mod say_info_completion_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut wait_open, wait_input: &mut wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut terminal_input,
-                travel: &mut travel, activated: &mut activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, dt: 0.25,
+                travel: &mut travel, activated: &mut activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, fast_travel_enabled: false, dt: 0.25,
             };
             let mut pilot = Pilot::new(Vec::new(), None, true);
             pilot.actions.push(Action::SayInfo { info: "0x00000001".into(), speaker: Some(speaker.to_string()), force: false });
@@ -10302,7 +10527,7 @@ mod fight_dialogue_tests {
                 doors: &nvf_play::doors::Doors::default(), in_menu: false,
                 wait_menu: &WaitMenu::default(), wait_open: &mut messages.wait_open, wait_input: &mut messages.wait_input,
                 terminal: &TerminalScreen::default(), terminal_input: &mut messages.terminal_input,
-                travel: &mut messages.travel, activated: &mut messages.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, dt: 0.125,
+                travel: &mut messages.travel, activated: &mut messages.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None, hud: None, next_state: None, fast_travel_enabled: false, dt: 0.125,
             };
             let target = FormId(0x100);
             let w = walk_to(h.here(), Some(target), FIGHT_RANGE, 0.0, h.feet());
@@ -11272,7 +11497,7 @@ End"#,
                     wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut w.wait_open, wait_input: &mut w.wait_input,
                     terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut w.terminal_input,
                     travel: &mut w.travel, activated: &mut w.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None,
-                    hud: Some(&hud), next_state: None, dt: 0.125,
+                    hud: Some(&hud), next_state: None, fast_travel_enabled: false, dt: 0.125,
                 };
                 let mut p = Pilot::new(Vec::new(), None, false);
                 p.actions.push(Action::CloseMenus {});
@@ -11336,7 +11561,7 @@ End"#,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut w.wait_open, wait_input: &mut w.wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut w.terminal_input,
                 travel: &mut w.travel, activated: &mut w.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None,
-                hud: Some(&hud), next_state: None, dt: 0.125,
+                hud: Some(&hud), next_state: None, fast_travel_enabled: false, dt: 0.125,
             };
             let mut p = Pilot::new(Vec::new(), None, false);
             p.actions.push(Action::CloseMenus {});
@@ -11412,7 +11637,7 @@ End"#,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut w.wait_open, wait_input: &mut w.wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut w.terminal_input,
                 travel: &mut w.travel, activated: &mut w.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None,
-                hud: Some(&hud), next_state: None, dt: 0.125,
+                hud: Some(&hud), next_state: None, fast_travel_enabled: false, dt: 0.125,
             };
             let mut p = Pilot::new(Vec::new(), None, false);
             p.actions.push(Action::CloseMenus {});
@@ -11477,7 +11702,7 @@ End"#,
                 wait_menu: &nvf_play::wait::WaitMenu::default(), wait_open: &mut w.wait_open, wait_input: &mut w.wait_input,
                 terminal: &nvf_play::terminal::TerminalScreen::default(), terminal_input: &mut w.terminal_input,
                 travel: &mut w.travel, activated: &mut w.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None,
-                hud: Some(&hud), next_state: None, dt: 0.125,
+                hud: Some(&hud), next_state: None, fast_travel_enabled: false, dt: 0.125,
             };
             let mut p = Pilot::new(Vec::new(), None, false);
             p.actions.push(Action::CloseMenus {});
@@ -11785,6 +12010,7 @@ fn drive(
         object_hits: stats.as_deref().map(|c| &c.player_object_hits),
         hud: Some(&hud),
         next_state: Some(&mut next_state),
+        fast_travel_enabled: travel_aid.is_enabled(),
         dt,
     };
     let aiming_door = matches!(&p.phase, Phase::Aim(a) if matches!(explicit_door(p, &h, a.target), Ok(Some(_))));
@@ -11916,11 +12142,22 @@ fn drive(
         matches!(p.phase, Phase::Walk(_)),
     );
     let active_menu = h.game(|g| g.menu).flatten();
+    let owned_opening_wait = matches!(
+        &p.phase,
+        Phase::Walk(w) if nvf_oblivion::pilot::opening_hours_wait_owns_menu(
+            w.opening_wait_hours,
+            h.wait_menu.is_open(),
+            p.waiting,
+            active_menu.map(u32::from),
+            modal.box_waiting,
+            modal.overlay_active,
+        )
+    );
     // A protected prompt belongs to its UI. Never steer, reactivate the
     // obstruction, or renew the walk progress stamp while input is held.
     if let Phase::Walk(w) = &mut p.phase {
         use nvf_oblivion::pilot::WalkMenuAction;
-        match w.menu_hold.poll(oblivion && h.in_menu, p.now, MENU_SECS) {
+        match w.menu_hold.poll(oblivion && h.in_menu && !owned_opening_wait, p.now, MENU_SECS) {
             WalkMenuAction::Proceed => {}
             action => {
                 h.intent.forward = 0.;
@@ -12002,7 +12239,7 @@ fn drive(
         }
         nvf_oblivion::pilot::UnattendedMenuAction::None => {}
     }
-    if oblivion && h.in_menu && modal.in_walk_phase {
+    if oblivion && h.in_menu && modal.in_walk_phase && !owned_opening_wait {
         return;
     }
     // Track package transitions for actors the remaining package steps escort.
@@ -12246,10 +12483,29 @@ fn drive(
         p.picker_frame = (!nvf_play::activate::aim::picker_held(
             oblivion, *state.get(), &p.actions[p.i], p.part,
         )).then_some(frame.0);
-        if p.picker_frame.is_some() && travel_aid.ready() && p.defend.is_none() && !h.locks.movement {
+        let (menu_open, dialogue_open, box_waiting) = h
+            .game(|g| {
+                (
+                    g.menu.is_some(),
+                    g.dialogue.is_some(),
+                    g.front_box_state().is_some_and(|b| b.waiting()),
+                )
+            })
+            .unwrap_or((true, true, true));
+        if p.picker_frame.is_some()
+            && travel_aid.ready()
+            && p.defend.is_none()
+            && !h.locks.movement
+            && nvf_oblivion::pilot::travel_aid_clear_of_modals(
+                h.in_menu,
+                menu_open,
+                dialogue_open,
+                box_waiting,
+            )
+        {
             let can_travel = match &p.phase {
                 Phase::Begin => true,
-                Phase::Walk(w) => w.errand.is_none(),
+                Phase::Walk(w) => w.errand.is_none() && w.exit_to_world.is_none() && w.opening_wait_hours.is_none(),
                 _ => false,
             };
             if can_travel {
@@ -13295,7 +13551,7 @@ mod lockpick_menu_state_tests {
                 wait_menu: &WaitMenu::default(), wait_open: &mut messages.wait_open, wait_input: &mut messages.wait_input,
                 terminal: &TerminalScreen::default(), terminal_input: &mut messages.terminal_input,
                 travel: &mut messages.travel, activated: &mut messages.activated, combat: None, furniture: None, melee: None, actor_effects: None, object_hits: None,
-                hud: None, next_state: Some(&mut messages.next_state), dt: 0.125,
+                hud: None, next_state: Some(&mut messages.next_state), fast_travel_enabled: false, dt: 0.125,
             };
             let mut pilot = Pilot::new(Vec::new(), None, false);
             h.game(|g| {

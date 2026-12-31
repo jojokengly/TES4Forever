@@ -859,16 +859,14 @@ impl DoorSearch {
         {
             req.phase = Phase::Exterior;
         }
-        let phase = req.phase;
+        let mut phase = req.phase;
         let started = tracing::enabled!(tracing::Level::DEBUG).then(std::time::Instant::now);
         let before = req.faces.next;
         let start_turn = req.faces.turn;
+        let start_attempts = req.faces.attempts;
         let result = crate::navmesh::door_frame(|| {
-            let result = match phase {
-                Phase::Exterior => crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
-                    fallback(travel, queue, phys)
-                }),
-                Phase::Faces => {
+            let result = 'phase: {
+                if phase == Phase::Faces {
                     let result = crate::navmesh::with_shared_nav_cache(|cache| {
                         face_step(
                             &mut req.faces,
@@ -890,26 +888,42 @@ impl DoorSearch {
                     match result {
                         Ok(Some(path)) => {
                             queue.clear();
-                            Ok(RouteProgress::Complete(path))
+                            break 'phase Ok(RouteProgress::Complete(path));
                         }
                         Ok(None) => {
                             req.phase = Phase::Prefix;
-                            Err(RouteFailure::Pending("door landing"))
+                            let zero_work = req.faces.turn == start_turn
+                                && req.faces.next == before
+                                && req.faces.attempts == start_attempts;
+                            if !zero_work {
+                                break 'phase Err(RouteFailure::Pending("door landing"));
+                            }
+                            phase = Phase::Prefix;
                         }
-                        Err(e) => Err(e),
+                        Err(e) => break 'phase Err(e),
                     }
                 }
-                Phase::Prefix => match crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
-                    door_prefix(
-                        queue, index, grid, nav, phys, params, from, goal, id, landing, eye, cross,
-                    )
-                }) {
-                    Some(result) => result,
-                    None => {
-                        req.phase = Phase::Exterior;
-                        Err(RouteFailure::Pending("door exterior"))
+                if phase == Phase::Prefix {
+                    match crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
+                        door_prefix(
+                            queue, index, grid, nav, phys, params, from, goal, id, landing, eye,
+                            cross,
+                        )
+                    }) {
+                        Some(result) => break 'phase result,
+                        None => {
+                            req.phase = Phase::Exterior;
+                            let (c, cl, t) = crate::navmesh::door_work();
+                            if c != 0 || cl != 0 || t != 0 {
+                                break 'phase Err(RouteFailure::Pending("door exterior"));
+                            }
+                            phase = Phase::Exterior;
+                        }
                     }
-                },
+                }
+                crate::navmesh::bridge::with_bakes(&mut req.bakes, || {
+                    fallback(travel, queue, phys)
+                })
             };
             if let Some(start) = started {
                 let (columns, climbs, tiles) = crate::navmesh::door_work();
@@ -957,5 +971,89 @@ impl DoorSearch {
             self.reset();
         }
         (result, phase != Phase::Exterior)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fnv_nav::{NavGraph, PathGrids, PathParams};
+    use nvf_play::phys::{cells::{PhysCell, Space as Loaded}, PhysState};
+
+    #[test]
+    fn phase3a_v3_far_door_with_jittering_eye_advances_to_exterior_without_door_landing_loop() {
+        let mut phys = PhysState::default();
+        phys.world = nvf_play::phys::deferred::DeferredWorld::new(
+            fnv_phys::PhysWorld::new(Default::default()),
+        );
+        phys.reset(Loaded::Exterior);
+        let world = 9100_u32;
+        phys.worldspace = world;
+        phys.cells.insert(PhysCell::Exterior(0, 0), default());
+        // Floor covers the player start only so landing at x=3420 returns None with zero bakes.
+        phys.world
+            .add_static_box(world + 1, [900., 1660., -10.], [900., 1660., 10.]);
+        let space = Space::World(world);
+        let from = Place {
+            space,
+            pos: [330., 1660., 1.],
+        };
+        let goal = Place {
+            space,
+            pos: [3500., 1660., 90.],
+        };
+        let landing = [3420., 1660., 1.];
+        let mut c = phys.world.add_character(0, default(), from.pos);
+        c.grounded = true;
+        phys.player = Some(c);
+        phys.world.update_queries();
+
+        assert!(phys.ready_at(from.pos) && phys.ready_at(goal.pos) && phys.ready_at(landing));
+        assert!(separation(from, goal) > crate::navmesh::MAX_RUNTIME_EXTERIOR_RANGE);
+
+        let mut state = DoorSearch::default();
+        let mut travel = ExteriorTravel::default();
+        let mut queue = PlannedPortalQueue::default();
+        let grid = PathGrids::default();
+        let nav = NavGraph::default();
+        let params = PathParams::default();
+        let index = fnv_world::WorldIndex::default();
+        let id = FormId(world + 2);
+        let mut fallback_calls = 0usize;
+
+        for i in 0..5 {
+            let eye = [from.pos[0] + i as f32 * 0.25, from.pos[1], 113.];
+            let (result, local) = state.advance(
+                &mut travel,
+                &mut queue,
+                &index,
+                &grid,
+                &nav,
+                &mut phys,
+                &params,
+                from,
+                goal,
+                goal,
+                id,
+                landing,
+                eye,
+                None,
+                &[],
+                |_, _, _| {
+                    fallback_calls += 1;
+                    Err(RouteFailure::Pending("LAND corridor"))
+                },
+            );
+            assert!(!local, "frame {i} stayed local: {result:?}");
+            assert_ne!(
+                result.as_ref().err().and_then(|e| match e {
+                    RouteFailure::Pending(reason) => Some(*reason),
+                    _ => None,
+                }),
+                Some("door landing"),
+                "frame {i} livelocked on door landing"
+            );
+        }
+        assert_eq!(fallback_calls, 5);
     }
 }

@@ -615,8 +615,241 @@ fn select_travel_landing(
     }
 }
 
+/// Returns how many hours to wait until `10:00 AM` when `game_hour` falls outside
+/// daytime business hours (`[8.5, 19.5)`), or `None` during daytime or non-finite input.
+pub fn opening_hours_wait_hours(game_hour: f32) -> Option<u32> {
+    if !game_hour.is_finite() {
+        return None;
+    }
+    let hour = game_hour.rem_euclid(24.0);
+    if (8.5..19.5).contains(&hour) {
+        return None;
+    }
+    let delta = (10.0 - hour).rem_euclid(24.0);
+    Some((delta.ceil() as u32).clamp(1, 16))
+}
+
+/// Returns `true` only when no menu, dialogue, or waiting message box is active.
+pub fn travel_aid_clear_of_modals(
+    in_menu: bool,
+    menu_open: bool,
+    dialogue_open: bool,
+    box_waiting: bool,
+) -> bool {
+    !in_menu && !menu_open && !dialogue_open && !box_waiting
+}
+
+/// Returns `true` only when our walk owns `opening_wait_hours`, the WaitMenu is open
+/// or opening (allowing `Some(MENU_SLEEP_WAIT)` only when `wait_menu_open` is true),
+/// and no unrelated game menu, waiting message box, or overlay is active.
+pub fn opening_hours_wait_owns_menu(
+    opening_wait_hours: Option<u32>,
+    wait_menu_open: bool,
+    waiting_since: Option<f64>,
+    active_menu: Option<u32>,
+    box_waiting: bool,
+    overlay_active: bool,
+) -> bool {
+    let wait_code = u32::from(nvf_play::script::MENU_SLEEP_WAIT);
+    let menu_ok = match active_menu {
+        None => true,
+        Some(code) if code == wait_code => wait_menu_open,
+        Some(_) => false,
+    };
+    opening_wait_hours.is_some()
+        && (wait_menu_open || waiting_since.is_some())
+        && menu_ok
+        && !box_waiting
+        && !overlay_active
+}
+
+/// Outcome of requesting a recovery action for a same-space planner gap.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PlannerGapDecision {
+    Paused,
+    StartDodge(i8),
+    AllowIntervention,
+    Exhausted,
+}
+
+/// Tracks playable-frame-gated physical dodge credits and intervention attempts,
+/// scoped to a single `(leg, target)` planner gap.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct PlannerGapRecovery {
+    leg: usize,
+    target: Option<[f32; 3]>,
+    physical_credits: u8,
+    dodge_elapsed: f32,
+    dodge_side: i8,
+    dodge_active: bool,
+    intervention_attempts: u8,
+}
+
+impl PlannerGapRecovery {
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn is_dodging(&self) -> bool {
+        self.dodge_active
+    }
+
+    pub fn physical_credits(&self) -> u8 {
+        self.physical_credits
+    }
+
+    pub fn intervention_attempts(&self) -> u8 {
+        self.intervention_attempts
+    }
+
+    pub fn sync_gap(&mut self, leg: usize, target: [f32; 3]) {
+        let changed = match self.target {
+            None => true,
+            Some(prev) => {
+                self.leg != leg
+                    || (prev[0] - target[0])
+                        .hypot(prev[1] - target[1])
+                        .hypot(prev[2] - target[2])
+                        > 32.0
+            }
+        };
+        if changed {
+            *self = Self {
+                leg,
+                target: Some(target),
+                ..Self::default()
+            };
+        }
+    }
+
+    pub fn step_active_dodge(&mut self, playable: bool, dt: f32) -> Option<(f32, bool)> {
+        if !self.dodge_active {
+            return None;
+        }
+        if !playable {
+            return Some((0.0, false));
+        }
+        self.dodge_elapsed += dt.max(0.0);
+        if self.dodge_elapsed >= 0.6 {
+            self.dodge_active = false;
+            self.dodge_elapsed = 0.0;
+            self.physical_credits = self.physical_credits.saturating_add(1);
+            Some((0.0, true))
+        } else {
+            Some((f32::from(self.dodge_side), false))
+        }
+    }
+
+    pub fn begin_or_decide(&mut self, playable: bool) -> PlannerGapDecision {
+        if !playable {
+            return PlannerGapDecision::Paused;
+        }
+        if self.physical_credits < 2 {
+            let side = if self.physical_credits.is_multiple_of(2) {
+                1
+            } else {
+                -1
+            };
+            self.dodge_active = true;
+            self.dodge_elapsed = 0.0;
+            self.dodge_side = side;
+            return PlannerGapDecision::StartDodge(side);
+        }
+        if self.intervention_attempts < 3 {
+            PlannerGapDecision::AllowIntervention
+        } else {
+            PlannerGapDecision::Exhausted
+        }
+    }
+
+    pub fn note_intervention_attempt(&mut self) {
+        self.intervention_attempts = self.intervention_attempts.saturating_add(1);
+    }
+}
+
+/// Bounded BFS (max depth 4 spaces) from an interior space to the nearest reachable
+/// exterior (`Space::World(_)`) exit arrival, respecting refused, disabled, and locked doors.
+pub fn nearest_exterior_exit_goal(
+    grid: &fnv_nav::pathgrid::PathGrids,
+    nav: &fnv_nav::NavGraph,
+    here: Place,
+    params: &fnv_nav::PathParams,
+) -> Option<Place> {
+    if !matches!(here.space, Space::Interior(_)) {
+        return None;
+    }
+    const MAX_DEPTH: usize = 4;
+    let mut edge_params = params.clone();
+    edge_params.through_disabled = false;
+    edge_params.owned_doors.clear();
+
+    let mut visited = std::collections::HashSet::new();
+    visited.insert(here.space);
+    let mut frontier: Vec<(Space, f32)> = vec![(here.space, 0.0)];
+
+    for depth in 0..MAX_DEPTH {
+        let mut world_exits: Vec<(f32, u32, Place)> = Vec::new();
+        let mut next_candidates: Vec<(f32, u32, Space)> = Vec::new();
+        for (space, parent_hop1_dist) in frontier {
+            for (dst, edge) in grid.outgoing(space, &edge_params, nav) {
+                if params.refused_doors.contains(&edge.door)
+                    || nav.disabled_doors.contains(&edge.door)
+                {
+                    continue;
+                }
+                if let Some(lock) = nav.door_locks.get(&edge.door) {
+                    if !params.open_locked && !lock.key.is_some_and(|k| params.keys.contains(&k)) {
+                        continue;
+                    }
+                }
+                let hop1_dist = if depth == 0 {
+                    edge.door_at.map_or(f32::INFINITY, |p| {
+                        separation(here, Place { space: here.space, pos: p })
+                    })
+                } else {
+                    parent_hop1_dist
+                };
+                if matches!(dst, Space::World(_)) {
+                    world_exits.push((
+                        hop1_dist,
+                        edge.door,
+                        Place {
+                            space: dst,
+                            pos: edge.arrival,
+                        },
+                    ));
+                } else if !visited.contains(&dst) {
+                    next_candidates.push((hop1_dist, edge.door, dst));
+                }
+            }
+        }
+        if let Some((_, _, place)) = world_exits
+            .into_iter()
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+        {
+            return Some(place);
+        }
+        next_candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        let mut next_frontier = Vec::new();
+        for (hop1_dist, _, dst) in next_candidates {
+            if visited.insert(dst) {
+                next_frontier.push((dst, hop1_dist));
+            }
+        }
+        if next_frontier.is_empty() {
+            break;
+        }
+        frontier = next_frontier;
+    }
+    None
+}
+
 impl TravelAid<'_> {
     pub fn ready(&self) -> bool {
+        self.policy.is_some()
+    }
+
+    pub fn is_enabled(&self) -> bool {
         self.policy.is_some()
     }
 
@@ -8088,6 +8321,223 @@ mod t141s_tests {
         assert!(!wait_quest_stage_matched(false, false, false, &mut fnv));
         assert!(!wait_quest_stage_matched(false, false, true, &mut fnv));
         assert!(wait_quest_stage_matched(false, true, true, &mut fnv));
+    }
+
+    #[test]
+    fn phase3a_v3_opening_hours_wait_hours_day_night_and_invalid() {
+        use super::opening_hours_wait_hours;
+
+        for hour in [8.5_f32, 12.0, 19.49] {
+            assert_eq!(opening_hours_wait_hours(hour), None, "hour={hour}");
+        }
+        assert_eq!(opening_hours_wait_hours(2.83), Some(8));
+        assert_eq!(opening_hours_wait_hours(0.98), Some(10));
+        assert_eq!(opening_hours_wait_hours(19.5), Some(15));
+        assert_eq!(opening_hours_wait_hours(23.5), Some(11));
+        assert_eq!(opening_hours_wait_hours(8.49), Some(2));
+        assert_eq!(opening_hours_wait_hours(f32::NAN), None);
+        assert_eq!(opening_hours_wait_hours(f32::INFINITY), None);
+        assert_eq!(opening_hours_wait_hours(f32::NEG_INFINITY), None);
+    }
+
+    #[test]
+    fn phase3a_v3_travel_aid_clear_of_modals_guards_all_modal_flags() {
+        use super::travel_aid_clear_of_modals;
+
+        assert!(travel_aid_clear_of_modals(false, false, false, false));
+        assert!(!travel_aid_clear_of_modals(true, false, false, false));
+        assert!(!travel_aid_clear_of_modals(false, true, false, false));
+        assert!(!travel_aid_clear_of_modals(false, false, true, false));
+        assert!(!travel_aid_clear_of_modals(false, false, false, true));
+    }
+
+    #[test]
+    fn phase3a_v3_nearest_exterior_exit_goal_bfs_and_lock_controls() {
+        use super::nearest_exterior_exit_goal;
+        use fnv_nav::{
+            graph::{DoorEdge, DoorLock},
+            pathgrid::PathGrids,
+            NavGraph, PathParams, Place, Space,
+        };
+
+        let edge = |door: u32, to_door: u32, door_at: [f32; 3], arrival: [f32; 3]| DoorEdge {
+            door,
+            to_door,
+            arrival,
+            arrival_heading: 0.0,
+            to: 0,
+            door_at: Some(door_at),
+        };
+
+        let interior_a = Space::Interior(10);
+        let interior_b = Space::Interior(11);
+        let world_space = Space::World(60);
+        let world_arrival = [1200.0, 2400.0, 64.0];
+
+        let mut grid = PathGrids::default();
+        grid.connect(
+            Place { space: interior_a, pos: [100.0, 0.0, 0.0] },
+            Place { space: interior_b, pos: [0.0, 0.0, 0.0] },
+            edge(0x101, 0x102, [100.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+        );
+        grid.connect(
+            Place { space: interior_b, pos: [200.0, 0.0, 0.0] },
+            Place { space: world_space, pos: world_arrival },
+            edge(0x201, 0x202, [200.0, 0.0, 0.0], world_arrival),
+        );
+
+        let here_interior = Place { space: interior_a, pos: [0.0, 0.0, 0.0] };
+        let here_world = Place { space: world_space, pos: [0.0, 0.0, 0.0] };
+        let nav = NavGraph::default();
+        let params = PathParams::default();
+
+        // (a) Already-exterior start returns None.
+        assert_eq!(nearest_exterior_exit_goal(&grid, &nav, here_world, &params), None);
+
+        // (b) 2-hop unlocked interior reaches World(60) arrival.
+        assert_eq!(
+            nearest_exterior_exit_goal(&grid, &nav, here_interior, &params),
+            Some(Place { space: world_space, pos: world_arrival })
+        );
+
+        // (c) Exit door locked without matching key returns None (both keyed and keyless locks).
+        let mut keyed_lock_nav = NavGraph::default();
+        keyed_lock_nav.door_locks.insert(0x201, DoorLock { level: 50, key: Some(0x900) });
+        assert_eq!(nearest_exterior_exit_goal(&grid, &keyed_lock_nav, here_interior, &params), None);
+
+        let mut keyless_lock_nav = NavGraph::default();
+        keyless_lock_nav.door_locks.insert(0x201, DoorLock { level: 100, key: None });
+        assert_eq!(nearest_exterior_exit_goal(&grid, &keyless_lock_nav, here_interior, &params), None);
+
+        // (d) Disabled or refused exit door returns None (even when through_disabled is set).
+        let mut disabled_nav = NavGraph::default();
+        disabled_nav.disabled_doors.insert(0x201);
+        let mut allow_disabled = PathParams::default();
+        allow_disabled.through_disabled = true;
+        assert_eq!(nearest_exterior_exit_goal(&grid, &disabled_nav, here_interior, &params), None);
+        assert_eq!(nearest_exterior_exit_goal(&grid, &disabled_nav, here_interior, &allow_disabled), None);
+
+        let mut refused = PathParams::default();
+        refused.refused_doors.push(0x201);
+        assert_eq!(nearest_exterior_exit_goal(&grid, &nav, here_interior, &refused), None);
+
+        // (e) Locked exit door with matching key in params.keys succeeds.
+        let mut with_key = PathParams::default();
+        with_key.keys.push(0x900);
+        assert_eq!(
+            nearest_exterior_exit_goal(&grid, &keyed_lock_nav, here_interior, &with_key),
+            Some(Place { space: world_space, pos: world_arrival })
+        );
+
+        // (f) Winning-override style control: adding/removing a lock on the effective NavGraph
+        // flips reachability without recompiling.
+        let mut override_nav = NavGraph::default();
+        assert_eq!(
+            nearest_exterior_exit_goal(&grid, &override_nav, here_interior, &params),
+            Some(Place { space: world_space, pos: world_arrival })
+        );
+        override_nav
+            .door_locks
+            .insert(0x201, DoorLock { level: 25, key: None });
+        assert_eq!(
+            nearest_exterior_exit_goal(&grid, &override_nav, here_interior, &params),
+            None
+        );
+        override_nav.door_locks.remove(&0x201);
+        assert_eq!(
+            nearest_exterior_exit_goal(&grid, &override_nav, here_interior, &params),
+            Some(Place { space: world_space, pos: world_arrival })
+        );
+    }
+
+    #[test]
+    fn phase3a_v3_opening_hours_wait_owns_menu_protects_unrelated_modals() {
+        use super::opening_hours_wait_owns_menu;
+        let wait_code = u32::from(nvf_play::script::MENU_SLEEP_WAIT);
+
+        // 1. Live open WaitMenu with active_menu == Some(MENU_SLEEP_WAIT) returns true.
+        assert!(opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), Some(wait_code), false, false));
+
+        // 2. Stale/foreign MENU_SLEEP_WAIT while WaitMenu resource is NOT open returns false.
+        assert!(!opening_hours_wait_owns_menu(Some(8), false, Some(1.0), Some(wait_code), false, false));
+
+        // 3. Request in flight before WaitMenu opens (active_menu == None) returns true.
+        assert!(opening_hours_wait_owns_menu(Some(8), false, Some(1.0), None, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, None, None, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), None, false, false));
+
+        // 4. Unrelated active menu (e.g. lockpick 1014) returns false.
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(1014), false, false));
+
+        // 5. Message box or overlay blocks even with MENU_SLEEP_WAIT.
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), true, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, true));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, true, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, false, true));
+
+        // 6. Missing walk ownership or neither open nor opening returns false.
+        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), Some(wait_code), false, false));
+        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), None, false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), false, None, None, false, false));
+    }
+
+    #[test]
+    fn phase3a_v3_planner_gap_recovery_requires_playable_dodges_and_scopes_by_leg_and_gap() {
+        use super::{PlannerGapDecision, PlannerGapRecovery};
+
+        let mut rec = PlannerGapRecovery::default();
+        let gap_a = [100.0, 200.0, 0.0];
+        rec.sync_gap(0, gap_a);
+
+        // (a) Locked/paused frames return Paused, never advance dodge_elapsed, and earn 0 credits.
+        assert_eq!(rec.begin_or_decide(false), PlannerGapDecision::Paused);
+        assert!(!rec.is_dodging());
+        assert_eq!(rec.step_active_dodge(false, 10.0), None);
+        assert_eq!(rec.physical_credits(), 0);
+
+        // (b) Interrupted dodge: 0.3s playable -> 5.0s locked -> 0.3s playable earns credit only on the second playable slice.
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(1));
+        assert!(rec.is_dodging());
+        assert_eq!(rec.step_active_dodge(true, 0.3), Some((1.0, false)));
+        assert_eq!(rec.step_active_dodge(false, 5.0), Some((0.0, false)));
+        assert_eq!(rec.physical_credits(), 0);
+        assert_eq!(rec.step_active_dodge(true, 0.3), Some((0.0, true)));
+        assert!(!rec.is_dodging());
+        assert_eq!(rec.physical_credits(), 1);
+
+        // (c) Second full playable dodge earns credit 2 and unlocks AllowIntervention.
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(-1));
+        assert_eq!(rec.step_active_dodge(true, 0.6), Some((0.0, true)));
+        assert_eq!(rec.physical_credits(), 2);
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::AllowIntervention);
+
+        // (d) Separate intervention cap: 3 attempts transition to Exhausted without changing physical_credits.
+        rec.note_intervention_attempt();
+        rec.note_intervention_attempt();
+        assert_eq!(rec.intervention_attempts(), 2);
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::AllowIntervention);
+        rec.note_intervention_attempt();
+        assert_eq!(rec.intervention_attempts(), 3);
+        assert_eq!(rec.physical_credits(), 2);
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::Exhausted);
+
+        // (e) Moved gap (> 32u) on same leg resets credits and intervention attempts.
+        let gap_b = [140.0, 200.0, 0.0];
+        rec.sync_gap(0, gap_b);
+        assert_eq!(rec.physical_credits(), 0);
+        assert_eq!(rec.intervention_attempts(), 0);
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(1));
+        assert_eq!(rec.step_active_dodge(true, 0.6), Some((0.0, true)));
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(-1));
+        assert_eq!(rec.step_active_dodge(true, 0.6), Some((0.0, true)));
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::AllowIntervention);
+
+        // Different leg also resets credits and intervention attempts.
+        rec.sync_gap(1, gap_b);
+        assert_eq!(rec.physical_credits(), 0);
+        assert_eq!(rec.intervention_attempts(), 0);
+        assert_eq!(rec.begin_or_decide(true), PlannerGapDecision::StartDodge(1));
     }
 }
 
