@@ -2255,7 +2255,7 @@ End
 
         g.combat_lines.said.clear();
         g.combat_lines.marks.clear();
-        let max_hp = crate::functions::actor::actor_value(&g, TARGET_REF, crate::functions::actor::HEALTH).unwrap();
+        let max_hp = crate::functions::actor::actor_value(&mut g, TARGET_REF, super::HEALTH).unwrap();
         // Blocked hit crossing below 50% HP must not enter hit_lines (no Hit pain voice line
         // and no combat_lines mark transition).
         g.hit(
