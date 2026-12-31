@@ -641,7 +641,7 @@ pub fn travel_aid_clear_of_modals(
 
 /// Returns `true` only when our walk owns `opening_wait_hours`, the WaitMenu is open
 /// or opening (allowing `Some(MENU_SLEEP_WAIT)` only when `wait_menu_open` is true),
-/// and no unrelated game menu, waiting message box, or overlay is active.
+/// and no unrelated game menu, waiting message box, overlay, or dialogue is active.
 pub fn opening_hours_wait_owns_menu(
     opening_wait_hours: Option<u32>,
     wait_menu_open: bool,
@@ -649,6 +649,7 @@ pub fn opening_hours_wait_owns_menu(
     active_menu: Option<u32>,
     box_waiting: bool,
     overlay_active: bool,
+    dialogue_open: bool,
 ) -> bool {
     let wait_code = u32::from(nvf_play::script::MENU_SLEEP_WAIT);
     let menu_ok = match active_menu {
@@ -661,6 +662,7 @@ pub fn opening_hours_wait_owns_menu(
         && menu_ok
         && !box_waiting
         && !overlay_active
+        && !dialogue_open
 }
 
 /// Outcome of requesting a recovery action for a same-space planner gap.
@@ -827,7 +829,10 @@ pub fn local_mesh_gap_step_target(
         return None;
     }
     let rem_h = (goal.pos[0] - pos[0]).hypot(goal.pos[1] - pos[1]);
-    if !rem_h.is_finite() || rem_h <= stance_buf {
+    if !rem_h.is_finite()
+        || rem_h <= stance_buf
+        || !segment_clears_horizontal_radius(from.pos, pos, goal.pos, stance_buf)
+    {
         return None;
     }
     Some(Place {
@@ -850,6 +855,164 @@ pub fn opening_hours_wait_within_deadline(
             && now >= started
             && now - started <= OPENING_HOURS_WAIT_DEADLINE_SECS
     })
+}
+
+/// Returns `true` when a `WaitQuest` / `WaitTalk` step has exhausted its budget.
+///
+/// Outside Oblivion, behavior matches the legacy wall-time limit `base_limit`.
+/// In Oblivion under accelerated clocks, both `elapsed_secs > base_limit` and
+/// `step_frames >= max_frames` are required unless the hard `cap_secs` ceiling is
+/// exceeded. Non-finite inputs (or inverted bounds) fail closed by returning `true`.
+pub fn wait_step_budget_exhausted(
+    is_oblivion: bool,
+    elapsed_secs: f64,
+    step_frames: u32,
+    max_frames: u32,
+    min_secs: f64,
+    cap_secs: f64,
+) -> bool {
+    if !elapsed_secs.is_finite()
+        || !min_secs.is_finite()
+        || !cap_secs.is_finite()
+        || min_secs > cap_secs
+    {
+        return true;
+    }
+    let base_limit = (f64::from(max_frames) / 60.0).clamp(min_secs, cap_secs);
+    if !is_oblivion {
+        return elapsed_secs > base_limit;
+    }
+    elapsed_secs > cap_secs || (elapsed_secs > base_limit && step_frames >= max_frames)
+}
+
+/// Computes the stance clearance radius for assisted navigation steps.
+///
+/// Non-finite and negative inputs are sanitized to `0.0`. Interaction targets
+/// retain at least `near_target`, while pure waypoint walks use only `walk_radius`.
+pub fn assisted_stance_radius(has_target: bool, walk_radius: f32, near_target: f32) -> f32 {
+    let walk = if walk_radius.is_finite() {
+        walk_radius.max(0.0)
+    } else {
+        0.0
+    };
+    let near = if near_target.is_finite() {
+        near_target.max(0.0)
+    } else {
+        0.0
+    };
+    if has_target {
+        walk.max(near)
+    } else {
+        walk
+    }
+}
+
+/// Returns `true` only when the 2D horizontal segment `from -> to` stays strictly
+/// outside `radius` from `goal` along its entire length.
+pub fn segment_clears_horizontal_radius(
+    from: [f32; 3],
+    to: [f32; 3],
+    goal: [f32; 3],
+    radius: f32,
+) -> bool {
+    if !from.iter().all(|v| v.is_finite())
+        || !to.iter().all(|v| v.is_finite())
+        || !goal.iter().all(|v| v.is_finite())
+        || !radius.is_finite()
+        || radius < 0.0
+    {
+        return false;
+    }
+    let ab = (to[0] - from[0], to[1] - from[1]);
+    let ag = (goal[0] - from[0], goal[1] - from[1]);
+    let ab_len_sq = ab.0 * ab.0 + ab.1 * ab.1;
+    if !ab_len_sq.is_finite() {
+        return false;
+    }
+    let t = if ab_len_sq <= f32::EPSILON {
+        0.0
+    } else {
+        ((ag.0 * ab.0 + ag.1 * ab.1) / ab_len_sq).clamp(0.0, 1.0)
+    };
+    let closest = [from[0] + ab.0 * t, from[1] + ab.1 * t];
+    let min_hdist = (goal[0] - closest[0]).hypot(goal[1] - closest[1]);
+    min_hdist.is_finite() && min_hdist > radius
+}
+
+/// Selects a short forward recovery target along `pts[next_idx..=max_idx]`.
+///
+/// Pass 1 returns the first finite corridor vertex within `(24.0, step_len]` (3D)
+/// that satisfies `max_dz` and whose swept segment from `feet` strictly clears
+/// `stance_buf` from `final_goal`.
+/// Pass 2 sub-steps along the validated leg `feet -> pts[next_idx]` when that
+/// vertex lies beyond `step_len`, clamping step length to `(step_len * 0.92).min(d3 - 24.0)`.
+#[allow(clippy::too_many_arguments)]
+pub fn corridor_short_step_candidate(
+    feet: [f32; 3],
+    pts: &[[f32; 3]],
+    next_idx: usize,
+    max_idx: usize,
+    step_len: f32,
+    max_dz: f32,
+    stance_buf: f32,
+    final_goal: Option<[f32; 3]>,
+) -> Option<([f32; 3], usize)> {
+    if !feet.iter().all(|v| v.is_finite())
+        || !step_len.is_finite()
+        || step_len <= 24.0
+        || !max_dz.is_finite()
+        || max_dz < 0.0
+        || !stance_buf.is_finite()
+        || stance_buf < 0.0
+        || !final_goal.is_none_or(|g| g.iter().all(|v| v.is_finite()))
+        || next_idx > max_idx
+        || max_idx >= pts.len()
+    {
+        return None;
+    }
+    let clears_goal = |pos: [f32; 3]| {
+        final_goal.is_none_or(|g| segment_clears_horizontal_radius(feet, pos, g, stance_buf))
+    };
+
+    for (offset, &pt) in pts[next_idx..=max_idx].iter().enumerate() {
+        if !pt.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let d3 = (pt[0] - feet[0])
+            .hypot(pt[1] - feet[1])
+            .hypot(pt[2] - feet[2]);
+        if d3 > 24.0 && d3 <= step_len && (pt[2] - feet[2]).abs() <= max_dz && clears_goal(pt) {
+            return Some((pt, next_idx + offset));
+        }
+    }
+
+    let pt = pts[next_idx];
+    if !pt.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let dx = pt[0] - feet[0];
+    let dy = pt[1] - feet[1];
+    let dz = pt[2] - feet[2];
+    let d3 = dx.hypot(dy).hypot(dz);
+    if d3.is_finite() && d3 > step_len {
+        let step_d = (step_len * 0.92).min(d3 - 24.0);
+        if step_d <= 24.0 {
+            return None;
+        }
+        let t = step_d / d3;
+        let cand = [feet[0] + dx * t, feet[1] + dy * t, feet[2] + dz * t];
+        if cand.iter().all(|v| v.is_finite())
+            && (cand[2] - feet[2]).abs() <= max_dz
+            && (cand[0] - feet[0])
+                .hypot(cand[1] - feet[1])
+                .hypot(cand[2] - feet[2])
+                <= step_len
+            && clears_goal(cand)
+        {
+            return Some((cand, next_idx));
+        }
+    }
+    None
 }
 
 /// Bounded BFS (max depth 4 spaces) from an interior space to the nearest reachable
@@ -8541,30 +8704,33 @@ mod t141s_tests {
         let wait_code = u32::from(nvf_play::script::MENU_SLEEP_WAIT);
 
         // 1. Live open WaitMenu with active_menu == Some(MENU_SLEEP_WAIT) returns true.
-        assert!(opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, false));
-        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), Some(wait_code), false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), Some(wait_code), false, false, false));
 
         // 2. Stale/foreign MENU_SLEEP_WAIT while WaitMenu resource is NOT open returns false.
-        assert!(!opening_hours_wait_owns_menu(Some(8), false, Some(1.0), Some(wait_code), false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), false, Some(1.0), Some(wait_code), false, false, false));
 
         // 3. Request in flight before WaitMenu opens (active_menu == None) returns true.
-        assert!(opening_hours_wait_owns_menu(Some(8), false, Some(1.0), None, false, false));
-        assert!(opening_hours_wait_owns_menu(Some(8), true, None, None, false, false));
-        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), None, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), false, Some(1.0), None, false, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, None, None, false, false, false));
+        assert!(opening_hours_wait_owns_menu(Some(8), true, Some(12.5), None, false, false, false));
 
         // 4. Unrelated active menu (e.g. lockpick 1014) returns false.
-        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(1014), false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(1014), false, false, false));
 
         // 5. Message box or overlay blocks even with MENU_SLEEP_WAIT.
-        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), true, false));
-        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, true));
-        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, true, false));
-        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, false, true));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), true, false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, Some(wait_code), false, true, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, true, false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), true, None, None, false, true, false));
 
         // 6. Missing walk ownership or neither open nor opening returns false.
-        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), Some(wait_code), false, false));
-        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), None, false, false));
-        assert!(!opening_hours_wait_owns_menu(Some(8), false, None, None, false, false));
+        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), Some(wait_code), false, false, false));
+        assert!(!opening_hours_wait_owns_menu(None, true, Some(12.5), None, false, false, false));
+        assert!(!opening_hours_wait_owns_menu(Some(8), false, None, None, false, false, false));
+
+        // 7. Active dialogue blocks even with an owned open WaitMenu.
+        assert!(!opening_hours_wait_owns_menu(Some(6), true, Some(10.0), Some(wait_code), false, false, true));
     }
 
     #[test]
@@ -8728,6 +8894,223 @@ mod t141s_tests {
         assert!(!opening_hours_wait_within_deadline(Some((8, 10.0)), 190.1));
         assert!(!opening_hours_wait_within_deadline(Some((8, 10.0)), f64::NAN));
         assert!(!opening_hours_wait_within_deadline(Some((8, f64::NAN)), 100.0));
+    }
+
+    #[test]
+    fn phase3a_v5_wait_step_budget_exhausted_respects_frames_and_cap() {
+        use super::wait_step_budget_exhausted;
+
+        // (a) Non-Oblivion ignores step_frames and times out strictly at base_limit (10.0s).
+        assert!(!wait_step_budget_exhausted(false, 9.5, 600, 600, 2.0, 220.0));
+        assert!(wait_step_budget_exhausted(false, 10.5, 50, 600, 2.0, 220.0));
+
+        // (b) Oblivion at 10.5s with 50/600 frames (accelerated clock) keeps waiting.
+        assert!(!wait_step_budget_exhausted(true, 10.5, 50, 600, 2.0, 220.0));
+
+        // (c) Oblivion at 10.5s with 600/600 frames times out.
+        assert!(wait_step_budget_exhausted(true, 10.5, 600, 600, 2.0, 220.0));
+
+        // (d) Oblivion past cap_secs (221.0 > 220.0) times out even with 100/600 frames.
+        assert!(wait_step_budget_exhausted(true, 221.0, 100, 600, 2.0, 220.0));
+
+        // (e) Non-finite timer or bounds fail closed (true).
+        assert!(wait_step_budget_exhausted(true, f64::NAN, 0, 600, 2.0, 220.0));
+        assert!(wait_step_budget_exhausted(false, f64::NAN, 0, 600, 2.0, 220.0));
+        assert!(wait_step_budget_exhausted(true, f64::INFINITY, 0, 600, 2.0, 220.0));
+        assert!(wait_step_budget_exhausted(true, 1.0, 0, 600, f64::NAN, 220.0));
+        assert!(wait_step_budget_exhausted(true, 1.0, 0, 600, 2.0, f64::NAN));
+    }
+
+    #[test]
+    fn phase3a_v5_assisted_stance_radius_distinguishes_target_and_waypoint() {
+        use super::assisted_stance_radius;
+
+        // Interaction target uses max(walk_radius, near_target).
+        assert!((assisted_stance_radius(true, 64.0, 100.0) - 100.0).abs() < 1e-6);
+        assert!((assisted_stance_radius(true, 140.0, 100.0) - 140.0).abs() < 1e-6);
+
+        // Pure MovePlayer waypoint uses only walk_radius.
+        assert!((assisted_stance_radius(false, 64.0, 100.0) - 64.0).abs() < 1e-6);
+        assert!((assisted_stance_radius(false, 140.0, 100.0) - 140.0).abs() < 1e-6);
+
+        // Negative and non-finite inputs sanitize to 0.0.
+        assert!((assisted_stance_radius(true, -25.0, 80.0) - 80.0).abs() < 1e-6);
+        assert!((assisted_stance_radius(true, f32::NAN, -10.0)).abs() < 1e-6);
+        assert!((assisted_stance_radius(true, f32::INFINITY, 50.0) - 50.0).abs() < 1e-6);
+        assert!((assisted_stance_radius(false, -15.0, 100.0)).abs() < 1e-6);
+        assert!((assisted_stance_radius(false, f32::NAN, 100.0)).abs() < 1e-6);
+        assert!((assisted_stance_radius(false, f32::NEG_INFINITY, 100.0)).abs() < 1e-6);
+    }
+
+    #[test]
+    fn phase3a_v5_corridor_short_step_candidate_substeps_long_legs_and_respects_bounds() {
+        use super::corridor_short_step_candidate;
+
+        let feet = [0.0, 0.0, 0.0];
+
+        // (a) Discrete vertex within 200u is returned directly with its corridor index.
+        let pts_a = [[12.0, 0.0, 0.0], [150.0, 0.0, 10.0], [400.0, 0.0, 0.0]];
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_a, 0, 2, 200.0, 96.0, 64.0, None),
+            Some(([150.0, 0.0, 10.0], 1))
+        );
+
+        // (b) Long exterior segment (600u) sub-steps cleanly to ~184u (<= 200u, > 24u).
+        let pts_b = [[600.0, 0.0, 0.0]];
+        let (cand_b, idx_b) =
+            corridor_short_step_candidate(feet, &pts_b, 0, 0, 200.0, 96.0, 64.0, None)
+                .expect("600u segment should sub-step");
+        let dist_b = (cand_b[0] - feet[0])
+            .hypot(cand_b[1] - feet[1])
+            .hypot(cand_b[2] - feet[2]);
+        assert_eq!(idx_b, 0);
+        assert!(dist_b > 24.0 && dist_b <= 200.0, "dist_b={dist_b}");
+        assert!((dist_b - 184.0).abs() < 1e-3, "dist_b={dist_b}");
+
+        // (c) Steep segment exceeding max_dz returns None in both discrete and sub-step paths.
+        let pts_c_discrete = [[150.0, 0.0, 120.0]];
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_c_discrete, 0, 0, 200.0, 96.0, 64.0, None),
+            None
+        );
+        let pts_c_long = [[250.0, 0.0, 200.0]];
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_c_long, 0, 0, 200.0, 96.0, 64.0, None),
+            None
+        );
+
+        // (d) Point inside/at stance_buf of final_goal is rejected; strictly outside is accepted.
+        let goal_d = Some([164.0, 0.0, 0.0]);
+        let pts_d_in_and_boundary = [[150.0, 0.0, 0.0], [100.0, 0.0, 0.0]];
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_d_in_and_boundary, 0, 1, 200.0, 96.0, 64.0, goal_d),
+            None
+        );
+        let pts_d_mixed = [[150.0, 0.0, 0.0], [100.0, 0.0, 0.0], [99.0, 0.0, 0.0]];
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_d_mixed, 0, 2, 200.0, 96.0, 64.0, goal_d),
+            Some(([99.0, 0.0, 0.0], 2))
+        );
+
+        // (e) next_idx > max_idx (e.g. door leg clamped before last_idx) returns None.
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_a, 2, 1, 200.0, 96.0, 64.0, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_a, 0, 3, 200.0, 96.0, 64.0, None),
+            None
+        );
+
+        // (f) Non-finite inputs return None.
+        assert_eq!(
+            corridor_short_step_candidate([f32::NAN, 0.0, 0.0], &pts_b, 0, 0, 200.0, 96.0, 64.0, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &[[f32::NAN, 0.0, 0.0]], 0, 0, 200.0, 96.0, 64.0, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_b, 0, 0, f32::NAN, 96.0, 64.0, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_b, 0, 0, 200.0, f32::INFINITY, 64.0, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &pts_b, 0, 0, 200.0, 96.0, f32::NAN, None),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(
+                feet,
+                &pts_b,
+                0,
+                0,
+                200.0,
+                96.0,
+                64.0,
+                Some([f32::INFINITY, 0.0, 0.0])
+            ),
+            None
+        );
+
+        // (g) Swept segment crossing stance_buf is rejected even when endpoint exits the other side.
+        let goal_g = Some([92.0, 0.0, 0.0]);
+        assert_eq!(
+            corridor_short_step_candidate(feet, &[[184.0, 0.0, 0.0]], 0, 0, 200.0, 96.0, 64.0, goal_g),
+            None
+        );
+        assert_eq!(
+            corridor_short_step_candidate(feet, &[[400.0, 0.0, 0.0]], 0, 0, 200.0, 96.0, 64.0, goal_g),
+            None
+        );
+    }
+
+    #[test]
+    fn phase3a_v5_segment_clears_horizontal_radius_rejects_midsegment_crossing() {
+        use super::segment_clears_horizontal_radius;
+
+        // Mid-segment crossing: endpoint (184, 0) is 92u > 64u from goal (92, 0),
+        // but the segment passes directly through (92, 0).
+        assert!(!segment_clears_horizontal_radius(
+            [0.0, 0.0, 0.0],
+            [184.0, 0.0, 0.0],
+            [92.0, 0.0, 0.0],
+            64.0,
+        ));
+
+        // Parallel clear segment stays at min_hdist = 100.0 > 64.0.
+        assert!(segment_clears_horizontal_radius(
+            [0.0, 100.0, 0.0],
+            [184.0, 100.0, 0.0],
+            [92.0, 0.0, 0.0],
+            64.0,
+        ));
+
+        // Exact tangent boundary (min_hdist == 64.0) is rejected (strict `>`).
+        assert!(!segment_clears_horizontal_radius(
+            [0.0, 64.0, 0.0],
+            [184.0, 64.0, 0.0],
+            [92.0, 0.0, 0.0],
+            64.0,
+        ));
+
+        // Zero-length segment evaluates point clearance.
+        assert!(segment_clears_horizontal_radius(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [100.0, 0.0, 0.0],
+            64.0,
+        ));
+        assert!(!segment_clears_horizontal_radius(
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 0.0],
+            [64.0, 0.0, 0.0],
+            64.0,
+        ));
+
+        // Non-finite coordinates and negative/non-finite radius fail closed.
+        assert!(!segment_clears_horizontal_radius(
+            [f32::NAN, 0.0, 0.0],
+            [184.0, 100.0, 0.0],
+            [92.0, 0.0, 0.0],
+            64.0,
+        ));
+        assert!(!segment_clears_horizontal_radius(
+            [0.0, 100.0, 0.0],
+            [184.0, 100.0, 0.0],
+            [92.0, 0.0, 0.0],
+            -1.0,
+        ));
+        assert!(!segment_clears_horizontal_radius(
+            [0.0, 100.0, 0.0],
+            [184.0, 100.0, 0.0],
+            [92.0, 0.0, 0.0],
+            f32::INFINITY,
+        ));
     }
 }
 
