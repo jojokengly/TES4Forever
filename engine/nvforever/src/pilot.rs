@@ -932,6 +932,12 @@ struct Walk {
     logical_leg: usize,
     /// Outdoor locked doors already waited on for opening hours during this walk.
     opening_wait_doors: Vec<u32>,
+    /// Transit doors whose live `LockpickMenu` attempt already ended during this walk.
+    walk_lockpick_tried: Vec<u32>,
+    /// Exact transit door activated by the walk while `door_since` is active.
+    pending_transit_door: Option<u32>,
+    /// Active live `LockpickMenu` session `(reference, opened.to_bits())` owned by this walk.
+    walk_lockpick_session: Option<(u32, u32)>,
     /// Active opening-hours wait `(hours, started_at)` driven through the real WaitMenu.
     opening_wait: Option<(u32, f64)>,
     /// Temporary exterior-exit goal and original `SearchLimited` error when a cross-space interior route hits `SearchLimited`.
@@ -1515,6 +1521,7 @@ impl Pilot {
     fn advance_step(&mut self) {
         self.seat_entry = Default::default();
         self.reapproach = Default::default();
+        self.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
         self.i += 1;
         let op = self.ops.get(self.i).map_or("", String::as_str);
         self.supervisor.begin_step(self.i, op);
@@ -1791,7 +1798,7 @@ fn crossed_load_door(w: &mut Walk, scripted: bool, same_space: bool, now: f64, f
     } else if let Some(follower) = &mut w.follower {
         follower.door_used();
     }
-    (w.door_since, w.seen) = (None, (now, feet));
+    (w.door_since, w.pending_transit_door, w.seen) = (None, None, (now, feet));
 }
 
 /// Consumes one confirmed load-door crossing (ordinary cross-space, ordinary
@@ -2772,7 +2779,7 @@ fn in_place_door_action(wait: &mut Option<OpeningDoorWait>, door: u32, motion: O
 
 /// A recovery switch starts its own wait, even if it was used right beside the door.
 fn restart_in_place_door_attempt(w: &mut Walk, now: f64) {
-    (w.door_since, w.opening_door) = (Some(now), None);
+    (w.door_since, w.pending_transit_door, w.opening_door) = (Some(now), None, None);
 }
 
 /// One frame of a walk.
@@ -2948,6 +2955,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     info!("pilot: step {}: waited {hours} h for opening hours; rechecking locked door", p.i);
                     w.opening_wait = None;
                     w.door_since = None;
+                    w.pending_transit_door = None;
                     w.follower = None;
                     w.seen = (p.now, feet);
                     return Walked::Going;
@@ -3047,7 +3055,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
     // An errand the walk asked for: handed to the pilot, and a new path afterwards.
     if let Some((errand, place)) = w.errand.take() {
         p.errand = Some((errand, walk_to(place, None, NEAR_TARGET, p.now, feet), p.now, 0));
-        (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
+        (w.follower, w.door_since, w.pending_transit_door, w.seen) = (None, None, None, (p.now, feet));
         return Walked::Going;
     }
     // To a switch for a locked door first; then the walk goes on with a new path.
@@ -3073,7 +3081,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 }
             }
         }
-        (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
+        (w.follower, w.door_since, w.pending_transit_door, w.seen) = (None, None, None, (p.now, feet));
         return Walked::Going;
     }
     // A step across a gap no navmesh link joins: to its near end, then straight over, as a
@@ -3099,7 +3107,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 let on_it = h.nav.and_then(|nav| nav.graph.locate(here.space, feet, 24.0).map(|t| nav.graph.area[t as usize])) == Some(st.area);
                 if on_it && hdist(feet, st.to) < 32.0 {
                     info!("pilot: step {}: stepped across in {:.1} s, at ({:.0}, {:.0}, {:.0})", p.i, p.now - since, feet[0], feet[1], feet[2]);
-                    (w.follower, w.door_since, w.seen) = (None, None, (p.now, feet));
+                    (w.follower, w.door_since, w.pending_transit_door, w.seen) = (None, None, None, (p.now, feet));
                     return Walked::Going;
                 }
                 if p.now - since > STEP_ACROSS_SECS {
@@ -3141,7 +3149,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         }
         w.seen = (p.now, feet);
         if leave_talk(p, h, TalkExit::GoAlong) {
-            (w.follower, w.door_since, w.dodge) = (None, None, None);
+            (w.follower, w.door_since, w.pending_transit_door, w.dodge) = (None, None, None, None);
         }
         return Walked::Going;
     }
@@ -4004,7 +4012,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
     if let Some(door) = w.owner_door {
         if h.doors.is_open(door) == Some(true) {
             info!("pilot: step {}: door {door:08X} is open now: the player goes through", p.i);
-            (w.owner_door, w.owner_wait, w.follower, w.door_since) = (None, None, None, None);
+            (w.owner_door, w.owner_wait, w.follower, w.door_since, w.pending_transit_door) = (None, None, None, None, None);
             return Walked::Going;
         }
         match owner_opens(p, &mut w.owner_wait, h, door) {
@@ -4012,7 +4020,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 keep_by(h, feet, owner);
                 return Walked::Going;
             }
-            None => (w.owner_door, w.follower, w.door_since) = (None, None, None),
+            None => (w.owner_door, w.follower, w.door_since, w.pending_transit_door) = (None, None, None, None),
         }
         return Walked::Going;
     }
@@ -4228,6 +4236,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         }
         Steer::Walk { dir, target, to_target, .. } => {
             w.door_since = None;
+            w.pending_transit_door = None;
             if p.now - w.reported > if grid.is_some() { 0.25 } else { WALK_REPORT_SECS } {
                 w.reported = p.now;
                 let (leg, next, of) = w.follower.as_ref().map_or((0, 0, 0), |f| (f.leg, f.next, f.path.legs.get(f.leg).map_or(0, |l| l.points.len())));
@@ -4652,10 +4661,12 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             if action == InPlaceDoorAction::Pass || h.game(|g| is_disabled(g, door)).unwrap_or(false) {
                 f.door_opened();
                 w.door_since = None;
+                w.pending_transit_door = None;
             } else if action == InPlaceDoorAction::Wait {
                 w.door_since.get_or_insert(p.now);
             } else if action == InPlaceDoorAction::Activate {
                 w.door_since = Some(p.now);
+                w.pending_transit_door = Some(door);
                 let r = h.activate(FormId(door));
                 info!("pilot: step {}: opens door {door:08X}: {}", p.i, outcome(r.as_ref()));
             } else if attempted && (h.locks.movement || h.locks.fighting) {
@@ -4667,11 +4678,12 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             } else if attempted && lock_words(nav, door).is_some() && w.door_since.is_some_and(|t| p.now - t > PICK_AFTER_SECS) && pick_lock(p, h, door, false) {
                 // Picked: the next frame opens it, as the menu activates the door it opened.
                 w.door_since = None;
+                w.pending_transit_door = None;
             } else if lock_words(nav, door).is_some() && timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 restart_in_place_door_attempt(w, p.now);
                 return Walked::Going;
             } else if lock_words(nav, door).is_some() && timed_out && fetch_key(p, &mut w.poked, &mut w.errand, h, nav, door, feet) {
-                (w.follower, w.door_since) = (None, None);
+                (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                 return Walked::Going;
             } else if let Some(owner) = (lock_words(nav, door).is_some() && timed_out).then(|| owner_opens(p, &mut w.owner_wait, h, door)).flatten() {
                 // Its owner, near, may open it (Wernher's escort through his fence gate at
@@ -4679,6 +4691,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 // leads it (an escort waits while the one it leads is more than its radius
                 // away, 750 units for Wernher's, PKE2), and goes through when it is open.
                 w.owner_door = Some(door);
+                w.pending_transit_door = None;
                 keep_by(h, feet, owner);
             } else if attempted && lock_words(nav, door).is_some() && timed_out && pick_lock(p, h, door, true) {
                 // A lock past the character's skill, only after a switch beside it, its key
@@ -4686,10 +4699,11 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 // player in past its intercom, and Ramos's intruder talk took Veronica's
                 // escort another way (sweep 2 [observed]).
                 w.door_since = None;
+                w.pending_transit_door = None;
             } else if let Some(lock) = lock_words(nav, door).filter(|_| timed_out) {
                 info!("pilot: step {}: door {door:08X} on the way is {lock} and the opening wait expired: another way round", p.i);
                 nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, door, &lock);
-                (w.follower, w.door_since) = (None, None);
+                (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                 return Walked::Going;
             } else if timed_out && try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, door, feet, w.target, &w.switch_ancestors) {
                 // Not locked, but opened from elsewhere: the Fort's Securitron Vault hatch
@@ -4708,13 +4722,14 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                         format!("door {door:08X} timed out; fake pass prohibited"),
                     );
                     nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, door, "opening wait expired");
-                    (w.follower, w.door_since) = (None, None);
+                    (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                     return Walked::Going;
                 }
                 let parents = h.game(|g| g.world.placed.get(FormId(door)).map(|r| r.activate_parents.len())).flatten().unwrap_or(0);
                 p.finding("door", format!("door {door:08X} on the way, not locked, the opening wait expired ({parents} activate parents, none taken): walks on as if it had"));
                 f.door_opened();
                 w.door_since = None;
+                w.pending_transit_door = None;
             }
         }
         Steer::Door(d) => {
@@ -4735,7 +4750,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             if gone && !w.poked.iter().any(|(_, x)| *x == d.door) {
                 nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, d.door, "door is disabled");
                 info!("pilot: step {}: door {:08X} is disabled with no pending switch: blacklisting and replanning", p.i, d.door);
-                (w.follower, w.door_since) = (None, None);
+                (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                 return Walked::Going;
             }
             if gone && w.poked.iter().any(|(_, x)| *x == d.door) {
@@ -4751,6 +4766,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             } else if !gone && w.enable_wait.take().is_some() {
                 info!("pilot: step {}: door {:08X} is in the world now: the player goes through", p.i, d.door);
                 w.door_since = None;
+                w.pending_transit_door = None;
             }
             if w.door_since.is_none() {
                 if tes4 && grid.is_some() && w.failures.has_pending_retry(d.door) {
@@ -4767,7 +4783,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                             .unwrap_or("portal became ineligible during cooldown");
                         w.failures.abort_retry(d.door, Some(reason), &mut w.tried);
                         info!("pilot: step {}: door {:08X} ineligible during cooldown; replanning", p.i, d.door);
-                        (w.follower, w.door_since) = (None, None);
+                        (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                         return Walked::Going;
                     }
                     if w.failures.in_cooldown(d.door, p.now) {
@@ -4777,6 +4793,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     }
                 }
                 w.door_since = Some(p.now);
+                w.pending_transit_door = Some(d.door);
                 w.door_from = feet;
                 let events_before = h.game(|g| g.events.len()).unwrap_or(0);
                 let r = h.activate(FormId(d.door));
@@ -4789,7 +4806,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 {
                     nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, d.door, "activation returned disabled");
                     info!("pilot: step {}: door {:08X} returned disabled: blacklisting and replanning", p.i, d.door);
-                    (w.follower, w.door_since) = (None, None);
+                    (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                     return Walked::Going;
                 }
                 remember_scripted_load_door(w, d.door, here, p.now, h.phys.travel_serial, r.as_ref());
@@ -4849,12 +4866,13 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                                 nvf_oblivion::pilot::SCRIPTED_DOOR_COOLDOWN_SECS,
                             );
                             w.door_since = None;
+                            w.pending_transit_door = None;
                             w.seen = (p.now, feet);
                             return Walked::Going;
                         }
                         nvf_oblivion::pilot::DoorFailureAction::Blacklist => {
                             info!("pilot: step {}: door {:08X} retries exhausted; replanning", p.i, d.door);
-                            (w.follower, w.door_since) = (None, None);
+                            (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                             return Walked::Going;
                         }
                         nvf_oblivion::pilot::DoorFailureAction::InspectLockOrFallback => {}
@@ -4862,7 +4880,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 }
                 // Open now (a script unlocked it meanwhile): tried again on a new path.
                 if w.locked_way && lock.is_none() {
-                    (w.follower, w.door_since) = (None, None);
+                    (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                     return Walked::Going;
                 }
                 let Some(lock) = lock else {
@@ -4870,6 +4888,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     // switch): what names it, as for a locked one.
                     if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target, &w.switch_ancestors) {
                         w.door_since = Some(p.now);
+                        w.pending_transit_door = None;
                         return Walked::Going;
                     }
                     // Another way round first, as for a locked door: Paradise Falls' sewer
@@ -4878,7 +4897,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                     if !w.tried.iter().any(|(t, _)| *t == d.door) {
                         info!("pilot: step {}: door {:08X} is not locked but did not take the player through in {LOCKED_SECS:.0} s: another way round", p.i, d.door);
                         nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, d.door, "not locked, refused the player");
-                        (w.follower, w.door_since) = (None, None);
+                        (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                         return Walked::Going;
                     }
                     let why = format!("door {:08X} is not locked and did not take the player through in {LOCKED_SECS:.0} s after the player tried it (its script refuses the player?): a player could not go on; the player stays in front of it", d.door);
@@ -4887,19 +4906,22 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 };
                 if pick_lock(p, h, d.door, false) {
                     w.door_since = None;
+                    w.pending_transit_door = None;
                     return Walked::Going;
                 }
                 if try_beside(p, &mut w.poked, &mut w.side, &mut w.errand, h, d.door, feet, w.target, &w.switch_ancestors) {
                     w.door_since = Some(p.now);
+                    w.pending_transit_door = None;
                     return Walked::Going;
                 }
                 if fetch_key(p, &mut w.poked, &mut w.errand, h, nav, d.door, feet) {
-                    (w.follower, w.door_since) = (None, None);
+                    (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                     return Walked::Going;
                 }
                 // Past the character's skill: stood in once a switch and its key were tried.
                 if pick_lock(p, h, d.door, true) {
                     w.door_since = None;
+                    w.pending_transit_door = None;
                     return Walked::Going;
                 }
                 if tes4
@@ -4926,6 +4948,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                         w.opening_wait_doors.push(d.door);
                         w.opening_wait = Some((hours, p.now));
                         w.door_since = None;
+                        w.pending_transit_door = None;
                         info!(
                             "pilot: step {}: door {:08X} locked at night ({lock}); waiting {hours} h via WaitMenu for opening hours",
                             p.i, d.door
@@ -4935,7 +4958,7 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                 }
                 info!("pilot: step {}: door {:08X} is {lock} and nothing opened it in {LOCKED_SECS:.0} s after the player tried it: another way round", p.i, d.door);
                 nvf_oblivion::pilot::blacklist_disabled_door(&mut w.tried, d.door, &lock);
-                (w.follower, w.door_since) = (None, None);
+                (w.follower, w.door_since, w.pending_transit_door) = (None, None, None);
                 return Walked::Going;
             }
         }
@@ -5304,7 +5327,7 @@ fn walk_to(goal: Place, target: Option<FormId>, radius: f32, now: f64, feet: [f3
         door_search: default(),
         swim_recovery: default(),
         departure: default(),
-        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, interaction_stance: target.is_some(), radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, plan_travel_serial: 0, logical_leg: 0, opening_wait_doors: Vec::new(), opening_wait: None, exit_to_world: None, tried_exit_to_world: false, gap_recovery: default(), enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
+        menu_hold: default(), contact: default(), recovery: None, failures: default(), portal_queue: default(), terrain: default(), exterior: default(), projected_swimmer: false, rejected_snap: None, goal, target, interaction_stance: target.is_some(), radius, follower: None, arrival_retry: None, door_since: None, opening_door: None, door_from: feet, seen: (now, feet), traversal: default(), cut: false, gapped: false, talking_at_start: None, keep_talk: false, locked_way: false, tried: Vec::new(), skips: 0, awaited: 0, motion: default(), stuck_at: None, poked: Vec::new(), switch_ancestors: Vec::new(), errand: None, side: None, scene_last_speaker: None, scene_held: 0.0, scene_last: None, told_talking: false, dodge: None, avoid: default(), snapped: None, plan_geom_rev: 0, plan_travel_serial: 0, logical_leg: 0, opening_wait_doors: Vec::new(), walk_lockpick_tried: Vec::new(), pending_transit_door: None, walk_lockpick_session: None, opening_wait: None, exit_to_world: None, tried_exit_to_world: false, gap_recovery: default(), enable_wait: None, owner_wait: None, owner_door: None, reported: now, travel_since: None, stay: false, hold: false, stranded: false, step: None, steps: 0 }
 }
 
 #[cfg(test)]
@@ -12439,11 +12462,48 @@ fn drive(
         )
     );
     h.owned_opening_wait = owned_opening_wait;
+    let live_lock: Option<(u32, u32)> = picking
+        .as_ref()
+        .and_then(|s| s.0.as_ref())
+        .map(|s| (s.reference.0, s.opened.to_bits()));
+    let next_is_pick_lock = matches!(p.actions.get(p.i + 1), Some(Action::PickLock { .. }));
+    let walk_lockpick_action = if oblivion && p.supervisor.is_active() {
+        match &p.phase {
+            Phase::Walk(w) => {
+                let expected_door = w.door_since.and(w.pending_transit_door);
+                let candidate_ref = w
+                    .walk_lockpick_session
+                    .map(|(d, _)| d)
+                    .or_else(|| live_lock.map(|(r, _)| r));
+                let already_tried =
+                    candidate_ref.is_some_and(|r| w.walk_lockpick_tried.contains(&r));
+                nvf_oblivion::pilot::walk_lockpick_step(
+                    w.walk_lockpick_session,
+                    active_menu.map(u32::from),
+                    live_lock,
+                    expected_door,
+                    modal.box_waiting,
+                    modal.overlay_active,
+                    modal.dialogue_open,
+                    next_is_pick_lock,
+                    already_tried,
+                )
+            }
+            _ => nvf_oblivion::pilot::WalkLockpickAction::None,
+        }
+    } else {
+        nvf_oblivion::pilot::WalkLockpickAction::None
+    };
+    let walk_lockpick_holds_menu = matches!(
+        walk_lockpick_action,
+        nvf_oblivion::pilot::WalkLockpickAction::Acquire { .. }
+            | nvf_oblivion::pilot::WalkLockpickAction::Poll { .. }
+    );
     // A protected prompt belongs to its UI. Never steer, reactivate the
     // obstruction, or renew the walk progress stamp while input is held.
     if let Phase::Walk(w) = &mut p.phase {
         use nvf_oblivion::pilot::WalkMenuAction;
-        match w.menu_hold.poll(oblivion && h.in_menu && !owned_opening_wait, p.now, MENU_SECS) {
+        match w.menu_hold.poll(oblivion && h.in_menu && !owned_opening_wait && !walk_lockpick_holds_menu, p.now, MENU_SECS) {
             WalkMenuAction::Proceed => {}
             action => {
                 h.intent.forward = 0.;
@@ -12524,6 +12584,146 @@ fn drive(
             p.finding("menu_closed", format!("menu {m} was up for {MENU_SECS:.0} s with no step waiting for it: closed"));
         }
         nvf_oblivion::pilot::UnattendedMenuAction::None => {}
+    }
+    match walk_lockpick_action {
+        nvf_oblivion::pilot::WalkLockpickAction::Acquire { door, opened_bits }
+        | nvf_oblivion::pilot::WalkLockpickAction::Poll { door, opened_bits } => {
+            let is_acquire = matches!(
+                walk_lockpick_action,
+                nvf_oblivion::pilot::WalkLockpickAction::Acquire { .. }
+            );
+            h.intent.forward = 0.;
+            h.intent.right = 0.;
+            h.intent.jump = false;
+            if let Phase::Walk(w) = &mut p.phase {
+                w.seen = (p.now, h.feet());
+                if is_acquire {
+                    nvf_oblivion::pilot::walk_lockpick_begin_session(
+                        &mut w.walk_lockpick_session,
+                        &mut w.pending_transit_door,
+                        door,
+                        opened_bits,
+                    );
+                    p.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+                }
+            }
+            if p.now - p.step_from > STEP_SECS {
+                if let Phase::Walk(w) = &mut p.phase {
+                    nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
+                        &mut w.walk_lockpick_session,
+                        &mut w.pending_transit_door,
+                    );
+                    if !w.walk_lockpick_tried.contains(&door) {
+                        w.walk_lockpick_tried.push(door);
+                    }
+                }
+                p.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+                commands.queue(move |world: &mut World| {
+                    if world
+                        .get_resource::<nvf_play::lockpick::LockpickScreen>()
+                        .and_then(|s| s.0.as_ref())
+                        .is_some_and(|s| {
+                            s.reference.0 == door
+                                && s.opened.to_bits() == opened_bits
+                                && s.leaving.is_none()
+                        })
+                    {
+                        world.write_message(nvf_play::lockpick::LockpickInput::Exit);
+                    }
+                });
+                return;
+            }
+            let stamp = (p.chains_done, p.i);
+            commands.queue(move |world: &mut World| {
+                world.resource_scope(|world, mut pilot: Mut<Pilot>| {
+                    if !pilot.accepts(stamp)
+                        || !matches!(
+                            &pilot.phase,
+                            Phase::Walk(w) if w.walk_lockpick_session == Some((door, opened_bits))
+                        )
+                    {
+                        return;
+                    }
+                    let live_lock = world
+                        .get_resource::<nvf_play::lockpick::LockpickScreen>()
+                        .and_then(|s| s.0.as_ref())
+                        .map(|s| (s.reference.0, s.opened.to_bits()));
+                    if !nvf_oblivion::pilot::walk_lockpick_deferred_poll_allowed(
+                        &pilot.menu_progress,
+                        door,
+                        opened_bits,
+                        live_lock,
+                    ) {
+                        pilot.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+                        if let Phase::Walk(w) = &mut pilot.phase {
+                            nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
+                                &mut w.walk_lockpick_session,
+                                &mut w.pending_transit_door,
+                            );
+                        }
+                        return;
+                    }
+                    if let Some(result) = nvf_oblivion::pilot::drive_menu(
+                        world,
+                        &Action::PickLock {
+                            max_attempts: Some(20),
+                        },
+                        &mut pilot.menu_progress,
+                    ) {
+                        pilot.menu_progress = nvf_oblivion::pilot::MenuProgress::Ready;
+                        match result {
+                            Ok(()) => {
+                                if let Phase::Walk(w) = &mut pilot.phase {
+                                    w.walk_lockpick_session = None;
+                                    w.pending_transit_door = None;
+                                    w.door_since = None;
+                                    w.follower = None;
+                                }
+                                info!(
+                                    "pilot: step {}: picked transit door {:08X} via live LockpickMenu",
+                                    pilot.i, door
+                                );
+                            }
+                            Err(e) => {
+                                if let Phase::Walk(w) = &mut pilot.phase {
+                                    nvf_oblivion::pilot::walk_lockpick_cancel_ownership(
+                                        &mut w.walk_lockpick_session,
+                                        &mut w.pending_transit_door,
+                                    );
+                                    if !w.walk_lockpick_tried.contains(&door) {
+                                        w.walk_lockpick_tried.push(door);
+                                    }
+                                }
+                                if e != "LockpickMenu timed out"
+                                    && world
+                                        .get_resource::<nvf_play::lockpick::LockpickScreen>()
+                                        .and_then(|s| s.0.as_ref())
+                                        .is_some_and(|s| {
+                                            s.reference.0 == door
+                                                && s.opened.to_bits() == opened_bits
+                                                && s.leaving.is_none()
+                                        })
+                                {
+                                    world.write_message(nvf_play::lockpick::LockpickInput::Exit);
+                                }
+                                info!(
+                                    "pilot: step {}: live LockpickMenu on transit door {:08X} did not unlock ({e}); resuming lock handling",
+                                    pilot.i, door
+                                );
+                            }
+                        }
+                    }
+                });
+            });
+            return;
+        }
+        nvf_oblivion::pilot::WalkLockpickAction::PausedModal => {
+            h.intent.forward = 0.;
+            h.intent.right = 0.;
+            h.intent.jump = false;
+            return;
+        }
+        nvf_oblivion::pilot::WalkLockpickAction::None => {}
     }
     if oblivion && h.in_menu && modal.in_walk_phase && !owned_opening_wait {
         return;

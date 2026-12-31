@@ -225,6 +225,10 @@ fn route_improves_by(current_len: f32, candidate_len: f32, min_savings: f32) -> 
     current_len.is_finite() && candidate_len.is_finite() && candidate_len + min_savings < current_len
 }
 
+fn is_direct_child_landing(here: Place, child: Option<Place>, landing: Place) -> bool {
+    child.is_some_and(|city| here.space != city.space && landing.space == city.space)
+}
+
 // TES4 does not run Pip-Boy DATA preparation. Read authored XMRK flags
 // as well as discoveries, just like the native map travel validator.
 #[allow(clippy::too_many_arguments)]
@@ -264,17 +268,23 @@ fn candidate_markers(
                 Some(_) if landing.space != Space::World(world) => return None,
                 _ => dest,
             };
-            let jump_dist = if child.is_some() && landing.space != here.space {
-                current_dist
-            } else {
-                distance(here.pos, landing.pos)
-            };
-            if jump_dist <= FT_MIN_AWAY_FROM_HERE || jump_dist <= FT_MIN_JUMP_DIST {
+            let direct_child = is_direct_child_landing(here, child, landing);
+            let remaining = distance(landing.pos, local.pos);
+            if !remaining.is_finite() {
                 return None;
             }
-            let remaining = distance(landing.pos, local.pos);
-            if !route_improves_by(current_dist, remaining, FT_MIN_SAVINGS) {
-                return None;
+            if !direct_child {
+                let jump_dist = if child.is_some() && landing.space != here.space {
+                    current_dist
+                } else {
+                    distance(here.pos, landing.pos)
+                };
+                if jump_dist <= FT_MIN_AWAY_FROM_HERE || jump_dist <= FT_MIN_JUMP_DIST {
+                    return None;
+                }
+                if !route_improves_by(current_dist, remaining, FT_MIN_SAVINGS) {
+                    return None;
+                }
             }
             if best_remaining.is_some_and(|prev| remaining >= prev) {
                 return None;
@@ -317,7 +327,18 @@ fn choose_landing(
     current: f32,
     candidates: Vec<(f32, u32, Place)>,
 ) -> Option<(f32, u32)> {
-    choose_landing_with_game(grid, graph, sim, None, goal, params, child, current, candidates)
+    choose_landing_with_game(
+        grid,
+        graph,
+        sim,
+        None,
+        child.unwrap_or(goal),
+        goal,
+        params,
+        child,
+        current,
+        candidates,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,6 +347,7 @@ fn choose_landing_with_game(
     graph: &fnv_nav::NavGraph,
     sim: &fnv_sim::World<'_>,
     game: Option<&Game<'_>>,
+    here: Place,
     goal: Place,
     params: &fnv_nav::PathParams,
     child: Option<Place>,
@@ -352,6 +374,7 @@ fn choose_landing_with_game(
     }
     viable
         .filter_map(|(_, id, landing)| {
+            let direct_child = is_direct_child_landing(here, child, landing);
             // A discovered landing *inside* the requested exterior can
             // shorten a trip even when the last courtyard has no PGRD link.
             // Score the local approach only. The final gap still needs a
@@ -382,7 +405,11 @@ fn choose_landing_with_game(
             {
                 return None;
             }
-            route_improves_by(current, path.length, FT_MIN_SAVINGS).then_some((path.length, id))
+            if !path.length.is_finite() {
+                return None;
+            }
+            (direct_child || route_improves_by(current, path.length, FT_MIN_SAVINGS))
+                .then_some((path.length, id))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
 }
@@ -463,7 +490,7 @@ fn outdoor_frontier_for_unloaded_interior(
     let (anchor, child) =
         travel_approach(grid, graph, here, original_goal, &approach_params, refs)?;
     let direct = distance(here.pos, anchor.pos);
-    if direct <= FT_MIN_SAVINGS {
+    if child.is_none() && direct <= FT_MIN_SAVINGS {
         return None;
     }
     let walk = (here.space == anchor.space)
@@ -504,6 +531,7 @@ fn outdoor_frontier_for_unloaded_interior(
         graph,
         sim_world,
         Some(game),
+        here,
         child.unwrap_or(anchor),
         route_params,
         child,
@@ -540,7 +568,7 @@ fn select_travel_landing(
     match travel_approach(grid, graph, here, original_goal, route_params, refs) {
         Some((anchor, child)) => {
             let direct = distance(here.pos, anchor.pos);
-            if direct <= FT_MIN_SAVINGS {
+            if child.is_none() && direct <= FT_MIN_SAVINGS {
                 return None;
             }
             // A capped approach cannot supply a length. The straight-line lower
@@ -587,6 +615,7 @@ fn select_travel_landing(
                 graph,
                 sim_world,
                 Some(game),
+                here,
                 original_goal,
                 route_params,
                 child,
@@ -663,6 +692,130 @@ pub fn opening_hours_wait_owns_menu(
         && !box_waiting
         && !overlay_active
         && !dialogue_open
+}
+
+/// Returns `true` only when a live `LockpickMenu` opened during a walk is bound
+/// strictly to `expected_transit_door`, and no unrelated modal, message box,
+/// overlay, dialogue, explicit next `PickLock` step, or prior attempt owns it.
+#[allow(clippy::too_many_arguments)]
+pub fn walk_lockpick_owns_menu(
+    active_menu: Option<u32>,
+    live_lock_ref: Option<u32>,
+    expected_transit_door: Option<u32>,
+    box_waiting: bool,
+    overlay_active: bool,
+    dialogue_open: bool,
+    next_step_is_pick_lock: bool,
+    already_tried: bool,
+) -> bool {
+    let Some(door) = expected_transit_door else {
+        return false;
+    };
+    live_lock_ref == Some(door)
+        && active_menu == Some(u32::from(nvf_play::lockpick::MENU_LOCKPICK))
+        && !box_waiting
+        && !overlay_active
+        && !dialogue_open
+        && !next_step_is_pick_lock
+        && !already_tried
+}
+
+/// Lifecycle decision for driving a transit-door `LockpickMenu` session during a walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WalkLockpickAction {
+    None,
+    Acquire { door: u32, opened_bits: u32 },
+    Poll { door: u32, opened_bits: u32 },
+    PausedModal,
+}
+
+/// Advances the transit-door `LockpickMenu` ownership state machine.
+///
+/// Once acquired, polling continues even after `live_lock` clears (so `drive_menu`
+/// returns its terminal outcome) or switches to a foreign session (so `drive_menu`
+/// reports the session change and resets cleanly). Only blocking modals pause polling.
+#[allow(clippy::too_many_arguments)]
+pub fn walk_lockpick_step(
+    active_session: Option<(u32, u32)>,
+    active_menu: Option<u32>,
+    live_lock: Option<(u32, u32)>,
+    expected_transit_door: Option<u32>,
+    box_waiting: bool,
+    overlay_active: bool,
+    dialogue_open: bool,
+    next_step_is_pick_lock: bool,
+    already_tried: bool,
+) -> WalkLockpickAction {
+    if let Some((door, opened_bits)) = active_session {
+        if box_waiting || overlay_active || dialogue_open {
+            return WalkLockpickAction::PausedModal;
+        }
+        return WalkLockpickAction::Poll { door, opened_bits };
+    }
+    if let Some((door, opened_bits)) = live_lock {
+        if walk_lockpick_owns_menu(
+            active_menu,
+            Some(door),
+            expected_transit_door,
+            box_waiting,
+            overlay_active,
+            dialogue_open,
+            next_step_is_pick_lock,
+            already_tried,
+        ) {
+            return WalkLockpickAction::Acquire { door, opened_bits };
+        }
+    }
+    WalkLockpickAction::None
+}
+
+/// Returns whether a deferred `drive_menu` poll is allowed for the owned transit-door
+/// lockpick session.
+///
+/// Before `drive_menu` latches `MenuProgress::Picking` (both `Ready` and
+/// `WaitingForLock`), require the live lock to still match `(owned_door, owned_opened_bits)`
+/// so a replacement session cannot be picked under the prior door's ownership. Once
+/// `Picking` is latched for `(owned_door, owned_opened_bits)`, keep polling even if
+/// `live_lock` clears or switches so `drive_menu` reports its terminal outcome or
+/// session-changed error cleanly.
+pub fn walk_lockpick_deferred_poll_allowed(
+    progress: &MenuProgress,
+    owned_door: u32,
+    owned_opened_bits: u32,
+    live_lock: Option<(u32, u32)>,
+) -> bool {
+    match progress {
+        MenuProgress::Ready | MenuProgress::WaitingForLock(_) => {
+            live_lock == Some((owned_door, owned_opened_bits))
+        }
+        MenuProgress::Picking {
+            reference, opened, ..
+        } => reference.0 == owned_door && opened.to_bits() == owned_opened_bits,
+        _ => false,
+    }
+}
+
+/// Latches an acquired transit-door lockpick session and consumes `pending_transit_door`
+/// so a subsequent replacement lock session on the same door cannot reacquire without
+/// a fresh transit-door activation.
+pub fn walk_lockpick_begin_session(
+    session: &mut Option<(u32, u32)>,
+    pending_transit_door: &mut Option<u32>,
+    door: u32,
+    opened_bits: u32,
+) {
+    *session = Some((door, opened_bits));
+    *pending_transit_door = None;
+}
+
+/// Clears both the active transit-door lockpick session and any pending transit door
+/// so cancellation cannot immediately reacquire a replacement session.
+pub fn walk_lockpick_cancel_ownership(
+    session: &mut Option<(u32, u32)>,
+    pending_transit_door: &mut Option<u32>,
+) {
+    *session = None;
+    *pending_transit_door = None;
 }
 
 /// Outcome of requesting a recovery action for a same-space planner gap.
@@ -8498,6 +8651,7 @@ mod t141s_tests {
                 &nav,
                 &game.world,
                 Some(&game),
+                here,
                 unreachable_interior_goal,
                 &strict_params,
                 Some(city_street),
@@ -9111,6 +9265,856 @@ mod t141s_tests {
             [92.0, 0.0, 0.0],
             f32::INFINITY,
         ));
+    }
+
+    #[test]
+    fn phase3a_v6_direct_child_city_marker_allows_short_cross_world_jump_and_respects_controls() {
+        use super::{
+            candidate_markers, choose_landing_with_game, filter_player_portals,
+            select_travel_landing,
+        };
+        use crate::test_fixtures::{base, placed};
+        use bevy::prelude::World as BevyWorld;
+        use fnv_nav::{graph::DoorEdge, pathgrid::PathGrids, NavGraph, PathParams};
+        use fnv_sim::{
+            forms::{BaseData, Door, FormStore},
+            refs::{Lock, RefTable},
+            World as SimWorld,
+        };
+        use fnv_world::pathgrid::{PathGrid, PathGridPoint};
+        use nvf_play::pipboy::data::{read::Marker, DataState};
+
+        let parent_world = 60_u32;
+        let child_world = 180_488_u32;
+        let interior = 180_499_u32;
+        let parent_cell = 0x500_u32;
+        let child_cell = 0x501_u32;
+        let gate_door = 0x601_u32;
+        let shop_door = 0x602_u32;
+        let door_base = 0x700_u32;
+        let child_marker_id = 0x801_u32;
+        let parent_marker_id = 0x802_u32;
+
+        let here_parent = Place {
+            space: Space::World(parent_world),
+            pos: [47_073.0, 82_958.0, 298.0],
+        };
+        let parent_gate = Place {
+            space: Space::World(parent_world),
+            pos: [41_751.0, 80_621.0, 1_764.0],
+        };
+        let child_entry = Place {
+            space: Space::World(child_world),
+            pos: [34_824.0, 68_408.0, 1_000.0],
+        };
+        let child_goal = Place {
+            space: Space::World(child_world),
+            pos: [34_924.0, 68_408.0, 1_000.0],
+        };
+        let here_inside = Place {
+            space: Space::World(child_world),
+            pos: [29_924.0, 68_408.0, 1_000.0],
+        };
+        let parent_marker_pos = [42_000.0, 81_000.0, 1_764.0];
+        let interior_goal = Place {
+            space: Space::Interior(interior),
+            pos: [100.0, 0.0, 0.0],
+        };
+        assert!(super::distance(here_parent.pos, parent_gate.pos) < super::FT_MIN_SAVINGS);
+
+        let mut grid = PathGrids::assemble(
+            std::collections::BTreeMap::from([
+                (
+                    child_cell,
+                    PathGrid {
+                        cell: child_cell,
+                        form_id: child_cell + 100,
+                        points: [child_entry.pos, child_goal.pos]
+                            .map(|pos| PathGridPoint {
+                                pos,
+                                connection_count: 1,
+                                enabled: true,
+                                auto_generated: false,
+                            })
+                            .to_vec(),
+                        adjacency: vec![vec![1], vec![0]],
+                        inter_cell: vec![],
+                        ref_links: vec![],
+                    },
+                ),
+                (
+                    interior,
+                    PathGrid {
+                        cell: interior,
+                        form_id: interior + 100,
+                        points: [[100.0, 0.0, 0.0], [200.0, 0.0, 0.0]]
+                            .map(|pos| PathGridPoint {
+                                pos,
+                                connection_count: 1,
+                                enabled: true,
+                                auto_generated: false,
+                            })
+                            .to_vec(),
+                        adjacency: vec![vec![1], vec![0]],
+                        inter_cell: vec![],
+                        ref_links: vec![],
+                    },
+                ),
+            ]),
+            |cell| {
+                if cell == child_cell {
+                    Some(Space::World(child_world))
+                } else if cell == interior {
+                    Some(Space::Interior(interior))
+                } else {
+                    None
+                }
+            },
+        );
+        grid.connect(
+            parent_gate,
+            child_entry,
+            DoorEdge {
+                door: gate_door,
+                to_door: gate_door + 1000,
+                arrival: child_entry.pos,
+                arrival_heading: 0.0,
+                to: 0,
+                door_at: Some(parent_gate.pos),
+            },
+        );
+        grid.connect(
+            child_goal,
+            interior_goal,
+            DoorEdge {
+                door: shop_door,
+                to_door: shop_door + 1000,
+                arrival: interior_goal.pos,
+                arrival_heading: 0.0,
+                to: 0,
+                door_at: Some(child_goal.pos),
+            },
+        );
+        let nav = NavGraph::default();
+
+        let mut hedr = Vec::with_capacity(12);
+        hedr.extend_from_slice(&1.0f32.to_le_bytes());
+        hedr.extend_from_slice(&0u32.to_le_bytes());
+        hedr.extend_from_slice(&0x800u32.to_le_bytes());
+        let mut body = Vec::with_capacity(18);
+        body.extend_from_slice(b"HEDR");
+        body.extend_from_slice(&(hedr.len() as u16).to_le_bytes());
+        body.extend_from_slice(&hedr);
+        let mut tes4_bytes = Vec::with_capacity(20 + body.len());
+        tes4_bytes.extend_from_slice(b"TES4");
+        tes4_bytes.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&0u32.to_le_bytes());
+        tes4_bytes.extend_from_slice(&body);
+        let plugins = [fnv_esm::Plugin::parse(&tes4_bytes, "Synthetic.esm".into()).unwrap()];
+        let lo = fnv_esm::LoadOrder::new(&plugins).unwrap();
+        let schema_dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/oblivion");
+        let schema = fnv_esm::Schema::load_dir(&schema_dir).unwrap();
+        let functions: serde_json::Value =
+            serde_json::from_str(fnv_script::table::FUNCTIONS_JSON).unwrap();
+        let _extender = nvf_play::script::ScriptState::over_plugins(&plugins);
+
+        let build_game = |shop_lock: Option<u8>| {
+            let mut forms = FormStore::default();
+            let mut db = base(
+                door_base,
+                Some("Door"),
+                BaseData::Door(Door {
+                    automatic: false,
+                    minimal_use: false,
+                }),
+            );
+            db.sig = *b"DOOR";
+            forms.sigs.insert(FormId(door_base), *b"DOOR");
+            forms.bases.insert(FormId(door_base), db);
+
+            let mut refs = RefTable::default();
+            refs.world_parents
+                .insert(FormId(child_world), FormId(parent_world));
+            refs.refs
+                .insert(FormId(gate_door), placed(gate_door, door_base, parent_cell));
+            let mut shop = placed(shop_door, door_base, child_cell);
+            shop.lock = shop_lock.map(|level| Lock {
+                level,
+                key: None,
+                leveled: false,
+            });
+            refs.refs.insert(FormId(shop_door), shop);
+            refs.refs.insert(
+                FormId(child_marker_id),
+                placed(child_marker_id, door_base, child_cell),
+            );
+            refs.refs.insert(
+                FormId(parent_marker_id),
+                placed(parent_marker_id, door_base, parent_cell),
+            );
+
+            let game_data = fnv_game::data::GameData::build(
+                &lo,
+                &schema,
+                fnv_script::FunctionTable::builtin().unwrap(),
+                &functions,
+                &refs,
+            );
+            (forms, refs, game_data)
+        };
+        let make_map = |discovered: &[u32]| {
+            let mut bw = BevyWorld::new();
+            bw.init_resource::<DataState>();
+            DataState::restore_discovered(&mut bw, discovered.iter().copied().collect());
+            bw.remove_resource::<DataState>().unwrap()
+        };
+        let child_marker = |flags: u8| Marker {
+            name: "ChildDistrict".into(),
+            form: child_marker_id,
+            world: child_world,
+            pos: child_entry.pos,
+            kind: 0,
+            flags,
+            radius: 0.0,
+            reputation: None,
+        };
+        let parent_marker = Marker {
+            name: "OuterGate".into(),
+            form: parent_marker_id,
+            world: parent_world,
+            pos: parent_marker_pos,
+            kind: 0,
+            flags: 3,
+            radius: 0.0,
+            reputation: None,
+        };
+        let run = |shop_lock: Option<u8>,
+                   here: Place,
+                   world: u32,
+                   goal: Place,
+                   markers: &[Marker],
+                   discovered: &[u32]| {
+            let (forms, refs, game_data) = build_game(shop_lock);
+            let game = fnv_game::Game::new(
+                &game_data,
+                SimWorld::new(&forms, &refs, Default::default()),
+                Default::default(),
+            );
+            let mut params = PathParams {
+                open_locked: true,
+                ..Default::default()
+            };
+            filter_player_portals(&grid, &nav, &game, &game.world, here, goal, &mut params, true);
+            let map = make_map(discovered);
+            select_travel_landing(
+                &grid,
+                &nav,
+                &game,
+                &game.world,
+                &refs,
+                None,
+                &map,
+                markers,
+                world,
+                here,
+                goal,
+                &params,
+                &[],
+                None,
+            )
+        };
+
+        // (a) Discovered child marker with short parent-gate distance is allowed.
+        let picked = run(
+            None,
+            here_parent,
+            parent_world,
+            child_goal,
+            std::slice::from_ref(&child_marker(3)),
+            &[child_marker_id],
+        )
+        .expect("discovered child marker should bypass parent-gate savings heuristic");
+        assert_eq!(picked.1, child_marker_id);
+        assert_eq!(picked.2, parent_gate);
+
+        // (b) Undiscovered child marker (flags = 1, not discovered) is rejected.
+        assert!(run(
+            None,
+            here_parent,
+            parent_world,
+            child_goal,
+            std::slice::from_ref(&child_marker(1)),
+            &[],
+        )
+        .is_none());
+
+        // (c) Parent-world marker saving < 15,000u stays rejected.
+        assert!(run(
+            None,
+            here_parent,
+            parent_world,
+            child_goal,
+            std::slice::from_ref(&parent_marker),
+            &[parent_marker_id],
+        )
+        .is_none());
+
+        // (d) Player already inside the child world 5,000u from goal stays rejected.
+        assert!(run(
+            None,
+            here_inside,
+            child_world,
+            child_goal,
+            std::slice::from_ref(&child_marker(3)),
+            &[child_marker_id],
+        )
+        .is_none());
+        {
+            let (_forms, refs, _game_data) = build_game(None);
+            let map = make_map(&[child_marker_id]);
+            assert!(candidate_markers(
+                std::slice::from_ref(&child_marker(3)),
+                &map,
+                &refs,
+                parent_world,
+                here_inside,
+                parent_gate,
+                Some(child_entry),
+                &[],
+                None,
+                None,
+            )
+            .is_empty());
+        }
+
+        // (e) Discovered child marker whose route to an interior goal passes through
+        //     a locked door is rejected (both key-only via select_travel_landing and
+        //     pickable via choose_landing_with_game).
+        assert!(run(
+            Some(255),
+            here_parent,
+            parent_world,
+            interior_goal,
+            std::slice::from_ref(&child_marker(3)),
+            &[child_marker_id],
+        )
+        .is_none());
+        {
+            let (forms, refs, game_data) = build_game(Some(40));
+            let game = fnv_game::Game::new(
+                &game_data,
+                SimWorld::new(&forms, &refs, Default::default()),
+                Default::default(),
+            );
+            let params = PathParams {
+                open_locked: true,
+                ..Default::default()
+            };
+            assert!(choose_landing_with_game(
+                &grid,
+                &nav,
+                &game.world,
+                Some(&game),
+                here_parent,
+                interior_goal,
+                &params,
+                Some(child_entry),
+                super::distance(here_parent.pos, parent_gate.pos),
+                vec![(0.0, child_marker_id, child_entry)],
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
+    fn phase3a_v6_walk_lockpick_owns_menu_guards_modals_and_next_step() {
+        use super::walk_lockpick_owns_menu;
+
+        let lockpick_code = u32::from(nvf_play::lockpick::MENU_LOCKPICK);
+        assert_eq!(lockpick_code, 1014);
+        let door = 0x1234_u32;
+
+        // Positive case: live lock strictly matches expected transit door, no modals.
+        assert!(walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+
+        // Negative cases: missing expected transit door, mismatched live lock,
+        // missing live lock, wrong menu code, None, box_waiting, overlay_active,
+        // dialogue_open, next_step_is_pick_lock, already_tried.
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            None,
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(0x9999),
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            None,
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code + 1),
+            Some(door),
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            None,
+            Some(door),
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            true,
+            false,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            false,
+            true,
+            false,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            false,
+            false,
+            true,
+            false,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            false,
+            false,
+            false,
+            true,
+            false,
+        ));
+        assert!(!walk_lockpick_owns_menu(
+            Some(lockpick_code),
+            Some(door),
+            Some(door),
+            false,
+            false,
+            false,
+            false,
+            true,
+        ));
+    }
+
+    #[test]
+    fn phase3a_v6_walk_lockpick_step_lifecycle_closes_cleanly_and_supports_second_door() {
+        use super::{walk_lockpick_step, WalkLockpickAction};
+
+        let lockpick_code = u32::from(nvf_play::lockpick::MENU_LOCKPICK);
+        let door1 = 0x1001_u32;
+        let door2 = 0x2002_u32;
+        let foreign = 0x9999_u32;
+        let opened1 = 1.0f32.to_bits();
+        let opened2 = 2.0f32.to_bits();
+        let opened_foreign = 3.0f32.to_bits();
+
+        // Unrelated live container lock (expected_transit_door = None or mismatched) -> None.
+        assert_eq!(
+            walk_lockpick_step(
+                None,
+                Some(lockpick_code),
+                Some((foreign, opened_foreign)),
+                None,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::None,
+        );
+        assert_eq!(
+            walk_lockpick_step(
+                None,
+                Some(lockpick_code),
+                Some((foreign, opened_foreign)),
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::None,
+        );
+
+        // Matching transit door 0x1001 -> Acquire.
+        assert_eq!(
+            walk_lockpick_step(
+                None,
+                Some(lockpick_code),
+                Some((door1, opened1)),
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Acquire {
+                door: door1,
+                opened_bits: opened1,
+            },
+        );
+
+        // While open -> Poll.
+        assert_eq!(
+            walk_lockpick_step(
+                Some((door1, opened1)),
+                Some(lockpick_code),
+                Some((door1, opened1)),
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Poll {
+                door: door1,
+                opened_bits: opened1,
+            },
+        );
+
+        // Interrupted by box_waiting / overlay_active / dialogue_open -> PausedModal.
+        for (box_waiting, overlay_active, dialogue_open) in
+            [(true, false, false), (false, true, false), (false, false, true)]
+        {
+            assert_eq!(
+                walk_lockpick_step(
+                    Some((door1, opened1)),
+                    Some(lockpick_code),
+                    Some((door1, opened1)),
+                    Some(door1),
+                    box_waiting,
+                    overlay_active,
+                    dialogue_open,
+                    false,
+                    false,
+                ),
+                WalkLockpickAction::PausedModal,
+            );
+        }
+
+        // After screen closes (live_lock = None, active_menu = None), keep polling
+        // active_session so drive_menu delivers its terminal outcome for cleanup.
+        assert_eq!(
+            walk_lockpick_step(
+                Some((door1, opened1)),
+                None,
+                None,
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                true,
+            ),
+            WalkLockpickAction::Poll {
+                door: door1,
+                opened_bits: opened1,
+            },
+        );
+
+        // Foreign session change while active -> still Poll active_session so drive_menu
+        // detects the session change and finalizes cleanly.
+        assert_eq!(
+            walk_lockpick_step(
+                Some((door1, opened1)),
+                Some(lockpick_code),
+                Some((foreign, opened_foreign)),
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Poll {
+                door: door1,
+                opened_bits: opened1,
+            },
+        );
+
+        // After cleanup clears active_session = None, door1 with already_tried = true -> None,
+        // while a second transit door 0x2002 in the same Walk -> Acquire.
+        assert_eq!(
+            walk_lockpick_step(
+                None,
+                Some(lockpick_code),
+                Some((door1, opened1)),
+                Some(door1),
+                false,
+                false,
+                false,
+                false,
+                true,
+            ),
+            WalkLockpickAction::None,
+        );
+        assert_eq!(
+            walk_lockpick_step(
+                None,
+                Some(lockpick_code),
+                Some((door2, opened2)),
+                Some(door2),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Acquire {
+                door: door2,
+                opened_bits: opened2,
+            },
+        );
+    }
+
+    #[test]
+    fn phase3a_v6_walk_lockpick_deferred_poll_rejects_replacement_during_waiting_for_lock() {
+        use super::{walk_lockpick_deferred_poll_allowed, MenuProgress};
+
+        let door = 0x1001_u32;
+        let foreign = 0x9999_u32;
+        let b1 = 1.0_f32.to_bits();
+        let b2 = 2.0_f32.to_bits();
+
+        // Ready: only exact matching (door, opened_bits) is allowed.
+        assert!(walk_lockpick_deferred_poll_allowed(
+            &MenuProgress::Ready,
+            door,
+            b1,
+            Some((door, b1)),
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &MenuProgress::Ready,
+            door,
+            b1,
+            None,
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &MenuProgress::Ready,
+            door,
+            b1,
+            Some((foreign, b1)),
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &MenuProgress::Ready,
+            door,
+            b1,
+            Some((door, b2)),
+        ));
+
+        // WaitingForLock: reject foreign replacement, new opened_bits, or cleared lock.
+        let waiting = MenuProgress::WaitingForLock(1.0);
+        assert!(walk_lockpick_deferred_poll_allowed(
+            &waiting,
+            door,
+            b1,
+            Some((door, b1)),
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &waiting,
+            door,
+            b1,
+            Some((foreign, b1)),
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &waiting,
+            door,
+            b1,
+            Some((door, b2)),
+        ));
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &waiting, door, b1, None,
+        ));
+
+        // Picking matching owned session: keep polling on closure (None) and foreign swap
+        // so drive_menu delivers its terminal outcome or session-changed error.
+        let picking_owned = MenuProgress::Picking {
+            reference: FormId(door),
+            opened: 1.0,
+            started: 1.0,
+            pushes: 0,
+            snapped: false,
+            outcome: None,
+        };
+        assert!(walk_lockpick_deferred_poll_allowed(
+            &picking_owned,
+            door,
+            b1,
+            None,
+        ));
+        assert!(walk_lockpick_deferred_poll_allowed(
+            &picking_owned,
+            door,
+            b1,
+            Some((foreign, b2)),
+        ));
+
+        // Mismatched Picking session is rejected.
+        let picking_foreign = MenuProgress::Picking {
+            reference: FormId(foreign),
+            opened: 1.0,
+            started: 1.0,
+            pushes: 0,
+            snapped: false,
+            outcome: None,
+        };
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &picking_foreign,
+            door,
+            b1,
+            Some((door, b1)),
+        ));
+    }
+
+    #[test]
+    fn phase3a_v6_walk_lockpick_cancellation_blocks_same_door_replacement_reacquisition() {
+        use super::{
+            walk_lockpick_begin_session, walk_lockpick_cancel_ownership,
+            walk_lockpick_deferred_poll_allowed, walk_lockpick_step, MenuProgress,
+            WalkLockpickAction,
+        };
+
+        let lockpick_code = u32::from(nvf_play::lockpick::MENU_LOCKPICK);
+        let door_d = 0x1001_u32;
+        let bits_a = 1.0_f32.to_bits();
+        let bits_b = 2.0_f32.to_bits();
+        assert_ne!(bits_a, bits_b);
+
+        let mut session: Option<(u32, u32)> = None;
+        let mut pending_transit_door: Option<u32> = Some(door_d);
+
+        // Frame 1: acquire initial session (door_d, bits_a); begin_session consumes pending door.
+        assert_eq!(
+            walk_lockpick_step(
+                session,
+                Some(lockpick_code),
+                Some((door_d, bits_a)),
+                pending_transit_door,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Acquire {
+                door: door_d,
+                opened_bits: bits_a,
+            },
+        );
+        walk_lockpick_begin_session(&mut session, &mut pending_transit_door, door_d, bits_a);
+        assert_eq!(session, Some((door_d, bits_a)));
+        assert_eq!(pending_transit_door, None);
+
+        // Frame 2: WaitingForLock sees replacement (door_d, bits_b) -> deferred poll refused, cancel.
+        assert!(!walk_lockpick_deferred_poll_allowed(
+            &MenuProgress::WaitingForLock(1.0),
+            door_d,
+            bits_a,
+            Some((door_d, bits_b)),
+        ));
+        walk_lockpick_cancel_ownership(&mut session, &mut pending_transit_door);
+        assert_eq!(session, None);
+        assert_eq!(pending_transit_door, None);
+
+        // Frame 3: same door replacement (door_d, bits_b) still open with already_tried = false
+        // MUST NOT reacquire because pending_transit_door was cleared.
+        assert_eq!(
+            walk_lockpick_step(
+                session,
+                Some(lockpick_code),
+                Some((door_d, bits_b)),
+                pending_transit_door,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::None,
+        );
+
+        // Frame 4: only after a fresh transit-door activation sets pending_transit_door again
+        // can (door_d, bits_b) be acquired.
+        pending_transit_door = Some(door_d);
+        assert_eq!(
+            walk_lockpick_step(
+                session,
+                Some(lockpick_code),
+                Some((door_d, bits_b)),
+                pending_transit_door,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            WalkLockpickAction::Acquire {
+                door: door_d,
+                opened_bits: bits_b,
+            },
+        );
     }
 }
 
