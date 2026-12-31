@@ -2365,12 +2365,21 @@ fn melee_contact_visible(
             return false;
         }
     }
+    let origin_v = Vec3::from(origin);
     let check_point = match (target_point, volume) {
+        (Some(pt), Some(v)) if Vec3::from(pt).distance_squared(origin_v) <= 1e-8 => Vec3::from(v.center()),
         (Some(pt), _) => Vec3::from(pt),
-        (None, Some(v)) => closest_point_on_hit_volume(Vec3::from(origin), v),
+        (None, Some(v)) => {
+            let cp = closest_point_on_hit_volume(origin_v, v);
+            if cp.distance_squared(origin_v) <= 1e-8 {
+                Vec3::from(v.center())
+            } else {
+                cp
+            }
+        }
         (None, None) => return true,
     };
-    let delta = check_point - Vec3::from(origin);
+    let delta = check_point - origin_v;
     let dist = delta.length();
     if dist <= 1e-4 {
         return true;
