@@ -1137,7 +1137,7 @@ pub(crate) fn read_qust_stage_cnam(
             cur_stage = Some(i32::from(i16::from_le_bytes([sub.data[0], sub.data[1]])));
         } else if &sub.sig == b"QSDT" {
             flush(&mut by_stage, cur_stage, &mut item_cnam, &mut item_has_ctda);
-        } else if &sub.sig == b"CTDA" {
+        } else if &sub.sig == b"CTDA" || &sub.sig == b"CTDT" {
             item_has_ctda = true;
         } else if &sub.sig == b"CNAM" {
             if item_cnam.is_some() {
@@ -3644,7 +3644,8 @@ mod w16_desktop_tests {
             fnv_esm::Plugin::parse(&bytes, name.into()).expect("synthetic QUST plugin")
         };
 
-        // (a) Stage 20 has two mutually exclusive CTDA-gated branches; stage 30 is unconditional.
+        // (a) Stage 20 has two mutually exclusive CTDA-gated branches; stage 25 is CTDT-only;
+        // stage 26 has mixed CTDA + CTDT branches; stage 30 is unconditional.
         let base_subs = vec![
             Subrecord { sig: *b"INDX", data: 20i16.to_le_bytes().to_vec(), extended: false },
             Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
@@ -3653,14 +3654,27 @@ mod w16_desktop_tests {
             Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
             Subrecord { sig: *b"CNAM", data: b"Branch B text.\0".to_vec(), extended: false },
             Subrecord { sig: *b"CTDA", data: vec![0; 24], extended: false },
+            Subrecord { sig: *b"INDX", data: 25i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CTDT", data: vec![0; 20], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"CTDT-only branch.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"INDX", data: 26i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CTDA", data: vec![0; 24], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Mixed CTDA branch.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Mixed CTDT branch.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"CTDT", data: vec![0; 20], extended: false },
             Subrecord { sig: *b"INDX", data: 30i16.to_le_bytes().to_vec(), extended: false },
             Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
             Subrecord { sig: *b"CNAM", data: b"Unconditional stage 30.\0".to_vec(), extended: false },
         ];
         let base_only = [build_plugin("Base.esm", &[], 0x0000_7010, base_subs.clone())];
         let lo_base = fnv_esm::LoadOrder::new(&base_only).expect("base lo");
-        // Conditional-only stage 20 must NEVER leak an unverified branch.
+        // Conditional-only stages (CTDA, CTDT-only, mixed CTDA+CTDT) must NEVER leak.
         assert!(read_qust_stage_cnam(&lo_base, 0x0000_7010, &[20]).is_empty());
+        assert!(read_qust_stage_cnam(&lo_base, 0x0000_7010, &[25]).is_empty());
+        assert!(read_qust_stage_cnam(&lo_base, 0x0000_7010, &[26]).is_empty());
         // Unconditional stage 30 resolves cleanly.
         assert_eq!(
             read_qust_stage_cnam(&lo_base, 0x0000_7010, &[30]),
@@ -3674,11 +3688,26 @@ mod w16_desktop_tests {
             Subrecord { sig: *b"CNAM", data: b"\0".to_vec(), extended: false },
         ];
         let stacked = [
-            build_plugin("Base.esm", &[], 0x0000_7010, base_subs),
+            build_plugin("Base.esm", &[], 0x0000_7010, base_subs.clone()),
             build_plugin("Suppress.esp", &["Base.esm"], 0x0000_7010, suppress_subs),
         ];
         let lo_stacked = fnv_esm::LoadOrder::new(&stacked).expect("stacked lo");
         assert!(read_qust_stage_cnam(&lo_stacked, 0x0000_7010, &[30]).is_empty());
+
+        // (c) Winning override replacing unconditional stage 30 with a conditional CTDT entry
+        // must leave the unconditional fallback empty.
+        let ctdt_override_subs = vec![
+            Subrecord { sig: *b"INDX", data: 30i16.to_le_bytes().to_vec(), extended: false },
+            Subrecord { sig: *b"QSDT", data: vec![0], extended: false },
+            Subrecord { sig: *b"CNAM", data: b"Conditionally gated override.\0".to_vec(), extended: false },
+            Subrecord { sig: *b"CTDT", data: vec![0; 20], extended: false },
+        ];
+        let stacked_ctdt = [
+            build_plugin("Base.esm", &[], 0x0000_7010, base_subs),
+            build_plugin("CondOverride.esp", &["Base.esm"], 0x0000_7010, ctdt_override_subs),
+        ];
+        let lo_ctdt = fnv_esm::LoadOrder::new(&stacked_ctdt).expect("stacked ctdt lo");
+        assert!(read_qust_stage_cnam(&lo_ctdt, 0x0000_7010, &[30]).is_empty());
     }
 }
 

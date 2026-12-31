@@ -1220,81 +1220,44 @@ fn sync_oblivion_cell_leveled_spawns(
         leveled.respawn_tracker.mark_visited(cell_fid, game_hours);
     }
 
+    if leveled.cell_spawns.contains_key(&cell_id) {
+        return;
+    }
     let player_level = script
         .as_deref()
         .and_then(|s| s.rt.as_ref())
         .and_then(|rt| rt.game.player.oblivion.as_ref())
         .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
 
-    let exterior_center = if loc.interior.is_none() {
-        player.as_deref().map(|p| fnv_world::cell_of(p.feet[0], p.feet[1]))
-    } else {
-        None
-    };
-
+    let mut resolved_spawns = Vec::new();
     if let (Some(wd), Some(s)) = (world_data.as_deref(), sim.as_deref()) {
-        let ws = wd.index.worldspaces.get(&loc.world);
-        let unresolved_cells = unresolved_leveled_spawn_cells(
-            cell_id,
-            exterior_center,
-            |gx, gy| ws.and_then(|w| w.grid.get(&(gx, gy)).copied()),
-            |cid| leveled.cell_spawns.contains_key(&cid),
+        if let Some(cell) = wd.index.cells.get(&cell_id) {
+            for &ref_id in &cell.refs {
+                let Some(placed) = s.refs.get(FormId(ref_id)) else {
+                    continue;
+                };
+                let base_fid = placed.base;
+                if let Some(def) = leveled.lists.get(&base_fid) {
+                    let seed = u64::from(ref_id) ^ (u64::from(cell_id) << 32);
+                    let picks = resolve_leveled_list(def, player_level, seed);
+                    if !picks.is_empty() {
+                        resolved_spawns.push(ResolvedLeveledSpawn {
+                            list_form_id: base_fid,
+                            kind: def.kind,
+                            resolved: picks,
+                        });
+                    }
+                }
+            }
+        }
+    }
+    if !resolved_spawns.is_empty() {
+        crate::__nvf_fast_log_info!(
+            "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cell_id:08X} at L{player_level}",
+            resolved_spawns.len()
         );
-        for cid in unresolved_cells {
-            let mut resolved_spawns = Vec::new();
-            if let Some(cell) = wd.index.cells.get(&cid) {
-                for &ref_id in &cell.refs {
-                    let Some(placed) = s.refs.get(FormId(ref_id)) else {
-                        continue;
-                    };
-                    let base_fid = placed.base;
-                    if let Some(def) = leveled.lists.get(&base_fid) {
-                        let seed = u64::from(ref_id) ^ (u64::from(cid) << 32);
-                        let picks = resolve_leveled_list(def, player_level, seed);
-                        if !picks.is_empty() {
-                            resolved_spawns.push(ResolvedLeveledSpawn {
-                                list_form_id: base_fid,
-                                kind: def.kind,
-                                resolved: picks,
-                            });
-                        }
-                    }
-                }
-            }
-            if !resolved_spawns.is_empty() {
-                crate::__nvf_fast_log_info!(
-                    "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cid:08X} at L{player_level}",
-                    resolved_spawns.len()
-                );
-            }
-            leveled.cell_spawns.insert(cid, resolved_spawns);
-        }
     }
-}
-
-/// Collects deduplicated candidate cells for leveled spawn resolution (`center_id` plus its
-/// 3×3 exterior neighborhood when `exterior_center` is `Some`), filtering out cells already
-/// present in the spawn cache so `A -> B -> C` transitions always resolve newly adjacent
-/// outer-strip cells without re-resolving cached ones.
-fn unresolved_leveled_spawn_cells(
-    center_id: u32,
-    exterior_center: Option<(i32, i32)>,
-    lookup_grid: impl Fn(i32, i32) -> Option<u32>,
-    is_cached: impl Fn(u32) -> bool,
-) -> Vec<u32> {
-    let mut candidate_cells = vec![center_id];
-    if let Some((gx, gy)) = exterior_center {
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                if let Some(adj_id) = lookup_grid(gx + dx, gy + dy) {
-                    if !candidate_cells.contains(&adj_id) {
-                        candidate_cells.push(adj_id);
-                    }
-                }
-            }
-        }
-    }
-    candidate_cells.into_iter().filter(|&cid| !is_cached(cid)).collect()
+    leveled.cell_spawns.insert(cell_id, resolved_spawns);
 }
 
 /// Live 21-skill XP mutations onto `game.player.oblivion`, GAP-19 vitals (zero passive HP
@@ -2453,57 +2416,5 @@ mod horse_mount_sync_tests {
         app.world_mut().resource_mut::<OblivionTorchState>().current_intensity = 0.0;
         app.update();
         assert_eq!(q.iter(app.world()).count(), 0, "extinguished torch must despawn OblivionTorchLight");
-    }
-
-    #[test]
-    fn exterior_leveled_neighborhood_expands_on_a_b_c_skips_cached_on_return_and_reresolves_on_clear() {
-        use std::collections::{BTreeMap, BTreeSet};
-
-        // Synthetic 5x3 exterior grid: x in -1..=3, y in -1..=1.
-        let mut grid = BTreeMap::new();
-        let mut next_id = 0x00FE_2000u32;
-        for y in -1..=1 {
-            for x in -1..=3 {
-                grid.insert((x, y), next_id);
-                next_id += 1;
-            }
-        }
-        let lookup = |x: i32, y: i32| grid.get(&(x, y)).copied();
-        let mut cache: BTreeSet<u32> = BTreeSet::new();
-
-        // Enter A = (0, 0): resolves full 3x3 around (0, 0) = 9 unique cells (includes B = (1, 0)).
-        let a_id = grid[&(0, 0)];
-        let batch_a = unresolved_leveled_spawn_cells(a_id, Some((0, 0)), lookup, |c| cache.contains(&c));
-        assert_eq!(batch_a.len(), 9);
-        assert_eq!(batch_a.iter().copied().collect::<BTreeSet<_>>().len(), 9);
-        cache.extend(batch_a);
-        assert!(cache.contains(&grid[&(1, 0)]), "entering A caches adjacent B");
-
-        // Transition A -> B = (1, 0): B is already cached, yet B's new eastern strip x=2 (3 cells) MUST resolve.
-        let b_id = grid[&(1, 0)];
-        let batch_b = unresolved_leveled_spawn_cells(b_id, Some((1, 0)), lookup, |c| cache.contains(&c));
-        assert_eq!(batch_b.len(), 3, "B must resolve its 3 newly adjacent x=2 outer-strip cells");
-        for y in -1..=1 {
-            assert!(batch_b.contains(&grid[&(2, y)]));
-        }
-        cache.extend(batch_b);
-
-        // Transition B -> C = (2, 0): C's new eastern strip x=3 (3 cells) resolves with zero duplicates.
-        let c_id = grid[&(2, 0)];
-        let batch_c = unresolved_leveled_spawn_cells(c_id, Some((2, 0)), lookup, |c| cache.contains(&c));
-        assert_eq!(batch_c.len(), 3, "C must resolve its 3 newly adjacent x=3 outer-strip cells");
-        for y in -1..=1 {
-            assert!(batch_c.contains(&grid[&(3, y)]));
-        }
-        cache.extend(batch_c);
-
-        // Return traversal C -> B -> A skips all already-cached cells cleanly.
-        assert!(unresolved_leveled_spawn_cells(b_id, Some((1, 0)), lookup, |c| cache.contains(&c)).is_empty());
-        assert!(unresolved_leveled_spawn_cells(a_id, Some((0, 0)), lookup, |c| cache.contains(&c)).is_empty());
-
-        // Respawn / cache-clear on B re-resolves B cleanly.
-        cache.remove(&b_id);
-        let batch_respawn = unresolved_leveled_spawn_cells(b_id, Some((1, 0)), lookup, |c| cache.contains(&c));
-        assert_eq!(batch_respawn, vec![b_id]);
     }
 }
