@@ -2834,18 +2834,12 @@ fn step_oblivion_player_combat(
     let was_blocking = state.blocking;
     state.blocking = control.aiming && state.bow_draw_secs.is_none();
     if state.blocking && !was_blocking {
-        let mut clip_path = combat_anim_path(perspective, kind, CombatAnimSlot::BlockIdle, control.sneak);
-        // Match W14.3 player_body.rs: remap weapon-only 1H block idle to real shield blockidle.kf
-        // whenever a shield is actively equipped for combat.
-        if state.shield_is_active_for_combat()
-            && (clip_path.ends_with("\\onehandblockidle.kf")
-                || clip_path.ends_with("\\sneakonehandblockidle.kf"))
-        {
-            clip_path = match perspective {
-                AnimPerspective::FirstPerson => r"meshes\characters\_1stperson\blockidle.kf",
-                AnimPerspective::ThirdPerson => r"meshes\characters\_male\blockidle.kf",
-            };
-        }
+        let clip_path = resolve_block_idle_clip_path(
+            perspective,
+            kind,
+            control.sneak,
+            state.shield_is_active_for_combat(),
+        );
         state.active_anim_clip = Some(clip_path);
         anims.write(OblivionAnimRequest { weapon_kind: Some(kind), perspective, clip_path, looping: true });
     }
@@ -4337,5 +4331,84 @@ pub(crate) mod tests {
         // Out of reach must miss.
         let far_hit = detect_melee_target(eye, look.into(), 40.0, Some(&mut phys), None, None, None);
         assert_eq!(far_hit, None);
+    }
+}
+
+/// Resolves the block-idle `.kf` clip path for active blocking.
+///
+/// In `FirstPerson`, holding a 1H melee weapon (`Blade1H` / `Blunt1H`) paired with a shield
+/// preserves `onehandblockidle.kf` (or `sneakonehandblockidle.kf`) so the right-hand weapon
+/// stays visibly framed alongside the raised left-hand shield instead of dropping out of view
+/// under unarmed `blockidle.kf`. `ThirdPerson` and non-1H/unarmed blocking continue to use
+/// `blockidle.kf` when a shield is active.
+pub fn resolve_block_idle_clip_path(
+    perspective: AnimPerspective,
+    kind: OblivionWeaponKind,
+    sneak: bool,
+    shield_active: bool,
+) -> &'static str {
+    let clip_path = combat_anim_path(perspective, kind, CombatAnimSlot::BlockIdle, sneak);
+    if shield_active
+        && (clip_path.ends_with("\\onehandblockidle.kf")
+            || clip_path.ends_with("\\sneakonehandblockidle.kf"))
+    {
+        let keep_1p_onehand = perspective == AnimPerspective::FirstPerson
+            && matches!(kind, OblivionWeaponKind::Blade1H | OblivionWeaponKind::Blunt1H);
+        if !keep_1p_onehand {
+            return match perspective {
+                AnimPerspective::FirstPerson => r"meshes\characters\_1stperson\blockidle.kf",
+                AnimPerspective::ThirdPerson => r"meshes\characters\_male\blockidle.kf",
+            };
+        }
+    }
+    clip_path
+}
+
+#[cfg(test)]
+mod w5_block_idle_tests {
+    use super::*;
+
+    #[test]
+    fn first_person_1h_with_shield_preserves_onehand_block_idle() {
+        assert_eq!(
+            resolve_block_idle_clip_path(
+                AnimPerspective::FirstPerson,
+                OblivionWeaponKind::Blade1H,
+                false,
+                true,
+            ),
+            r"meshes\characters\_1stperson\onehandblockidle.kf"
+        );
+        assert_eq!(
+            resolve_block_idle_clip_path(
+                AnimPerspective::FirstPerson,
+                OblivionWeaponKind::Blunt1H,
+                true,
+                true,
+            ),
+            r"meshes\characters\_1stperson\sneakonehandblockidle.kf"
+        );
+    }
+
+    #[test]
+    fn third_person_and_unarmed_shield_block_keep_blockidle() {
+        assert_eq!(
+            resolve_block_idle_clip_path(
+                AnimPerspective::ThirdPerson,
+                OblivionWeaponKind::Blade1H,
+                false,
+                true,
+            ),
+            r"meshes\characters\_male\blockidle.kf"
+        );
+        assert_eq!(
+            resolve_block_idle_clip_path(
+                AnimPerspective::FirstPerson,
+                OblivionWeaponKind::HandToHand,
+                false,
+                true,
+            ),
+            r"meshes\characters\_1stperson\handtohandblockidle.kf"
+        );
     }
 }

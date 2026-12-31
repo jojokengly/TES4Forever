@@ -51,11 +51,12 @@ pub fn oblivion_1p_shield_transform(rest: Transform, blocking: bool) -> Transfor
     if !blocking {
         return rest;
     }
-    // Angle the shield face slightly more forward/inward across the left guard plane
-    // while keeping the right-hand 1H weapon and center crosshair unobstructed (`142-ref_33`).
-    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.08, 0.24, 0.14);
+    // Angle the shield face slightly forward/inward across the left ~30-35% guard plane
+    // alongside `onehandblockidle.kf`, keeping the center crosshair and right-hand 1H
+    // weapon unobstructed.
+    let guard_rot = Quat::from_euler(EulerRot::XYZ, -0.06, 0.20, 0.10);
     Transform {
-        translation: rest.translation + Vec3::new(3.0, -0.8, 1.4),
+        translation: rest.translation + Vec3::new(2.2, -1.0, 1.1),
         rotation: rest.rotation * guard_rot,
         scale: rest.scale,
     }
@@ -603,6 +604,17 @@ mod tests {
         );
         assert_eq!(mesh_vertex_count_if_readable(&readable), Some(3));
         assert!(mesh_can_mutate_vertices(&readable));
+    }
+
+    #[test]
+    fn oblivion_1p_shield_transform_keeps_rest_and_raises_cleanly_when_blocking() {
+        let rest = oblivion_1p_shield_rest_transform(Transform::IDENTITY);
+        assert_eq!(oblivion_1p_shield_transform(rest, false), rest);
+        let raised = oblivion_1p_shield_transform(rest, true);
+        assert!(raised.translation.x > rest.translation.x);
+        assert!(raised.translation.y < rest.translation.y);
+        assert!(raised.translation.z > rest.translation.z);
+        assert_eq!(raised.scale, rest.scale);
     }
 }
 

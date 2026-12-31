@@ -219,6 +219,85 @@ fn actor_equipped_weapon(sim: &SimState, id: FormId) -> Option<FormId> {
     })
 }
 
+/// Returns `true` when an Oblivion guard must prioritize bounty arrest over lethal melee
+/// against the player: the actor is a guard, the player carries a non-zero bounty, and the
+/// player has NOT resisted arrest (or attacked the guard).
+pub(crate) const fn should_suppress_guard_lethal_melee(
+    is_guard: bool,
+    player_bounty: i32,
+    resisted_arrest: bool,
+) -> bool {
+    is_guard && player_bounty > 0 && !resisted_arrest
+}
+
+/// Clears lethal player-combat targeting from any non-resisting guard while the player
+/// carries a bounty, ensuring `GuardArrest` runs before any lethal melee swing.
+pub(crate) fn suppress_non_resisting_guard_combat(state: &mut OblivionAiSystemState) {
+    if state.player_bounty <= 0 {
+        return;
+    }
+    let suppressed: Vec<FormId> = state
+        .npcs
+        .iter()
+        .filter(|(&id, npc)| {
+            should_suppress_guard_lethal_melee(
+                npc.is_guard,
+                state.player_bounty,
+                state.resisting_guards.contains(&id),
+            )
+        })
+        .map(|(&id, _)| id)
+        .collect();
+    for id in suppressed {
+        state.awareness_player_combat.remove(&id);
+        if let Some(npc) = state.npcs.get_mut(&id) {
+            npc.combat_target_player = false;
+            npc.attack_windup_active = false;
+            npc.attack_windup_remaining = 0.0;
+            npc.burst_swings_left = 0;
+        }
+    }
+}
+
+/// Tracks integer game-hour transitions (`0..=23`) so scheduled AI packages (such as
+/// `Sleep` packages starting at `00:00`/`01:00`) are re-evaluated immediately when the
+/// clock crosses an hour boundary or jumps via Wait/console.
+pub(crate) fn should_reevaluate_packages_for_hour(
+    last_eval_hour: &mut Option<i32>,
+    current_hour: f64,
+) -> bool {
+    if !current_hour.is_finite() {
+        return false;
+    }
+    let hour = current_hour.rem_euclid(24.0).floor() as i32;
+    if *last_eval_hour != Some(hour) {
+        *last_eval_hour = Some(hour);
+        true
+    } else {
+        false
+    }
+}
+
+/// Equips the highest-value weapon present in a humanoid actor's inventory when entering
+/// combat unarmed (generic fallback after bound-gear conjuration).
+fn equip_best_inventory_weapon_for_combat(sim: &mut SimState, actor: FormId) -> Option<FormId> {
+    if actor_equipped_weapon(sim, actor).is_some() {
+        return None;
+    }
+    let best = sim.world.peek(actor).and_then(|st| {
+        let inv = st.inventory.as_ref()?;
+        inv.iter()
+            .filter(|&(_, count)| count > 0)
+            .filter_map(|(item, _)| {
+                let info = sim.forms.item(item)?;
+                (info.kind == fnv_sim::forms::ItemKind::Weapon).then_some((item, info.value))
+            })
+            .max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(item, _)| item)
+    })?;
+    sim.world.equip(actor, best).ok().map(|_| best)
+}
+
 /// Finds a sensible entrance coordinate for a guard summoned to an interior crime scene:
 /// prefers an exterior-exit load door (`XTEL`) inside `interior_cell`, falling back to a
 /// nearby enabled PGRD node ~280 units away from the player.
@@ -295,6 +374,7 @@ fn tick_oblivion_ai(
         Option<u64>,
         Option<(u64, u64)>,
         BTreeMap<FormId, (Option<FormId>, [f32; 3], f32, f32)>,
+        Option<i32>,
     )>,
 ) {
     let (
@@ -303,6 +383,7 @@ fn tick_oblivion_ai(
         ref mut last_session_epoch,
         ref mut lock_stamp,
         ref mut stall_trace,
+        ref mut last_package_eval_hour,
     ) = *locals;
     let (play_state, paused) = play_gate;
     let (world_data, streamer, sky, player, player_controls, location, magic_rt, gmsts, mut nav_state, combat) = world_ctx;
@@ -434,13 +515,21 @@ fn tick_oblivion_ai(
             let mut victim_cell = state.player_cell_id;
             let mut victim_space = state.player_space;
             let mut victim_pos = state.player_pos;
+            let mut victim_was_guard = false;
             if let Some(victim) = state.npcs.get_mut(&victim_id) {
                 victim.provoked = true;
                 victim.combat_target_player = true;
+                victim_was_guard = victim.is_guard;
                 victim_cell = victim.cell_id;
                 victim_space = victim.space;
                 victim_pos = victim.pos;
                 ally_factions = victim.factions.iter().map(|&(f, _)| f).collect();
+            }
+            if victim_was_guard {
+                state.resisting_guards.insert(victim_id);
+                if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                    rt.game.oblivion_scripts.hostile_guards.insert(victim_id);
+                }
             }
             if !ally_factions.is_empty() {
                 let candidate_ids: Vec<(FormId, [f32; 3])> = state
@@ -460,8 +549,16 @@ fn tick_oblivion_ai(
                 // behind solid dungeon walls or closed doors do not omni-aggro (`B127`).
                 for (ally_id, ally_pos) in candidate_ids {
                     if ally_has_clear_assist_los(phys.as_deref_mut(), victim_pos, ally_pos) {
+                        let mut ally_is_guard = false;
                         if let Some(ally) = state.npcs.get_mut(&ally_id) {
                             ally.provoked = true;
+                            ally_is_guard = ally.is_guard;
+                        }
+                        if victim_was_guard && ally_is_guard {
+                            state.resisting_guards.insert(ally_id);
+                            if let Some(rt) = script.as_deref_mut().and_then(|s| s.rt.as_mut()) {
+                                rt.game.oblivion_scripts.hostile_guards.insert(ally_id);
+                            }
                         }
                     }
                 }
@@ -778,6 +875,25 @@ fn tick_oblivion_ai(
                 }
             }
             sync_actor_packages(&mut rt.game, &mut state);
+            suppress_non_resisting_guard_combat(&mut state);
+            // Re-evaluate scheduled AI packages across integer hour boundaries (e.g.
+            // 18:00 -> 01:00 Sleep packages) so clock ticks and GameHour jumps take effect.
+            if should_reevaluate_packages_for_hour(last_package_eval_hour, state.clock.hour) {
+                let eval_ids: Vec<FormId> = state
+                    .npcs
+                    .keys()
+                    .copied()
+                    .filter(|&id| {
+                        rt.game.present(id)
+                            && !rt.game.ai_off(id)
+                            && !rt.game.is_dead(id)
+                            && !rt.game.awareness.state(id).in_combat()
+                    })
+                    .collect();
+                for id in eval_ids {
+                    rt.game.evaluate_package(id);
+                }
+            }
             if let Some(nav) = nav_state.as_deref_mut() {
                 if let (Some(grid), Some(graph)) = (nav.pathgrids.as_ref(), std::sync::Arc::get_mut(&mut nav.graph)) {
                     nvf_oblivion::resident_schedule::sync_portal_locks(&rt.game, grid, graph, rt.session_epoch(), lock_stamp);
@@ -1443,7 +1559,16 @@ fn tick_oblivion_ai(
     }
     // Emit attack wind-up animations at swing onset, then deliver combat strikes only
     // when the wind-up completes so NPCs never instant-strike.
+    // Suppress lethal swings from any guard prioritizing bounty arrest over combat.
     for windup in consumed.melee_windups {
+        let is_guard = state.npcs.get(&windup.attacker).is_some_and(|n| n.is_guard);
+        if should_suppress_guard_lethal_melee(
+            is_guard,
+            state.player_bounty,
+            state.resisting_guards.contains(&windup.attacker),
+        ) {
+            continue;
+        }
         let weapon = if windup.is_creature {
             None
         } else {
@@ -1460,6 +1585,14 @@ fn tick_oblivion_ai(
         });
     }
     for atk in consumed.melee_attacks {
+        let is_guard = state.npcs.get(&atk.attacker).is_some_and(|n| n.is_guard);
+        if should_suppress_guard_lethal_melee(
+            is_guard,
+            state.player_bounty,
+            state.resisting_guards.contains(&atk.attacker),
+        ) {
+            continue;
+        }
         let weapon = if atk.is_creature {
             None
         } else {
@@ -1638,6 +1771,7 @@ fn tick_oblivion_ai(
                     // negative faction disposition (sleeper agents must keep civilian attire
                     // until they actually enter combat).
                     let in_combat = npc.combat_target_player
+                        || state.combatants.contains(&fid)
                         || rt_mut.game.awareness.state(fid).in_combat();
                     if !in_combat {
                         return None;
@@ -1667,6 +1801,29 @@ fn tick_oblivion_ai(
                     state.has_armed_bound_gear = true;
                     crate::__nvf_fast_log_info!("oblivion_ai: conjured and equipped {count} bound combat item(s) for 0x{:08X}", fid.0);
                 }
+            }
+        }
+        // Generic combat weapon-equip fallback: ensure any living humanoid combatant
+        // carrying a weapon in inventory equips it when entering combat.
+        let unarmed_combatants: Vec<FormId> = state
+            .npcs
+            .iter()
+            .filter_map(|(&fid, npc)| {
+                if fid == FormId::PLAYER_REF || npc.is_dead || npc.is_creature {
+                    return None;
+                }
+                let in_combat = npc.combat_target_player
+                    || state.combatants.contains(&fid)
+                    || rt_mut.game.awareness.state(fid).in_combat();
+                (in_combat && actor_equipped_weapon(sim_mut, fid).is_none()).then_some(fid)
+            })
+            .collect();
+        for fid in unarmed_combatants {
+            if let Some(weap) = equip_best_inventory_weapon_for_combat(sim_mut, fid) {
+                crate::__nvf_fast_log_debug!(
+                    "oblivion_ai: equipped inventory weapon 0x{:08X} for combatant 0x{:08X}",
+                    weap.0, fid.0
+                );
             }
         }
     }
@@ -1963,5 +2120,73 @@ mod b127_assist_los_tests {
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [100.0, 0.0, 320.0]));
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [f32::NAN, 0.0, 0.0]));
         assert!(!ally_has_clear_assist_los(None, [0.0, 0.0, 0.0], [f32::INFINITY, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn guard_arrest_priority_suppresses_lethal_melee_until_resisted() {
+        let guard = FormId(0x00FE_1001);
+        let bandit = FormId(0x00FE_1002);
+
+        // (a) Non-zero bounty + !resisted_arrest -> guard lethal melee suppressed.
+        assert!(should_suppress_guard_lethal_melee(true, 20, false));
+        // (b) resisted_arrest == true -> guard lethal melee permitted.
+        assert!(!should_suppress_guard_lethal_melee(true, 20, true));
+        // (c) Non-guard hostile actor -> unaffected.
+        assert!(!should_suppress_guard_lethal_melee(false, 20, false));
+        // Zero bounty -> unaffected.
+        assert!(!should_suppress_guard_lethal_melee(true, 0, false));
+
+        let mut state = OblivionAiSystemState::default();
+        state.player_bounty = 20;
+        state.npcs.insert(
+            guard,
+            OblivionNpcAiState {
+                form_id: guard,
+                is_guard: true,
+                combat_target_player: true,
+                attack_windup_active: true,
+                attack_windup_remaining: 0.25,
+                ..Default::default()
+            },
+        );
+        state.npcs.insert(
+            bandit,
+            OblivionNpcAiState {
+                form_id: bandit,
+                is_guard: false,
+                combat_target_player: true,
+                attack_windup_active: true,
+                attack_windup_remaining: 0.25,
+                ..Default::default()
+            },
+        );
+        state.awareness_player_combat.insert(guard);
+        state.awareness_player_combat.insert(bandit);
+
+        suppress_non_resisting_guard_combat(&mut state);
+        assert!(!state.awareness_player_combat.contains(&guard));
+        assert!(!state.npcs[&guard].combat_target_player);
+        assert!(!state.npcs[&guard].attack_windup_active);
+        // Non-guard bandit stays hostile.
+        assert!(state.awareness_player_combat.contains(&bandit));
+        assert!(state.npcs[&bandit].combat_target_player);
+
+        // Once the guard is in resisting_guards, suppression no longer clears combat.
+        state.resisting_guards.insert(guard);
+        state.awareness_player_combat.insert(guard);
+        state.npcs.get_mut(&guard).unwrap().combat_target_player = true;
+        suppress_non_resisting_guard_combat(&mut state);
+        assert!(state.awareness_player_combat.contains(&guard));
+        assert!(state.npcs[&guard].combat_target_player);
+    }
+
+    #[test]
+    fn hour_change_triggers_package_reevaluation_for_sleep_schedule() {
+        let mut last = None;
+        assert!(should_reevaluate_packages_for_hour(&mut last, 18.2));
+        assert!(!should_reevaluate_packages_for_hour(&mut last, 18.9));
+        assert!(should_reevaluate_packages_for_hour(&mut last, 1.0));
+        assert!(!should_reevaluate_packages_for_hour(&mut last, 1.5));
+        assert!(!should_reevaluate_packages_for_hour(&mut last, f64::NAN));
     }
 }

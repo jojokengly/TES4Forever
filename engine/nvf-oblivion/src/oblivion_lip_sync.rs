@@ -62,6 +62,48 @@ pub struct OblivionLipSyncState {
     pub parse_errors: u64,
 }
 
+/// Parses a TES4 `.lip` payload, tolerating valid vanilla files whose 12-byte header
+/// declares `unpacked_len + 1` (or another slight offset) instead of `unpacked_len + 16`
+/// when the RLE-unpacked body matches `8 + frame_count * CHANNELS * 4` bytes exactly.
+pub fn parse_oblivion_lip_tolerant(bytes: &[u8]) -> Result<OblivionLip, fnv_voice::lip::LipError> {
+    use fnv_voice::lip::{
+        unpack_at_most, LipError, CHANNELS, DECLARED_EXTRA, HEADER_BYTES, MAX_UNPACKED,
+    };
+    match OblivionLip::parse(bytes) {
+        Ok(lip) => Ok(lip),
+        Err(orig_err @ (LipError::TooLong { .. } | LipError::Size { .. }))
+            if bytes.len() >= HEADER_BYTES && bytes[0] != 0xFF =>
+        {
+            let Ok(raw) = unpack_at_most(&bytes[HEADER_BYTES..], MAX_UNPACKED) else {
+                return Err(orig_err);
+            };
+            if raw.len() < 8 {
+                return Err(orig_err);
+            }
+            let frame_count = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as usize;
+            let Some(expected_len) = frame_count
+                .checked_mul(CHANNELS * 4)
+                .and_then(|n| n.checked_add(8))
+            else {
+                return Err(orig_err);
+            };
+            if raw.len() != expected_len {
+                return Err(orig_err);
+            }
+            let Some(fixed_declared) = u32::try_from(raw.len())
+                .ok()
+                .and_then(|n| n.checked_add(DECLARED_EXTRA))
+            else {
+                return Err(orig_err);
+            };
+            let mut normalized = bytes.to_vec();
+            normalized[4..8].copy_from_slice(&fixed_declared.to_le_bytes());
+            OblivionLip::parse(&normalized).map_err(|_| orig_err)
+        }
+        Err(err) => Err(err),
+    }
+}
+
 impl OblivionLipSyncState {
     /// Ensure the `RACE.VNAM` voice/lip fallback resolver is initialized once from `lo`.
     pub fn ensure_resolver(&mut self, lo: &LoadOrder<'_>) -> &OblivionVoiceResolver {
@@ -136,7 +178,7 @@ impl OblivionLipSyncState {
                 .as_ref()
                 .map(|c| (resolved_path, Arc::clone(c), used_fallback));
         }
-        match OblivionLip::parse(&bytes) {
+        match parse_oblivion_lip_tolerant(&bytes) {
             Ok(lip) => {
                 let arc = Arc::new(lip);
                 self.loaded_clips += 1;
@@ -392,5 +434,38 @@ mod tests {
             .is_some_and(|(p, t)| p == path && (*t - 15.0).abs() < 1e-6);
         assert!(same_start);
         assert!(!restarted);
+    }
+
+    #[test]
+    fn parse_oblivion_lip_tolerant_handles_plus_one_declared_header_and_rejects_truncation() {
+        let mut frame = [0.0f32; fnv_voice::lip::CHANNELS];
+        frame[0] = 0.75;
+        let lip = Lip {
+            version: 1,
+            flag: 1,
+            start_frame: -4,
+            frames: vec![frame; 3],
+        };
+        let canonical = lip.to_bytes();
+        // Standard +16 declared length parses cleanly.
+        let parsed_std = parse_oblivion_lip_tolerant(&canonical).expect("canonical lip parses");
+        assert_eq!(parsed_std.frame_count(), 3);
+
+        // Vanilla variant: declared == unpacked_len + 1 instead of unpacked_len + 16.
+        let mut plus_one = canonical.clone();
+        let declared_std = u32::from_le_bytes([plus_one[4], plus_one[5], plus_one[6], plus_one[7]]);
+        let declared_plus_one = declared_std - 15;
+        plus_one[4..8].copy_from_slice(&declared_plus_one.to_le_bytes());
+        assert!(OblivionLip::parse(&plus_one).is_err(), "strict parser rejects +1 header");
+        let parsed_tolerant =
+            parse_oblivion_lip_tolerant(&plus_one).expect("tolerant parser accepts exact frame body");
+        assert_eq!(parsed_tolerant.frame_count(), 3);
+        let pose = parsed_tolerant.sample_visemes(0.0).expect("pose at t=0");
+        assert!((pose.visemes[0] - 0.75).abs() < 1e-4);
+
+        // Genuinely truncated body must still fail.
+        let mut truncated = plus_one;
+        truncated.truncate(fnv_voice::lip::HEADER_BYTES + 4);
+        assert!(parse_oblivion_lip_tolerant(&truncated).is_err());
     }
 }

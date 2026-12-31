@@ -1229,35 +1229,58 @@ fn sync_oblivion_cell_leveled_spawns(
         .and_then(|rt| rt.game.player.oblivion.as_ref())
         .map_or(1u16, |c| c.level.clamp(1, u32::from(u16::MAX)) as u16);
 
-    let mut resolved_spawns = Vec::new();
-    if let (Some(wd), Some(s)) = (world_data.as_deref(), sim.as_deref()) {
-        if let Some(cell) = wd.index.cells.get(&cell_id) {
-            for &ref_id in &cell.refs {
-                let Some(placed) = s.refs.get(FormId(ref_id)) else {
-                    continue;
-                };
-                let base_fid = placed.base;
-                if let Some(def) = leveled.lists.get(&base_fid) {
-                    let seed = u64::from(ref_id) ^ (u64::from(cell_id) << 32);
-                    let picks = resolve_leveled_list(def, player_level, seed);
-                    if !picks.is_empty() {
-                        resolved_spawns.push(ResolvedLeveledSpawn {
-                            list_form_id: base_fid,
-                            kind: def.kind,
-                            resolved: picks,
-                        });
+    let mut candidate_cells = vec![cell_id];
+    if loc.interior.is_none() {
+        if let (Some(p), Some(wd)) = (player.as_deref(), world_data.as_deref()) {
+            let (gx, gy) = fnv_world::cell_of(p.feet[0], p.feet[1]);
+            if let Some(ws) = wd.index.worldspaces.get(&loc.world) {
+                for dy in -1..=1 {
+                    for dx in -1..=1 {
+                        if let Some(&adj_id) = ws.grid.get(&(gx + dx, gy + dy)) {
+                            if !candidate_cells.contains(&adj_id) {
+                                candidate_cells.push(adj_id);
+                            }
+                        }
                     }
                 }
             }
         }
     }
-    if !resolved_spawns.is_empty() {
-        crate::__nvf_fast_log_info!(
-            "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cell_id:08X} at L{player_level}",
-            resolved_spawns.len()
-        );
+
+    if let (Some(wd), Some(s)) = (world_data.as_deref(), sim.as_deref()) {
+        for cid in candidate_cells {
+            if leveled.cell_spawns.contains_key(&cid) {
+                continue;
+            }
+            let mut resolved_spawns = Vec::new();
+            if let Some(cell) = wd.index.cells.get(&cid) {
+                for &ref_id in &cell.refs {
+                    let Some(placed) = s.refs.get(FormId(ref_id)) else {
+                        continue;
+                    };
+                    let base_fid = placed.base;
+                    if let Some(def) = leveled.lists.get(&base_fid) {
+                        let seed = u64::from(ref_id) ^ (u64::from(cid) << 32);
+                        let picks = resolve_leveled_list(def, player_level, seed);
+                        if !picks.is_empty() {
+                            resolved_spawns.push(ResolvedLeveledSpawn {
+                                list_form_id: base_fid,
+                                kind: def.kind,
+                                resolved: picks,
+                            });
+                        }
+                    }
+                }
+            }
+            if !resolved_spawns.is_empty() {
+                crate::__nvf_fast_log_info!(
+                    "oblivion_world: resolved {} LVLC/LVLI/LVSP spawns in cell 0x{cid:08X} at L{player_level}",
+                    resolved_spawns.len()
+                );
+            }
+            leveled.cell_spawns.insert(cid, resolved_spawns);
+        }
     }
-    leveled.cell_spawns.insert(cell_id, resolved_spawns);
 }
 
 /// Live 21-skill XP mutations onto `game.player.oblivion`, GAP-19 vitals (zero passive HP

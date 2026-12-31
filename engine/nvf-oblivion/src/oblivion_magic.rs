@@ -6538,4 +6538,96 @@ pub(crate) mod tests {
             "moved plugin cooldown remaps 02 -> 01"
         );
     }
+
+    #[test]
+    fn record_driven_spell_cost_and_heal_magnitude_respect_spit_skill_luck_and_effectiveness() {
+        use fnv_game::oblivion_magic::{
+            actual_spell_casting_cost, SPEL_FLAG_NO_AUTO_CALC,
+        };
+        use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill};
+
+        let mut data = OblivionMagicData::default();
+        data.effects.insert(
+            *b"REHE",
+            fnv_game::oblivion_magic::OblivionMagicEffectDef {
+                sig: *b"REHE",
+                name: "Restore Health".into(),
+                school: MagicSchool::Restoration,
+                base_cost: 10.0,
+                flags: 0,
+                ..Default::default()
+            },
+        );
+
+        let auto_calc_spell = SpellDef {
+            form_id: FormId(0x00FE_0001),
+            name: "Synthetic Mend".into(),
+            spell_type: SpellType::Spell,
+            cost: 999,
+            mastery: fnv_game::oblivion_rpg::MasteryTier::Novice,
+            flags: 0,
+            effects: vec![EffectItemDef {
+                effect_sig: *b"REHE",
+                magnitude: 10,
+                area: 0,
+                duration: 0,
+                delivery: CastDelivery::OnSelf,
+                actor_value: 0,
+                script_id: None,
+            }],
+        };
+
+        let mut ch = OblivionCharacterState::default();
+        ch.skills[OblivionSkill::Restoration.index()] = 5;
+        ch.attributes[OblivionAttribute::Luck.index()] = 50;
+        ch.magicka = 100.0;
+        ch.health = 50.0;
+        ch.max_health = 100.0;
+
+        assert_eq!(actual_spell_casting_cost(&auto_calc_spell, &data, &ch), 25.0);
+
+        ch.skills[OblivionSkill::Restoration.index()] = 50;
+        assert_eq!(actual_spell_casting_cost(&auto_calc_spell, &data, &ch), 15.0);
+
+        let mut manual_spell = auto_calc_spell.clone();
+        manual_spell.flags = SPEL_FLAG_NO_AUTO_CALC;
+        manual_spell.cost = 12;
+        assert_eq!(actual_spell_casting_cost(&manual_spell, &data, &ch), 9.0);
+
+        let mut rt = OblivionMagicRuntime::default();
+        rt.data = Some(std::sync::Arc::new(data));
+        let (out_full, _) = cast_oblivion_spell(
+            &mut rt,
+            &mut ch,
+            &auto_calc_spell,
+            AnimPerspective::FirstPerson,
+            [0.0; 3],
+            [0.0, 1.0, 0.0],
+            1.0,
+            None,
+            None,
+            1.0,
+            1.0,
+        )
+        .expect("unarmored heal succeeds");
+        assert_eq!(out_full.magicka_cost, 15.0);
+        assert!((ch.health - 60.0).abs() < 1e-4, "100% effectiveness restores 10 HP");
+
+        ch.health = 50.0;
+        let _ = cast_oblivion_spell(
+            &mut rt,
+            &mut ch,
+            &auto_calc_spell,
+            AnimPerspective::FirstPerson,
+            [0.0; 3],
+            [0.0, 1.0, 0.0],
+            0.80,
+            None,
+            None,
+            1.0,
+            1.0,
+        )
+        .expect("armored heal succeeds");
+        assert!((ch.health - 58.0).abs() < 1e-4, "80% armor effectiveness scales 10 HP -> 8 HP");
+    }
 }
