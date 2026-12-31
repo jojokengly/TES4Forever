@@ -657,3 +657,215 @@ fn rev21_void_has_rejection_counts() {
         "{detail}"
     );
 }
+
+fn rev22_probe(
+    phys: &mut nvf_play::phys::PhysState,
+    why: Reason,
+    distance: f32,
+    z: f32,
+    prior: bool,
+) -> rev2::Decision {
+    let mut pilot = assisted_v2();
+    pilot.rev2_frame(0.1, 0.1, true);
+    let here = Place {
+        space: Space::World(7),
+        pos: [1600. - distance, 1600., 1.],
+    };
+    if prior {
+        pilot
+            .rev2
+            .as_mut()
+            .unwrap()
+            .record(0, 0, space_label(here.space), here.pos);
+    }
+    let goal = rev2::Boundary {
+        at: Place {
+            pos: [1600., 1600., z],
+            ..here
+        },
+        target: Some(fnv_sim::FormId(42)),
+        door: false,
+        trigger: false,
+        route_length: 0.,
+        tail: None,
+    };
+    phys.world.update_queries();
+    pilot.destination(
+        0,
+        0,
+        why,
+        "probe",
+        here,
+        goal,
+        phys,
+        Some(&fnv_nav::PathGrids::default()),
+        &Default::default(),
+    )
+}
+
+fn rev22_floor() -> nvf_play::phys::PhysState {
+    let mut phys = calibration_world();
+    phys.world
+        .add_static_box(33, [1600., 1600., -10.], [400., 400., 10.]);
+    phys
+}
+
+#[test]
+fn rev22_pending_requires_progress_after_commit() {
+    let mut phys = rev22_floor();
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Pending, 40., 1., true),
+        rev2::Decision::Refuse(_)
+    ));
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Pending, 100., 1., true),
+        rev2::Decision::Place(_)
+    ));
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Hard, 40., 1., true),
+        rev2::Decision::Place(_)
+    ));
+}
+
+#[test]
+fn rev22_interaction_hint_needs_real_support_and_target() {
+    let mut phys = rev22_floor();
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Hard, 240., 64., false),
+        rev2::Decision::Refuse(_)
+    ));
+    phys.world
+        .add_static_box(42, [1600., 1600., 32.], [8., 8., 32.]);
+    let d = rev22_probe(&mut phys, Reason::Hard, 240., 64., false);
+    let rev2::Decision::Place(p) = d else {
+        panic!("{d:?}")
+    };
+    assert!(p.at.pos[2] < 5.);
+    assert_eq!(p.face, [1600., 1600., 64.]);
+    // The overhead slab blocks standing clearance without supplying a floor
+    // within the controller's stair tolerance of the target.
+    phys.world
+        .add_static_box(55, [1600., 1600., 116.], [250., 250., 4.]);
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Hard, 240., 64., false),
+        rev2::Decision::Refuse(_)
+    ));
+    // A real intermediate deck, more than one step from both the player
+    // and the elevated pivot, cannot qualify as the known approach layer.
+    let mut stacked = rev22_floor();
+    stacked
+        .world
+        .add_static_box(42, [1600., 1600., 50.], [8., 8., 50.]);
+    stacked
+        .world
+        .add_static_box(55, [1600., 1600., 46.], [250., 250., 4.]);
+    assert!(matches!(
+        rev22_probe(&mut stacked, Reason::Hard, 240., 100., false),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn rev22_aim_needs_exposed_first_hit() {
+    let mut phys = rev22_floor();
+    phys.world
+        .add_static_box(51, [1600., 1600., 32.], [25., 25., 34.]);
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Aim, 180., 60., false),
+        rev2::Decision::Refuse(_)
+    ));
+    phys.world
+        .add_static_box(42, [1600., 1600., 76.], [7., 7., 4.]);
+    let d = rev22_probe(&mut phys, Reason::Aim, 180., 60., false);
+    assert!(matches!(d, rev2::Decision::Place(_)), "{d:?}");
+    phys.world
+        .add_static_box(52, [1600., 1600., 86.], [25., 25., 21.]);
+    assert!(matches!(
+        rev22_probe(&mut phys, Reason::Aim, 180., 60., false),
+        rev2::Decision::Refuse(_)
+    ));
+}
+
+#[test]
+fn rev22_refusal_distinguishes_side_subspace_and_height() {
+    let mut phys = rev22_floor();
+    let d = calibration_probe(&mut phys, 90., Some(fnv_sim::FormId(42)), true, None);
+    let rev2::Decision::Refuse(detail) = d else {
+        panic!("{d:?}")
+    };
+    assert!(
+        detail.contains("side=")
+            && detail.contains("subspace=")
+            && detail.contains("layer=")
+            && detail.contains("anchor=door"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn rev22_reciprocal_door_seed_stays_on_near_side() {
+    use fnv_sim::{refs::Teleport, FormId};
+    use nvf_play::phys::cells::{PhysCell, Space as Loaded};
+    let mut phys = rev22_floor();
+    phys.space = Loaded::Interior(7);
+    phys.cells.insert(PhysCell::Interior(7), Default::default());
+    phys.world.update_queries();
+    let mut forms = fnv_sim::forms::FormStore::default();
+    forms.sigs.insert(FormId(51), *b"DOOR");
+    let here = Place {
+        space: Space::Interior(7),
+        pos: [1300., 1600., 1.],
+    };
+    let at = Place {
+        pos: [1600., 1600., 70.],
+        ..here
+    };
+    for (x, reciprocal, allowed) in [
+        (1520., true, true),
+        (1680., true, false),
+        (1520., false, false),
+    ] {
+        let mut refs = fnv_sim::RefTable::default();
+        let mut source = crate::test_fixtures::placed(42, 51, 7);
+        source.pos = at.pos;
+        let mut peer = crate::test_fixtures::placed(43, 51, 8);
+        source.teleport = Some(Teleport {
+            door: peer.id,
+            pos: peer.pos,
+            rot: [0.; 3],
+            no_alarm: false,
+        });
+        peer.teleport = reciprocal.then_some(Teleport {
+            door: source.id,
+            pos: [x, 1600., 1.],
+            rot: [0.; 3],
+            no_alarm: false,
+        });
+        let goal = rev2::Boundary {
+            at,
+            target: Some(source.id),
+            door: true,
+            trigger: false,
+            route_length: 0.,
+            tail: None,
+        };
+        refs.refs.insert(source.id, source);
+        refs.refs.insert(peer.id, peer);
+        let world = fnv_sim::World::new(&forms, &refs, Default::default());
+        let mut pilot = assisted_v2();
+        pilot.rev2_frame(0.1, 0.1, true);
+        let d = pilot.destination_in_world(
+            0,
+            0,
+            Reason::Hard,
+            "door",
+            here,
+            goal,
+            &mut phys,
+            Some(&fnv_nav::PathGrids::default()),
+            &Default::default(),
+            Some(&world),
+        );
+        assert_eq!(matches!(d, rev2::Decision::Place(_)), allowed, "{d:?}");
+    }
+}

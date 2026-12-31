@@ -180,6 +180,11 @@ struct Rejections {
     repeat: usize,
     route: usize,
     sight: usize,
+    side: usize,
+    layer: usize,
+    overhead: usize,
+    progress: usize,
+    hints: usize,
 }
 
 pub fn footing(
@@ -223,6 +228,7 @@ fn probe_footing(
     let dz = (feet[2] - expected_z).abs();
     let elevated = dz > body.stair_step_height.max(body.step_height) + body.skin;
     if !dz.is_finite() || (elevated && (!terrain || dz > TERRAIN_RANGE)) {
+        rejected.layer += 1;
         rejected.height += 1;
         return None;
     }
@@ -254,6 +260,9 @@ fn probe_footing(
             && !phys.doors.contains_key(&form_id) => {}
         _ => {
             rejected.support += 1;
+            if elevated {
+                rejected.layer += 1;
+            }
             return None;
         }
     }
@@ -264,6 +273,7 @@ fn probe_footing(
             .ground_below(feet, body.height + (expected_z - feet[2]).max(0.), 12.)
             .is_none_or(|top| !same_support(top.owner, snap.owner))
     {
+        rejected.overhead += 1;
         rejected.height += 1;
         return None;
     }
@@ -597,6 +607,25 @@ impl MovementSupervisor {
         grid: Option<&fnv_nav::PathGrids>,
         triggers: &nvf_play::script_trigger::Triggers,
     ) -> Decision {
+        self.destination_in_world(
+            step, leg, why, cause, here, goal, phys, grid, triggers, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn destination_in_world(
+        &mut self,
+        step: usize,
+        leg: usize,
+        why: Reason,
+        cause: &str,
+        here: Place,
+        goal: Boundary,
+        phys: &mut PhysState,
+        grid: Option<&fnv_nav::PathGrids>,
+        triggers: &nvf_play::script_trigger::Triggers,
+        world: Option<&fnv_sim::World<'_>>,
+    ) -> Decision {
         let cfg = *self.config();
         let Some(state) = self.rev2.as_mut() else {
             return Decision::Walk;
@@ -610,7 +639,8 @@ impl MovementSupervisor {
             return Decision::Refuse("not in freely controlled play".into());
         }
         let space = super::supervisor::space_label(here.space);
-        if state.count(step, leg, &space) >= state.tuning.obstacle_commits.min(3) {
+        let committed = state.count(step, leg, &space);
+        if committed >= state.tuning.obstacle_commits.min(3) {
             return Decision::Refuse("unchanged obstacle commit limit".into());
         }
         if why == Reason::Long {
@@ -720,105 +750,164 @@ impl MovementSupervisor {
                 .truncate()
                 .try_normalize()
                 .unwrap_or(Vec2::X);
-            for &radius in radii {
-                for turn in [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.] {
-                    if radius == 0. && turn != 0. {
-                        continue;
+            // A reciprocal landing or collision-derived stance is only a candidate.
+            // Keep the live pivot for access, side, sight, and facing.
+            let hint = boundary
+                .target
+                .zip(grid)
+                .filter(|_| !boundary.trigger && why != Reason::Aim)
+                .and_then(|(id, g)| {
+                    if boundary.door {
+                        crate::navmesh::load_door_approach(world?, phys, g, here, at, id)
+                    } else {
+                        // For a raised interaction pivot, require independent evidence
+                        // of the local layer. A target surface alone cannot select a storey.
+                        let p = crate::navmesh::interaction_approach(phys, g, here, at, id, 100.)?;
+                        let step = body.stair_step_height.max(body.step_height) + body.skin;
+                        ((p.pos[2] - center[2]).abs() <= step
+                            || (Vec3::from(here.pos).distance(Vec3::from(p.pos)) <= 512.
+                                && (p.pos[2] - here.pos[2]).abs() <= step))
+                            .then_some(p)
                     }
-                    let dir = Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(delta);
-                    let raw = Vec3::from(center) + (dir * radius).extend(0.);
-                    if (boundary.door || boundary.trigger)
-                        && !near_side(here.pos, center, raw.to_array())
-                    {
-                        rejected.boundary += 1;
-                        continue;
-                    }
-                    if grid.is_some_and(|g| {
-                        !g.same_subspace_places(
-                            here,
-                            Place {
-                                pos: raw.to_array(),
-                                ..here
-                            },
-                        ) || !g.segment_respects_subspaces_places(
-                            Place {
-                                pos: raw.to_array(),
-                                ..here
-                            },
-                            at,
+                })
+                .filter(|p| p.space == here.space && p.pos.iter().all(|v| v.is_finite()));
+            rejected.hints += usize::from(hint.is_some());
+            let rings = radii.iter().flat_map(|&radius| {
+                [0., 1., -1., 2., -2., 3., -3., 4., -4., 5., -5., 6.]
+                    .into_iter()
+                    .filter(move |&turn| radius != 0. || turn == 0.)
+                    .map(move |turn| {
+                        let dir =
+                            Vec2::from_angle(turn * std::f32::consts::FRAC_PI_6).rotate(delta);
+                        (
+                            Vec3::from(center) + (dir * radius).extend(0.),
+                            dir,
+                            support_z,
+                            lifts,
+                            terrain,
                         )
+                    })
+            });
+            let seed = hint.map(|p| {
+                let raw = Vec3::from(p.pos);
+                let dir = (raw - Vec3::from(center)).truncate().normalize_or(delta);
+                (raw, dir, p.pos[2], &[0.][..], false)
+            });
+            for (raw, dir, support_z, lifts, terrain) in seed.into_iter().chain(rings) {
+                if (boundary.door || boundary.trigger)
+                    && !near_side(here.pos, center, raw.to_array())
+                {
+                    rejected.side += 1;
+                    rejected.boundary += 1;
+                    continue;
+                }
+                if grid.is_some_and(|g| {
+                    !g.same_subspace_places(
+                        here,
+                        Place {
+                            pos: raw.to_array(),
+                            ..here
+                        },
+                    ) || !g.segment_respects_subspaces_places(
+                        Place {
+                            pos: raw.to_array(),
+                            ..here
+                        },
+                        at,
+                    )
+                }) {
+                    rejected.boundary += 1;
+                    continue;
+                }
+                for &lift in lifts {
+                    let trial = raw.with_z(support_z + lift).to_array();
+                    let Some(feet) = probe_footing(
+                        phys,
+                        trial,
+                        support_z,
+                        boundary.target.map(|id| id.0),
+                        terrain,
+                        &mut rejected,
+                    ) else {
+                        continue;
+                    };
+                    let landed = Place { pos: feet, ..here };
+                    if grid.is_some_and(|g| {
+                        !g.same_subspace_places(here, landed)
+                            || !g.segment_respects_subspaces_places(landed, at)
                     }) {
                         rejected.boundary += 1;
                         continue;
                     }
-                    for &lift in lifts {
-                        let trial = raw.with_z(support_z + lift).to_array();
-                        let Some(feet) = probe_footing(
-                            phys,
-                            trial,
-                            support_z,
-                            boundary.target.map(|id| id.0),
-                            terrain,
-                            &mut rejected,
-                        ) else {
-                            continue;
+                    let delta = Vec3::from(feet) - Vec3::from(here.pos);
+                    if delta.truncate().length() < 24. || !state.distinct(step, leg, &space, feet) {
+                        rejected.repeat += 1;
+                        continue;
+                    }
+                    // Distinct bearings around the same pivot need not advance a pending walk.
+                    if why == Reason::Pending && committed > 0 {
+                        let distance = |pos: [f32; 3]| {
+                            (Vec3::from(pos) - Vec3::from(center)).truncate().length()
                         };
-                        let landed = Place { pos: feet, ..here };
-                        if grid.is_some_and(|g| {
-                            !g.same_subspace_places(here, landed)
-                                || !g.segment_respects_subspaces_places(landed, at)
-                        }) {
-                            rejected.boundary += 1;
-                            continue;
-                        }
-                        let delta = Vec3::from(feet) - Vec3::from(here.pos);
-                        if delta.truncate().length() < 24.
-                            || !state.distinct(step, leg, &space, feet)
-                        {
-                            rejected.repeat += 1;
-                            continue;
-                        }
-                        let body = nvf_play::player::safe::params(phys);
-                        let end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
-                        if !phys.ready_near(end, body.radius)
-                            || !phys.water_safe(feet, end)
-                            || !super::safe_walk(phys, feet, end)
-                            || triggers.volumes().any(|s| {
-                                super::swept_trigger_intersects(
-                                    s,
-                                    feet,
-                                    end,
-                                    body.radius,
-                                    body.height,
-                                )
+                        let next = distance(feet) + state.tuning.stall_min_progress;
+                        if next > distance(here.pos)
+                            || state.committed.iter().any(|old| {
+                                old.step == step
+                                    && old.leg == leg
+                                    && old.space == space
+                                    && next > distance(old.pos.map(f32::from_bits))
                             })
                         {
-                            rejected.route += 1;
+                            rejected.progress += 1;
                             continue;
                         }
-                        if !coordinate
-                            && !is_tail
-                            && !boundary.trigger
-                            && !crate::steering::interaction_clear(
-                                phys,
-                                feet,
-                                center,
-                                boundary.target,
-                            )
-                        {
-                            rejected.sight += 1;
-                            continue;
-                        }
-                        state.loading = None;
-                        return Decision::Place(Proposal {
-                            kind,
-                            at: Place { pos: feet, ..here },
-                            face: center,
-                            reason: original,
-                            boundary: goal,
-                            pending_secs: state.clock.pending,
-                        });
                     }
+                    let body = nvf_play::player::safe::params(phys);
+                    let end = (Vec3::from(feet) - (dir * 8.).extend(0.)).to_array();
+                    if !phys.ready_near(end, body.radius)
+                        || !phys.water_safe(feet, end)
+                        || !super::safe_walk(phys, feet, end)
+                        || triggers.volumes().any(|s| {
+                            super::swept_trigger_intersects(s, feet, end, body.radius, body.height)
+                        })
+                    {
+                        rejected.route += 1;
+                        continue;
+                    }
+                    if !coordinate
+                        && !is_tail
+                        && !boundary.trigger
+                        && !crate::steering::interaction_clear(phys, feet, center, boundary.target)
+                        && !(why == Reason::Aim
+                            && !boundary.door
+                            && boundary.target.is_some_and(|id| {
+                                let eye = (Vec3::from(feet)
+                                    + Vec3::Z * nvf_play::player::EYE_HEIGHT)
+                                    .to_array();
+                                // Keep intervening actors and solids in the query. Only a real
+                                // first hit can nominate this stance for the ordinary picker.
+                                crate::navmesh::visible_interaction_surface(
+                                    phys,
+                                    id,
+                                    eye,
+                                    center,
+                                    180.,
+                                    fnv_phys::Filter::default(),
+                                )
+                            }))
+                    {
+                        rejected.sight += 1;
+                        continue;
+                    }
+                    state.loading = None;
+                    return Decision::Place(Proposal {
+                        kind,
+                        at: Place { pos: feet, ..here },
+                        face: center,
+                        reason: original,
+                        boundary: goal,
+                        pending_secs: state.clock.pending,
+                    });
                 }
             }
             if is_tail {
@@ -838,8 +927,23 @@ impl MovementSupervisor {
             repeat,
             route,
             sight,
+            side,
+            layer,
+            overhead,
+            progress,
+            hints,
         } = rejected;
-        Decision::Refuse(format!("{original}: no supported permitted approach (ready={ready} stand={stand} height={height} water={water} support={support} owner={owner} occupied={occupied} boundary={boundary} repeat={repeat} route={route} sight={sight})"))
+        let subspace = boundary - side;
+        let anchor = if goal.trigger {
+            "trigger"
+        } else if goal.door {
+            "door"
+        } else if goal.target.is_some() {
+            "reference"
+        } else {
+            "coordinate"
+        };
+        Decision::Refuse(format!("{original}: no supported permitted approach (ready={ready} stand={stand} height={height} water={water} support={support} owner={owner} occupied={occupied} boundary={boundary} repeat={repeat} route={route} sight={sight}) anchor={anchor} hints={hints} side={side} subspace={subspace} layer={layer} overhead={overhead} progress={progress}"))
     }
 }
 
@@ -1022,7 +1126,7 @@ impl MovementSupervisor {
         let water =
             nvf_play::radiation::WaterPolicy::for_player(index, &rt.game, rt.session_epoch(), phys);
         let old = std::mem::replace(&mut phys.route_water, water);
-        let decision = self.destination(
+        let decision = self.destination_in_world(
             step,
             leg,
             why,
@@ -1032,6 +1136,7 @@ impl MovementSupervisor {
             phys,
             obj.grid,
             &rt.triggers,
+            Some(&sim.world),
         );
         phys.route_water = old;
         if let Decision::Place(proposal) = &decision {
