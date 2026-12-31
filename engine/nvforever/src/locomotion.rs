@@ -136,7 +136,19 @@ const DEATH_POSES: [&str; 2] = ["idleanims\\deathpose1.kf", "idleanims\\deathpos
 /// only the people's `mt_hit…` names were looked for and no creature ever staggered
 /// (owner's playtest list 7 item 13).
 const FLINCHES: [&[&str]; 6] = [
-    &["idleanims\\mt_hittorso.kf", "idleanims\\specialidle_hittorso.kf", "idleanims\\mtspecialidle_hittorso.kf", "idleanims\\hitreaction_torso.kf"],
+    &[
+        "idleanims\\mt_hittorso.kf",
+        "idleanims\\specialidle_hittorso.kf",
+        "idleanims\\mtspecialidle_hittorso.kf",
+        "idleanims\\hitreaction_torso.kf",
+        "stagger.kf",
+        "recoil.kf",
+        "handtohandstagger.kf",
+        "onehandstagger.kf",
+        "twohandstagger.kf",
+        "specialanims\\stagger.kf",
+        "specialanims\\recoil.kf",
+    ],
     &["idleanims\\mt_hithead.kf", "idleanims\\specialidle_hithead.kf", "idleanims\\mtspecialidle_hithead.kf", "idleanims\\hitreaction_head.kf"],
     &[
         "idleanims\\mt_hitarmleft.kf",

@@ -1440,39 +1440,106 @@ pub fn resolve_safe_horse_dismount_position(
 ) -> Option<[f32; 3]> {
     let sweep_z = horse_origin[2] + HORSE_STEP_CLEARANCE;
     let sweep_height = (HORSE_DISMOUNT_PLAYER_HEIGHT - HORSE_STEP_CLEARANCE).max(32.0);
-    // Prefer the four normal exits. Wedged between rocks the clear path
-    // can be diagonal. Keep the same reach, sweep and occupancy contract.
-    let exits = horse_dismount_candidates(horse_origin, heading);
-    let diagonal = horse_dismount_candidates(horse_origin, heading + std::f32::consts::FRAC_PI_4);
-    for [cx, cy] in exits.into_iter().chain(diagonal) {
-        if !horizontal_clear(
-            [horse_origin[0], horse_origin[1], sweep_z],
-            [cx, cy, sweep_z],
-            HORSE_DISMOUNT_PLAYER_RADIUS,
-            sweep_height,
-        ) {
-            continue;
+    let try_candidate = |cx: f32,
+                         cy: f32,
+                         require_sweep: bool,
+                         max_down: f32,
+                         max_up: f32,
+                         horizontal_clear: &mut dyn FnMut([f32; 3], [f32; 3], f32, f32) -> bool,
+                         floor_probe: &mut dyn FnMut([f32; 3]) -> Option<(f32, [f32; 3])>,
+                         standing_clear: &mut dyn FnMut([f32; 3], f32, f32) -> bool|
+     -> Option<[f32; 3]> {
+        if require_sweep
+            && !horizontal_clear(
+                [horse_origin[0], horse_origin[1], sweep_z],
+                [cx, cy, sweep_z],
+                HORSE_DISMOUNT_PLAYER_RADIUS,
+                sweep_height,
+            )
+        {
+            return None;
         }
-        let Some((floor_z, floor_normal)) =
-            floor_probe([cx, cy, horse_origin[2] + HORSE_GROUND_PROBE_UP])
-        else {
-            continue;
-        };
+        let (floor_z, floor_normal) =
+            floor_probe([cx, cy, horse_origin[2] + HORSE_GROUND_PROBE_UP])?;
         if !floor_z.is_finite()
             || !floor_normal[2].is_finite()
             || floor_normal[2] < HORSE_WALKABLE_NORMAL_Z
         {
-            continue;
+            return None;
         }
         let dz = floor_z - horse_origin[2];
-        if !(-HORSE_DISMOUNT_MAX_STEP_DOWN..=HORSE_DISMOUNT_MAX_STEP_UP).contains(&dz) {
-            continue;
+        if !(-max_down..=max_up).contains(&dz) {
+            return None;
         }
         let candidate = [cx, cy, floor_z];
-        if !standing_clear(candidate, HORSE_DISMOUNT_PLAYER_RADIUS, HORSE_DISMOUNT_PLAYER_HEIGHT) {
-            continue;
+        standing_clear(candidate, HORSE_DISMOUNT_PLAYER_RADIUS, HORSE_DISMOUNT_PLAYER_HEIGHT)
+            .then_some(candidate)
+    };
+
+    // Tier 1: standard 8-direction ring (cardinal + diagonal at 54u/72u).
+    let exits = horse_dismount_candidates(horse_origin, heading);
+    let diagonal = horse_dismount_candidates(horse_origin, heading + std::f32::consts::FRAC_PI_4);
+    for [cx, cy] in exits.into_iter().chain(diagonal) {
+        if let Some(pos) = try_candidate(
+            cx,
+            cy,
+            true,
+            HORSE_DISMOUNT_MAX_STEP_DOWN,
+            HORSE_DISMOUNT_MAX_STEP_UP,
+            &mut horizontal_clear,
+            &mut floor_probe,
+            &mut standing_clear,
+        ) {
+            return Some(pos);
         }
-        return Some(candidate);
+    }
+
+    // Tier 2: tighter 16-direction ring (36u, 24u) with relaxed ±48u floor probe.
+    for radius in [36.0f32, 24.0f32] {
+        for step in 0..16 {
+            let angle = heading - std::f32::consts::FRAC_PI_2
+                + (step as f32) * (std::f32::consts::TAU / 16.0);
+            let (s, c) = angle.sin_cos();
+            let cx = horse_origin[0] + s * radius;
+            let cy = horse_origin[1] + c * radius;
+            if let Some(pos) = try_candidate(
+                cx,
+                cy,
+                true,
+                48.0,
+                48.0,
+                &mut horizontal_clear,
+                &mut floor_probe,
+                &mut standing_clear,
+            ) {
+                return Some(pos);
+            }
+        }
+    }
+
+    // Tier 3: safe horse-ground fallback so tight wedges never soft-lock the rider mounted
+    // while still validating walkable floor support and unobstructed standing occupancy.
+    let (s, c) = heading.sin_cos();
+    let fallback_offsets = [
+        [0.0, 0.0],
+        [-c * 12.0, s * 12.0],
+        [c * 12.0, -s * 12.0],
+        [-s * 12.0, -c * 12.0],
+        [s * 12.0, c * 12.0],
+    ];
+    for [ox, oy] in fallback_offsets {
+        if let Some(pos) = try_candidate(
+            horse_origin[0] + ox,
+            horse_origin[1] + oy,
+            false,
+            48.0,
+            48.0,
+            &mut horizontal_clear,
+            &mut floor_probe,
+            &mut standing_clear,
+        ) {
+            return Some(pos);
+        }
     }
     None
 }
@@ -3076,6 +3143,28 @@ fn safe_horse_dismount_handles_walls_corridors_and_voids() {
         },
     );
     assert_eq!(high_ceiling, Some([cands[0][0], cands[0][1], 100.0]));
+
+    // 7. Horse boxed between walls within 50u -> Tier 2/3 fallback succeeds outside walls.
+    let tight_box = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_from, to, _r, _h| {
+            (to[0] - origin[0]).abs() < 40.0 && (to[1] - origin[1]).abs() < 40.0
+        },
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |pos, _r, _h| (pos[0] - origin[0]).abs() < 40.0 && (pos[1] - origin[1]).abs() < 40.0,
+    );
+    assert!(tight_box.is_some(), "tightly boxed horse must succeed via Tier 2/3 fallback");
+
+    // 8. All horizontal sweeps blocked (wedged), but horse's own ground is clear -> Tier 3 succeeds.
+    let wedged_ground = resolve_safe_horse_dismount_position(
+        origin,
+        0.0,
+        |_, _, _, _| false,
+        |_| Some((100.0, [0.0, 0.0, 1.0])),
+        |_pos, _r, _h| true,
+    );
+    assert_eq!(wedged_ground, Some(origin));
 }
 
 #[cfg(test)]

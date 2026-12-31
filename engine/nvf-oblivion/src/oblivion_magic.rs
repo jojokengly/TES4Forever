@@ -5068,11 +5068,11 @@ pub(crate) fn step_oblivion_projectiles(
         let seg_len = (step[0] * step[0] + step[1] * step[1] + step[2] * step[2]).sqrt();
         let next = [prev[0] + step[0], prev[1] + step[1], prev[2] + step[2]];
 
+        let mount = if proj.caster == FormId::PLAYER_REF {
+            crate::riding::mounted(script.as_deref()).map(|id| id.0)
+        } else { None };
         let ray_hit = if seg_len > 1e-4 {
             let dir = [step[0] / seg_len, step[1] / seg_len, step[2] / seg_len];
-            let mount = if proj.caster == FormId::PLAYER_REF {
-                crate::riding::mounted(script.as_deref()).map(|id| id.0)
-            } else { None };
             phys.as_deref_mut()
                 .and_then(|p| p.ray(prev, dir, seg_len, crate::riding::attack_filter(mount)))
         } else {
@@ -5087,6 +5087,17 @@ pub(crate) fn step_oblivion_projectiles(
             match hit.owner {
                 Owner::Actor { form_id, .. }
                     if form_id != FormId::PLAYER_REF.0 && form_id != proj.caster.0 =>
+                {
+                    hit_actors.push(FormId(form_id));
+                }
+                Owner::Character { id: form_id }
+                    if form_id != FormId::PLAYER_REF.0
+                        && form_id != proj.caster.0
+                        && Some(form_id) != mount
+                        && !script
+                            .as_deref()
+                            .and_then(|s| s.rt.as_ref())
+                            .is_some_and(|rt| rt.game.is_dead(FormId(form_id))) =>
                 {
                     hit_actors.push(FormId(form_id));
                 }

@@ -1006,11 +1006,53 @@ type ClipChanges<'w> = (
     Option<Res<'w, crate::clip_edits::KeyEdits>>,
 );
 
+/// Generic Oblivion recoil/stagger clip candidates for humanoid and creature skeletons.
+fn oblivion_recoil_clip_candidates(obl_pre: &str, creature: bool) -> Vec<String> {
+    if creature {
+        vec![
+            "recoil.kf".to_string(),
+            "stagger.kf".to_string(),
+            "handtohandrecoil.kf".to_string(),
+            "handtohandstagger.kf".to_string(),
+            "specialanims\\recoil.kf".to_string(),
+            "specialanims\\stagger.kf".to_string(),
+            "specialanims\\handtohandrecoil.kf".to_string(),
+            "specialanims\\handtohandstagger.kf".to_string(),
+        ]
+    } else {
+        let mut out = Vec::with_capacity(8);
+        match obl_pre {
+            "onehand" => {
+                out.push("onehandrecoil_01.kf".to_string());
+                out.push("onehandrecoil.kf".to_string());
+                out.push("onehandstagger.kf".to_string());
+            }
+            "twohand" => {
+                out.push("twohandrecoil_01.kf".to_string());
+                out.push("twohandrecoil.kf".to_string());
+                out.push("twohandstagger.kf".to_string());
+            }
+            _ => {
+                out.push("handtohandrecoil.kf".to_string());
+                out.push(format!("{obl_pre}recoil_01.kf"));
+                out.push(format!("{obl_pre}recoil.kf"));
+                out.push("handtohandstagger.kf".to_string());
+            }
+        }
+        out.push("stagger.kf".to_string());
+        out.push("recoil.kf".to_string());
+        out
+    }
+}
+
 /// Start the attacks asked for, and keep each fighting actor's pose (module notes).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start(
     mut commands: Commands,
-    mut asked: MessageReader<PlayAttack>,
+    (mut asked, mut forced): (
+        MessageReader<PlayAttack>,
+        MessageReader<nvf_play::combat::ForcedHitReaction>,
+    ),
     fighters: Res<Fighters>,
     combat: Option<Res<Combat>>,
     world: Option<Res<ActorWorld>>,
@@ -1045,7 +1087,33 @@ pub(crate) fn start(
             b.attacking = now;
         }
     }
-    let asked: Vec<PlayAttack> = asked.read().copied().collect();
+    let mut asked: Vec<PlayAttack> = asked.read().copied().collect();
+    let forced_recoils: Vec<u32> = if nvf_assets::data::oblivion_game() {
+        forced
+            .read()
+            .filter(|f| {
+                f.form_id != fnv_sim::FormId::PLAYER_REF.0
+                    && matches!(f.by, "recoil" | "recoil_armed" | "knockdown")
+            })
+            .map(|f| f.form_id)
+            .collect()
+    } else {
+        forced.clear();
+        Vec::new()
+    };
+    for actor in forced_recoils {
+        if !asked.iter().any(|a| a.actor == actor && a.kind == Move::Recoil) {
+            asked.push(PlayAttack {
+                actor,
+                weapon: None,
+                melee: true,
+                sights: false,
+                kind: Move::Recoil,
+                power: None,
+                swing: None,
+            });
+        }
+    }
     let mut ctx = ActorCtx { cache: &mut parts, models: &mut models };
     let clips = &mut *clips;
     for (e, rig, hold, pose, dying, lo) in &mut rigs {
@@ -1059,8 +1127,21 @@ pub(crate) fn start(
             }
             continue;
         }
-        let mine: Vec<&PlayAttack> = asked.iter().filter(|a| a.actor == id).collect();
-        let Some(pitch) = pitch.or(pose.as_ref().filter(|p| p.attack.is_some()).map(|p| p.pitch)) else {
+        let mine: Vec<PlayAttack> = asked
+            .iter()
+            .filter(|a| a.actor == id)
+            .map(|a| {
+                let mut ev = *a;
+                if ev.kind == Move::Recoil && ev.weapon.is_none() {
+                    ev.weapon = fighters.weapon(id);
+                }
+                ev
+            })
+            .collect();
+        let Some(pitch) = pitch
+            .or(pose.as_ref().filter(|p| p.attack.is_some()).map(|p| p.pitch))
+            .or_else(|| (!mine.is_empty()).then_some(0.0))
+        else {
             if pose.is_some() {
                 commands.entity(e).try_remove::<CombatPose>();
             }
@@ -1182,9 +1263,13 @@ pub(crate) fn start(
                 times.people_powers.insert(id, (w, found));
             }
         }
-        for a in mine {
+        for a in &mine {
             let creature = hold.is_none() && a.weapon.is_none() && facts.creature;
             let found = if creature {
+                if a.kind == Move::Recoil {
+                    let recoil_names = oblivion_recoil_clip_candidates("handtohand", true);
+                    clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &recoil_names)
+                } else {
                 // The creature's own attack clips, in turn.
                 let is_oblivion = nvf_assets::data::oblivion_game();
                 let list = clips
@@ -1228,6 +1313,7 @@ pub(crate) fn start(
                     }
                 }
                 clips.first(&mut ctx, id, &rig.skeleton, &skel, folder, &names)
+                }
             } else {
                 let prefix = weapon_prefix(a.weapon);
                 let stance = if new_pose.crouched { Stance::Sneak } else { Stance::Stand };
@@ -1277,7 +1363,7 @@ pub(crate) fn start(
                             ]
                         }
                         Move::BlockHit => vec![format!("{obl_pre}blockhit.kf"), "blockhit.kf".to_string()],
-                        Move::Recoil => vec![format!("{obl_pre}recoil.kf"), "recoil.kf".to_string()],
+                        Move::Recoil => oblivion_recoil_clip_candidates(obl_pre, false),
                         _ => Vec::new(),
                     };
                     names = obl_names.into_iter().chain(names).collect();
@@ -1300,6 +1386,12 @@ pub(crate) fn start(
                 })
             };
             let Some((path, clip)) = found else {
+                // If a recoil clip is absent on a skeleton, cleanly cancel the active
+                // attack clip instead of letting the blocked swing finish or playing an attack.
+                if a.kind == Move::Recoil {
+                    new_pose.attack = None;
+                    continue;
+                }
                 // A body gun that takes turns with others reloads without a clip, as most
                 // creatures' folders have none (`body_weapon::has_magazine`): no attack
                 // is missing one (#8204).
@@ -1920,5 +2012,27 @@ mod tests {
             }
         }
         assert_eq!(clips.stats.skeletons, paths.len());
+    }
+
+    #[test]
+    fn oblivion_recoil_clip_candidates_match_humanoid_and_creature_layouts() {
+        let onehand = oblivion_recoil_clip_candidates("onehand", false);
+        assert_eq!(onehand[0], "onehandrecoil_01.kf");
+        assert!(onehand.iter().any(|p| p == "onehandstagger.kf"));
+        assert!(onehand.iter().any(|p| p == "stagger.kf"));
+
+        let twohand = oblivion_recoil_clip_candidates("twohand", false);
+        assert_eq!(twohand[0], "twohandrecoil_01.kf");
+        assert!(twohand.iter().any(|p| p == "twohandstagger.kf"));
+
+        let h2h = oblivion_recoil_clip_candidates("handtohand", false);
+        assert_eq!(h2h[0], "handtohandrecoil.kf");
+
+        let creature = oblivion_recoil_clip_candidates("handtohand", true);
+        assert!(creature.iter().any(|p| p == "recoil.kf"));
+        assert!(creature.iter().any(|p| p == "stagger.kf"));
+        assert!(creature.iter().any(|p| p == "handtohandrecoil.kf"));
+        assert!(creature.iter().any(|p| p == "handtohandstagger.kf"));
+        assert!(!creature.iter().any(|p| p.contains("attack")));
     }
 }

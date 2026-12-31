@@ -131,6 +131,15 @@ pub struct PreparedModel {
     /// the blast throws them. Its rig is built too, so that the bodies can move its nodes
     /// once they fall (nvforever `wrecks.rs`).
     pub loose: bool,
+    /// The NIF root block itself is a `NiBillboardNode`: stores its `billboard_mode`
+    /// so both rigged and baked spawn paths attach [`Billboard`] (TES4 fires/flames).
+    pub root_billboard: Option<u16>,
+    /// The NIF contains a raw `Unequip` `NiControllerSequence` (even if zero-key Havok
+    /// release sequence dropped by `.filter(&moves)`).
+    pub has_unequip_sequence: bool,
+    /// The NIF contains at least one positive-mass `bhkRigidBody*` with a releasable
+    /// motion system (`1..=6 | 8 | 9`, including `6` = `Motion::Keyframed`).
+    pub releasable_bodies: bool,
     /// Where a door's handle stands, in model space below the root (as the shapes'
     /// `transform`): the middle of the slice across the model's width where it is
     /// thickest, when one slice is clearly thicker than the leaf around it (a knob or
@@ -231,6 +240,21 @@ fn is_dynamic_motion(system: Option<i64>) -> bool {
     matches!(system, Some(1..=5 | 8 | 9))
 }
 
+/// Whether the NIF contains any positive-mass Havok rigid body that can be released into
+/// dynamic simulation (motion systems 1..=6, 8, 9, including `6` = `Motion::Keyframed`).
+fn has_releasable_bodies(file: &NifFile, dec: &Decoded) -> bool {
+    file.blocks.iter().enumerate().any(|(i, b)| {
+        if !b.type_name.starts_with("bhkRigidBody") {
+            return false;
+        }
+        let Ok(blk) = &dec.blocks[i] else { return false };
+        let Some(info) = blk.strukt("rigid_body_info") else { return false };
+        let motion = info.int("motion_system");
+        let mass = info.float("mass").unwrap_or(0.0);
+        mass > 0.0 && matches!(motion, Some(1..=6 | 8 | 9))
+    })
+}
+
 /// The model damage stages node `i` of `nodes` is shown at: the overlap of the ranges of
 /// the `BSDamageStage` nodes it is, or is below; `None`: at every stage.
 pub fn damage_stages_of(nodes: &[ModelNode], i: usize) -> Option<(i32, i32)> {
@@ -313,15 +337,30 @@ impl BakedBillboards {
     /// what moves or redraws a reference by its drawn children of the cell (nvf-play
     /// moved.rs `follow`, destroyed.rs `swap_models`) takes the billboard's shapes along.
     pub fn place<B: Bundle>(&mut self, commands: &mut Commands, parent: Entity, model: &PreparedModel, rt: Affine3A, s: &PreparedShape, tag: B) -> Option<(Entity, Affine3A)> {
-        let b = billboard_above(&model.nodes, s.node)?;
-        let node = &model.nodes[b];
-        let e = *self.made.entry(b).or_insert_with(|| {
-            let above = rt * node_from_root(&model.nodes, node.parent);
-            let holder = commands.spawn((Transform::from_matrix(Mat4::from(above)), Visibility::Inherited, tag, ChildOf(parent))).id();
-            let t = Transform::from_matrix(Mat4::from(node.local));
-            commands.spawn((t, Visibility::Inherited, Billboard { mode: node.billboard.unwrap_or(0), bind: t.rotation }, ChildOf(holder))).id()
-        });
-        Some((e, node_from_root(&model.nodes, Some(b)).inverse() * s.transform))
+        self.place_for_game(commands, parent, model, rt, s, tag, crate::data::oblivion_game())
+    }
+
+    pub fn place_for_game<B: Bundle>(&mut self, commands: &mut Commands, parent: Entity, model: &PreparedModel, rt: Affine3A, s: &PreparedShape, tag: B, is_oblivion: bool) -> Option<(Entity, Affine3A)> {
+        if let Some(b) = billboard_above(&model.nodes, s.node) {
+            let node = &model.nodes[b];
+            let e = *self.made.entry(b).or_insert_with(|| {
+                let above = rt * node_from_root(&model.nodes, node.parent);
+                let holder = commands.spawn((Transform::from_matrix(Mat4::from(above)), Visibility::Inherited, tag, ChildOf(parent))).id();
+                let t = Transform::from_matrix(Mat4::from(node.local));
+                commands.spawn((t, Visibility::Inherited, Billboard { mode: node.billboard.unwrap_or(0), bind: t.rotation }, ChildOf(holder))).id()
+            });
+            return Some((e, node_from_root(&model.nodes, Some(b)).inverse() * s.transform));
+        }
+        if is_oblivion {
+            if let Some(mode) = model.root_billboard {
+                let e = *self.made.entry(usize::MAX).or_insert_with(|| {
+                    let holder = commands.spawn((Transform::from_matrix(Mat4::from(rt)), Visibility::Inherited, tag, ChildOf(parent))).id();
+                    commands.spawn((Transform::IDENTITY, Visibility::Inherited, Billboard { mode, bind: Quat::IDENTITY }, ChildOf(holder))).id()
+                });
+                return Some((e, s.transform));
+            }
+        }
+        None
     }
 
     /// How many billboard nodes were made.
@@ -645,7 +684,7 @@ impl Rig {
 /// flag (bit 5), whose interpolator gives float values [documented: nif.xml
 /// NiTimeController flags]; a controller a sequence drives is played with that sequence.
 pub fn free_material_tracks(file: &NifFile, dec: &Decoded) -> Vec<MaterialTrack> {
-    material_tracks_of_own(file, dec, false)
+    material_tracks_of_own(file, None, dec, false)
 }
 
 /// For each named shape, the other named shapes that list the same `NiMaterialProperty`
@@ -738,7 +777,7 @@ pub fn share_material_tracks(clip: &mut Clip, material: &HashMap<String, Vec<Str
 /// `inactive` also takes those without the Active flag, for effect models
 /// ([`effect_clip`]). The one reader of such controllers: placed objects play them
 /// looping on their own cycles, effects once.
-fn material_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<MaterialTrack> {
+fn material_tracks_of_own(file: &NifFile, bytes: Option<&[u8]>, dec: &Decoded, inactive: bool) -> Vec<MaterialTrack> {
     // The shapes that list each property.
     let mut users: HashMap<i32, Vec<String>> = HashMap::new();
     for b in dec.blocks.iter().flatten() {
@@ -808,6 +847,53 @@ fn material_tracks_of_own(file: &NifFile, dec: &Decoded, inactive: bool) -> Vec<
         let values = Arc::new(values);
         for shape in users.get(&prop).into_iter().flatten() {
             out.push(MaterialTrack { shape: shape.clone(), target: what, values: values.clone(), cycle: Some(cycle), priority: 0 });
+        }
+    }
+    if let Some(raw_bytes) = bytes {
+        for uv in fnv_nif::anim::decode_uv_controllers(file, raw_bytes, dec) {
+            let flags = i64::from(uv.flags);
+            if (!inactive && flags & 0x8 == 0) || flags & 0x20 != 0 || uv.texture_set != 0 {
+                continue;
+            }
+            if uv.stop_time <= uv.start_time {
+                continue;
+            }
+            let cycle = crate::anim_play::OwnCycle {
+                start: uv.start_time,
+                stop: uv.stop_time,
+                frequency: if uv.frequency.is_finite() && uv.frequency > 0.0 { uv.frequency } else { 1.0 },
+                phase: if uv.phase.is_finite() { uv.phase } else { 0.0 },
+                cycle_type: (flags >> 1) & 3,
+            };
+            let mut targets: Vec<String> = users.get(&uv.target).cloned().unwrap_or_default();
+            if targets.is_empty() {
+                if let Some(name) = dec.get(uv.target).and_then(|s| s.text("name")).filter(|n| !n.is_empty()) {
+                    targets.push(name.to_string());
+                }
+            }
+            if targets.is_empty() {
+                continue;
+            }
+            let slots = [
+                (MaterialTarget::UvOffset(0), None, &uv.groups[0]),
+                (MaterialTarget::UvOffset(1), None, &uv.groups[1]),
+                (MaterialTarget::UvScale(0), Some(1.0), &uv.groups[2]),
+                (MaterialTarget::UvScale(1), Some(1.0), &uv.groups[3]),
+            ];
+            for (what, identity, maybe_keys) in slots {
+                let Some(keys) = maybe_keys else { continue };
+                if keys.is_empty() {
+                    continue;
+                }
+                let values = ValueTrack::Float(Channel::Keys(keys.clone()));
+                if identity.is_some() && constant_value(&values) == identity {
+                    continue;
+                }
+                let values = Arc::new(values);
+                for shape in &targets {
+                    out.push(MaterialTrack { shape: shape.clone(), target: what, values: values.clone(), cycle: Some(cycle), priority: 0 });
+                }
+            }
         }
     }
     out
@@ -1115,7 +1201,7 @@ pub fn effect_clip(file: &NifFile, dec: &Decoded, base: Option<Clip>) -> Option<
         }
         stop = stop.max(cycle.stop);
     }
-    let materials = material_tracks_of_own(file, dec, true);
+    let materials = material_tracks_of_own(file, None, dec, true);
     for m in &materials {
         stop = stop.max(m.cycle.map_or(0.0, |c| c.stop));
     }
@@ -2461,8 +2547,19 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // Only a model with Havok bodies can be posed from a reference's `XRGD`
     // (nvf-play `clutter_pose`): the others keep no CPU copy of their skins (#8961).
     let has_bodies = file.blocks.iter().any(|b| b.type_name.starts_with("bhkRigidBody"));
-    if let Some(r) = root.and_then(|r| by_block.get(&r)) {
-        out.root = affine(&r.transform);
+    if let Some(r_idx) = root {
+        if let Some(r) = by_block.get(&r_idx) {
+            out.root = affine(&r.transform);
+            if r.type_name == "NiBillboardNode" {
+                out.root_billboard = Some(
+                    dec.blocks[r_idx]
+                        .as_ref()
+                        .ok()
+                        .and_then(|s| s.int("billboard_mode"))
+                        .unwrap_or(0) as u16,
+                );
+            }
+        }
     }
     let tes4_root_rot = crate::nif_spawn::oblivion_nif::root_rotation_for_shapes(
         file.header.version,
@@ -2525,7 +2622,7 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     // Controllers that run by themselves (scrolling smoke and dust textures) play
     // with the idle clip, each on its own cycle; a model without one gets a clip of
     // its own for them.
-    let free: Vec<MaterialTrack> = free_material_tracks(&file, &dec).into_iter().filter(|t| has(&t.shape)).collect();
+    let free: Vec<MaterialTrack> = material_tracks_of_own(&file, Some(bytes), &dec, false).into_iter().filter(|t| has(&t.shape)).collect();
     let moving: Vec<(String, Arc<TransformTrack>, OwnCycle)> = free_transform_tracks(&file, &dec).into_iter().filter(|t| has(&t.0)).collect();
     let shows: Vec<(String, BoolTrack, OwnCycle)> = free_visibility_tracks(&file, &dec).into_iter().filter(|t| has(&t.0)).collect();
     if !free.is_empty() || !moving.is_empty() {
@@ -2561,6 +2658,10 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     }).collect();
     // A door's Open and Close, when both move nodes of this file.
     let mut door = named("open").zip(named("close")).and_then(|(open, close)| Some(DoorClips { open: playable(path, open)?, close: playable(path, close)? }));
+    // Record raw Unequip sequence presence before `.filter(&moves)` drops zero-key Havok release clips.
+    out.has_unequip_sequence = seqs
+        .iter()
+        .any(|s| s.name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("Unequip")));
     // Every named sequence that animates this file (scripts' PlayGroup).
     let mut groups: Vec<Clip> = seqs.iter().filter(|s| s.name.is_some()).map(Clip::from_sequence).filter(&moves).filter_map(|c| playable(path, c)).collect();
     groups.extend(particle_groups.into_iter().filter_map(|c| playable(path, c)));
@@ -2668,7 +2769,15 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
     let jointed = file.blocks.iter().any(|b| b.type_name.ends_with("Constraint"));
     out.jointed = jointed;
     out.loose = !jointed && dynamic_bodies(&file, &dec) >= 2;
-    let animated = idle.is_some() || door.is_some() || !groups.is_empty() || effect.is_some() || jointed || out.loose;
+    out.releasable_bodies = has_releasable_bodies(&file, &dec);
+    let animated = idle.is_some()
+        || door.is_some()
+        || !groups.is_empty()
+        || effect.is_some()
+        || jointed
+        || out.loose
+        || out.releasable_bodies
+        || out.has_unequip_sequence;
     let mut rig = animated
         .then(|| {
         let root = root?;
@@ -2695,7 +2804,11 @@ fn prepare_unguarded(sink: &mut impl ModelSink, path: &str, asked: Asked<'_>, sh
                     block: *b,
                     local: if k == 0 { Transform::IDENTITY } else { to_bevy(&o.transform) },
                     hidden: k > 0 && (hidden_self(*b) || rig_hides.contains(b)),
-                    billboard: node_index.get(b).and_then(|&i| out.nodes[i].billboard),
+                    billboard: if k == 0 {
+                        out.root_billboard
+                    } else {
+                        node_index.get(b).and_then(|&i| out.nodes[i].billboard)
+                    },
                 }
             })
             .collect();
@@ -3808,5 +3921,54 @@ mod bc5_model_tests {
             Some(2),
             "Fallout child NiBillboardNode must still carry Billboard"
         );
+    }
+
+    #[test]
+    fn baked_billboards_handles_tes4_root_billboard_node() {
+        let model = PreparedModel {
+            root_billboard: Some(1),
+            ..Default::default()
+        };
+        let shape = PreparedShape {
+            name: Some("FlameCard".into()),
+            mesh: Handle::default(),
+            material: Handle::default(),
+            transform: Affine3A::IDENTITY,
+            node: None,
+            segments: Vec::new(),
+            external_emittance: false,
+            look: crate::material_anim::Look::default(),
+            missing_diffuse: None,
+            block: 1,
+            skin: None,
+            hidden_at_rest: false,
+        };
+        let mut world = World::new();
+        let parent = world.spawn_empty().id();
+        let mut boards = BakedBillboards::default();
+        let placed_tes4 = boards.place_for_game(
+            &mut world.commands(),
+            parent,
+            &model,
+            Affine3A::IDENTITY,
+            &shape,
+            (),
+            true,
+        );
+        let mut fnv_boards = BakedBillboards::default();
+        let placed_fnv = fnv_boards.place_for_game(
+            &mut world.commands(),
+            parent,
+            &model,
+            Affine3A::IDENTITY,
+            &shape,
+            (),
+            false,
+        );
+        world.flush();
+
+        let (bb_entity, _) = placed_tes4.expect("TES4 baked root NiBillboardNode must spawn Billboard entity");
+        assert_eq!(world.get::<Billboard>(bb_entity).map(|b| b.mode), Some(1));
+        assert!(placed_fnv.is_none(), "Fallout baked root billboard remains disabled");
     }
 }

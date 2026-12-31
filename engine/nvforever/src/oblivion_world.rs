@@ -837,7 +837,8 @@ fn sync_oblivion_torch_visuals(
         }
         return;
     }
-    let Some(pm) = models.model(&fnv_actor::resolve::mesh_path(&light.path)) else {
+    let mesh_path = fnv_actor::resolve::mesh_path(&light.path);
+    let Some(pm) = models.model(&mesh_path) else {
         return;
     };
     let root = commands
@@ -853,25 +854,62 @@ fn sync_oblivion_torch_visuals(
             ChildOf(socket),
         ))
         .id();
-    for shape in &pm.shapes {
-        let material = if first {
-            crate::player_body::arms_material(&mut models.materials, &shape.material)
-        } else {
-            shape.material.clone()
-        };
-        let mut part = commands.spawn((
-            Mesh3d(shape.mesh.clone()),
-            MeshMaterial3d(material),
-            Transform::from_matrix(Mat4::from(shape.transform)),
-            layers.clone(),
-            ChildOf(root),
-        ));
-        if first {
-            part.insert(NotShadowCaster);
+    let has_flip_flame = pm.shapes.iter().any(|s| {
+        models
+            .materials
+            .get(&s.material)
+            .is_some_and(|m| m.extension.oblivion_flip.is_some())
+    });
+    if let Some(rig) = pm.rig.as_ref() {
+        let (_rig_root, drawn, _, _) = rig.spawn_indexed(
+            &mut commands,
+            root,
+            Transform::IDENTITY,
+            &mesh_path,
+            0.0,
+            rig.idle.as_ref(),
+        );
+        for (entity, shape) in drawn.into_iter().zip(&rig.shapes) {
+            let mut cmd = commands.entity(entity);
+            cmd.insert(layers.clone());
+            if first {
+                let material = crate::player_body::arms_material(&mut models.materials, &shape.material);
+                cmd.insert((MeshMaterial3d(material), NotShadowCaster));
+            }
+        }
+    } else {
+        let mut boards = nvf_assets::model::BakedBillboards::default();
+        for shape in &pm.shapes {
+            let material = if first {
+                crate::player_body::arms_material(&mut models.materials, &shape.material)
+            } else {
+                shape.material.clone()
+            };
+            let (parent, xf) = boards
+                .place(&mut commands, root, &pm, bevy::math::Affine3A::IDENTITY, shape, ())
+                .unwrap_or((root, shape.transform));
+            let mut part = commands.spawn((
+                Mesh3d(shape.mesh.clone()),
+                MeshMaterial3d(material),
+                Transform::from_matrix(Mat4::from(xf)),
+                layers.clone(),
+                ChildOf(parent),
+            ));
+            if first {
+                part.insert(NotShadowCaster);
+            }
         }
     }
     if !lit {
         return;
+    }
+    if pm.particles {
+        commands.entity(root).insert(crate::particles::ModelEmitter::attached(
+            mesh_path.clone(),
+            FormId::PLAYER_REF.0,
+            Some(layers.clone()),
+            None,
+        ));
     }
     let tip = nvf_assets::model::attach_light(&pm.nodes).map_or_else(
         || pm.bounds.map_or(Vec3::ZERO, |(_, high)| Vec3::Y * high.y),
@@ -891,33 +929,39 @@ fn sync_oblivion_torch_visuals(
         ChildOf(root),
         RenderLayers::from_layers(&[0, crate::sky::ARMS_LAYER, crate::sky::BODY_LAYER]),
     ));
-    let tex = models.textures.get(
-        TORCH02_FLAME_TEXTURE,
-        true,
-        &models.data,
-        &mut models.images,
-        None,
-    );
-    let mesh = models.meshes.add(build_billboard_quad_mesh(20.0));
-    let mat = std_materials.add(StandardMaterial {
-        base_color: Color::srgb(1., 0.8, 0.34),
-        base_color_texture: tex,
-        emissive: glow,
-        alpha_mode: AlphaMode::Add,
-        unlit: true,
-        cull_mode: None,
-        ..default()
-    });
-    commands.spawn((
-        OblivionTorchFlameVisual,
-        Mesh3d(mesh),
-        MeshMaterial3d(mat),
-        Transform::from_translation(tip),
-        layers,
-        ChildOf(root),
-        NotShadowCaster,
-        NotShadowReceiver,
-    ));
+    if !has_flip_flame && !pm.particles {
+        let tex = models.textures.get(
+            TORCH02_FLAME_TEXTURE,
+            true,
+            &models.data,
+            &mut models.images,
+            None,
+        );
+        let mesh = models.meshes.add(build_billboard_quad_mesh(20.0));
+        let mat = std_materials.add(StandardMaterial {
+            base_color: Color::srgb(1., 0.8, 0.34),
+            base_color_texture: tex,
+            emissive: glow,
+            alpha_mode: AlphaMode::Add,
+            unlit: true,
+            cull_mode: None,
+            ..default()
+        });
+        commands.spawn((
+            OblivionTorchFlameVisual,
+            nvf_assets::model::Billboard {
+                mode: 5,
+                bind: Quat::IDENTITY,
+            },
+            Mesh3d(mesh),
+            MeshMaterial3d(mat),
+            Transform::from_translation(tip),
+            layers,
+            ChildOf(root),
+            NotShadowCaster,
+            NotShadowReceiver,
+        ));
+    }
 }
 
 /// Updates verified BSA Rain/Snow weather VFX NIFs (`rainlight.nif`/`rainheavy.nif`/`snow.nif`).
@@ -1526,7 +1570,18 @@ fn handle_oblivion_world_activations(
                 }
             }
             OblivionActivateKind::Horse => {
-                if horse.mounted && horse.mount_form_id == Some(ev.reference) {
+                let script_mounted_here = script
+                    .as_deref()
+                    .and_then(|s| s.rt.as_ref())
+                    .is_some_and(|rt| {
+                        nvf_play::activate::mounted_oblivion_horse_id(&rt.game)
+                            == Some(ev.reference)
+                    });
+                if (horse.mounted && horse.mount_form_id == Some(ev.reference)) || script_mounted_here {
+                    if !horse.mounted || horse.mount_form_id != Some(ev.reference) {
+                        horse.mounted = true;
+                        horse.mount_form_id = Some(ev.reference);
+                    }
                     let safe_pos = nvf_oblivion::riding::dismount(
                         &mut horse, script.as_deref_mut(), sim.as_deref_mut(),
                         player_ctx.player.as_deref_mut(), player_ctx.phys.as_deref_mut(),

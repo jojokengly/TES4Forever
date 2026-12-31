@@ -744,30 +744,32 @@ pub fn dismount(
                         let Some(c) = player_char else {
                             return false;
                         };
-                        if queries
-                            .water_surface_for(pos)
-                            .is_some_and(|z| z - pos[2] >= c.params.swim_depth)
-                        {
-                            return false;
-                        }
-                        if !queries
-                            .character_overlap(c, [pos[0], pos[1], pos[2] + 1.0])
-                            .is_empty()
-                        {
-                            return false;
-                        }
-                        let half_seg = (h * 0.5 - r).max(0.5);
+                        let stand_filter = fnv_phys::Filter {
+                            exclude: vec![
+                                c.key(),
+                                fnv_phys::Key::Ref(fid.0),
+                                fnv_phys::Key::Character(fid.0),
+                                fnv_phys::Key::Actor(fid.0),
+                            ],
+                            exclude_layers: fnv_phys::layers::object_ignores()
+                                .union(fnv_phys::layers::actor_volumes()),
+                            no_actors: true,
+                            ..Default::default()
+                        };
+                        let slope_lift = 10.0;
+                        let effective_h = (h - slope_lift).max(2.0 * r + 1.0);
+                        let half_seg = (effective_h * 0.5 - r).max(0.5);
                         let shape = fnv_collide::Shape::Capsule {
                             a: [0.0, 0.0, -half_seg],
                             b: [0.0, 0.0, half_seg],
                             radius: r,
                         };
                         let iso = fnv_collide::Iso {
-                            translation: [pos[0], pos[1], pos[2] + h * 0.5 + 1.0],
+                            translation: [pos[0], pos[1], pos[2] + slope_lift + effective_h * 0.5],
                             rotation: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0],
                         };
                         queries
-                            .overlap(&shape, &iso, &filter)
+                            .overlap(&shape, &iso, &stand_filter)
                             .is_ok_and(|hits| hits.is_empty())
                     },
                 )
@@ -966,7 +968,10 @@ pub fn cast_allowed(script: Option<&ScriptState>, paralyzed: bool) -> bool {
 /// A rider's own mount must not consume the strike or ray at its origin.
 /// Retain walls and all other actors, including other mounts.
 pub(crate) fn attack_filter(mount: Option<u32>) -> fnv_phys::Filter {
-    let mut filter = fnv_phys::Filter::default();
+    let mut filter = fnv_phys::Filter {
+        exclude_layers: fnv_phys::layers::shot_ignores(),
+        ..Default::default()
+    };
     if let Some(id) = mount {
         filter.exclude.extend([
             fnv_phys::Key::Actor(id),
@@ -993,11 +998,89 @@ pub fn touch_hit(
     dir: [f32; 3],
     script: Option<&ScriptState>,
 ) -> Option<(FormId, crate::magic_contact::Contact)> {
-    let filter = attack_filter(mounted(script).map(|id| id.0));
-    let hit = phys.ray(eye, dir, fnv_game::oblivion_magic::DEFAULT_TOUCH_REACH, filter)?;
-    match hit.owner {
-        fnv_phys::Owner::Actor { form_id, .. } | fnv_phys::Owner::Ref { form_id, .. }
-            if form_id != FormId::PLAYER_REF.0 => Some((FormId(form_id), crate::magic_contact::Contact::from_hit(&hit))),
-        _ => None,
+    let mount = mounted(script).map(|id| id.0);
+    let mut filter = attack_filter(mount);
+    let reach = fnv_game::oblivion_magic::DEFAULT_TOUCH_REACH
+        + if mount.is_some() { (-dir[2]).max(0.0) * 45.0 } else { 0.0 };
+    loop {
+        let hit = phys.ray(eye, dir, reach, filter.clone())?;
+        match hit.owner {
+            fnv_phys::Owner::Actor {
+                form_id,
+                layer: fnv_phys::layers::DEAD_BIP,
+                ..
+            } => {
+                filter.exclude.push(fnv_phys::Key::Actor(form_id));
+            }
+            fnv_phys::Owner::Actor { form_id, .. } | fnv_phys::Owner::Ref { form_id, .. }
+                if form_id != FormId::PLAYER_REF.0 =>
+            {
+                return Some((FormId(form_id), crate::magic_contact::Contact::from_hit(&hit)));
+            }
+            fnv_phys::Owner::Character { id }
+                if id != FormId::PLAYER_REF.0 && Some(id) != mount =>
+            {
+                let dead = script
+                    .and_then(|s| s.rt.as_ref())
+                    .is_some_and(|rt| rt.game.is_dead(FormId(id)));
+                if dead {
+                    filter.exclude.push(fnv_phys::Key::Character(id));
+                    continue;
+                }
+                return Some((FormId(id), crate::magic_contact::Contact::from_hit(&hit)));
+            }
+            fnv_phys::Owner::Character { id } if id == FormId::PLAYER_REF.0 => {
+                filter.exclude.push(fnv_phys::Key::Character(id));
+            }
+            _ => return None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attack_filter_excludes_shot_ignores_and_mount() {
+        let mount = 0x0003_2BF5;
+        let f = attack_filter(Some(mount));
+        assert!(f.exclude_layers.contains(fnv_phys::layers::TRIGGER));
+        assert!(f.exclude_layers.contains(fnv_phys::layers::NON_COLLIDABLE));
+        assert!(f.exclude_layers.contains(fnv_phys::layers::TRANSPARENT));
+        assert!(f.exclude_layers.contains(fnv_phys::layers::WATER));
+        assert!(f.exclude.contains(&fnv_phys::Key::Actor(mount)));
+        assert!(f.exclude.contains(&fnv_phys::Key::Character(mount)));
+        assert!(f.exclude.contains(&fnv_phys::Key::Ref(mount)));
+    }
+
+    #[test]
+    fn touch_hit_resolves_living_character_capsule_and_skips_mount() {
+        let mut phys = PhysState::default();
+        let creature = 0x0005_0001;
+        let c = fnv_phys::Character {
+            id: creature,
+            feet: [0.0, 50.0, 0.0],
+            params: fnv_phys::CharParams {
+                radius: 18.0,
+                height: 44.0,
+                ..Default::default()
+            },
+            grounded: true,
+            ground_gap: Some(0.0),
+            on_slope: false,
+            velocity: [0.0; 3],
+        };
+        phys.world.insert_character(&c);
+        phys.world.refresh();
+        let eye = [0.0, 0.0, 121.0];
+        let target = [0.0, 50.0, 22.0];
+        let dx = target[0] - eye[0];
+        let dy = target[1] - eye[1];
+        let dz = target[2] - eye[2];
+        let len = (dx * dx + dy * dy + dz * dz).sqrt();
+        let dir = [dx / len, dy / len, dz / len];
+        let hit = touch_hit(&mut phys, eye, dir, None);
+        assert_eq!(hit.map(|(id, _)| id), Some(FormId(creature)));
     }
 }

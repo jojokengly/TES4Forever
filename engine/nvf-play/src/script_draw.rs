@@ -163,6 +163,16 @@ pub struct ScriptDrawnLoose {
     pub nodes: HashMap<String, Entity>,
 }
 
+/// An Oblivion releasable-body / `Unequip` `ACTI` enabled by script at runtime, so
+/// `nvforever::swing_traps` attaches `TrapRig` identically to streamed references.
+#[derive(Component, Clone, Debug)]
+pub struct ScriptDrawnTrap {
+    pub reference: u32,
+    pub path: String,
+    pub nodes: HashMap<String, Entity>,
+    pub nodes_by_block: HashMap<usize, Entity>,
+}
+
 /// Whether a reference drawn here gets its own nodes for its loose parts to fall
 /// ([`ScriptDrawnLoose`]): a moveable static (MSTT) whose model is loose parts. Other
 /// record types are left as they are [design: a static's bodies are fixed
@@ -170,6 +180,17 @@ pub struct ScriptDrawnLoose {
 /// (`phys::prepare::join_jointed_item`); only the moveable static was met, #7224].
 pub(crate) fn falls_loose(sig: &[u8; 4], model: &PreparedModel) -> bool {
     sig == b"MSTT" && model.loose && model.rig.is_some()
+}
+
+pub(crate) fn is_oblivion_trap_acti(sig: &[u8; 4], model: &PreparedModel) -> bool {
+    nvf_assets::data::oblivion_game()
+        && sig == b"ACTI"
+        && model.rig.is_some()
+        && (model.jointed
+            || model.loose
+            || model.releasable_bodies
+            || model.has_unequip_sequence
+            || model.rig.as_ref().is_some_and(|r| r.group("Unequip").is_some()))
 }
 
 #[derive(Resource, Default)]
@@ -403,11 +424,12 @@ pub(crate) fn sync(
                     // A moveable static of loose parts too: its bodies move its nodes once
                     // they fall ([`ScriptDrawnLoose`]).
                     let loose = falls_loose(&d.sig, &model);
+                    let trap = is_oblivion_trap_acti(&d.sig, &model);
                     // Placeable water: its flat shapes, for the renderer to draw as water.
                     let wants_water = wants_water(d, cell);
-                    let shapes = match model.rig.as_ref().filter(|_| wants_water.is_none()).filter(|rig| rig.idle.is_some() || rig.door.is_some() || !rig.groups.is_empty() || loose) {
+                    let shapes = match model.rig.as_ref().filter(|_| wants_water.is_none()).filter(|rig| rig.idle.is_some() || rig.door.is_some() || !rig.groups.is_empty() || loose || trap) {
                         Some(rig) => {
-                            let (r, drawn, nodes) = rig.spawn_nodes(&mut commands, root, Transform::IDENTITY, &d.path, 0.0);
+                            let (r, drawn, nodes, node_entities) = rig.spawn_indexed(&mut commands, root, Transform::IDENTITY, &d.path, 0.0, rig.idle.as_ref());
                             commands.entity(r).insert(RefVisual(id));
                             if !rig.groups.is_empty() {
                                 commands.entity(r).insert(ScriptDrawnRig { reference: id, path: d.path.clone(), nodes: nodes.clone() });
@@ -422,6 +444,20 @@ pub(crate) fn sync(
                             }
                             if loose {
                                 commands.entity(r).insert(ScriptDrawnLoose { reference: id, path: d.path.clone(), nodes: nodes.clone() });
+                            }
+                            if trap {
+                                let nodes_by_block: HashMap<usize, Entity> = rig
+                                    .nodes
+                                    .iter()
+                                    .zip(&node_entities)
+                                    .map(|(n, &e)| (n.block, e))
+                                    .collect();
+                                commands.entity(r).insert(ScriptDrawnTrap {
+                                    reference: id,
+                                    path: d.path.clone(),
+                                    nodes: nodes.clone(),
+                                    nodes_by_block,
+                                });
                             }
                             commands.entity(r).insert(crate::RefNodes { reference: id, nodes });
                             for e in &drawn {

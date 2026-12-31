@@ -2403,6 +2403,13 @@ pub fn face_camera(
         // The way to the camera in the node's own frame as the file has it.
         let d = b.bind.inverse() * (m.inverse().transform_point3(eye) - t.translation);
         let turn = match b.mode {
+            1 if nvf_assets::data::oblivion_game()
+                && (b.bind * Vec3::Z).z.abs() >= (b.bind * Vec3::Y).z.abs() =>
+            {
+                // TES4 upright `+Z`-up root `NiBillboardNode` (`ROTATE_ABOUT_UP`):
+                // spin around local `+Z` so vertical flame cards stay upright and face the camera.
+                Quat::from_rotation_z((-d.x).atan2(d.y))
+            }
             1 | 9 => Quat::from_rotation_y(d.x.atan2(d.z)),
             // About the node's z, its +y towards the camera (#2549: the torch's flame
             // stands along +z under a mode-5 node).
@@ -3479,7 +3486,11 @@ pub fn spawn_model(
                 && nvf_oblivion::havok_objects::is_oblivion_constrained_base(&base.sig))))
         || (nvf_assets::data::oblivion_game()
             && &base.sig == b"ACTI"
-            && model.rig.as_ref().is_some_and(|r| r.group("Unequip").is_some()));
+            && (model.jointed
+                || model.loose
+                || model.releasable_bodies
+                || model.has_unequip_sequence
+                || model.rig.as_ref().is_some_and(|r| r.group("Unequip").is_some())));
     // A destroyed reference drawn with its destruction model (destroyed.rs: not its base
     // object's model) whose bodies are loose parts, a car's hulk: its nodes, for the
     // bodies to move once they fall (wrecks.rs). Any other model in place of the base's

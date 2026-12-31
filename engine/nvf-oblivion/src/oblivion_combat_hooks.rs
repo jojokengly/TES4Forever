@@ -113,7 +113,12 @@ pub(crate) fn oblivion_actor_attacks(
     play_world: Option<Res<PlayWorld>>,
     mut sim: ResMut<SimState>,
     mut script: Option<ResMut<ScriptState>>,
-    (mut stats, mut feedback, mut hud): (ResMut<CombatStats>, ResMut<HitFeedback>, Option<ResMut<HudMessage>>),
+    (mut stats, mut feedback, mut hud, mut combat): (
+        ResMut<CombatStats>,
+        ResMut<HitFeedback>,
+        Option<ResMut<HudMessage>>,
+        Option<ResMut<Combat>>,
+    ),
     (mut messages, mut forced, mut sfx, mut sparks): (
         MessageWriter<ActorHit>,
         MessageWriter<ForcedHitReaction>,
@@ -247,6 +252,14 @@ pub(crate) fn oblivion_actor_attacks(
                     location: 0,
                     by: block_recoil_reaction(res.attacker_knocked_down, b.weapon, attacker_kind),
                 });
+                if let Some(c) = combat.as_deref_mut() {
+                    c.blocked_blows.push(nvf_play::combat::BlockedBlow {
+                        attacker: b.attacker,
+                        blocker: FormId::PLAYER_REF,
+                        damage: raw_damage,
+                        dealt: res.final_damage,
+                    });
+                }
             }
             // GAP-05: Apply reflected melee damage back onto the attacker!
             if res.reflected_damage > 0.0 && b.attacker != FormId::PLAYER_REF {

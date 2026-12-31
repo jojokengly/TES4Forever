@@ -126,8 +126,28 @@ pub struct SwingTrapsPlugin;
 impl Plugin for SwingTrapsPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<SwingTraps>()
-            .add_systems(Update, (let_go, swing).chain().after(nvf_play::PlaySet::Scripts))
+            .add_systems(
+                Update,
+                (attach_script_drawn_traps, let_go, swing)
+                    .chain()
+                    .after(nvf_play::PlaySet::Scripts)
+                    .after(crate::object_anims::drive),
+            )
             .add_systems(Last, report);
+    }
+}
+
+fn attach_script_drawn_traps(
+    mut commands: Commands,
+    added: Query<(Entity, &nvf_play::script_draw::ScriptDrawnTrap), Added<nvf_play::script_draw::ScriptDrawnTrap>>,
+) {
+    for (e, t) in &added {
+        commands.entity(e).insert(TrapRig {
+            form_id: t.reference,
+            path: t.path.clone(),
+            nodes: t.nodes.clone(),
+            nodes_by_block: t.nodes_by_block.clone(),
+        });
     }
 }
 
@@ -305,12 +325,10 @@ fn let_go(
     }
     let oblivion = nvf_assets::data::oblivion_game();
     // (form_id, is_oblivion_trap_release, is_ambient_hanging_prop)
-    let mut candidates: Vec<(u32, bool, bool)> = live.into_iter().map(|t| (t.0, false, false)).collect();
+    let mut candidates: Vec<(u32, bool, bool)> = Vec::new();
     if oblivion {
         for (_, rig) in &rigs {
-            if traps.swinging.contains_key(&rig.form_id)
-                || candidates.iter().any(|(id, _, _)| *id == rig.form_id)
-            {
+            if traps.swinging.contains_key(&rig.form_id) {
                 continue;
             }
             let fid = FormId(rig.form_id);
@@ -325,6 +343,11 @@ fn let_go(
                     nvf_oblivion::world::OblivionRigReleaseKind::Hold => {}
                 }
             }
+        }
+    }
+    for t in live {
+        if !candidates.iter().any(|(id, _, _)| *id == t.0) {
+            candidates.push((t.0, oblivion, false));
         }
     }
     for (id, is_obl_trap, is_ambient_prop) in candidates {
@@ -733,5 +756,27 @@ mod tests {
         let (out, names) = released(rag.clone());
         assert!(names.is_empty());
         assert!(Arc::ptr_eq(&out, &rag));
+    }
+
+    #[test]
+    fn oblivion_crumble_wall_releases_positive_mass_keyframed_stones_and_keeps_frame_static() {
+        let rag = Ragdoll {
+            bodies: vec![
+                body("Frame", Motion::Static, 0.0),
+                body("Stone01", Motion::Keyframed, 10.0),
+                body("Stone02", Motion::Keyframed, 10.0),
+                body("Stone03", Motion::Keyframed, 10.0),
+            ],
+            ..Default::default()
+        };
+        let released = nvf_oblivion::havok_objects::release_oblivion_trap_ragdoll(&rag);
+        assert_eq!(released.bodies[0].object.motion, Motion::Static, "mass == 0 frame must remain static");
+        for i in 1..=3 {
+            assert_eq!(
+                released.bodies[i].object.motion,
+                Motion::Dynamic,
+                "mass > 0 keyframed stone {i} must become Dynamic on release"
+            );
+        }
     }
 }

@@ -227,6 +227,13 @@ impl MaterialTrack {
                 "0-0-TT_ROTATE" => MaterialTarget::UvRotate,
                 _ => return None,
             },
+            ("NiUVController", ValueTrack::Float(_)) => match id {
+                "U_OFFSET" => MaterialTarget::UvOffset(0),
+                "V_OFFSET" => MaterialTarget::UvOffset(1),
+                "U_TILING" => MaterialTarget::UvScale(0),
+                "V_TILING" => MaterialTarget::UvScale(1),
+                _ => return None,
+            },
             _ => return None,
         };
         Some(MaterialTrack { shape, target, values: Arc::new(values), cycle: None, priority: t.priority.unwrap_or(0) as i32 })

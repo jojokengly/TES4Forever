@@ -723,6 +723,128 @@ impl ValueTrack {
     }
 }
 
+/// Decoded `NiUVController` + `NiUVData` (TES4 UV offset / tiling controller).
+#[derive(Debug, Clone, PartialEq)]
+pub struct UvController {
+    pub flags: u16,
+    pub frequency: f32,
+    pub phase: f32,
+    pub start_time: f32,
+    pub stop_time: f32,
+    pub target: i32,
+    pub texture_set: u16,
+    /// `[u_offset, v_offset, u_tiling, v_tiling]` key groups from `NiUVData`.
+    pub groups: [Option<Keys<1>>; 4],
+}
+
+fn read_le_u16(raw: &[u8], off: &mut usize) -> Option<u16> {
+    let bytes: [u8; 2] = raw.get(*off..*off + 2)?.try_into().ok()?;
+    *off += 2;
+    Some(u16::from_le_bytes(bytes))
+}
+
+fn read_le_u32(raw: &[u8], off: &mut usize) -> Option<u32> {
+    let bytes: [u8; 4] = raw.get(*off..*off + 4)?.try_into().ok()?;
+    *off += 4;
+    Some(u32::from_le_bytes(bytes))
+}
+
+fn read_le_i32(raw: &[u8], off: &mut usize) -> Option<i32> {
+    let bytes: [u8; 4] = raw.get(*off..*off + 4)?.try_into().ok()?;
+    *off += 4;
+    Some(i32::from_le_bytes(bytes))
+}
+
+fn read_le_f32(raw: &[u8], off: &mut usize) -> Option<f32> {
+    let bytes: [u8; 4] = raw.get(*off..*off + 4)?.try_into().ok()?;
+    *off += 4;
+    Some(f32::from_le_bytes(bytes))
+}
+
+/// Decodes a `NiUVData` block (4 `KeyGroup<f32>`: U offset, V offset, U tiling, V tiling)
+/// from raw NIF block bytes [documented: nif.xml NiUVData].
+pub fn decode_uv_data(raw: &[u8]) -> Option<[Option<Keys<1>>; 4]> {
+    let mut off = 0usize;
+    let mut groups: [Option<Keys<1>>; 4] = [None, None, None, None];
+    for slot in &mut groups {
+        let num_keys = read_le_u32(raw, &mut off)? as usize;
+        if num_keys == 0 {
+            continue;
+        }
+        if num_keys > 65_536 {
+            return None;
+        }
+        let interp = read_le_u32(raw, &mut off)? as i64;
+        let kind = KeyKind::from_raw(interp)?;
+        let mut keys = Vec::with_capacity(num_keys);
+        for _ in 0..num_keys {
+            let time = read_le_f32(raw, &mut off)?;
+            let value = [read_le_f32(raw, &mut off)?];
+            let (forward, backward, tbc) = match kind {
+                KeyKind::Linear | KeyKind::Constant => ([0.0], [0.0], [0.0; 3]),
+                KeyKind::Quadratic => ([read_le_f32(raw, &mut off)?], [read_le_f32(raw, &mut off)?], [0.0; 3]),
+                KeyKind::Tbc => (
+                    [0.0],
+                    [0.0],
+                    [read_le_f32(raw, &mut off)?, read_le_f32(raw, &mut off)?, read_le_f32(raw, &mut off)?],
+                ),
+                KeyKind::XyzRotation => return None,
+            };
+            keys.push(Key { time, value, forward, backward, tbc });
+        }
+        *slot = Some(Keys { kind, keys });
+    }
+    Some(groups)
+}
+
+/// Decodes all `NiUVController` blocks and their referenced `NiUVData` blocks in `file`.
+pub fn decode_uv_controllers(file: &crate::NifFile, bytes: &[u8], dec: &Decoded) -> Vec<UvController> {
+    let mut out = Vec::new();
+    for (i, b) in file.blocks.iter().enumerate() {
+        if b.type_name != "NiUVController" {
+            continue;
+        }
+        let (flags, frequency, phase, start_time, stop_time, target, texture_set, data_ref) =
+            if let Ok(c) = &dec.blocks[i] {
+                let Some(target) = c.block_ref("target").filter(|&t| t >= 0) else { continue };
+                let Some(data_ref) = c.block_ref("data").filter(|&d| d >= 0) else { continue };
+                (
+                    c.int("flags").unwrap_or(0) as u16,
+                    c.float("frequency").unwrap_or(1.0),
+                    c.float("phase").unwrap_or(0.0),
+                    c.float("start_time").unwrap_or(0.0),
+                    c.float("stop_time").unwrap_or(0.0),
+                    target,
+                    c.int("texture_set").unwrap_or(0) as u16,
+                    data_ref,
+                )
+            } else {
+                let Some(raw) = bytes.get(b.range.clone()) else { continue };
+                let mut off = 0usize;
+                let Some(_next) = read_le_i32(raw, &mut off) else { continue };
+                let Some(flags) = read_le_u16(raw, &mut off) else { continue };
+                let Some(frequency) = read_le_f32(raw, &mut off) else { continue };
+                let Some(phase) = read_le_f32(raw, &mut off) else { continue };
+                let Some(start_time) = read_le_f32(raw, &mut off) else { continue };
+                let Some(stop_time) = read_le_f32(raw, &mut off) else { continue };
+                let Some(target) = read_le_i32(raw, &mut off).filter(|&t| t >= 0) else { continue };
+                let Some(texture_set) = read_le_u16(raw, &mut off) else { continue };
+                let Some(data_ref) = read_le_i32(raw, &mut off).filter(|&d| d >= 0) else { continue };
+                (flags, frequency, phase, start_time, stop_time, target, texture_set, data_ref)
+            };
+        let Some(data_block) = file.blocks.get(data_ref as usize).filter(|d| d.type_name == "NiUVData") else {
+            continue;
+        };
+        let Some(data_raw) = bytes.get(data_block.range.clone()) else { continue };
+        let Some(groups) = decode_uv_data(data_raw) else { continue };
+        if groups.iter().all(Option::is_none) {
+            continue;
+        }
+        out.push(UvController { flags, frequency, phase, start_time, stop_time, target, texture_set, groups });
+    }
+    out
+}
+
 /// The float or point3 interpolator at block `idx`, by its type name.
 pub fn value_track(dec: &Decoded, idx: i32, type_name: &str) -> Option<ValueTrack> {
     let s = dec.get(idx)?;
@@ -2024,5 +2146,36 @@ mod tread_tests {
         // No float keys: nothing.
         let empty = Decoded { blocks: vec![dec.blocks[0].clone(), Ok(st(vec![]))], lineage: vec![] };
         assert!(tread_tracks(&empty, 0).is_empty());
+    }
+
+    #[test]
+    fn decode_uv_data_reads_offset_and_tiling_tracks() {
+        let mut raw = Vec::new();
+        // Group 0 (U offset): 2 Linear keys (0.0 -> 0.0, 1.0 -> 0.5)
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0.0f32.to_le_bytes());
+        raw.extend_from_slice(&0.0f32.to_le_bytes());
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&0.5f32.to_le_bytes());
+        // Group 1 (V offset): 0 keys
+        raw.extend_from_slice(&0u32.to_le_bytes());
+        // Group 2 (U tiling): 2 Linear keys (0.0 -> 1.0, 1.0 -> 2.0)
+        raw.extend_from_slice(&2u32.to_le_bytes());
+        raw.extend_from_slice(&1u32.to_le_bytes());
+        raw.extend_from_slice(&0.0f32.to_le_bytes());
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&1.0f32.to_le_bytes());
+        raw.extend_from_slice(&2.0f32.to_le_bytes());
+        // Group 3 (V tiling): 0 keys
+        raw.extend_from_slice(&0u32.to_le_bytes());
+
+        let groups = decode_uv_data(&raw).expect("valid NiUVData");
+        let u_off = groups[0].as_ref().expect("U offset keys");
+        assert!((u_off.sample(0.5).unwrap()[0] - 0.25).abs() < 1e-5);
+        assert!(groups[1].is_none());
+        let u_tile = groups[2].as_ref().expect("U tiling keys");
+        assert!((u_tile.sample(0.5).unwrap()[0] - 1.5).abs() < 1e-5);
+        assert!(groups[3].is_none());
     }
 }

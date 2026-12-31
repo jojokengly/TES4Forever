@@ -109,6 +109,7 @@ impl Plugin for OblivionPlayPlugin {
             oblivion_lip_sync::OblivionLipSyncPlugin,
             oblivion_combat::OblivionCombatPlugin,
             oblivion_magic::OblivionMagicPlugin,
+            OblivionFlipAnimPlugin,
         ));
         app.add_systems(
             Update,

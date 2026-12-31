@@ -2321,33 +2321,73 @@ pub fn is_target_ethereal_in_load_order(
         || target_resist_normal_weapons_pct(sim, script, lo, None, target) >= 100.0
 }
 
-// The movement capsule and the damage volume can overlap. Only the
-// latter is a contact. At point-blank range it can also protrude behind
-// the eye or through a partition, so verify the actor is on this side.
-fn melee_contact_visible(phys: &mut PhysState, origin: [f32; 3], look: Vec3, actor: u32) -> bool {
-    let Some(volume) = phys.world.actor_volume(actor) else { return true };
-    let delta = Vec3::from(volume.center()) - Vec3::from(origin);
-    if volume.dead || delta.truncate().dot(look.truncate()) < 0.0 {
+fn closest_point_on_hit_volume(origin: Vec3, volume: fnv_phys::HitVolume) -> Vec3 {
+    let r = volume.radius.max(0.0);
+    let h = volume.height.max(2.0 * r);
+    let z_bot = volume.feet[2] + r;
+    let z_top = (volume.feet[2] + h - r).max(z_bot);
+    let seg = Vec3::new(volume.feet[0], volume.feet[1], origin.z.clamp(z_bot, z_top));
+    let diff = origin - seg;
+    let len = diff.length();
+    if len <= r || len <= 1e-5 {
+        origin
+    } else {
+        seg + (diff / len) * r
+    }
+}
+
+// The movement capsule and the damage volume can overlap. At point-blank range a
+// volume can protrude behind the eye or through a partition, so verify the hit or
+// closest visible point is in front of the 3D aim vector and unobstructed by statics.
+fn melee_contact_visible(
+    phys: &mut PhysState,
+    origin: [f32; 3],
+    look: Vec3,
+    actor: u32,
+    target_point: Option<[f32; 3]>,
+) -> bool {
+    let volume = phys.world.actor_volume(actor);
+    if volume.is_some_and(|v| v.dead) {
         return false;
     }
+    let check_point = match (target_point, volume) {
+        (Some(pt), _) => Vec3::from(pt),
+        (None, Some(v)) => closest_point_on_hit_volume(Vec3::from(origin), v),
+        (None, None) => return true,
+    };
+    let delta = check_point - Vec3::from(origin);
     let dist = delta.length();
-    if dist <= 1e-4 { return true; }
+    if dist <= 1e-4 {
+        return true;
+    }
+    if delta.dot(look) < 0.0 {
+        return false;
+    }
     // The strike ray already resolved the first body (including bystanders).
     // A second overlapping actor *behind* that contact cannot shield it.
     // Still reject protruding hit volumes through static partitions.
-    let filter = Filter { no_actors: true, ..Default::default() };
-    phys.ray(origin, (delta / dist).into(), dist, filter).is_none()
+    let los_dist = (dist - 0.5).max(0.0);
+    if los_dist <= 1e-4 {
+        return true;
+    }
+    let filter = Filter {
+        exclude_layers: fnv_phys::layers::melee_ignores(),
+        no_actors: true,
+        ..Default::default()
+    };
+    phys.ray(origin, (delta / dist).into(), los_dist, filter).is_none()
 }
 
-/// Dead actors retain a full hit volume for looting. Skip only that
-/// volume, then resolve the next actual contact. Living interveners,
-/// character collision and solid references still stop the swing.
+/// Dead actors retain a full hit volume for looting. Skip dead hit volumes and
+/// dead/self character capsules, then resolve the next actual contact. Living
+/// interveners, character collision and solid references still stop the swing.
 fn melee_ray(
     phys: &mut PhysState,
     origin: [f32; 3],
     dir: [f32; 3],
     reach: f32,
     mut filter: Filter,
+    game: Option<&fnv_game::Game<'_>>,
 ) -> Option<fnv_phys::RayHit> {
     loop {
         let hit = phys.ray(origin, dir, reach, filter.clone())?;
@@ -2358,6 +2398,12 @@ fn melee_ray(
                 ..
             } => {
                 filter.exclude.push(fnv_phys::Key::Actor(form_id));
+            }
+            Owner::Character { id }
+                if id == FormId::PLAYER_REF.0
+                    || game.is_some_and(|g| g.is_dead(FormId(id))) =>
+            {
+                filter.exclude.push(fnv_phys::Key::Character(id));
             }
             _ => return Some(hit),
         }
@@ -2443,24 +2489,47 @@ pub(crate) fn detect_melee_target(
     let look = Vec3::from(look_dir).try_normalize()?;
     if !reach.is_finite() || reach <= 0.0 { return None; }
     if let Some(phys_st) = phys.as_deref_mut() {
-        let yaw_offsets = [0.0f32, -0.24, 0.24];
+        let world_up = if look.z.abs() < 0.99 { Vec3::Z } else { Vec3::Y };
+        let right = look.cross(world_up).normalize_or_zero();
+        let up = right.cross(look).normalize_or_zero();
+        let fan_offsets: [(f32, f32); 5] = [
+            (0.0, 0.0),
+            (-0.24, 0.0),
+            (0.24, 0.0),
+            (0.0, -0.18),
+            (0.0, 0.18),
+        ];
         let mut best: Option<(f32, FormId, [f32; 3])> = None;
-        for yaw in yaw_offsets {
-            let (s, c) = yaw.sin_cos();
-            let dir = [
-                look_dir[0] * c - look_dir[1] * s,
-                look_dir[0] * s + look_dir[1] * c,
-                look_dir[2],
-            ];
-            let len = (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]).sqrt().max(1e-5);
-            let unit = [dir[0] / len, dir[1] / len, dir[2] / len];
-            if let Some(hit) =
-                melee_ray(phys_st, origin, unit, reach, crate::riding::attack_filter(mount))
-            {
-                if let Owner::Actor { form_id, .. } = hit.owner {
+        for (dyaw, dpitch) in fan_offsets {
+            let ray_vec = (look + right * dyaw.tan() + up * dpitch.tan()).normalize_or_zero();
+            if ray_vec.length_squared() <= 1e-6 {
+                continue;
+            }
+            let unit: [f32; 3] = ray_vec.into();
+            let mount_bonus = if mount.is_some() { (-ray_vec.z).max(0.0) * 45.0 } else { 0.0 };
+            let ray_reach = reach + mount_bonus;
+            if let Some(hit) = melee_ray(
+                phys_st,
+                origin,
+                unit,
+                ray_reach,
+                crate::riding::attack_filter(mount),
+                game,
+            ) {
+                let hit_actor = match hit.owner {
+                    Owner::Actor { form_id, .. } => Some(form_id),
+                    Owner::Character { id }
+                        if Some(id) != mount
+                            && !game.is_some_and(|g| g.is_dead(FormId(id))) =>
+                    {
+                        Some(id)
+                    }
+                    _ => None,
+                };
+                if let Some(form_id) = hit_actor {
                     if form_id != FormId::PLAYER_REF.0
                         && best.is_none_or(|(d, _, _)| hit.distance < d)
-                        && melee_contact_visible(phys_st, origin, look, form_id)
+                        && melee_contact_visible(phys_st, origin, look, form_id, Some(hit.point))
                     {
                         best = Some((hit.distance, FormId(form_id), hit.point));
                     }
@@ -2528,35 +2597,51 @@ pub(crate) fn detect_melee_target(
             .filter(|h| h.is_finite() && *h > 4.0)
             .map_or(64.0, |h| (h * 0.5).clamp(16.0, 64.0));
         let volume = phys.as_deref().and_then(|p| p.world.actor_volume(fid));
-        let center = volume.map_or([feet[0], feet[1], feet[2] + half_height], |v| v.center());
-        let to = Vec3::from(center) - Vec3::from(origin);
+        let target_pt = volume.map_or(
+            Vec3::new(feet[0], feet[1], feet[2] + half_height),
+            |v| closest_point_on_hit_volume(Vec3::from(origin), v),
+        );
+        let to = target_pt - Vec3::from(origin);
         let dist = to.length();
-        // Broad phase only. A short weapon can touch a capsule without
-        // reaching its center, especially under third-person shoulder aim.
-        let bound = volume.map_or(0., |v| v.radius.max(v.height * 0.5));
-        if !dist.is_finite() || dist > reach + bound || (volume.is_none() && dist <= 1e-4)
-            || to.truncate().dot(look.truncate()) < 0.
+        let mount_bonus = if mount.is_some() && to.z < 0.0 {
+            (-to.z / dist.max(1e-4)) * 45.0
+        } else {
+            0.0
+        };
+        let eff_reach = reach + mount_bonus;
+        if !dist.is_finite()
+            || dist > eff_reach
+            || (volume.is_none() && dist <= 1e-4)
+            || (dist > 1e-4 && to.dot(look) < 0.0)
         {
             continue;
         }
         let unit = to.try_normalize().unwrap_or(look);
-        if unit.dot(look) < 0.65 { continue; }
-        let mut contact = (dist, center);
+        if dist > 1e-4 && unit.dot(look) < 0.65 { continue; }
+        let mut contact = (dist, target_pt.into());
         if let Some(p) = phys.as_deref_mut() {
-            let mut filter = crate::riding::attack_filter(mount);
-            filter.exclude.push(fnv_phys::Key::Character(fid));
-            if let Some(hit) =
-                melee_ray(p, origin, unit.into(), reach.min(dist.max(1e-4)), filter)
-            {
-                if !matches!(hit.owner, Owner::Actor { form_id, .. } if form_id == fid)
-                    || !melee_contact_visible(p, origin, look, fid)
-                {
+            let filter = crate::riding::attack_filter(mount);
+            if let Some(hit) = melee_ray(
+                p,
+                origin,
+                unit.into(),
+                eff_reach.min(dist.max(1e-4)),
+                filter,
+                game,
+            ) {
+                let matched = matches!(
+                    hit.owner,
+                    Owner::Actor { form_id, .. } if form_id == fid
+                ) || matches!(hit.owner, Owner::Character { id } if id == fid);
+                if !matched || !melee_contact_visible(p, origin, look, fid, Some(hit.point)) {
                     continue;
                 }
                 contact = (hit.distance, hit.point);
+            } else if !melee_contact_visible(p, origin, look, fid, Some(target_pt.into())) {
+                continue;
             }
         }
-        if contact.0 <= reach && best.is_none_or(|(d, _, _)| contact.0 < d) {
+        if contact.0 <= eff_reach && best.is_none_or(|(d, _, _)| contact.0 < d) {
             best = Some((contact.0, id, contact.1));
         }
     }
@@ -4173,5 +4258,43 @@ pub(crate) mod tests {
         let hit = st.confirm_melee_hit(AnimPerspective::FirstPerson, false, None, true, true, 1.0);
         assert!(!hit.resisted_ethereal, "enchanted Normal-material weapon must bypass ghost immunity");
         assert!(hit.health_damage > 0.0);
+    }
+
+    #[test]
+    fn melee_hits_low_quadruped_at_steep_downward_pitch_and_respects_walls() {
+        let mut phys = PhysState::default();
+        let creature = 0x0006_0001;
+        let vol = fnv_phys::HitVolume {
+            feet: [0.0, 40.0, 0.0],
+            radius: 18.0,
+            height: 44.0,
+            dead: false,
+        };
+        phys.world.set_actor_volume(creature, vol);
+        let char_cap = fnv_phys::Character {
+            id: creature,
+            feet: [0.0, 36.0, 0.0],
+            params: fnv_phys::CharParams {
+                radius: 18.0,
+                height: 44.0,
+                ..Default::default()
+            },
+            grounded: true,
+            ground_gap: Some(0.0),
+            on_slope: false,
+            velocity: [0.0; 3],
+        };
+        phys.world.insert_character(&char_cap);
+        phys.world.refresh();
+
+        // Standing eye aiming steeply downward at the quadruped.
+        let eye = [0.0, 0.0, 121.0];
+        let look = Vec3::new(0.0, 40.0, 22.0 - 121.0).normalize();
+        let hit = detect_melee_target(eye, look.into(), 110.0, Some(&mut phys), None, None, None);
+        assert_eq!(hit.map(|(id, _)| id), Some(FormId(creature)));
+
+        // Out of reach must miss.
+        let far_hit = detect_melee_target(eye, look.into(), 40.0, Some(&mut phys), None, None, None);
+        assert_eq!(far_hit, None);
     }
 }

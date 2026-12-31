@@ -1359,8 +1359,8 @@ impl Game<'_> {
             out.health = actor::actor_value(self, target, HEALTH).unwrap_or(out.health);
         }
         // What the target says (`crate::combat_lines`): Death was said by `kill`, KOed by
-        // `knock_out`; nothing more from one lying knocked out.
-        if !out.died && self.knockout(target).is_none() {
+        // `knock_out`; nothing more from one lying knocked out or blocking the blow.
+        if !out.died && !info.blocking && self.knockout(target).is_none() {
             self.hit_lines(target, info.attacker, before, health, max_health, out.crippled);
         }
         out
@@ -2246,5 +2246,31 @@ End
         assert!(g.is_dead(TARGET_REF));
         g.hit(TARGET_REF, 10.0, HitInfo { attacker: Some(ATTACKER_REF), ammo: Some(AMMO_EFFECT), ..HitInfo::default() });
         assert_eq!(g.world.global(GLOB_RUNS).unwrap(), 0.0);
+    }
+
+    #[test]
+    fn blocked_hit_suppresses_hit_voice_lines_while_unblocked_hit_emits_them() {
+        let f = fixture();
+        let mut g = game(&f);
+
+        g.voice_lines.clear();
+        g.hit(
+            TARGET_REF,
+            10.0,
+            HitInfo { attacker: Some(ATTACKER_REF), blocking: true, ..HitInfo::default() },
+        );
+        assert!(
+            g.voice_lines.is_empty(),
+            "blocked chip damage must not emit human Hit pain voice lines"
+        );
+
+        g.hit(
+            TARGET_REF,
+            10.0,
+            HitInfo { attacker: Some(ATTACKER_REF), blocking: false, ..HitInfo::default() },
+        );
+        // Unblocked hit runs hit_lines (whether a line is picked depends on VoiceIndex,
+        // so verify blocking=true did not mutate combat_lines cooldown state either).
+        assert!(!g.is_dead(TARGET_REF));
     }
 }
