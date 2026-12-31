@@ -633,10 +633,10 @@ fn swing(
                         &s.path,
                         angle_deg,
                         s.peak_angle_deg,
-                        s.osc_secs,
-                        anchor_detached,
+                        Some(s.osc_secs),
+                        Some(anchor_detached),
                         lin_disp,
-                        tunneled,
+                        Some(tunneled),
                     );
                 }
             }

@@ -834,33 +834,39 @@ pub fn emit_audio_distance_sample(speaker: fnv_sim::FormId, distance_units: f32,
 // ---- D04: Dynamic & Hinged Physics Props ---------------------------------------
 
 /// Emit D04 `physics_prop_sample` for generic dynamic/hinged prop kinematics.
+/// Optional constraint/floor measurements (`oscillation_duration_secs`, `anchor_detached`,
+/// `tunneled_below_floor`) are omitted when not genuinely measured by the caller.
 #[allow(clippy::too_many_arguments)]
 pub fn emit_physics_prop_sample(
     ref_id: u32,
     base_edid: &str,
     angular_deg: f32,
     peak_angular_displacement_deg: f32,
-    oscillation_duration_secs: f32,
-    anchor_detached: bool,
+    oscillation_duration_secs: Option<f32>,
+    anchor_detached: Option<bool>,
     linear_displacement_units: f32,
-    tunneled_below_floor: bool,
+    tunneled_below_floor: Option<bool>,
 ) {
     if !is_enabled() {
         return;
     }
-    emit(
-        "physics_prop_sample",
-        serde_json::json!({
-            "ref_id": format!("{ref_id:08X}"),
-            "base_edid": base_edid,
-            "angular_deg": angular_deg,
-            "peak_angular_displacement_deg": peak_angular_displacement_deg,
-            "oscillation_duration_secs": oscillation_duration_secs,
-            "anchor_detached": anchor_detached,
-            "linear_displacement_units": linear_displacement_units,
-            "tunneled_below_floor": tunneled_below_floor,
-        }),
-    );
+    let mut payload = serde_json::json!({
+        "ref_id": format!("{ref_id:08X}"),
+        "base_edid": base_edid,
+        "angular_deg": angular_deg,
+        "peak_angular_displacement_deg": peak_angular_displacement_deg,
+        "linear_displacement_units": linear_displacement_units,
+    });
+    if let Some(osc) = oscillation_duration_secs {
+        payload["oscillation_duration_secs"] = serde_json::json!(osc);
+    }
+    if let Some(detached) = anchor_detached {
+        payload["anchor_detached"] = serde_json::json!(detached);
+    }
+    if let Some(tunneled) = tunneled_below_floor {
+        payload["tunneled_below_floor"] = serde_json::json!(tunneled);
+    }
+    emit("physics_prop_sample", payload);
 }
 
 // ---- D05: AI Combat Strike -----------------------------------------------------
@@ -934,29 +940,30 @@ pub struct WeaponPoseSample<'a> {
     pub aim_axis: [f32; 3],
     pub local_pos: [f32; 3],
     pub local_rot_quat: [f32; 4],
-    pub equipped_armor_form_ids: Vec<String>,
+    pub equipped_armor_form_ids: Option<Vec<String>>,
 }
 
 /// Emit D07 `weapon_pose_sample` from real live skeleton parent bone & transform axes.
+/// Omits `equipped_armor_form_ids` when player equipment is unavailable (`None`).
 pub fn emit_weapon_pose_sample(s: &WeaponPoseSample<'_>) {
     if !is_enabled() {
         return;
     }
-    emit(
-        "weapon_pose_sample",
-        serde_json::json!({
-            "perspective": s.perspective,
-            "weapon_kind": s.weapon_kind,
-            "weapon_edid": s.weapon_edid,
-            "attach_bone": s.attach_bone,
-            "upright_dot": s.upright_dot,
-            "forward_dot": s.forward_dot,
-            "aim_axis": s.aim_axis,
-            "local_pos": s.local_pos,
-            "local_rot_quat": s.local_rot_quat,
-            "equipped_armor_form_ids": s.equipped_armor_form_ids,
-        }),
-    );
+    let mut payload = serde_json::json!({
+        "perspective": s.perspective,
+        "weapon_kind": s.weapon_kind,
+        "weapon_edid": s.weapon_edid,
+        "attach_bone": s.attach_bone,
+        "upright_dot": s.upright_dot,
+        "forward_dot": s.forward_dot,
+        "aim_axis": s.aim_axis,
+        "local_pos": s.local_pos,
+        "local_rot_quat": s.local_rot_quat,
+    });
+    if let Some(ids) = &s.equipped_armor_form_ids {
+        payload["equipped_armor_form_ids"] = serde_json::json!(ids);
+    }
+    emit("weapon_pose_sample", payload);
 }
 
 /// Emit D07 `bow_shot_event` on player bow release (`draw_anim_played` omitted when unconfirmed).
@@ -1273,10 +1280,11 @@ pub(crate) fn options_transition(
     }
 }
 
-/// Emit Hook #1 (`options_state`) with persisted INI tweak flags (`B16`).
+/// Emit Hook #1 (`options_state`) with live in-memory runtime tweak flags (`B16`).
+/// Disk-persisted INI values are emitted exclusively on `options_persisted`.
 pub fn emit_options_state(
-    ini_show_first_person_body: bool,
-    ini_oblivion_nav_mode: &str,
+    runtime_show_first_person_body: bool,
+    runtime_oblivion_nav_mode: &str,
     first_person_torso_visible: bool,
 ) {
     if !is_enabled() {
@@ -1285,8 +1293,8 @@ pub fn emit_options_state(
     emit(
         "options_state",
         serde_json::json!({
-            "ini_show_first_person_body": ini_show_first_person_body,
-            "ini_oblivion_nav_mode": ini_oblivion_nav_mode,
+            "runtime_show_first_person_body": runtime_show_first_person_body,
+            "runtime_oblivion_nav_mode": runtime_oblivion_nav_mode,
             "first_person_torso_visible": first_person_torso_visible,
         }),
     );
@@ -1377,11 +1385,20 @@ fn resolve_destination_cell_form_id(
     fallback_id
 }
 
-/// Returns `true` once a pending `coc`/`cow` teleport has left the loading state and
-/// settled at the destination cell/coordinates.
+/// Settlement outcome for a pending `coc`/`cow` console teleport observation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TeleportSettleState {
+    Waiting,
+    Arrived,
+    TimedOut,
+}
+
+/// Evaluates whether a pending `coc`/`cow` teleport has genuinely arrived at its requested
+/// destination (with live location/player/physics present), is still waiting, or timed out.
 #[allow(clippy::too_many_arguments)]
-pub fn teleport_destination_settled(
+pub fn evaluate_teleport_settle(
     is_loading: bool,
+    has_location_player_phys: bool,
     rec_is_exterior: bool,
     rec_cell_form_id: u32,
     origin_interior: Option<u32>,
@@ -1390,26 +1407,34 @@ pub fn teleport_destination_settled(
     cur_interior: Option<u32>,
     cur_world: u32,
     cur_feet: [f32; 3],
+    actual_cell_id: u32,
     frames_waited: u32,
-) -> bool {
+) -> TeleportSettleState {
     if is_loading {
-        return false;
+        return TeleportSettleState::Waiting;
     }
-    if frames_waited >= 120 {
-        return true;
+    if !has_location_player_phys {
+        return if frames_waited >= 120 {
+            TeleportSettleState::TimedOut
+        } else {
+            TeleportSettleState::Waiting
+        };
     }
-    let cell_matches = if rec_is_exterior {
-        cur_interior.is_none()
+    let dest_matches = if rec_is_exterior {
+        cur_interior.is_none() && (cur_world == rec_cell_form_id || actual_cell_id == rec_cell_form_id)
     } else {
         cur_interior == Some(rec_cell_form_id)
     };
-    if !cell_matches {
-        return false;
-    }
     let loc_changed = cur_interior != origin_interior || cur_world != origin_world;
     let moved = (cur_feet[0] - origin_feet[0]).hypot(cur_feet[1] - origin_feet[1]) > 16.0
         || (cur_feet[2] - origin_feet[2]).abs() > 16.0;
-    loc_changed || moved || frames_waited >= 6
+    if dest_matches && (loc_changed || moved) {
+        TeleportSettleState::Arrived
+    } else if frames_waited >= 120 {
+        TeleportSettleState::TimedOut
+    } else {
+        TeleportSettleState::Waiting
+    }
 }
 
 /// Resolve canonical winning species `EDID` for a creature/LVLC base FormID, preferring
@@ -2647,11 +2672,20 @@ fn observe_crime_and_travel(
             .as_deref()
             .is_some_and(|s| *s.get() == nvf_play::PlayState::Loading);
         pending.frames_waited = pending.frames_waited.saturating_add(1);
+        let has_location_player_phys = location.is_some() && player.is_some() && phys.is_some();
         let cur_interior = location.as_deref().and_then(|l| l.interior);
         let cur_world = location.as_deref().map_or(0, |l| l.world);
         let cur_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
-        let settled = teleport_destination_settled(
+        let actual_cell_id = resolve_destination_cell_form_id(
+            play_world.as_deref(),
+            location.as_deref(),
+            player.as_deref(),
+            pending.rec.cell_form_id,
+            pending.rec.is_exterior,
+        );
+        match evaluate_teleport_settle(
             is_loading,
+            has_location_player_phys,
             pending.rec.is_exterior,
             pending.rec.cell_form_id,
             pending.origin_interior,
@@ -2660,49 +2694,74 @@ fn observe_crime_and_travel(
             cur_interior,
             cur_world,
             cur_feet,
+            actual_cell_id,
             pending.frames_waited,
-        );
-        if settled {
-            pending.settled_frames = pending.settled_frames.saturating_add(1);
-        } else {
-            pending.settled_frames = 0;
-        }
-        if pending.settled_frames >= 2 {
-            let done = local.pending_teleport.take().unwrap();
-            let actual_cell_id = resolve_destination_cell_form_id(
-                play_world.as_deref(),
-                location.as_deref(),
-                player.as_deref(),
-                done.rec.cell_form_id,
-                done.rec.is_exterior,
-            );
-            let cell_edid = play_world
-                .as_deref()
-                .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
-                .and_then(|c| c.edid.clone())
-                .filter(|e| !e.is_empty())
-                .unwrap_or_else(|| {
-                    cell_edid_from_location(
-                        play_world.as_deref(),
-                        location.as_deref(),
-                        player.as_deref(),
-                    )
-                });
-            let player_z = player.as_deref().map(|p| p.feet[2]);
-            let ground_hit_z = player.as_deref().zip(phys.as_deref_mut()).and_then(|(p, ph)| {
-                ph.ground_below(p.feet, 64.0, 8192.0).map(|hit| hit.point[2])
-            });
-            let (clearance, void_fall) = compute_signed_ground_clearance(player_z, ground_hit_z);
-            emit_cell_teleport_event(
-                done.rec.command,
-                &done.rec.requested,
-                true,
-                actual_cell_id,
-                &cell_edid,
-                done.rec.is_exterior,
-                clearance,
-                void_fall,
-            );
+        ) {
+            TeleportSettleState::Waiting => {
+                pending.settled_frames = 0;
+            }
+            TeleportSettleState::TimedOut => {
+                let done = local.pending_teleport.take().unwrap();
+                let cell_edid = play_world
+                    .as_deref()
+                    .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
+                    .and_then(|c| c.edid.clone())
+                    .filter(|e| !e.is_empty())
+                    .unwrap_or_else(|| {
+                        cell_edid_from_location(
+                            play_world.as_deref(),
+                            location.as_deref(),
+                            player.as_deref(),
+                        )
+                    });
+                emit_cell_teleport_event(
+                    done.rec.command,
+                    &done.rec.requested,
+                    false,
+                    actual_cell_id,
+                    &cell_edid,
+                    done.rec.is_exterior,
+                    None,
+                    false,
+                );
+            }
+            TeleportSettleState::Arrived => {
+                pending.settled_frames = pending.settled_frames.saturating_add(1);
+                if pending.settled_frames >= 2 {
+                    let done = local.pending_teleport.take().unwrap();
+                    let cell_edid = play_world
+                        .as_deref()
+                        .and_then(|pw| pw.0.index.cells.get(&actual_cell_id))
+                        .and_then(|c| c.edid.clone())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or_else(|| {
+                            cell_edid_from_location(
+                                play_world.as_deref(),
+                                location.as_deref(),
+                                player.as_deref(),
+                            )
+                        });
+                    let player_z = player.as_deref().map(|p| p.feet[2]);
+                    let ground_hit_z = player.as_deref().zip(phys.as_deref_mut()).and_then(|(p, ph)| {
+                        ph.ground_below(p.feet, 64.0, 8192.0).map(|hit| hit.point[2])
+                    });
+                    let (clearance, mut void_fall) =
+                        compute_signed_ground_clearance(player_z, ground_hit_z);
+                    if player_z.is_some() && ground_hit_z.is_none() {
+                        void_fall = true;
+                    }
+                    emit_cell_teleport_event(
+                        done.rec.command,
+                        &done.rec.requested,
+                        true,
+                        actual_cell_id,
+                        &cell_edid,
+                        done.rec.is_exterior,
+                        clearance,
+                        void_fall,
+                    );
+                }
+            }
         }
     }
 
@@ -2821,12 +2880,13 @@ struct DynamicClutterBaseline {
     origin_pos: [f32; 3],
     origin_up: [f32; 3],
     peak_angle_deg: f32,
-    osc_secs: f32,
     last_emit_t: f64,
 }
 
 /// Generic D04 read-only observer for dynamic/clutter rigid bodies displaced in physics
 /// (zero-cost when telemetry is disabled via `.run_if(is_enabled)`).
+/// Only records baselines from genuine live `drawn_ref_pose` readings and omits
+/// unsupported constraint/oscillation/floor-tunneling fields (`None`).
 fn observe_dynamic_clutter_props(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
     phys: Option<bevy::prelude::Res<nvf_play::phys::PhysState>>,
@@ -2837,7 +2897,6 @@ fn observe_dynamic_clutter_props(
     let Some(phys) = phys.as_deref() else {
         return;
     };
-    let dt = time.delta_secs();
     let now = time.elapsed_secs_f64();
 
     // Drop baselines for dynamic refs no longer in the active physics world.
@@ -2845,19 +2904,6 @@ fn observe_dynamic_clutter_props(
 
     for (&ref_id, placed) in &phys.placed_dynamic {
         if !placed.moved {
-            tracked.entry(ref_id).or_insert_with(|| {
-                let origin_pos = sim
-                    .as_deref()
-                    .and_then(|s| s.world.peek(fnv_sim::FormId(ref_id)))
-                    .map_or([0.0; 3], |st| st.pos);
-                DynamicClutterBaseline {
-                    origin_pos,
-                    origin_up: [0.0, 0.0, 1.0],
-                    peak_angle_deg: 0.0,
-                    osc_secs: 0.0,
-                    last_emit_t: -10.0,
-                }
-            });
             continue;
         }
         let Some((pos, rot_mat)) = phys.drawn_ref_pose(ref_id) else {
@@ -2868,7 +2914,6 @@ fn observe_dynamic_clutter_props(
             origin_pos: pos,
             origin_up: cur_up,
             peak_angle_deg: 0.0,
-            osc_secs: 0.0,
             last_emit_t: -10.0,
         });
         let dx = pos[0] - base.origin_pos[0];
@@ -2889,10 +2934,6 @@ fn observe_dynamic_clutter_props(
         if angle_deg > base.peak_angle_deg {
             base.peak_angle_deg = angle_deg;
         }
-        if angle_deg > 1.0 || lin_disp > 1.0 {
-            base.osc_secs += dt;
-        }
-        let tunneled = pos[2] < base.origin_pos[2] - 2000.0;
         if (lin_disp > 0.5 || angle_deg > 1.0) && (now - base.last_emit_t) >= 0.25 {
             base.last_emit_t = now;
             let prop_edid = sim
@@ -2914,10 +2955,10 @@ fn observe_dynamic_clutter_props(
                 &prop_edid,
                 angle_deg,
                 base.peak_angle_deg,
-                base.osc_secs,
-                false,
+                None,
+                None,
                 lin_disp,
-                tunneled,
+                None,
             );
         }
     }
@@ -3346,7 +3387,16 @@ mod tests {
             committed: true,
         });
         emit_audio_distance_sample(fnv_sim::FormId(0x0000_1234), 400.0, 0.5);
-        emit_physics_prop_sample(0x0000_2345, "PropA", 14.0, 22.0, 1.5, false, 0.2, false);
+        emit_physics_prop_sample(
+            0x0000_2345,
+            "PropA",
+            14.0,
+            22.0,
+            Some(1.5),
+            Some(false),
+            0.2,
+            Some(false),
+        );
         emit_ai_combat_strike("SynthBandit", false);
         emit_crime_telemetry(&CrimeTelemetry {
             kind: "pay_fine",
@@ -3371,7 +3421,7 @@ mod tests {
             aim_axis: [0.0, 1.0, 0.0],
             local_pos: [1.0, 2.0, 3.0],
             local_rot_quat: [0.0, 0.0, 0.0, 1.0],
-            equipped_armor_form_ids: vec!["00001234".to_string()],
+            equipped_armor_form_ids: Some(vec!["00001234".to_string()]),
         });
         emit_bow_shot_event(Some(true), 0.95, 1750.0, 20.0);
         emit_lodged_arrow_event(0x0000_8801, 0x0000_8802, true, true, false, 24, 25);
@@ -3617,45 +3667,113 @@ mod tests {
 
     #[test]
     fn w4_deferred_teleport_waits_for_settle_and_resolves_exterior_cell_form_id() {
-        // Negative control: while loading cover is active, teleport is NOT settled.
-        assert!(!teleport_destination_settled(
-            true,
-            true,
-            0x0000_003C,
-            Some(0x0002_60E5),
-            0x0000_003C,
-            [100.0, 200.0, -600.0],
-            None,
-            0x0000_003C,
-            [4096.0, 4096.0, 120.0],
-            3,
-        ));
-        // Negative control: before leaving interior to exterior, teleport is NOT settled.
-        assert!(!teleport_destination_settled(
-            false,
-            true,
-            0x0000_003C,
-            Some(0x0002_60E5),
-            0x0000_003C,
-            [100.0, 200.0, -600.0],
-            Some(0x0002_60E5),
-            0x0000_003C,
-            [100.0, 200.0, -600.0],
-            2,
-        ));
-        // Positive: after loading finishes and location is exterior at new feet, teleport settles.
-        assert!(teleport_destination_settled(
-            false,
-            true,
-            0x0000_003C,
-            Some(0x0002_60E5),
-            0x0000_003C,
-            [100.0, 200.0, -600.0],
-            None,
-            0x0000_003C,
-            [4096.0, 4096.0, 120.0],
-            4,
-        ));
+        // Negative control: while loading cover is active, teleport is Waiting.
+        assert_eq!(
+            evaluate_teleport_settle(
+                true,
+                true,
+                true,
+                0x0000_003C,
+                Some(0x0002_60E5),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                None,
+                0x0000_003C,
+                [4096.0, 4096.0, 120.0],
+                0x0000_9911,
+                3,
+            ),
+            TeleportSettleState::Waiting
+        );
+        // Negative control: missing location/player/phys never settles as Arrived.
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                false,
+                true,
+                0x0000_003C,
+                Some(0x0002_60E5),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                None,
+                0x0000_003C,
+                [4096.0, 4096.0, 120.0],
+                0x0000_9911,
+                10,
+            ),
+            TeleportSettleState::Waiting
+        );
+        // Negative control: wrong interior or wrong world never settles even after 6+ frames.
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                false,
+                0x0002_60E5,
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                0x0001_0001,
+                20,
+            ),
+            TeleportSettleState::Waiting
+        );
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                true,
+                0x0000_003C,
+                None,
+                0x0000_9999,
+                [100.0, 200.0, 100.0],
+                None,
+                0x0000_9999,
+                [100.0, 200.0, 100.0],
+                0x0000_8888,
+                20,
+            ),
+            TeleportSettleState::Waiting
+        );
+        // Negative control: timeout after 120 frames returns TimedOut (never Arrived).
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                false,
+                0x0002_60E5,
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                Some(0x0001_0001),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                0x0001_0001,
+                120,
+            ),
+            TeleportSettleState::TimedOut
+        );
+        // Positive: after loading finishes and location is exterior at new feet, teleport Arrives.
+        assert_eq!(
+            evaluate_teleport_settle(
+                false,
+                true,
+                true,
+                0x0000_003C,
+                Some(0x0002_60E5),
+                0x0000_003C,
+                [100.0, 200.0, -600.0],
+                None,
+                0x0000_003C,
+                [4096.0, 4096.0, 120.0],
+                0x0000_9911,
+                4,
+            ),
+            TeleportSettleState::Arrived
+        );
         // Exterior CELL FormID resolution prefers the grid CELL over the WRLD FormID.
         let mut grid = std::collections::BTreeMap::new();
         grid.insert((1, 1), 0x0000_9911);
@@ -3696,11 +3814,39 @@ mod tests {
             aim_axis: [0.0, 1.0, 0.0],
             local_pos: [0.0, 0.0, 0.0],
             local_rot_quat: [0.0, 0.0, 0.0, 1.0],
-            equipped_armor_form_ids: vec!["00010001".to_string(), "00010002".to_string()],
+            equipped_armor_form_ids: Some(vec!["00010001".to_string(), "00010002".to_string()]),
         });
+        // Negative control: unavailable equipment (None) omits key; empty equipment (Some([])) emits [].
+        emit_weapon_pose_sample(&WeaponPoseSample {
+            perspective: "1p",
+            weapon_kind: "Blade1H",
+            weapon_edid: "SynthDagger",
+            attach_bone: "Weapon",
+            upright_dot: 0.96,
+            forward_dot: 0.97,
+            aim_axis: [0.0, 1.0, 0.0],
+            local_pos: [0.0, 0.0, 0.0],
+            local_rot_quat: [0.0, 0.0, 0.0, 1.0],
+            equipped_armor_form_ids: None,
+        });
+        emit_weapon_pose_sample(&WeaponPoseSample {
+            perspective: "1p",
+            weapon_kind: "Blade1H",
+            weapon_edid: "SynthDagger",
+            attach_bone: "Weapon",
+            upright_dot: 0.96,
+            forward_dot: 0.97,
+            aim_axis: [0.0, 1.0, 0.0],
+            local_pos: [0.0, 0.0, 0.0],
+            local_rot_quat: [0.0, 0.0, 0.0, 1.0],
+            equipped_armor_form_ids: Some(Vec::new()),
+        });
+        // Runtime options_state uses runtime_* keys; options_persisted uses ini_* keys.
+        emit_options_state(true, "classic", true);
         emit_options_persisted(Some(false), Some("ClassicPgrd"), false);
-        // Negative control: absent disk INI keys must be omitted rather than fabricated.
         emit_options_persisted(None, None, false);
+        // Generic dynamic clutter sample omits unsupported oscillation/anchor/tunnel fields.
+        emit_physics_prop_sample(0x0000_7777, "SynthClutter", 12.5, 18.0, None, None, 4.2, None);
         disable();
 
         let text = std::fs::read_to_string(&log_path).expect("read w4.jsonl");
@@ -3708,19 +3854,35 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
             .collect();
-        assert_eq!(parsed.len(), 3);
+        assert_eq!(parsed.len(), 7);
         assert_eq!(parsed[0]["event"], "weapon_pose_sample");
         assert_eq!(
             parsed[0]["equipped_armor_form_ids"],
             serde_json::json!(["00010001", "00010002"])
         );
-        assert_eq!(parsed[1]["event"], "options_persisted");
-        assert_eq!(parsed[1]["ini_show_first_person_body"], false);
-        assert_eq!(parsed[1]["ini_oblivion_nav_mode"], "ClassicPgrd");
-        assert_eq!(parsed[1]["first_person_torso_visible"], false);
-        assert_eq!(parsed[2]["event"], "options_persisted");
-        assert!(parsed[2].get("ini_show_first_person_body").is_none());
-        assert!(parsed[2].get("ini_oblivion_nav_mode").is_none());
+        assert!(parsed[1].get("equipped_armor_form_ids").is_none());
+        assert_eq!(parsed[2]["equipped_armor_form_ids"], serde_json::json!([]));
+
+        assert_eq!(parsed[3]["event"], "options_state");
+        assert_eq!(parsed[3]["runtime_show_first_person_body"], true);
+        assert_eq!(parsed[3]["runtime_oblivion_nav_mode"], "classic");
+        assert!(parsed[3].get("ini_show_first_person_body").is_none());
+        assert!(parsed[3].get("ini_oblivion_nav_mode").is_none());
+
+        assert_eq!(parsed[4]["event"], "options_persisted");
+        assert_eq!(parsed[4]["ini_show_first_person_body"], false);
+        assert_eq!(parsed[4]["ini_oblivion_nav_mode"], "ClassicPgrd");
+        assert_eq!(parsed[4]["first_person_torso_visible"], false);
+        assert_eq!(parsed[5]["event"], "options_persisted");
+        assert!(parsed[5].get("ini_show_first_person_body").is_none());
+        assert!(parsed[5].get("ini_oblivion_nav_mode").is_none());
+
+        assert_eq!(parsed[6]["event"], "physics_prop_sample");
+        assert_eq!(parsed[6]["angular_deg"], 12.5);
+        assert_eq!(parsed[6]["peak_angular_displacement_deg"], 18.0);
+        assert!(parsed[6].get("oscillation_duration_secs").is_none());
+        assert!(parsed[6].get("anchor_detached").is_none());
+        assert!(parsed[6].get("tunneled_below_floor").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

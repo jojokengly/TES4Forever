@@ -3601,13 +3601,16 @@ struct LastRaceMenuSnapshot {
     playable_count: usize,
 }
 
-type WeaponPoseSig = (String, u32, Vec<String>, bool);
+type WeaponPoseSig = (String, u32, Option<Vec<String>>, bool);
+type PersistedOptionsSig = (Option<bool>, Option<&'static str>, bool);
 
 #[derive(Default)]
 struct OblivionBodyTelemetryLocal {
     last_weapon_sig: [Option<WeaponPoseSig>; 2],
     weapon_accum: f32,
     last_options_sig: Option<(bool, &'static str, bool)>,
+    last_persisted_sig: Option<PersistedOptionsSig>,
+    options_poll_accum: f32,
     last_race_sig: Option<(usize, bool, usize, [i32; 6], u64, bool)>,
     last_open_race: Option<LastRaceMenuSnapshot>,
     last_commit_seq: u64,
@@ -3642,13 +3645,18 @@ fn observe_oblivion_weapon_and_head_telemetry(
     let nav_mode = nvf_oblivion::nav::current_oblivion_nav_mode().cli_name();
     let torso_visible = b.first_person_body && b.third.seen.is_some_and(|s| s.body);
     let opt_sig = (body.first_person_body, nav_mode, torso_visible);
-    if local.last_options_sig != Some(opt_sig) {
+    let opt_changed = local.last_options_sig != Some(opt_sig);
+    if opt_changed {
         local.last_options_sig = Some(opt_sig);
         nvf_oblivion::oblivion_telemetry::emit_options_state(
             body.first_person_body,
             nav_mode,
             torso_visible,
         );
+    }
+    local.options_poll_accum += time.delta_secs();
+    if opt_changed || local.options_poll_accum >= 0.5 {
+        local.options_poll_accum = 0.0;
         if let Some(path) = settings_file.as_deref().and_then(|sf| sf.0.as_deref()) {
             let ini_1p = nvf_oblivion::nav::load_persisted_bool_setting(
                 path,
@@ -3657,11 +3665,15 @@ fn observe_oblivion_weapon_and_head_telemetry(
             );
             let ini_nav = nvf_oblivion::nav::load_persisted_nav_mode(path).map(|m| m.cli_name());
             if ini_1p.is_some() || ini_nav.is_some() {
-                nvf_oblivion::oblivion_telemetry::emit_options_persisted(
-                    ini_1p,
-                    ini_nav,
-                    torso_visible,
-                );
+                let persisted_sig = (ini_1p, ini_nav, torso_visible);
+                if local.last_persisted_sig != Some(persisted_sig) {
+                    local.last_persisted_sig = Some(persisted_sig);
+                    nvf_oblivion::oblivion_telemetry::emit_options_persisted(
+                        ini_1p,
+                        ini_nav,
+                        torso_visible,
+                    );
+                }
             }
         }
     }
@@ -3697,20 +3709,17 @@ fn observe_oblivion_weapon_and_head_telemetry(
     };
     let is_bow = weapon_kind_enum == fnv_combat::oblivion::OblivionWeaponKind::Bow;
     let in_hand = body.motion.hands.in_hand;
-    let mut equipped_armor_form_ids: Vec<String> = sim
-        .as_deref()
-        .and_then(|s| {
-            let eq = s.world.equipment(FormId::PLAYER_REF)?;
-            let ids: Vec<String> = eq
-                .into_iter()
-                .filter(|&id| matches!(s.forms.sig(id), Some(sig) if &sig == b"ARMO" || &sig == b"CLOT"))
-                .map(|id| format!("{:08X}", id.0))
-                .collect();
-            Some(ids)
-        })
-        .unwrap_or_default();
-    equipped_armor_form_ids.sort();
-    equipped_armor_form_ids.dedup();
+    let equipped_armor_form_ids: Option<Vec<String>> = sim.as_deref().and_then(|s| {
+        let eq = s.world.equipment(FormId::PLAYER_REF)?;
+        let mut ids: Vec<String> = eq
+            .into_iter()
+            .filter(|&id| matches!(s.forms.sig(id), Some(sig) if &sig == b"ARMO" || &sig == b"CLOT"))
+            .map(|id| format!("{:08X}", id.0))
+            .collect();
+        ids.sort();
+        ids.dedup();
+        Some(ids)
+    });
 
     let rigs: [(usize, &str, Option<&Rig>); 2] = [
         (0, "1p", b.first.as_ref()),
