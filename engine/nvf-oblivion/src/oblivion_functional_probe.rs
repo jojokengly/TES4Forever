@@ -438,20 +438,24 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(sha256_hex(&bytes))
 }
 
-/// Counts visible water-surface pixels in the lower half of an RGBA capture when the
-/// camera is pitched down at a visible sewer/interior water surface (`sewer` step).
-fn count_wet_pixels(rgba: &[u8], w: u32, h: u32) -> usize {
-    let start_row = (h as usize) / 2;
+/// Counts rendered non-black pixels strictly inside the projected `MeshMaterial3d<WaterMaterial>`
+/// viewport bounding rect `[x0, y0, x1, y1]`, ensuring `wet_pixels` is geometrically correlated
+/// to the visible water surface mesh rather than arbitrary colored pixels elsewhere on screen.
+fn count_wet_pixels_in_rect(rgba: &[u8], w: u32, h: u32, rect: [u32; 4]) -> usize {
+    let x0 = rect[0].min(w) as usize;
+    let y0 = rect[1].min(h) as usize;
+    let x1 = rect[2].min(w) as usize;
+    let y1 = rect[3].min(h) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return 0;
+    }
     let stride = (w as usize) * 4;
     let mut wet = 0usize;
-    for row in start_row..(h as usize) {
+    for row in y0..y1 {
         let base = row * stride;
-        for px in rgba[base..base + stride].as_chunks::<4>().0 {
-            let (r, g, b) = (px[0], px[1], px[2]);
-            let luma = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-            // Water surface in lit dungeon/sewer has non-black luma with distinct cool/green tint
-            // (rejects pitch-black frames and neutral gray stone pixels).
-            if luma >= 12 && (b > r.saturating_add(4) || g > r.saturating_add(4)) {
+        for px in rgba[base + x0 * 4..base + x1 * 4].as_chunks::<4>().0 {
+            let luma = (u16::from(px[0]) + u16::from(px[1]) + u16::from(px[2])) / 3;
+            if luma >= 8 {
                 wet += 1;
             }
         }
@@ -460,9 +464,13 @@ fn count_wet_pixels(rgba: &[u8], w: u32, h: u32) -> usize {
 }
 
 /// Encodes a Bevy `ScreenshotCaptured` image buffer to a 1280×720 RGBA PNG on disk
-/// and returns its lowercase SHA-256 digest (and optional measured `wet_pixels`) over
-/// the exact completed file bytes.
-fn write_captured_png(image: &Image, path: &Path, measure_wet: bool) -> Option<(String, Option<usize>)> {
+/// and returns its lowercase SHA-256 digest (and optional measured `wet_pixels` strictly
+/// inside the projected water-surface viewport rect) over the exact completed file bytes.
+fn write_captured_png(
+    image: &Image,
+    path: &Path,
+    wet_rect: Option<[u32; 4]>,
+) -> Option<(String, Option<usize>)> {
     let size = image.texture_descriptor.size;
     let w = size.width;
     let h = size.height;
@@ -487,7 +495,7 @@ fn write_captured_png(image: &Image, path: &Path, measure_wet: bool) -> Option<(
             rgba.extend_from_slice(&[px[0], px[1], px[2], 255]);
         }
     }
-    let wet = measure_wet.then(|| count_wet_pixels(&rgba, w, h));
+    let wet = wet_rect.map(|r| count_wet_pixels_in_rect(&rgba, w, h, r));
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, w, h);
@@ -1840,13 +1848,18 @@ fn step_probe_world(world: &mut World) {
             }
             let cap_id = step_id.clone();
             let cap_name = file_name.clone();
-            let measure_wet = step_id == "sewer"
-                && runner.step_fields.get("surface_visible") == Some(&Value::Bool(true));
+            let wet_rect = if step_id == "sewer"
+                && runner.step_fields.get("surface_visible") == Some(&Value::Bool(true))
+            {
+                scene::water_viewport_rect(world)
+            } else {
+                None
+            };
             world
                 .spawn(Screenshot::primary_window())
                 .observe(move |ev: On<ScreenshotCaptured>| {
                     if let Some((digest, wet_pixels)) =
-                        write_captured_png(&ev.image, &file_path, measure_wet)
+                        write_captured_png(&ev.image, &file_path, wet_rect)
                     {
                         if let Ok(mut guard) = receipt_slot.lock() {
                             *guard = Some(CapturedPngReceipt {
@@ -2758,23 +2771,34 @@ fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
 }
 
 #[test]
-fn sewer_wet_pixels_measures_water_surface_and_rejects_black_frame() {
+fn sewer_wet_pixels_measures_projected_water_rect_and_rejects_unrelated_pixels() {
     let (w, h) = (8u32, 8u32);
-    // Negative control 1: pitch-black capture yields 0 wet pixels.
+    let rect = [2, 4, 6, 8];
+
+    // Negative control 1: pitch-black pixels inside the water rect yield 0.
     let black = vec![0u8; (w * h * 4) as usize];
-    assert_eq!(count_wet_pixels(&black, w, h), 0);
+    assert_eq!(count_wet_pixels_in_rect(&black, w, h, rect), 0);
 
-    // Negative control 2: neutral gray stone floor yields 0 wet pixels.
-    let mut gray = vec![0u8; (w * h * 4) as usize];
-    for px in gray.chunks_exact_mut(4) {
-        px.copy_from_slice(&[64, 64, 64, 255]);
-    }
-    assert_eq!(count_wet_pixels(&gray, w, h), 0);
-
-    // Water-tinted pixels in lower half yield positive count.
-    let mut water = vec![0u8; (w * h * 4) as usize];
-    for row in 4..8usize {
+    // Negative control 2: bright green/blue pixels OUTSIDE the projected water rect yield 0.
+    let mut outside_only = vec![0u8; (w * h * 4) as usize];
+    for row in 0..4usize {
         for col in 0..8usize {
+            let i = (row * 8 + col) * 4;
+            outside_only[i] = 20;
+            outside_only[i + 1] = 140;
+            outside_only[i + 2] = 180;
+            outside_only[i + 3] = 255;
+        }
+    }
+    assert_eq!(count_wet_pixels_in_rect(&outside_only, w, h, rect), 0);
+
+    // Negative control 3: empty/degenerate projected rect yields 0.
+    assert_eq!(count_wet_pixels_in_rect(&outside_only, w, h, [4, 4, 4, 8]), 0);
+
+    // Positive: lit pixels strictly inside the projected water rect [2..6, 4..8] -> 4x4 = 16.
+    let mut water = outside_only;
+    for row in 4..8usize {
+        for col in 2..6usize {
             let i = (row * 8 + col) * 4;
             water[i] = 32;
             water[i + 1] = 64;
@@ -2782,5 +2806,5 @@ fn sewer_wet_pixels_measures_water_surface_and_rejects_black_frame() {
             water[i + 3] = 255;
         }
     }
-    assert_eq!(count_wet_pixels(&water, w, h), 32);
+    assert_eq!(count_wet_pixels_in_rect(&water, w, h, rect), 16);
 }
