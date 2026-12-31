@@ -2252,16 +2252,7 @@ fn geom_revision(phys: &PhysState) -> u64 {
         ^ phys.travel_serial.rotate_left(33)
 }
 
-struct SegmentWitness {
-    geometry_loaded: bool,
-    geometry_revision_matches: bool,
-    sweep_and_landing_safe: bool,
-    crosses_door_or_portal: bool,
-    crosses_protected_boundary: bool,
-    crosses_final_interaction_stance: bool,
-    dangerous_water_or_hazard: bool,
-    landing: Place,
-}
+use nvf_oblivion::pilot::supervised::SegmentWitness;
 
 #[allow(clippy::too_many_arguments)]
 fn verify_assisted_segment(
@@ -3422,6 +3413,9 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
         .unwrap_or_default();
         let mut params = fnv_nav::PathParams { opens_doors: true, ..Default::default() };
         params.keys = keys;
+        if tes4 && p.supervisor.is_active() && here.space == w.goal.space {
+            w.portal_queue.exclude_returned_sources(here.space, &mut params);
+        }
         params.open_doors.extend(open_doors);
         params.refused_doors.extend(w.tried.iter().map(|(d, _)| *d));
         // A locked door that opens in place and is out of the world (disabled) stands in
@@ -4131,6 +4125,9 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
             return Walked::Going;
         }
     }
+    if tes4 && p.supervisor.is_active() && w.door_since.is_none() {
+        nvf_oblivion::pilot::supervised::approach_threshold(f, h.phys, feet, threshold);
+    }
     let prior = f.next;
     let active_dt = if h.in_menu || h.locks.movement { 0. } else { h.dt };
     let mode = nvf_oblivion::nav::current_oblivion_nav_mode();
@@ -4596,8 +4593,10 @@ fn walk_unchecked(p: &mut Pilot, w: &mut Walk, h: &mut Hands, foe: Option<FormId
                             } else {
                                 0
                             };
-                            let witness = verify_assisted_segment(
-                                h, grid, here, raw_dest, w, leg_has_door, leg_last_idx, expected_rev, max_dz, Some(cand_idx),
+                            let (_, witness) = nvf_oblivion::pilot::supervised::preflight(
+                                here, raw_dest,
+                                |to| verify_assisted_segment(h, grid, here, to, w, leg_has_door, leg_last_idx, expected_rev, max_dz, Some(cand_idx)),
+                                |s| tes4 && !leg_has_door && w.plan_geom_rev == cur_rev && s.probe_shorter(),
                             );
                             let dest = witness.landing;
                             let safety = build_safety_context(p, h, w.target, here, &witness, true);
@@ -5071,8 +5070,10 @@ fn try_assisted_short_step(
             let pre_health = h
                 .game(|g| g.health_now_and_full(FormId::PLAYER_REF).0)
                 .map(|v| v as f32);
-            let witness = verify_assisted_segment(
-                h, grid, here, step_dest, w, false, 0, cur_rev, max_dz, None,
+            let (step_dest, witness) = nvf_oblivion::pilot::supervised::preflight(
+                here, step_dest,
+                |to| verify_assisted_segment(h, grid, here, to, w, false, 0, cur_rev, max_dz, None),
+                SegmentWitness::probe_shorter,
             );
             let dest = witness.landing;
             let corridor_ok = witness.geometry_loaded && witness.sweep_and_landing_safe;
@@ -7011,6 +7012,14 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
                 nvf_oblivion::pilot::surface_stance(h.phys, grid, here, goal, a.target, h.player.eye(), h.control.crosshair.as_ref(), door)
             })
         {
+            if door && p.supervisor.is_active() && !a.seated && !a.retried && !h.locks.movement {
+                let grid = h.nav.and_then(|nav| nav.pathgrids.as_ref());
+                a.retry = grid.and_then(|g| nvf_oblivion::pilot::supervised::door_retry(
+                    h.phys, g, here, a.target, h.player.eye(), h.control.crosshair.as_ref(), p.now,
+                ));
+                a.retried = a.retry.is_some();
+                if a.retried { return None; }
+            }
             return Some(false);
         }
     }
@@ -7082,7 +7091,10 @@ fn aim(p: &Pilot, a: &mut Aim, h: &mut Hands, miss: &mut AimMiss) -> Option<bool
     let cross: Option<Crosshair> = h.control.crosshair;
     (h.player.heading, h.player.pitch) = Crosshair::aim_at(cross.as_ref(), h.player.eye(), point);
     if acquisition {
-        a.window.issue(p.picker_frame?, h.player.look_dir());
+        let direction = if p.supervisor.is_active() {
+            nvf_oblivion::pilot::supervised::issue_direction(h.player.eye(), h.player.look_dir(), cross.as_ref())
+        } else { h.player.look_dir() };
+        a.window.issue(p.picker_frame?, direction);
     }
     None
 }
@@ -8823,6 +8835,11 @@ fn step(p: &mut Pilot, h: &mut Hands) -> Option<Option<String>> {
                     Some(Ok(by)) => {
                         p.supervisor.note_subsequent_interaction(&format!("activate:{target}"));
                         info!("pilot: step {}: activates {target}: {}", p.i, by_hand(&by));
+                        if p.supervisor.is_active() && nvf_assets::data::oblivion_game()
+                            && h.game(|g| p.menu_progress.begin_transit_activation(g, r, &by, &p.actions[p.i + 1..])) == Some(true)
+                        {
+                            return None;
+                        }
                         Some(None)
                     }
                     Some(Err(e)) => Some(Some(e)),
@@ -11060,6 +11077,11 @@ fn watch_stall(p: &mut Pilot, h: &mut Hands) -> bool {
         "no progress in {STALL_SECS:.0} s on step {} ({op}): the player at ({:.0}, {:.0}, {:.0}) in {:?}, {phase}; movement locked {}, fighting locked {}, menu {menu:?}, a conversation {talk}, an errand {}",
         p.i, feet[0], feet[1], feet[2], space_of(h.location), h.locks.movement, h.locks.fighting, p.errand.is_some()
     );
+    if nvf_assets::data::oblivion_game() && p.supervisor.is_active() {
+        if let Some(w) = p.phase.transit_walk() {
+            warn!("pilot: navigation stall: {}", w.traversal.stall_evidence(w.follower.as_ref()));
+        }
+    }
     warn!("pilot: stalled: {why}");
     p.finding("stalled", why);
     h.control.trigger = false;
@@ -11639,6 +11661,7 @@ fn modal_box_state(
     script: &ScriptState,
     overlay_active: bool,
     in_walk_phase: bool,
+    supervised: bool,
 ) -> nvf_oblivion::pilot::ModalBoxState {
     let Some(game) = script.rt.as_ref().map(|rt| &rt.game) else {
         return nvf_oblivion::pilot::ModalBoxState::default();
@@ -11653,6 +11676,7 @@ fn modal_box_state(
         dialogue_open: game.dialogue.is_some(),
         overlay_active,
         is_oblivion: game.is_oblivion(),
+        supervised_journal: supervised && nvf_oblivion::pilot::supervised::journal_notice(game),
         in_walk_phase,
     }
 }
@@ -12462,6 +12486,7 @@ fn drive(
         h.script,
         overlay.as_deref().is_some_and(|o| o.active.is_some()),
         matches!(p.phase, Phase::Walk(_)),
+        oblivion && p.supervisor.is_active(),
     );
     let active_menu = h.game(|g| g.menu).flatten();
     let owned_opening_wait = matches!(
@@ -13054,7 +13079,8 @@ fn drive(
                 }
             }
         }
-        if nvf_oblivion::pilot::menu_input_for_policy(&p.actions[p.i], oblivion, p.supervisor.is_active())
+        if (oblivion && p.supervisor.is_active() && p.menu_progress.owns_transit_activation())
+            || nvf_oblivion::pilot::menu_input_for_policy(&p.actions[p.i], oblivion, p.supervisor.is_active())
             || (*state.get() == PlayState::Dialogue && oblivion
                 && nvf_oblivion::pilot::close_barter_input(&p.actions[p.i], overlay.as_deref()))
         {

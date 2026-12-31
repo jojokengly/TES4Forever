@@ -1,5 +1,8 @@
 //! Native pilot policy. Keep world interactions on the same paths as play.
 mod input;
+pub mod supervised;
+#[cfg(test)]
+mod supervised_tests;
 pub mod record;
 pub mod supervisor;
 #[cfg(test)]
@@ -6686,6 +6689,7 @@ pub struct PlannedPortalQueue {
     remaining: std::collections::VecDeque<PlannedPortalStep>,
     bypass_active: bool,
     bypass_transitions: u8,
+    history: supervised::BypassHistory,
     waiting_link: Option<usize>,
     link_generation: u64,
     pending_dive: Option<Place>,
@@ -6823,6 +6827,7 @@ impl PlannedPortalQueue {
         self.clear();
         self.bypass_active = false;
         self.bypass_transitions = 0;
+        self.history = default();
     }
 
     pub fn is_bypass_active(&self) -> bool {
@@ -6851,6 +6856,7 @@ impl PlannedPortalQueue {
                 return Err("portal bypass transition limit exceeded");
             }
         }
+        self.remember_bypass(crossed_door, landed_space);
         let matches_front = self.remaining.front().is_some_and(|step| {
             step.to_space == landed_space && crossed_door.is_none_or(|d| d == step.door.door)
         });

@@ -62,6 +62,11 @@ pub enum LinkAction {
 }
 
 impl Traversal {
+    pub fn stall_evidence(&self, follower: Option<&fnv_nav::Follower>) -> String {
+        let cursor = follower.map(|f| (f.leg, f.next, f.path.legs.get(f.leg).map(|l| l.points.len())));
+        format!("phase={:?} pending_frames={} retries={} follower={cursor:?}", self.phase, self.waits, self.retries)
+    }
+
     /// The index belongs only to this proposal. Keep the deadline on the
     /// physical objective so reinstallation cannot restart the same wait.
     pub fn linked_arrival(

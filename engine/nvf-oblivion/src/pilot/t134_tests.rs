@@ -2633,16 +2633,19 @@ fn phase3a_v7_lock_notice_delivers_only_the_front_journal_button() {
         Default::default(),
     ).unwrap();
     assert_eq!(g.queued.len(), 2);
+    assert!(!crate::pilot::supervised::journal_notice(g));
     assert!(!g.acknowledge_lockpick_notice(), "script prompt");
     let journal = fnv_game::oblivion_scripts::OblivionQuestUpdate {
         quest: FormId(17), stage: 1, title: String::new(), log: String::new(),
     };
     g.queued[0].quest_update = Some(journal.clone());
     let second = g.queued[1].serial;
+    assert!(crate::pilot::supervised::journal_notice(g));
     assert!(g.acknowledge_lockpick_notice());
     assert_eq!(g.menu, Some(fnv_game::game::menus::LOCKPICK));
     assert_eq!(g.front_box().unwrap().serial, second);
     g.queued[0].quest_update = Some(journal);
+    assert!(!crate::pilot::supervised::journal_notice(g));
     assert!(!g.acknowledge_lockpick_notice(), "multi-button prompt");
     assert!(g.front_box_state().unwrap().waiting());
 }
@@ -2777,6 +2780,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: true,
+            supervised_journal: false,
         };
         assert!(box_auto_dismissible(actions, ok_walk, true));
         assert!(box_auto_dismissible(actions, ok_walk, false));
@@ -2789,6 +2793,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
         overlay_active: false,
         is_oblivion: true,
         in_walk_phase: false,
+        supervised_journal: false,
     };
     assert!(!box_auto_dismissible(&wait_only, ok_idle, true));
     assert!(box_auto_dismissible(&wait_only, ok_idle, false));
@@ -2806,6 +2811,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: true,
+            supervised_journal: false,
         },
         ModalBoxState {
             message_open: true,
@@ -2815,6 +2821,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: false,
+            supervised_journal: false,
         },
         // Not waiting (already pressed):
         ModalBoxState {
@@ -2825,6 +2832,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: true,
+            supervised_journal: false,
         },
         // GuardArrest or Barter overlay active:
         ModalBoxState {
@@ -2835,6 +2843,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: true,
             is_oblivion: true,
             in_walk_phase: true,
+            supervised_journal: false,
         },
         // Active Dialogue conversation:
         ModalBoxState {
@@ -2845,6 +2854,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: true,
+            supervised_journal: false,
         },
     ];
     for modal in forbidden_modals {
@@ -2970,6 +2980,7 @@ fn t134_b293_mid_walk_single_button_ok_and_negative_controls() {
         overlay_active: false,
         is_oblivion: false,
         in_walk_phase: true,
+        supervised_journal: false,
     };
     assert!(!box_auto_dismissible(&fnv_walk_wait, fnv_modal, true));
     let (mut box_since, mut box_picked, mut menu_since) = (None, false, None);

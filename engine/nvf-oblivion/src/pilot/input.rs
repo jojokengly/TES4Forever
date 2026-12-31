@@ -226,6 +226,7 @@ pub struct ModalBoxState {
     pub overlay_active: bool,
     pub is_oblivion: bool,
     pub in_walk_phase: bool,
+    pub supervised_journal: bool,
 }
 
 /// Whether `action` is a world-navigation step that stalls while a modal `MessageMenu`
@@ -267,7 +268,8 @@ pub fn box_auto_dismissible(
             && modal.box_waiting
             && modal.single_notice
             && !awaits_box
-            && matches!(actions.first(), Some(Action::WaitTalk { .. }));
+            && (matches!(actions.first(), Some(Action::WaitTalk { .. }))
+                || (modal.supervised_journal && matches!(actions.first(), Some(Action::Choose { .. }))));
     }
     if !modal.is_oblivion {
         return !awaits_box;
@@ -574,6 +576,7 @@ pub enum MenuProgress {
         path: std::path::PathBuf,
         replies: bevy::ecs::message::MessageCursor<nvf_play::save::SaveDone>,
     },
+    TransitLock { door: FormId, opened: Option<u32>, inner: Box<MenuProgress> },
     WaitingForLock(f64),
     Picking {
         reference: FormId,
@@ -1325,6 +1328,83 @@ fn unique_trade_row<'a>(
 }
 
 impl MenuProgress {
+    /// Keep this exact activation pending only when its next substantive
+    /// action is travel. A requested pick or other UI action owns its input.
+    pub fn begin_transit_activation(
+        &mut self,
+        game: &fnv_game::Game<'_>,
+        door: FormId,
+        by: &nvf_play::script::ByHand,
+        tail: &[Action],
+    ) -> bool {
+        if !game.is_oblivion() || !game.world.placed.get(door).is_some_and(|r|
+            r.teleport.is_some() && game.world.forms.sig(r.base) == Some(*b"DOOR"))
+            || !matches!(by, nvf_play::script::ByHand::Default(a)
+                if matches!(a.outcome, fnv_sim::world::Outcome::Locked { .. }))
+        {
+            return false;
+        }
+        self.reserve_transit_lock(door, tail)
+    }
+
+    pub(super) fn reserve_transit_lock(&mut self, door: FormId, tail: &[Action]) -> bool {
+        let next = tail.iter().find(|a| !matches!(a,
+            Action::Note { .. } | Action::WaitFrames { .. } | Action::DismissMessageBoxes { .. }
+        ));
+        if !matches!(self, Self::Ready) || !matches!(next, Some(Action::MovePlayer { .. })) {
+            return false;
+        }
+        *self = Self::TransitLock { door, opened: None, inner: Box::default() };
+        true
+    }
+
+    pub fn owns_transit_activation(&self) -> bool {
+        matches!(self, Self::TransitLock { .. })
+    }
+}
+
+pub(super) fn same_transit_lock(door: FormId, opened: Option<u32>, live: (FormId, u32)) -> bool {
+    live.0 == door && opened.is_none_or(|bits| bits == live.1)
+}
+
+fn poll_transit_lock(
+    world: &mut World,
+    door: FormId,
+    opened: &mut Option<u32>,
+    inner: &mut MenuProgress,
+) -> Option<Result<(), String>> {
+    let screen = world.get_resource::<nvf_play::lockpick::LockpickScreen>()
+        .and_then(|s| s.0.as_ref());
+    if let Some(s) = screen {
+        if s.practice || s.oblivion.is_none()
+            || !same_transit_lock(door, *opened, (s.reference, s.opened.to_bits()))
+        {
+            return Some(Err("transit lock session changed".into()));
+        }
+        opened.get_or_insert(s.opened.to_bits());
+    } else if opened.is_some() && !matches!(inner, MenuProgress::Picking { .. }) {
+        return Some(Err("transit lock closed before acquisition".into()));
+    }
+    if world.get_resource::<OblivionSubmenuOverlay>().is_some_and(|o| o.active.is_some()) {
+        return None;
+    }
+    {
+        let mut script = world.get_resource_mut::<nvf_play::script::ScriptState>()?;
+        let game = &mut script.rt.as_mut()?.game;
+        if !game.is_oblivion() || game.dialogue.is_some() || game.activate_menu.is_some() {
+            return None;
+        }
+        if game.front_box_state().is_some_and(|s| s.waiting()) {
+            if opened.is_some() {
+                game.acknowledge_lockpick_notice();
+            }
+            return None;
+        }
+    }
+    pick_lock(world, inner, 20)
+}
+
+impl MenuProgress {
     pub fn drink_result(&self) -> Option<Result<usize, String>> {
         match self {
             Self::Drinking { receipt, .. } => receipt.get().cloned(),
@@ -1339,6 +1419,11 @@ pub fn drive_menu(
     action: &Action,
     progress: &mut MenuProgress,
 ) -> Option<Result<(), String>> {
+    if let (Action::PlayerActivate { .. }, MenuProgress::TransitLock { door, opened, inner }) =
+        (action, &mut *progress)
+    {
+        return poll_transit_lock(world, *door, opened, inner);
+    }
     if let Action::Consume { actor, item, .. } = action {
         return match progress {
             MenuProgress::Ready => {
@@ -2322,6 +2407,7 @@ mod tests {
             overlay_active: false,
             is_oblivion: true,
             in_walk_phase: false,
+            supervised_journal: false,
         };
         assert!(box_auto_dismissible(&wait_talk, ok_dialogue, false));
         assert!(!box_auto_dismissible(&wait_talk, ok_dialogue, true));
