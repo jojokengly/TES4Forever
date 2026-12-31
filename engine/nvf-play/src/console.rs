@@ -4111,45 +4111,65 @@ mod tests {
 
     #[test]
     fn w6_coc_exact_edid_exterior_cell_beats_exterior_suffix_fallback() {
+        use fnv_world::{Cell, WorldIndex, Worldspace};
+        use std::sync::LazyLock;
+
         const WORLD: u32 = 0x0000_003C;
         const EXACT_CELL: u32 = 0x0000_7100;
         const SUFFIX_CELL: u32 = 0x0000_7101;
-        let lo: &'static fnv_esm::LoadOrder<'static> = Box::leak(Box::new(fnv_esm::LoadOrder::build(Vec::new())));
-        let schema: &'static fnv_esm::Schema = Box::leak(Box::new(fnv_esm::Schema::from_json("{}").unwrap()));
-        let mut index = fnv_world::WorldIndex::default();
-        let mut grid = std::collections::BTreeMap::new();
-        grid.insert((-2, 3), EXACT_CELL);
-        grid.insert((-3, 3), SUFFIX_CELL);
-        index.worldspaces.insert(
-            WORLD,
-            fnv_world::WorldspaceInfo {
-                edid: Some("SynthWorld".into()),
-                parent: None,
-                persistent_cell: None,
-                grid,
-                default_land_height: Some(128.0),
-                default_water_height: None,
-            },
-        );
-        index.cells.insert(
-            EXACT_CELL,
-            fnv_world::CellInfo {
-                edid: Some("SynthPriory".into()),
-                world: Some(WORLD),
-                grid: Some((-2, 3)),
-                ..Default::default()
-            },
-        );
-        index.cells.insert(
-            SUFFIX_CELL,
-            fnv_world::CellInfo {
-                edid: Some("SynthPrioryExterior".into()),
-                world: Some(WORLD),
-                grid: Some((-3, 3)),
-                ..Default::default()
-            },
-        );
-        let play = PlayData { lo, schema, index };
+        static SCHEMA: LazyLock<fnv_esm::Schema> = LazyLock::new(|| {
+            let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas/fnv");
+            fnv_esm::Schema::load_dir(root).unwrap()
+        });
+        static LO: LazyLock<fnv_esm::LoadOrder<'static>> = LazyLock::new(|| fnv_esm::LoadOrder::new(&[]).unwrap());
+        static INDEX: LazyLock<WorldIndex> = LazyLock::new(|| {
+            let mut ix = WorldIndex::default();
+            let grid = [((-2, 3), EXACT_CELL), ((-3, 3), SUFFIX_CELL)].into();
+            ix.worldspaces.insert(
+                WORLD,
+                Worldspace {
+                    form_id: WORLD,
+                    edid: Some("SynthWorld".into()),
+                    default_land_height: Some(128.0),
+                    grid,
+                    ..Default::default()
+                },
+            );
+            ix.cells.insert(
+                EXACT_CELL,
+                Cell {
+                    form_id: EXACT_CELL,
+                    edid: Some("SynthPriory".into()),
+                    world: Some(WORLD),
+                    grid: Some((-2, 3)),
+                    ..Default::default()
+                },
+            );
+            ix.cells.insert(
+                SUFFIX_CELL,
+                Cell {
+                    form_id: SUFFIX_CELL,
+                    edid: Some("SynthPrioryExterior".into()),
+                    world: Some(WORLD),
+                    grid: Some((-3, 3)),
+                    ..Default::default()
+                },
+            );
+            ix
+        });
+        let play = crate::PlayData {
+            lo: &LO,
+            schema: &SCHEMA,
+            index: &INDEX,
+            world: WORLD,
+            interior: None,
+            eye: [0.0; 3],
+            heading_deg: 0.0,
+            pitch_deg: 0.0,
+            auto_walk: 0.0,
+            start_at_cell_spot: false,
+            packages: false,
+        };
 
         // Exact cell has no placed refs in RefTable, while suffix cell has an XMarker.
         let mut refs = fnv_sim::RefTable::default();
