@@ -803,6 +803,10 @@ pub struct RefExtra {
     /// The last hit taken (combat), for GetHitLocation.
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub last_hit: Option<LastHit>,
+    /// Monotonic session serial incremented whenever the player lands a hit on this reference
+    /// (never overwritten or cleared by later non-player hits).
+    #[serde(skip)]
+    pub player_hit_serial: u64,
     /// The hit that killed the actor, for GetKillingBlowLimb, GetCauseofDeath and the kill
     /// camera; `None` when no hit did (KillActor, an effect's damage, a script's) or when
     /// the save is older than this record, whose hits are not guessed at from `last_hit`.

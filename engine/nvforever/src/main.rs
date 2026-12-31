@@ -1365,6 +1365,10 @@ fn run_with_args(line: Vec<String>) -> AppExit {
         }
         None => (None, None),
     };
+    let parent_save: Option<std::path::PathBuf> = pending
+        .as_ref()
+        .map(|p| p.path.clone())
+        .or_else(|| args.load.as_ref().map(std::path::PathBuf::from));
     // Without `--mo2` or `stock_benchmark`, honor a launcher profile's `archives.txt` when
     // `--profile <name>` is given (maintainer decision on #7235, 2026-12-29), before falling
     // back to NVForever.ini's `[Archive] SArchiveList` (#1142).
@@ -2903,7 +2907,29 @@ fn run_with_args(line: Vec<String>) -> AppExit {
             .add_systems(Last, furniture::report);
     }
     if !args.pilot.is_empty() || args.pilot_follow {
-        app.add_plugins(pilot::PilotPlugin { follow: args.pilot_follow, chains: args.pilot.clone(), expect: args.pilot_expect.clone(), out: args.pilot_out.clone(), campaign: args.pilot_campaign, set_given: args.pilot_given, god: !args.pilot_no_god, known: args.pilot_known.clone(), save_load: args.pilot_save_load, strict_target: args.pilot_strict_target, fail_fast: args.pilot_fail_fast, minutes: args.pilot_minutes, from: args.pilot_from });
+        app.add_plugins(pilot::PilotPlugin {
+            follow: args.pilot_follow,
+            chains: args.pilot.clone(),
+            expect: args.pilot_expect.clone(),
+            out: args.pilot_out.clone(),
+            campaign: args.pilot_campaign,
+            set_given: args.pilot_given,
+            god: !args.pilot_no_god,
+            known: args.pilot_known.clone(),
+            save_load: args.pilot_save_load,
+            strict_target: args.pilot_strict_target,
+            navigation_policy: args.pilot_navigation_policy,
+            intervention_log: args.pilot_intervention_log.clone(),
+            fast_travel: args.pilot_fast_travel,
+            speed: pilot_speed,
+            fast_voice: args.pilot_fast_voice,
+            low_render: args.pilot_low_render,
+            turbo: args.pilot_turbo,
+            fail_fast: args.pilot_fail_fast,
+            minutes: args.pilot_minutes,
+            from: args.pilot_from,
+            parent_save: parent_save.clone(),
+        });
     }
     if reuse_pilot || !args.pilot.is_empty() || args.pilot_follow {
         if args.pilot_fast_travel && is_oblivion {
@@ -3599,7 +3625,21 @@ fn start_days(day: Option<f32>, sky_day: Option<f32>, plugins: Option<f32>) -> (
 
 /// The arguments handed to the next run (handoff.rs). Drop flags chosen by the save or
 /// the window, and one-time lobby requests (with the co-op follower). An active host carries its lobby separately.
-use nvf_platform::seams::restart_args;
+fn restart_args(args: &[String]) -> Vec<String> {
+    let mut filtered = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        let name = a.split('=').next().unwrap_or(a);
+        if matches!(name, "--pilot-navigation-policy" | "--pilot-intervention-log") {
+            i += if a.contains('=') { 1 } else { 2 };
+            continue;
+        }
+        filtered.push(a.clone());
+        i += 1;
+    }
+    nvf_platform::seams::restart_args(&filtered)
+}
 
 /// `--graphics`, or its default: vanilla for the test runs, whose pictures, timings and
 /// expectations were made with it, the play default otherwise (graphics.rs).
@@ -4377,8 +4417,23 @@ End)"#, Default::default()).unwrap();
     fn a_restart_drops_the_co_op_follower_with_its_lobby() {
         let a: Vec<String> = ["--play", "--join", "127.0.0.1:47990", "--pilot-follow", "--pilot-minutes", "22",
             "--pilot-speed", "2", "--pilot-low-render", "--pilot-fast-voice", "--no-voice", "--pilot-known=known.json",
-            "--pilot-no-god", "--pilot-save-load"].map(String::from).to_vec();
+            "--pilot-no-god", "--pilot-save-load",
+            "--pilot-navigation-policy", "strict", "--pilot-intervention-log", "interventions.jsonl",
+            "--pilot-navigation-policy=assisted", "--pilot-intervention-log=other.jsonl"].map(String::from).to_vec();
         assert_eq!(restart_args(&a), ["--play", "--pilot-minutes", "22", "--no-voice"]);
+    }
+
+    #[test]
+    fn a_restart_strips_pilot_navigation_policy_and_intervention_log() {
+        let a: Vec<String> = [
+            "--play",
+            "--pilot-navigation-policy", "assisted",
+            "--pilot-intervention-log", "a.jsonl",
+            "--pilot-navigation-policy=strict",
+            "--pilot-intervention-log=b.jsonl",
+            "--no-music",
+        ].map(String::from).to_vec();
+        assert_eq!(restart_args(&a), ["--play", "--no-music"]);
     }
 
     #[test]

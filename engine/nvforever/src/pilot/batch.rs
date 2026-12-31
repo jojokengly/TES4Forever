@@ -212,6 +212,9 @@ struct Batch {
     keep_apart: bool,
     known: Vec<super::Json>,
     flags: nvf_oblivion::pilot::PilotRunFlags,
+    parent_save_path: PathBuf,
+    parent_save_digest: String,
+    settings: super::PilotStartupSettings,
     saves: Option<PathBuf>,
     slot: usize,
 }
@@ -221,7 +224,28 @@ impl Batch {
         let Some(entry) = self.queue.pop_front() else {
             return Ok(None);
         };
-        fresh_pilot(entry, now, &self.known, self.flags).map(Some)
+        let mut pilot = fresh_pilot(
+            entry,
+            now,
+            &self.known,
+            self.flags.clone(),
+            &self.parent_save_path,
+            &self.parent_save_digest,
+        )?;
+        let effective_strict = self.flags.strict_target || self.flags.navigation_policy.is_some();
+        let resolved_log = super::resolve_intervention_log(
+            self.flags.navigation_policy,
+            self.flags.intervention_log.as_deref(),
+            pilot.out.as_deref(),
+        );
+        pilot.effective_settings = super::record_effective_settings(
+            self.flags.navigation_policy,
+            effective_strict,
+            pilot.god,
+            &self.settings,
+            resolved_log.as_deref(),
+        );
+        Ok(Some(pilot))
     }
 }
 
@@ -230,6 +254,8 @@ fn fresh_pilot(
     now: f64,
     known: &[super::Json],
     flags: nvf_oblivion::pilot::PilotRunFlags,
+    parent_save_path: &Path,
+    parent_save_digest: &str,
 ) -> Result<Pilot, String> {
     let chain = Chain::load(&entry.chain, entry.expect.as_deref())
         .map_err(|e| format!("{}: {e}", entry.chain.display()))?;
@@ -248,10 +274,49 @@ fn fresh_pilot(
     );
     let mut pilot = Pilot::new(vec![chain], Some(entry.out), true);
     pilot.batch = true;
-    pilot.set_given = true;
-    pilot.god = flags.god;
+    pilot.set_given = if flags.navigation_policy.is_some() {
+        flags.set_given
+    } else {
+        true
+    };
+    pilot.parent_save_digest = parent_save_digest.to_string();
+    let mut god = flags.god;
+    if flags.navigation_policy.is_some() && god {
+        warn!(
+            "pilot batch: god mode prohibited under navigation policy {:?}; forcing god=false",
+            flags.navigation_policy
+        );
+        god = false;
+    }
+    let effective_strict_target = flags.strict_target || flags.navigation_policy.is_some();
+    let resolved_log = super::resolve_intervention_log(
+        flags.navigation_policy,
+        flags.intervention_log.as_deref(),
+        pilot.out.as_deref(),
+    );
+    pilot.god = god;
     pilot.save_load = flags.save_load;
-    pilot.strict_target = flags.strict_target;
+    pilot.strict_target = effective_strict_target;
+    pilot.supervisor = nvf_oblivion::pilot::MovementSupervisor::new(
+        flags.navigation_policy,
+        nvf_oblivion::pilot::AssistanceConfig::default(),
+        resolved_log.clone(),
+    );
+    let ancestry = pilot.current_ancestry_key();
+    pilot.supervisor.set_ancestry_key(ancestry);
+    if flags.navigation_policy.is_some() {
+        pilot
+            .supervisor
+            .inherit_parent_provenance(parent_save_path, parent_save_digest);
+    }
+    pilot.budget_checkpoint = super::budget_checkpoint_path(resolved_log.as_deref());
+    pilot.effective_settings = super::build_effective_settings(
+        flags.navigation_policy,
+        effective_strict_target,
+        pilot.god,
+        &super::PilotStartupSettings::default(),
+        resolved_log.as_deref(),
+    );
     pilot.known = known.to_vec();
     pilot.deadline = Some(now + entry.minutes * 60.0);
     Ok(pilot)
@@ -266,6 +331,35 @@ pub fn install(
     residents: Vec<String>,
     resident_clock: crate::residents::Clock,
 ) -> Result<(), String> {
+    let mut flags = nvf_oblivion::pilot::PilotRunFlags::from_cli(
+        args.pilot_no_god,
+        args.pilot_save_load,
+        args.pilot_strict_target,
+    )
+    .with_navigation_policy(
+        args.pilot_navigation_policy,
+        args.pilot_intervention_log.clone(),
+    )
+    .with_set_given(args.pilot_given);
+    if flags.navigation_policy.is_some() && flags.god {
+        warn!(
+            "pilot batch: god mode prohibited under navigation policy {:?}; forcing god=false",
+            flags.navigation_policy
+        );
+        flags.god = false;
+    }
+    let settings = super::PilotStartupSettings {
+        fast_travel: args.pilot_fast_travel,
+        speed: args.pilot_speed.filter(|speed| *speed > 1.0),
+        fast_voice: args.pilot_fast_voice,
+        low_render: args.pilot_low_render,
+        turbo: args.pilot_turbo,
+    };
+    let parent_save_path = manifest.start_save.clone();
+    let parent_save_digest = super::resolve_parent_save_digest(
+        Some(&parent_save_path),
+        flags.navigation_policy.is_some(),
+    )?;
     let mut batch = Batch {
         queue: manifest.chains.into(),
         save,
@@ -275,17 +369,18 @@ pub fn install(
         walk_speed: args.npc_speed,
         keep_apart: !args.actors_pass_through,
         known: super::read_known(args.pilot_known.as_deref()),
-        flags: nvf_oblivion::pilot::PilotRunFlags::from_cli(
-            args.pilot_no_god,
-            args.pilot_save_load,
-            args.pilot_strict_target,
-        ),
+        flags,
+        parent_save_path,
+        parent_save_digest,
+        settings,
         saves: None,
         slot: 0,
     };
     let pilot = batch.next(0.0)?.ok_or("pilot batch: no chains")?;
     if batch.flags.god {
         nvf_play::combat::set_god_mode(true);
+    } else if batch.flags.navigation_policy.is_some() {
+        nvf_play::combat::set_god_mode(false);
     }
     nvf_play::dialogue::set_piloted(true);
     super::install(app, pilot);
@@ -553,6 +648,8 @@ mod tests {
             0.0,
             &[],
             nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, false),
+            Path::new("start.nvfsave"),
+            "test_save_digest",
         )
         .unwrap();
         old.i = 12;
@@ -572,6 +669,8 @@ mod tests {
             100.0,
             &[],
             nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, true),
+            Path::new("start.nvfsave"),
+            "test_save_digest",
         )
         .unwrap();
         assert_eq!(
@@ -581,9 +680,88 @@ mod tests {
         assert!(new.batch && new.campaign && new.set_given && new.god && new.strict_target);
         assert!(!new.done && !new.given_applied && new.engine_menu_since.is_none());
         assert!(new.steps.is_empty() && new.findings.is_empty() && new.divergences.is_empty());
+        assert_eq!(new.supervisor.policy(), None);
         assert_eq!(new.expect.get(&0).unwrap()["value"], 5);
         assert_eq!(old.expect.get(&1).unwrap()["value"], 7);
         assert!(new.out.unwrap().ends_with("two"));
+    }
+
+    #[test]
+    fn fresh_pilot_propagates_navigation_policy_and_disables_god_mode() {
+        let fixture = Fixture::new();
+        let manifest = fixture
+            .read_manifest(vec![entry("pol", "pol.report.json", 2.0)])
+            .unwrap();
+        let chain_entry = manifest.chains.into_iter().next().unwrap();
+        fs::write(
+            &chain_entry.chain,
+            json!({"format": "fnv.script.actions/1", "actions": [{"op": "note", "text": "fixture"}]})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(chain_entry.expect.as_ref().unwrap(), r#"{"observations":[]}"#).unwrap();
+        let flags = nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, false)
+            .with_navigation_policy(
+                Some(nvf_oblivion::pilot::PilotNavigationPolicy::Strict),
+                Some(fixture.0.join("interventions.jsonl")),
+            );
+        let pilot = fresh_pilot(
+            chain_entry,
+            0.0,
+            &[],
+            flags,
+            Path::new("start.nvfsave"),
+            "test_save_digest",
+        )
+        .unwrap();
+        assert!(!pilot.god);
+        assert!(!pilot.set_given);
+        assert!(pilot.strict_target);
+        assert_eq!(
+            pilot.supervisor.policy(),
+            Some(nvf_oblivion::pilot::PilotNavigationPolicy::Strict)
+        );
+        assert_eq!(pilot.effective_settings["policy"], "strict");
+        assert_eq!(pilot.effective_settings["strict_target"], true);
+        assert_eq!(pilot.effective_settings["no_god"], true);
+    }
+
+    #[test]
+    fn fresh_pilot_derives_intervention_log_for_assisted_policy() {
+        let fixture = Fixture::new();
+        let manifest = fixture
+            .read_manifest(vec![entry("assist", "assist.report.json", 2.0)])
+            .unwrap();
+        let chain_entry = manifest.chains.into_iter().next().unwrap();
+        fs::write(
+            &chain_entry.chain,
+            json!({"format": "fnv.script.actions/1", "actions": [{"op": "note", "text": "fixture"}]})
+                .to_string(),
+        )
+        .unwrap();
+        fs::write(chain_entry.expect.as_ref().unwrap(), r#"{"observations":[]}"#).unwrap();
+        let flags = nvf_oblivion::pilot::PilotRunFlags::from_cli(false, false, false)
+            .with_navigation_policy(
+                Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted),
+                None,
+            )
+            .with_set_given(true);
+        let pilot = fresh_pilot(
+            chain_entry,
+            0.0,
+            &[],
+            flags,
+            Path::new("start.nvfsave"),
+            "test_save_digest",
+        )
+        .unwrap();
+        let derived = pilot.effective_settings["intervention_log"]
+            .as_str()
+            .expect("assisted policy must derive a sibling intervention log");
+        assert!(derived.ends_with("interventions.jsonl"), "{derived}");
+        assert!(pilot.set_given);
+        assert!(pilot.strict_target);
+        assert!(!pilot.god);
     }
 
     #[test]
@@ -626,16 +804,43 @@ mod tests {
         ])
         .unwrap();
         assert!(single_args.pilot_strict_target);
+        assert_eq!(default_args.pilot_navigation_policy, None);
+        assert_eq!(default_args.pilot_intervention_log, None);
+        let assisted_args = crate::Args::try_parse_from(base.into_iter().chain([
+            "--pilot-navigation-policy",
+            "assisted",
+            "--pilot-intervention-log",
+            "assist.jsonl",
+        ]))
+        .unwrap();
+        assert_eq!(
+            assisted_args.pilot_navigation_policy,
+            Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted)
+        );
+        assert_eq!(
+            assisted_args.pilot_intervention_log,
+            Some(PathBuf::from("assist.jsonl"))
+        );
+        let strict_args = crate::Args::try_parse_from(base.into_iter().chain([
+            "--pilot-navigation-policy=strict",
+        ]))
+        .unwrap();
+        assert_eq!(
+            strict_args.pilot_navigation_policy,
+            Some(nvf_oblivion::pilot::PilotNavigationPolicy::Strict)
+        );
         assert!(
             crate::Args::try_parse_from(["nvforever", "--play", "--pilot-strict-target"]).is_err()
         );
+        let given_batch = crate::Args::try_parse_from(base.into_iter().chain(["--pilot-given"]))
+            .unwrap();
+        assert!(given_batch.pilot_given);
         for conflict in [
             "--pilot=chain.json",
             "--load=other",
             "--new-game",
             "--pilot-expect=other",
             "--pilot-campaign",
-            "--pilot-given",
             "--pilot-minutes=5",
             "--pilot-from=1",
             "--pilot-out=other",

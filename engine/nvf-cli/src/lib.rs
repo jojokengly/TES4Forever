@@ -593,7 +593,7 @@ pub struct Args {
     /// Play independent chains from the same save in one process (JSON manifest).
     #[arg(long, requires = "play", conflicts_with_all = [
         "load", "new_game", "menu", "handoff", "run_seconds",
-        "pilot_expect", "pilot_campaign", "pilot_given", "pilot_minutes", "pilot_from", "pilot_out"
+        "pilot_expect", "pilot_campaign", "pilot_minutes", "pilot_from", "pilot_out"
     ])]
     pub pilot_batch: Option<PathBuf>,
     /// The headless trace of the chain at the same place in the list (`fnvtool script
@@ -604,9 +604,9 @@ pub struct Args {
     /// given states are checked as preconditions, not set.
     #[arg(long, requires = "pilot")]
     pub pilot_campaign: bool,
-    /// With --pilot-campaign: each chain's given state is set as the headless run sets
-    /// it, instead of being checked (a chain no campaign has reached yet).
-    #[arg(long, requires = "pilot_campaign")]
+    /// With --pilot-campaign or --pilot-batch: each chain's given state is set as the
+    /// headless run sets it, instead of being checked (a chain no campaign has reached yet).
+    #[arg(long, requires = "pilot_mode", conflicts_with = "pilot_follow")]
     pub pilot_given: bool,
     /// The pilot's player can be hurt and runs out of ammunition (god mode is on for
     /// the pilot otherwise).
@@ -623,6 +623,17 @@ pub struct Args {
     /// dispatching the interaction anyway.
     #[arg(long, requires = "pilot_mode")]
     pub pilot_strict_target: bool,
+    /// Opt-in, pilot-only movement policy (`assisted` or `strict`).
+    #[arg(
+        long,
+        value_name = "POLICY",
+        requires = "pilot_mode",
+        value_parser = nvf_oblivion::pilot::parse_cli_navigation_policy
+    )]
+    pub pilot_navigation_policy: Option<nvf_oblivion::pilot::PilotNavigationPolicy>,
+    /// Append-only JSONL log for pre-intent persistence and post-commit verification receipts.
+    #[arg(long, value_name = "PATH", requires = "pilot_navigation_policy")]
+    pub pilot_intervention_log: Option<PathBuf>,
     /// Stop one non-campaign TES4 chain on its first failed step.
     /// Exit normally and keep the error in the pilot report.
     #[arg(long, requires = "pilot", conflicts_with_all = ["pilot_batch", "pilot_follow"])]
@@ -1247,5 +1258,91 @@ mod tests {
         for value in ["0", "24.01", "NaN", "inf", "garbage"] {
             assert!(parse_speed(value).is_err());
         }
+    }
+
+    #[test]
+    fn pilot_navigation_policy_requires_pilot_mode_and_validates_values() {
+        assert!(Args::try_parse_from([
+            "nvforever",
+            "--pilot-navigation-policy",
+            "assisted",
+        ])
+        .is_err());
+        assert!(Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot",
+            "route.json",
+            "--pilot-navigation-policy",
+            "legacy",
+        ])
+        .is_err());
+        assert!(Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot",
+            "route.json",
+            "--pilot-intervention-log",
+            "out.jsonl",
+        ])
+        .is_err());
+
+        let args = Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot",
+            "route.json",
+            "--pilot-navigation-policy",
+            "assisted",
+            "--pilot-intervention-log",
+            "out.jsonl",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.pilot_navigation_policy,
+            Some(nvf_oblivion::pilot::PilotNavigationPolicy::Assisted)
+        );
+        assert_eq!(args.pilot_intervention_log, Some(PathBuf::from("out.jsonl")));
+    }
+
+    #[test]
+    fn pilot_batch_allows_pilot_given_and_rejects_pilot_follow_with_given() {
+        let assisted = Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot-batch",
+            "manifest.json",
+            "--pilot-given",
+            "--pilot-navigation-policy",
+            "assisted",
+        ])
+        .unwrap();
+        assert!(assisted.pilot_given);
+        assert_eq!(assisted.pilot_batch, Some(PathBuf::from("manifest.json")));
+
+        let strict = Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--pilot-batch",
+            "manifest.json",
+            "--pilot-navigation-policy",
+            "strict",
+        ])
+        .unwrap();
+        assert!(!strict.pilot_given);
+        assert_eq!(
+            strict.pilot_navigation_policy,
+            Some(nvf_oblivion::pilot::PilotNavigationPolicy::Strict)
+        );
+
+        assert!(Args::try_parse_from([
+            "nvforever",
+            "--play",
+            "--join",
+            "127.0.0.1:1234",
+            "--pilot-follow",
+            "--pilot-given",
+        ])
+        .is_err());
     }
 }

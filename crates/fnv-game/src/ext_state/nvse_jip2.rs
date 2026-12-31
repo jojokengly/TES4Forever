@@ -158,6 +158,33 @@ impl Game<'_> {
         }
     }
 
+    /// Whether any ShowOff aux timer (persistent OR `*`-prefixed temporary) or active
+    /// countdown entry currently has finite positive remaining time/frames.
+    pub fn has_active_aux_timers(&self) -> bool {
+        let time_now = self.time;
+        let frame_now = self.jip2.aux_timer_frames as f64;
+        let timer_active = self.jip2.timers.values().any(|t| {
+            let now = if t.in_frames { frame_now } else { time_now };
+            let left = t.left(now);
+            left.is_finite() && left > 0.0
+        });
+        if timer_active {
+            return true;
+        }
+        self.showoff.countdowns.iter().any(|(k, &(countdown, _flags))| {
+            countdown.is_finite()
+                && countdown > 0.0
+                && match self.jip2.timers.get(k) {
+                    Some(t) => {
+                        let now = if t.in_frames { frame_now } else { time_now };
+                        let left = t.left(now);
+                        left.is_finite() && left > 0.0
+                    }
+                    None => true,
+                }
+        })
+    }
+
     /// Snapshot all live, save-persistent ShowOff aux timers (`!name.starts_with('*')`)
     /// with positive remaining time/frames, sorted deterministically by `(owner, name)`
     /// [documented: GECK wiki `AuxTimerStart` / `Auxiliary Variables`; design: remaining

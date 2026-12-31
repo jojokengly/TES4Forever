@@ -1095,7 +1095,13 @@ impl Game<'_> {
             return;
         }
         let this_hit = crate::game::LastHit { attacker: info.attacker, weapon: info.weapon, location: info.location, critical: info.critical, explosion: info.explosion };
-        self.extra.entry(target).or_default().last_hit = Some(this_hit);
+        {
+            let e = self.extra.entry(target).or_default();
+            e.last_hit = Some(this_hit);
+            if info.attacker == Some(FormId::PLAYER_REF) {
+                e.player_hit_serial = e.player_hit_serial.wrapping_add(1);
+            }
+        }
         self.ref_event(target, event::ON_HIT, info.attacker.map(|a| Value::Ref(a.0)), info.attacker);
         if let Some(w) = info.weapon {
             self.ref_event(target, event::ON_HIT_WITH, Some(Value::Ref(w.0)), info.attacker);
@@ -1262,6 +1268,9 @@ impl Game<'_> {
         {
             let e = self.extra.entry(target).or_default();
             e.last_hit = Some(this_hit);
+            if info.attacker == Some(FormId::PLAYER_REF) {
+                e.player_hit_serial = e.player_hit_serial.wrapping_add(1);
+            }
             if players_side {
                 e.player_damage += dealt;
             }
@@ -2467,5 +2476,54 @@ End
             g_fnv.combat_lines.said.iter().any(|(topic, actor, _)| *topic == "Hit" && *actor == TARGET_REF),
             "FNV blocked hit must keep existing Hit voice line behavior"
         );
+    }
+
+    #[test]
+    fn player_hit_serial_tracks_player_hits_without_clearing_last_hit() {
+        let f = fixture();
+        let mut g = game(&f);
+
+        assert_eq!(g.extra.get(&TARGET_REF).map_or(0, |e| e.player_hit_serial), 0);
+
+        g.hit(
+            TARGET_REF,
+            5.0,
+            HitInfo { attacker: Some(FormId::PLAYER_REF), ..HitInfo::default() },
+        );
+        let after_player = g.extra.get(&TARGET_REF).unwrap();
+        assert_eq!(after_player.player_hit_serial, 1);
+        assert_eq!(after_player.last_hit.as_ref().and_then(|h| h.attacker), Some(FormId::PLAYER_REF));
+
+        g.hit(
+            TARGET_REF,
+            5.0,
+            HitInfo { attacker: Some(ATTACKER_REF), ..HitInfo::default() },
+        );
+        let after_npc = g.extra.get(&TARGET_REF).unwrap();
+        assert_eq!(after_npc.player_hit_serial, 1);
+        assert_eq!(after_npc.last_hit.as_ref().and_then(|h| h.attacker), Some(ATTACKER_REF));
+    }
+
+    #[test]
+    fn non_persistent_aux_timer_counts_as_active() {
+        let f = fixture();
+        let mut g = game(&f);
+        assert!(!g.has_active_aux_timers());
+
+        let key = (TARGET_REF, "*temp_challenge".to_string());
+        g.jip2.timers.insert(
+            key.clone(),
+            crate::ext_state::nvse_jip2::AuxTimer {
+                remaining: 10.0,
+                countdown: 10.0,
+                started_at: g.time,
+                paused: false,
+                in_frames: false,
+            },
+        );
+        g.showoff.countdowns.insert(key, (10.0, crate::ext_state::nvse_jip2::default_aux_timer_flags()));
+
+        assert!(g.saved_aux_timers().is_empty());
+        assert!(g.has_active_aux_timers());
     }
 }

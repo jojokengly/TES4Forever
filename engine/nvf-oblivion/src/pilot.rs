@@ -1,11 +1,19 @@
 //! Native pilot policy. Keep world interactions on the same paths as play.
 mod input;
 pub mod record;
+pub mod supervisor;
 #[cfg(test)]
 mod gate_travel_tests;
 #[cfg(test)]
 mod discovery_tests;
-pub use input::{arrest_observation, arrest_preempts, box_auto_dismissible, close_barter_input, close_top_tes4_menu_preserving_choices, attack_admitted, retry_melee_approach, drive_menu, is_tes4_book_read, is_world_walk_step, melee_available, melee_step, MeleeStep, melee_input, menu_input, menu_input_for_game, single_actionable_notice, step_tes4_close_menus, step_unattended_menu_timers, tes4_close_menus_message, unattended_non_message_menu_protected, MenuProgress, ModalBoxState, Tes4CloseMenusMessage, Tes4CloseMenusStep, UnattendedMenuAction};
+pub use input::{arrest_observation, arrest_preempts, box_auto_dismissible, close_barter_input, close_top_tes4_menu_preserving_choices, attack_admitted, retry_melee_approach, drive_menu, is_tes4_book_read, is_world_walk_step, melee_available, melee_step, MeleeStep, melee_input, menu_input, menu_input_for_game, menu_input_for_policy, single_actionable_notice, step_tes4_close_menus, step_unattended_menu_timers, tes4_close_menus_message, unattended_non_message_menu_protected, MenuProgress, ModalBoxState, Tes4CloseMenusMessage, Tes4CloseMenusStep, UnattendedMenuAction};
+pub use supervisor::{
+    compute_route_ancestry_key, parse_cli_navigation_policy, player_hit_confirmed,
+    provenance_sidecar_path, sha256_hex, swept_exterior_cells, swept_trigger_intersects,
+    AssistanceConfig, BudgetCheckpoint, CommitOutcome, InterventionIntent, InterventionKind,
+    InterventionReceipt, MovementDefect, MovementSupervisor, PilotNavigationPolicy, PolicyRefusal,
+    RefusalReason, SafetyContext, SaveProvenance,
+};
 use bevy::prelude::*;
 use fnv_game::Game;
 use fnv_sim::FormId;
@@ -7107,11 +7115,14 @@ fn t330_marker_winning_flags_and_names() {
 
 /// Shared pilot run flags propagated from CLI arguments into single-chain and batch
 /// `Pilot` instances (`nvforever::pilot` and `nvforever::pilot::batch`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PilotRunFlags {
     pub god: bool,
     pub save_load: bool,
     pub strict_target: bool,
+    pub set_given: bool,
+    pub navigation_policy: Option<PilotNavigationPolicy>,
+    pub intervention_log: Option<std::path::PathBuf>,
 }
 
 impl PilotRunFlags {
@@ -7120,7 +7131,25 @@ impl PilotRunFlags {
             god: !no_god,
             save_load,
             strict_target,
+            set_given: false,
+            navigation_policy: None,
+            intervention_log: None,
         }
+    }
+
+    pub fn with_set_given(mut self, set_given: bool) -> Self {
+        self.set_given = set_given;
+        self
+    }
+
+    pub fn with_navigation_policy(
+        mut self,
+        policy: Option<PilotNavigationPolicy>,
+        log: Option<std::path::PathBuf>,
+    ) -> Self {
+        self.navigation_policy = policy;
+        self.intervention_log = log;
+        self
     }
 }
 
@@ -7367,6 +7396,9 @@ mod t141s_tests {
 
     #[test]
     fn t141s_pilot_run_flags_propagate_strict_target_for_single_and_batch() {
+        use super::PilotNavigationPolicy;
+        use std::path::PathBuf;
+
         let default_flags = PilotRunFlags::from_cli(false, false, false);
         assert_eq!(
             default_flags,
@@ -7374,6 +7406,9 @@ mod t141s_tests {
                 god: true,
                 save_load: false,
                 strict_target: false,
+                set_given: false,
+                navigation_policy: None,
+                intervention_log: None,
             }
         );
 
@@ -7384,8 +7419,19 @@ mod t141s_tests {
                 god: false,
                 save_load: true,
                 strict_target: true,
+                set_given: false,
+                navigation_policy: None,
+                intervention_log: None,
             }
         );
+
+        let log = PathBuf::from("interventions.jsonl");
+        let assisted = PilotRunFlags::from_cli(true, false, true)
+            .with_set_given(true)
+            .with_navigation_policy(Some(PilotNavigationPolicy::Assisted), Some(log.clone()));
+        assert!(assisted.set_given);
+        assert_eq!(assisted.navigation_policy, Some(PilotNavigationPolicy::Assisted));
+        assert_eq!(assisted.intervention_log, Some(log));
     }
 }
 

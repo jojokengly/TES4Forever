@@ -527,6 +527,16 @@ pub fn menu_input_for_game(action: &Action, is_oblivion: bool) -> bool {
         )
 }
 
+/// Like [`menu_input_for_game`], and additionally routes TES4 `PutItem` and
+/// `PickpocketItem` through the live container menu when an explicit navigation
+/// policy (`assisted` or `strict`) is active.
+pub fn menu_input_for_policy(action: &Action, is_oblivion: bool, policy_active: bool) -> bool {
+    menu_input_for_game(action, is_oblivion)
+        || (is_oblivion
+            && policy_active
+            && matches!(action, Action::PutItem { .. } | Action::PickpocketItem { .. }))
+}
+
 /// Oblivion-mode shorthand for [`menu_input_for_game`].
 pub fn menu_input(action: &Action) -> bool {
     menu_input_for_game(action, true)
@@ -565,6 +575,17 @@ pub enum MenuProgress {
         outcome: Option<Result<(), String>>,
     },
     Taking(FormId),
+    Moving {
+        container: FormId,
+        side: Side,
+        item: FormId,
+        prev_total: i64,
+        expected_total: i64,
+        remaining: u32,
+        closing: bool,
+        put: bool,
+        waiting_frames: u8,
+    },
     Sleeping,
     Trading {
         key: crate::oblivion_menu::barter_model::BarterRowKey,
@@ -1352,6 +1373,194 @@ pub fn drive_menu(
     result
 }
 
+fn resolve_container_item(world: &World, item: &str) -> Result<FormId, String> {
+    if let Some(g) = world
+        .get_resource::<nvf_play::script::ScriptState>()
+        .and_then(|s| s.rt.as_ref())
+        .map(|rt| &rt.game)
+    {
+        return fnv_game::runner::resolve(g, item);
+    }
+    if let Some(id) = world
+        .get_resource::<nvf_play::sim::SimState>()
+        .and_then(|sim| sim.forms.by_edid(item))
+    {
+        return Ok(id);
+    }
+    if let Some(id) = (item.starts_with("0x") || item.starts_with("0X"))
+        .then(|| item.parse::<FormId>().ok())
+        .flatten()
+    {
+        return Ok(id);
+    }
+    Err(format!("cannot resolve container item {item:?}"))
+}
+
+fn container_item_total_and_row(
+    model: &nvf_play::menu::model::MenuModel,
+    side: Side,
+    item: FormId,
+) -> (i64, Option<(usize, i32)>) {
+    let mut total = 0_i64;
+    let mut first = None;
+    for (idx, row) in model.list(side).rows.iter().enumerate() {
+        if row.item == item && !row.live && row.folder.is_none() && row.count > 0 {
+            total += i64::from(row.count);
+            if first.is_none() {
+                first = Some((idx, row.count));
+            }
+        }
+    }
+    (total, first)
+}
+
+fn move_container_item(
+    world: &mut World,
+    item: &str,
+    count: u16,
+    side: Side,
+    put: bool,
+    progress: &mut MenuProgress,
+) -> Option<Result<(), String>> {
+    let op = if put { "put_item" } else { "pickpocket_item" };
+    if count == 0 {
+        return Some(Err(format!("{op} needs a positive count")));
+    }
+    let menu = world
+        .get_resource::<ActiveMenu>()
+        .and_then(|m| m.0.as_ref());
+
+    if let MenuProgress::Moving {
+        container,
+        side: moving_side,
+        item: moving_item,
+        prev_total,
+        expected_total,
+        remaining,
+        closing,
+        put: moving_put,
+        waiting_frames,
+    } = progress
+    {
+        if *moving_side != side || *moving_put != put {
+            return Some(Err(format!("{op} state mismatch")));
+        }
+        let Some(m) = menu else {
+            return Some(if *closing {
+                Ok(())
+            } else if put {
+                Err("container closed before put_item completed".into())
+            } else {
+                Err("pickpocket menu closed (caught or interrupted)".into())
+            });
+        };
+        if !matches!(m.mode, Mode::Container(c) if c == *container) {
+            return Some(Err("container changed".into()));
+        }
+        if *closing {
+            *waiting_frames = waiting_frames.saturating_add(1);
+            return (*waiting_frames > 30)
+                .then(|| Err(format!("container menu did not close after {op}")));
+        }
+        let (now_total, first_row) = container_item_total_and_row(m, side, *moving_item);
+        if now_total == *prev_total {
+            *waiting_frames = waiting_frames.saturating_add(1);
+            return (*waiting_frames > 30)
+                .then(|| Err(format!("container transfer was not applied for {op}")));
+        }
+        if now_total != *expected_total {
+            return Some(Err(format!(
+                "{op} moved unexpected quantity (expected {expected_total} left, saw {now_total})"
+            )));
+        }
+        if *remaining == 0 {
+            *closing = true;
+            *waiting_frames = 0;
+            world.write_message(MenuInput(Command::Close));
+            return None;
+        }
+        let Some((row_idx, row_count)) = first_row else {
+            return Some(Err(format!("{op} item no longer available in container menu")));
+        };
+        let can_stack = m.steal.is_none() && i64::from(row_count) <= i64::from(*remaining);
+        let step = if can_stack { row_count as u32 } else { 1 };
+        let cmd = if can_stack {
+            Command::Stack
+        } else {
+            Command::OneSingle
+        };
+        *prev_total = now_total;
+        *expected_total = now_total - i64::from(step);
+        *remaining -= step;
+        *waiting_frames = 0;
+        world.write_message(MenuInput(Command::Hover(side, row_idx)));
+        world.write_message(MenuInput(cmd));
+        return None;
+    }
+
+    let Some((m, container)) = menu.and_then(|m| match m.mode {
+        Mode::Container(id) => Some((m, id)),
+        _ => None,
+    }) else {
+        let now = world
+            .get_resource::<Time<Real>>()
+            .map_or(0., Time::elapsed_secs_f64);
+        if let MenuProgress::WaitingForContainer(start) = progress {
+            if now - *start >= 2.0 {
+                return Some(Err(format!("no open ContainerMenu for {op}")));
+            }
+        } else {
+            *progress = MenuProgress::WaitingForContainer(now);
+        }
+        return None;
+    };
+    if !put && m.steal.is_none() {
+        return Some(Err(
+            "pickpocket_item requires an open pickpocket ContainerMenu".into(),
+        ));
+    }
+    if m.quantity.is_some() {
+        return Some(Err(format!("quantity prompt open during {op}")));
+    }
+    if m.transfer_off {
+        return Some(Err(format!("container transfer disabled during {op}")));
+    }
+    let id = match resolve_container_item(world, item) {
+        Ok(id) => id,
+        Err(e) => return Some(Err(e)),
+    };
+    let (available, first_row) = container_item_total_and_row(m, side, id);
+    if available < i64::from(count) {
+        return Some(Err(format!(
+            "insufficient {item} in container menu for {op} (have {available}, need {count})"
+        )));
+    }
+    let Some((row_idx, row_count)) = first_row else {
+        return Some(Err(format!("{item} not listed in container menu for {op}")));
+    };
+    let can_stack = m.steal.is_none() && i64::from(row_count) <= i64::from(count);
+    let step = if can_stack { row_count as u32 } else { 1 };
+    let cmd = if can_stack {
+        Command::Stack
+    } else {
+        Command::OneSingle
+    };
+    *progress = MenuProgress::Moving {
+        container,
+        side,
+        item: id,
+        prev_total: available,
+        expected_total: available - i64::from(step),
+        remaining: u32::from(count) - step,
+        closing: false,
+        put,
+        waiting_frames: 0,
+    };
+    world.write_message(MenuInput(Command::Hover(side, row_idx)));
+    world.write_message(MenuInput(cmd));
+    None
+}
+
 fn drive_menu_step(
     world: &mut World,
     action: &Action,
@@ -1391,6 +1600,12 @@ fn drive_menu_step(
         ),
         Action::SaveGame { name } => checkpoint(world, name.as_deref(), progress),
         Action::PickLock { max_attempts } => pick_lock(world, progress, max_attempts.unwrap_or(20)),
+        Action::PutItem { item, count } => {
+            move_container_item(world, item, *count, Side::Player, true, progress)
+        }
+        Action::PickpocketItem { item, count } => {
+            move_container_item(world, item, *count, Side::Container, false, progress)
+        }
         Action::TakeAll {} => {
             let menu = world
                 .get_resource::<ActiveMenu>()
@@ -1887,6 +2102,191 @@ mod tests {
         assert_eq!(sim.world.item_count(FormId::PLAYER_REF, stock).unwrap(), 3);
         assert_eq!(sim.world.item_count(merchant, stock).unwrap(), 0);
         assert!(sim.world.item_count(FormId::PLAYER_REF, GOLD_001).unwrap() < 5000);
+    }
+
+    fn pump_menu(world: &mut World) {
+        let cmds: Vec<Command> = world
+            .resource_mut::<Messages<MenuInput>>()
+            .drain()
+            .map(|m| m.0)
+            .collect();
+        let mut close = false;
+        world.resource_scope(|world, mut active: Mut<ActiveMenu>| {
+            let Some(model) = active.0.as_mut() else {
+                return;
+            };
+            let mut sim = world.resource_mut::<nvf_play::sim::SimState>();
+            for cmd in cmds {
+                let applied = model.apply(&mut sim.world, cmd);
+                if applied.close {
+                    close = true;
+                    break;
+                }
+            }
+        });
+        if close {
+            world.resource_mut::<ActiveMenu>().0 = None;
+        }
+    }
+
+    #[test]
+    fn phase3a_put_item_and_pickpocket_item_drive_live_container_menu() {
+        use crate::test_fixtures::{base, item, placed};
+        use fnv_sim::forms::{ActorBase, BaseData, FormStore, ItemKind};
+        use fnv_sim::refs::RefTable;
+        use nvf_play::menu::model::{MenuModel, Steal};
+        use nvf_play::sim::SimState;
+
+        let container_base = FormId(71);
+        let container_ref = FormId(72);
+        let token = FormId(73);
+        let mut forms = FormStore::default();
+        for id in [FormId::PLAYER_BASE, container_base] {
+            forms.bases.insert(
+                id,
+                base(
+                    id.0,
+                    Some("Actor"),
+                    BaseData::Actor(ActorBase {
+                        entries: vec![],
+                        attributes: None,
+                    }),
+                ),
+            );
+        }
+        forms
+            .bases
+            .insert(token, base(token.0, Some("Token"), item(ItemKind::Misc)));
+        forms.edids.insert("token".into(), token);
+        let mut refs = RefTable::default();
+        refs.refs
+            .insert(container_ref, placed(container_ref.0, container_base.0, 6));
+        let forms = Box::leak(Box::new(forms));
+        let refs = Box::leak(Box::new(refs));
+
+        // Routing predicates: legacy omitted-policy stays false; active TES4 policy routes live.
+        let put_op = Action::PutItem {
+            item: "token".into(),
+            count: 3,
+        };
+        let pick_op = Action::PickpocketItem {
+            item: "token".into(),
+            count: 2,
+        };
+        assert!(!menu_input_for_game(&put_op, true));
+        assert!(!menu_input_for_policy(&put_op, true, false));
+        assert!(menu_input_for_policy(&put_op, true, true));
+        assert!(!menu_input_for_policy(&put_op, false, true));
+        assert!(!menu_input_for_game(&pick_op, true));
+        assert!(!menu_input_for_policy(&pick_op, true, false));
+        assert!(menu_input_for_policy(&pick_op, true, true));
+        assert!(!menu_input_for_policy(&pick_op, false, true));
+
+        // PutItem partial stack (3 of 5) closes container cleanly.
+        let mut sim = fnv_sim::World::new(forms, refs, Default::default());
+        sim.add_item(FormId::PLAYER_REF, token, 5).unwrap();
+        let model = MenuModel::open_container(&mut sim, container_ref).unwrap();
+        let mut app = App::new();
+        app.insert_resource(ActiveMenu(Some(model)))
+            .insert_resource(SimState {
+                forms,
+                refs,
+                world: sim,
+            })
+            .add_message::<MenuInput>();
+        let w = app.world_mut();
+        assert!(drive_menu(
+            w,
+            &Action::PutItem {
+                item: "token".into(),
+                count: 0,
+            },
+            &mut MenuProgress::default()
+        )
+        .unwrap()
+        .is_err());
+
+        let mut progress = MenuProgress::default();
+        let res = (0..10).find_map(|_| {
+            let out = drive_menu(w, &put_op, &mut progress);
+            pump_menu(w);
+            out
+        });
+        assert_eq!(res, Some(Ok(())));
+        assert!(w.resource::<ActiveMenu>().0.is_none());
+        let mut sim = w.resource_mut::<SimState>();
+        assert_eq!(sim.world.item_count(FormId::PLAYER_REF, token).unwrap(), 2);
+        assert_eq!(sim.world.item_count(container_ref, token).unwrap(), 3);
+        drop(sim);
+
+        // PickpocketItem refuses a non-steal container menu.
+        let mut sim = fnv_sim::World::new(forms, refs, Default::default());
+        sim.add_item(container_ref, token, 3).unwrap();
+        let model = MenuModel::open_container(&mut sim, container_ref).unwrap();
+        w.insert_resource(ActiveMenu(Some(model)));
+        w.insert_resource(SimState {
+            forms,
+            refs,
+            world: sim,
+        });
+        assert!(matches!(
+            drive_menu(w, &pick_op, &mut MenuProgress::default()),
+            Some(Err(msg)) if msg.contains("pickpocket")
+        ));
+
+        // PickpocketItem fails cleanly when caught (0% roll closes menu).
+        w.resource_mut::<ActiveMenu>().0.as_mut().unwrap().steal = Some(Steal::new(
+            container_ref,
+            fnv_game::pickpocket::Rules {
+                min_chance: 0.0,
+                max_chance: 0.0,
+                ..Default::default()
+            },
+            0.0,
+            0.0,
+            7,
+        ));
+        let mut progress = MenuProgress::default();
+        let caught = (0..5).find_map(|_| {
+            let out = drive_menu(w, &pick_op, &mut progress);
+            pump_menu(w);
+            out
+        });
+        assert!(matches!(caught, Some(Err(msg)) if msg.contains("caught")));
+        assert!(w.resource::<ActiveMenu>().0.is_none());
+
+        // PickpocketItem succeeds on a steal container menu (100% roll) and closes.
+        let mut sim = fnv_sim::World::new(forms, refs, Default::default());
+        sim.add_item(container_ref, token, 3).unwrap();
+        let mut model = MenuModel::open_container(&mut sim, container_ref).unwrap();
+        model.steal = Some(Steal::new(
+            container_ref,
+            fnv_game::pickpocket::Rules {
+                min_chance: 100.0,
+                max_chance: 100.0,
+                ..Default::default()
+            },
+            0.0,
+            0.0,
+            7,
+        ));
+        w.insert_resource(ActiveMenu(Some(model)));
+        w.insert_resource(SimState {
+            forms,
+            refs,
+            world: sim,
+        });
+        let mut progress = MenuProgress::default();
+        let res = (0..10).find_map(|_| {
+            let out = drive_menu(w, &pick_op, &mut progress);
+            pump_menu(w);
+            out
+        });
+        assert_eq!(res, Some(Ok(())));
+        assert!(w.resource::<ActiveMenu>().0.is_none());
+        let mut sim = w.resource_mut::<SimState>();
+        assert_eq!(sim.world.item_count(FormId::PLAYER_REF, token).unwrap(), 2);
+        assert_eq!(sim.world.item_count(container_ref, token).unwrap(), 1);
     }
 }
 
