@@ -93,6 +93,16 @@ pub fn load_persisted_nav_mode(path: &Path) -> Option<OblivionNavMode> {
     OblivionNavMode::parse_str(&raw)
 }
 
+/// Read a persisted `1`/`0` boolean key from `[section]` in `path` (typically `NVForever.ini`).
+pub fn load_persisted_bool_setting(path: &Path, section: &str, key: &str) -> Option<bool> {
+    let text = std::fs::read_to_string(path).ok()?;
+    match ini_get(&text, section, key)?.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    }
+}
+
 /// Persist `[Oblivion] oblivion_nav_mode=<classic|hybrid|navmesh>` into `path`.
 pub fn save_persisted_nav_mode(path: &Path, mode: OblivionNavMode) -> bool {
     let existing = std::fs::read_to_string(path).unwrap_or_default();

@@ -1700,6 +1700,7 @@ mod tests {
                 out.insert("precipitation".into(), json!(7));
                 out.insert("rain_draws".into(), json!(7));
             }),
+            pending: Box::new(|_| 0),
             water: |_| 0,
             trees: |_| 0,
             grass: |_| 0,

@@ -3541,20 +3541,21 @@ fn remastered_inventory_item_popup_anchors_bottom_right_clear_of_3d_preview() {
     let mut world = World::new();
     let bsa = OblivionBsaAssets::default();
     let row = super::inventory::InvItemRow {
+        section: super::retained::Group::default(),
         id: FormId(0x5555),
         name: "Synthetic Garment".into(),
         count: 1,
         value: 10,
         weight: 1.0,
         equipped: true,
-        category: super::InvCategory::Apparel,
-        kind: fnv_sim::forms::ItemKind::Armor,
+        kind: Some(fnv_sim::forms::ItemKind::Armor),
         damage: None,
         armor_rating: Some(2.0),
         condition: Some(1.0),
         charges: None,
         effects: None,
-        icon_path: String::new(),
+        icon_path: Some(String::new()),
+        icon_handle: None,
     };
     world.commands().spawn_empty().with_children(|p| {
         super::inventory::draw_item_popup_remastered(p, &bsa, &row);

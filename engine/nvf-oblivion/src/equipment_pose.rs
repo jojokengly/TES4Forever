@@ -253,7 +253,7 @@ mod w4_bow_tests {
                 "Torch",
                 Some(1),
                 Vec3::new(6.5, 1.4, -2.4),
-                Quat::from_rotation_x(std::f32::consts::PI * 0.85),
+                Quat::from_rotation_x(-std::f32::consts::PI * 0.65),
             ),
         ] {
             let i = skel.names.len();

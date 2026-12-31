@@ -3601,9 +3601,11 @@ struct LastRaceMenuSnapshot {
     playable_count: usize,
 }
 
+type WeaponPoseSig = (String, u32, Vec<String>, bool);
+
 #[derive(Default)]
 struct OblivionBodyTelemetryLocal {
-    last_weapon_sig: [Option<(String, u32, Vec<String>, bool)>; 2],
+    last_weapon_sig: [Option<WeaponPoseSig>; 2],
     weapon_accum: f32,
     last_options_sig: Option<(bool, &'static str, bool)>,
     last_race_sig: Option<(usize, bool, usize, [i32; 6], u64, bool)>,
@@ -3625,6 +3627,7 @@ fn observe_oblivion_weapon_and_head_telemetry(
     sim: Option<Res<SimState>>,
     chargen: Option<Res<nvf_play::chargen::ChargenMenus>>,
     play_world: Option<Res<PlayWorld>>,
+    settings_file: Option<Res<nvf_play::settings::SettingsFile>>,
     parents: Query<&ChildOf>,
     transforms: Query<(&Transform, &GlobalTransform)>,
     head_meshes: Query<(Option<&Name>, &Mesh3d)>,
@@ -3635,22 +3638,32 @@ fn observe_oblivion_weapon_and_head_telemetry(
         return;
     };
 
-    // ---- D01: Real live persisted options & 1P torso visibility telemetry ----
+    // ---- D01: Real live options state + disk-persisted INI telemetry ----
     let nav_mode = nvf_oblivion::nav::current_oblivion_nav_mode().cli_name();
     let torso_visible = b.first_person_body && b.third.seen.is_some_and(|s| s.body);
     let opt_sig = (body.first_person_body, nav_mode, torso_visible);
     if local.last_options_sig != Some(opt_sig) {
         local.last_options_sig = Some(opt_sig);
-        nvf_oblivion::oblivion_telemetry::emit_options_persisted(
-            body.first_person_body,
-            nav_mode,
-            torso_visible,
-        );
         nvf_oblivion::oblivion_telemetry::emit_options_state(
             body.first_person_body,
             nav_mode,
             torso_visible,
         );
+        if let Some(path) = settings_file.as_deref().and_then(|sf| sf.0.as_deref()) {
+            let ini_1p = nvf_oblivion::nav::load_persisted_bool_setting(
+                path,
+                nvf_play::settings::SECTION,
+                "first-person-body",
+            );
+            let ini_nav = nvf_oblivion::nav::load_persisted_nav_mode(path).map(|m| m.cli_name());
+            if ini_1p.is_some() || ini_nav.is_some() {
+                nvf_oblivion::oblivion_telemetry::emit_options_persisted(
+                    ini_1p,
+                    ini_nav,
+                    torso_visible,
+                );
+            }
+        }
     }
 
     // ---- D07: Real live 1P & 3P weapon pose telemetry ----

@@ -1292,23 +1292,27 @@ pub fn emit_options_state(
     );
 }
 
-/// Emit D01 `options_persisted` on live INI load/save and 1P torso visibility state (`B16`).
+/// Emit D01 `options_persisted` strictly from disk-persisted INI values and live 1P torso visibility (`B16`).
 pub fn emit_options_persisted(
-    ini_show_first_person_body: bool,
-    ini_oblivion_nav_mode: &str,
+    ini_show_first_person_body: Option<bool>,
+    ini_oblivion_nav_mode: Option<&str>,
     first_person_torso_visible: bool,
 ) {
     if !is_enabled() {
         return;
     }
-    emit(
-        "options_persisted",
-        serde_json::json!({
-            "ini_show_first_person_body": ini_show_first_person_body,
-            "ini_oblivion_nav_mode": ini_oblivion_nav_mode,
-            "first_person_torso_visible": first_person_torso_visible,
-        }),
+    let mut obj = serde_json::Map::new();
+    if let Some(v) = ini_show_first_person_body {
+        obj.insert("ini_show_first_person_body".into(), serde_json::json!(v));
+    }
+    if let Some(m) = ini_oblivion_nav_mode {
+        obj.insert("ini_oblivion_nav_mode".into(), serde_json::json!(m));
+    }
+    obj.insert(
+        "first_person_torso_visible".into(),
+        serde_json::json!(first_person_torso_visible),
     );
+    emit("options_persisted", serde_json::Value::Object(obj));
 }
 
 /// Classify the active top-level screen state, prioritizing the in-game console overlay
@@ -3672,6 +3676,7 @@ mod tests {
 
     #[test]
     fn w4_weapon_pose_sample_serializes_equipped_armor_form_ids_and_options_persisted() {
+        static TEST_LOCK: Mutex<()> = Mutex::new(());
         let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp = std::env::temp_dir().join(format!(
             "nvf_obl_telemetry_w4_{}",
@@ -3693,7 +3698,9 @@ mod tests {
             local_rot_quat: [0.0, 0.0, 0.0, 1.0],
             equipped_armor_form_ids: vec!["00010001".to_string(), "00010002".to_string()],
         });
-        emit_options_persisted(false, "ClassicPgrd", false);
+        emit_options_persisted(Some(false), Some("ClassicPgrd"), false);
+        // Negative control: absent disk INI keys must be omitted rather than fabricated.
+        emit_options_persisted(None, None, false);
         disable();
 
         let text = std::fs::read_to_string(&log_path).expect("read w4.jsonl");
@@ -3701,7 +3708,7 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l.strip_prefix(TELEMETRY_PREFIX).unwrap()).unwrap())
             .collect();
-        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed.len(), 3);
         assert_eq!(parsed[0]["event"], "weapon_pose_sample");
         assert_eq!(
             parsed[0]["equipped_armor_form_ids"],
@@ -3711,44 +3718,53 @@ mod tests {
         assert_eq!(parsed[1]["ini_show_first_person_body"], false);
         assert_eq!(parsed[1]["ini_oblivion_nav_mode"], "ClassicPgrd");
         assert_eq!(parsed[1]["first_person_torso_visible"], false);
+        assert_eq!(parsed[2]["event"], "options_persisted");
+        assert!(parsed[2].get("ini_show_first_person_body").is_none());
+        assert!(parsed[2].get("ini_oblivion_nav_mode").is_none());
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
     #[test]
     fn w4_canonical_species_edid_prefers_edid_over_hex_fallback() {
         use fnv_esm::raw::Subrecord;
-        let hdr = fnv_esm::raw::Record {
-            sig: *b"TES4",
-            flags: 0,
-            id: 0,
-            version: 0,
-            subrecords: vec![Subrecord {
-                sig: *b"HEDR",
-                data: {
-                    let mut d = Vec::new();
-                    d.extend_from_slice(&1.0f32.to_le_bytes());
-                    d.extend_from_slice(&0u32.to_le_bytes());
-                    d.extend_from_slice(&0x800u32.to_le_bytes());
-                    d
-                },
-            }],
-        };
-        let crea = fnv_esm::raw::Record {
-            sig: *b"CREA",
-            flags: 0,
-            id: 0x0000_5511,
-            version: 0,
-            subrecords: vec![Subrecord {
-                sig: *b"EDID",
-                data: b"SynthCreatureAlpha\0".to_vec(),
-            }],
-        };
-        let plugin = fnv_esm::Plugin {
-            name: "SynthEco.esp".into(),
-            header: hdr,
-            records: vec![crea],
-        };
-        let lo = fnv_esm::LoadOrder::build(std::slice::from_ref(&plugin));
+        let hdr_payload = fnv_esm::raw::write_subrecords(&[Subrecord {
+            sig: *b"HEDR",
+            data: vec![0; 12],
+            extended: false,
+        }]);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"TES4");
+        bytes.extend_from_slice(&(hdr_payload.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&hdr_payload);
+
+        let crea_payload = fnv_esm::raw::write_subrecords(&[Subrecord {
+            sig: *b"EDID",
+            data: b"SynthCreatureAlpha\0".to_vec(),
+            extended: false,
+        }]);
+        let mut rec = Vec::new();
+        rec.extend_from_slice(b"CREA");
+        rec.extend_from_slice(&(crea_payload.len() as u32).to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&0x0000_5511u32.to_le_bytes());
+        rec.extend_from_slice(&0u32.to_le_bytes());
+        rec.extend_from_slice(&crea_payload);
+
+        let grup_size = (20 + rec.len()) as u32;
+        bytes.extend_from_slice(b"GRUP");
+        bytes.extend_from_slice(&grup_size.to_le_bytes());
+        bytes.extend_from_slice(b"CREA");
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&0u32.to_le_bytes());
+        bytes.extend_from_slice(&rec);
+
+        let plugin = fnv_esm::Plugin::parse(&bytes, "SynthEco.esp".into())
+            .expect("synthetic CREA plugin parses");
+        let plugins = [plugin];
+        let lo = fnv_esm::LoadOrder::new(&plugins).expect("load order");
         // Positive: resolves canonical EDID from LoadOrder even when FormIndex has no entry.
         assert_eq!(
             canonical_species_edid(&lo, None, fnv_sim::FormId(0x0000_5511)),

@@ -81,15 +81,18 @@ pub(super) fn view(world: &World, id: &str, out: &mut Map<String, Value>) {
     }
     let value = if world
         .get_resource::<nvf_play::intro::Intro>()
-        .is_some_and(|i| i.is_playing())
-        || (id == "title_new"
-            && !world.get_resource::<MainMenu>().is_some_and(|m| m.open)
-            && (race_open(world)
-                || world
-                    .get_resource::<State<nvf_play::PlayState>>()
-                    .is_some_and(|s| *s.get() == nvf_play::PlayState::Playing)))
+        .is_some_and(|i| {
+            i.is_playing()
+                || (id == "title_new"
+                    && (i.presented_frames() > 0 || i.was_skipped() == Some(true)))
+        })
     {
         "intro"
+    } else if id == "title_new"
+        && !world.get_resource::<MainMenu>().is_some_and(|m| m.open)
+        && race_open(world)
+    {
+        "race"
     } else if world
         .get_resource::<OblivionOptionsState>()
         .is_some_and(|m| m.open)
@@ -221,53 +224,61 @@ impl Trial {
             return false;
         }
         let value = snapshot_option(world, key);
+        let pending_keep = world.contains_resource::<nvf_play::settings::PendingKeep>();
+        let mut revert_pending_keep = false;
         let mut state = world.resource_mut::<OblivionOptionsState>();
-        match self.phase {
+        let done = match self.phase {
             0 => {
                 select(&mut state, page, key, id);
                 self.phase = 1;
+                false
             }
             1 => {
                 if !state.snapshot(key).is_some_and(|v| same(v, &value)) {
-                    return tick >= 60;
+                    tick >= 60
+                } else {
+                    out.insert("control".into(), json!(name));
+                    self.direction = if value.slider_frac > 0.5 { -1 } else { 1 };
+                    let command = match key.widget() {
+                        ControlWidget::Slider => {
+                            OptionCommand::SetSlider(key, if self.direction > 0 { 1.0 } else { 0.0 })
+                        }
+                        ControlWidget::Toggle => OptionCommand::Toggle(key),
+                        ControlWidget::Choice => OptionCommand::Step(key, self.direction),
+                    };
+                    state.pending.push(command);
+                    self.before = Some(value);
+                    self.phase = 2;
+                    false
                 }
-                out.insert("control".into(), json!(name));
-                self.direction = if value.slider_frac > 0.5 { -1 } else { 1 };
-                let command = match key.widget() {
-                    ControlWidget::Slider => {
-                        OptionCommand::SetSlider(key, if self.direction > 0 { 1.0 } else { 0.0 })
-                    }
-                    ControlWidget::Toggle => OptionCommand::Toggle(key),
-                    ControlWidget::Choice => OptionCommand::Step(key, self.direction),
-                };
-                state.pending.push(command);
-                self.before = Some(value);
-                self.phase = 2;
             }
             2 => {
                 if !state.pending.is_empty() {
-                    return tick >= 60;
+                    tick >= 60
+                } else {
+                    let changed = !same(&value, self.before.as_ref().unwrap());
+                    out.insert("changed".into(), json!(changed));
+                    if is_display_confirm {
+                        out.insert("confirmation".into(), json!(pending_keep));
+                    }
+                    out.insert(
+                        "applied".into(),
+                        json!(
+                            changed
+                                && state.pending.is_empty()
+                                && state.snapshot(key).is_some_and(|v| same(v, &value))
+                        ),
+                    );
+                    self.changed = Some(value);
+                    state.close();
+                    self.phase = 3;
+                    false
                 }
-                let changed = !same(&value, self.before.as_ref().unwrap());
-                out.insert("changed".into(), json!(changed));
-                if is_display_confirm {
-                    out.insert("confirmation".into(), json!(changed));
-                }
-                out.insert(
-                    "applied".into(),
-                    json!(
-                        changed
-                            && state.pending.is_empty()
-                            && state.snapshot(key).is_some_and(|v| same(v, &value))
-                    ),
-                );
-                self.changed = Some(value);
-                state.close();
-                self.phase = 3;
             }
             3 => {
                 select(&mut state, page, key, id);
                 self.phase = 4;
+                false
             }
             4 => {
                 let before = self.before.as_ref().unwrap();
@@ -281,7 +292,9 @@ impl Trial {
                                 .is_some_and(|v| same(v, self.changed.as_ref().unwrap()))
                     ),
                 );
-                if !same(&value, before) {
+                if is_display_confirm && pending_keep {
+                    revert_pending_keep = true;
+                } else if !same(&value, before) {
                     state.pending.push(match key.widget() {
                         ControlWidget::Slider => OptionCommand::SetSlider(key, before.slider_frac),
                         ControlWidget::Toggle => OptionCommand::Toggle(key),
@@ -289,52 +302,93 @@ impl Trial {
                     });
                 }
                 self.phase = 5;
+                false
             }
             _ => {
                 if !state.pending.is_empty() {
-                    return tick >= 60;
+                    tick >= 60
+                } else {
+                    out.insert(
+                        "restored".into(),
+                        json!(same(&value, self.before.as_ref().unwrap())),
+                    );
+                    true
                 }
-                out.insert(
-                    "restored".into(),
-                    json!(same(&value, self.before.as_ref().unwrap())),
-                );
-                return true;
             }
+        };
+        if revert_pending_keep {
+            nvf_play::settings::revert(world);
         }
-        false
+        done
     }
 
     fn drive_bindings(&mut self, world: &mut World, out: &mut Map<String, Value>) -> bool {
         use nvf_play::bindings::{Bindings, Control, Input};
-        let Some(mut bindings) = world.get_resource_mut::<Bindings>() else {
+        if !world.contains_resource::<Bindings>() {
             return true;
-        };
+        }
         match self.phase {
             0 => {
-                let before_key = bindings.get(Control::Activate).key;
+                let before_key = world.resource::<Bindings>().get(Control::Activate).key;
                 let alt_key = if before_key == Some(KeyCode::KeyG) {
                     KeyCode::KeyH
                 } else {
                     KeyCode::KeyG
                 };
-                let _ = bindings.rebind(Control::Activate, Input::Key(alt_key));
-                let rebound = bindings.get(Control::Activate).key == Some(alt_key);
+                nvf_play::bindings::rebind(world, Control::Activate, Input::Key(alt_key));
+                let rebound = world.resource::<Bindings>().get(Control::Activate).key == Some(alt_key);
                 out.insert("rebound".into(), json!(rebound));
-                let mut keys = ButtonInput::<KeyCode>::default();
-                keys.press(alt_key);
-                let activated = rebound
-                    && bindings.get(Control::Activate).key == Some(alt_key)
-                    && keys.just_pressed(alt_key);
-                out.insert("activated".into(), json!(activated));
                 self.phase = 1;
                 false
             }
+            1 => {
+                let bound_key = world.resource::<Bindings>().get(Control::Activate).key;
+                let activated = bound_key.is_some_and(|code| {
+                    world
+                        .get_resource::<ButtonInput<KeyCode>>()
+                        .is_some_and(|keys| keys.just_pressed(code))
+                });
+                out.insert("activated".into(), json!(activated));
+                self.phase = 2;
+                false
+            }
             _ => {
-                *bindings = Bindings::game_defaults();
+                *world.resource_mut::<Bindings>() = Bindings::game_defaults();
                 out.insert("defaults".into(), json!(true));
                 true
             }
         }
+    }
+}
+
+/// Injects the newly rebound `Control::Activate` key into the live world `ButtonInput<KeyCode>`
+/// during phase 1 of the `bindings` step so the real input resource is exercised.
+pub(super) fn bindings_keys(
+    r: Option<Res<ProbeRunner>>,
+    bindings: Option<Res<nvf_play::bindings::Bindings>>,
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut pressed: Local<Option<KeyCode>>,
+) {
+    if let Some(code) = pressed.take() {
+        keys.release(code);
+    }
+    let Some(r) = r else {
+        return;
+    };
+    let is_bindings = r
+        .request
+        .steps
+        .get(r.cursor)
+        .is_some_and(|s| s.id == "bindings");
+    if !is_bindings || r.stage != StepStage::Drive || r.option.phase != 1 {
+        return;
+    }
+    if let Some(code) = bindings
+        .as_deref()
+        .and_then(|b| b.get(nvf_play::bindings::Control::Activate).key)
+    {
+        keys.press(code);
+        *pressed = Some(code);
     }
 }
 
@@ -429,13 +483,16 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     world.init_resource::<OblivionOptionsState>();
     world.init_resource::<OblivionExtraSettings>();
     world.init_resource::<nvf_play::bindings::Bindings>();
-    world.insert_resource(MainMenu { open: false, ..Default::default() });
+    world.init_resource::<ButtonInput<KeyCode>>();
+    let mut menu = MainMenu::default();
+    menu.open = false;
+    world.insert_resource(menu);
     world.insert_resource(State::new(nvf_play::PlayState::Playing));
 
-    // title_new reports view="intro" once MainMenu closes into gameplay/chargen.
-    let mut out = Map::new();
-    view(&world, "title_new", &mut out);
-    assert_eq!(out.get("view"), Some(&json!("intro")));
+    // Negative control: without an Intro resource that played, title_new must NOT fabricate "intro".
+    let mut out_no_intro = Map::new();
+    view(&world, "title_new", &mut out_no_intro);
+    assert_ne!(out_no_intro.get("view"), Some(&json!("intro")));
 
     // Negative control: while MainMenu is still open, title_new reports "main".
     world.resource_mut::<MainMenu>().open = true;
@@ -443,7 +500,8 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     view(&world, "title_new", &mut out_main);
     assert_eq!(out_main.get("view"), Some(&json!("main")));
 
-    // display_confirm round-trips Resolution with confirmation + restore.
+    // display_confirm reports confirmation=false when PendingKeep is absent (negative control).
+    world.insert_resource(State::new(nvf_play::PlayState::Menu));
     let mut trial = Trial::default();
     let mut fields = Map::new();
     open(&mut world);
@@ -454,18 +512,35 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
         }
     }
     assert_eq!(fields.get("changed"), Some(&json!(true)));
-    assert_eq!(fields.get("confirmation"), Some(&json!(true)));
+    assert_eq!(fields.get("confirmation"), Some(&json!(false)));
     assert_eq!(fields.get("restored"), Some(&json!(true)));
 
-    // bindings rebinds Activate and restores defaults.
-    let mut b_trial = Trial::default();
-    let mut b_fields = Map::new();
-    for tick in 1..5 {
-        if b_trial.drive(&mut world, "bindings", tick, &mut b_fields) {
+    // bindings negative control: without pressing the rebound key on the world's ButtonInput,
+    // activated must be false.
+    let mut b_neg = Trial::default();
+    let mut b_neg_fields = Map::new();
+    for tick in 1..6 {
+        if b_neg.drive(&mut world, "bindings", tick, &mut b_neg_fields) {
             break;
         }
     }
-    assert_eq!(b_fields.get("rebound"), Some(&json!(true)));
-    assert_eq!(b_fields.get("activated"), Some(&json!(true)));
-    assert_eq!(b_fields.get("defaults"), Some(&json!(true)));
+    assert_eq!(b_neg_fields.get("rebound"), Some(&json!(true)));
+    assert_eq!(b_neg_fields.get("activated"), Some(&json!(false)));
+    assert_eq!(b_neg_fields.get("defaults"), Some(&json!(true)));
+
+    // bindings positive: pressing the rebound key on the live world ButtonInput yields activated=true.
+    let mut b_pos = Trial::default();
+    let mut b_pos_fields = Map::new();
+    assert!(!b_pos.drive(&mut world, "bindings", 1, &mut b_pos_fields));
+    let rebound_key = world
+        .resource::<nvf_play::bindings::Bindings>()
+        .get(nvf_play::bindings::Control::Activate)
+        .key
+        .expect("rebound key");
+    world.resource_mut::<ButtonInput<KeyCode>>().press(rebound_key);
+    assert!(!b_pos.drive(&mut world, "bindings", 2, &mut b_pos_fields));
+    assert!(b_pos.drive(&mut world, "bindings", 3, &mut b_pos_fields));
+    assert_eq!(b_pos_fields.get("rebound"), Some(&json!(true)));
+    assert_eq!(b_pos_fields.get("activated"), Some(&json!(true)));
+    assert_eq!(b_pos_fields.get("defaults"), Some(&json!(true)));
 }

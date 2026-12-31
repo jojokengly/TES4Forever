@@ -7186,6 +7186,7 @@ mod lockpick_persistence_tests {
         bsa.insert_cached(paths::LEVEL_UP_BG, Some(bg_handle.clone()));
         bsa.insert_cached(paths::LEVEL_UP_TRIM, Some(trim_handle.clone()));
         bsa.insert_cached(paths::GEN_CENTER, Some(uncropped_handle.clone()));
+        world.insert_resource(images);
 
         let kit = OblivionUiKit::default();
         let view = LevelUpView {
@@ -7194,7 +7195,7 @@ mod lockpick_persistence_tests {
             ..Default::default()
         };
         world.commands().spawn_empty().with_children(|p| {
-            spawn_level_up_bsa(p, &kit, &bsa, &view);
+            spawn_level_up_inner(p, &kit, Some(&bsa), &view);
             spawn_bsa_bg_or_load(p, &bsa, paths::GEN_CENTER, Color::WHITE);
         });
         world.flush();

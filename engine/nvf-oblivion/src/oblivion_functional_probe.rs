@@ -95,9 +95,9 @@ fn observe_loading_screen(
         .iter()
         .next()
         .map(|w| w.physical_size().as_vec2());
-    for (hint, t, node, _vis) in &hints {
+    for (hint, t, node, vis) in &hints {
         let chars = hint.0.trim().chars().count();
-        if chars == 0 {
+        if chars == 0 || !vis.get() {
             continue;
         }
         let size = node.size();
@@ -334,6 +334,7 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(PreUpdate, play::book_keys.after(bevy::input::InputSystems))
         .add_systems(PreUpdate, play::sneak_keys.after(bevy::input::InputSystems))
         .add_systems(PreUpdate, play::grab_keys.after(bevy::input::InputSystems))
+        .add_systems(PreUpdate, options::bindings_keys.after(bevy::input::InputSystems))
         .add_systems(Last, play::rested)
         .add_systems(PreUpdate, combat::keys.after(bevy::input::InputSystems))
         .add_systems(Last, combat::results)
@@ -448,8 +449,9 @@ fn count_wet_pixels(rgba: &[u8], w: u32, h: u32) -> usize {
         for px in rgba[base..base + stride].as_chunks::<4>().0 {
             let (r, g, b) = (px[0], px[1], px[2]);
             let luma = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
-            // Water surface in lit dungeon/sewer has non-black luma with cool/neutral-green tint.
-            if luma >= 12 && (b >= r.saturating_sub(18) || g >= r.saturating_sub(12)) {
+            // Water surface in lit dungeon/sewer has non-black luma with distinct cool/green tint
+            // (rejects pitch-black frames and neutral gray stone pixels).
+            if luma >= 12 && (b > r.saturating_add(4) || g > r.saturating_add(4)) {
                 wet += 1;
             }
         }
@@ -2758,9 +2760,16 @@ fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
 #[test]
 fn sewer_wet_pixels_measures_water_surface_and_rejects_black_frame() {
     let (w, h) = (8u32, 8u32);
-    // Negative control: pitch-black capture yields 0 wet pixels.
+    // Negative control 1: pitch-black capture yields 0 wet pixels.
     let black = vec![0u8; (w * h * 4) as usize];
     assert_eq!(count_wet_pixels(&black, w, h), 0);
+
+    // Negative control 2: neutral gray stone floor yields 0 wet pixels.
+    let mut gray = vec![0u8; (w * h * 4) as usize];
+    for px in gray.chunks_exact_mut(4) {
+        px.copy_from_slice(&[64, 64, 64, 255]);
+    }
+    assert_eq!(count_wet_pixels(&gray, w, h), 0);
 
     // Water-tinted pixels in lower half yield positive count.
     let mut water = vec![0u8; (w * h * 4) as usize];

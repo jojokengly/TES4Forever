@@ -931,6 +931,8 @@ fn sync_oblivion_torch_visuals(
         if socket == Entity::PLACEHOLDER {
             if let (Some(p), Ok(mut xf)) = (player_state.as_deref(), transforms.get_mut(root_entity)) {
                 xf.translation = fallback_torch_world_pos(p) - Vec3::Y * 18.0;
+                xf.rotation = Quat::from_rotation_y(-p.heading)
+                    * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
             }
         }
         for handle in &flames {
@@ -947,7 +949,13 @@ fn sync_oblivion_torch_visuals(
     let root_xf = if socket == Entity::PLACEHOLDER {
         player_state
             .as_deref()
-            .map(|p| Transform::from_translation(fallback_torch_world_pos(p) - Vec3::Y * 18.0))
+            .map(|p| {
+                Transform::from_translation(fallback_torch_world_pos(p) - Vec3::Y * 18.0)
+                    .with_rotation(
+                        Quat::from_rotation_y(-p.heading)
+                            * Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2),
+                    )
+            })
             .unwrap_or(Transform::IDENTITY)
     } else {
         Transform::IDENTITY
