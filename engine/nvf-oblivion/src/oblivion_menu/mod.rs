@@ -304,6 +304,7 @@ pub fn install(app: &mut App) {
                     .run_if(is_oblivion)
                     .run_if(in_state(PlayState::Playing)),
                 (
+                    submenus::handle_chargen_card_pointer_press,
                     journal_map::handle_fast_travel_popup_keys,
                     list_scroll::input,
                     journal_keys,
@@ -965,6 +966,16 @@ fn draw_journal(
         .ok()
         .map(|w| (w.width(), w.height()))
         .unwrap_or((1280.0, 720.0));
+    if !viewport_is_valid(vp_w, vp_h) {
+        *shell = None;
+        if !roots.is_empty() {
+            for e in &roots {
+                commands.entity(e).despawn();
+            }
+            *last_key = None;
+        }
+        return;
+    }
     let vp_key = ((vp_w.round().max(0.0) as u64) << 32) | (vp_h.round().max(0.0) as u64);
     // Hash active quest target IDs + live quantized world positions so moving targets
     // redraw immediately on the Journal/Map canvas (`B136`).
@@ -1659,6 +1670,101 @@ fn field_wheel(
     let icons = std::array::from_fn(|i| bsa.get(wheel.slots[i].as_ref()?.icon_path(),data.as_deref(),&mut images,formats.as_deref()));
     commands.spawn((FieldWheel,GlobalZIndex(98),Node {position_type:PositionType::Absolute,left:percent(50),top:percent(50),..default()}))
         .with_children(|p| hotkey_wheel::draw_hotkey_wheel(p,&bsa,&wheel,&icons,px(-158),px(-158)));
+}
+
+fn viewport_is_valid(w: f32, h: f32) -> bool {
+    w.is_finite() && h.is_finite() && w >= 1.0 && h >= 1.0
+}
+
+#[cfg(test)]
+mod zero_viewport_guard_tests {
+    use super::*;
+    use bevy::window::{PrimaryWindow, Window, WindowResolution};
+
+    fn test_app_with_window(width: u32, height: u32, tab: OblivionTab) -> (App, Entity) {
+        let forms = Box::leak(Box::new(fnv_sim::FormStore::default()));
+        let refs = Box::leak(Box::new(fnv_sim::RefTable::default()));
+        let mut world = fnv_sim::World::new(forms, refs, default());
+        let menu = nvf_play::menu::model::MenuModel::open_inventory(&mut world).unwrap();
+        let mut app = App::new();
+        app.insert_resource(nvf_play::sim::SimState { forms, refs, world })
+            .insert_resource(ActiveMenu(Some(menu)))
+            .insert_resource(OblivionMenuState { tab, ..default() })
+            .init_resource::<OblivionMenuCache>()
+            .init_resource::<OblivionUiKit>()
+            .init_resource::<OblivionBsaAssets>()
+            .init_resource::<OblivionUiSettings>()
+            .init_resource::<HotkeyWheelState>()
+            .init_resource::<PortraitOwner>()
+            .init_resource::<journal_map::OblivionLocalMapCache>()
+            .init_resource::<Assets<Image>>()
+            .add_systems(Update, draw_journal);
+        let win = app
+            .world_mut()
+            .spawn((
+                Window {
+                    resolution: WindowResolution::new(width, height),
+                    ..default()
+                },
+                PrimaryWindow,
+            ))
+            .id();
+        (app, win)
+    }
+
+    #[test]
+    fn zero_viewport_guard_prevents_panic_and_recovers_on_resize() {
+        assert!(!viewport_is_valid(0.0, 0.0));
+        assert!(!viewport_is_valid(0.5, 720.0));
+        assert!(!viewport_is_valid(f32::NAN, 720.0));
+        assert!(viewport_is_valid(1280.0, 720.0));
+
+        for tab in [OblivionTab::JournalMap, OblivionTab::Inventory] {
+            let (mut app, win) = test_app_with_window(0, 0, tab);
+            // Minimized 0x0 window must not panic and must not spawn menu roots.
+            app.update();
+            let root_count = app
+                .world_mut()
+                .query_filtered::<Entity, With<OblivionJournalRoot>>()
+                .iter(app.world())
+                .count();
+            assert_eq!(root_count, 0, "0x0 window must not spawn OblivionJournalRoot for {tab:?}");
+
+            // Restoring window to 1280x720 must recover and spawn the menu cleanly.
+            app.world_mut()
+                .get_mut::<Window>(win)
+                .expect("primary window")
+                .resolution
+                .set(1280.0, 720.0);
+            app.update();
+            let root_count_after = app
+                .world_mut()
+                .query_filtered::<Entity, With<OblivionJournalRoot>>()
+                .iter(app.world())
+                .count();
+            assert!(
+                root_count_after >= 1,
+                "restored 1280x720 window must spawn OblivionJournalRoot for {tab:?}"
+            );
+
+            // Re-minimizing back to 0x0 must despawn existing roots cleanly without panic.
+            app.world_mut()
+                .get_mut::<Window>(win)
+                .expect("primary window")
+                .resolution
+                .set(0.0, 0.0);
+            app.update();
+            let root_count_reminimized = app
+                .world_mut()
+                .query_filtered::<Entity, With<OblivionJournalRoot>>()
+                .iter(app.world())
+                .count();
+            assert_eq!(
+                root_count_reminimized, 0,
+                "re-minimized 0x0 window must despawn OblivionJournalRoot for {tab:?}"
+            );
+        }
+    }
 }
 
 #[cfg(test)]

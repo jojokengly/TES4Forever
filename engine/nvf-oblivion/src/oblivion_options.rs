@@ -1909,6 +1909,7 @@ pub(crate) fn install(app: &mut App) {
             (
                 open_on_request,
                 sync_live_options_world,
+                handle_option_pointer_press,
                 handle_options_input,
                 sync_live_options_world,
                 draw_options.before(crate::oblivion_pause::draw_pause),
@@ -3585,7 +3586,7 @@ fn run_hub_action(action: HubAction, state: &mut OblivionOptionsState) -> bool {
 }
 
 // =============================================================================
-// Pointer Click Observer
+// Edge-Triggered PointerState::Pressed Activation (Single-Dispatch)
 // =============================================================================
 
 #[allow(clippy::too_many_arguments)]
@@ -3601,19 +3602,77 @@ fn on_option_click(
     let Ok((btn, rel)) = btns.get(click.entity) else {
         return;
     };
+    dispatch_option_button(
+        *btn,
+        rel.and_then(|r| r.normalized),
+        session.as_deref_mut(),
+        writes.as_deref(),
+        &mut state,
+        &mut page,
+        &mut ui_sfx,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn handle_option_pointer_press(
+    mut session: Option<ResMut<benchmark::Session>>,
+    writes: Option<Res<nvf_play::save::SaveWrites>>,
+    btns: Query<(Entity, &OptBtn, Option<&RelativeCursorPosition>, &PointerState)>,
+    mut state: ResMut<OblivionOptionsState>,
+    mut page: ResMut<Page>,
+    mut ui_sfx: MessageWriter<PlayOblivionUiSfx>,
+    mut pressed: Local<std::collections::HashSet<Entity>>,
+) {
+    if !state.open {
+        pressed.clear();
+        return;
+    }
+    let mut active_pressed = std::collections::HashSet::new();
+    let mut newly_pressed: Option<(OptBtn, Option<Vec2>)> = None;
+    for (entity, btn, rel, ptr) in &btns {
+        if *ptr == PointerState::Pressed {
+            active_pressed.insert(entity);
+            if !pressed.contains(&entity) && newly_pressed.is_none() {
+                newly_pressed = Some((*btn, rel.and_then(|r| r.normalized)));
+            }
+        }
+    }
+    *pressed = active_pressed;
+    if let Some((btn, norm)) = newly_pressed {
+        dispatch_option_button(
+            btn,
+            norm,
+            session.as_deref_mut(),
+            writes.as_deref(),
+            &mut state,
+            &mut page,
+            &mut ui_sfx,
+        );
+    }
+}
+
+fn dispatch_option_button(
+    btn: OptBtn,
+    rel_norm: Option<Vec2>,
+    session: Option<&mut benchmark::Session>,
+    writes: Option<&nvf_play::save::SaveWrites>,
+    state: &mut OblivionOptionsState,
+    page: &mut Page,
+    ui_sfx: &mut MessageWriter<PlayOblivionUiSfx>,
+) {
     let layout = current_ui_layout();
-    match *btn {
+    match btn {
         OptBtn::Bench(action) => {
             if matches!(action, benchmark::Action::Run) && writes.is_some_and(|w| w.busy()) {
                 state.bench.status = "A save is in progress. Try again when it finishes.".into();
             } else {
-                state.bench.act(action, session.as_deref_mut());
+                state.bench.act(action, session);
             }
             state.bump();
         }
         OptBtn::Hub(act) => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
-            if run_hub_action(act, &mut state) {
+            if run_hub_action(act, state) {
                 *page = Page::Main;
             }
         }
@@ -3666,7 +3725,7 @@ fn on_option_click(
             state.bump();
         }
         OptBtn::SliderTrack(idx, id) => {
-            if let Some(norm) = rel.and_then(|r| r.normalized) {
+            if let Some(norm) = rel_norm {
                 ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuPrevNext));
                 state.selected = idx;
                 let frac = (norm.x + 0.5).clamp(0.0, 1.0);
@@ -3679,7 +3738,7 @@ fn on_option_click(
             state.scroll_by(delta, layout);
         }
         OptBtn::ScrollTrack => {
-            if let Some(norm) = rel.and_then(|r| r.normalized) {
+            if let Some(norm) = rel_norm {
                 let frac = (norm.y + 0.5).clamp(0.0, 1.0);
                 let len = state.active_list_len(layout);
                 let vis = state.visible_rows_for(layout);
@@ -3693,7 +3752,7 @@ fn on_option_click(
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuPrevNext));
             state.set_remastered_tab(tab);
             if tab == RemasteredTab::Benchmark {
-                state.bench.act(benchmark::Action::Open, session.as_deref_mut());
+                state.bench.act(benchmark::Action::Open, session);
                 state.bump();
             }
         }
@@ -3770,13 +3829,17 @@ fn draw_options(
     formats: Option<Res<CompressedImageFormatSupport>>,
     mut bsa: ResMut<OblivionBsaAssets>,
     roots: Query<Entity, With<OblivionOptionsRoot>>,
+    primary_window: Query<&Window, With<bevy::window::PrimaryWindow>>,
     mut rows: Query<(Entity, &HoverRowIndex, &mut Node, &mut BackgroundColor), Without<ClassicScrollThumb>>,
     children: Query<&Children>,
     mut inks: Query<(&mut SerifLabel, Has<ClassicDescText>)>,
     mut scroll_thumbs: Query<&mut Node, With<ClassicScrollThumb>>,
     mut values: Local<Option<(Vec<OptionSnapshot>, Vec<ActionBindSnapshot>, RemapDevice, Option<OblivionAction>, RemasteredTab)>>,
 ) {
-    if !paused.0 || !state.open || !matches!(*page, Page::Settings { .. }) {
+    let invalid_viewport = primary_window.single().ok().is_some_and(|w| {
+        !w.width().is_finite() || !w.height().is_finite() || w.width() < 1.0 || w.height() < 1.0
+    });
+    if !paused.0 || !state.open || !matches!(*page, Page::Settings { .. }) || invalid_viewport {
         for e in &roots {
             commands.entity(e).try_despawn();
         }
@@ -4056,7 +4119,7 @@ fn spawn_classic_button(
             },
             action,
             UiButton,
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|btn| {
             let color = if active { INK_ACTIVE } else { INK_DARK };
@@ -4135,7 +4198,7 @@ fn spawn_classic_setting_rows(
             HoverRowIndex(idx),
             UiButton,
             OptBtn::RowSelect(idx),
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|row| {
             let label = format!("{}:", id.label());
@@ -4169,7 +4232,7 @@ fn spawn_classic_setting_rows(
                         },
                         OptBtn::RowToggle(idx, id),
                         UiButton,
-                        Pickable::default(),
+                        Pickable::IGNORE,
                     ))
                     .with_children(|cell| {
                         cell.spawn(body_text(
@@ -4351,7 +4414,7 @@ fn draw_classic_controls(
             HoverRowIndex(1),
             OptBtn::RowToggle(1, OptionId::InvertY),
             UiButton,
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|row| {
             row.spawn(body_text(
@@ -4381,7 +4444,7 @@ fn draw_classic_controls(
             HoverRowIndex(2),
             OptBtn::RowToggle(2, OptionId::SwapStickControls),
             UiButton,
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|box_node| {
             box_node.spawn(body_text(
@@ -4518,7 +4581,7 @@ fn draw_classic_remap(
                         HoverRowIndex(idx),
                         OptBtn::RemapRow(idx, action),
                         UiButton,
-                        Pickable::default(),
+                        Pickable::IGNORE,
                     ))
                     .with_children(|r| {
                         r.spawn(body_text(
@@ -4754,7 +4817,7 @@ fn draw_remastered_options(
                                                 HoverRowIndex(idx),
                                                 OptBtn::RowSelect(idx),
                                                 UiButton,
-                                                Pickable::default(),
+                                                Pickable::IGNORE,
                                             ))
                                             .with_children(|r| {
                                                 r.spawn((RemasteredRowInk(idx), body_text(id.label(), 16.0, ink)));
@@ -4777,7 +4840,7 @@ fn draw_remastered_options(
                                                             },
                                                             OptBtn::RowToggle(idx, id),
                                                             UiButton,
-                                                            Pickable::default(),
+                                                            Pickable::IGNORE,
                                                         ))
                                                         .with_children(|c| {
                                                             c.spawn((RemasteredRowInk(idx), body_text(val_text, 16.0, ink)));
@@ -4843,7 +4906,7 @@ fn draw_remastered_options(
                                                 HoverRowIndex(idx),
                                                 OptBtn::RemapRow(idx, act),
                                                 UiButton,
-                                                Pickable::default(),
+                                                Pickable::IGNORE,
                                             ))
                                             .with_children(|r| {
                                                 r.spawn((RemasteredRowInk(idx), body_text(act.label(), 16.0, ink)));
@@ -4992,7 +5055,7 @@ fn draw_remastered_options(
                             BorderColor::all(if active { REM_GOLD_BRIGHT } else { Color::NONE }),
                             OptBtn::RemasteredTabPick(t),
                             UiButton,
-                            Pickable::default(),
+                            Pickable::IGNORE,
                         ))
                         .with_children(|btn| {
                             btn.spawn(body_text(
@@ -5190,7 +5253,7 @@ fn spawn_remastered_action(
             },
             action,
             UiButton,
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|btn| {
             spawn_key_pill(btn, key);
@@ -5221,7 +5284,7 @@ fn spawn_hscroll_arrow(
             },
             action,
             UiButton,
-            Pickable::default(),
+            Pickable::IGNORE,
         ))
         .with_children(|slot| {
             spawn_scroll_part(slot, Some(bsa), path);
@@ -5265,7 +5328,7 @@ fn spawn_gold_slider(
                 LiveSliderTrack(id),
                 OptBtn::SliderTrack(idx, id),
                 UiButton,
-                Pickable::default(),
+                Pickable::IGNORE,
             ))
             .with_children(|track| {
                 if let Some(line_tex) = bsa.peek(paths::HSCROLL_LINE) {
@@ -5355,7 +5418,7 @@ fn spawn_choice_arrows(
                 },
                 OptBtn::RowStep(idx, id, 1),
                 UiButton,
-                Pickable::default(),
+                Pickable::IGNORE,
             ))
             .with_children(|mid| {
                 mid.spawn((RemasteredRowInk(idx), body_text(val_text, 16.0, ink)));
@@ -5393,7 +5456,7 @@ fn spawn_interactive_vscroll(
                 },
                 OptBtn::ScrollStep(-3),
                 UiButton,
-                Pickable::default(),
+                Pickable::IGNORE,
             ))
             .with_children(|up| {
                 if let Some(tex) = bsa.peek(paths::SCROLL_UP) {
@@ -5413,7 +5476,7 @@ fn spawn_interactive_vscroll(
                 RelativeCursorPosition::default(),
                 OptBtn::ScrollTrack,
                 UiButton,
-                Pickable::default(),
+                Pickable::IGNORE,
             ))
             .with_children(|track| {
                 if let Some(line) = bsa.peek(paths::SCROLL_VERT) {
@@ -5462,7 +5525,7 @@ fn spawn_interactive_vscroll(
                 },
                 OptBtn::ScrollStep(3),
                 UiButton,
-                Pickable::default(),
+                Pickable::IGNORE,
             ))
             .with_children(|down| {
                 if let Some(tex) = bsa.peek(paths::SCROLL_DOWN) {
@@ -6374,6 +6437,146 @@ fn t130_pause_handoff_has_one_scrim_and_stable_description() {
     assert_eq!(
         (node.height, node.min_height, node.flex_shrink),
         (px(64), px(64), 0.)
+    );
+    crate::oblivion_menu::assets::set_ui_layout(old);
+}
+
+#[test]
+fn w7_option_pointer_pressed_single_dispatch_and_hold_no_double_toggle() {
+    let old = current_ui_layout();
+    crate::oblivion_menu::assets::set_ui_layout(OblivionUiLayout::Classic);
+    let old_nav = crate::nav::current_oblivion_nav_mode();
+    crate::nav::set_oblivion_nav_mode(crate::nav::OblivionNavMode::ClassicPgrd);
+
+    let tmp_dir = std::env::temp_dir().join(format!("nvf-w7-opt-ptr-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&tmp_dir);
+    let ini_path = tmp_dir.join("TES4Forever.ini");
+    let _ = std::fs::remove_file(&ini_path);
+
+    let mut app = App::new();
+    app.insert_resource(Paused(true))
+        .insert_resource(Page::Settings { selected: None })
+        .insert_resource(nvf_play::settings::SettingsFile(Some(ini_path.clone())))
+        .init_resource::<OblivionOptionsState>()
+        .init_resource::<OblivionExtraSettings>()
+        .init_resource::<crate::nav::OblivionNavSettings>()
+        .add_message::<PlayOblivionUiSfx>()
+        .add_systems(
+            Update,
+            (handle_option_pointer_press, sync_live_options_world).chain(),
+        );
+    {
+        let mut st = app.world_mut().resource_mut::<OblivionOptionsState>();
+        st.open = true;
+        st.page = OptionsPage::Hub;
+    }
+
+    // 1. Clicking Features & Tweaks hub button transitions to Features page once.
+    let features_btn = app
+        .world_mut()
+        .spawn((OptBtn::Hub(HubAction::Features), PointerState::None))
+        .id();
+    let nav_btn = app
+        .world_mut()
+        .spawn((OptBtn::RowToggle(0, OptionId::OblivionNavigation), PointerState::None))
+        .id();
+    let ret_btn = app
+        .world_mut()
+        .spawn((OptBtn::Return, PointerState::None))
+        .id();
+
+    app.world_mut().entity_mut(features_btn).insert(PointerState::Pressed);
+    app.update();
+    assert_eq!(app.world().resource::<OblivionOptionsState>().page, OptionsPage::Features);
+    app.world_mut().entity_mut(features_btn).insert(PointerState::None);
+    app.update();
+
+    // 2. Pressing OblivionNavigation toggle advances mode ONCE and persists to INI;
+    //    holding Pressed across a second frame must NOT double-toggle.
+    app.world_mut().entity_mut(nav_btn).insert(PointerState::Pressed);
+    app.update();
+    let mode_after_press = crate::nav::current_oblivion_nav_mode();
+    assert_ne!(mode_after_press, crate::nav::OblivionNavMode::ClassicPgrd);
+    assert_eq!(
+        crate::nav::load_persisted_nav_mode(&ini_path),
+        Some(mode_after_press),
+        "Oblivion navigation mode must persist to SettingsFile INI on click"
+    );
+
+    // Hold Pressed on next frame -> negative control: must NOT step a second time.
+    app.update();
+    assert_eq!(
+        crate::nav::current_oblivion_nav_mode(),
+        mode_after_press,
+        "holding PointerState::Pressed across frames must not double-toggle"
+    );
+    app.world_mut().entity_mut(nav_btn).insert(PointerState::None);
+    app.update();
+
+    // 3. Pressing Return steps back from Features -> Hub, then holding Return does not jump to Main.
+    app.world_mut().entity_mut(ret_btn).insert(PointerState::Pressed);
+    app.update();
+    assert_eq!(app.world().resource::<OblivionOptionsState>().page, OptionsPage::Hub);
+    assert!(matches!(*app.world().resource::<Page>(), Page::Settings { .. }));
+    app.update();
+    assert_eq!(app.world().resource::<OblivionOptionsState>().page, OptionsPage::Hub);
+
+    // Releasing and pressing Return again returns to Page::Main.
+    app.world_mut().entity_mut(ret_btn).insert(PointerState::None);
+    app.update();
+    app.world_mut().entity_mut(ret_btn).insert(PointerState::Pressed);
+    app.update();
+    assert_eq!(*app.world().resource::<Page>(), Page::Main);
+
+    let _ = std::fs::remove_file(&ini_path);
+    let _ = std::fs::remove_dir(&tmp_dir);
+    crate::nav::set_oblivion_nav_mode(old_nav);
+    crate::oblivion_menu::assets::set_ui_layout(old);
+}
+
+#[test]
+fn w7_draw_options_skips_zero_viewport_window() {
+    use bevy::window::{PrimaryWindow, Window, WindowResolution};
+    let old = current_ui_layout();
+    crate::oblivion_menu::assets::set_ui_layout(OblivionUiLayout::Classic);
+    let mut app = App::new();
+    app.insert_resource(Paused(true))
+        .insert_resource(Page::Settings { selected: None })
+        .init_resource::<OblivionOptionsState>()
+        .init_resource::<OblivionBsaAssets>()
+        .init_resource::<Assets<Image>>()
+        .add_systems(Update, draw_options);
+    app.world_mut().resource_mut::<OblivionOptionsState>().open = true;
+    let win = app
+        .world_mut()
+        .spawn((
+            Window {
+                resolution: WindowResolution::new(0, 0),
+                ..default()
+            },
+            PrimaryWindow,
+        ))
+        .id();
+    app.update();
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<OblivionOptionsRoot>>()
+            .iter(app.world())
+            .count(),
+        0
+    );
+    app.world_mut()
+        .get_mut::<Window>(win)
+        .unwrap()
+        .resolution
+        .set(1280.0, 720.0);
+    app.update();
+    assert_eq!(
+        app.world_mut()
+            .query_filtered::<Entity, With<OblivionOptionsRoot>>()
+            .iter(app.world())
+            .count(),
+        1
     );
     crate::oblivion_menu::assets::set_ui_layout(old);
 }

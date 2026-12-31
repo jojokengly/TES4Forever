@@ -1296,7 +1296,7 @@ impl<'a> World<'a> {
                 inv.add_extra(e.item, e.count, e.extra);
             }
         }
-        if id == FormId::PLAYER_REF {
+        let outfitted = if id == FormId::PLAYER_REF {
             // The player wears the non-playable armour it carries: the Pip-Boy Glove and
             // the Pip-Boy 3000 that the base form NPC_ 0x7 lists. [observed in game,
             // docs/spec-notes/simulation.md §2: `GetEquipped` 1 for both in the saves
@@ -1310,7 +1310,14 @@ impl<'a> World<'a> {
                     }
                 }
             }
-        }
+            false
+        } else if self.forms.is_tes4 {
+            // Oblivion NPCs materialize with their resolved CNTO/LVLI weapon and armor
+            // already equipped; FNV keeps `outfitted: false` until `World::outfit` on cell load.
+            self.equip_default(self.inventory_base(id, base), &mut inventory)
+        } else {
+            false
+        };
         Ok(RefState {
             base,
             cell: placed.and_then(|p| p.cell),
@@ -1346,7 +1353,7 @@ impl<'a> World<'a> {
             lodged_projectile: false,
             placed_ammo_taken: false,
             dropped_from: None,
-            outfitted: false,
+            outfitted,
         })
     }
 
@@ -4108,5 +4115,192 @@ mod cell_respawn_139_tests {
         assert!(!cell_respawn_due(1.0, 1.0 + 0.5 / 24.0, 0.0, true));
         assert!(cell_respawn_due(1.0, 1.0 + 1.0 / 24.0, 0.0, true));
         assert!(cell_respawn_due(1.0, 1.0 + 1.0 / 24.0, -5.0, true));
+    }
+}
+
+#[cfg(test)]
+mod tes4_npc_lvli_equip_tests {
+    use super::*;
+    use crate::forms::{ActorBase, BaseForm, Entry, Item, LeveledList};
+    use crate::refs::PlacedRef;
+
+    fn build_synthetic_world(
+        is_tes4: bool,
+        lvli_entries: Vec<LeveledEntry>,
+        chance_none: u8,
+    ) -> (FormStore, RefTable, FormId, FormId) {
+        let weap_id = FormId(0x0001_0001);
+        let lvli_id = FormId(0x0001_0002);
+        let npc_base = FormId(0x0001_0003);
+        let npc_ref = FormId(0x0001_0004);
+
+        let mut forms = FormStore::default();
+        forms.is_tes4 = is_tes4;
+        let mut weap = Item::minimal(ItemKind::Weapon, Some(25), Some(4.0));
+        weap.drawable = true;
+        weap.weapon_damage = Some(14.0);
+        forms.bases.insert(
+            weap_id,
+            BaseForm {
+                id: weap_id,
+                sig: *b"WEAP",
+                edid: Some("SynthBlade".into()),
+                name: Some("Synthetic Blade".into()),
+                script: None,
+                prompt: None,
+                voice_filter: false,
+                data: BaseData::Item(weap),
+            },
+        );
+        forms.bases.insert(
+            lvli_id,
+            BaseForm {
+                id: lvli_id,
+                sig: *b"LVLI",
+                edid: Some("SynthWeaponList".into()),
+                name: None,
+                script: None,
+                prompt: None,
+                voice_filter: false,
+                data: BaseData::LeveledItem(LeveledList {
+                    chance_none,
+                    all_levels: true,
+                    each: false,
+                    use_all: false,
+                    global: None,
+                    entries: lvli_entries,
+                }),
+            },
+        );
+        forms.bases.insert(
+            npc_base,
+            BaseForm {
+                id: npc_base,
+                sig: *b"NPC_",
+                edid: Some("SynthNpc".into()),
+                name: Some("Synthetic NPC".into()),
+                script: None,
+                prompt: None,
+                voice_filter: false,
+                data: BaseData::Actor(ActorBase {
+                    entries: vec![Entry::new(lvli_id, 1)],
+                    attributes: None,
+                }),
+            },
+        );
+        let mut refs = RefTable::default();
+        refs.refs.insert(
+            npc_ref,
+            PlacedRef {
+                id: npc_ref,
+                sig: *b"ACHR",
+                edid: None,
+                base: npc_base,
+                cell: Some(FormId(0x200)),
+                stored_in: None,
+                plugin: 0,
+                flags: 0,
+                in_persistent_group: false,
+                pos: [0.0; 3],
+                rot: [0.0; 3],
+                scale: None,
+                count: None,
+                ammo: None,
+                health: None,
+                owner: None,
+                lock: None,
+                teleport: None,
+                enable_parent: None,
+                linked: None,
+                patrol_idle: None,
+                patrol_topic: None,
+                merchant_container: None,
+                marker_reputation: None,
+                open_by_default: false,
+                primitive: None,
+                activate_parents: Vec::new(),
+                parent_activate_only: false,
+                ignored_by_sandbox: false,
+                prompt: None,
+                radiation: None,
+                radius: None,
+                encounter_zone: None,
+                level_modifier: None,
+                map_marker: None,
+                radio: None,
+            },
+        );
+        (forms, refs, npc_ref, weap_id)
+    }
+
+    #[test]
+    fn tes4_npc_with_cnto_lvli_weapon_materializes_equipped() {
+        let weap_id = FormId(0x0001_0001);
+        let (forms, refs, npc_ref, _) = build_synthetic_world(
+            true,
+            vec![LeveledEntry {
+                level: 1,
+                item: weap_id,
+                count: 1,
+                condition: None,
+            }],
+            0,
+        );
+        let mut world = World::new(&forms, &refs, Default::default());
+        assert_eq!(world.item_count(npc_ref, weap_id).unwrap(), 1);
+        assert!(
+            world.inventory(npc_ref).unwrap().is_equipped(weap_id),
+            "TES4 NPC materialized with CNTO -> LVLI -> WEAP must have weapon equipped"
+        );
+        assert_eq!(world.equipment(npc_ref), Some(vec![weap_id]));
+    }
+
+    #[test]
+    fn fnv_npc_remains_unoutfitted_until_outfit_is_called() {
+        let weap_id = FormId(0x0001_0001);
+        let (forms, refs, npc_ref, _) = build_synthetic_world(
+            false,
+            vec![LeveledEntry {
+                level: 1,
+                item: weap_id,
+                count: 1,
+                condition: None,
+            }],
+            0,
+        );
+        let mut world = World::new(&forms, &refs, Default::default());
+        assert_eq!(world.item_count(npc_ref, weap_id).unwrap(), 1);
+        assert!(
+            !world.inventory(npc_ref).unwrap().is_equipped(weap_id),
+            "FNV NPC must preserve lazy outfit semantics until World::outfit is called"
+        );
+        assert!(world.outfit(npc_ref).unwrap());
+        assert!(world.inventory(npc_ref).unwrap().is_equipped(weap_id));
+    }
+
+    #[test]
+    fn tes4_npc_with_empty_or_suppressed_lvli_spawns_unarmed() {
+        // Empty LVLI override
+        let (forms_empty, refs_empty, npc_empty, weap_id) =
+            build_synthetic_world(true, Vec::new(), 0);
+        let mut world_empty = World::new(&forms_empty, &refs_empty, Default::default());
+        assert_eq!(world_empty.item_count(npc_empty, weap_id).unwrap(), 0);
+        assert!(!world_empty.inventory(npc_empty).unwrap().is_equipped(weap_id));
+        assert_eq!(world_empty.equipment(npc_empty), Some(Vec::new()));
+
+        // Chance-none 100% LVLI override
+        let (forms_none, refs_none, npc_none, _) = build_synthetic_world(
+            true,
+            vec![LeveledEntry {
+                level: 1,
+                item: weap_id,
+                count: 1,
+                condition: None,
+            }],
+            100,
+        );
+        let mut world_none = World::new(&forms_none, &refs_none, Default::default());
+        assert_eq!(world_none.item_count(npc_none, weap_id).unwrap(), 0);
+        assert_eq!(world_none.equipment(npc_none), Some(Vec::new()));
     }
 }

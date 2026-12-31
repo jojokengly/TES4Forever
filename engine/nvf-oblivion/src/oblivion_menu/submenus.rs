@@ -5494,6 +5494,53 @@ pub fn read_record_description_and_spells(
 
 use nvf_play::chargen::CardAction;
 
+/// Edge-triggered `PointerState::Pressed` activation for Oblivion chargen controls
+/// (`RaceMenu`, `ClassMenu`, `BirthsignMenu`). Because `CardAction` nodes set
+/// `Pickable::IGNORE`, Bevy's `UiPickingPlugin` never fires a duplicate `On<PointerClick>`
+/// on mouse release — both live clicks and synthetic `play-test-keys` clicks dispatch
+/// through `UiPointerPlugin` exactly once per press edge.
+pub(crate) fn handle_chargen_card_pointer_press(
+    mut commands: Commands,
+    buttons: Query<(Entity, &nvf_play::ui_pointer::PointerState), With<CardAction>>,
+    mut pressed: Local<std::collections::HashSet<Entity>>,
+) {
+    use bevy::picking::{
+        backend::HitData,
+        events::Pointer,
+        pointer::{Location, PointerButton, PointerId},
+    };
+    let mut active = std::collections::HashSet::new();
+    let mut newly_pressed = None;
+    for (entity, state) in &buttons {
+        if *state == nvf_play::ui_pointer::PointerState::Pressed {
+            active.insert(entity);
+            if !pressed.contains(&entity) && newly_pressed.is_none() {
+                newly_pressed = Some(entity);
+            }
+        }
+    }
+    *pressed = active;
+    if let Some(entity) = newly_pressed {
+        commands.trigger(PointerClick {
+            entity,
+            pointer: Pointer::new(
+                PointerId::Mouse,
+                Location {
+                    target: bevy::camera::NormalizedRenderTarget::None {
+                        width: 1280,
+                        height: 720,
+                    },
+                    position: Vec2::ZERO,
+                },
+            ),
+            button: PointerButton::Primary,
+            hit: HitData::new(entity, 0.0, None, None),
+            duration: std::time::Duration::ZERO,
+            count: 1,
+        });
+    }
+}
+
 fn class_card_button(
     parent: &mut ChildSpawnerCommands,
     bsa: Option<&OblivionBsaAssets>,
@@ -5504,7 +5551,12 @@ fn class_card_button(
         CardAction::Custom => (true, 160.0),
         _ => (false, 104.0),
     };
-    parent.spawn((Node::default(), Pickable::default(), action)).with_children(|slot| {
+    parent.spawn((
+        nvf_play::ui_pointer::Button,
+        Node::default(),
+        Pickable::IGNORE,
+        action,
+    )).with_children(|slot| {
         let path = if wide { paths::BUTTON_LONG_OFF } else { paths::BUTTON_SHORT_OFF };
         spawn_real_button(slot, bsa, path, label, w, 32.0, INK_DARK);
     });
@@ -5547,6 +5599,7 @@ fn card_button(
     let width = if matches!(action, CardAction::Accept) { 168.0 } else { 156.0 };
     let size = super::assets::fitted_label_size(label, width - 24.0, 15.0);
     parent.spawn((
+        nvf_play::ui_pointer::Button,
         Node {
             width: Val::Px(width),
             min_height: Val::Px(40.0),
@@ -5556,7 +5609,7 @@ fn card_button(
             justify_content: JustifyContent::Center,
             ..default()
         },
-        Pickable::default(),
+        Pickable::IGNORE,
         action,
     )).with_children(|slot| {
         if let Some(cache) = bsa {
@@ -5590,7 +5643,7 @@ fn spawn_race_only_chargen_panel(
                     flex_shrink: 0.0,
                     ..default()
                 },
-                Pickable::default(),
+                Pickable::IGNORE,
                 action,
             ))
             .with_children(|slot| {
@@ -5670,7 +5723,7 @@ fn spawn_race_only_chargen_panel(
                             tabs.spawn((
                                 nvf_play::ui_pointer::Button,
                                 CardAction::RaceTab(idx),
-                                Pickable::default(),
+                                Pickable::IGNORE,
                                 Node {
                                     flex_grow: 1.0,
                                     height: Val::Px(28.0),
@@ -5749,7 +5802,7 @@ fn spawn_race_only_chargen_panel(
                                     .spawn((
                                         nvf_play::ui_pointer::Button,
                                         CardAction::ToggleNameEdit,
-                                        Pickable::default(),
+                                        Pickable::IGNORE,
                                         Node {
                                             width: Val::Percent(100.0),
                                             min_height: Val::Px(32.0),
@@ -5814,7 +5867,7 @@ fn spawn_race_only_chargen_panel(
                                     grid.spawn((
                                         nvf_play::ui_pointer::Button,
                                         CardAction::Choose(i),
-                                        Pickable::default(),
+                                        Pickable::IGNORE,
                                         Node {
                                             min_height: Val::Px(26.0),
                                             align_items: AlignItems::Center,
@@ -5927,7 +5980,7 @@ fn spawn_race_only_chargen_panel(
                                         grid.spawn((
                                             nvf_play::ui_pointer::Button,
                                             CardAction::HairColor(i),
-                                            Pickable::default(),
+                                            Pickable::IGNORE,
                                             Node {
                                                 height: Val::Px(28.0),
                                                 border: UiRect::all(Val::Px(if picked {
@@ -6218,7 +6271,7 @@ fn spawn_chargen_inner(
                 }).with_children(|list| {
                     let first = draft.cursor.saturating_sub(5).min(choices.len().saturating_sub(11));
                     for (i, label) in choices.iter().enumerate().skip(first).take(11) {
-                        list.spawn(Node { height: Val::Px(28.0), ..default() }).insert((Pickable::default(), CardAction::Choose(i))).with_children(|entry| {
+                        list.spawn(Node { height: Val::Px(28.0), ..default() }).insert((nvf_play::ui_pointer::Button, Pickable::IGNORE, CardAction::Choose(i))).with_children(|entry| {
                             if draft.cursor == i { bg(entry, paths::SHARED_PAPER_SELECTOR); }
                             spawn_title(entry, kit, label, 20.0, if selected.contains(&i) { CRIMSON } else { blue });
                         });
@@ -6381,7 +6434,7 @@ fn spawn_chargen_inner(
                         list.spawn(Node {
                             height: Val::Px(28.0), align_items: AlignItems::Center,
                             padding: UiRect::horizontal(Val::Px(5.0)), ..default()
-                        }).insert((Pickable::default(), CardAction::Choose(idx))).with_children(|entry| {
+                        }).insert((nvf_play::ui_pointer::Button, Pickable::IGNORE, CardAction::Choose(idx))).with_children(|entry| {
                             if idx == selected { bg(entry, paths::SHARED_PAPER_SELECTOR); }
                             spawn_title(entry, kit, label, 21.0, blue);
                         });
@@ -7268,3 +7321,85 @@ pub(super) struct WedgeSelector;
 pub(crate) struct ScrollCaption;
 #[derive(Component)]
 pub(crate) struct RepairLine(pub usize);
+
+#[cfg(test)]
+mod racemenu_pointer_press_tests {
+    use super::*;
+    use nvf_play::ui_pointer::PointerState;
+
+    #[derive(Resource, Default)]
+    struct ClickedLog(Vec<&'static str>);
+
+    fn action_tag(action: CardAction) -> &'static str {
+        match action {
+            CardAction::Gender => "gender",
+            CardAction::Race(1) => "race+1",
+            CardAction::FaceSlider(0, 1) => "slider0+1",
+            CardAction::Accept => "accept",
+            _ => "other",
+        }
+    }
+
+    fn record_card_click(
+        click: On<PointerClick>,
+        actions: Query<&CardAction>,
+        mut log: ResMut<ClickedLog>,
+    ) {
+        if let Ok(&action) = actions.get(click.entity) {
+            log.0.push(action_tag(action));
+        }
+    }
+
+    #[test]
+    fn w7_racemenu_pointer_pressed_fires_once_per_edge_without_hold_repeat() {
+        let mut app = App::new();
+        app.init_resource::<ClickedLog>()
+            .add_observer(record_card_click)
+            .add_systems(Update, handle_chargen_card_pointer_press);
+
+        let gender = app
+            .world_mut()
+            .spawn((nvf_play::ui_pointer::Button, CardAction::Gender, Pickable::IGNORE))
+            .id();
+        let race_next = app
+            .world_mut()
+            .spawn((nvf_play::ui_pointer::Button, CardAction::Race(1), Pickable::IGNORE))
+            .id();
+        let slider = app
+            .world_mut()
+            .spawn((nvf_play::ui_pointer::Button, CardAction::FaceSlider(0, 1), Pickable::IGNORE))
+            .id();
+        let done = app
+            .world_mut()
+            .spawn((nvf_play::ui_pointer::Button, CardAction::Accept, Pickable::IGNORE))
+            .id();
+
+        // Single Pressed edge on Gender fires exactly once; holding across frames does not repeat.
+        app.world_mut().entity_mut(gender).insert(PointerState::Pressed);
+        app.update();
+        app.update();
+        assert_eq!(app.world().resource::<ClickedLog>().0, vec!["gender"]);
+
+        // Release and press Race(+1), then FaceSlider(0, +1), then Done.
+        app.world_mut().entity_mut(gender).insert(PointerState::None);
+        app.update();
+
+        for (btn, expected) in [
+            (race_next, "race+1"),
+            (slider, "slider0+1"),
+            (done, "accept"),
+        ] {
+            app.world_mut().entity_mut(btn).insert(PointerState::Pressed);
+            app.update();
+            app.update(); // Held frame must not double-fire.
+            app.world_mut().entity_mut(btn).insert(PointerState::None);
+            app.update();
+            assert_eq!(app.world().resource::<ClickedLog>().0.last(), Some(&expected));
+        }
+
+        assert_eq!(
+            app.world().resource::<ClickedLog>().0,
+            vec!["gender", "race+1", "slider0+1", "accept"]
+        );
+    }
+}

@@ -3637,6 +3637,37 @@ struct OblivionBodyTelemetryLocal {
     baseline_head_verts: Vec<[f32; 3]>,
 }
 
+/// Convert a weapon holder's Bevy-space `world_rot` back into native game space
+/// (`+Z` up, `+Y` forward) and compute `(aim_axis, upright_dot, forward_dot)`.
+fn compute_weapon_pose_axes(world_rot: Quat, look_dir: Vec3, is_bow: bool) -> (Vec3, f32, f32) {
+    // `WorldRoot` applies `game_to_bevy()` (`Rx(-90 deg)`), so rotate back
+    // into native game space (`+Z` up) before measuring bow or melee weapon axes.
+    let game_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * world_rot;
+    if is_bow {
+        let aim = (game_rot * Vec3::X).normalize_or(Vec3::Y);
+        let limbs_up = (game_rot * Vec3::Y).normalize_or(Vec3::Z);
+        (aim, limbs_up.dot(Vec3::Z), aim.dot(look_dir))
+    } else {
+        let tip = (game_rot * Vec3::Y).normalize_or(Vec3::Y);
+        (tip, tip.dot(Vec3::Z), tip.dot(look_dir))
+    }
+}
+
+/// Transform local mesh vertex positions into a common rig-space frame when a relative
+/// affine transform is available (aligning rigidly attached hair/head parts with skinned parts).
+fn transform_mesh_positions(
+    pts: &[[f32; 3]],
+    rel: Option<bevy::math::Affine3A>,
+) -> Vec<[f32; 3]> {
+    match rel {
+        Some(aff) => pts
+            .iter()
+            .map(|&p| aff.transform_point3(Vec3::from_array(p)).to_array())
+            .collect(),
+        None => pts.to_vec(),
+    }
+}
+
 /// Read-only Wave 3 telemetry observer for D07 live 1P/3P `weapon_pose_sample` (actual parent
 /// skeleton bone + live world/local transforms, never fabricated) and D02 `racemenu_head_state`
 /// (actual head/hair vertex hashes, AABB ratios, hair-skull penetration, and slider RMS deltas).
@@ -3765,17 +3796,8 @@ fn observe_oblivion_weapon_and_head_telemetry(
             local.last_weapon_sig[slot] = Some(sig);
             let Ok((local_tr, global_tr)) = transforms.get(holder) else { continue };
             let (_, world_rot, _) = global_tr.to_scale_rotation_translation();
-            let (aim_axis_vec, upright_dot, forward_dot) = if is_bow {
-                // `WorldRoot` applies `game_to_bevy()` (`Rx(-90 deg)`), so rotate back
-                // into native game space (`+Z` up) before measuring bow upright & aim axes.
-                let game_rot = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2) * world_rot;
-                let aim = (game_rot * Vec3::X).normalize_or(Vec3::Y);
-                let limbs_up = (game_rot * Vec3::Y).normalize_or(Vec3::Z);
-                (aim, limbs_up.dot(Vec3::Z), aim.dot(look_dir))
-            } else {
-                let tip = (world_rot * Vec3::Y).normalize_or(Vec3::Y);
-                (tip, tip.dot(Vec3::Z), tip.dot(look_dir))
-            };
+            let (aim_axis_vec, upright_dot, forward_dot) =
+                compute_weapon_pose_axes(world_rot, look_dir, is_bow);
             nvf_oblivion::oblivion_telemetry::emit_weapon_pose_sample(
                 &nvf_oblivion::oblivion_telemetry::WeaponPoseSample {
                     perspective: persp,
@@ -3822,6 +3844,10 @@ fn observe_oblivion_weapon_and_head_telemetry(
         let mut hair_verts: Vec<[f32; 3]> = Vec::new();
         let mut head_nif = String::new();
         let mut hair_nif = String::new();
+        let rig_inv = transforms
+            .get(b.third.root)
+            .ok()
+            .map(|(_, g)| g.affine().inverse());
         for d in b.third.drawn.iter() {
             if !matches!(d.head_kind, HeadPartKind::Skull | HeadPartKind::Hair) {
                 continue;
@@ -3830,19 +3856,26 @@ fn observe_oblivion_weapon_and_head_telemetry(
             let Some(pts) = extract_mesh_positions(d.cpu_mesh.as_deref(), meshes.get(&mesh_h.0)) else {
                 continue;
             };
+            let rel = rig_inv.and_then(|inv| {
+                transforms
+                    .get(d.entity)
+                    .ok()
+                    .map(|(_, g)| inv * g.affine())
+            });
+            let aligned = transform_mesh_positions(pts, rel);
             let label = name_opt.map_or("", |n| n.as_str());
             match d.head_kind {
                 HeadPartKind::Hair => {
                     if hair_nif.is_empty() && !label.is_empty() {
                         hair_nif = label.to_string();
                     }
-                    hair_verts.extend_from_slice(pts);
+                    hair_verts.extend_from_slice(&aligned);
                 }
                 HeadPartKind::Skull => {
                     if head_nif.is_empty() && !label.is_empty() {
                         head_nif = label.to_string();
                     }
-                    head_verts.extend_from_slice(pts);
+                    head_verts.extend_from_slice(&aligned);
                 }
                 HeadPartKind::Headgear | HeadPartKind::Other => {}
             }
@@ -13412,6 +13445,63 @@ mod oblivion_player_body_tests {
         assert_ne!(hash, 0);
         assert!((hw - 1.5).abs() < 1e-4, "expected height/width 12/8=1.5, got {hw}");
         assert!((dw - 1.25).abs() < 1e-4, "expected depth/width 10/8=1.25, got {dw}");
+    }
+
+    #[test]
+    fn w7_melee_1p_grip_axis_converts_bevy_world_rot_to_game_space() {
+        // A 1P dagger/sword held forward (+Y in game space, pitched down ~26.4 deg: tz = -0.4446)
+        // under WorldRoot (`Rx(-90 deg)`). Before the fix, dotting Bevy-space `world_rot * Vec3::Y`
+        // with game-space `look_dir = +Y` produced `tz = -0.4446`; after converting back to game
+        // space with `Rx(+90 deg) * world_rot`, `forward_dot` is `cos(26.4 deg) ~= 0.8957 >= 0.85`.
+        let pitch_down = -0.4446_f32.asin();
+        let game_rot = Quat::from_rotation_x(pitch_down);
+        let world_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) * game_rot;
+        let look_dir = Vec3::Y;
+
+        let (tip, upright_dot, forward_dot) = compute_weapon_pose_axes(world_rot, look_dir, false);
+        assert!(
+            forward_dot >= 0.85,
+            "1P melee forward_dot must be >= 0.85 in game space, got {forward_dot} (tip={tip:?})"
+        );
+        assert!((upright_dot - (-0.4446)).abs() < 1e-3);
+
+        // Bow branch remains intact: local +X aims forward (+Y game space) when rotated +90 deg around Z.
+        let bow_game_rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let bow_world_rot = Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2) * bow_game_rot;
+        let (_, _, bow_fwd) = compute_weapon_pose_axes(bow_world_rot, look_dir, true);
+        assert!((bow_fwd - 1.0).abs() < 1e-4, "bow forward_dot expected ~1.0, got {bow_fwd}");
+    }
+
+    #[test]
+    fn w7_racemenu_head_and_hair_transform_alignment_computes_non_zero_hash_and_clearance() {
+        let skull_local = vec![
+            [-5.0_f32, -6.0, 110.0],
+            [5.0, 6.0, 126.0],
+            [0.0, 6.0, 118.0],
+            [0.0, -6.0, 118.0],
+        ];
+        // Rigid hair mesh centered around local origin, attached to Bip01 Head at z = 128.0.
+        let hair_local = vec![
+            [-5.5_f32, -6.5, 0.0],
+            [5.5, 6.5, 4.0],
+            [0.0, 0.0, 2.0],
+        ];
+        let skull_aligned = transform_mesh_positions(&skull_local, Some(bevy::math::Affine3A::IDENTITY));
+        let hair_aligned = transform_mesh_positions(
+            &hair_local,
+            Some(bevy::math::Affine3A::from_translation(Vec3::new(0.0, 0.0, 128.0))),
+        );
+        let hash = nvf_oblivion::oblivion_telemetry::hash_vertices_fnv1a(&skull_aligned);
+        assert_ne!(hash, 0);
+        let (hw, dw) = nvf_oblivion::oblivion_telemetry::compute_head_aabb_ratios(&skull_aligned);
+        assert!((hw - 1.6).abs() < 1e-4);
+        assert!((dw - 1.2).abs() < 1e-4);
+        let (pen, valid) = nvf_oblivion::oblivion_telemetry::compute_hair_skull_penetration(
+            &skull_aligned,
+            &hair_aligned,
+        );
+        assert!(valid, "aligned hair above skull must report valid attachment");
+        assert!(pen <= 0.05, "aligned outer hair must have <= 0.05 skull penetration, got {pen}");
     }
 }
 
