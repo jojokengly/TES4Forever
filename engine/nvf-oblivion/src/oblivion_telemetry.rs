@@ -2040,6 +2040,76 @@ struct ScreenOptionsLocal {
     last_obl_options_open: bool,
 }
 
+/// Active exterior ecology census radius in game units (~1.5 cells, matching 2006 local
+/// active biome ring `[400, 6000]` so distant dungeon-entrance actors 8-16k units away
+/// never pollute local exterior biome distributions).
+const EXTERIOR_ECOLOGY_CENSUS_RADIUS_UNITS: f32 = 6_000.0;
+
+/// Returns `true` iff `actor_cell` belongs to exterior worldspace `current_world`
+/// (either a grid cell in `cell_world` or the worldspace's persistent cell), strictly
+/// excluding interior cells, sibling worldspaces, and unplaced (`None`) cells.
+fn actor_in_exterior_worldspace(
+    actor_cell: Option<fnv_sim::FormId>,
+    current_world: fnv_sim::FormId,
+    cell_world: &HashMap<fnv_sim::FormId, fnv_sim::FormId>,
+    world_persistent: &HashMap<fnv_sim::FormId, fnv_sim::FormId>,
+) -> bool {
+    let Some(cell) = actor_cell else {
+        return false;
+    };
+    cell_world.get(&cell) == Some(&current_world)
+        || world_persistent.get(&current_world) == Some(&cell)
+}
+
+/// Reads disk-persisted `[Settings] first-person-body` and `[Oblivion] oblivion_nav_mode`
+/// strictly from `path` (never fabricating from runtime RAM state) and emits
+/// `options_persisted` when at least one disk key exists and the pair changed since
+/// `last_sig`. Returns `true` iff an event was emitted.
+fn poll_and_emit_disk_options_persisted(
+    path: &std::path::Path,
+    last_sig: &mut Option<(Option<bool>, Option<&'static str>)>,
+) -> bool {
+    let ini_1p = crate::nav::load_persisted_bool_setting(
+        path,
+        nvf_play::settings::SECTION,
+        "first-person-body",
+    );
+    let ini_nav = crate::nav::load_persisted_nav_mode(path).map(|m| m.cli_name());
+    if ini_1p.is_some() || ini_nav.is_some() {
+        let sig = (ini_1p, ini_nav);
+        if *last_sig != Some(sig) {
+            *last_sig = Some(sig);
+            // Omit `first_person_torso_visible` (`None`) here so disk-only polling
+            // never fabricates `false` or conflicts with `player_body.rs`'s live check.
+            emit_options_persisted_opt(ini_1p, ini_nav, None);
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes the 3D Euclidean distance from the caster to a newly spawned summon creature.
+/// Prefers the placed reference position in `sim.world` when present; otherwise resolves
+/// the live summon spawn position via `crate::magic_render::summon_spawn_position` using
+/// the caster's live world pose (`caster_pos`, `caster_heading`), matching
+/// `consume_summon_spawns`. Returns `None` if caster pose is unavailable (fail-closed).
+fn compute_summon_spawn_distance_units(
+    caster_pos: Option<[f32; 3]>,
+    caster_heading: Option<f32>,
+    placed_summon_pos: Option<[f32; 3]>,
+) -> Option<f32> {
+    let origin = caster_pos?;
+    let target = placed_summon_pos.or_else(|| {
+        let heading = caster_heading?;
+        Some(crate::magic_render::summon_spawn_position(origin, heading))
+    })?;
+    let dx = target[0] - origin[0];
+    let dy = target[1] - origin[1];
+    let dz = target[2] - origin[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    dist.is_finite().then_some(dist)
+}
+
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 fn observe_screen_and_options(
     time: bevy::prelude::Res<bevy::prelude::Time<bevy::prelude::Real>>,
@@ -2072,21 +2142,7 @@ fn observe_screen_and_options(
     if local.last_persisted_ini.is_none() || options_toggled || local.ini_poll_accum >= 0.5 {
         local.ini_poll_accum = 0.0;
         if let Some(path) = settings_file.as_deref().and_then(|sf| sf.0.as_deref()) {
-            let ini_1p = crate::nav::load_persisted_bool_setting(
-                path,
-                nvf_play::settings::SECTION,
-                "first-person-body",
-            );
-            let ini_nav = crate::nav::load_persisted_nav_mode(path).map(|m| m.cli_name());
-            if ini_1p.is_some() || ini_nav.is_some() {
-                let sig = (ini_1p, ini_nav);
-                if local.last_persisted_ini != Some(sig) {
-                    local.last_persisted_ini = Some(sig);
-                    // Omit `first_person_torso_visible` (`None`) here so disk-only polling
-                    // never fabricates `false` or conflicts with `player_body.rs`'s live check.
-                    emit_options_persisted_opt(ini_1p, ini_nav, None);
-                }
-            }
+            poll_and_emit_disk_options_persisted(path, &mut local.last_persisted_ini);
         }
     }
 
@@ -2604,8 +2660,11 @@ fn observe_actors_and_ecology(
     // D10: 2.0s exterior LVLC / ACRE ecology census.
     if *eco_accum >= 2.0 {
         *eco_accum = 0.0;
-        let is_exterior = location.as_deref().is_some_and(|l| l.interior.is_none());
-        if is_exterior {
+        let current_world = location
+            .as_deref()
+            .filter(|l| l.interior.is_none())
+            .map(|l| fnv_sim::FormId(l.world));
+        if let Some(current_world) = current_world {
             if let (Some(sim), Some(rt), Some(p), Some(pw)) = (
                 sim.as_deref(),
                 script.as_deref().and_then(|s| s.rt.as_ref()),
@@ -2632,6 +2691,17 @@ fn observe_actors_and_ecology(
                     if !st.enabled() {
                         continue;
                     }
+                    let actor_cell = st
+                        .cell
+                        .or_else(|| sim.refs.get(fid).and_then(|r| r.cell));
+                    if !actor_in_exterior_worldspace(
+                        actor_cell,
+                        current_world,
+                        &sim.refs.cell_world,
+                        &sim.refs.world_persistent,
+                    ) {
+                        continue;
+                    }
                     let is_crea = rt
                         .game
                         .data
@@ -2646,7 +2716,7 @@ fn observe_actors_and_ecology(
                         continue;
                     }
                     let d = ((st.pos[0] - p.feet[0]).powi(2) + (st.pos[1] - p.feet[1]).powi(2)).sqrt();
-                    if d <= 16_384.0 {
+                    if d <= EXTERIOR_ECOLOGY_CENSUS_RADIUS_UNITS {
                         count += 1;
                         dist_sum += f64::from(d);
                         let forms_edid = sim.forms.get(st.base).and_then(|b| b.edid.clone());
@@ -2704,19 +2774,24 @@ fn observe_combat_and_spells(
             .push_back(pi.projectile_id);
     }
 
-    // Capture summon spawns this frame with real distance from player when placed in world.
+    // Capture summon spawns this frame with real Euclidean distance from caster to the
+    // spawned summon world position (placed ref if present, else live `summon_spawn_position`).
     let mut summon_by_spell: HashMap<u32, Option<f32>> = HashMap::new();
-    let p_feet = player.as_deref().map_or([0.0; 3], |p| p.feet);
     for s in summons.read() {
-        let dist = sim
+        let (caster_pos, caster_heading) = if s.caster == fnv_sim::FormId::PLAYER_REF {
+            (
+                player.as_deref().map(|p| p.feet),
+                player.as_deref().map(|p| p.heading),
+            )
+        } else {
+            let r = sim.as_deref().and_then(|st| st.world.peek(s.caster));
+            (r.map(|v| v.pos), r.map(|v| v.rot[2]))
+        };
+        let placed_pos = sim
             .as_deref()
             .and_then(|st| st.world.peek(s.target_form_id))
-            .map(|r| {
-                ((r.pos[0] - p_feet[0]).powi(2)
-                    + (r.pos[1] - p_feet[1]).powi(2)
-                    + (r.pos[2] - p_feet[2]).powi(2))
-                .sqrt()
-            });
+            .map(|r| r.pos);
+        let dist = compute_summon_spawn_distance_units(caster_pos, caster_heading, placed_pos);
         summon_by_spell.insert(s.source_spell.0, dist);
     }
 
@@ -4816,5 +4891,106 @@ mod tests {
         assert_eq!(tracker.take_on_impact(201, 36.0), None);
         let (t202, _) = tracker.take_on_impact(202, 36.5).expect("fresh proj 202 remains");
         assert!((t202 - 4.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn w7_d10_exterior_ecology_filter_excludes_interiors_other_worlds_and_over_6000u() {
+        let world_a = fnv_sim::FormId(0x00AA_0001);
+        let world_b = fnv_sim::FormId(0x00AA_0002);
+        let ext_cell_a = fnv_sim::FormId(0x00BB_0001);
+        let pers_cell_a = fnv_sim::FormId(0x00BB_0002);
+        let ext_cell_b = fnv_sim::FormId(0x00BB_0003);
+        let interior_cell = fnv_sim::FormId(0x00CC_0001);
+
+        let mut cell_world = HashMap::new();
+        cell_world.insert(ext_cell_a, world_a);
+        cell_world.insert(ext_cell_b, world_b);
+        let mut world_persistent = HashMap::new();
+        world_persistent.insert(world_a, pers_cell_a);
+
+        // Current exterior grid & persistent cells pass; interior, sibling world, and None fail.
+        assert!(actor_in_exterior_worldspace(Some(ext_cell_a), world_a, &cell_world, &world_persistent));
+        assert!(actor_in_exterior_worldspace(Some(pers_cell_a), world_a, &cell_world, &world_persistent));
+        assert!(!actor_in_exterior_worldspace(Some(interior_cell), world_a, &cell_world, &world_persistent));
+        assert!(!actor_in_exterior_worldspace(Some(ext_cell_b), world_a, &cell_world, &world_persistent));
+        assert!(!actor_in_exterior_worldspace(None, world_a, &cell_world, &world_persistent));
+
+        // Distance gate: creatures within 6000u are included; > 6000u are excluded.
+        let origin = [1000.0f32, 2000.0, 0.0];
+        let samples = [
+            (Some(ext_cell_a), [1500.0f32, 2000.0]),   // 500u, exterior -> counted
+            (Some(ext_cell_a), [6999.0f32, 2000.0]),   // 5999u, exterior -> counted
+            (Some(ext_cell_a), [7001.0f32, 2000.0]),   // 6001u, exterior -> excluded
+            (Some(interior_cell), [1050.0f32, 2000.0]), // 50u, interior -> excluded
+        ];
+        let counted: Vec<f32> = samples
+            .iter()
+            .filter(|&&(cell, _)| {
+                actor_in_exterior_worldspace(cell, world_a, &cell_world, &world_persistent)
+            })
+            .map(|&(_, pos)| ((pos[0] - origin[0]).powi(2) + (pos[1] - origin[1]).powi(2)).sqrt())
+            .filter(|&d| d <= EXTERIOR_ECOLOGY_CENSUS_RADIUS_UNITS)
+            .collect();
+        assert_eq!(counted.len(), 2);
+        assert!((counted[0] - 500.0).abs() < 1e-3);
+        assert!((counted[1] - 5999.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn w7_d01_disk_options_persisted_fails_closed_when_absent_and_emits_on_disk_changes() {
+        let dir = std::env::temp_dir().join(format!("tes4_w7_d01_ini_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ini = dir.join("NVForever.ini");
+
+        // Absent INI file must fail closed (no emission, last_sig stays None).
+        let mut last_sig = None;
+        assert!(!poll_and_emit_disk_options_persisted(&ini, &mut last_sig));
+        assert_eq!(last_sig, None);
+
+        // Unrelated keys only must also fail closed.
+        std::fs::write(&ini, "[Display]\nfoo=bar\n").unwrap();
+        assert!(!poll_and_emit_disk_options_persisted(&ini, &mut last_sig));
+        assert_eq!(last_sig, None);
+
+        // Persisted disk keys emit once on startup, dedupe on repeat, and re-emit on change.
+        std::fs::write(
+            &ini,
+            "[Settings]\nfirst-person-body=1\n[Oblivion]\noblivion_nav_mode=hybrid\n",
+        )
+        .unwrap();
+        assert!(poll_and_emit_disk_options_persisted(&ini, &mut last_sig));
+        assert_eq!(last_sig, Some((Some(true), Some("hybrid"))));
+        assert!(!poll_and_emit_disk_options_persisted(&ini, &mut last_sig));
+
+        std::fs::write(
+            &ini,
+            "[Settings]\nfirst-person-body=0\n[Oblivion]\noblivion_nav_mode=navmesh\n",
+        )
+        .unwrap();
+        assert!(poll_and_emit_disk_options_persisted(&ini, &mut last_sig));
+        assert_eq!(last_sig, Some((Some(false), Some("navmesh"))));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn w7_d08_summon_spawn_distance_uses_placed_pos_or_live_spawn_geometry_and_fails_closed() {
+        // Placed summon reference in sim.world: exact 3D Euclidean distance.
+        let placed = compute_summon_spawn_distance_units(
+            Some([100.0, 200.0, 10.0]),
+            Some(0.0),
+            Some([160.0, 280.0, 10.0]),
+        );
+        assert!((placed.expect("placed dist") - 100.0).abs() < 1e-4);
+
+        // Live Bevy-spawned summon without sim.world ref: matches `summon_spawn_position`.
+        let live = compute_summon_spawn_distance_units(Some([100.0, 200.0, 10.0]), Some(1.2), None)
+            .expect("live summon dist");
+        assert!(live > 50.0 && live < 200.0, "expected realistic summon offset, got {live}");
+
+        // Missing caster pose fails closed (`None`).
+        assert_eq!(compute_summon_spawn_distance_units(None, Some(0.0), None), None);
+        assert_eq!(compute_summon_spawn_distance_units(Some([0.0; 3]), None, None), None);
     }
 }

@@ -16,6 +16,7 @@ pub(super) struct Actions {
     pub(super) text: Option<usize>,
     grip: Option<Vec3>,
     held_seen: bool,
+    held_ticks: u16,
     released: bool,
     moved: f32,
     lock: Option<FormId>,
@@ -97,6 +98,9 @@ fn fixture(world: &World, bed: bool) -> Option<FormId> {
 }
 
 impl Actions {
+    pub(super) fn grab_done(&self) -> bool {
+        self.held_seen && self.released
+    }
     pub(super) fn unlocked(&self, world: &World) -> bool {
         self.lock
             .and_then(|k| {
@@ -195,6 +199,7 @@ impl Actions {
                 .is_some_and(|h| matches!(h.on, fnv_phys::GripOn::Ref(0x1fc19)));
             if holding {
                 self.held_seen = true;
+                self.held_ticks = self.held_ticks.saturating_add(1);
                 if let Some(at) = world
                     .get_resource::<nvf_play::phys::PhysState>()
                     .and_then(|s| {
@@ -231,7 +236,19 @@ impl Actions {
                 }
             }
         }
-        if (6..=30).contains(&tick) && (id != "grab" || (!self.held_seen && tick <= 26)) {
+        let menu_blocking_grab = id == "grab"
+            && (world
+                .get_resource::<nvf_play::pause::Paused>()
+                .is_some_and(|p| p.0)
+                || world
+                    .get_resource::<nvf_play::menu::ActiveMenu>()
+                    .is_some_and(|m| m.0.is_some())
+                || world
+                    .get_resource::<State<nvf_play::PlayState>>()
+                    .is_some_and(|s| *s.get() != nvf_play::PlayState::Playing));
+        if ((6..=30).contains(&tick) && id != "grab")
+            || (id == "grab" && (6..=80).contains(&tick) && !self.held_seen && !menu_blocking_grab)
+        {
             let target = match id {
                 "aim_BOOK" => Some(0xa6a28),
                 "aim_MISC" | "grab" => Some(0x1fc19),
@@ -553,10 +570,14 @@ pub(super) fn sneak_keys(
 }
 
 /// Injects `KeyCode::KeyZ` in `PreUpdate` (before `PlaySet::Input`) for the `grab` step
-/// so the live grab controller receives `just_pressed` / `released` cleanly.
+/// so the live grab controller receives `just_pressed` / `released` cleanly, deferring
+/// while a transient tutorial `MessageMenu` or pause overlay blocks gameplay input.
 pub(super) fn grab_keys(
     r: Option<Res<ProbeRunner>>,
     grab: Option<Res<nvf_play::grab::GrabState>>,
+    paused: Option<Res<nvf_play::pause::Paused>>,
+    active_menu: Option<Res<nvf_play::menu::ActiveMenu>>,
+    play_state: Option<Res<State<nvf_play::PlayState>>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut holding: Local<bool>,
 ) {
@@ -578,8 +599,17 @@ pub(super) fn grab_keys(
         }
         return;
     }
+    let menu_blocking = paused.as_deref().is_some_and(|p| p.0)
+        || active_menu.as_deref().is_some_and(|m| m.0.is_some())
+        || play_state
+            .as_deref()
+            .is_some_and(|s| *s.get() != nvf_play::PlayState::Playing);
+    if menu_blocking {
+        return;
+    }
     if !*holding
-        && (8..=32).contains(&r.ticks)
+        && !r.play.held_seen
+        && (8..=90).contains(&r.ticks)
         && grab
             .as_deref()
             .and_then(|g| g.candidate.as_ref())
@@ -587,7 +617,7 @@ pub(super) fn grab_keys(
     {
         keys.press(KeyCode::KeyZ);
         *holding = true;
-    } else if *holding && r.ticks >= 40 {
+    } else if *holding && (r.play.held_ticks >= 12 || r.ticks >= 100) {
         keys.release(KeyCode::KeyZ);
         *holding = false;
     }

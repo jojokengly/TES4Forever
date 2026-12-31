@@ -437,14 +437,29 @@ pub fn sha256_file(path: &Path) -> Option<String> {
     Some(sha256_hex(&bytes))
 }
 
+/// Minimum pixel dimension accepted by [`write_captured_png`] so Bevy's `1×1` minimized
+/// window placeholder texture is never written to disk or emitted as a proof receipt.
+const MIN_CAPTURE_DIM: u32 = 64;
+
 /// Encodes a Bevy `ScreenshotCaptured` image buffer to a 1280×720 RGBA PNG on disk
 /// and returns its lowercase SHA-256 digest over the exact completed file bytes.
 fn write_captured_png(image: &Image, path: &Path) -> Option<String> {
     let size = image.texture_descriptor.size;
     let w = size.width;
     let h = size.height;
+    if w < MIN_CAPTURE_DIM || h < MIN_CAPTURE_DIM {
+        warn!(
+            "functional probe: rejecting tiny/minimized capture {}x{} for {} (min {}x{})",
+            w,
+            h,
+            path.display(),
+            MIN_CAPTURE_DIM,
+            MIN_CAPTURE_DIM,
+        );
+        return None;
+    }
     let data = image.data.as_deref()?;
-    if w == 0 || h == 0 || data.len() < (w as usize) * (h as usize) * 4 {
+    if data.len() < (w as usize) * (h as usize) * 4 {
         return None;
     }
     let bgra = matches!(
@@ -1521,6 +1536,50 @@ fn step_probe_world(world: &mut World) {
                     |_| true,
                 );
             }
+            if step_id == "stairs" && runner.ticks == 1 {
+                let best_uphill = world
+                    .get_resource::<nvf_play::player::Player>()
+                    .map(|p| (p.feet, p.eye()))
+                    .and_then(|(feet, eye)| {
+                        let mut phys = world.get_resource_mut::<nvf_play::phys::PhysState>()?;
+                        let samples: Vec<(f32, f32)> = (0..8)
+                            .filter_map(|i| {
+                                let angle = i as f32 * std::f32::consts::FRAC_PI_4;
+                                let dir = [angle.sin(), angle.cos(), 0.0];
+                                // Skip directions immediately blocked by a wall.
+                                if phys
+                                    .ray(
+                                        eye,
+                                        dir,
+                                        64.0,
+                                        fnv_phys::Filter {
+                                            no_actors: true,
+                                            ..default()
+                                        },
+                                    )
+                                    .is_some()
+                                {
+                                    return None;
+                                }
+                                let probe_xy = [
+                                    feet[0] + dir[0] * 72.0,
+                                    feet[1] + dir[1] * 72.0,
+                                    feet[2],
+                                ];
+                                let floor = phys.ground_below(probe_xy, 96.0, 128.0)?;
+                                Some((angle, floor.point[2] - feet[2]))
+                            })
+                            .collect();
+                        choose_uphill_heading(&samples)
+                    });
+                if let (Some(h), Some(mut player)) = (
+                    best_uphill,
+                    world.get_resource_mut::<nvf_play::player::Player>(),
+                ) {
+                    player.heading = h;
+                    player.pitch = 0.0;
+                }
+            }
             if step_id == "wall" && runner.ticks == 1 {
                 let best_heading = world
                     .get_resource::<nvf_play::player::Player>()
@@ -1663,6 +1722,7 @@ fn step_probe_world(world: &mut World) {
                 "lock" if !runner.play.unlocked(world) => 240,
                 "sleep" if !runner.play.slept => 240,
                 "sack" => 38,
+                "grab" if !runner.play.grab_done() => 120,
                 "grab" => 46,
                 "book" | "scroll" => 16,
                 key if key.starts_with("aim_") => 35,
@@ -1672,14 +1732,14 @@ fn step_probe_world(world: &mut World) {
                 "closed" => 15,
                 "opened" => 105,
                 "door_collision" => 180,
-                "schedule" => 90,
+                "schedule" => 150,
                 "persuade" => 18,
                 "greeting" | "portrait" => 30,
                 "travel" => 60,
                 "level" => 24,
                 name if services::supported(name) => 36,
                 "plaza" | "water" | "sewer" | "night" | "rain" => 25,
-                "terrain" if scene::terrain_pending(world) > 0 => 1200,
+                "terrain" if scene::terrain_pending(world) > 0 => 2400,
                 "terrain" => 120,
                 "title_load" | "title_new" | "title_options" | "title_quit" => 6,
                 "intro"
@@ -2770,6 +2830,17 @@ fn t141_save_resolution_uses_save_config_or_tes4forever_home_only() {
     let _ = std::fs::remove_dir_all(&base);
 }
 
+/// Picks the heading with the greatest strictly positive uphill rise (`rise > 1.0` unit),
+/// returning `None` if no probed direction leads uphill.
+fn choose_uphill_heading(samples: &[(f32, f32)]) -> Option<f32> {
+    samples
+        .iter()
+        .copied()
+        .filter(|&(_, rise)| rise.is_finite() && rise > 1.0)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(angle, _)| angle)
+}
+
 #[test]
 fn w6_drive_tick_one_resnapshots_before_for_wait_sleep_travel_and_movement() {
     for id in [
@@ -2780,4 +2851,59 @@ fn w6_drive_tick_one_resnapshots_before_for_wait_sleep_travel_and_movement() {
     for id in ["plaza", "water", "drop", "journal", "save", "reload"] {
         assert!(!should_resnapshot_before_on_drive_tick_one(id), "{id}");
     }
+}
+
+#[test]
+fn w7_write_captured_png_rejects_tiny_minimized_captures_and_accepts_valid_sizes() {
+    use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+    let dir = std::env::temp_dir().join(format!("tes4_w7_png_guard_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let make_img = |w: u32, h: u32| {
+        let mut img = Image::new_fill(
+            Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            TextureDimension::D2,
+            &[12, 34, 56, 255],
+            TextureFormat::Rgba8UnormSrgb,
+            default(),
+        );
+        img.texture_descriptor.size.width = w;
+        img.texture_descriptor.size.height = h;
+        img
+    };
+
+    // 1x1 minimized placeholder and 63x64 sub-threshold images must be rejected with no file written.
+    let p_1x1 = dir.join("tiny_1x1.png");
+    assert_eq!(write_captured_png(&make_img(1, 1), &p_1x1), None);
+    assert!(!p_1x1.exists(), "1x1 capture must not be written to disk");
+
+    let p_63x64 = dir.join("tiny_63x64.png");
+    assert_eq!(write_captured_png(&make_img(63, 64), &p_63x64), None);
+    assert!(!p_63x64.exists(), "63x64 capture must not be written to disk");
+
+    // 64x64 boundary and 1280x720 standard frame must succeed and write valid PNGs.
+    let p_64 = dir.join("ok_64x64.png");
+    let sha_64 = write_captured_png(&make_img(64, 64), &p_64);
+    assert!(sha_64.is_some());
+    assert_eq!(sha_64, sha256_file(&p_64));
+
+    let p_hd = dir.join("ok_1280x720.png");
+    let sha_hd = write_captured_png(&make_img(1280, 720), &p_hd);
+    assert!(sha_hd.is_some());
+    assert_eq!(sha_hd, sha256_file(&p_hd));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn w7_choose_uphill_heading_picks_steepest_positive_rise_and_rejects_downhill_only() {
+    let crest = [(0.0, -4.0), (std::f32::consts::PI, 8.5), (1.57, 0.2)];
+    assert_eq!(choose_uphill_heading(&crest), Some(std::f32::consts::PI));
+    let flat_or_down = [(0.0, -4.0), (std::f32::consts::PI, 0.5), (1.57, f32::NAN)];
+    assert_eq!(choose_uphill_heading(&flat_or_down), None);
 }

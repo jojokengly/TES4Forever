@@ -694,21 +694,23 @@ impl Survey {
         }
         if id == "schedule" {
             if let Some(ai) = world.get_resource::<crate::ai::OblivionAiSystemState>() {
-                if let Some((key, distance, changed)) = self
+                let candidates: Vec<(FormId, f32, bool, usize)> = self
                     .actors
                     .iter()
-                    .filter_map(|(key, (pos, pkg))| {
-                        let npc = ai.npcs.get(key)?;
+                    .filter_map(|(&key, &(pos, pkg))| {
+                        let npc = ai.npcs.get(&key)?;
+                        let steps = self.movement.get(&key).map_or(0, |(_, s)| *s);
                         Some((
                             key,
                             pos.distance(npc.pos.into()),
-                            *pkg != npc.authoritative_package_id,
+                            pkg != npc.authoritative_package_id,
+                            steps,
                         ))
                     })
-                    .max_by(|a, b| a.1.total_cmp(&b.1))
-                {
+                    .collect();
+                if let Some((key, distance, changed, _)) = select_schedule_subject(&candidates) {
                     put!("actor", key.0);
-                    if let Some((_, steps)) = self.movement.get(key) {
+                    if let Some((_, steps)) = self.movement.get(&key) {
                         put!("nav_steps", steps);
                     }
                     put!("distance", distance);
@@ -1086,6 +1088,31 @@ pub(super) fn masonry(
         );
     }
     (cobbles, slabs)
+}
+
+/// Selects the subject NPC for the `schedule` step: prefers an NPC that genuinely changed
+/// package and walked (`changed && distance > 0 && nav_steps > 0`), then any NPC that
+/// changed package, and falls back to the farthest-moving NPC so `package_changed` stays
+/// honestly `false` when no actor in the cell transitioned packages.
+fn select_schedule_subject(candidates: &[(FormId, f32, bool, usize)]) -> Option<(FormId, f32, bool, usize)> {
+    candidates
+        .iter()
+        .copied()
+        .max_by(|a, b| {
+            let rank = |c: &(FormId, f32, bool, usize)| -> u8 {
+                if c.2 && c.1 > 0.0 && c.3 > 0 {
+                    2
+                } else if c.2 {
+                    1
+                } else {
+                    0
+                }
+            };
+            rank(a)
+                .cmp(&rank(b))
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.3.cmp(&b.3))
+        })
 }
 
 #[cfg(test)]
@@ -1911,5 +1938,25 @@ mod tests {
             [side * 1.5, side * 0.5, 0.0],
             "SynthDistrict02"
         ));
+    }
+
+    #[test]
+    fn w7_select_schedule_subject_prefers_package_changed_walker_and_stays_false_when_none_changed() {
+        let mixed = [
+            (FormId(1), 220.0, false, 40),
+            (FormId(2), 95.0, true, 12),
+            (FormId(3), 0.0, true, 0),
+        ];
+        let picked = select_schedule_subject(&mixed).expect("subject");
+        assert_eq!(picked.0, FormId(2));
+        assert!(picked.2);
+
+        let unchanged = [
+            (FormId(1), 113.0, false, 19),
+            (FormId(4), 45.0, false, 8),
+        ];
+        let fallback = select_schedule_subject(&unchanged).expect("fallback");
+        assert_eq!(fallback.0, FormId(1));
+        assert!(!fallback.2);
     }
 }
