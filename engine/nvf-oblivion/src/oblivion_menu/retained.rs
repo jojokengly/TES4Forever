@@ -298,38 +298,41 @@ pub(super) struct Detail(pub usize);
 #[derive(Component)]
 pub(super) struct Drawer;
 #[derive(Component)]
+pub(super) struct DrawerSummary;
+#[derive(Component)]
 pub(super) struct Portrait;
 
-fn details(row: &InvItemRow, modern: bool) -> [String; 9] {
-    let mut info = [const { String::new() }; 9];
-    if modern {
-        info[0] = format!(
-            "Value: {}  |  Weight: {:.1}",
-            remastered::format_septims(row.value),
-            row.weight
-        );
-        if let Some(ch) = &row.charges {
-            info[0].push_str(&format!("  |  {ch}"));
-        }
-    } else {
-        info[0] = row.name.clone();
-        info[1] = row.kind_label().to_owned();
-        if row.equipped {
-            info[1].push_str(" | Equipped");
-        }
-        info[2] = style::septims_label(row.value);
-        info[3] = format!("{:.1} lb", row.weight);
-        if let Some(d) = row.damage {
-            info[4] = format!("Damage: {d}");
-        }
-        if let Some(a) = row.armor_rating {
-            info[5] = format!("Armor: {a:.1}");
-        }
-        if let Some(c) = row.condition {
-            info[6] = format!("Condition: {:.0}%", c.clamp(0., 1.) * 100.);
-        }
-        info[7] = row.charges.clone().unwrap_or_default();
+fn drawer_summary(row: &InvItemRow) -> String {
+    let mut s = format!(
+        "Value: {}  |  Weight: {:.1}",
+        remastered::format_septims(row.value),
+        row.weight
+    );
+    if let Some(ch) = &row.charges {
+        s.push_str(&format!("  |  {ch}"));
     }
+    s
+}
+
+fn details(row: &InvItemRow) -> [String; 9] {
+    let mut info = [const { String::new() }; 9];
+    info[0] = row.name.clone();
+    info[1] = row.kind_label().to_owned();
+    if row.equipped {
+        info[1].push_str(" | Equipped");
+    }
+    info[2] = style::septims_label(row.value);
+    info[3] = format!("{:.1} lb", row.weight);
+    if let Some(d) = row.damage {
+        info[4] = format!("Damage: {d}");
+    }
+    if let Some(a) = row.armor_rating {
+        info[5] = format!("Armor: {a:.1}");
+    }
+    if let Some(c) = row.condition {
+        info[6] = format!("Condition: {:.0}%", c.clamp(0., 1.) * 100.);
+    }
+    info[7] = row.charges.clone().unwrap_or_default();
     info[8] = row.effects.clone().unwrap_or_default();
     info
 }
@@ -376,6 +379,7 @@ pub(super) fn refresh(
     mut labels: Query<&mut SerifLabel>,
     mut images: Query<&mut ImageNode>,
     details_ui: Query<(Entity, &Detail)>,
+    drawer_summaries: Query<Entity, With<DrawerSummary>>,
     mut drawers: Query<&mut ScrollPosition, With<Drawer>>,
     portraits: Query<Entity, With<Portrait>>,
     mut last: Local<Option<(Entity, usize, usize, usize)>>,
@@ -405,7 +409,7 @@ pub(super) fn refresh(
             }
         }
     }
-    let info = details(row, v.modern);
+    let info = details(row);
     for (entity, d) in &details_ui {
         let display = if info[d.0].is_empty() {
             Display::None
@@ -419,6 +423,13 @@ pub(super) fn refresh(
         let mut label = labels.get_mut(entity).unwrap();
         if label.text != info[d.0] {
             label.text.clone_from(&info[d.0]);
+        }
+    }
+    let summary_text = drawer_summary(row);
+    for entity in &drawer_summaries {
+        let mut label = labels.get_mut(entity).unwrap();
+        if label.text != summary_text {
+            label.text.clone_from(&summary_text);
         }
     }
     let mut set_image = |entity: Entity, img: Option<&Handle<Image>>, nodes: &mut Query<&mut Node>| {
@@ -692,5 +703,33 @@ mod tests {
             app.update();
             assert_eq!(app.world().get::<list_scroll::Rail>(rail).unwrap().start, 0);
         }
+    }
+
+    #[test]
+    fn shared_popup_details_populate_all_fields_including_scroll_effects() {
+        let row = InvItemRow {
+            section: Group::default(),
+            id: FormId(0x0001_2345),
+            name: "Scroll of Veil".into(),
+            count: 1,
+            kind: Some(ItemKind::Book),
+            equipped: false,
+            weight: 0.5,
+            value: 120,
+            damage: None,
+            armor_rating: None,
+            condition: Some(1.0),
+            charges: None,
+            effects: Some("Chameleon 35 pt for 30s on Self".into()),
+            icon_path: None,
+            icon_handle: None,
+        };
+        let info = details(&row);
+        assert_eq!(info[0], "Scroll of Veil");
+        assert_eq!(info[1], "Book / Scroll");
+        assert_eq!(info[3], "0.5 lb");
+        assert_eq!(info[6], "Condition: 100%");
+        assert_eq!(info[8], "Chameleon 35 pt for 30s on Self");
+        assert!(drawer_summary(&row).contains("Weight: 0.5"));
     }
 }

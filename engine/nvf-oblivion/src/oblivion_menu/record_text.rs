@@ -150,18 +150,21 @@ pub fn skill_description(skill: OblivionSkill) -> String {
 // Attribute descriptions (winning GMST strings)
 // ---------------------------------------------------------------------------
 
-/// Candidate GMST editor ids for an attribute's description paragraph, in lookup order\n/// (both families exist in the TES4 GMST master table).
+/// Candidate GMST editor ids for an attribute's description paragraph, in lookup order.
+/// `sAttributeDesc<Attr>` holds the real player-facing descriptions in TES4 masters (while
+/// legacy `s<Attr>Description` entries may hold unused placeholder text), so prefer
+/// `sAttributeDesc*` first and fall back to `s*Description` only when absent.
 /// The attribute is identified by enum variant, never by its display label.
 fn attribute_description_keys(attr: OblivionAttribute) -> [&'static str; 2] {
     match attr {
-        OblivionAttribute::Strength => ["sStrengthDescription", "sAttributeDescStrength"],
-        OblivionAttribute::Intelligence => ["sIntelligenceDescription", "sAttributeDescIntelligence"],
-        OblivionAttribute::Willpower => ["sWillpowerDescription", "sAttributeDescWillpower"],
-        OblivionAttribute::Agility => ["sAgilityDescription", "sAttributeDescAgility"],
-        OblivionAttribute::Speed => ["sSpeedDescription", "sAttributeDescSpeed"],
-        OblivionAttribute::Endurance => ["sEnduranceDescription", "sAttributeDescEndurance"],
-        OblivionAttribute::Personality => ["sPersonalityDescription", "sAttributeDescPersonality"],
-        OblivionAttribute::Luck => ["sLuckDescription", "sAttributeDescLuck"],
+        OblivionAttribute::Strength => ["sAttributeDescStrength", "sStrengthDescription"],
+        OblivionAttribute::Intelligence => ["sAttributeDescIntelligence", "sIntelligenceDescription"],
+        OblivionAttribute::Willpower => ["sAttributeDescWillpower", "sWillpowerDescription"],
+        OblivionAttribute::Agility => ["sAttributeDescAgility", "sAgilityDescription"],
+        OblivionAttribute::Speed => ["sAttributeDescSpeed", "sSpeedDescription"],
+        OblivionAttribute::Endurance => ["sAttributeDescEndurance", "sEnduranceDescription"],
+        OblivionAttribute::Personality => ["sAttributeDescPersonality", "sPersonalityDescription"],
+        OblivionAttribute::Luck => ["sAttributeDescLuck", "sLuckDescription"],
     }
 }
 
@@ -371,11 +374,16 @@ mod tests {
     fn attribute_description_reads_loaded_gmst_and_winning_override() {
         use fnv_oblivion::gmst::GmstValue;
         let mut table = OblivionGmstTable::empty();
-        table.set_override("sStrengthDescription", GmstValue::Str("synthetic base text".into()));
+        // When both GMST families are present, `sAttributeDesc*` wins over legacy `s*Description`.
+        table.set_override("sStrengthDescription", GmstValue::Str("legacy sentinel".into()));
+        table.set_override("sAttributeDescStrength", GmstValue::Str("synthetic base text".into()));
         assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Strength), "synthetic base text");
-        // A later plugin's winning override replaces the text without any code change.
-        table.set_override("sStrengthDescription", GmstValue::Str("  patched text ".into()));
+        // A later plugin's winning override on `sAttributeDesc*` replaces the text without any code change.
+        table.set_override("sAttributeDescStrength", GmstValue::Str("  patched text ".into()));
         assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Strength), "patched text");
+        // Legacy `s*Description` still serves as fallback when `sAttributeDesc*` is absent.
+        table.set_override("sAgilityDescription", GmstValue::Str("fallback text".into()));
+        assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Agility), "fallback text");
         // Other attributes without a loaded string stay empty (no invented prose).
         assert_eq!(attribute_description_from(Some(&table), OblivionAttribute::Luck), "");
     }

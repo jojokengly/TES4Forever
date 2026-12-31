@@ -1925,19 +1925,22 @@ pub fn draw_journal_map_bsa(
         spawn_bsa_bg_or_load(book, bsa, paths::SHARED_PAPER_NO_TABS, Color::WHITE);
 
         // Subtle center spine fold shadow joining left book & right unfolded flap (`ref_27`, `ref_28`).
-        book.spawn((
-            Node {
-                position_type: PositionType::Absolute,
-                left: Val::Percent(53.2),
-                top: Val::Px(0.0),
-                bottom: Val::Px(0.0),
-                width: Val::Px(6.0),
-                ..default()
-            },
-            BackgroundColor(Color::srgba(0.24, 0.15, 0.07, 0.22)),
-            ZIndex(1),
-            Pickable::IGNORE,
-        ));
+        // Omit on World/Local Map views so the unfolded cartography canvas has no center divider.
+        if !sub_tab.is_map() {
+            book.spawn((
+                Node {
+                    position_type: PositionType::Absolute,
+                    left: Val::Percent(53.2),
+                    top: Val::Px(0.0),
+                    bottom: Val::Px(0.0),
+                    width: Val::Px(6.0),
+                    ..default()
+                },
+                BackgroundColor(Color::srgba(0.24, 0.15, 0.07, 0.22)),
+                ZIndex(1),
+                Pickable::IGNORE,
+            ));
+        }
 
         // Foreground layout layer overlaid seamlessly across both unfolded pages.
         book.spawn(Node {
@@ -2586,7 +2589,7 @@ fn draw_bsa_map_viewport(
                         Node {
                             position_type: PositionType::Absolute,
                             right: Val::Px(14.0),
-                            bottom: Val::Px(12.0),
+                            bottom: Val::Px(16.0),
                             flex_direction: FlexDirection::Row,
                             align_items: AlignItems::Center,
                             column_gap: Val::Px(4.0),
@@ -2648,7 +2651,7 @@ fn draw_bsa_map_viewport(
                 },
                 Pickable::IGNORE,
             ))
-            .insert(BackgroundColor(PAGE_HIGHLIGHT));
+            .with_children(|b| spawn_bsa_bg_or_load(b, bsa, paths::MAP_BORDER_BOTTOM, Color::WHITE));
         frame
             .spawn((
                 Node {

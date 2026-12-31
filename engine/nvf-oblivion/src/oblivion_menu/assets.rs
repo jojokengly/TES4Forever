@@ -1087,8 +1087,8 @@ pub fn spawn_bsa_nine_slice<F>(
     });
 }
 
-/// [observed: Oblivion - Textures - Compressed.bsa, menus/shared and
-/// menus/container] nonzero alpha extents, including both brass ends.
+/// [observed: Oblivion - Textures - Compressed.bsa, menus/shared, menus/container,
+/// and menus/level_up] nonzero alpha extents, removing power-of-2 transparent padding.
 pub(super) fn button_rect(path: &str) -> Option<Rect> {
     let (width, height) = match path {
         paths::BUTTON_LONG_OFF | paths::CONT_BTN_LONG_OFF => (177.0, 44.0),
@@ -1097,6 +1097,8 @@ pub(super) fn button_rect(path: &str) -> Option<Rect> {
         paths::BUTTON_SHORT_ON | paths::CONT_BTN_SHORT_ON => (106.0, 48.0),
         paths::BUTTON_XTRALONG_OFF => (253.0, 42.0),
         paths::BUTTON_XTRALONG_ON => (253.0, 47.0),
+        paths::LEVEL_UP_BG => (820.0, 648.0),
+        paths::LEVEL_UP_TRIM => (677.0, 618.0),
         _ => return None,
     };
     Some(Rect::new(0.0, 0.0, width, height))
@@ -1278,6 +1280,12 @@ mod button_tests {
             assert_eq!(button_rect(container), bounds);
         }
         assert_eq!(button_rect(paths::GEN_CENTER), None);
+    }
+
+    #[test]
+    fn level_up_textures_crop_power_of_two_alpha_padding() {
+        assert_eq!(button_rect(paths::LEVEL_UP_BG), Some(Rect::new(0.0, 0.0, 820.0, 648.0)));
+        assert_eq!(button_rect(paths::LEVEL_UP_TRIM), Some(Rect::new(0.0, 0.0, 677.0, 618.0)));
     }
 }
 

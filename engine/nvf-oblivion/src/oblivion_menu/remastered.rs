@@ -507,36 +507,8 @@ fn read_inv_immutable(
                 let armor_rating = combat
                     .and_then(|c| c.forms.armor.get(&id))
                     .map(|a| a.dt);
-                let effects = cache.magic.potions.get(&id).and_then(|pot| {
-                    if pot.effects.is_empty() {
-                        return None;
-                    }
-                    let summary: Vec<String> = pot
-                        .effects
-                        .iter()
-                        .take(2)
-                        .map(|e| {
-                            let eff_name = cache
-                                .magic
-                                .effect_by_sig(e.effect_sig)
-                                .map(|m| m.name.clone())
-                                .unwrap_or_else(|| e.sig_str());
-                            if e.magnitude > 0 && e.duration > 0 {
-                                format!("{eff_name} {} pt for {}s", e.magnitude, e.duration)
-                            } else if e.magnitude > 0 {
-                                format!("{eff_name} {} pt", e.magnitude)
-                            } else {
-                                eff_name
-                            }
-                        })
-                        .collect();
-                    Some(summary.join(", "))
-                });
-                let charges = cache
-                    .magic
-                    .enchantments
-                    .get(&id)
-                    .map(|e| format!("{} charge", e.charge_amount));
+                let (effects, charges) =
+                    super::inventory::resolve_item_effects_and_charges(id, cache, script);
                 let (kind, weight, value, icon_raw) = if let Some(ref it) = item {
                     (
                         Some(it.kind),
@@ -795,6 +767,7 @@ pub(super) fn draw_remastered_journal(
         details_open,
         panel_w,
     );
+    let mut inv_popup_item: Option<super::inventory::InvItemRow> = None;
     if let Some(body) = retained.body {
         commands
             .entity(body)
@@ -815,7 +788,7 @@ pub(super) fn draw_remastered_journal(
                         }
                         OblivionTab::Inventory => {
                             if let Some(ref snap) = inv_snap {
-                                draw_inventory_panel(
+                                inv_popup_item = draw_inventory_panel(
                                     page,
                                     kit,
                                     snap,
@@ -881,6 +854,23 @@ pub(super) fn draw_remastered_journal(
 
             });
     }
+    commands
+        .entity(retained.popup)
+        .despawn_related::<Children>()
+        .with_children(|slot| {
+            if let Some(ref popup_item) = inv_popup_item {
+                for path in [
+                    paths::MAGIC_POPUP_BG,
+                    paths::MAGIC_POPUP_EDGE_H,
+                    paths::MAGIC_POPUP_EDGE_V,
+                    paths::MAGIC_POPUP_CORNER,
+                    paths::MAGIC_POPUP_DIVIDER,
+                ] {
+                    let _ = bsa.get(path, data, images, formats);
+                }
+                super::inventory::draw_item_popup(slot, bsa, popup_item, Val::Percent(52.0));
+            }
+        });
     if let Some(id) = retained.footer {
         if retained.metrics.as_ref() != Some(&footer) {
             commands.entity(id).despawn_related::<Children>().with_children(|page| {
@@ -1622,7 +1612,7 @@ fn draw_inventory_panel(
     data: Option<&GameData>,
     images: &mut Assets<Image>,
     formats: Option<&CompressedImageFormatSupport>,
-) {
+) -> Option<super::inventory::InvItemRow> {
 
 
     let sort_col = InvSortCol::from_u8(INV_SORT_COL.load(Ordering::Relaxed));
@@ -1639,7 +1629,7 @@ fn draw_inventory_panel(
 
     // 4. Scrollable item list + slim real BSA scrollbar.
     let total = filtered.len();
-    let rows = filtered
+    let rows: Vec<super::inventory::InvItemRow> = filtered
         .into_iter()
         .map(|row| {
             let icon_path = row.icon_vfs_path();
@@ -1665,6 +1655,7 @@ fn draw_inventory_panel(
             }
         })
         .collect();
+    let selected_popup = rows.get(selected.min(total.saturating_sub(1))).cloned();
     for path in [paths::ENCHANTED_BADGE, paths::BROKEN_BADGE] {
         let _ = bsa.get(path, data, images, formats);
     }
@@ -1749,10 +1740,11 @@ fn draw_inventory_panel(
             BackgroundColor(REM_CARD_SOFT),
         ))
         .with_children(|det| {
-            det.spawn((super::retained::Detail(0), body_text("", 12., REM_INK_DARK)));
+            det.spawn((super::retained::DrawerSummary, body_text("", 12., REM_INK_DARK)));
             det.spawn((super::retained::Detail(8), body_text("", 11.5, MAGICKA_BLUE)));
         });
     }
+    selected_popup
 }
 
 fn spawn_col_num(p: &mut ChildSpawnerCommands, text: &str, width_px: f32, color: Color) {

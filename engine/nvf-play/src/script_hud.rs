@@ -321,7 +321,8 @@ fn view(hud: &ScriptHud, script: &ScriptState, sim: &SimState, player: Option<&c
         // The name, S.P.E.C.I.A.L., tag-skill, trait and level-up menus draw themselves,
         // and the race menu with the creator's data (`crate::creator`).
         // The tutorial and book menus draw themselves (`crate::tutorial_menu`, `crate::book_menu`).
-        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && code != menus::BOOK && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
+        // TES4 renders its own Race, Class, and Birthsign (`1037`) menus (`native_chargen`).
+        Some(code) if crate::script::is_script_menu(code) && code != menus::TUTORIAL && code != menus::BOOK && !native_chargen(g, code) && !crate::chargen::has_own_menu(code) && !crate::levelup::draws(code) && !crate::script_quantity::draws(code) && !crate::creator::draws(code, creator) => {
             Some(menu_panel(code))
         }
         _ => None,
@@ -817,5 +818,23 @@ mod tests {
         assert_eq!(formless_front(&relayed, std::iter::empty(), 2).unwrap().text, "a");
         // More waiting than were seen (a save's boxes): not known.
         assert!(formless_front(&relayed, pending(), 5).is_none());
+    }
+
+    #[test]
+    fn oblivion_native_chargen_suppresses_placeholder_menu_1037_without_affecting_fnv() {
+        let mut fnv_data = fnv_game::data::GameData::default();
+        let fnv_world = fnv_sim::World::new();
+        let fnv_game = fnv_game::Game::new(&fnv_data, fnv_world);
+        assert!(!native_chargen(&fnv_game, menus::OBL_BIRTHSIGN));
+        assert!(!native_chargen(&fnv_game, menus::OBL_CLASS));
+        assert!(!native_chargen(&fnv_game, menus::RACE));
+
+        fnv_data.game_kind = fnv_game::data::GameKind::Oblivion;
+        let obl_world = fnv_sim::World::new();
+        let obl_game = fnv_game::Game::new(&fnv_data, obl_world);
+        assert!(native_chargen(&obl_game, menus::OBL_BIRTHSIGN));
+        assert!(native_chargen(&obl_game, menus::OBL_CLASS));
+        assert!(native_chargen(&obl_game, menus::RACE));
+        assert!(!native_chargen(&obl_game, menus::LOVE_TESTER));
     }
 }

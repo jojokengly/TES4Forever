@@ -910,11 +910,28 @@ enum Press {
 /// What the keys pressed this frame do with the list on a `kind` holding nothing (`empty`)
 /// or something. Activate takes the selected stack; on an empty list it opens the full
 /// menu instead, as Activate does without Quick Loot, so an empty dresser does not look
-/// like one that cannot be opened [design, #9163]. Ready Item takes everything (not from
-/// a pocket, and nothing on an empty list); Wait opens the full menu [design, #2933].
+/// like one that cannot be opened [design, #9163]. Ready Item takes everything in FNV (not
+/// from a pocket, and nothing on an empty list); Wait opens the full menu [design, #2933].
+#[cfg(test)]
 fn press(activate: bool, ready_item: bool, rest: bool, kind: Kind, empty: bool) -> Option<Press> {
+    press_for_game(activate, ready_item, rest, kind, empty, false)
+}
+
+/// Game-aware Quick Loot key dispatch: in Oblivion, Ready Item (`R`) opens the full
+/// container/transfer inventory menu (matching the Oblivion Quick Loot prompt `R: Open`),
+/// while Activate (`E`) still takes a single stack. FNV keeps `R` = Take All and `T` = Open.
+fn press_for_game(
+    activate: bool,
+    ready_item: bool,
+    rest: bool,
+    kind: Kind,
+    empty: bool,
+    is_oblivion: bool,
+) -> Option<Press> {
     if activate {
         Some(if empty { Press::Full } else { Press::Take(Command::Stack) })
+    } else if is_oblivion && ready_item {
+        Some(Press::Full)
     } else if ready_item && kind != Kind::Pocket {
         (!empty).then_some(Press::Take(Command::TakeAll))
     } else {
@@ -1018,12 +1035,17 @@ pub(crate) fn follow(
     } else {
         None
     };
-    let pressed = press(
+    let is_oblivion = script
+        .as_deref()
+        .and_then(|st| st.rt.as_ref())
+        .is_some_and(|rt| rt.game.is_oblivion());
+    let pressed = press_for_game(
         input.just_pressed(Control::Activate),
         input.just_pressed(Control::ReadyItem),
         input.just_pressed(Control::Rest),
         s.kind,
         s.rows().is_empty(),
+        is_oblivion,
     );
     let mut cmd = match pressed {
         None => return,
@@ -1437,6 +1459,18 @@ mod tests {
         assert_eq!(press(false, true, false, Kind::Container, true), None);
         assert_eq!(press(false, true, false, Kind::Pocket, false), None);
         assert_eq!(press(false, true, true, Kind::Pocket, false), Some(Press::Full));
+    }
+
+    #[test]
+    fn oblivion_ready_item_r_opens_full_container_menu_while_e_takes_one_stack() {
+        for kind in [Kind::Container, Kind::Body, Kind::Pocket] {
+            // R opens the full container/transfer menu whether empty or populated.
+            assert_eq!(press_for_game(false, true, false, kind, false, true), Some(Press::Full), "{kind:?}");
+            assert_eq!(press_for_game(false, true, false, kind, true, true), Some(Press::Full), "{kind:?}");
+            // E still takes a single stack when non-empty and opens full menu when empty.
+            assert_eq!(press_for_game(true, false, false, kind, false, true), Some(Press::Take(Command::Stack)), "{kind:?}");
+            assert_eq!(press_for_game(true, false, false, kind, true, true), Some(Press::Full), "{kind:?}");
+        }
     }
 
     #[test]

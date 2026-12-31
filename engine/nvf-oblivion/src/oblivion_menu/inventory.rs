@@ -375,37 +375,8 @@ pub fn read_snapshot(
                     }
                 }
 
-                let effects = cache.magic.potions.get(&id).and_then(|pot| {
-                    if pot.effects.is_empty() {
-                        return None;
-                    }
-                    let summary: Vec<String> = pot
-                        .effects
-                        .iter()
-                        .take(3)
-                        .map(|e| {
-                            let name = cache
-                                .magic
-                                .effect_by_sig(e.effect_sig)
-                                .map(|m| m.name.clone())
-                                .unwrap_or_else(|| e.sig_str());
-                            if e.magnitude > 0 && e.duration > 0 {
-                                format!("{name} {} pt for {}s", e.magnitude, e.duration)
-                            } else if e.magnitude > 0 {
-                                format!("{name} {} pt", e.magnitude)
-                            } else {
-                                name
-                            }
-                        })
-                        .collect();
-                    Some(summary.join(", "))
-                });
-
-                let charges = cache
-                    .magic
-                    .enchantments
-                    .get(&id)
-                    .map(|e| format!("{} charge", e.charge_amount));
+                let (effects, charges) =
+                    resolve_item_effects_and_charges(id, cache, script.as_deref());
 
                 let (kind, weight, value, icon_path) = if let Some(ref it) = item {
                     (
@@ -647,6 +618,116 @@ pub fn draw_bsa(
     });
 }
 
+/// Format a single decoded TES4 `EFIT` effect line using winning `MGEF` display names.
+pub(crate) fn format_effect_item(
+    e: &fnv_game::oblivion_magic::EffectItemDef,
+    magic: &fnv_game::oblivion_magic::OblivionMagicData,
+    include_range: bool,
+) -> String {
+    use fnv_game::oblivion_magic::CastDelivery;
+    let name = magic
+        .effect_by_sig(e.effect_sig)
+        .map(|m| m.name.trim())
+        .filter(|n| !n.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| e.sig_str());
+    let mut out = name;
+    if e.magnitude > 0 {
+        out.push_str(&format!(" {} pt", e.magnitude));
+    }
+    if e.area > 0 {
+        out.push_str(&format!(" in {} ft", e.area));
+    }
+    if e.duration > 0 {
+        out.push_str(&format!(" for {}s", e.duration));
+    }
+    if include_range {
+        let range = match e.delivery {
+            CastDelivery::OnTarget => "on Target",
+            CastDelivery::OnTouch => "on Touch",
+            CastDelivery::OnSelf => "on Self",
+        };
+        out.push(' ');
+        out.push_str(range);
+    }
+    out
+}
+
+/// Resolve the winning `ENAM` enchantment `FormId` for a `BOOK` (scroll), `WEAP`, `ARMO`,
+/// or `CLOT` record from loaded game data or the winning `LoadOrder` record.
+pub(crate) fn resolve_item_enchantment_id(
+    id: FormId,
+    lo: Option<&fnv_esm::LoadOrder>,
+    book_enchantments: Option<&std::collections::HashMap<FormId, FormId>>,
+) -> Option<FormId> {
+    if let Some(eid) = book_enchantments.and_then(|m| m.get(&id).copied()) {
+        if eid.0 != 0 {
+            return Some(eid);
+        }
+    }
+    let lo = lo?;
+    let last = lo.index.get(&id.0)?.last()?;
+    let pi = last.plugin as usize;
+    let rec = lo.records[pi][last.ordinal as usize];
+    if !matches!(&rec.header.sig, b"BOOK" | b"WEAP" | b"ARMO" | b"CLOT") {
+        return None;
+    }
+    let subs = rec.subrecords().ok()?;
+    let raw = subs
+        .iter()
+        .find(|s| &s.sig == b"ENAM" && s.data.len() >= 4)
+        .map(|s| u32::from_le_bytes([s.data[0], s.data[1], s.data[2], s.data[3]]))?;
+    if raw == 0 {
+        return None;
+    }
+    lo.to_global(pi, raw).map(FormId)
+}
+
+/// Format effects and charge metadata for an inventory item (`ALCH` potion, `BOOK` scroll
+/// with `ENAM`, or enchanted `WEAP`/`ARMO`/`CLOT`), shared by Classic and Remastered cards.
+pub(crate) fn resolve_item_effects_and_charges(
+    id: FormId,
+    cache: &OblivionMenuCache,
+    script: Option<&nvf_play::script::ScriptState>,
+) -> (Option<String>, Option<String>) {
+    if let Some(pot) = cache.magic.potions.get(&id) {
+        if !pot.effects.is_empty() {
+            let lines: Vec<String> = pot
+                .effects
+                .iter()
+                .take(4)
+                .map(|e| format_effect_item(e, &cache.magic, false))
+                .collect();
+            return (Some(lines.join("\n")), None);
+        }
+    }
+    let book_enchs = script
+        .and_then(|s| s.rt.as_ref())
+        .map(|rt| &rt.game.data.book_enchantments);
+    let Some(ench_id) = resolve_item_enchantment_id(id, cache.catalog, book_enchs) else {
+        return (None, None);
+    };
+    let Some(ench) = cache.magic.enchantments.get(&ench_id) else {
+        return (None, None);
+    };
+    let effects = (!ench.effects.is_empty()).then(|| {
+        ench.effects
+            .iter()
+            .take(4)
+            .map(|e| format_effect_item(e, &cache.magic, true))
+            .collect::<Vec<_>>()
+            .join("\n")
+    });
+    let charges = (ench.charge_amount > 0
+        && matches!(
+            ench.enchantment_type,
+            fnv_game::oblivion_magic::EnchantmentType::Weapon
+                | fnv_game::oblivion_magic::EnchantmentType::Staff
+        ))
+    .then(|| format!("{} charge", ench.charge_amount));
+    (effects, charges)
+}
+
 /// Width in logical pixels of the Classic floating item tooltip card.
 pub const ITEM_POPUP_WIDTH_PX: f32 = 268.0;
 
@@ -693,4 +774,69 @@ pub fn draw_item_popup(
             pop.spawn((Detail(k + 2), body_text("", 13., color)));
         }
     });
+}
+
+#[cfg(test)]
+mod effect_tests {
+    use super::*;
+    use fnv_game::oblivion_magic::{
+        CastDelivery, EffectItemDef, EnchantmentDef, EnchantmentType, MagicSchool,
+        OblivionMagicData, OblivionMagicEffectDef,
+    };
+
+    #[test]
+    fn scroll_book_enam_resolves_and_formats_enchantment_effects() {
+        let mut magic = OblivionMagicData::default();
+        magic.effects.insert(
+            *b"CHML",
+            OblivionMagicEffectDef {
+                form_id: FormId(0x10),
+                sig: *b"CHML",
+                name: "Chameleon".into(),
+                school: MagicSchool::Illusion,
+                base_cost: 0.63,
+                flags: 0,
+            },
+        );
+        let ench_id = FormId(0x0005_0001);
+        let scroll_id = FormId(0x0005_0002);
+        magic.enchantments.insert(
+            ench_id,
+            EnchantmentDef {
+                form_id: ench_id,
+                edid: "SynthScrollEnch".into(),
+                enchantment_type: EnchantmentType::Scroll,
+                charge_amount: 0,
+                enchant_cost: 25,
+                flags: 0,
+                effects: vec![EffectItemDef {
+                    effect_sig: *b"CHML",
+                    magnitude: 35,
+                    area: 0,
+                    duration: 30,
+                    delivery: CastDelivery::OnSelf,
+                    actor_value: -1,
+                }],
+            },
+        );
+
+        let mut book_map = std::collections::HashMap::new();
+        book_map.insert(scroll_id, ench_id);
+        assert_eq!(resolve_item_enchantment_id(scroll_id, None, Some(&book_map)), Some(ench_id));
+        assert_eq!(resolve_item_enchantment_id(FormId(0x9999), None, Some(&book_map)), None);
+
+        let line = format_effect_item(&magic.enchantments[&ench_id].effects[0], &magic, true);
+        assert_eq!(line, "Chameleon 35 pt for 30s on Self");
+
+        // Area + Target delivery also formats cleanly.
+        let area_eff = EffectItemDef {
+            effect_sig: *b"CHML",
+            magnitude: 20,
+            area: 10,
+            duration: 15,
+            delivery: CastDelivery::OnTarget,
+            actor_value: -1,
+        };
+        assert_eq!(format_effect_item(&area_eff, &magic, true), "Chameleon 20 pt in 10 ft for 15s on Target");
+    }
 }

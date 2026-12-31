@@ -155,16 +155,18 @@ pub enum RemasteredTab {
     Features,
     KeyboardMouse,
     Controller,
+    Benchmark,
 }
 
 impl RemasteredTab {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Gameplay,
         Self::Audio,
         Self::Graphics,
         Self::Features,
         Self::KeyboardMouse,
         Self::Controller,
+        Self::Benchmark,
     ];
 
     pub const fn label(self) -> &'static str {
@@ -175,6 +177,7 @@ impl RemasteredTab {
             Self::Features => "TES4F Features & Tweaks",
             Self::KeyboardMouse => "Keyboard / Mouse",
             Self::Controller => "Controller",
+            Self::Benchmark => "Benchmark",
         }
     }
 
@@ -186,6 +189,7 @@ impl RemasteredTab {
             Self::Features => "TES4F",
             Self::KeyboardMouse => "KB / Mouse",
             Self::Controller => "Controller",
+            Self::Benchmark => "Benchmark",
         }
     }
 
@@ -197,6 +201,7 @@ impl RemasteredTab {
             Self::Features => "Engine Enhancements",
             Self::KeyboardMouse => "Look & Key Bindings",
             Self::Controller => "Controller & Stick Layout",
+            Self::Benchmark => "Live Performance Benchmark",
         }
     }
 
@@ -226,6 +231,7 @@ impl RemasteredTab {
             Self::Graphics => OptionsPage::Video,
             Self::Features => OptionsPage::Features,
             Self::KeyboardMouse | Self::Controller => OptionsPage::Controls,
+            Self::Benchmark => OptionsPage::Hub,
         }
     }
 }
@@ -1466,6 +1472,7 @@ pub fn remastered_rows(tab: RemasteredTab) -> Vec<RemasteredRow> {
             v.extend(OblivionAction::ALL.into_iter().map(RemasteredRow::Bind));
             v
         }
+        RemasteredTab::Benchmark => Vec::new(),
     }
 }
 
@@ -3384,6 +3391,15 @@ fn handle_options_input(
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuPrevNext));
             return;
         }
+        if keys.just_pressed(KeyCode::KeyB)
+            || (state.remastered_tab == RemasteredTab::Benchmark
+                && keys.any_just_pressed([KeyCode::Enter, KeyCode::NumpadEnter, KeyCode::Space]))
+        {
+            state.bench.act(benchmark::Action::Open, None);
+            state.bump();
+            ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
+            return;
+        }
         if keys.just_pressed(KeyCode::KeyR) {
             let p = state.remastered_tab.to_page();
             let dev = matches!(state.remastered_tab, RemasteredTab::KeyboardMouse | RemasteredTab::Controller)
@@ -3676,6 +3692,10 @@ fn on_option_click(
         OptBtn::RemasteredTabPick(tab) => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuPrevNext));
             state.set_remastered_tab(tab);
+            if tab == RemasteredTab::Benchmark {
+                state.bench.act(benchmark::Action::Open, session.as_deref_mut());
+                state.bump();
+            }
         }
         OptBtn::Defaults => {
             ui_sfx.write(PlayOblivionUiSfx::cue(OblivionUiSfx::MenuClick));
@@ -4595,6 +4615,13 @@ fn draw_remastered_options(
                 "Click or press Enter to bind · Delete to clear · Esc to cancel",
             )
         }
+        None if tab == RemasteredTab::Benchmark => (
+            "Live Benchmark".to_string(),
+            "Measure live frame times across Cyrodiil routes using the active renderer."
+                .to_string(),
+            String::new(),
+            "Click Benchmark or press B / Enter to open the live Benchmark screen.",
+        ),
         None => (
             tab.label().to_string(),
             "Configure your Elder Scrolls IV: Oblivion settings.".to_string(),
@@ -5012,7 +5039,7 @@ fn draw_remastered_options(
                 BorderColor::all(REM_GOLD_RULE),
             ))
             .with_children(|bar| {
-                spawn_remastered_action(bar, "›", "Benchmark", OptBtn::Bench(benchmark::Action::Open));
+                spawn_remastered_action(bar, "B", "Benchmark", OptBtn::Bench(benchmark::Action::Open));
                 spawn_remastered_action(bar, "R", "Defaults", OptBtn::Defaults);
                 spawn_remastered_action(bar, "Esc", state.origin.return_label(), OptBtn::Return);
             });
@@ -5095,6 +5122,13 @@ fn sync_remastered_selection_in_place(
                 "Click or press Enter to bind · Delete to clear · Esc to cancel",
             )
         }
+        None if tab == RemasteredTab::Benchmark => (
+            "Live Benchmark".to_string(),
+            "Measure live frame times across Cyrodiil routes using the active renderer."
+                .to_string(),
+            String::new(),
+            "Click Benchmark or press B / Enter to open the live Benchmark screen.",
+        ),
         None => (
             tab.label().to_string(),
             "Configure your Elder Scrolls IV: Oblivion settings.".to_string(),
@@ -5636,6 +5670,8 @@ mod tests {
         assert_eq!(next, RemasteredTab::Features);
         st.set_remastered_tab(RemasteredTab::Controller);
         assert_eq!(st.remap_device, RemapDevice::Joystick);
+        assert_eq!(st.remastered_tab.step(1), RemasteredTab::Benchmark);
+        assert!(RemasteredTab::ALL.contains(&RemasteredTab::Benchmark));
         assert!(st.step_back(OblivionUiLayout::Remastered));
         assert!(!st.open);
     }

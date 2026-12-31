@@ -6129,6 +6129,7 @@ fn spawn_class_page_description(
     kit: &OblivionUiKit,
     page: usize,
     cursor: usize,
+    max_width: f32,
 ) {
     let text = super::record_text::class_page_description(page, cursor);
     if text.trim().is_empty() {
@@ -6139,7 +6140,7 @@ fn spawn_class_page_description(
         kit.body_face.as_ref().or(kit.subhead_face.as_ref()),
         &text,
         18.0,
-        Some(330.0),
+        Some(max_width),
         INK_BODY,
     );
 }
@@ -6223,7 +6224,7 @@ fn spawn_chargen_inner(
                         });
                     }
                     spawn_title(detail, kit, current, 21.0, INK_DARK);
-                    spawn_class_page_description(detail, kit, draft.page, draft.cursor);
+                    spawn_class_page_description(detail, kit, draft.page, draft.cursor, 310.0);
                     if draft.page != 0 {
                         detail.spawn(body_text(format!("Space to select or remove ({})", selected.len()), 16.0, INK_BODY));
                     }
@@ -6301,17 +6302,17 @@ fn spawn_chargen_inner(
                     });
                 } else {
                     row.spawn(Node {
-                        width: Val::Percent(58.0), min_width: Val::Px(0.0), flex_shrink: 0.0,
-                        flex_direction: FlexDirection::Row, column_gap: Val::Px(8.0), ..default()
+                        width: Val::Percent(53.0), min_width: Val::Px(0.0), flex_shrink: 0.0,
+                        flex_direction: FlexDirection::Row, column_gap: Val::Px(6.0), ..default()
                     }).with_children(|cols| {
                         for (spec, skills) in super::stats::grouped_skills() {
                             cols.spawn(Node { flex_direction: FlexDirection::Column, row_gap: Val::Px(8.0), flex_shrink: 0.0, ..default() })
                                 .with_children(|col| {
-                                    spawn_title(col, kit, spec.name(), 18.0, blue);
+                                    spawn_title(col, kit, spec.name(), 17.0, blue);
                                     for skill in skills {
-                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(5.0), ..default() }).with_children(|entry| {
-                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(16.0), Val::Px(16.0));
-                                            spawn_title(entry, kit, skill.name(), 15.0, INK_DARK);
+                                        col.spawn(Node { align_items: AlignItems::Center, column_gap: Val::Px(4.0), ..default() }).with_children(|entry| {
+                                            img(entry, paths::SHARED_PAPER_SELECTOR, Val::Px(15.0), Val::Px(15.0));
+                                            spawn_title(entry, kit, skill.name(), 14.5, INK_DARK);
                                         });
                                     }
                                 });
@@ -6322,6 +6323,7 @@ fn spawn_chargen_inner(
                 row.spawn(Node {
                     flex_grow: 1.0, flex_basis: Val::Px(0.0), min_width: Val::Px(0.0), flex_direction: FlexDirection::Column,
                     align_items: AlignItems::Center, justify_content: JustifyContent::Center,
+                    padding: UiRect::horizontal(Val::Px(8.0)),
                     row_gap: Val::Px(10.0), ..default()
                 }).with_children(|detail| {
                     if let Some(art_path) = preview_art.as_deref() {
@@ -6332,7 +6334,8 @@ fn spawn_chargen_inner(
                     if let Some(&label) = preview_draft.options().get(preview_draft.cursor) {
                         if page != "class_custom" {
                             spawn_title(detail, kit, label, 21.0, INK_DARK);
-                            spawn_class_page_description(detail, kit, preview_draft.page, preview_draft.cursor);
+                            let desc_wrap = if page == "class_skills" { 240.0 } else { 310.0 };
+                            spawn_class_page_description(detail, kit, preview_draft.page, preview_draft.cursor, desc_wrap);
                         }
                     }
                 });

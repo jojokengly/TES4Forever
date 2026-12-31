@@ -5,6 +5,7 @@ use super::*;
 pub(in crate::oblivion_menu) struct Shell {
     pub(in crate::oblivion_menu) root: Entity,
     pub(in crate::oblivion_menu) overlays: Entity,
+    pub(super) popup: Entity,
     pub(super) body: Option<Entity>,
     pub(super) footer: Option<Entity>,
     pub(super) metrics: Option<RemFooterMetrics>,
@@ -29,9 +30,13 @@ impl Shell {
         let overlays = commands
             .spawn((node(), ChildOf(root), ZIndex(10), Pickable::IGNORE))
             .id();
+        let popup = commands
+            .spawn((node(), ChildOf(root), ZIndex(15), Pickable::IGNORE))
+            .id();
         Self {
             root,
             overlays,
+            popup,
             body: None,
             footer: None,
             metrics: None,

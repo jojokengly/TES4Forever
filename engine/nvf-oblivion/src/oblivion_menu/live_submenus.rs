@@ -635,7 +635,7 @@ pub(crate) fn training_lines(
 ) -> [String; 5] {
     [
         format!("Skill: {skill}"),
-        format!("Current: {current}  Trainer Max: {trainer_max}"),
+        format!("Current: {current}  |  Trainer Max: {trainer_max}"),
         format!("Sessions this level: {used} / {max_per_level}"),
         format!("Cost: {cost}g"),
         format!("Your Gold: {gold}g"),
@@ -4937,7 +4937,7 @@ pub(crate) fn spawn_simple_parchment_card<F>(
 
 /// Portrait variant of [`spawn_simple_parchment_card`] used by the service menus whose 2006
 /// layout is a tall single-column parchment (Skill Training, Spell Purchase).
-pub(crate) const PORTRAIT_SERVICE_CARD_WIDTH_PX: f32 = 460.0;
+pub(crate) const PORTRAIT_SERVICE_CARD_WIDTH_PX: f32 = 492.0;
 pub(crate) const PORTRAIT_SERVICE_CARD_MIN_HEIGHT_PX: f32 = 540.0;
 
 #[allow(clippy::too_many_arguments)]
@@ -5106,17 +5106,18 @@ fn spawn_service_parchment_card<F>(
                     justify_content: JustifyContent::Center,
                     flex_wrap: FlexWrap::Wrap,
                     padding: UiRect::top(Val::Px(4.0)),
-                    column_gap: Val::Px(14.0),
+                    column_gap: Val::Px(12.0),
                     row_gap: Val::Px(8.0),
                     ..default()
                 })
                 .with_children(|bar| {
                     for (label, act) in buttons {
+                        let min_w = if label.len() > 8 { 126.0 } else { 108.0 };
                         bar.spawn((
                             Node {
-                                min_width: Val::Px(116.0),
-                                height: Val::Px(34.0),
-                                padding: UiRect::axes(Val::Px(14.0), Val::Px(4.0)),
+                                min_width: Val::Px(min_w),
+                                height: Val::Px(36.0),
+                                padding: UiRect::axes(Val::Px(16.0), Val::Px(5.0)),
                                 position_type: PositionType::Relative,
                                 align_items: AlignItems::Center,
                                 justify_content: JustifyContent::Center,
@@ -5128,7 +5129,7 @@ fn spawn_service_parchment_card<F>(
                         ))
                         .with_children(|btn| {
                             spawn_bsa_bg_or_load(btn, bsa, paths::BUTTON_SHORT_OFF, Color::WHITE);
-                            btn.spawn(body_text(*label, 14.0, INK_DARK));
+                            btn.spawn(body_text(*label, 13.0, INK_DARK).single_line());
                         });
                     }
                 });
@@ -5272,7 +5273,7 @@ mod lane_b1_ui_tests {
     fn training_text_is_split_into_short_lines() {
         let l = training_lines("Blade", 25, 70, 1, 5, 250, 900);
         assert_eq!(l[0], "Skill: Blade");
-        assert_eq!(l[1], "Current: 25  Trainer Max: 70");
+        assert_eq!(l[1], "Current: 25  |  Trainer Max: 70");
         assert_eq!(l[3], "Cost: 250g");
         assert!(l.iter().all(|s| s.chars().count() < 40), "{l:?}");
     }
