@@ -109,8 +109,11 @@ impl Plugin for OblivionPlayPlugin {
             oblivion_lip_sync::OblivionLipSyncPlugin,
             oblivion_combat::OblivionCombatPlugin,
             oblivion_magic::OblivionMagicPlugin,
-            OblivionFlipAnimPlugin,
         ));
+        // `OblivionCombatRenderPlugin` registers `OblivionFlipAnimPlugin` unconditionally
+        // for both play and non-play TES4 rendering; ensure it is also present for
+        // standalone `OblivionPlayPlugin` setups without triggering Bevy's duplicate panic.
+        ensure_flip_anim_plugin(app);
         app.add_systems(
             Update,
             lighting::sync_oblivion_dialogue_portrait_fill
@@ -251,3 +254,29 @@ mod perf_sweep_tests;
 
 #[cfg(test)]
 mod t137a_ammo_pack_onadd_tests;
+
+/// Adds [`OblivionFlipAnimPlugin`] if not already registered (e.g. by
+/// `OblivionCombatRenderPlugin`, which installs it unconditionally for both play and
+/// non-play TES4 rendering).
+fn ensure_flip_anim_plugin(app: &mut App) {
+    if !app.is_plugin_added::<OblivionFlipAnimPlugin>() {
+        app.add_plugins(OblivionFlipAnimPlugin);
+    }
+}
+
+#[cfg(test)]
+mod flip_anim_registration_tests {
+    use super::*;
+
+    #[test]
+    fn ensure_flip_anim_plugin_registers_once_and_skips_when_already_added() {
+        let mut standalone = App::new();
+        ensure_flip_anim_plugin(&mut standalone);
+        assert!(standalone.is_plugin_added::<OblivionFlipAnimPlugin>());
+
+        let mut with_combat_render = App::new();
+        with_combat_render.add_plugins(OblivionFlipAnimPlugin);
+        ensure_flip_anim_plugin(&mut with_combat_render);
+        assert!(with_combat_render.is_plugin_added::<OblivionFlipAnimPlugin>());
+    }
+}
