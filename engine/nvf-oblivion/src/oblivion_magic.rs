@@ -6547,20 +6547,41 @@ pub(crate) mod tests {
         use fnv_game::oblivion_rpg::{OblivionAttribute, OblivionSkill};
 
         let mut data = OblivionMagicData::default();
-        data.effects.insert(
-            *b"REHE",
+        let rehe_fid = FormId(0x00FE_0100);
+        data.magic_effects_by_sig.insert(*b"REHE", rehe_fid);
+        data.magic_effects.insert(
+            rehe_fid,
             fnv_game::oblivion_magic::OblivionMagicEffectDef {
+                form_id: rehe_fid,
+                edid: "REHE".into(),
                 sig: *b"REHE",
                 name: "Restore Health".into(),
-                school: MagicSchool::Restoration,
-                base_cost: 10.0,
+                description: String::new(),
+                model_path: String::new(),
+                icon_path: String::new(),
                 flags: 0,
-                ..Default::default()
+                base_cost: 10.0,
+                associated_item: FormId(0),
+                school: MagicSchool::Restoration,
+                resist_value: -1,
+                counter_effect_count: 0,
+                counter_effects: Vec::new(),
+                light_id: FormId(0),
+                projectile_speed: 0.0,
+                enchant_effect_id: FormId(0),
+                enchant_shader_id: FormId(0),
+                casting_sound_id: FormId(0),
+                bolt_sound_id: FormId(0),
+                hit_sound_id: FormId(0),
+                area_sound_id: FormId(0),
+                ce_enchant_factor: 1.0,
+                ce_barter_factor: 1.0,
             },
         );
 
         let auto_calc_spell = SpellDef {
             form_id: FormId(0x00FE_0001),
+            edid: "SyntheticMend".into(),
             name: "Synthetic Mend".into(),
             spell_type: SpellType::Spell,
             cost: 999,
@@ -6572,8 +6593,7 @@ pub(crate) mod tests {
                 area: 0,
                 duration: 0,
                 delivery: CastDelivery::OnSelf,
-                actor_value: 0,
-                script_id: None,
+                actor_value: -1,
             }],
         };
 
