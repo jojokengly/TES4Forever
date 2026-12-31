@@ -78,7 +78,6 @@ pub struct TrapRig {
 /// A trap or hanging Oblivion fixture let go into live physics.
 struct Swinging {
     root: Entity,
-    path: String,
     data: Arc<Ragdoll>,
     /// Per body, the node entity it moves (dynamic bodies only).
     nodes: Vec<Option<Entity>>,
@@ -104,8 +103,6 @@ struct Swinging {
     logs: u32,
     /// Peak angular displacement observed so far (degrees) for D04 telemetry.
     peak_angle_deg: f32,
-    /// Accumulated active oscillation duration (seconds) for D04 telemetry.
-    osc_secs: f32,
     /// Its bodies' nodes as last seen, for when it is drawn again.
     last: Vec<Iso>,
 }
@@ -438,7 +435,6 @@ fn let_go(
             t.0,
             Swinging {
                 root,
-                path: rig.path.clone(),
                 data: rag.clone(),
                 nodes,
                 spheres,
@@ -452,7 +448,6 @@ fn let_go(
                 log_in: 0.0,
                 logs: SWING_LOGS,
                 peak_angle_deg: 0.0,
-                osc_secs: 0.0,
                 last: poses,
             },
         );
@@ -610,26 +605,8 @@ fn swing(
                     s.peak_angle_deg = angle_deg;
                 }
                 let max_vel = (wb.linvel[0].powi(2) + wb.linvel[1].powi(2) + wb.linvel[2].powi(2)).sqrt();
-                if angle_deg > 1.0 || max_vel > 2.0 {
-                    s.osc_secs += dt;
-                }
                 let anchor_detached = anchor_drift > 1.0;
-                let tunneled = wb.translation[2] < s.anchor_origin[2] - 2000.0;
                 if bumped_this_rig || (s.is_trap && s.log_in >= 0.99) || (angle_deg > 2.0 && s.log_in >= 0.25) {
-                    nvf_oblivion::oblivion_telemetry::emit(
-                        "physics_prop_impulse",
-                        serde_json::json!({
-                            "prop_edid": s.path,
-                            "ref_id": format!("{id:08X}"),
-                            "is_trap": s.is_trap,
-                            "peak_angular_displacement_deg": s.peak_angle_deg,
-                            "anchor_drift_units": anchor_drift,
-                            "anchor_detached": anchor_detached,
-                            "linear_displacement_units": lin_disp,
-                            "max_velocity": max_vel,
-                            "tunneled_below_floor": tunneled,
-                        }),
-                    );
                     let base_edid = sim
                         .as_deref()
                         .and_then(|sim_ref| {
@@ -648,6 +625,21 @@ fn swing(
                             })
                         })
                         .unwrap_or_default();
+                    nvf_oblivion::oblivion_telemetry::emit(
+                        "physics_prop_impulse",
+                        serde_json::json!({
+                            "prop_edid": base_edid,
+                            "base_edid": base_edid,
+                            "ref_id": format!("{id:08X}"),
+                            "is_swing_rig": true,
+                            "is_trap": s.is_trap,
+                            "peak_angular_displacement_deg": s.peak_angle_deg,
+                            "anchor_drift_units": anchor_drift,
+                            "anchor_detached": anchor_detached,
+                            "linear_displacement_units": lin_disp,
+                            "max_velocity": max_vel,
+                        }),
+                    );
                     nvf_oblivion::oblivion_telemetry::emit_physics_prop_sample(
                         id,
                         &base_edid,

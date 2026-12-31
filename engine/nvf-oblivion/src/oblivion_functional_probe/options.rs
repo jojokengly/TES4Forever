@@ -162,14 +162,12 @@ pub(super) struct Trial {
     bindings_ini_path: Option<std::path::PathBuf>,
     bindings_orig_ini: OrigIni,
     bindings_target: Option<u32>,
+    bindings_target_wait: u8,
     bindings_activate_cursor:
         Option<bevy::ecs::message::MessageCursor<nvf_play::activate::OblivionActivateEvent>>,
     bindings_container_cursor:
         Option<bevy::ecs::message::MessageCursor<nvf_play::OpenContainer>>,
     bindings_before_grab_tap: bool,
-    bindings_before_menu: bool,
-    bindings_before_dialogue: bool,
-    bindings_before_book: bool,
 }
 pub(super) fn open(world: &mut World) {
     world.insert_resource(nvf_play::pause::Paused(true));
@@ -364,40 +362,20 @@ impl Trial {
                     },
                 };
 
-                // Aim at a real world interactable when in gameplay so the production
-                // `PlaySet::Activation` consumer has a live target on the next frame.
+                // Aim at a real world interactable when in gameplay; Phase 1 waits for the
+                // production targeting system (`PlaySet::Activation`) to resolve `Target`
+                // before snapshotting cursors and injecting the rebound key.
                 if !world
                     .get_resource::<nvf_play::pause::Paused>()
                     .is_some_and(|p| p.0)
                 {
                     receipts::aim_nearest_activatable(world, 0);
                 }
-                self.bindings_target = world
-                    .get_resource::<nvf_play::activate::Target>()
-                    .and_then(|t| t.0.as_ref())
-                    .map(|t| t.form_id);
-                // Snapshot message cursors & UI/grab baselines AFTER aiming and BEFORE injecting
-                // the rebound key so stale or pre-existing events are never credited.
-                self.bindings_activate_cursor = world
-                    .get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>()
-                    .map(Messages::get_cursor_current);
-                self.bindings_container_cursor = world
-                    .get_resource::<Messages<nvf_play::OpenContainer>>()
-                    .map(Messages::get_cursor_current);
-                self.bindings_before_grab_tap = world
-                    .get_resource::<nvf_play::grab::GrabState>()
-                    .is_some_and(|g| g.tap.is_some());
-                self.bindings_before_menu = world
-                    .get_resource::<nvf_play::menu::ActiveMenu>()
-                    .is_some_and(|m| m.0.is_some());
-                self.bindings_before_dialogue = world
-                    .get_resource::<nvf_play::script::ScriptState>()
-                    .and_then(|s| s.rt.as_ref())
-                    .is_some_and(|rt| rt.game.dialogue.is_some());
-                self.bindings_before_book = world
-                    .get_resource::<nvf_play::script::ScriptState>()
-                    .and_then(|s| s.rt.as_ref())
-                    .is_some_and(|rt| rt.game.open_book.is_some());
+                self.bindings_target = None;
+                self.bindings_target_wait = 0;
+                self.bindings_activate_cursor = None;
+                self.bindings_container_cursor = None;
+                self.bindings_before_grab_tap = false;
 
                 let before_key = world.resource::<Bindings>().get(Control::Activate).key;
                 let alt_key = if before_key == Some(KeyCode::KeyG) {
@@ -412,54 +390,69 @@ impl Trial {
                 false
             }
             1 => {
-                // Observe ONLY NEW production `Control::Activate` consumer outputs produced after
-                // Phase 0's cursor snapshot (matching `bindings_target` when one was aimed).
-                let target = self.bindings_target;
-                let activate_fired = self
-                    .bindings_activate_cursor
-                    .as_mut()
-                    .zip(world.get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>())
-                    .is_some_and(|(cur, msgs)| {
-                        cur.read(msgs)
-                            .any(|ev| target.is_none_or(|t| ev.reference == t))
-                    });
-                let container_fired = self
-                    .bindings_container_cursor
-                    .as_mut()
-                    .zip(world.get_resource::<Messages<nvf_play::OpenContainer>>())
-                    .is_some_and(|(cur, msgs)| {
-                        cur.read(msgs)
-                            .any(|ev| target.is_none_or(|t| ev.container == t))
-                    });
-                let grab_tapped = !self.bindings_before_grab_tap
-                    && world
+                // Wait for the production targeting system to resolve an aimed reference
+                // before snapshotting event cursors and allowing `bindings_keys` to fire.
+                let resolved = world
+                    .get_resource::<nvf_play::activate::Target>()
+                    .and_then(|t| t.0.as_ref())
+                    .map(|t| t.form_id);
+                if let Some(target_ref) = resolved {
+                    self.bindings_target = Some(target_ref);
+                    self.bindings_activate_cursor = world
+                        .get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>()
+                        .map(Messages::get_cursor_current);
+                    self.bindings_container_cursor = world
+                        .get_resource::<Messages<nvf_play::OpenContainer>>()
+                        .map(Messages::get_cursor_current);
+                    self.bindings_before_grab_tap = world
                         .get_resource::<nvf_play::grab::GrabState>()
-                        .and_then(|g| g.tap.as_ref())
-                        .is_some_and(|tap| {
-                            target.is_none_or(|t| tap.target.as_ref().is_some_and(|x| x.form_id == t))
-                        });
-                let menu_opened = !self.bindings_before_menu
-                    && world
-                        .get_resource::<nvf_play::menu::ActiveMenu>()
-                        .is_some_and(|m| m.0.is_some());
-                let dialogue_opened = !self.bindings_before_dialogue
-                    && world
-                        .get_resource::<nvf_play::script::ScriptState>()
-                        .and_then(|s| s.rt.as_ref())
-                        .is_some_and(|rt| rt.game.dialogue.is_some());
-                let book_opened = !self.bindings_before_book
-                    && world
-                        .get_resource::<nvf_play::script::ScriptState>()
-                        .and_then(|s| s.rt.as_ref())
-                        .is_some_and(|rt| rt.game.open_book.is_some());
-                let activated = activate_fired
-                    || container_fired
-                    || grab_tapped
-                    || menu_opened
-                    || dialogue_opened
-                    || book_opened;
+                        .is_some_and(|g| g.tap.is_some());
+                    self.phase = 2;
+                    false
+                } else if self.bindings_target_wait < 20 {
+                    self.bindings_target_wait = self.bindings_target_wait.saturating_add(1);
+                    if !world
+                        .get_resource::<nvf_play::pause::Paused>()
+                        .is_some_and(|p| p.0)
+                    {
+                        receipts::aim_nearest_activatable(world, u16::from(self.bindings_target_wait));
+                    }
+                    false
+                } else {
+                    // Missing target must fail closed (`activated = false`) without injecting input.
+                    out.insert("activated".into(), json!(false));
+                    self.bindings_target = None;
+                    self.phase = 3;
+                    false
+                }
+            }
+            2 => {
+                // Require a resolved target AND a NEW reference-specific production consumer
+                // outcome produced after Phase 1's cursor snapshot (no untargeted UI fallback).
+                let activated = if let Some(target) = self.bindings_target {
+                    let activate_fired = self
+                        .bindings_activate_cursor
+                        .as_mut()
+                        .zip(world.get_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>())
+                        .is_some_and(|(cur, msgs)| cur.read(msgs).any(|ev| ev.reference == target));
+                    let container_fired = self
+                        .bindings_container_cursor
+                        .as_mut()
+                        .zip(world.get_resource::<Messages<nvf_play::OpenContainer>>())
+                        .is_some_and(|(cur, msgs)| cur.read(msgs).any(|ev| ev.container == target));
+                    let grab_tapped = !self.bindings_before_grab_tap
+                        && world
+                            .get_resource::<nvf_play::grab::GrabState>()
+                            .and_then(|g| g.tap.as_ref())
+                            .is_some_and(|tap| {
+                                tap.target.as_ref().is_some_and(|x| x.form_id == target)
+                            });
+                    activate_fired || container_fired || grab_tapped
+                } else {
+                    false
+                };
                 out.insert("activated".into(), json!(activated));
-                self.phase = 2;
+                self.phase = 3;
                 false
             }
             _ => {
@@ -505,7 +498,7 @@ impl Trial {
 }
 
 /// Injects the newly rebound `Control::Activate` key into the live world `ButtonInput<KeyCode>`
-/// during phase 1 of the `bindings` step so the real input resource is exercised.
+/// during phase 2 of the `bindings` step (only after `Target` has resolved).
 pub(super) fn bindings_keys(
     r: Option<Res<ProbeRunner>>,
     bindings: Option<Res<nvf_play::bindings::Bindings>>,
@@ -523,7 +516,11 @@ pub(super) fn bindings_keys(
         .steps
         .get(r.cursor)
         .is_some_and(|s| s.id == "bindings");
-    if !is_bindings || r.stage != StepStage::Drive || r.option.phase != 1 {
+    if !is_bindings
+        || r.stage != StepStage::Drive
+        || r.option.phase != 2
+        || r.option.bindings_target.is_none()
+    {
         return;
     }
     if let Some(code) = bindings
@@ -658,9 +655,8 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     assert_eq!(fields.get("confirmation"), Some(&json!(false)));
     assert_eq!(fields.get("restored"), Some(&json!(true)));
 
-    // bindings negative control: stale pre-existing OblivionActivateEvent + pressing the
-    // rebound key on ButtonInput WITHOUT any new production Activate consumer outcome must
-    // yield activated=false, and restore BOTH custom Jump=KeyB in memory and original INI on disk.
+    // bindings negative control 1: missing Target must fail closed (activated=false) even if
+    // an OblivionActivateEvent is written.
     let ini_dir = std::env::temp_dir().join(format!("tes4_bindings_test_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&ini_dir);
     std::fs::create_dir_all(&ini_dir).unwrap();
@@ -669,30 +665,84 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
     std::fs::write(&ini_path, orig_ini).unwrap();
     world.insert_resource(nvf_play::settings::SettingsFile(Some(ini_path.clone())));
     world.init_resource::<Messages<nvf_play::activate::OblivionActivateEvent>>();
+    world.insert_resource(nvf_play::activate::Target(None));
     let _ = world
         .resource_mut::<nvf_play::bindings::Bindings>()
         .rebind(nvf_play::bindings::Control::Jump, nvf_play::bindings::Input::Key(KeyCode::KeyB));
-    // Write a stale event BEFORE Phase 0 — Phase 1 must NOT credit it!
+    let mut b_no_target = Trial::default();
+    let mut b_no_target_fields = Map::new();
+    for tick in 1..=30 {
+        if tick == 5 {
+            world
+                .resource_mut::<Messages<nvf_play::activate::OblivionActivateEvent>>()
+                .write(nvf_play::activate::OblivionActivateEvent {
+                    reference: 0x00FE_0201,
+                    base: 0x00FE_0202,
+                    kind: nvf_play::activate::OblivionActivateKind::Bed,
+                    name: "Untargeted Bed".into(),
+                });
+        }
+        if b_no_target.drive(&mut world, "bindings", tick, &mut b_no_target_fields) {
+            break;
+        }
+    }
+    assert_eq!(b_no_target_fields.get("rebound"), Some(&json!(true)));
+    assert_eq!(b_no_target_fields.get("activated"), Some(&json!(false)));
+    assert_eq!(b_no_target_fields.get("defaults"), Some(&json!(true)));
+
+    // bindings negative control 2: resolved Target + stale pre-existing event for that target +
+    // new wrong-ref event + unrelated newly opened ActiveMenu must all yield activated=false,
+    // while preserving custom Jump=KeyB in memory and byte-for-byte original INI on disk.
+    let target_id = 0x00FE_0201u32;
+    world.insert_resource(nvf_play::activate::Target(Some(nvf_play::activate::Targeted {
+        form_id: target_id,
+        name: "Synthetic Bed".into(),
+        action: nvf_play::activate::Action::Open,
+        distance: 64.0,
+        source: nvf_play::activate::pick::Source::Collision,
+        crime: false,
+        empty: false,
+        through: None,
+    })));
     world
         .resource_mut::<Messages<nvf_play::activate::OblivionActivateEvent>>()
         .write(nvf_play::activate::OblivionActivateEvent {
-            reference: 0x00FE_0199,
-            base: 0x00FE_019A,
+            reference: target_id,
+            base: 0x00FE_0202,
             kind: nvf_play::activate::OblivionActivateKind::Bed,
             name: "Stale Bed".into(),
         });
 
     let mut b_neg = Trial::default();
     let mut b_neg_fields = Map::new();
+    // Phase 0: snapshot + rebind.
     assert!(!b_neg.drive(&mut world, "bindings", 1, &mut b_neg_fields));
+    // Phase 1: resolves Target and snapshots cursors past the stale event.
+    assert!(!b_neg.drive(&mut world, "bindings", 2, &mut b_neg_fields));
+    // Inject a NEW wrong-ref event AND unrelated newly opened ActiveMenu before Phase 2.
     let rebound_key = world
         .resource::<nvf_play::bindings::Bindings>()
         .get(nvf_play::bindings::Control::Activate)
         .key
         .expect("rebound key");
     world.resource_mut::<ButtonInput<KeyCode>>().press(rebound_key);
-    assert!(!b_neg.drive(&mut world, "bindings", 2, &mut b_neg_fields));
-    assert!(b_neg.drive(&mut world, "bindings", 3, &mut b_neg_fields));
+    world
+        .resource_mut::<Messages<nvf_play::activate::OblivionActivateEvent>>()
+        .write(nvf_play::activate::OblivionActivateEvent {
+            reference: target_id + 1,
+            base: 0x00FE_0202,
+            kind: nvf_play::activate::OblivionActivateKind::Bed,
+            name: "Wrong Ref Bed".into(),
+        });
+    world.init_resource::<Messages<nvf_play::OpenContainer>>();
+    world
+        .resource_mut::<Messages<nvf_play::OpenContainer>>()
+        .write(nvf_play::OpenContainer { container: target_id + 2 });
+    world.insert_resource(nvf_play::pause::Paused(true));
+    // Phase 2: must reject both stale and wrong-ref / unrelated UI outcomes.
+    assert!(!b_neg.drive(&mut world, "bindings", 3, &mut b_neg_fields));
+    // Phase 3: restore defaults + original bindings & INI.
+    assert!(b_neg.drive(&mut world, "bindings", 4, &mut b_neg_fields));
     assert_eq!(b_neg_fields.get("rebound"), Some(&json!(true)));
     assert_eq!(b_neg_fields.get("activated"), Some(&json!(false)));
     assert_eq!(b_neg_fields.get("defaults"), Some(&json!(true)));
@@ -718,23 +768,29 @@ fn title_new_and_display_confirm_and_bindings_report_live_state() {
         "pre-existing on-disk INI must be restored byte-for-byte"
     );
 
-    // bindings positive control: new OblivionActivateEvent after Phase 0 with fresh temp INI
-    // verifies activated=true, defaults=true (parsed via ini_get), and cleans up created file.
+    // bindings positive control: resolved Target in Phase 1 + NEW matching OblivionActivateEvent
+    // in Phase 2 with fresh temp INI verifies activated=true, defaults=true, and cleanup.
     let fresh_ini = ini_dir.join("NVForever_fresh.ini");
     world.insert_resource(nvf_play::settings::SettingsFile(Some(fresh_ini.clone())));
     let mut b_pos = Trial::default();
     let mut b_pos_fields = Map::new();
+    // Phase 0: rebind.
     assert!(!b_pos.drive(&mut world, "bindings", 1, &mut b_pos_fields));
+    // Phase 1: Target resolves + cursor snapshot.
+    assert!(!b_pos.drive(&mut world, "bindings", 2, &mut b_pos_fields));
+    // Matching target activation event produced after Phase 1 cursor.
     world
         .resource_mut::<Messages<nvf_play::activate::OblivionActivateEvent>>()
         .write(nvf_play::activate::OblivionActivateEvent {
-            reference: 0x00FE_0201,
+            reference: target_id,
             base: 0x00FE_0202,
             kind: nvf_play::activate::OblivionActivateKind::Bed,
             name: "Synthetic Bed".into(),
         });
-    assert!(!b_pos.drive(&mut world, "bindings", 2, &mut b_pos_fields));
-    assert!(b_pos.drive(&mut world, "bindings", 3, &mut b_pos_fields));
+    // Phase 2: observes matching new event.
+    assert!(!b_pos.drive(&mut world, "bindings", 3, &mut b_pos_fields));
+    // Phase 3: restores defaults + cleans up created fresh INI.
+    assert!(b_pos.drive(&mut world, "bindings", 4, &mut b_pos_fields));
     assert_eq!(b_pos_fields.get("rebound"), Some(&json!(true)));
     assert_eq!(b_pos_fields.get("activated"), Some(&json!(true)));
     assert_eq!(b_pos_fields.get("defaults"), Some(&json!(true)));
