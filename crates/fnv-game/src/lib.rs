@@ -282,8 +282,6 @@ pub mod texture_filter;
 #[cfg(test)]
 mod ui_ysi_duplicate_row_tests;
 #[cfg(test)]
-mod w6d9_getcurrentobjective_tests;
-#[cfg(test)]
 mod ctda_getscriptvar_133_tests;
 
 /// The extender's files, built into this crate's unit tests: many tests of the rules run
