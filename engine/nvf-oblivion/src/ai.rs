@@ -246,6 +246,12 @@ pub struct OblivionNpcAiState {
     pub cross_cell_door_ref: Option<FormId>,
     /// True when the actor's active `PACK` record sets `ALLOW_FALLS` (`PKDT 1 << 19`).
     pub allow_falls: bool,
+    /// Full `PKDT` flags bitfield synced from the actor's active `PACK` record.
+    pub package_flags: u32,
+    /// Elapsed seconds without line of sight while actively pursuing the player.
+    pub lost_sight_timer: f32,
+    /// Last player position observed with clear line of sight during active pursuit.
+    pub last_known_player_pos: Option<[f32; 3]>,
     /// Transient active verified one-way drop-down segment `(takeoff, landing)` being traversed.
     pub active_drop: Option<([f32; 3], [f32; 3])>,
     /// Transient planned verified one-way drop-down segments along `path_waypoints`.
@@ -402,6 +408,9 @@ impl Default for OblivionNpcAiState {
             cross_cell_dest: None,
             cross_cell_door_ref: None,
             allow_falls: false,
+            package_flags: 0,
+            lost_sight_timer: 0.0,
+            last_known_player_pos: None,
             active_drop: None,
             planned_drops: Vec::new(),
             same_cell_door_cooldown: 0.0,
@@ -967,6 +976,20 @@ pub struct OblivionAiSystemState {
     /// Actors authoritatively in `State::Combat` against `PLAYER_REF` in `Game::awareness`
     /// on the current tick (rebuilt every frame in `sync_actor_packages`, never sticky).
     pub awareness_player_combat: BTreeSet<FormId>,
+    /// When `true` (set by `sync_actor_packages` during live play), unprovoked hostile
+    /// acquisition requires `detection_player_detected` (from `Game::detection`, which
+    /// evaluates FOV, light, Sneak, sound, and LOS) rather than an omnidirectional sphere.
+    pub use_game_detection: bool,
+    /// Actors whose latest `Game::detection` measurement against `PLAYER_REF` is
+    /// `Band::Detected` (rebuilt every tick in `sync_actor_packages`).
+    pub detection_player_detected: BTreeSet<FormId>,
+    /// Lost-sight decay duration in seconds (synced from GMST `fCombatDetectionLostTime`).
+    pub combat_detection_lost_secs: f32,
+    /// Fair-share round-robin cursor for exterior `RuntimeNavMesh` portal & route budgeting.
+    pub runtime_nav_rr_cursor: usize,
+    /// Fallback frame counter for single-scope navmesh bake budgeting when Bevy `FrameCount`
+    /// is not present (e.g. headless tests).
+    pub nav_budget_frame_seq: u64,
     /// Actors whose live `Game::awareness.engage` specifies a ranged engagement band
     /// (`>= MELEE_PURSUIT_STOP_MAX`), uniformly across creatures and humanoids and across
     /// both NPC and player targets (rebuilt every tick in `sync_actor_packages`).
@@ -2516,6 +2539,31 @@ impl<'a, 'data> ActorDoorFrame<'a, 'data> {
     ) {
         if !self.game.is_oblivion() {
             return;
+        }
+        // Cached-portal early-return: when the NPC already holds a valid, unlocked
+        // cross-cell door matching its current destination and has an active path (or is
+        // already at the door), skip redundant per-frame portal scans and corridor sweeps.
+        if let Some(old) = npc.cross_cell_door_ref {
+            let still_cross_cell = npc.guided_by.is_some()
+                || npc.package_target_cell.is_some_and(|t| t != npc.cell_id);
+            if still_cross_cell
+                && !npc.refused_doors.contains(&old)
+                && !reverse_for_same_goal(npc, old)
+                && !self.game.cant_open_doors(npc.form_id)
+                && !self.game.refused_doors(npc.form_id).contains(&old.0)
+            {
+                if let Some(&edge) = portals.iter().find(|p| {
+                    p.door_ref == old
+                        && Some(p.from_pos) == npc.cross_cell_door_pos
+                        && Some((p.dest_cell, p.to_pos)) == npc.cross_cell_dest
+                }) {
+                    if !npc.path_waypoints.is_empty()
+                        || Vec3::from(npc.pos).distance(edge.from_pos.into()) <= 72.0
+                    {
+                        return;
+                    }
+                }
+            }
         }
         let game = self.game;
         let phys = &mut *self.phys;
@@ -7631,17 +7679,13 @@ pub fn step_scripted_ai_with_world_nav<'a>(
                         }
                     }
                 }
-                if npc.provoked
-                    || npc.combat_target_player
-                    || state.awareness_player_combat.contains(&id)
-                    || state.tactical_flights.contains(&id)
+                if state.tactical_flights.contains(&id)
                     || state.calm_to_player_active.contains(&id)
-                    || (in_exterior && npc.cell_id == state.player_cell_id)
                 {
                     continue;
                 }
-                // `cross_cell_los_blocked` only gates unprovoked `Hostile` acquisition;
-                // skip Rapier raycasts completely for Neutral/Fleeing actors.
+                // `cross_cell_los_blocked` gates unprovoked `Hostile` acquisition and
+                // drives lost-sight decay while engaged; skip raycasts for Neutral/Fleeing actors.
                 let resisting = npc.is_guard && state.resisting_guards.contains(&id);
                 if combat_disposition(
                     npc,
@@ -7650,12 +7694,21 @@ pub fn step_scripted_ai_with_world_nav<'a>(
                     state.player_bounty,
                     CombatDispositionFlags {
                         resisting,
+                        awareness_combat: state.awareness_player_combat.contains(&id),
                         ..Default::default()
                     },
                 ) != OblivionCombatDisposition::Hostile
                 {
                     continue;
                 }
+                let max_los_dist = if npc.provoked
+                    || npc.combat_target_player
+                    || state.awareness_player_combat.contains(&id)
+                {
+                    HOSTILE_PROVOKED_RANGE
+                } else {
+                    HOSTILE_DETECT_RANGE
+                };
                 let npc_eye_z = (npc_height * 0.85).clamp(24.0, 112.0);
                 let npc_eye = [npc.pos[0], npc.pos[1], npc.pos[2] + npc_eye_z];
                 let delta = [
@@ -7664,7 +7717,7 @@ pub fn step_scripted_ai_with_world_nav<'a>(
                     player_eye[2] - npc_eye[2],
                 ];
                 let dist = (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]).sqrt();
-                if !dist.is_finite() || dist <= 8.0 || dist > HOSTILE_DETECT_RANGE {
+                if !dist.is_finite() || dist <= 8.0 || dist > max_los_dist {
                     continue;
                 }
                 let unit = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
@@ -7743,21 +7796,42 @@ pub fn step_scripted_ai_with_world_nav<'a>(
                 .is_some_and(|npc| !npc.is_dead && Vec3::from(npc.pos).distance(r.origin.into()) <= 1.)
     });
     let mut fleet = std::mem::take(&mut state.exterior);
+    let runtime_ext_budgeted = mode == crate::nav::OblivionNavMode::RuntimeNavMesh
+        && matches!(active_space, fnv_nav::Space::World(_));
+    let runtime_plan_budget_start = std::time::Instant::now();
+    let mut runtime_plans_this_frame: usize = 0;
+    const RUNTIME_EXT_MAX_PLANS_PER_FRAME: usize = 2;
+    const RUNTIME_EXT_PLAN_BUDGET_MS: f32 = 2.0;
     step_scripted_ai_with_planner(
         state,
         dt,
         &controls,
         true,
-        // Hybrid exterior planning already considered a verified direct
-        // approach. Do not recreate a rejected chord on package assignment.
-        has_loaded_interior_phys || (mode == crate::nav::OblivionNavMode::Hybrid
-            && matches!(active_space, fnv_nav::Space::World(_))),
+        // Hybrid and RuntimeNavMesh exterior planning already consider verified
+        // routes; enable `failed_replan_cooldown` so unreachable/deferred actors
+        // never hammer A* every frame.
+        has_loaded_interior_phys
+            || (matches!(
+                mode,
+                crate::nav::OblivionNavMode::Hybrid | crate::nav::OblivionNavMode::RuntimeNavMesh
+            ) && matches!(active_space, fnv_nav::Space::World(_))),
         &cross_cell_los_blocked,
         &strike_los_blocked,
         default_portal_dz,
         &actor_portal_dz,
         &stands,
         |grids, actor_id, cell_id, from, to, blocked_edges, allow_falls| {
+            if runtime_ext_budgeted
+                && (runtime_plans_this_frame >= RUNTIME_EXT_MAX_PLANS_PER_FRAME
+                    || (runtime_plans_this_frame > 0
+                        && runtime_plan_budget_start.elapsed().as_secs_f32() * 1000.0
+                            >= RUNTIME_EXT_PLAN_BUDGET_MS))
+            {
+                return (None, "runtime_navmesh", to, true);
+            }
+            if runtime_ext_budgeted {
+                runtime_plans_this_frame += 1;
+            }
             let grid = grids.get(&cell_id);
             let (space, in_loaded_space) = match active_space {
                 fnv_nav::Space::Interior(c) if c == cell_id => (active_space, true),
@@ -8651,9 +8725,14 @@ fn record_replan_outcome(
     key: (u32, [i32; 3]),
     bake_deferred: bool,
 ) {
-    if found_route || bake_deferred {
+    if found_route {
         npc.failed_replan_cooldown = 0.0;
         npc.failed_replan_key = None;
+    } else if bake_deferred {
+        // Short backoff on budget/bake deferral so deferred actors do not hammer
+        // route planning on every consecutive frame.
+        npc.failed_replan_cooldown = 0.2;
+        npc.failed_replan_key = Some(key);
     } else if require_planned_route {
         npc.failed_replan_cooldown = 0.5;
         npc.failed_replan_key = Some(key);
@@ -9135,27 +9214,93 @@ fn step_scripted_ai_with_planner(
             continue;
         }
 
+        // Evaluate Ambush and PKDT package hold flags BEFORE hostile pursuit so
+        // ambushers, defensive guards, and CONTINUE_DURING_COMBAT / MUST_REACH_LOCATION
+        // actors honor their authored packages instead of rushing out unconditionally.
+        let los_blocked = cross_cell_los_blocked.contains(&id);
+        let pkdt_flags = npc.package_flags;
+        let continue_during_combat =
+            pkdt_flags & fnv_game::package::flags::CONTINUE_DURING_COMBAT != 0;
+        let must_reach_location =
+            pkdt_flags & fnv_game::package::flags::MUST_REACH_LOCATION != 0
+                && npc.package_target_pos.is_some()
+                && !npc
+                    .reported_goal_met_pkg
+                    .is_some_and(|p| Some(p) == npc.authoritative_package_id);
+        let defensive_combat = pkdt_flags & fnv_game::package::flags::DEFENSIVE_COMBAT != 0;
+        let no_combat_alert = pkdt_flags & fnv_game::package::flags::NO_COMBAT_ALERT != 0;
+        let is_ambush = npc.current_package == Some(OblivionPackageType::Ambush);
+        let ambush_triggered = same_cell_as_player
+            && !los_blocked
+            && p_dist_sq.is_finite()
+            && p_dist_sq <= 320.0 * 320.0;
+        let hold_for_package = (is_ambush
+            && !npc.provoked
+            && !in_awareness_player_combat
+            && !ambush_triggered)
+            || (defensive_combat && !npc.provoked && !in_awareness_player_combat)
+            || (no_combat_alert && !npc.provoked && !in_awareness_player_combat)
+            || continue_during_combat
+            || (must_reach_location && !npc.provoked);
+
         // Hostile combat detection, dynamic pursuit, and melee swing emission.
-        if disp == OblivionCombatDisposition::Hostile
+        if !hold_for_package
+            && disp == OblivionCombatDisposition::Hostile
             && !calm_to_player
             && !npc.authoritative_package_id.is_some_and(|pkg| state.mandatory_interactions.contains(&(id, pkg)))
             && same_cell_as_player
-            && !(cross_cell_los_blocked.contains(&id)
-                && !npc.provoked
-                && !npc.combat_target_player
-                && !in_awareness_player_combat)
             && npc.unconscious_timer <= 0.0
             && p_dist_sq.is_finite()
         {
-            let detect_range = if npc.provoked || npc.combat_target_player || in_awareness_player_combat {
+            let already_engaged = npc.provoked || npc.combat_target_player || in_awareness_player_combat;
+            let detect_range = if already_engaged {
                 HOSTILE_PROVOKED_RANGE
             } else if state.player_sneaking {
                 HOSTILE_SNEAK_DETECT_RANGE
             } else {
                 HOSTILE_DETECT_RANGE
             };
-            if p_dist_sq <= detect_range * detect_range {
+            let acquired_or_engaged = if already_engaged {
+                p_dist_sq <= detect_range * detect_range
+            } else if los_blocked {
+                false
+            } else if state.use_game_detection {
+                state.detection_player_detected.contains(&id)
+                    && p_dist_sq <= HOSTILE_PROVOKED_RANGE * HOSTILE_PROVOKED_RANGE
+            } else {
+                p_dist_sq <= detect_range * detect_range
+            };
+            let lost_limit = if state.combat_detection_lost_secs > 0.0 {
+                state.combat_detection_lost_secs
+            } else {
+                15.0
+            };
+            let mut lost_sight_expired = false;
+            if acquired_or_engaged {
+                let sees_player = !los_blocked
+                    && (!state.use_game_detection
+                        || state.detection_player_detected.contains(&id)
+                        || npc.provoked
+                        || in_awareness_player_combat);
+                if sees_player {
+                    npc.lost_sight_timer = 0.0;
+                    npc.last_known_player_pos = Some(state.player_pos);
+                } else if los_blocked && (npc.combat_target_player || !in_awareness_player_combat) {
+                    if dt.is_finite() && dt > 0.0 {
+                        npc.lost_sight_timer += dt;
+                    }
+                    if npc.lost_sight_timer >= lost_limit {
+                        lost_sight_expired = true;
+                    }
+                }
+            }
+            if acquired_or_engaged && !lost_sight_expired {
                 npc.combat_target_player = true;
+                let chase_target_pos = if los_blocked {
+                    npc.last_known_player_pos.unwrap_or(state.player_pos)
+                } else {
+                    state.player_pos
+                };
                 // ActorFire / npc_combat owns ranged projectile release. Never independently
                 // wind up a melee strike or trigger vertical drops for ranged combatants.
                 let shot = state.loaded_bows.get(&id);
@@ -9263,12 +9408,12 @@ fn step_scripted_ai_with_planner(
                                 id,
                                 npc.cell_id,
                                 npc.pos,
-                                state.player_pos,
+                                chase_target_pos,
                                 &npc.blocked_edges,
                                 npc.allow_falls && !is_ranged_actor,
                             )
                         } else {
-                            (None, npc.last_route_source, state.player_pos, false)
+                            (None, npc.last_route_source, chase_target_pos, false)
                         };
                         apply_planned_portal_route(
                             npc,
@@ -9298,9 +9443,12 @@ fn step_scripted_ai_with_planner(
         }
         if npc.combat_target_player || npc.combat_route_active {
             npc.combat_target_player = false;
+            npc.lost_sight_timer = 0.0;
+            npc.last_known_player_pos = None;
             clear_melee_windup(npc);
             clear_grounded_combat_route(npc);
         } else {
+            npc.lost_sight_timer = 0.0;
             clear_melee_windup(npc);
         }
 
@@ -9714,24 +9862,34 @@ fn step_scripted_ai_with_planner(
                         }
                     }
                 } else if let Some(grid) = state.pathgrids.get(&npc.cell_id) {
-                    let seed = state
-                        .wander_tick_counter
-                        .wrapping_mul(0x9E37_79B9_7F4A_7C15)
-                        ^ u64::from(id.0);
-                    if let Some(dest) = pick_pgrd_wander_destination(grid, npc.pos, seed, &npc.wander) {
-                        let (planned, src, walk_to, _) = plan_route(
-                            &state.pathgrids,
-                            id,
-                            npc.cell_id,
-                            npc.pos,
-                            dest,
-                            &npc.blocked_edges,
-                            false,
-                        );
-                        if planned.is_some() {
-                            apply_planned_portal_route(npc, planned, src, walk_to, false, 8.0, true);
-                        } else {
-                            npc.last_route_source = src;
+                    if npc.failed_replan_cooldown <= 0.0 {
+                        let seed = state
+                            .wander_tick_counter
+                            .wrapping_mul(0x9E37_79B9_7F4A_7C15)
+                            ^ u64::from(id.0);
+                        if let Some(dest) = pick_pgrd_wander_destination(grid, npc.pos, seed, &npc.wander) {
+                            let key = failed_replan_key(npc.cell_id, dest);
+                            let (planned, src, walk_to, bake_deferred) = plan_route(
+                                &state.pathgrids,
+                                id,
+                                npc.cell_id,
+                                npc.pos,
+                                dest,
+                                &npc.blocked_edges,
+                                false,
+                            );
+                            record_replan_outcome(
+                                npc,
+                                planned.is_some(),
+                                require_planned_route,
+                                key,
+                                bake_deferred,
+                            );
+                            if planned.is_some() {
+                                apply_planned_portal_route(npc, planned, src, walk_to, false, 8.0, true);
+                            } else {
+                                npc.last_route_source = src;
+                            }
                         }
                     }
                 }
@@ -11176,6 +11334,10 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
     // and loaded bows while leaving swing timing and damage in npc_combat.
     let previous = std::mem::take(&mut state.melee_pursuit);
     let previous_player = std::mem::take(&mut state.awareness_player_combat);
+    state.use_game_detection = true;
+    state.combat_detection_lost_secs =
+        (fnv_game::awareness::Timers::read(game).lost as f32).clamp(1.0, 120.0);
+    state.detection_player_detected.clear();
     state.ranged_combatants.clear();
     state.tactical_flights.clear();
     state.calm_to_player_active.clear();
@@ -11184,6 +11346,13 @@ pub fn sync_actor_packages(game: &mut fnv_game::Game<'_>, state: &mut OblivionAi
         .any(|other| game.combat_target_of(other.form_id).is_some());
     for &n in &active {
         let id = n.form_id;
+        if game
+            .detection
+            .get(id, player)
+            .is_some_and(|d| d.band == fnv_game::detection::Band::Detected)
+        {
+            state.detection_player_detected.insert(id);
+        }
         if game.awareness.calm_to_player.contains(&id) {
             state.calm_to_player_active.insert(id);
         }
@@ -16977,3 +17146,166 @@ mod t158a_tests;
 
 #[cfg(test)]
 mod social_tests;
+
+#[cfg(test)]
+mod w2_lane_b_tests {
+    use super::*;
+
+    #[test]
+    fn w2_bug4_game_detection_gates_acquisition_and_lost_sight_decays() {
+        let mut state = OblivionAiSystemState::default();
+        state.player_cell_id = 0x100;
+        state.player_pos = [0.0, 0.0, 0.0];
+        state.use_game_detection = true;
+        state.combat_detection_lost_secs = 2.0;
+
+        let foe = FormId(0x5001);
+        let mut npc = OblivionNpcAiState::new(foe, 0x100, [250.0, 0.0, 0.0]);
+        npc.aggression = 100;
+        npc.confidence = 100;
+        npc.is_creature = true;
+        state.npcs.insert(foe, npc);
+
+        let no_controls = |_id: FormId| (false, false);
+        let empty_set = BTreeSet::new();
+        let empty_dz = std::collections::HashMap::new();
+        let empty_stands = BTreeMap::new();
+        let mut dummy_plan = |_g: &TrackedPathGrids, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            (None, "classic_pgrd", to, false)
+        };
+
+        // Undetected in Game::detection -> stays out of combat despite 250u proximity.
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        assert!(!state.npcs[&foe].combat_target_player);
+
+        // Once Game::detection marks the player Detected -> engages.
+        state.detection_player_detected.insert(foe);
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        assert!(state.npcs[&foe].combat_target_player);
+
+        // Breaking LOS behind a wall decays combat_target_player after lost_secs.
+        state.detection_player_detected.clear();
+        let mut los_blocked = BTreeSet::new();
+        los_blocked.insert(foe);
+        for _ in 0..25 {
+            step_scripted_ai_with_planner(
+                &mut state,
+                0.1,
+                &no_controls,
+                false,
+                false,
+                &los_blocked,
+                &empty_set,
+                96.0,
+                &empty_dz,
+                &empty_stands,
+                &mut dummy_plan,
+            );
+        }
+        assert!(!state.npcs[&foe].combat_target_player);
+    }
+
+    #[test]
+    fn w2_bug4_ambush_and_defensive_combat_hold_before_pursuit() {
+        let mut state = OblivionAiSystemState::default();
+        state.player_cell_id = 0x200;
+        state.player_pos = [0.0, 0.0, 0.0];
+
+        let ambusher = FormId(0x5002);
+        let mut amb = OblivionNpcAiState::new(ambusher, 0x200, [800.0, 0.0, 0.0]);
+        amb.aggression = 100;
+        amb.confidence = 100;
+        amb.is_creature = true;
+        amb.current_package = Some(OblivionPackageType::Ambush);
+        amb.package_target_pos = Some([800.0, 0.0, 0.0]);
+        state.npcs.insert(ambusher, amb);
+
+        let defender = FormId(0x5003);
+        let mut def = OblivionNpcAiState::new(defender, 0x200, [400.0, 0.0, 0.0]);
+        def.aggression = 100;
+        def.confidence = 100;
+        def.package_flags = fnv_game::package::flags::DEFENSIVE_COMBAT;
+        state.npcs.insert(defender, def);
+
+        let no_controls = |_id: FormId| (false, false);
+        let empty_set = BTreeSet::new();
+        let empty_dz = std::collections::HashMap::new();
+        let empty_stands = BTreeMap::new();
+        let mut dummy_plan = |_g: &TrackedPathGrids, _id: FormId, _c: u32, _f: [f32; 3], to: [f32; 3], _b: &[([f32; 3], [f32; 3], f32)], _af: bool| {
+            (None, "classic_pgrd", to, false)
+        };
+
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        // Both hold their authored packages out of trigger/provocation range.
+        assert!(!state.npcs[&ambusher].combat_target_player);
+        assert!(!state.npcs[&defender].combat_target_player);
+
+        // Entering ambush trigger range (<= 320u) springs the ambush; provoking engages defender.
+        state.player_pos = [600.0, 0.0, 0.0];
+        state.npcs.get_mut(&defender).unwrap().provoked = true;
+        step_scripted_ai_with_planner(
+            &mut state,
+            0.1,
+            &no_controls,
+            false,
+            false,
+            &empty_set,
+            &empty_set,
+            96.0,
+            &empty_dz,
+            &empty_stands,
+            &mut dummy_plan,
+        );
+        assert!(state.npcs[&ambusher].combat_target_player);
+        assert!(state.npcs[&defender].combat_target_player);
+    }
+
+    #[test]
+    fn w2_bug9_record_replan_outcome_sets_short_backoff_on_deferral() {
+        let mut npc = OblivionNpcAiState::new(FormId(0x5010), 0x300, [0.0; 3]);
+        let key = failed_replan_key(0x300, [100.0, 200.0, 0.0]);
+        record_replan_outcome(&mut npc, false, true, key, true);
+        assert!(npc.failed_replan_cooldown >= 0.15 && npc.failed_replan_cooldown <= 0.25);
+        assert_eq!(npc.failed_replan_key, Some(key));
+
+        record_replan_outcome(&mut npc, true, true, key, false);
+        assert_eq!(npc.failed_replan_cooldown, 0.0);
+        assert_eq!(npc.failed_replan_key, None);
+    }
+}

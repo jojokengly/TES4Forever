@@ -125,6 +125,11 @@ pub(super) fn poll(mut state: ResMut<OblivionOptionsState>, session: Option<ResM
     if let Some(result) = session.result.take() {
         state.bench.status = result;
         state.bench.running = false;
+        if session.reopen_results {
+            session.reopen_results = false;
+            state.open = true;
+            state.bench.open = true;
+        }
         state.bump();
     }
 }
@@ -220,8 +225,8 @@ pub(super) fn draw(
 #[cfg(test)]
 mod tests;
 
-/// Measured wall time starts after streaming and shader warm-up. Gameplay
-/// virtual time remains paused throughout this interactive run.
+/// Measured wall time starts after streaming and shader warm-up while the live
+/// simulation (`PlayState::Playing`, `Paused(false)`, `Time<Virtual>`) runs.
 #[derive(Default)]
 pub struct Timing {
     waiting: f64,

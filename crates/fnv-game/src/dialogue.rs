@@ -2498,7 +2498,7 @@ impl<'a> Game<'a> {
     /// is already in a conversation, with the player or another actor [hypothesis], or
     /// when the speaker has no line to say [hypothesis].
     pub fn start_actor_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
-        self.start_actor_conversation_with_lines(speaker, target, topic, None)
+        self.start_actor_conversation_with_lines(speaker, target, topic, None, true)
     }
 
     /// A headless TES4 meeting needs a live opener. Filter before the
@@ -2519,15 +2519,18 @@ impl<'a> Game<'a> {
         if player {
             self.open_dialogue_with_lines(speaker, Some(topic), true, Some(&lines)).is_ok()
         } else {
-            self.start_actor_conversation_with_lines(speaker, target, Some(topic), Some(&lines)).is_ok()
+            self.start_actor_conversation_with_lines(speaker, target, Some(topic), Some(&lines), true).is_ok()
         }
     }
 
-    fn start_actor_conversation_with_lines(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>, openers: Option<&[FormId]>) -> Result<FormId, String> {
+    fn start_actor_conversation_with_lines(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>, openers: Option<&[FormId]>, preempt_ai: bool) -> Result<FormId, String> {
         let data = self.data;
         for who in [speaker, target] {
             if !self.present(who) || self.extra.get(&who).is_some_and(|e| e.dead) {
                 return Err(format!("{} is not there to talk", data.name(who)));
+            }
+            if preempt_ai && self.ai_talkers.contains(&who) {
+                self.interrupt_ai_conversation(who);
             }
             if self.dialogue_actor() == Some(who) || self.speech.iter().any(|s| s.conversation.is_some() && (s.speaker == who || s.target == Some(who))) {
                 return Err(format!("{} is already in a conversation", data.name(who)));
@@ -2559,7 +2562,7 @@ impl<'a> Game<'a> {
     /// package, a chat between two actors), not a script: the player's talk with either
     /// side ends it ([`Game::open_dialogue`], #9090).
     pub fn start_ai_conversation(&mut self, speaker: FormId, target: FormId, topic: Option<FormId>) -> Result<FormId, String> {
-        let info = self.start_actor_conversation(speaker, target, topic)?;
+        let info = self.start_actor_conversation_with_lines(speaker, target, topic, None, false)?;
         self.ai_talkers.extend([speaker, target]);
         Ok(info)
     }

@@ -1434,10 +1434,24 @@ impl<'a> World<'a> {
         if !matches!(self.forms.get(inventory_source).as_deref().map(|b| &b.data), Some(BaseData::Actor(_))) {
             return None;
         }
-        // Carried order is the inventory's order (FormID order here; the engine uses the
-        // record's entry order, so ties between equal pieces may fall the other way).
+        // Carried order is the inventory's order (FormID order here; for TES4 prefer
+        // authored CNTO entry order so ties follow the plugin's item ordering).
         let carried: Vec<FormId> = inv.iter().filter(|&(_, n)| n > 0).map(|(i, _)| i).collect();
-        let mut armor: Vec<(usize, FormId, f32, f32, u32)> = carried
+        let is_tes4 = self.forms.is_tes4;
+        let cnto_order: std::collections::HashMap<FormId, usize> = if is_tes4 {
+            self.base_entries(inventory_source)
+                .map(|entries| {
+                    let mut m = std::collections::HashMap::with_capacity(entries.len());
+                    for (idx, e) in entries.into_iter().enumerate() {
+                        m.entry(e.item).or_insert(idx);
+                    }
+                    m
+                })
+                .unwrap_or_default()
+        } else {
+            std::collections::HashMap::new()
+        };
+        let mut armor: Vec<(bool, f32, f32, i32, usize, usize, FormId, u32)> = carried
             .iter()
             .enumerate()
             .filter_map(|(o, &i)| {
@@ -1445,20 +1459,37 @@ impl<'a> World<'a> {
                 // Skip 0%-condition broken armor during NPC auto-outfitting/review
                 // [observed 2026-11-25: w6d7_33_npc_auto_outfit_and_additem_review_equipment].
                 (it.kind == ItemKind::Armor && inv.condition_in_use(i).is_some_and(|c| c > 0.0)).then(|| {
+                    let playable_pref = !is_tes4 || !self.effective_non_playable(i);
+                    let value = if is_tes4 { it.value.unwrap_or(0) } else { 0 };
+                    let authored_idx = if is_tes4 {
+                        cnto_order.get(&i).copied().unwrap_or(usize::MAX)
+                    } else {
+                        o
+                    };
                     (
-                        o,
-                        i,
+                        playable_pref,
                         self.effective_armor_dt(i).unwrap_or(0.0),
                         self.effective_armor_dr(i).unwrap_or(0.0),
+                        value,
+                        authored_idx,
+                        o,
+                        i,
                         self.effective_slots(i).unwrap_or(0),
                     )
                 })
             })
             .collect();
-        armor.sort_by(|a, b| b.2.total_cmp(&a.2).then(b.3.total_cmp(&a.3)).then(a.0.cmp(&b.0)));
+        armor.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| b.2.total_cmp(&a.2))
+                .then_with(|| b.3.cmp(&a.3))
+                .then_with(|| a.4.cmp(&b.4))
+                .then_with(|| a.5.cmp(&b.5))
+        });
         let mut used = 0u32;
         let mut wear = Vec::new();
-        for (_, id, _, _, slots) in armor {
+        for (_, _, _, _, _, _, id, slots) in armor {
             if slots != 0 && slots & used == 0 {
                 used |= slots;
                 wear.push(id);

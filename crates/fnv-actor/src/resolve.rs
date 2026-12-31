@@ -1064,12 +1064,55 @@ impl<'a> Resolver<'a> {
                 candidates.push((order, item));
             }
         }
+        if self.forms.is_tes4 {
+            let armors: BTreeMap<FormId, (bool, f32, i32, i32, u32)> = candidates
+                .iter()
+                .filter_map(|&(_, id)| {
+                    self.actors
+                        .armors
+                        .get(&id)
+                        .map(|a| (id, (!a.non_playable, a.dt, a.dr_raw, a.value, a.slots)))
+                })
+                .collect();
+            return choose_by_tes4_protection(&candidates, &armors);
+        }
         let armors: BTreeMap<FormId, (f32, i32, u32)> = candidates
             .iter()
             .filter_map(|&(_, id)| self.actors.armors.get(&id).map(|a| (id, (a.dt, a.dr_raw, a.slots))))
             .collect();
         choose_by_protection(&candidates, &armors)
     }
+}
+
+/// TES4 apparel ranking: prefer playable items over `non_playable` when a slot is
+/// contested (still equipping sole `non_playable` outfits), then DT/AR descending,
+/// then gold `value` descending, then carried `CNTO` order.
+pub fn choose_by_tes4_protection(
+    candidates: &[(usize, FormId)],
+    armors: &BTreeMap<FormId, (bool, f32, i32, i32, u32)>,
+) -> Vec<FormId> {
+    let mut sorted: Vec<_> = candidates
+        .iter()
+        .filter_map(|&(order, id)| Some((order, id, *armors.get(&id)?)))
+        .collect();
+    sorted.sort_by(|a, b| {
+        b.2 .0
+            .cmp(&a.2 .0)
+            .then_with(|| b.2 .1.total_cmp(&a.2 .1))
+            .then_with(|| b.2 .2.cmp(&a.2 .2))
+            .then_with(|| b.2 .3.cmp(&a.2 .3))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    let mut used = 0u32;
+    let mut worn = Vec::new();
+    for (_, id, (_, _, _, _, slots)) in sorted {
+        if slots == 0 || used & slots != 0 {
+            continue;
+        }
+        used |= slots;
+        worn.push(id);
+    }
+    worn
 }
 
 /// Best protection first: DT descending, then DR descending, then carried order; an item
@@ -1608,5 +1651,33 @@ mod tests {
             .unwrap();
         assert_eq!(restored.parts.iter().find(|p| p.role == "head:left_eye").unwrap().model, mesh_path("characters\\head\\eyeleft.nif"));
         assert_eq!(restored.parts.iter().find(|p| p.role == "head:right_eye").unwrap().model, mesh_path("characters\\head\\eyeright.nif"));
+    }
+
+    #[test]
+    fn w2_bug8_tes4_choose_armor_prefers_playable_and_value_and_keeps_sole_non_playable() {
+        let playable_cheap = FormId(0x1001);
+        let playable_rich = FormId(0x1002);
+        let non_playable = FormId(0x1003);
+        let sole_non_playable = FormId(0x1004);
+
+        let mut armors = BTreeMap::new();
+        armors.insert(playable_cheap, (true, 0.0, 0, 10, 1 << 2));
+        armors.insert(playable_rich, (true, 0.0, 0, 50, 1 << 2));
+        armors.insert(non_playable, (false, 0.0, 500, 100, 1 << 2));
+        armors.insert(sole_non_playable, (false, 0.0, 200, 100, 1 << 3));
+
+        let candidates = [
+            (0, non_playable),
+            (1, playable_cheap),
+            (2, playable_rich),
+            (3, sole_non_playable),
+        ];
+        let worn = choose_by_tes4_protection(&candidates, &armors);
+        // Slot 2 is contested: playable wins over non_playable, and higher value wins tie.
+        assert!(worn.contains(&playable_rich));
+        assert!(!worn.contains(&non_playable));
+        assert!(!worn.contains(&playable_cheap));
+        // Slot 3 has only a non_playable piece (e.g. guard/Emperor/Daedra): still equipped.
+        assert!(worn.contains(&sole_non_playable));
     }
 }

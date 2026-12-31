@@ -118,8 +118,9 @@ pub const MAX_RUNTIME_EXTERIOR_RANGE: f32 = 2_400.0;
 const INTERIOR_TILE_SIZE: f32 = 1_520.0;
 /// Fixed tile width for exterior spaces (`48 × 32u = 1536u`, stitched across tile borders) [design].
 const EXTERIOR_TILE_SIZE: f32 = 1_536.0;
-/// Maximum number of exterior tiles retained per worldspace before LRU eviction [design].
-const MAX_EXTERIOR_TILES: usize = 25;
+/// Maximum number of exterior tiles retained per worldspace before LRU eviction (`9×9`
+/// tiles = `13,824u²`, covering the full `3×3` loaded exterior cell ring without thrashing) [design].
+pub const MAX_EXTERIOR_TILES: usize = 81;
 /// Boundary capsule erosion radius (`19.0u`): erodes `32u` table gaps (`max clear 16u < 19u`)
 /// cleanly shut while keeping `72u` doorways (`>= 26u > 19u` at `20u` grid spacing) open! [design]
 const EROSION_CAPSULE_RADIUS: f32 = 19.0;
@@ -208,6 +209,10 @@ pub struct OblivionRuntimeNavCache {
     /// active only during live `tick_oblivion_ai` frames so exterior cell streaming never
     /// causes multi-tile synchronous frame hitches (`None` = unlimited synchronous bake).
     frame_bake_budget: Option<(Instant, usize)>,
+    /// Preserves the shared `(frame_id, deadline, tiles_baked_this_frame)` across multiple
+    /// scopes (e.g. `gather` and `step`) within the same live frame so `baked_this_frame`
+    /// is never reset mid-frame.
+    last_budget_frame: Option<(u64, Instant, usize)>,
     /// Diagnostic mirror of the latest `ensure_tiled_baked` deferral status. Callers should
     /// consume [`NavRouteOutcome::BakeDeferred`] directly for per-actor cooldown decisions.
     last_query_bake_deferred: bool,
@@ -657,6 +662,7 @@ impl OblivionRuntimeNavCache {
         self.entries.clear();
         self.custom_space_doors.clear();
         self.frame_bake_budget = None;
+        self.last_budget_frame = None;
         self.last_query_bake_deferred = false;
     }
 
@@ -667,12 +673,37 @@ impl OblivionRuntimeNavCache {
         self.budget_frame_seq = self.budget_frame_seq.wrapping_add(1);
         let dur = std::time::Duration::from_secs_f32(max_ms.max(0.0) / 1000.0);
         self.frame_bake_budget = Some((Instant::now() + dur, 0));
+        self.last_budget_frame = None;
+        self.last_query_bake_deferred = false;
+    }
+
+    /// Enable or resume a single shared per-frame bake budget keyed by `frame_id`.
+    /// Subsequent scopes in the same frame reuse the existing deadline and `baked_this_frame`
+    /// counter without resetting mid-frame.
+    pub fn begin_frame_bake_budget_for_frame(&mut self, frame_id: u64, max_ms: f32) {
+        if let Some((prev_id, deadline, baked)) = self.last_budget_frame {
+            if prev_id == frame_id {
+                self.frame_bake_budget = Some((deadline, baked));
+                self.last_query_bake_deferred = false;
+                return;
+            }
+        }
+        self.budget_frame_seq = self.budget_frame_seq.wrapping_add(1);
+        let dur = std::time::Duration::from_secs_f32(max_ms.max(0.0) / 1000.0);
+        let deadline = Instant::now() + dur;
+        self.frame_bake_budget = Some((deadline, 0));
+        self.last_budget_frame = Some((frame_id, deadline, 0));
         self.last_query_bake_deferred = false;
     }
 
     /// Clear the active per-frame bake budget (restores unlimited synchronous baking).
     pub fn end_frame_bake_budget(&mut self) {
-        self.frame_bake_budget = None;
+        if let Some((deadline, baked)) = self.frame_bake_budget.take() {
+            if let Some((_, d, b)) = self.last_budget_frame.as_mut() {
+                *d = deadline;
+                *b = baked;
+            }
+        }
     }
 
     /// Activates an opt-in per-frame bake budget guarded by [`BakeBudgetGuard`] so
@@ -680,6 +711,25 @@ impl OblivionRuntimeNavCache {
     pub fn scoped_frame_bake_budget(&mut self, max_ms: f32) -> BakeBudgetGuard<'_> {
         self.begin_frame_bake_budget(max_ms);
         BakeBudgetGuard { cache: self }
+    }
+
+    /// Activates or resumes a single shared per-frame bake budget for `frame_id`
+    /// across multiple scopes (e.g. `gather` and `step`) in the same frame.
+    pub fn scoped_frame_bake_budget_for_frame(
+        &mut self,
+        frame_id: u64,
+        max_ms: f32,
+    ) -> BakeBudgetGuard<'_> {
+        self.begin_frame_bake_budget_for_frame(frame_id, max_ms);
+        BakeBudgetGuard { cache: self }
+    }
+
+    /// Returns the number of tiles baked so far under the active or last frame budget.
+    pub fn baked_this_frame(&self) -> usize {
+        self.frame_bake_budget
+            .map(|(_, b)| b)
+            .or_else(|| self.last_budget_frame.map(|(_, _, b)| b))
+            .unwrap_or(0)
     }
 
     /// Returns `true` if the most recent route query stopped early due to the opt-in
@@ -1013,7 +1063,9 @@ impl OblivionRuntimeNavCache {
                     return EnsureTiles::Deferred;
                 }
                 if let Some((deadline, baked_this_frame)) = self.frame_bake_budget {
-                    if baked_this_frame > 0 && Instant::now() >= deadline {
+                    if baked_this_frame > 0
+                        && (Instant::now() >= deadline || matches!(space, Space::World(_)))
+                    {
                         self.last_query_bake_deferred = true;
                         self.total_budget_deferrals = self.total_budget_deferrals.saturating_add(1);
                         return EnsureTiles::Deferred;
@@ -1043,7 +1095,9 @@ impl OblivionRuntimeNavCache {
             let mut baked_now = 0usize;
             for (tc, sig) in tiles_to_bake {
                 if let Some((deadline, baked_this_frame)) = self.frame_bake_budget {
-                    if baked_this_frame > 0 && Instant::now() >= deadline {
+                    if baked_this_frame > 0
+                        && (Instant::now() >= deadline || matches!(space, Space::World(_)))
+                    {
                         break;
                     }
                 }
@@ -3269,4 +3323,31 @@ pub(crate) fn supported_lip(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod w2_bug9_tests {
+    use super::*;
+
+    #[test]
+    fn w2_bug9_exterior_tile_ring_and_shared_frame_budget() {
+        assert_eq!(MAX_EXTERIOR_TILES, 81);
+        let mut cache = OblivionRuntimeNavCache::default();
+        {
+            let mut g1 = cache.scoped_frame_bake_budget_for_frame(42, 2.0);
+            if let Some((_, ref mut baked)) = g1.frame_bake_budget {
+                *baked = 1;
+            }
+        }
+        // Re-entering the same frame preserves baked_this_frame without resetting mid-frame.
+        {
+            let g2 = cache.scoped_frame_bake_budget_for_frame(42, 2.0);
+            assert_eq!(g2.baked_this_frame(), 1);
+        }
+        // Advancing to the next frame resets baked_this_frame cleanly.
+        {
+            let g3 = cache.scoped_frame_bake_budget_for_frame(43, 2.0);
+            assert_eq!(g3.baked_this_frame(), 0);
+        }
+    }
 }

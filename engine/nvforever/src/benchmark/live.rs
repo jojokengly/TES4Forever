@@ -1,8 +1,8 @@
-//! Interactive TES4 benchmark. The normal pause/menu remains in force.
-//! Renderer-only travel does not deliver gameplay travel or run a save/load.
+//! Interactive TES4 benchmark running live AI, combat, magic, physics, and wind
+//! against transactionally swapped disposable world resources with strict save isolation.
 use super::{
     battle,
-    path::{Scene, Suite, Waypoint},
+    path::{ImpulseBlast, PhysicsShowcase, Scene, Suite, Waypoint},
     report, runtime, validate_scene,
 };
 use crate::{
@@ -13,6 +13,8 @@ use crate::{
     world::{Streamer, WorldData},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
+use fnv_phys::{layers, Filter, RadialFalloff};
+use fnv_sim::FormId;
 use nvf_oblivion::oblivion_options::{
     benchmark::{Look, Request, Session, Timing},
     OblivionOptionsRoot,
@@ -22,9 +24,11 @@ use nvf_play::{
     main_menu::MenuRoot,
     phys::{cells::PhysCell, LoadCtx, PhysState},
     sim::SimState,
-    Travel,
+    Location, PlayState, Travel,
 };
 use std::{collections::VecDeque, time::Instant};
+
+const CELL_SIZE: f32 = 4096.0;
 
 #[derive(Resource, Default)]
 pub(crate) struct RenderTravel(pub Option<Travel>);
@@ -32,7 +36,21 @@ pub(crate) struct RenderTravel(pub Option<Travel>);
 #[derive(Resource, Default)]
 struct Driver {
     run: Option<Run>,
-    original: Option<Residents>,
+    original: Option<OriginalWorld>,
+}
+
+/// Snapshot of the player's live world resources stashed for the duration of an
+/// interactive benchmark and restored verbatim on finish or `Esc` cancel.
+struct OriginalWorld {
+    residents: Residents,
+    game: Option<fnv_game::Game<'static>>,
+    sim: Option<SimState>,
+    phys: Option<PhysState>,
+    oblivion_ai: Option<nvf_oblivion::ai::OblivionAiSystemState>,
+    magic_rt: Option<nvf_oblivion::oblivion_magic::OblivionMagicRuntime>,
+    magic_effects: Option<nvf_oblivion::oblivion_magic::OblivionMagicActorEffects>,
+    fighters: Option<crate::npc_combat::Fighters>,
+    location: Option<Location>,
 }
 
 struct Run {
@@ -53,6 +71,7 @@ struct Run {
     last: Instant,
     gate: u32,
     results: Vec<Sample>,
+    next_impulse_at: Vec<Option<f64>>,
 }
 
 #[derive(serde::Serialize)]
@@ -102,6 +121,91 @@ impl Run {
     }
 }
 
+fn resolve_ground_z(
+    phys: &mut PhysState,
+    x: f32,
+    y: f32,
+    explicit_z: Option<f32>,
+    z_offset: f32,
+) -> Option<f32> {
+    if let Some(z) = explicit_z {
+        return Some(z + z_offset);
+    }
+    if let Some(tz) = phys.terrain_z(x, y) {
+        return Some(tz + z_offset);
+    }
+    let filter = Filter {
+        no_actors: true,
+        no_dynamic: true,
+        exclude_layers: layers::object_ignores().union(layers::actor_volumes()),
+        ..Default::default()
+    };
+    phys.ray([x, y, 20_000.0], [0.0, 0.0, -1.0], 40_000.0, filter)
+        .map(|h| h.point[2] + z_offset)
+}
+
+fn stage_live_physics(
+    game: &mut fnv_game::Game<'static>,
+    phys: &mut PhysState,
+    showcase: &PhysicsShowcase,
+) -> Result<Vec<Option<f64>>, String> {
+    let refs = game.world.placed;
+    let world = phys.worldspace;
+    let mut bases = Vec::with_capacity(showcase.stacks.len());
+    for (i, st) in showcase.stacks.iter().enumerate() {
+        let base = fnv_game::runner::resolve(game, &st.base)
+            .map_err(|e| format!("stack {}: {e}", i + 1))?;
+        bases.push(base);
+    }
+    for (st, &base) in showcase.stacks.iter().zip(&bases) {
+        let half_x = (st.cols.saturating_sub(1) as f32) * st.spacing_xy * 0.5;
+        let half_y = (st.rows.saturating_sub(1) as f32) * st.spacing_xy * 0.5;
+        for layer in 0..st.layers {
+            for row in 0..st.rows {
+                for col in 0..st.cols {
+                    let px = st.x - half_x + col as f32 * st.spacing_xy;
+                    let py = st.y - half_y + row as f32 * st.spacing_xy;
+                    let base_z = resolve_ground_z(phys, px, py, st.z, st.z_offset).ok_or_else(
+                        || format!("no ground under clutter stack {} at ({px:.0}, {py:.0})", st.base),
+                    )?;
+                    let pz = base_z + layer as f32 * st.spacing_z;
+                    let rot_z = (layer as f32 * 0.5 + row as f32 + col as f32) * st.rot_z_step;
+                    let cell = if matches!(phys.space, nvf_play::phys::cells::Space::Interior(_)) {
+                        game.world.peek(FormId::PLAYER_REF).and_then(|s| s.cell)
+                    } else {
+                        let (cx, cy) = (
+                            (px / CELL_SIZE).floor() as i32,
+                            (py / CELL_SIZE).floor() as i32,
+                        );
+                        refs.world_grid
+                            .get(&FormId(world))
+                            .and_then(|w| w.get(&(cx, cy)))
+                            .copied()
+                    };
+                    let _ = game.create_at(base, cell, [px, py, pz], [0.0, 0.0, rot_z])?;
+                }
+            }
+        }
+    }
+    Ok(showcase
+        .impulses
+        .iter()
+        .map(|imp| Some(f64::from(imp.at_secs)))
+        .collect())
+}
+
+fn fire_live_impulse(phys: &mut PhysState, imp: &ImpulseBlast) {
+    let z = resolve_ground_z(phys, imp.x, imp.y, imp.z, imp.z_offset).unwrap_or(imp.z_offset);
+    let _ = phys.codemod_apply_radial_impulse(
+        [imp.x, imp.y, z],
+        imp.radius,
+        imp.force,
+        RadialFalloff::Linear,
+        imp.upward_lift,
+        false,
+    );
+}
+
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<Session>()
         .init_resource::<Driver>()
@@ -118,11 +222,24 @@ pub(crate) fn install(app: &mut App) {
                 .before(crate::world::travel)
                 .before(crate::residents::drive),
         )
+        .add_systems(
+            Update,
+            suppress_player_controls
+                .run_if(|session: Res<Session>| session.active)
+                .after(nvf_play::PlaySet::Input)
+                .before(nvf_play::PlaySet::Physics),
+        )
         .add_systems(PostUpdate, present.before(TransformSystems::Propagate))
         .add_systems(
             PostUpdate,
             hide_player.before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
         );
+}
+
+fn suppress_player_controls(mut controls: Option<ResMut<nvf_play::player::Controls>>) {
+    if let Some(c) = controls.as_deref_mut() {
+        *c = Default::default();
+    }
 }
 
 #[derive(SystemParam)]
@@ -142,9 +259,11 @@ struct Context<'w, 's> {
     travel: ResMut<'w, RenderTravel>,
     gate: Res<'w, crate::pipeline_gate::PipelineGate>,
     sim: Res<'w, SimState>,
-    script: Res<'w, nvf_play::script::ScriptState>,
-    phys: Res<'w, PhysState>,
+    script: ResMut<'w, nvf_play::script::ScriptState>,
+    phys: ResMut<'w, PhysState>,
     play: Res<'w, nvf_play::PlayWorld>,
+    paused: ResMut<'w, nvf_play::pause::Paused>,
+    next_play_state: ResMut<'w, NextState<PlayState>>,
 }
 
 impl Context<'_, '_> {
@@ -183,8 +302,14 @@ impl Context<'_, '_> {
             last: Instant::now(),
             gate: 0,
             results: Vec::new(),
+            next_impulse_at: Vec::new(),
         };
         self.streamer.fade_secs = 0.;
+        // Unpause into live `PlayState::Playing` so `Time<Virtual>`, tree wind,
+        // locomotion, AI, combat, magic, and physics all advance live while
+        // `Session::active` keeps saves/INI and player controls strictly isolated.
+        self.paused.0 = false;
+        self.next_play_state.set(PlayState::Playing);
         Ok(run)
     }
 
@@ -208,7 +333,7 @@ impl Context<'_, '_> {
         )
     }
 
-    fn enter(&mut self, look: Look, scene: &Scene, current: Graphics) -> Result<(), String> {
+    fn enter(&mut self, look: Look, scene: &Scene, current: Graphics) -> Result<Vec<Option<f64>>, String> {
         let to = self
             .world
             .index
@@ -236,52 +361,128 @@ impl Context<'_, '_> {
             Look::Enhanced => Graphics::preset(Preset::Enhanced),
             _ => current,
         };
-        let rt = self.script.rt.as_ref().ok_or("Game unavailable")?;
-        let mut actors = Residents::benchmark(
+        let game_data = self.script.rt.as_ref().ok_or("Game unavailable")?.game.data;
+        let mut bench_sim = nvf_play::live_benchmark::disposable_sim(&self.sim);
+        let mut bench_game = nvf_play::live_benchmark::disposable_game(&bench_sim, game_data);
+        bench_game.toggles.actors_ai_off = true;
+        if let Some((id, _)) = bench_sim.world.forms.global_by_edid(fnv_sim::clock::GAME_HOUR) {
+            let _ = bench_sim.world.set_global(id, scene.hour);
+        }
+        let location = Location {
+            world: to,
+            interior,
+        };
+        let mut bench_phys = self.phys.staged_like(&self.play.0, location);
+        let ctx = LoadCtx {
+            d: &self.play.0,
+            sim: &bench_sim,
+            data: None,
+        };
+        let anchor = scene
+            .player_spot()
+            .map(|s| (s.x, s.y))
+            .unwrap_or((scene.waypoints[0].x, scene.waypoints[0].y));
+        if let Some(cell) = interior {
+            bench_phys.load(&ctx, PhysCell::Interior(cell));
+        } else {
+            let (gx, gy) = fnv_world::cell_of(anchor.0, anchor.1);
+            for x in gx - 1..=gx + 1 {
+                for y in gy - 1..=gy + 1 {
+                    bench_phys.load(&ctx, PhysCell::Exterior(x, y));
+                }
+            }
+        }
+        if scene.battle.is_some() {
+            let groups = battle::groups(scene);
+            let (_, targets) =
+                nvf_play::stress::stage_in_game(&mut bench_game, &bench_phys, &groups, battle::STAGING)?;
+            if targets != groups.iter().map(|g| g.count).sum::<usize>() {
+                return Err("Incomplete battle staging".into());
+            }
+        }
+        let next_impulse_at = if let Some(showcase) = scene.physics.as_ref() {
+            stage_live_physics(&mut bench_game, &mut bench_phys, showcase)?
+        } else {
+            Vec::new()
+        };
+        // Copy staged world mutations into the live disposable `SimState` so `with_world`
+        // and `Residents` see every staged battle actor and clutter object.
+        std::mem::swap(&mut bench_sim.world, &mut bench_game.world);
+        let actors = Residents::build_with_refs(
             &self.world,
-            &self.sim,
-            rt.game.data,
+            &["all".into()],
             Clock {
                 hour: Some(scene.hour),
                 days_passed: Some(scene.day),
                 rate: 0.,
             },
             self.args.npc_speed,
+            true,
+            bench_sim.refs,
         )?;
-        if let Some(spot) = scene.battle.as_ref().and_then(|_| scene.player_spot()) {
-            let location = nvf_play::Location {
-                world: to,
-                interior,
-            };
-            let mut phys = self.phys.staged_like(&self.play.0, location);
-            let ctx = LoadCtx {
-                d: &self.play.0,
-                sim: &self.sim,
-                data: None,
-            };
-            let (gx, gy) = fnv_world::cell_of(spot.x, spot.y);
-            for x in gx - 1..=gx + 1 {
-                for y in gy - 1..=gy + 1 {
-                    phys.load(&ctx, PhysCell::Exterior(x, y));
-                }
-            }
-            let game = actors.own_game().ok_or("Missing benchmark game")?;
-            let groups = battle::groups(scene);
-            let (_, targets) =
-                nvf_play::stress::stage_in_game(game, &phys, &groups, battle::STAGING)?;
-            if targets != groups.iter().map(|g| g.count).sum::<usize>() {
-                return Err("Incomplete battle staging".into());
-            }
-            game.toggles.actors_ai_off = true;
-        }
         self.commands.queue(move |w: &mut World| {
-            if let Some(mut old) = w.remove_resource::<Residents>() {
-                old.clear_pilot_draws(w);
-                let mut driver = w.resource_mut::<Driver>();
-                if driver.original.is_none() {
-                    driver.original = Some(old);
+            let need_stash = w.resource::<Driver>().original.is_none();
+            if need_stash {
+                let mut old_res = w.remove_resource::<Residents>();
+                if let Some(r) = old_res.as_mut() {
+                    r.clear_pilot_draws(w);
                 }
+                let old_game = w
+                    .get_resource_mut::<nvf_play::script::ScriptState>()
+                    .and_then(|mut s| s.rt.as_mut().map(|rt| std::mem::replace(&mut rt.game, bench_game)));
+                let old_sim = w.remove_resource::<SimState>();
+                let old_phys = w.remove_resource::<PhysState>();
+                let old_ai = w.remove_resource::<nvf_oblivion::ai::OblivionAiSystemState>();
+                let magic_data = w
+                    .get_resource::<nvf_oblivion::oblivion_magic::OblivionMagicRuntime>()
+                    .and_then(|m| m.data.clone());
+                let old_magic_rt = w.remove_resource::<nvf_oblivion::oblivion_magic::OblivionMagicRuntime>();
+                let old_magic_effects =
+                    w.remove_resource::<nvf_oblivion::oblivion_magic::OblivionMagicActorEffects>();
+                let old_fighters = w.remove_resource::<crate::npc_combat::Fighters>();
+                let old_location = w.remove_resource::<Location>();
+                if let Some(residents) = old_res {
+                    w.resource_mut::<Driver>().original = Some(OriginalWorld {
+                        residents,
+                        game: old_game,
+                        sim: old_sim,
+                        phys: old_phys,
+                        oblivion_ai: old_ai,
+                        magic_rt: old_magic_rt,
+                        magic_effects: old_magic_effects,
+                        fighters: old_fighters,
+                        location: old_location,
+                    });
+                }
+                w.insert_resource(nvf_oblivion::oblivion_magic::OblivionMagicRuntime {
+                    data: magic_data,
+                    load_attempted: true,
+                    ..Default::default()
+                });
+            } else {
+                if let Some(mut old_res) = w.remove_resource::<Residents>() {
+                    old_res.clear_pilot_draws(w);
+                }
+                if let Some(mut s) = w.get_resource_mut::<nvf_play::script::ScriptState>() {
+                    if let Some(rt) = s.rt.as_mut() {
+                        rt.game = bench_game;
+                    }
+                }
+                let magic_data = w
+                    .get_resource::<nvf_oblivion::oblivion_magic::OblivionMagicRuntime>()
+                    .and_then(|m| m.data.clone());
+                w.insert_resource(nvf_oblivion::oblivion_magic::OblivionMagicRuntime {
+                    data: magic_data,
+                    load_attempted: true,
+                    ..Default::default()
+                });
             }
+            w.insert_resource(bench_sim);
+            w.insert_resource(bench_phys);
+            w.insert_resource(nvf_oblivion::ai::OblivionAiSystemState::default());
+            w.insert_resource(nvf_oblivion::oblivion_magic::OblivionMagicActorEffects::default());
+            w.insert_resource(crate::npc_combat::Fighters::default());
+            w.insert_resource(location);
             w.insert_resource(actors);
         });
         let key = scene.waypoints[0];
@@ -292,7 +493,7 @@ impl Context<'_, '_> {
             heading_deg: key.yaw,
             pitch_deg: Some(key.pitch),
         });
-        Ok(())
+        Ok(next_impulse_at)
     }
 
     fn restore(&mut self, run: Run) {
@@ -313,12 +514,43 @@ impl Context<'_, '_> {
             heading_deg: -run.yaw.to_degrees(),
             pitch_deg: Some(run.pitch.to_degrees()),
         });
+        self.paused.0 = true;
+        self.next_play_state.set(PlayState::Menu);
         self.commands.queue(|w: &mut World| {
             if let Some(original) = w.resource_mut::<Driver>().original.take() {
                 if let Some(mut old) = w.remove_resource::<Residents>() {
                     old.clear_pilot_draws(w);
                 }
-                w.insert_resource(original);
+                if let (Some(orig_game), Some(mut s)) = (
+                    original.game,
+                    w.get_resource_mut::<nvf_play::script::ScriptState>(),
+                ) {
+                    if let Some(rt) = s.rt.as_mut() {
+                        rt.game = orig_game;
+                    }
+                }
+                if let Some(sim) = original.sim {
+                    w.insert_resource(sim);
+                }
+                if let Some(phys) = original.phys {
+                    w.insert_resource(phys);
+                }
+                if let Some(ai) = original.oblivion_ai {
+                    w.insert_resource(ai);
+                }
+                if let Some(magic_rt) = original.magic_rt {
+                    w.insert_resource(magic_rt);
+                }
+                if let Some(magic_effects) = original.magic_effects {
+                    w.insert_resource(magic_effects);
+                }
+                if let Some(fighters) = original.fighters {
+                    w.insert_resource(fighters);
+                }
+                if let Some(location) = original.location {
+                    w.insert_resource(location);
+                }
+                w.insert_resource(original.residents);
             }
         });
     }
@@ -328,8 +560,7 @@ fn drive(
     mut session: ResMut<Session>,
     mut driver: ResMut<Driver>,
     mut ctx: Context,
-    mut residents: Option<ResMut<Residents>>,
-    paused: Res<nvf_play::pause::Paused>,
+    residents: Option<Res<Residents>>,
 ) {
     if let Some(request) = session.request.take() {
         if residents.is_none() {
@@ -348,20 +579,21 @@ fn drive(
         return;
     };
     let result = (|| -> Result<Option<String>, String> {
-        if session.cancel || !paused.0 {
+        if session.cancel {
             return Ok(Some("Benchmark cancelled".into()));
         }
         let Some((look, scene)) = run.queue.front() else {
             return Ok(Some(run.summary()));
         };
         if run.entering {
-            ctx.enter(*look, scene, run.graphics)?;
+            let next_impulse_at = ctx.enter(*look, scene, run.graphics)?;
             run.entering = false;
             run.gate = ctx.gate.frames();
             run.view = scene.waypoints[0];
             run.time = Timing::default();
             run.released = false;
             run.last = Instant::now();
+            run.next_impulse_at = next_impulse_at;
             return Ok(None);
         }
         let now = Instant::now();
@@ -375,8 +607,22 @@ fn drive(
             .step(delta, ready, scene.warmup_secs, scene.duration())?;
         if !run.released && !run.time.frames.is_empty() {
             run.released = true;
-            if let Some(game) = residents.as_deref_mut().and_then(Residents::own_game) {
-                game.toggles.actors_ai_off = false;
+            if let Some(rt) = ctx.script.rt.as_mut() {
+                rt.game.toggles.actors_ai_off = false;
+            }
+        }
+        if run.released {
+            if let Some(showcase) = scene.physics.as_ref() {
+                for (i, imp) in showcase.impulses.iter().enumerate() {
+                    if let Some(due) = run.next_impulse_at.get_mut(i) {
+                        if let Some(t) = *due {
+                            if run.time.elapsed >= t {
+                                fire_live_impulse(&mut ctx.phys, imp);
+                                *due = imp.repeat_secs.map(|r| t + f64::from(r));
+                            }
+                        }
+                    }
+                }
             }
         }
         run.view = scene.pose(run.time.elapsed);

@@ -163,9 +163,15 @@ pub struct Armor {
     /// Worn (biped) models: MODL male, MOD3 female.
     pub worn: [Option<String>; 2],
     pub dt: f32,
-    /// DNAM DR as stored (xEdit shows it divided by 100).
+    /// DNAM DR as stored (xEdit shows it divided by 100); for TES4, `ARMO.DATA.armor_rating`.
     pub dr_raw: i32,
     pub power_armor: bool,
+    /// BMDT Non-Playable flag (TES4 bit 22 or FNV general flag).
+    #[serde(default)]
+    pub non_playable: bool,
+    /// Record gold value (`DATA.value`), used to rank TES4 `CLOT` ties.
+    #[serde(default)]
+    pub value: i32,
     /// BMCT "Ragdoll Constraint Template": a `.rdt` path relative to `meshes\`
     /// [documented: xEdit ARMO BMCT; the path base: GECK wiki SetArmorRCT]
     /// (docs/spec-notes/ragdoll.md §6). Not part of any report.
@@ -942,17 +948,29 @@ fn armor(d: &[Decoded], tes4: bool) -> Armor {
     let bmdt = first(d, b"BMDT");
     let raw_slots = bmdt.and_then(|b| b.get("biped_flags")).and_then(|f| num(f, "value")).unwrap_or(0.0) as u32;
     // Oblivion BMDT stores 16 biped body slots (bits 0..=15); higher bits hold
-    // Hide Rings/Amulets, Non-Playable, Heavy Armor, and uninitialized CS padding bytes.
+    // Hide Rings/Amulets, Non-Playable (1 << 22), Heavy Armor, and uninitialized CS padding bytes.
     let slots = if tes4 { raw_slots & 0x0000_FFFF } else { raw_slots };
-    let power_armor = bmdt.and_then(|b| b.get("general_flags")).is_some_and(|f| has_flag(f, "Power Armor"));
+    let general = bmdt.and_then(|b| b.get("general_flags"));
+    let power_armor = general.is_some_and(|f| has_flag(f, "Power Armor"));
+    let non_playable = general.is_some_and(|f| has_flag(f, "Non-Playable"))
+        || (tes4 && (raw_slots & (1 << 22)) != 0);
     let dnam = first(d, b"DNAM");
+    let data = first(d, b"DATA");
+    let dr_raw = if tes4 && dnam.is_none() {
+        data.and_then(|v| int(v, "armor_rating")).unwrap_or(0) as i32
+    } else {
+        dnam.and_then(|v| int(v, "dr")).unwrap_or(0) as i32
+    };
+    let value = data.and_then(|v| int(v, "value")).unwrap_or(0) as i32;
     Armor {
         edid: first(d, b"EDID").and_then(text),
         slots,
         worn: [path(first(d, b"MODL")), path(first(d, b"MOD3"))],
         dt: dnam.and_then(|v| num(v, "dt")).unwrap_or(0.0) as f32,
-        dr_raw: dnam.and_then(|v| int(v, "dr")).unwrap_or(0) as i32,
+        dr_raw,
         power_armor,
+        non_playable,
+        value,
         ragdoll_template: path(first(d, b"BMCT")),
         addons: Vec::new(),
     }

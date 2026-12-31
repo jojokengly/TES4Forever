@@ -856,6 +856,10 @@ pub(crate) fn leave_out_menu_under_pause(game: &mut fnv_game::game::GameSnapshot
 
 fn write_saves(world: &mut World) {
     if world.get_resource::<crate::live_benchmark::Session>().is_some_and(|s| s.active) {
+        // Discard any save requests queued while an interactive live benchmark is active
+        // so benchmark state can never be written to disk during or after the run.
+        world.resource_mut::<SaveQueue>().0.clear();
+        world.resource_mut::<Messages<SaveRequest>>().clear();
         return;
     }
     if world.resource::<SaveQueue>().0.is_empty() || world.contains_resource::<PendingEngine>() {
@@ -1554,6 +1558,9 @@ fn report_written(world: &mut World) {
 /// Quitting (or starting again for a load) while saves are not on disk: write those still
 /// waiting for their picture without one and wait for the writer threads.
 pub(crate) fn flush_on_exit(world: &mut World) {
+    if world.get_resource::<crate::live_benchmark::Session>().is_some_and(|s| s.active) {
+        return;
+    }
     if !world.resource::<Messages<AppExit>>().is_empty() {
         write_out_now(world);
     }

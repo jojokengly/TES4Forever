@@ -90,6 +90,7 @@ fn reconcile_npc_package_from_game(
                 if let Some(def) = rt.game.package_def(&pid) {
                     let mapped = map_package_type(def.ty);
                     entry.follow_radius = follow_radius(def);
+                    entry.package_flags = def.flags;
                     entry.allow_falls = def.flags & fnv_game::package::flags::ALLOW_FALLS != 0;
                     let resolved =
                         resolve_package_target(rt, sim_ref, fid, entry.cell_id, entry.pos, def);
@@ -104,6 +105,7 @@ fn reconcile_npc_package_from_game(
                     );
                     entry.package_approach_pos = resolved.approach_pos;
                 } else if entry.has_authored_packages {
+                    entry.package_flags = 0;
                     entry.allow_falls = false;
                     // Package FormID is no longer resolvable in `Game`; clear stale escort/package state.
                     apply_authoritative_game_sync(entry, None, None, None, None, None, None);
@@ -111,10 +113,12 @@ fn reconcile_npc_package_from_game(
             }
             sync_reported_goal_met(entry, entry.authoritative_package_id, extra.package_goal_met);
         } else if entry.has_authored_packages {
+            entry.package_flags = 0;
             entry.allow_falls = false;
             apply_authoritative_game_sync(entry, None, None, None, None, None, None);
         }
     } else if entry.has_authored_packages {
+        entry.package_flags = 0;
         entry.allow_falls = false;
         apply_authoritative_game_sync(entry, None, None, None, None, None, None);
     }
@@ -1020,12 +1024,38 @@ fn tick_oblivion_ai(
                 let swinging = doors.swinging_doors().to_vec();
                 let is_interior = matches!(active_space, fnv_nav::Space::Interior(_));
                 let hybrid = fleet.enabled();
+                let runtime_ext_budgeted = !hybrid
+                    && nav_mode == nvf_oblivion::nav::OblivionNavMode::RuntimeNavMesh
+                    && matches!(active_space, fnv_nav::Space::World(_));
+                let budget_frame_id = frame.as_deref().map_or_else(
+                    || {
+                        state.nav_budget_frame_seq = state.nav_budget_frame_seq.wrapping_add(1);
+                        state.nav_budget_frame_seq
+                    },
+                    |f| u64::from(f.0),
+                );
                 let mut gather = |mut cache: Option<&mut nvf_oblivion::navmesh::OblivionRuntimeNavCache>| {
-                    for npc in state.npcs.values_mut() {
+                    let npc_ids: Vec<FormId> = state.npcs.keys().copied().collect();
+                    let n_npcs = npc_ids.len();
+                    let start_idx = if runtime_ext_budgeted && n_npcs > 0 {
+                        let idx = state.runtime_nav_rr_cursor % n_npcs;
+                        state.runtime_nav_rr_cursor = idx.wrapping_add(2) % n_npcs;
+                        idx
+                    } else {
+                        0
+                    };
+                    let gather_start = std::time::Instant::now();
+                    let mut uncached_portal_tasks: usize = 0;
+                    const RUNTIME_EXT_MAX_PORTAL_TASKS: usize = 2;
+                    const RUNTIME_EXT_PORTAL_BUDGET_MS: f32 = 2.0;
+                    for offset in 0..n_npcs {
+                        let actor_id = npc_ids[(start_idx + offset) % n_npcs];
+                        let Some(npc) = state.npcs.get_mut(&actor_id) else {
+                            continue;
+                        };
                         if npc.is_dead || npc.unconscious_timer > 0.0 {
                             continue;
                         }
-                        let actor_id = npc.form_id;
                         let closed_doors = doors.closed_local_doors(actor_id, &npc.refused_doors);
                         let mut door_excludes = closed_doors.clone();
                         for &d in &swinging {
@@ -1053,14 +1083,27 @@ fn tick_oblivion_ai(
                                     &door_excludes,
                                 );
                             } else {
-                                doors.select_portal_for_mode(
-                                    npc,
-                                    &portals,
-                                    world_grids_for_portals,
-                                    &door_excludes,
-                                    cache.as_deref_mut(),
-                                    false,
-                                );
+                                let has_cached_portal = npc.cross_cell_door_ref.is_some()
+                                    && !npc.path_waypoints.is_empty();
+                                let budget_exhausted = runtime_ext_budgeted
+                                    && !has_cached_portal
+                                    && (uncached_portal_tasks >= RUNTIME_EXT_MAX_PORTAL_TASKS
+                                        || (uncached_portal_tasks > 0
+                                            && gather_start.elapsed().as_secs_f32() * 1000.0
+                                                >= RUNTIME_EXT_PORTAL_BUDGET_MS));
+                                if !budget_exhausted {
+                                    if runtime_ext_budgeted && !has_cached_portal {
+                                        uncached_portal_tasks += 1;
+                                    }
+                                    doors.select_portal_for_mode(
+                                        npc,
+                                        &portals,
+                                        world_grids_for_portals,
+                                        &door_excludes,
+                                        cache.as_deref_mut(),
+                                        true,
+                                    );
+                                }
                             }
                             if !portals.is_empty() {
                                 portals_map.insert(actor_id, portals);
@@ -1074,7 +1117,7 @@ fn tick_oblivion_ai(
                     gather(None)
                 } else {
                     nvf_oblivion::navmesh::with_shared_nav_cache(|cache| {
-                        gather(Some(&mut cache.scoped_frame_bake_budget(2.0)))
+                        gather(Some(&mut cache.scoped_frame_bake_budget_for_frame(budget_frame_id, 2.0)))
                     });
                 }
                 state.exterior = fleet;
@@ -1128,6 +1171,9 @@ fn tick_oblivion_ai(
         };
         let world_grids = nav_state.as_deref().and_then(|n| n.pathgrids.as_ref());
         let hybrid = state.exterior.enabled();
+        let step_budget_frame_id = frame
+            .as_deref()
+            .map_or(state.nav_budget_frame_seq, |f| u64::from(f.0));
         let mut step = |cache: Option<&mut nvf_oblivion::navmesh::OblivionRuntimeNavCache>| {
             nvf_oblivion::ai::step_scripted_ai_with_world_nav(
                 &mut state,
@@ -1147,7 +1193,9 @@ fn tick_oblivion_ai(
             step(None)
         } else {
             nvf_oblivion::navmesh::with_shared_nav_cache(|cache| {
-                step(Some(&mut cache.scoped_frame_bake_budget(4.0)))
+                step(Some(
+                    &mut cache.scoped_frame_bake_budget_for_frame(step_budget_frame_id, 2.0),
+                ))
             });
         }
     }
@@ -1534,23 +1582,33 @@ fn tick_oblivion_ai(
                 .any(|(&fid, e)| fid != FormId::PLAYER_REF && !e.conjured_bound_items.is_empty());
         }
         if state.has_armed_bound_gear {
-            let dead_with_bound: Vec<FormId> = rt_mut
+            let to_strip: Vec<(FormId, bool)> = rt_mut
                 .game
                 .extra
                 .iter()
-                .filter(|(&fid, e)| {
-                    fid != FormId::PLAYER_REF
-                        && !e.conjured_bound_items.is_empty()
-                        && (e.dead || state.npcs.get(&fid).is_some_and(|n| n.is_dead))
+                .filter_map(|(&fid, e)| {
+                    if fid == FormId::PLAYER_REF
+                        || (e.conjured_bound_items.is_empty() && !e.bound_gear_armed)
+                    {
+                        return None;
+                    }
+                    let dead = e.dead || state.npcs.get(&fid).is_some_and(|n| n.is_dead);
+                    if dead {
+                        return Some((fid, true));
+                    }
+                    let npc = state.npcs.get(&fid)?;
+                    let in_combat =
+                        npc.combat_target_player || rt_mut.game.awareness.state(fid).in_combat();
+                    (!in_combat).then_some((fid, false))
                 })
-                .map(|(&fid, _)| fid)
                 .collect();
-            if !dead_with_bound.is_empty() {
+            if !to_strip.is_empty() {
                 nvf_play::script::with_world(rt_mut, sim_mut, |rt| {
-                    for fid in dead_with_bound {
+                    for (fid, dead) in to_strip {
                         let removed = rt.game.strip_conjured_bound_items(fid);
                         if removed > 0 {
-                            crate::__nvf_fast_log_info!("oblivion_ai: stripped {removed} conjured bound item(s) from dead actor 0x{:08X}", fid.0);
+                            let reason = if dead { "dead" } else { "out-of-combat" };
+                            crate::__nvf_fast_log_info!("oblivion_ai: stripped {removed} conjured bound item(s) from {reason} actor 0x{:08X}", fid.0);
                         }
                     }
                 });
@@ -1558,7 +1616,10 @@ fn tick_oblivion_ai(
                     .game
                     .extra
                     .iter()
-                    .any(|(&fid, e)| fid != FormId::PLAYER_REF && !e.conjured_bound_items.is_empty());
+                    .any(|(&fid, e)| {
+                        fid != FormId::PLAYER_REF
+                            && (!e.conjured_bound_items.is_empty() || e.bound_gear_armed)
+                    });
             }
         }
         if let Some(magic_data) = magic_rt.as_deref().and_then(|m| m.data.as_ref()) {
@@ -1573,8 +1634,10 @@ fn tick_oblivion_ai(
                     {
                         return None;
                     }
+                    // Gate bound combat gear strictly on active combat, never on static
+                    // negative faction disposition (sleeper agents must keep civilian attire
+                    // until they actually enter combat).
                     let in_combat = npc.combat_target_player
-                        || npc.current_disposition == OblivionCombatDisposition::Hostile
                         || rt_mut.game.awareness.state(fid).in_combat();
                     if !in_combat {
                         return None;

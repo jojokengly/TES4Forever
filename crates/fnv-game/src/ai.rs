@@ -791,7 +791,11 @@ impl<'a> Game<'a> {
                 {
                     continue;
                 }
+                let keyed = l
+                    .key
+                    .is_some_and(|key| self.world.item_count(actor, key).unwrap_or(0) > 0);
                 if crate::lockpick::Level::of_for_game(l.level, true) == crate::lockpick::Level::RequiresKey
+                    && !keyed
                     && !(lock == flags::LOCK_DOORS_AT_START && unlock == flags::UNLOCK_DOORS_AT_START
                         && locks != unlocks && source == d && l.level == 100 && l.key.is_none()
                         && self.faction_entrance(actor, cell, d))
@@ -800,9 +804,6 @@ impl<'a> Game<'a> {
                 }
                 let owner = self.ownership(source).or_else(|| self.ownership(d));
                 let owns = owner.is_some_and(|o| self.counts_as_owner(actor, &o));
-                let keyed = l
-                    .key
-                    .is_some_and(|key| self.world.item_count(actor, key).unwrap_or(0) > 0);
                 if !owns && !keyed {
                     continue;
                 }

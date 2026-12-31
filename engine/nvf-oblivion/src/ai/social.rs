@@ -11,7 +11,7 @@
 //! `Oblivion.esm`, 1,665/6,648 packages set `0x1000`]. Eligibility therefore checks
 //! universal actor/package state instead of FNV's `fallout_flags`.
 
-use super::{same_nav_space, OblivionAiSystemState, OblivionNpcAiState};
+use super::{same_nav_space, OblivionAiSystemState, OblivionCombatDisposition, OblivionNpcAiState};
 use fnv_game::game::Game;
 use fnv_game::oblivion_systems::OblivionPackageType;
 use fnv_sim::FormId;
@@ -214,16 +214,20 @@ pub fn read_social_settings(game: &Game, is_interior: bool) -> SocialGmstSetting
 }
 
 fn package_allows_social(pkg: Option<OblivionPackageType>) -> bool {
-    !matches!(
+    matches!(
         pkg,
-        Some(
-            OblivionPackageType::Sleep
-                | OblivionPackageType::Dialogue
-                | OblivionPackageType::FleeNonCombat
-                | OblivionPackageType::Ambush
-        )
+        Some(OblivionPackageType::Wander | OblivionPackageType::Eat)
     )
 }
+
+const BLOCKING_SOCIAL_PKDT_FLAGS: u32 = fnv_game::package::flags::MUST_COMPLETE
+    | fnv_game::package::flags::MUST_REACH_LOCATION
+    | fnv_game::package::flags::NO_IDLE_ANIMS
+    | fnv_game::package::flags::WEAPON_DRAWN
+    | fnv_game::package::flags::PRETEND_IN_COMBAT
+    | fnv_game::package::flags::NO_COMBAT_ALERT
+    | fnv_game::package::flags::ALWAYS_RUN
+    | fnv_game::package::flags::ALWAYS_SNEAK;
 
 fn actor_distance_3d(a: [f32; 3], b: [f32; 3]) -> f32 {
     let dx = a[0] - b[0];
@@ -251,10 +255,28 @@ fn eligible_for_social(
         || npc.energy == 0
         || npc.walk_up_greet_active
         || npc.combat_target_player
+        || !npc.path_waypoints.is_empty()
+        || npc.waiting_door.is_some()
+        || npc.escort_target.is_some()
+        || npc.guided_by.is_some()
+        || npc.current_disposition != OblivionCombatDisposition::Neutral
+        || (npc.package_flags & BLOCKING_SOCIAL_PKDT_FLAGS != 0)
         || state.combatants.contains(&id)
         || !package_allows_social(npc.current_package)
     {
         return false;
+    }
+    if let Some(def) = game
+        .extra
+        .get(&id)
+        .and_then(|e| e.current_package)
+        .and_then(|pid| game.package_def(&pid))
+    {
+        if def.flags & BLOCKING_SOCIAL_PKDT_FLAGS != 0
+            || def.sandbox_flag(fnv_game::package::type_flags::NO_CONVERSATION)
+        {
+            return false;
+        }
     }
     if game.ai_off(id)
         || !game.present(id)
@@ -263,6 +285,8 @@ fn eligible_for_social(
         || game.is_talking(id)
         || game.talks_with_player(id)
         || game.in_actor_conversation(id)
+        || game.in_package_talk(id)
+        || game.in_say_to_between_actors(id)
         || game.oblivion_world.dlc.staff.frozen_actors.contains(&id)
         || game
             .extra
@@ -500,7 +524,7 @@ pub fn tick_oblivion_social(
                     state.social.stats.conversations_no_opener.saturating_add(1);
                 continue;
             }
-            if let Ok(line) = game.start_actor_conversation(speaker, listener, None) {
+            if let Ok(line) = game.start_ai_conversation(speaker, listener, None) {
                 let rest = f64::from(state.social.range(settings.timer_min, settings.timer_max));
                 state.social.actor_chat_cooldown.insert(speaker, now + rest);
                 state.social.actor_chat_cooldown.insert(listener, now + rest);
@@ -517,4 +541,25 @@ pub fn tick_oblivion_social(
         }
     }
     events
+}
+
+#[cfg(test)]
+mod w2_bug7_tests {
+    use super::*;
+
+    #[test]
+    fn w2_bug7_package_allows_social_only_wander_and_eat() {
+        assert!(package_allows_social(Some(OblivionPackageType::Wander)));
+        assert!(package_allows_social(Some(OblivionPackageType::Eat)));
+        assert!(!package_allows_social(None));
+        assert!(!package_allows_social(Some(OblivionPackageType::Escort)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Follow)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Travel)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Find)));
+        assert!(!package_allows_social(Some(OblivionPackageType::UseItemAt)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Accompany)));
+        assert!(!package_allows_social(Some(OblivionPackageType::CastMagic)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Ambush)));
+        assert!(!package_allows_social(Some(OblivionPackageType::Sleep)));
+    }
 }
